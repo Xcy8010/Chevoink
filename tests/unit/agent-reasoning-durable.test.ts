@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { AgentExecutionOutbox } from '@prisma/client'
-import type { RuntimeTx } from '../../api/lib/agent/runtime-common.js'
+import { runtimeJson, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import { persistProjectedMessages, projectExecutionFrame } from '../../api/lib/agent/runtime-frame-events.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from '../../api/lib/agent/runtime-state.js'
 import { readCurrentSavedTaskChapters } from '../../api/lib/agent/saved-chapter-work.js'
@@ -165,4 +165,23 @@ it.each([
   const events = await projectExecutionFrame(tx, source)
   expect(events).toEqual([{ type: 'text.final', messageId: expect.any(String), text: '', asReasoning: false }])
   expect(current.content).toBeNull()
+})
+
+it.each(['plan_save', 'chapter_write', 'chapter_append'])('projects %s batch identity from an admitted operation into stream and restored history', async action => {
+  const args = { content: '正文', writeBatchId: 'one-creation', writeBatchFinal: true }
+  const inputSnapshot = { input: { callId: 'write', args } }
+  const operation = { kind: 'tool', action, inputSnapshot, inputHash: runtimeJson(inputSnapshot).hash }
+  vi.mocked(readExecutionFrame)
+    .mockResolvedValueOnce({ revision: 2, snapshotHash: 'frame', state: { phase: 'awaiting_operation', turn: 1, pendingOperationId: 'write', messages: [] } } as Awaited<ReturnType<typeof readExecutionFrame>>)
+    .mockResolvedValueOnce({ revision: 1, snapshotHash: 'prev', state: { phase: 'idle', turn: 1, messages: [] } } as Awaited<ReturnType<typeof readExecutionFrame>>)
+  vi.mocked(readExecutionStateInTransaction).mockResolvedValueOnce({ configuration: { toolAuthority: [] } } as unknown as Awaited<ReturnType<typeof readExecutionStateInTransaction>>)
+  const upsert = vi.fn()
+  const tx = { agentOperation: { findFirst: async () => operation }, agentMessage: { findUnique: async () => null, upsert } } as unknown as RuntimeTx
+  const source: AgentExecutionOutbox = { id: 'write-source', taskRootId: 'root', runId: 'run', operationId: null, sequence: 1n,
+    type: 'execution.state.saved', eventKey: 'state:root:2', payload: { revision: 2, snapshotHash: 'frame', previousHash: null },
+    createdAt: new Date(10), publishedAt: null }
+  const events = await projectExecutionFrame(tx, source)
+  expect(events).toEqual([expect.objectContaining({ type: 'tool.call', toolName: action, args })])
+  await persistProjectedMessages(tx, source, 'session', events)
+  expect(upsert.mock.calls[0][0].create.parts).toEqual([expect.objectContaining({ type: 'tool-call', status: 'running', args })])
 })

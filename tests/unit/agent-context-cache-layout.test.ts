@@ -162,6 +162,15 @@ function buildInput(visionEnabled = false): AssembleInput {
 }
 
 describe('assembleContext 缓存友好布局（阶段二：动态上下文后移）', () => {
+  it('sets bounded section instructions before the first write and protects whole existing manuscripts', async () => {
+    const { messages } = await assembleContext(buildInput())
+    const prompt = String(messages[0].content)
+    expect(prompt).toContain('每轮只生成一次完整写入')
+    expect(prompt).toContain('新建并确认空章')
+    expect(prompt).toContain('对非空计划或章节的整体替换必须一次完整、原子写入')
+    expect(prompt).toContain('同一writeBatchId')
+    expect(prompt).toContain('仅最后一段设置writeBatchFinal=true')
+  })
   it('uses the frozen conversational catalog to avoid unrelated cover, plan, compiler and style reads', async () => {
     const input = buildInput()
     input.prompt = '你好'

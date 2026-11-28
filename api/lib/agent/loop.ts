@@ -84,6 +84,7 @@ import { AttachmentReadStage, attachmentStageFindings, requestsSequentialAttachm
 import { ORCHESTRATION_TOOL_NAMES, assertOrchestrationResumeGuard, buildOrchestrationResumeNote } from './tools/task-orchestration-tools.js'
 import { createVisibleTextStreamer, humanizeAgentVisibleText } from './visible-text.js'
 import { SAVED_PLAN_CLOSING_GUIDANCE } from './task-guidance.js'
+import { incompleteWriteGuidance, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
 import { toolTurnHistory } from './tool-turn-history.js'
@@ -378,6 +379,7 @@ export async function handleToolCall(
   subagent?: { callId: string },
   /** Internal caller fence after permission/approval waits, never tool args. */
   beforeExecute?: () => Promise<void>,
+  retryingTruncatedWrite = false,
 ): Promise<ToolCallOutcome> {
   const startedAt = Date.now()
   const admitted = tools.find((candidate) => candidate.name === call.name)
@@ -415,11 +417,8 @@ export async function handleToolCall(
   } catch {
     const correction = call.name === 'scene_task_build'
       ? '使用原生 scene_task_build：顶层 tasks 数组包含本章完整场景；每项 purpose/goal/obstacle/choice/cost/turn 各一句短句，entryState/exitState 只填变化字段，可省略 compilationId/styleBudget/alternatives。不要写正文或重复整章设定。'
-      : call.incomplete && ['chapter_write', 'chapter_append'].includes(call.name)
-        ? '本次正文没有写入。先核对目标章节已保存内容；可将完整写作目标拆为完整段落逐次写入/追加，每次参数必须完整闭合，累计内容仍须满足原目标。不得重复覆盖已保存正文、补括号执行残文或缩短目标冒充完成。'
-      : call.incomplete && call.name === 'plan_save'
-        ? '本次计划未写入。长计划按完整小节分次保存，每次建议不超过2000字符，独立调用plan_save，不与其他长参数工具挤在同一轮。先plan_read核对；首次保存首节，后续使用mode=append、planId及回执contentHash作为expectedContentHash。保留完整规划目标，逐节完成；不能补括号执行残文，也不能将首节当整份计划完成。'
-      : '使用该工具公布的 JSON Schema；字符串换行写成 \\n，键名与字符串使用双引号，不要输出 Markdown 或另一层工具调用信封。'
+      : (call.incomplete ? incompleteWriteGuidance(call.name, call.arguments.length, retryingTruncatedWrite) : undefined)
+        ?? '使用该工具公布的 JSON Schema；字符串换行写成 \\n，键名与字符串使用双引号，不要输出 Markdown 或另一层工具调用信封。'
     const observation = `工具 ${call.name} 未执行。${call.incomplete ? '供应商明确返回 length，参数生成未完成，不能补齐括号后冒充完整操作。' : 'JSON 语法无法安全解析；不能仅凭格式错误推断网络截断。'}接收参数共 ${call.arguments.length} 字符。${correction}请修正后重试，不重复发送相同损坏参数。`
     console.warn('[agent-tool-arguments]', { runId, tool: call.name, chars: call.arguments.length, incomplete: Boolean(call.incomplete) })
     bus.emit({ type: 'tool.call', messageId, callId: call.id, toolName: call.name, title: basePart.title, args: null, ...subagentMark })
@@ -1031,6 +1030,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let researchReadBootstrap: { sourceId: string; receiptId: string } | null = null
   let researchHandoffChecked = false
   const networkArgumentFailures = new Map<string, number>()
+  const writeCutoffs = { plan: 0, chapter: 0 }
   const historicalReviewAttempts = new Set<string>()
   const pendingReviews = new Map<string, PendingReviewCall>()
   let deniedCommitObservation: string | undefined
@@ -1135,6 +1135,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     ...(historicalReviewAttempts.size ? { reviewAttempts: [...historicalReviewAttempts] } : {}),
     ...(pendingReviews.size ? { pendingReviews: [...pendingReviews.values()] } : {}),
     ...(toolRestrictions.length ? { toolRestrictions } : {}),
+    ...(writeCutoffs.plan || writeCutoffs.chapter ? { writeCutoffs: { ...writeCutoffs } } : {}),
     ...(inputProtocolRecovery ? { inputProtocolRecovery } : {}),
     ...(Object.keys(contextCompactionUsage).length ? { contextCompactionUsage } : {}),
     inheritedTokens, inheritedTurns, inheritedExecutionMs, manualResumeCount,
@@ -1179,6 +1180,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     historicalReviewHandoffCount = Math.max(historicalReviewHandoffCount, checkpoint.reviewHandoffCount ?? 0)
     checkpointOrigin = checkpoint.version === 2 ? checkpoint.origin : 'unknown_legacy'
     stagnantBatches = checkpoint.version === 2 ? checkpoint.stagnantBatches : 0
+    if (checkpoint.writeCutoffs) Object.assign(writeCutoffs, checkpoint.writeCutoffs)
     // Preserve historical stored values and counts; the effective policy is separate.
     maxTurns = checkpoint.maxTurns
     runTokenBudget = checkpoint.tokenBudget
@@ -1963,7 +1965,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const continuityOwner = await prisma.agentRunEvent.findFirst({ where: { runId, type: 'run.started' }, orderBy: { seq: 'desc' }, select: { seq: true, payload: true } })
     if (continuityOwner?.seq !== continuityStartEvent.seq || runtimeJson(continuityOwner.payload).hash !== runtimeJson(continuityStartEvent).hash)
       throw new DataAccessError(409, 'CONTINUITY_OWNER_STALE', '当前执行启动回执已变化；未借用其他 owner 的启动记录。')
-    if (params.resume && params.authorContinue && requiresManuscriptDelivery(taskSpec)
+    if (params.resume && params.authorContinue && (requiresManuscriptDelivery(taskSpec) || stalledWriteReason(writeCutoffs))
       && Number.isSafeInteger(params.authorContinue.afterSeq) && continuityOwner.seq === params.authorContinue.afterSeq + 1) {
       // The original counter remains historical evidence. Only this already
       // admitted human Continue gets its ordinary consecutive-batch window.
@@ -2097,6 +2099,17 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         undefined, undefined, undefined, false, undefined, pendingReceipt ? 'review_receipt_pending' : forceWrapUpLocal || researchPartial ? 'needs_input' : 'user_stop')
     }
 
+    const previousWriteStop = stalledWriteReason(writeCutoffs)
+    if (previousWriteStop) {
+      if (authorContinueStagnantBatches === null) {
+        forceWrapUpLocal = true
+        await wrapUpAndFinish(previousWriteStop)
+        return
+      }
+      writeCutoffs.plan = 0
+      writeCutoffs.chapter = 0
+      await persistCheckpoint()
+    }
     let chapterMemoryWrapUp = false
     const finishPersistedWritingIfComplete = async (beforeFinish?: () => Promise<void>, candidate?: { messageId: string; text: string; parts: AgentMessagePart[]; expected?: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>>; nextPrompt?: string }) => {
       if (!beforeFinish) chapterMemoryWrapUp = false
@@ -2872,6 +2885,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
 
       let batchProgress = false
+      const truncatedWrites = new Set<WriteFamily>()
+      const savedWrites = new Set<WriteFamily>()
       const novelSetupOnly = hasNovelDirectionDelivery(taskSpec)
       let questionTimedOut = false
       let cancelledQuestionWrapUp: string | null = null
@@ -3135,10 +3150,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           if (!mayAutoVerifyWeb(snapshotToolAuthority(effective, params.mode).get(call.name))) return deny()
           return work()
         } : undefined
+        const family = writeFamily(call.name)
         const outcome = await handleToolCall(call, executionTools, { ...toolContext, resolvedWriteChapterId, writingScope: taskSpec.scope, callId: call.id, messageId, respondTask,
           ...(admittedPublicStep ? { platformWebVerification: true as const, webAdmission: publicWebAdmission } : {}),
           legacyBatchRenames: call.name === 'novel_update_meta' ? legacyBatchRenames : undefined }, bus, messageId, runId,
-          undefined, coordinatedCommit || bootstrapCall?.id === call.id ? async () => { await bus.persist() } : undefined)
+          undefined, coordinatedCommit || bootstrapCall?.id === call.id ? async () => { await bus.persist() } : undefined,
+          Boolean(family && writeCutoffs[family]))
         if (!outcome) continue
         if (admittedPublicStep && publicWebQueue) {
           if (outcome.part.status === 'success' && call.name === 'web_search') publicWebQueue.push(...publicWebReadSteps(outcome.part.display))
@@ -3184,6 +3201,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           forceWrapUpReason = '原工具请求的供应商结果或费用尚未确认，保留原回执，先核对实际结果，未重派请求。'
         }
         pendingSkillPhase = nextSkillPhase(call.name, outcome.part, taskSpec.intent, params.prompt) ?? pendingSkillPhase
+        if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure) truncatedWrites.add(family)
+        if (family && outcome.part.status === 'success') savedWrites.add(family)
         if (outcome.part.status === 'success') networkArgumentFailures.delete(call.name)
         else if (['web_search', 'web_read'].includes(call.name)
           && (outcome.argumentFailure || ['参数解析失败', '参数校验失败', '参数归一化失败'].includes(outcome.part.summary ?? ''))) {
@@ -3268,6 +3287,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         }
       }
 
+      const stalledWrite = updateWriteCutoffs(writeCutoffs, truncatedWrites, savedWrites)
+      if (stalledWrite && !forceWrapUpReason) {
+        forceWrapUpReason = stalledWrite
+        forceWrapUpLocal = true
+      }
       // A circuit may skip the rest of a multi-call batch. Close the model protocol for
       // every unexecuted call before any wrap-up request; do not invent execution cards.
       for (const call of effectiveToolCalls) {

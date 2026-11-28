@@ -745,7 +745,8 @@ export function AgentPanel({
     return new Set(ids.map(id => blockInfoById.get(id)?.firstId))
   }, [textRevealTargets, presentation.motion.messageId, blockInfoById])
   const activityGroups = presentation.groups
-  const nextPrompt = completedNextPrompt && sessionId && storeLoadedSessionId === sessionId
+  const replySettling = Boolean(lastAssistantId && settlingBlocks.has(blockInfoById.get(lastAssistantId)?.firstId))
+  const nextPrompt = !replySettling && completedNextPrompt && sessionId && storeLoadedSessionId === sessionId
     && (panelPhase === 'idle' || panelPhase === 'succeeded' && runId === completedNextPrompt.runId)
     && (!lastUserRequest?.delivery || lastUserRequest.delivery.status === 'sent' && lastUserRequest.runId === completedNextPrompt.runId)
     && !queueQuery.data?.items.length
@@ -1705,7 +1706,8 @@ export function AgentPanel({
                   : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]',
             )}
           >
-            {outcome?.kind === 'delivered_with_limitations' && !active ? '未完成' : phaseLabel[panelPhase] ?? panelPhase}
+            {replySettling && panelPhase === 'succeeded' ? '回复中'
+              : outcome?.kind === 'delivered_with_limitations' && !active ? '未完成' : phaseLabel[panelPhase] ?? panelPhase}
           </span>
         ) : null}
         {mobileIntegratedHeader ? <button
@@ -1864,7 +1866,7 @@ export function AgentPanel({
       </div> : null}
 
       {/* 消息流 */}
-      <div data-agent-body className="agent-conversation-body relative">
+      <div data-agent-body className={cn('agent-conversation-body relative', mobileIntegratedHeader && '[--agent-composer-gap:calc(16px+var(--bottom-bar-inset))]')}>
       {readNotice && <div role="status" className="absolute inset-x-0 top-2 z-10 mx-auto flex w-fit max-w-full items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--app-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
         <span>{readNotice.message}</span>
         <button type="button" onClick={readNotice.retry} className="shrink-0 underline underline-offset-2">重试</button>
@@ -1994,7 +1996,7 @@ export function AgentPanel({
                   {receipt ? <AuthorProgressText text={receipt} /> : null}
                   </Suspense>
                   {/* Only confirmed completed replies expose copy and branch actions. */}
-                  {isBlockLast && !messageRunActive && message.completedAt && (finalText || receipt) ? (
+                  {isBlockLast && !messageRunActive && !settling && message.completedAt && (finalText || receipt) ? (
                     <div className="mt-1 flex items-center justify-start gap-0.5">
                       <button
                         type="button"
@@ -2143,7 +2145,7 @@ export function AgentPanel({
         onClose={() => setQuotaDialogOpen(false)}
       />
       {workConversation.collapsed ? <WorkConversationRestore onExpand={workConversation.expand} recentMessage={recentConversationText} /> : null}
-      <div data-agent-composer className={cn('px-4 pb-4', mobileIntegratedHeader && 'pb-[calc(16px+var(--bottom-bar-inset))]')}>
+      <div data-agent-composer className="px-4 pb-[var(--agent-composer-gap,16px)]">
       {sessionId ? <AgentQueueTray key={sessionId} items={queueQuery.data?.items ?? []} onAction={async (item, action, prompt) => {
         const result = await actOnAgentQueue(sessionId, item.id, action, item.revision, prompt)
         await queueQuery.refetch()

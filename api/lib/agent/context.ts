@@ -1,4 +1,5 @@
 import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
+import { WRITE_SECTION_GUIDANCE } from './write-sections.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
 import { restoreSemanticHistory } from './semantic-compaction.js'
 import { createHash } from 'node:crypto'
@@ -799,6 +800,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     hasCapability('novel_create', 'plan_save', 'novel_update_meta') ? '本轮完成作品初始化或首次保存全书大纲后，先交付作者原本要的结果。依据当前作品信息和保存回执，如果简介、站内标签或正式封面还有缺项，在结尾用一句自然的话问作者想先补哪项，也可以稍后。只提实际缺少的项；可见对话里已经问过同一组、作者说过稍后或要求只交付正文时，直接收尾。作者主动询问发布缺项或回来补资料时，只处理其选定的项目。' : null,
     hasCapability('cover_generate') ? '作者想制作封面时，先在对话里给出适合作品的画面方向、候选数量，以及能从当前价目核实的预计 Credits。不能核实价格时如实说明，请作者参考封面工坊现价，不猜金额。作者确认本次方向和费用后才生成。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null,
     operatingGuidance ?? MODE_CONTRACTS[input.mode],
+    input.mode !== 'review' && hasCapability('plan_save', 'chapter_write', 'chapter_append') ? WRITE_SECTION_GUIDANCE : null,
     operatingGuidance ? null : decisionStrategies(chapterReviewWorkflowEnabled(input.taskSpec)),
     operatingGuidance ? null : operationKnowledge(chapterReviewWorkflowEnabled(input.taskSpec)),
     useWritingCore ? MANUSCRIPT_WRITING_CORE

@@ -1,3 +1,4 @@
+import { writeEffectArguments } from '../../../shared/agent-activity-receipts.js'
 import { createHash } from 'node:crypto'
 
 /** Hash complete canonical JSON; different endings and nested/array tails must never be conflated. */
@@ -11,7 +12,7 @@ function normalize(value: unknown): unknown {
 
 export function toolSignature(toolName: string, args: string | null | undefined): string {
   let canonical = args ?? ''
-  try { canonical = JSON.stringify(normalize(JSON.parse(canonical))) } catch { /* Hash the entire malformed input too. */ }
+  try { canonical = JSON.stringify(normalize(writeEffectArguments(toolName, JSON.parse(canonical)))) } catch { /* Hash the entire malformed input too. */ }
   return `${toolName}:${createHash('sha256').update(canonical).digest('hex')}`
 }
 

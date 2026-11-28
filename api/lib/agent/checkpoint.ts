@@ -1,6 +1,7 @@
 import { COMPATIBILITY_TOKEN_LIMIT } from './execution-control.js'
 import { z } from 'zod'
 import { toolRestrictionSchema } from './tool-local-failure.js'
+import { writeCutoffCounts } from './write-sections.js'
 
 /**
  * 历史检查点证据兼容。新任务按完成条件执行。
@@ -67,6 +68,7 @@ const runCheckpointFields = {
   // not progress or budget; resumes cannot replenish consumed receipts.
   consumedReviewDecisionFeedback: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
   toolRestrictions: z.array(toolRestrictionSchema).optional(),
+  writeCutoffs: writeCutoffCounts.optional(),
   // One persisted conversion identity, never replenished by resume. It allows
   // one authenticated diagnostic read before correcting legacy locator input.
   inputProtocolRecovery: z.object({ protocol: z.literal(2), key: z.string().regex(/^[a-f0-9]{64}$/u) }).strict().optional(),

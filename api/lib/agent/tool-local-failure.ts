@@ -1,3 +1,4 @@
+import { writeEffectArguments } from '../../../shared/agent-activity-receipts.js'
 import { z } from 'zod'
 import { runtimeJson } from './runtime-common.js'
 
@@ -41,7 +42,7 @@ export function isInputScopedFailure(code: string): boolean {
     'TOOL_ARGUMENTS_INVALID', 'TOOL_ARGUMENTS_INCOMPLETE', 'TOOL_NORMALIZATION_FAILED'].includes(code)
 }
 export function toolFailureInputHash(action: string, args: unknown): string {
-  return runtimeJson(JSON.parse(JSON.stringify({ action, args: args ?? null, anchorProtocol: 2 }))).hash
+  return runtimeJson(JSON.parse(JSON.stringify({ action, args: writeEffectArguments(action, args) ?? null, anchorProtocol: 2 }))).hash
 }
 
 /** Preserve old failure audits, but narrow confirmed unexecuted-input bans.

@@ -332,7 +332,8 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     if (memory) return memory
     const tool = await executeDurableToolStep(lease, signal)
     if (tool.kind !== 'idle') return tool
-    await advanceDurableToolStagnation(lease)
+    const stalledWrite = await advanceDurableToolStagnation(lease)
+    if (stalledWrite) return stalledWrite
     const context = await advanceDurableContext(lease, 'guidance')
     if (context) return { kind: 'context' as const, frame: context }
     const checkpoint = await advanceDurableCheckpoint(lease)

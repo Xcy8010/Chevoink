@@ -9,11 +9,14 @@ import { chapterBridgeCommitTool, continuityValidateTool, storyCompilerPrepareTo
 import { terminalCandidateSchema } from '../../api/lib/agent/terminal-state-review.js'
 import { researchReportSaveTool } from '../../api/lib/agent/tools/search-tools.js'
 import { memorySearchTool } from '../../api/lib/agent/tools/read-tools.js'
-import { memorySaveTool } from '../../api/lib/agent/tools/write-tools.js'
+import { memorySaveTool, planSaveTool } from '../../api/lib/agent/tools/write-tools.js'
 import { legacyMemorySearchParameters } from '../../api/lib/agent/memory-tool-parameters.js'
 import * as storyMemory from '../../api/lib/agent/story-memory.js'
 import { researchReportSaveParameters } from '../../api/lib/agent/research-sources.js'
 import { normalizeToolInput } from '../../api/lib/agent/tools/input-validation.js'
+import { toolSignature } from '../../api/lib/agent/tool-signature.js'
+import { toolFailureInputHash } from '../../api/lib/agent/tool-local-failure.js'
+import { activityAttemptKey } from '../../shared/agent-activity-receipts.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import type { TaskSpec } from '../../shared/contracts/index.js'
 import { configureAgentTool } from '../../api/lib/agent/tools/configuration-tools.js'
@@ -257,8 +260,8 @@ describe('tool schema provider contract', () => {
           description: tool.name === 'chapter_write' ? '目标章节 ID；缺省时默认写入最近操作/当前正在编辑的章节'
             : '目标章节 ID；缺省时默认追加到最近操作/当前正在编辑的章节' } } }
       }
-      expect(ordinarySchemas).toEqual([legacy, previous(legacy)])
-      expect(markedSchemas).toEqual([legacy, historical, previous(legacy), previous(historical)])
+      expect(ordinarySchemas.slice(0, 2)).toEqual([legacy, previous(legacy)])
+      expect(markedSchemas.slice(0, 4)).toEqual([legacy, historical, previous(legacy), previous(historical)])
     }
     const schema = coordinatedWriterParameters(tool, markedScope)
     const body = tool.name === 'chapter_edit_range' ? { oldText: '原文', newText: '新文' } : { content: '新文' }
@@ -507,4 +510,50 @@ it('keeps the terminal response schema main-only even under a marked parent auth
     expect(getToolsForAgent(getAgentDefinition(profile), 'review', undefined, { taskResponse: true })
       .some(tool => tool.name === 'task_respond')).toBe(true)
   }
+})
+
+const frozenPreBatchHashes = {
+  plan_save: ['37917b2d3e3eb986dcb40fd54c5825b08acc1a4b161f7a485664d08277b83d0b'],
+  chapter_write: ['e3250b72de9f7cd5a8b7ddcaa62607965bd3a367594b172d6a0c845a1354e72b', '757ec525d8f0911f6ed1e6faefcb4573f12c34538c3e6ebb41dc42bc6ec33aa9',
+    '1f4cc438b508012b5e738e30129af9a6a48dd1079674a033b9751deb62e9ad44', 'ae8523e89681820c884879a26bdde9ecf5f17e5bb66547531201c49f8b66ec7c'],
+  chapter_append: ['49836caa68dff7aae02b84bca3cdc43dea65ece4ffed72d3bf56f83f16ddb789', 'e3ee5aff7a87fe1eadca3bfa57811beae8d0ae121a01e125bed12cfcdf1461e7',
+    '39d07f86dd9ec62a1c7cd99b4934b69342f57e573827dc84742d0316f70558bd', '486484265a624f7cf85ce1074ad6e15e1f1011430c0e088d8001858d8cae7e6e'],
+}
+
+it.each([planSaveTool, chapterWriteTool, chapterAppendTool])('keeps $name batch presentation optional and every pre-batch frozen hash executable', (tool) => {
+  const scope = { novelId: 'novel', writingCoordinationProtocol: 1 as const }
+  const schemas = originalToolParameterSchemas(tool, scope)
+  const historical = schemas.filter(schema => !Object.hasOwn(schema.properties as object, 'writeBatchId'))
+  expect(historical.map(schema => runtimeJson(schema).hash)).toEqual(frozenPreBatchHashes[tool.name as keyof typeof frozenPreBatchHashes])
+  const args = tool.name === 'plan_save' ? { title: '作品计划', content: '首节', planId: 'plan' } : { content: '首段', chapterId: 'chapter' }
+  const batched = { ...args, writeBatchId: 'chapter-flow', writeBatchFinal: true }
+  expect(tool.parameters.parse(args)).toMatchObject(args)
+  expect(tool.parameters.parse(normalizeToolInput(tool, batched))).toMatchObject(batched)
+  expect(tool.parameters.safeParse({ ...args, writeBatchId: ' ' }).success).toBe(false)
+  expect(tool.parameters.safeParse({ ...args, writeBatchId: 'x'.repeat(65) }).success).toBe(false)
+  expect(tool.parameters.safeParse({ ...args, writeBatchFinal: 'yes' }).success).toBe(false)
+  expect(toolSignature(tool.name, JSON.stringify(args))).toBe(toolSignature(tool.name, JSON.stringify(batched)))
+  expect(toolFailureInputHash(tool.name, args)).toBe(toolFailureInputHash(tool.name, batched))
+  const call = { type: 'tool-call' as const, toolName: tool.name, status: 'success' as const, callId: 'call', title: tool.name }
+  expect(activityAttemptKey({ ...call, args })).toBe(activityAttemptKey({ ...call, args: batched }))
+  expect(toolSignature(tool.name, JSON.stringify({ ...batched, content: '下一节' }))).not.toBe(toolSignature(tool.name, JSON.stringify(batched)))
+})
+
+it('never recovers the plan manuscript from a presentation identifier', () => {
+  const marker = { writeBatchId: 'one-long-creation-requiring-sections', writeBatchFinal: true }
+  expect(planSaveTool.parameters.safeParse(normalizeToolInput(planSaveTool, { title: '计划', ...marker })).success).toBe(false)
+  expect(planSaveTool.parameters.parse(normalizeToolInput(planSaveTool, { ...marker, plan: { title: '计划', content: '正文' } }))).toMatchObject(marker)
+})
+
+it('adds presentation markers to new built-in plan requests while preserving a constrained frozen plan view', () => {
+  const scope = { novelId: 'novel' }
+  const current = toOpenAITools([planSaveTool], scope)[0]
+  const [, old] = originalToolParameterSchemas(planSaveTool, scope)
+  const prior = { ...current, function: { ...current.function, parameters: old } }
+  const projected = projectNativeToolViews([prior], [planSaveTool], scope)[0]
+  expect(projected.function.parameters).toHaveProperty('properties.writeBatchFinal')
+  expect(prior.function.parameters).not.toHaveProperty('properties.writeBatchId')
+  const custom = { ...prior, function: { ...prior.function, parameters: { ...old, additionalProperties: false } } }
+  expect(projectNativeToolViews([custom], [planSaveTool], scope)).toEqual([custom])
+  expect(toolWithNativeView(planSaveTool, custom).parameters.safeParse({ title: '计划', content: '首节', writeBatchId: 'new' }).success).toBe(false)
 })

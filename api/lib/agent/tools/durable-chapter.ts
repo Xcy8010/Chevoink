@@ -3,6 +3,7 @@ import { createChapterReviewReadScope, type ChapterReviewReadScope } from '../ch
 import { assertWritingTarget, readWritingScope, originalSelectionBoundary } from '../writing-scope.js'
 import { assertLocalEditArguments, originalLocalEditBoundary } from '../local-edit-scope.js'
 import { z } from 'zod'
+import { writeBatchFields } from '../write-sections.js'
 import { plainChapterTitle } from '../../../../shared/structure/chapter-title.js'
 import { isAgent2FeatureEnabled } from '../../agent2-feature-flags.js'
 import { assertCraftOutputSafe } from '../craft-library.js'
@@ -73,6 +74,7 @@ export async function executeDurableChapterRename(ctx: ToolContext, tool: AgentT
 }
 const argsSchema = z.object({ chapterId: z.string().min(1).max(64), content: z.string().min(1).optional(), targetOrderIndex: chapterTargetOrderIndex,
   oldText: z.string().optional(), start: z.number().int().nonnegative().optional(), end: z.number().int().nonnegative().optional(), newText: z.string().optional(), patches: z.array(chapterPatchSchema).min(1).max(8).optional(), retainedFindings: z.array(retainedFindingSchema).max(40).optional() }).strict()
+const batchArgsSchema = argsSchema.extend(writeBatchFields)
 const resultSchema = z.object({
   toolResult: z.object({ output: z.string(), summary: z.string(), display: z.object({ kind: z.literal('chapterDiff'), chapterId: z.string(),
     chapterTitle: z.string(), before: z.string(), after: z.string(), appliedDirectly: z.literal(true), revision: z.number().int().positive() }),
@@ -93,7 +95,7 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
   if (ctx.mode !== 'build' || !grant || grant.permission === 'deny'
     || (!capability.cursor && (grant.permission !== 'allow' || grant.alwaysConfirm))) runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '正文写入需要有效的服务端授权。')
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) runtimeError('RUNTIME_INPUT_INVALID', '缺少原始章节版本。')
-  const parsed = argsSchema.safeParse(input)
+  const parsed = (action === 'chapter_edit_range' ? argsSchema : batchArgsSchema).safeParse(input)
   if (!parsed.success) return runtimeError('RUNTIME_INPUT_INVALID', '正文工具参数无效。')
   const args = parsed.data
   if (args.chapterId !== capability.chapterId) runtimeError('RUNTIME_SCOPE_MISMATCH', '正文目标与冻结的执行授权不一致。')

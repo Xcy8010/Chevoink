@@ -6,6 +6,16 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
+export function writeEffectArguments(toolName: string, args: unknown): unknown {
+  if (toolName !== 'plan_save' && toolName !== 'chapter_write' && toolName !== 'chapter_append') return args
+  const input = object(args)
+  if (!input || !('writeBatchId' in input || 'writeBatchFinal' in input)) return args
+  const effect = { ...input }
+  delete effect.writeBatchId
+  delete effect.writeBatchFinal
+  return effect
+}
+
 export function activityReviewVersion(part: ToolCall) {
   if (part.reviewedChapter) return part.reviewedChapter
   if ((part.toolName === 'quality_analyze' || part.toolName === 'quality_apply') && part.display?.kind === 'qualityReport') {
@@ -17,7 +27,7 @@ export function activityReviewVersion(part: ToolCall) {
  * cannot identify a particular edit, section, reading window or review. */
 export function activityAttemptKey(part: ToolCall) {
   if (part.activityRetryId) return JSON.stringify(['replay', part.toolName, part.activityRetryId])
-  const args = object(part.args)
+  const args = object(writeEffectArguments(part.toolName, part.args))
   if (!args || !Object.keys(args).length) return undefined
   if (part.toolName === 'chapter_edit_range' && typeof args.oldText !== 'string'
     && !(Number.isInteger(args.start) && Number.isInteger(args.end)) && !Array.isArray(args.patches)) return undefined

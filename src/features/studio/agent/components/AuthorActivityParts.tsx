@@ -7,7 +7,7 @@ import { useStreamingTextState } from '../../components/use-streaming-text'
 import { useAgentStore } from '../agentStore'
 import { getMemorySpotlight } from '../tool-argument-view'
 import type { ActivityMotion } from '../lib/use-activity-presentation'
-import { activityChapterId, activityReviewProblem, isActivityDetailReport, projectActivityGroups, type ActivityCall, type ActivityGroup, type ActivityReportVisibility, type MessageActivityGroups } from '../lib/activity-groups'
+import { activityChapterId, activityReviewProblem, isActivityDetailReport, presentWriteBatches, projectActivityGroups, type ActivityCall, type ActivityGroup, type ActivityReportVisibility, type MessageActivityGroups } from '../lib/activity-groups'
 import { projectAgentAuthorParts, projectAgentAuthorText } from '../../../../../shared/agent-author-view.js'
 import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation.js'
 import { agentRunningToolLabel } from '../../../../../shared/agent-progress.js'
@@ -84,6 +84,7 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
   const named = title ? `《${title}》` : ''
   const isWrite = part.toolName === 'chapter_write' || part.toolName === 'chapter_append'
   const review = presentation.phase === 'review'
+  if (part.partialWrite) return '已保留部分内容，写入未完成'
   if (part.importWaiting && part.status === 'running' && runActive) return '等待你确认导入'
   if (part.toolName === 'ask_user' && part.status === 'running' && runActive) return '等待你回答'
   if (display?.kind === 'question') {
@@ -311,7 +312,7 @@ function ActivityStatusText({ text, live, groupId, ticket, settle }: {
     onAnimationEnd={() => setRevealing(false)}>{text}</span>
 }
 
-const ActivityRow = memo(function ActivityRow({ group, runActive, active, continuing, chapters, readOnly, awaitingApprovalCallId, animateLive, activityMotion }: {
+const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, active, continuing, chapters, readOnly, awaitingApprovalCallId, animateLive, activityMotion }: {
   group: ActivityGroup; runActive: boolean; active: boolean; chapters?: ActivityChapters; readOnly?: boolean
   continuing: boolean
   awaitingApprovalCallId?: string
@@ -320,6 +321,7 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
 }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
+  const group = useMemo(() => presentWriteBatches(rawGroup, runActive), [rawGroup, runActive])
   const calls = group.calls
   const grouped = calls.length - group.stageStart > 1
   const unresolved = group.unsettled
@@ -338,11 +340,14 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
     ? new Set(stageCalls.map(activityChapterId)) : undefined
   const readLabel = group.readLabel
   const latestDisplay = observedReviewDisplay(part?.display, group.reviewChapterRevisions, chapters)
+  const written = latestDisplay?.kind === 'planFile' || latestDisplay?.kind === 'planDiff'
+    || group.writeSegments && latestDisplay?.kind === 'chapterDiff'
+  const continuingStatus = continuing && !(part?.status === 'success' && written)
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
   if (currentBatch) {
     label = reviewBatchHeadline(currentBatch)
-  } else if (runActive && continuing && !running && !namedInProgress && !waiting && part) {
+  } else if (runActive && continuingStatus && !running && !namedInProgress && !waiting && part) {
     label = group.readLabel === '查看创作资料' ? '核对创作资料' : getAgentToolPresentation(part.toolName).label
   } else if (group.title) {
     const title = group.title
@@ -361,9 +366,10 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
   }
   const showingActivity = Boolean(running && !waiting)
   const motionAllowed = !activityMotion || activityMotion.groupId === group.id
-  const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuing) && !waiting && !settledBatch
+  const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
   // A terminal receipt can clear the live set in the same paint as its final label.
   const wasLive = useRef(false)
+  const callIdentity = JSON.stringify([part?.subagentCallId, part?.callId, part?.toolName])
   useLayoutEffect(() => {
     wasLive.current = Boolean(animateLive)
   }, [animateLive])
@@ -376,11 +382,11 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
         {iconPart && <ActivityToolIcon part={iconPart} moving={motionAllowed && showingActivity} className="h-4 w-4" />}
         <span className="min-w-0 break-words text-balance">
           <span aria-live={group.title || active || running ? 'polite' : undefined}
-            data-activity-continuing={runActive && continuing && !waiting && !settledBatch || undefined}
+            data-activity-continuing={runActive && continuingStatus && !waiting && !settledBatch || undefined}
             data-activity-preparing={showingActivity && running?.preparing || undefined}
             data-activity-running={showingActivity && !running?.preparing || undefined}
             className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
-            {label && <ActivityStatusText key={`${iconPart?.toolName}:${label}`} text={label} groupId={group.id}
+            {label && <ActivityStatusText key={JSON.stringify([callIdentity, label])} text={label} groupId={group.id}
               live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
               ticket={motionAllowed ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
           </span>

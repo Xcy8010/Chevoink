@@ -1,4 +1,5 @@
 import { readEffectiveNativeTooling, readNativeToolAdmission } from './native-tool-policy.js'
+import { incompleteWriteGuidance, writeCutoffCounts, writeFamily } from './write-sections.js'
 import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { DataAccessError } from '../prisma.js'
 import { findPlanByIdentity } from './novel-plan-contract.js'
@@ -227,6 +228,15 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
     const pending = await saveExecutionStateInTransaction(tx, token, { ...cursor, snapshot: { ...frame.state, phase: 'awaiting_operation',
       pendingOperationId: operation.id, nextOperationSequence: frame.state.nextOperationSequence + 1 } })
     const summary = code === 'PERSONALIZATION_AUTHOR_REQUIRED' ? '未保存个性化变更' : code === 'TOOL_TARGET_AMBIGUOUS' ? '同名计划身份不唯一，需要明确目标' : explicitTarget ? '同名计划已存在，需要明确目标' : baseline ? '需要先读取目标，未执行写入' : code === 'TOOL_APPROVAL_DENIED' ? '用户拒绝本次操作' : code === 'TOOL_APPROVAL_EXPIRED' ? '审批超时，未执行' : code === 'TOOL_NOT_AUTHORIZED' ? '当前任务未授权此工具' : code === 'TOOL_ARGUMENTS_INCOMPLETE' ? '工具参数未生成完整' : code === 'TOOL_CONTRACT_RETIRED' ? '旧协调参数未执行' : code === 'TOOL_SCHEMA_INVALID' ? '参数校验失败' : '参数解析失败'
+    const family = writeFamily(call.name)
+    let repeatedCutoff = false
+    if (code === 'TOOL_ARGUMENTS_INCOMPLETE' && family && frame.state.stagnation) {
+      const proof = frame.state.stagnation
+      const event = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: token.taskRootId, eventKey: `stagnation:${token.taskRootId}:${proof.sourceRevision}` } })
+      if (!event || runtimeJsonHash(event.payload) !== proof.payloadHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '分段重试缺少原始执行进展回执。')
+      const previous = z.object({ writeCutoffs: writeCutoffCounts.optional() }).parse(event.payload)
+      repeatedCutoff = event.runId === token.runId && Boolean(previous.writeCutoffs?.[family])
+    }
     const output = code === 'TOOL_TARGET_AMBIGUOUS' ? '本次未执行。相同类型、父大纲和章节目标存在多份同名计划；请从计划清单选择真实planId，读取核对后明确传入planId，未猜选或覆盖。' : explicitTarget ? `本次未执行。同名计划已存在，planId=${explicitTarget.id}。请先用 plan_read 读取核对，再在 plan_save 中明确传入该 planId 修订；不凭标题覆盖，也不要重复创建。`
       : baseline ? `本次未执行，原正文、结构或计划未改动。请先用 ${baseline.kind === 'structure' ? 'volume_list 或 structure_outline' : baseline.kind === 'chapter' ? 'chapter_read' : 'plan_read'} 读取${baseline.id ? `目标 ${baseline.id}` : '当前任务范围内的明确目标'}，再根据保存的读取观察重新发起写入。不能使用其他任务的历史读取代替。`
       : approval ? '本次未执行。审批已拒绝或超时；不得换工具、换窗口或重复发起相同操作绕过用户决定。说明未完成部分，等待明确的新指示。'
@@ -234,9 +244,17 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
       : code === 'TOOL_NOT_AUTHORIZED' ? '本次未执行。只能使用当前任务授权的工具，不得从历史任务或其他窗口恢复权限。'
       : code === 'TOOL_CONTRACT_RETIRED' ? '本次旧协调调用未执行，原正文和费用证据保留。下一轮按当前工具说明用章节或编译编号继续；正文工具只传实际修改参数，检查不需要阶段、证明或七张表。原作者范围、取消、预算和未知费用仍按实际回执校验。'
       : code === 'TOOL_SCHEMA_INVALID' ? `本次未执行，已有内容未改动。参数字段校验失败：${validationHint}。请按原工具结构修正这些字段后再调用，不重复发送相同参数，也不要删除必要场景来绕过校验。`
-      : code === 'TOOL_ARGUMENTS_INCOMPLETE' && call.name === 'plan_save' ? '计划未写入。先plan_read核对已保存部分；长计划按完整小节分次保存，每次建议不超过2000字符且独立调用。首次保存首节，后续mode=append并携带planId及contentHash作为expectedContentHash；完成全部小节才可汇报完成。不能补括号执行残文、重复已保存内容或缩短原目标。'
-      : '本次未执行。请按公布的工具参数结构重新生成完整参数，不重复发送相同损坏参数。'
-    const receipt = await recordToolFailureInTransaction(tx, token, { operationId: operation.id, inputHash: operation.inputHash, code, output, summary })
+      : (code === 'TOOL_ARGUMENTS_INCOMPLETE' ? incompleteWriteGuidance(call.name, call.arguments.length, repeatedCutoff) : undefined)
+        ?? '本次未执行。请按公布的工具参数结构重新生成完整参数，不重复发送相同损坏参数。'
+    let recordedOutput = output
+    if (operation.status === 'failed' && code === 'TOOL_ARGUMENTS_INCOMPLETE') {
+      // Retrying an already settled rejection must compare its original bytes.
+      const oldOutput = call.name === 'plan_save' ? '计划未写入。先plan_read核对已保存部分；长计划按完整小节分次保存，每次建议不超过2000字符且独立调用。首次保存首节，后续mode=append并携带planId及contentHash作为expectedContentHash；完成全部小节才可汇报完成。不能补括号执行残文、重复已保存内容或缩短原目标。'
+        : '本次未执行。请按公布的工具参数结构重新生成完整参数，不重复发送相同损坏参数。'
+      const original = await tx.agentEffectReceipt.findUnique({ where: { operationId: operation.id }, select: { resultHash: true } })
+      if (original?.resultHash === runtimeJsonHash({ outcome: 'failed', effectApplied: false, code, toolResult: { output: oldOutput, summary } })) recordedOutput = oldOutput
+    }
+    const receipt = await recordToolFailureInTransaction(tx, token, { operationId: operation.id, inputHash: operation.inputHash, code, output: recordedOutput, summary })
     return { operation, pending, receipt }
   })
 }

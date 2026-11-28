@@ -52,10 +52,9 @@ export function projectNativeToolViews(frozen: readonly NativeToolView[], curren
       const { parameters } = toOpenAIToolPresentation(tool, scope)
       return { ...definition, function: { ...definition.function, parameters } }
     }
-    if (tool && (tool.name === 'memory_save' || tool.name === 'memory_search') && definition.function.strict === false
+    if (tool && (tool.name === 'memory_save' || tool.name === 'memory_search' || tool.name === 'plan_save') && definition.function.strict === false
       && originalToolParameterSchemas(tool, scope).slice(1).some(schema => runtimeJson(schema).hash === runtimeJson(definition.function.parameters).hash)) {
-      // New requests on a built-in legacy contract can use sections and item
-      // cards. History still uses the exact definition from its own request.
+      // New requests on a built-in legacy contract can use current optional fields. History still uses the exact definition from its own request.
       return { ...definition, function: { ...definition.function, ...toOpenAIToolPresentation(tool, scope) } }
     }
     if (!tool || !simplified.has(tool.name)) return definition
@@ -90,7 +89,7 @@ export function projectNativeToolViews(frozen: readonly NativeToolView[], curren
   })
 }
 
-export function usesCurrentNativeView(action: string): boolean { return simplified.has(action) }
+export function usesCurrentNativeView(action: string): boolean { return simplified.has(action) || action === 'plan_save' }
 
 export function toolWithNativeView<T extends Pick<AgentTool, 'name' | 'parameters'>>(tool: T, definition: NativeToolView): T {
   if (tool.name !== definition.function.name) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '工具名称与实际模型视图不同。')

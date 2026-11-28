@@ -1,12 +1,13 @@
 import { assertProviderBudget } from './runtime-budget.js'
 import { verifyChildGrant } from './runtime-child.js'
 import { nextStagnantBatch } from './semantic-progress.js'
+import { incompleteWriteGuidance, stalledWriteReason, updateWriteCutoffs, writeCutoffCounts, writeFamily, type WriteFamily } from './write-sections.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { promisesFurtherAction } from './completion-guard.js'
 import { durableChatResultSchema } from './runtime-common.js'
-import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
+import { formatDurableToolObservation, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withManuscriptRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionFrame, readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
@@ -135,7 +136,7 @@ async function appendContinuation(tx: RuntimeTx, lease: RunLeaseToken,
 
 const stagnationSchema = z.object({ version: z.literal(1), sourceRevision: z.number().int().nonnegative(),
   sourceHash: z.string().regex(/^[a-f0-9]{64}$/), progressSequence: z.string().regex(/^(0|[1-9][0-9]*)$/),
-  stagnantBatches: z.number().int().nonnegative(), healthyChildWaiting: z.boolean() }).strict()
+  stagnantBatches: z.number().int().nonnegative(), healthyChildWaiting: z.boolean(), writeCutoffs: writeCutoffCounts.optional() }).strict()
 
 /** Check each fully observed tool batch, including failed/report-only batches.
  * Saved frames and raw receipts remain immutable; the decision has its own outbox proof. */
@@ -151,10 +152,11 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
     const observed = frame.state.messages.slice(assistantIndex + 1)
     if (!assistant.toolCalls.every(call => observed.some(message => message.role === 'tool' && message.toolCallId === call.id))) return null
     await assertProviderBudget(tx, lease.taskRootId)
-    const { progressSequence } = await collectDurableToolEvidence(tx, lease.taskRootId, frame.revision)
+    const { progressSequence, effects } = await collectDurableToolEvidence(tx, lease.taskRootId, frame.revision)
     const previous = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId, type: 'execution.stagnation' }, orderBy: { sequence: 'desc' } })
     if (!previous && frame.state.stagnation) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧的停滞证明缺少原判定事件。')
     let prior: z.infer<typeof stagnationSchema> | null = null
+    let authorResumedWrite = false
     if (previous) {
       const parsed = stagnationSchema.safeParse(previous.payload)
       if (!parsed.success || previous.eventKey !== `stagnation:${lease.taskRootId}:${parsed.data.sourceRevision}`) return runtimeError('RUNTIME_RECEIPT_INVALID', '原停滞判定回执损坏。')
@@ -171,6 +173,15 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
       }
       // Compaction/proof ticks do not execute another native operation. Only a
       // genuinely new fully observed tool batch can consume another recovery.
+      const stopped = prior.writeCutoffs && stalledWriteReason(prior.writeCutoffs)
+      if (prior.writeCutoffs && previous.runId !== lease.runId) {
+        // Only a new run admitted by the authenticated resume transaction can
+        // reset this window. A replacement worker on the same run cannot.
+        const resume = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId,
+          runId: lease.runId, type: 'run.resume.queued', sequence: { gt: previous.sequence } } })
+        authorResumedWrite = Boolean(resume)
+      }
+      if (stopped && !authorResumedWrite) return { kind: 'needs_attention' as const, reason: stopped, frame }
       if (frame.state.nextOperationSequence === source.state.nextOperationSequence && frame.state.turn === source.state.turn) return null
     }
     let healthyChildWaiting = false
@@ -183,12 +194,27 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
       }
     }
     const stagnantBatches = nextStagnantBatch(prior?.stagnantBatches ?? 0, progressSequence !== (prior?.progressSequence ?? '0'), healthyChildWaiting)
-    const payload = { version: 1 as const, sourceRevision: frame.revision, sourceHash: frame.snapshotHash, progressSequence, stagnantBatches, healthyChildWaiting }
+    const counts = { plan: 0, chapter: 0, ...(!authorResumedWrite && prior?.writeCutoffs) }
+    const cutoffs = new Set<WriteFamily>(), saved = new Set<WriteFamily>()
+    for (const call of assistant.toolCalls) {
+      const family = writeFamily(call.name)
+      if (!call.incomplete || !family) continue
+      const guidance = incompleteWriteGuidance(call.name, call.arguments.length, previous?.runId === lease.runId && Boolean(counts[family]))!
+      if (observed.some(message => message.role === 'tool' && message.toolCallId === call.id &&
+        message.content === formatDurableToolObservation(call.name, guidance))) cutoffs.add(family)
+    }
+    if (counts.plan || counts.chapter || cutoffs.size) for (const effect of effects) {
+      const family = writeFamily(effect.action)
+      if (family && effect.outcome === 'succeeded' && effect.sourceRevision >= (prior?.sourceRevision ?? 0)) saved.add(family)
+    }
+    const reason = updateWriteCutoffs(counts, cutoffs, saved)
+    const payload = { version: 1 as const, sourceRevision: frame.revision, sourceHash: frame.snapshotHash, progressSequence, stagnantBatches, healthyChildWaiting,
+      ...(counts.plan || counts.chapter ? { writeCutoffs: counts } : {}) }
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId, runId: lease.runId,
       eventKey: `stagnation:${lease.taskRootId}:${frame.revision}`, type: 'execution.stagnation', payload: runtimeJson(payload).value } })
     const proof = runtimeJson(payload)
-    await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+    const next = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       snapshot: { ...frame.state, stagnation: { sourceRevision: frame.revision, payloadHash: proof.hash } } })
-    return null
+    return reason ? { kind: 'needs_attention' as const, reason, frame: next } : null
   })
 }

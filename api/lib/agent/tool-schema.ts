@@ -99,13 +99,18 @@ function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parame
   return { description: tool.description, parameters }
 }
 
+function withPreBatchWriteSchemas(schemas: Record<string, unknown>[]) {
+  return [...schemas, ...schemas.map(schema => ({ ...schema, properties: Object.fromEntries(
+    Object.entries(schema.properties as Record<string, unknown>).filter(([key]) => key !== 'writeBatchId' && key !== 'writeBatchFinal')) }))]
+}
+
 /** Exact alternatives for immutable legacy or server-frozen presentations.
  * Callers must supply scope from the verified original task, never model input. */
 export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, scope: TaskSpec['scope']): Record<string, unknown>[] {
   const hasChapterPosition = tool.name === 'chapter_write' || tool.name === 'chapter_append'
   if (scope.writingCoordinationProtocol && coordinatedWriterActions.some(name => name === tool.name)) {
     const original = [toOpenAIParameters(tool.parameters), toOpenAIParameters(coordinatedWriterParameters(tool, scope))]
-    return hasChapterPosition ? [...original, ...original.map(schema => previousChapterBody(tool.name, schema))] : original
+    return hasChapterPosition ? withPreBatchWriteSchemas([...original, ...original.map(schema => previousChapterBody(tool.name, schema))]) : original
   }
   const current = toOpenAIParameters(tool.parameters)
   if (tool.name === 'novel_create' || tool.name === 'novel_update_meta') {
@@ -113,7 +118,8 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
       Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'title')) }] : []
     return [current, nextPromptToolParameters(tool.name, current, true), ...historical]
   }
-  if (hasChapterPosition) return [current, previousChapterBody(tool.name, current)]
+  if (hasChapterPosition) return withPreBatchWriteSchemas([current, previousChapterBody(tool.name, current)])
+  if (tool.name === 'plan_save') return withPreBatchWriteSchemas([current])
   if (tool.name === 'memory_search') return [current, toOpenAIParameters(legacyMemorySearchParameters)]
   if (tool.name === 'memory_save') {
     const legacy = toOpenAIParameters(legacyMemorySaveParameters)

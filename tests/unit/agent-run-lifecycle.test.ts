@@ -3677,6 +3677,60 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(next).toContain('expectedContentHash')
     expect(events().filter(event => event.type === 'tool.result')).toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'partial-plan', ok: false })]))
   })
+  it.each(['plan_save', 'chapter_write', 'chapter_append'])('shrinks repeated %s cutoffs, preserves old content and pauses before another model request', async name => {
+    let manuscript = '已保存的完整原稿。'
+    const write = tool(name, async () => { manuscript = '不应写入的残文'; return { output: '写入' } }, false)
+    const read = tool(name === 'plan_save' ? 'plan_read' : 'chapter_read', async () => ({ output: manuscript }))
+    mocks.tools = [write, read]
+    const cutoff = (id: string) => response('', [{ ...call(id, name, '{"content":"' + '段'.repeat(2000)), incomplete: true }])
+    queue(cutoff('one'), response('', [call('read', read.name)]), cutoff('two'), cutoff('three'))
+    await run('核对并保存本次修改。')
+    expect(manuscript).toBe('已保存的完整原稿。')
+    expect(write.execute).not.toHaveBeenCalled()
+    expect(mocks.chat).toHaveBeenCalledTimes(4)
+    const first = JSON.stringify(mocks.chat.mock.calls[1][0].messages)
+    expect(first).toContain('500字符')
+    expect(first).toContain('非空稿件的整份替换必须一次完整、原子写入')
+    expect(JSON.stringify(mocks.chat.mock.calls[3][0].messages)).toContain('125字符')
+    expect(events().filter(e => e.type === 'tool.result' && e.failureCode === 'TOOL_ARGUMENTS_INCOMPLETE')).toHaveLength(3)
+    expect(events().at(-1)).toMatchObject({ type: 'run.paused' })
+  })
+  it.each([false, true])('re-enters an exhausted saved write window only with a verified author Continue: %s', async author => {
+    const checkpoint = { version: 2, controlPolicy: 'until_completion', origin: 'system_default', runStartedAt: Date.now() - 1000,
+      activeExecutionMs: 100, stagnantBatches: 3, resumeCount: 0, compactionCount: 0, maxTurns: 50, tokenBudget: 16000,
+      writeProgress: 0, writeBaseline: 0, readProgress: 0, readBaseline: 0, progressSignatures: [], writeCutoffs: { plan: 3, chapter: 0 } }
+    const prompt = '追加一节计划。', taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt })
+    mocks.currentOriginal = { prompt, taskSpec }
+    const at = new Date(checkpoint.runStartedAt + 10)
+    const paused: AgentStreamEvent = { type: 'run.paused', runId: 'run', reason: 'model_stalled', seq: 1, ts: at.toISOString() }
+    mocks.runEvents.push({ id: 'write-stop', runId: 'run', seq: 1, type: paused.type, payload: paused, createdAt: at })
+    mocks.update.mockResolvedValueOnce({ taskSpec, currentTurn: 4, startedAt: new Date(checkpoint.runStartedAt),
+      usage: { promptTokens: 100, completionTokens: 5, totalTokens: 105, checkpoint } })
+    const save = tool('plan_save', async () => ({ output: '本节已保存' }), false)
+    mocks.tools = [save]
+    queue(response('', [call('saved', save.name)]), response('本节已保存。'))
+    await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c',
+      mode: 'build', prompt, resume: true, ...(author ? { authorContinue: { eventId: 'write-stop', afterSeq: 1 } } : {}) })
+    expect(save.execute).toHaveBeenCalledTimes(author ? 1 : 0)
+    expect(mocks.chat).toHaveBeenCalledTimes(author ? 2 : 0)
+    expect(events().at(-1)?.type).toBe(author ? 'run.finished' : 'run.paused')
+  })
+  it.each(['plan_save', 'chapter_append'])('resets only after a complete %s section is actually saved and appends each section once', async name => {
+    const paragraphs = ['原先已保存的一段。']
+    const append = tool(name, async (_ctx, value) => {
+      paragraphs.push((value as {content: string}).content)
+      return { output: '本段已保存' }
+    }, false)
+    mocks.tools = [append]
+    const cutoff = (id: string) => response('', [{ ...call(id, name, '{"content":"未完成'), incomplete: true }])
+    const section = (id: string, content: string) => response('', [call(id, name, JSON.stringify(
+      name === 'plan_save' ? { planId: 'p', mode: 'append', content } : { chapterId: 'c', content }))])
+    queue(cutoff('a'), cutoff('b'), section('one', '第一组完整段落。'), cutoff('c'), section('two', '第二组完整段落。'), response('已保存。'))
+    await run('追加这两个小节。')
+    expect(paragraphs).toEqual(['原先已保存的一段。', '第一组完整段落。', '第二组完整段落。'])
+    expect(append.execute).toHaveBeenCalledTimes(2)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
   it('rejects duplicate calls before any running event/card, retaining one complete call/result pair', async () => {
     queue(response('', [call('a')]), response('', [call('b')]), response())
     await run()
@@ -4815,16 +4869,17 @@ describe('author-directed task ending in the real execution loop', () => {
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded', outputSummary: answer })
     expect(events().at(-1)).not.toHaveProperty('nextPrompt')
   })
-  it('completes a plan save without inventing a missing prediction', async () => {
+  it.each(['渡桥计划已保存。', '渡桥计划已保存。要按细纲先写正文，还是先检查人物关系？'])('completes a plan save without another model turn or an invented prediction: %s', async answer => {
     const prompt = '保存渡桥计划。'
     mocks.tools = [tool('plan_save', async () => ({ output: '已保存',
       display: { kind: 'planFile', artifactId: 'saved-plan', title: '渡桥计划', content: '渡桥分成三个场景。' } }), false)]
-    queue(response('', [call('save', 'plan_save')]), response('渡桥计划已保存。'))
+    queue(response('', [call('save', 'plan_save')]), response(answer))
     await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c', mode: 'plan',
       prompt, predictNextPrompt: true })
     expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
     expect(mocks.chat).toHaveBeenCalledTimes(2)
-    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded', outputSummary: '渡桥计划已保存。' })
+    expect(events().filter(event => event.type === 'text.final' && event.text === answer)).toHaveLength(1)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded', outputSummary: answer })
     expect(events().at(-1)).not.toHaveProperty('nextPrompt')
   })
   it.each(['第一卷要写多少章？', '第一卷要写多少章', '第一卷写多少章合适？', '第二卷应该怎么分章？', '这个大纲第一卷要写多少章？', '你好'])(

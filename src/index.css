@@ -1175,7 +1175,7 @@ html[data-studio-resizing='true'] .studio-resizable-panel[data-sidebar-folding='
 .work-agent-compact .agent-conversation-body::before { content: none; }
 .agent-conversation-width { width: 100%; max-width: 952px; min-width: 0; margin-inline: auto; }
 .agent-reading-column { width: 100%; max-width: 48rem; margin-inline: auto; }
-.agent-conversation-scroll { grid-area: 1 / 1; padding: 16px 0 calc(var(--agent-footer-height, 180px) + 16px); scroll-padding-bottom: calc(var(--agent-footer-height, 180px) + 16px); }
+.agent-conversation-scroll { grid-area: 1 / 1; clip-path: inset(0 0 var(--agent-composer-gap, 16px)); padding: 16px 0 calc(var(--agent-footer-height, 180px) + 16px); scroll-padding-bottom: calc(var(--agent-footer-height, 180px) + 16px); }
 .agent-conversation-scroll > .agent-conversation-width { min-height: 100%; padding-inline: 16px; overflow-wrap: anywhere; }
 
 /* With both right panels collapsed, place the column slightly toward the task dock. */
@@ -1528,8 +1528,10 @@ body.autohide-scrollbars .agent-activity-scroll::-webkit-scrollbar-thumb { backg
   .agent-activity-step:enabled:is(:hover, :focus-visible) .agent-activity-label:not(.agent-processing-shimmer) { color: var(--text-primary); }
   html.dark .agent-activity-step:enabled:is(:hover, :focus-visible) .agent-activity-label:not(.agent-processing-shimmer) { color: #fff; }
 }
-.agent-process-region { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 200ms var(--easing-default), opacity 160ms ease; }
+.agent-process-region { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 200ms var(--easing-default), margin-block-end 200ms var(--easing-default), opacity 160ms ease; }
 .agent-process-region[data-agent-process-open='false'] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+/* A collapsed message contributes neither the virtual history placeholder nor its flex gap. */
+.agent-reading-column.agent-process-region[data-agent-process-open='false'] { content-visibility: visible; margin-block-end: -1rem; }
 @keyframes agent-tool-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes agent-tool-phase { from { opacity: 0; transform: translateY(2px) scale(.9); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .agent-tool-enter { animation: agent-tool-enter 180ms ease-out both; }

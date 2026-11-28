@@ -1,3 +1,4 @@
+import { writeBatchFields } from '../write-sections.js'
 import { memorySaveParameters } from '../memory-tool-parameters.js'
 import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
 import { planMetadataPatchSchema } from '../../../../shared/contracts/novel-plans.js'
@@ -104,6 +105,7 @@ export const planSaveTool = defineTool({
     '把创作计划写入作品树「计划」文件夹。连续写多章细纲时默认逐份建写。每章首次调用用本章标题、planKind=detail、parentPlanId、expectedParentPlanHash 和 target 指定的真实章节或全书章号，保存首节并取得本章 planId。后续按完整小节用同一标题和 mode=append 继续追加，核对真实保存回执；查阅前章不会改变当前写入目标。换章时使用下一章的 target 与标题，勿沿用上一章 planId 或版本；回头修订旧计划先用 plan_read 核对，带旧计划的准确标题、planId 和最新版本就地更新。默认 replace 替换全文。新建大纲用 planKind=outline；大纲管主线、阶段、转折、结局，细纲管单章行动、冲突、结果、人物场景、伏笔衔接。父大纲变化后明确核对并提交 expectedParentPlanHash。查看先 plan_read，不重写代替读取，不把计划全文贴在回复里。',
   parameters: z.object({
     ...planMetadataPatchSchema.shape,
+    ...writeBatchFields,
     title: z.string().min(2).max(60).describe('计划标题，如"第六章规划"'),
     content: z.string().min(1).describe('Markdown正文。长计划分完整小节写入，每次建议不超过2000字符且只调用一次plan_save；首次保存首节，后续mode=append追加，不能缩短原目标或把首节说成全文完成。禁止占位文本'),
     mode: z.enum(['replace', 'append']).optional().describe('默认replace替换全文；长计划用append逐节追加，每次等待回执再写下一节'),
@@ -145,7 +147,7 @@ export const planSaveTool = defineTool({
       const wrapped = obj[wrapKey]
       const direct = unwrapWrapped(wrapped)
       if (direct) {
-        obj = { ...direct, planId: obj.planId ?? direct.planId, mode: obj.mode ?? direct.mode, expectedContentHash: obj.expectedContentHash ?? direct.expectedContentHash, ...Object.fromEntries(Object.keys(planMetadataPatchSchema.shape).map(key => [key, obj[key] !== undefined ? obj[key] : direct[key]])) }
+        obj = { ...direct, planId: obj.planId ?? direct.planId, mode: obj.mode ?? direct.mode, expectedContentHash: obj.expectedContentHash ?? direct.expectedContentHash, ...Object.fromEntries([...Object.keys(planMetadataPatchSchema.shape), ...Object.keys(writeBatchFields)].map(key => [key, obj[key] !== undefined ? obj[key] : direct[key]])) }
         break
       }
     }
@@ -168,7 +170,7 @@ export const planSaveTool = defineTool({
         (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
       ) as Record<string, unknown> | undefined
       if (nested && (nested.title !== undefined || nested.content !== undefined)) {
-        obj = { ...nested, planId: obj.planId ?? nested.planId, mode: obj.mode ?? nested.mode, expectedContentHash: obj.expectedContentHash ?? nested.expectedContentHash, ...Object.fromEntries(Object.keys(planMetadataPatchSchema.shape).map(key => [key, obj[key] !== undefined ? obj[key] : nested[key]])) }
+        obj = { ...nested, planId: obj.planId ?? nested.planId, mode: obj.mode ?? nested.mode, expectedContentHash: obj.expectedContentHash ?? nested.expectedContentHash, ...Object.fromEntries([...Object.keys(planMetadataPatchSchema.shape), ...Object.keys(writeBatchFields)].map(key => [key, obj[key] !== undefined ? obj[key] : nested[key]])) }
       }
     }
 
@@ -190,7 +192,7 @@ export const planSaveTool = defineTool({
     // 最后一层保守恢复：根对象里若只有一段明显的长文本，把它视为计划正文；ID、标题与说明不参与。
     if (result.content === undefined) {
       const candidates = Object.entries(result)
-        .filter(([key, value]) => !['title', 'name', 'planTitle', 'planId', 'id', 'reason', 'summary', 'mode', 'expectedContentHash', ...Object.keys(planMetadataPatchSchema.shape)].includes(key) && typeof value === 'string')
+        .filter(([key, value]) => !['title', 'name', 'planTitle', 'planId', 'id', 'reason', 'summary', 'mode', 'expectedContentHash', ...Object.keys(writeBatchFields), ...Object.keys(planMetadataPatchSchema.shape)].includes(key) && typeof value === 'string')
         .map(([, value]) => value as string)
         .filter((value) => value.trim().length >= 20)
         .sort((left, right) => right.length - left.length)

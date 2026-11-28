@@ -4,7 +4,7 @@ import { visibleAgentActivityTitle } from '../../../../../shared/agent-activity-
 import { getAgentToolPresentation, sameAgentToolStage } from '../../../../../shared/agent-tool-presentation.js'
 import type { AgentMessagePart, AgentUIMessage } from '../../../../../shared/contracts/index.js'
 
-export type ActivityCall = Extract<AgentMessagePart, { type: 'tool-call' }>
+export type ActivityCall = Extract<AgentMessagePart, { type: 'tool-call' }> & { partialWrite?: boolean }
 
 export type ActivityGroup = {
   id: string
@@ -17,6 +17,7 @@ export type ActivityGroup = {
   stageStart: number
   childrenByCall: Map<string, ActivityCall[]>
   reportsAfterCall: Map<string, ActivityReport[]>
+  writeSegments?: Map<string, string>
   readLabel?: string
   title?: string
   closed?: boolean
@@ -56,6 +57,7 @@ type ActivityReport = {
   terminal: boolean
   waitForTools: boolean
   followingCallId?: string
+  beforeWriteSegment?: boolean
 }
 
 export type ActivityReportVisibility = { hidden: ReadonlySet<number>; deferred: boolean }
@@ -77,7 +79,7 @@ export function activityReportVisibility(reports: ReadonlyMap<number, ActivityRe
       hidden.add(index)
       continue
     }
-    if (!runActive) continue
+    if (!runActive || report.beforeWriteSegment) continue
     const waitingForAuthor = group.calls.some(call => call.status === 'running' && !call.preparing
       && (call.toolName === 'ask_user' || call.callId === awaitingApprovalCallId || call.importWaiting))
     const pending = report.terminal ? report.waitForTools
@@ -163,6 +165,102 @@ const activityFamilies = new Map([
 ])
 const creationReadLabels = new Set(['核对前文', '查看创作设定', '查看创作资料', '查看作品结构'])
 
+function writeTarget(part: ActivityCall) {
+  if (part.toolName === 'chapter_write' || part.toolName === 'chapter_append') return activityChapterId(part)
+  if (part.toolName !== 'plan_save') return undefined
+  const display = part.display
+  if (display?.kind === 'planFile' || display?.kind === 'planDiff') return display.artifactId
+  const id = (part.args as { planId?: unknown } | null)?.planId
+  return typeof id === 'string' ? id : undefined
+}
+
+function writeBatchId(part: ActivityCall) {
+  if (part.toolName !== 'plan_save' && part.toolName !== 'chapter_write' && part.toolName !== 'chapter_append') return
+  const id = (part.args as { writeBatchId?: unknown } | null)?.writeBatchId
+  return typeof id === 'string' && id.trim() ? id : undefined
+}
+
+function sectionWriteRelation(previous: ActivityCall | undefined, next: ActivityCall) {
+  if (!previous) return
+  const plan = next.toolName === 'plan_save' && previous.toolName === 'plan_save'
+  const chapter = (next.toolName === 'chapter_append' || next.toolName === 'chapter_write')
+    && (previous.toolName === 'chapter_write' || previous.toolName === 'chapter_append')
+  if (!plan && !chapter) return
+  const prevBatch = writeBatchId(previous)
+  const nextBatch = writeBatchId(next)
+  if (!prevBatch && !nextBatch) return
+  if ((previous.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true) return 'different'
+  // A preparation carries neither a batch nor a target. Defer attributing it
+  // to a file until the actual call arrives.
+  if (next.preparing && !nextBatch && prevBatch) return 'unbound'
+  const previousId = writeTarget(previous)
+  const nextId = writeTarget(next)
+  const append = plan ? (next.args as { mode?: unknown } | null)?.mode === 'append' : next.toolName === 'chapter_append'
+  if (append && prevBatch && prevBatch === nextBatch
+    && previousId && (nextId === previousId || !nextId && chapter && next.status === 'running')) return 'continued'
+  return 'different'
+}
+
+/** Build the file view from verified successive snapshots. Never span another
+ * edit or mix proposed chapter changes with already applied changes. */
+function batchWriteDisplay(writes: ActivityCall[]) {
+  let display: ActivityCall['display']
+  for (const call of writes) {
+    if (call.status !== 'success' || !call.display) continue
+    const next = call.display
+    if (display?.kind === 'planFile' && next.kind === 'planDiff' && display.artifactId === next.artifactId && display.content === next.before) {
+      display = { ...display, title: next.title, content: next.after }
+    } else if (display?.kind === 'planDiff' && next.kind === 'planDiff' && display.artifactId === next.artifactId && display.after === next.before) {
+      display = { ...next, before: display.before, beforeTitle: display.beforeTitle }
+    } else if (display?.kind === 'chapterDiff' && next.kind === 'chapterDiff' && display.chapterId === next.chapterId
+      && display.after === next.before && display.appliedDirectly === next.appliedDirectly) {
+      display = { ...next, before: display.before }
+    } else display = next
+  }
+  return display
+}
+
+/** Render an explicitly segmented operation with the ordinary one-call UI.
+ * The store, receipt keys, event order and persisted calls remain authoritative. */
+export function presentWriteBatches(group: ActivityGroup, runActive: boolean): ActivityGroup {
+  const anchors = group.writeSegments
+  if (!anchors) return group
+  const batches = new Map<string, ActivityCall[]>()
+  group.calls.forEach((call, i) => {
+    const anchor = anchors.get(group.callKeys[i])
+    if (!anchor) return
+    const writes = batches.get(anchor)
+    if (writes) writes.push(call)
+    else batches.set(anchor, [call])
+  })
+  const calls: ActivityCall[] = [], callKeys: string[] = []
+  let stageStart = 0
+  let unsettled = group.unsettled
+  group.calls.forEach((call, i) => {
+    const key = group.callKeys[i]
+    if (i === group.stageStart) stageStart = calls.length
+    const anchor = anchors.get(key)
+    if (anchor && anchor !== key) return
+    const writes = batches.get(key)
+    if (writes) {
+      const last = writes.at(-1)!
+      const unresolved = group.unsettled && writes.includes(group.unsettled) ? group.unsettled : undefined
+      const latest = unresolved ?? last
+      const finished = (last.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true
+      const pending = latest.status === 'running' || latest.status === 'success' && !finished
+      const showRunning = pending && runActive && !group.closed && !group.completed
+      const display = showRunning ? undefined : batchWriteDisplay(writes)
+      call = { ...latest, toolName: call.toolName, callId: call.callId, title: call.title,
+        status: showRunning ? 'running' : latest.status, display,
+        partialWrite: Boolean(display && (latest.status !== 'success' || pending && !showRunning)) }
+      if (unresolved || showRunning || call.partialWrite) unsettled = call
+    }
+    callKeys.push(key)
+    calls.push(call)
+  })
+  return { ...group, calls, callKeys, stageStart, unsettled, unfinished: group.unfinished || Boolean(unsettled) }
+}
+
 function canGroup(current: ActivityGroup, next: ActivityCall, afterText: boolean): boolean {
   const first = current.calls[current.stageStart]
   const family = activityFamilies.get(first.toolName)
@@ -217,7 +315,8 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
   let hasPublicReport = false
   let hasActivityTitle = false
   let stageReports: ActivityReport[] = []
-  let previousCall: { messageId: string; group: ActivityGroup; key: string; wasRead: boolean; reports: ActivityReport[] } | undefined
+  let previousCall: { runId: string; messageId: string; group: ActivityGroup; key: string; wasRead: boolean; reports: ActivityReport[] } | undefined
+  let openWrite: { call: ActivityCall; owner: NonNullable<typeof previousCall> } | undefined
   let proposedTitle: string | undefined
 
   for (const { message, scope, parts } of transcript) {
@@ -230,6 +329,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       hasActivityTitle = false
       stageReports = []
       previousCall = undefined
+      openWrite = undefined
       proposedTitle = undefined
     }
     previousScope = scope
@@ -250,6 +350,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
           if (current) current.closed = true
           current = undefined
           previousCall = undefined
+          openWrite = undefined
           proposedTitle = undefined
           stageReports = []
           publicTextSinceAction = false
@@ -268,7 +369,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
               group: current, terminal, waitForTools: terminal && executingScopes.has(scope) }
             reports.set(textIndex, report)
             reportsByMessage.set(message.id, reports)
-            if (terminal) current.closed = true
+            if (terminal) { current.closed = true; openWrite = undefined }
             else {
               stageReports.push(report)
               if (previousCall?.group === current) previousCall.reports.push(report)
@@ -303,13 +404,27 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       }
 
       const nextStage = getAgentToolPresentation(part.toolName)
+      const batch = openWrite?.owner.runId === sourceRunId ? openWrite : undefined
+      const relation = batch ? sectionWriteRelation(batch.call, part)
+        : current && !current.closed && previousCall?.runId === sourceRunId ? sectionWriteRelation(current.calls.at(-1), part) : undefined
+      if (relation === 'unbound') continue
+      if (batch && relation === 'continued' && current !== batch.owner.group) {
+        // A version check between chunks stays a separate read. The next
+        // explicit append updates the original file operation in place.
+        if (current) current.closed = true
+        current = batch.owner.group
+        current.closed = false
+        previousCall = batch.owner
+      }
+      const leavingBatch = batch && current === batch.owner.group && relation !== 'continued'
+      if (batch && relation !== 'continued' && nextStage.phase !== 'read') batch.owner.group.closed = true
       const changesStage = current && (publicTextSinceAction || previousCall?.messageId !== message.id && ['save', 'write', 'revise'].includes(nextStage.phase))
         && !sameAgentToolStage(getAgentToolPresentation(current.calls[current.stageStart].toolName), nextStage)
       // A batch has a specific check and coverage headline. A neighboring
       // check or edit must not replace it, even under one authored activity title.
       const separatesReviewBatch = part.toolName === 'chapter_review_batch' || current?.calls.at(-1)?.toolName === 'chapter_review_batch'
-      const title = proposedTitle ?? (changesStage || separatesReviewBatch ? undefined : current?.title)
-      const separate = title ? title !== current?.title : current && (changesStage || !canGroup(current, part, publicTextSinceAction))
+      const title = relation === 'continued' ? current?.title : proposedTitle ?? (changesStage || separatesReviewBatch ? undefined : current?.title)
+      const separate = relation !== 'continued' && (title ? title !== current?.title : current && (changesStage || !canGroup(current, part, publicTextSinceAction)))
       if (!part.preparing && current?.title && !current.closed && !separate && nextStage.phase === 'read'
         && previousCall?.group === current && previousCall.wasRead && previousCall.reports.length) {
         for (const report of previousCall.reports) report.followingCallId = part.callId
@@ -317,8 +432,8 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       }
       // A new stage without a report changes the existing row. Earlier receipts
       // stay in its details. Old untitled, silent transcripts keep their groups.
-      if (!current || current.closed || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)) {
-        if (current) current.closed = true
+      if (!current || current.closed || leavingBatch || relation === 'different' || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)) {
+        if (current && !(leavingBatch && nextStage.phase === 'read')) current.closed = true
         current = { id: JSON.stringify([message.id, part.callId]), runId: message.runId, messageId: message.id,
           firstCallId: part.callId, calls: [], callKeys: [], receiptKeys: [], stageStart: 0, childrenByCall: new Map(), reportsAfterCall: new Map(), ...(title ? { title } : {}) }
         groups.push({ group: current, scope })
@@ -332,6 +447,14 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       proposedTitle = undefined
       publicTextSinceAction = false
       const group = current
+      if (writeBatchId(part)) {
+        group.writeSegments ??= new Map()
+        if (relation === 'continued' && previousCall?.group === group) {
+          group.writeSegments.set(identity, group.writeSegments.get(previousCall.key) ?? previousCall.key)
+          for (const report of stageReports) report.beforeWriteSegment = true
+          stageReports = []
+        } else group.writeSegments.set(identity, identity)
+      }
       const first = group.calls[group.stageStart]
       if (!group.title && first) {
         const next = getAgentToolPresentation(part.toolName)
@@ -350,7 +473,11 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       group.calls.push(part)
       group.callKeys.push(identity)
       group.receiptKeys.push(JSON.stringify([message.id, null, part.callId]))
-      if (!part.preparing) previousCall = { messageId: message.id, group, key: identity, wasRead: nextStage.phase === 'read', reports: [] }
+      if (!part.preparing) {
+        previousCall = { runId: sourceRunId, messageId: message.id, group, key: identity, wasRead: nextStage.phase === 'read', reports: [] }
+        if (nextStage.phase !== 'read') openWrite = writeBatchId(part) && (part.args as { writeBatchFinal?: unknown })?.writeBatchFinal !== true
+          ? { call: part, owner: previousCall } : undefined
+      }
       messageGroups.set(part.callId, group)
     }
   }

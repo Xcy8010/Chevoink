@@ -60,6 +60,19 @@ it('retains cover asset references from single and batched question events', () 
   }
 })
 
+it('keeps the current reveal when a final confirms its delta and never restarts settled ink', () => {
+  start()
+  event({ type: 'text.delta', messageId: 'answer', delta: answer })
+  const final = { type: 'text.final', messageId: 'answer', text: answer } as const
+  event(final)
+  expect(useAgentStore.getState().textRevealTargets.answer).toBe(answer)
+  useAgentStore.getState().finishTextReveal('answer', answer)
+  event(final)
+  expect(useAgentStore.getState().textRevealTargets).toEqual({})
+  event({ ...final, text: answer + '补充一句。' })
+  expect(useAgentStore.getState().textRevealTargets.answer).toBe(answer + '补充一句。')
+})
+
 it('keeps saved setup progress and tool results ahead of the terminal recap on live delivery and replay', () => {
   start()
   const progress = '先确认故事方向。'

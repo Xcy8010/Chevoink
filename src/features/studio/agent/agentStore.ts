@@ -1452,7 +1452,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           // A tool-only turn may have no rendered assistant row to finish a
           // reveal. An empty final must also clear any prior partial reveal.
           const visible = Boolean(text.trim())
-          const animateText = visible && state.motionAfterSeq !== null && event.seq > state.motionAfterSeq
+          const animateText = visible && revealedText !== previousText && state.motionAfterSeq !== null && event.seq > state.motionAfterSeq
           const revealTargets = animateText || (!visible && event.messageId in state.textRevealTargets) ? { ...state.textRevealTargets } : undefined
           if (revealTargets) {
             if (animateText) revealTargets[event.messageId] = revealedText

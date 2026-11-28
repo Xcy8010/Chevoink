@@ -2,21 +2,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
 import { advanceDurableToolStagnation } from '../../api/lib/agent/runtime-continuation.js'
 import { DataAccessError } from '../../api/lib/prisma.js'
-import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
+import { formatDurableToolObservation, runtimeJson } from '../../api/lib/agent/runtime-common.js'
+import { incompleteWriteGuidance } from '../../api/lib/agent/write-sections.js'
 import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import type { executionSnapshotSchema } from '../../api/lib/agent/runtime-state.js'
 
 type Snapshot = z.infer<typeof executionSnapshotSchema>
 type Frame = { revision: number; snapshotHash: string; previousHash: string | null; state: Snapshot }
-type Event = { taskRootId: string; eventKey: string; type: string; payload: Record<string, unknown> }
+type Event = { taskRootId: string; runId: string; eventKey: string; type: string; payload: Record<string, unknown> }
 const mocks = vi.hoisted(() => ({ frames: new Map<number, Frame>(), current: 0, events: [] as Event[], progress: '0',
   denied: null as Error | null, budget: vi.fn(), children: [] as unknown[] }))
 vi.mock('../../api/lib/agent/runtime-lease.js', () => ({ withManuscriptRunLease: vi.fn(async (_token, work) => work({
-  agentExecutionOutbox: { findFirst: async () => mocks.events.at(-1) ?? null, create: async ({ data }: { data: Event }) => { mocks.events.push(data); return data } },
+  agentExecutionOutbox: { findFirst: async ({ where }: { where: { type: string; runId?: string } }) =>
+    [...mocks.events].reverse().find(event => event.type === where.type && (!where.runId || event.runId === where.runId)) ?? null,
+    create: async ({ data }: { data: Event }) => { mocks.events.push(data); return data } },
   agentChildExecutionGrant: { findMany: async () => mocks.children },
 })) }))
 vi.mock('../../api/lib/agent/runtime-budget.js', () => ({ assertProviderBudget: mocks.budget }))
-vi.mock('../../api/lib/agent/runtime-evidence.js', () => ({ collectDurableToolEvidence: vi.fn(async () => ({ progressSequence: mocks.progress })) }))
+vi.mock('../../api/lib/agent/runtime-evidence.js', () => ({ collectDurableToolEvidence: vi.fn(async () => ({ progressSequence: mocks.progress, effects: [] })) }))
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({
   readExecutionStateInTransaction: vi.fn(async () => ({ frame: mocks.frames.get(mocks.current) })),
   readExecutionFrame: vi.fn(async (_tx, _root, revision: number) => mocks.frames.get(revision)),
@@ -46,6 +49,33 @@ beforeEach(() => {
   mocks.budget.mockReset(); mocks.budget.mockImplementation(async () => { if (mocks.denied) throw mocks.denied })
 })
 describe('native repeated observations preserve progress truth without a task-stop count', () => {
+  it('pauses only a repeatedly truncated writer after observed failures, counting a batch once and preserving reads', async () => {
+    function cutoff(index: number, repeated: boolean) {
+      const source = observedBatch(index)
+      const calls = ['a', 'b'].map(id => ({ id: id + index, name: 'chapter_append', arguments: 'x'.repeat(1700), incomplete: true }))
+      source.state.messages = [{ role: 'assistant', content: null, toolCalls: calls }, ...calls.map(call => ({
+        role: 'tool' as const, toolCallId: call.id,
+        content: formatDurableToolObservation(call.name, incompleteWriteGuidance(call.name, call.arguments.length, repeated)!),
+      }))]
+      source.snapshotHash = runtimeJson(source.state).hash
+    }
+    cutoff(1, false)
+    expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    observedBatch(2)
+    expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    cutoff(3, true)
+    expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    cutoff(4, true)
+    expect(await advanceDurableToolStagnation(lease)).toMatchObject({ kind: 'needs_attention', reason: expect.stringContaining('章节') })
+    expect(await advanceDurableToolStagnation(lease)).toMatchObject({ kind: 'needs_attention' })
+    const resumed = { ...lease, runId: 'resumed' }
+    expect(await advanceDurableToolStagnation(resumed)).toMatchObject({ kind: 'needs_attention' })
+    mocks.events.push({ taskRootId: lease.taskRootId, runId: resumed.runId, eventKey: 'resume:pause', type: 'run.resume.queued', payload: {} })
+    expect(await advanceDurableToolStagnation(resumed)).toBeNull()
+    cutoff(5, false)
+    expect(await advanceDurableToolStagnation(resumed)).toBeNull()
+    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 1 })
+  })
   it('records ten actual unchanged batches and replays each once without attention or counter reset', async () => {
     for (let index = 1; index <= 10; index++) {
       const source = observedBatch(index), original = runtimeJson(source).hash

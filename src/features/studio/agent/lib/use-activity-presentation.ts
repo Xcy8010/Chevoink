@@ -16,15 +16,24 @@ export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], a
   const previous = useRef<{ message?: T; turn?: number }>({})
   const tail = messages.at(-1)
   const prior = previous.current.message
-  const preview = prior?.parts.at(-1)
-  const hold = Boolean(activeRunId && tail && prior && previous.current.turn === turn && prior.id === tail.id
+  // The stream ends all proposed calls together. The transcript projects
+  // these adjacent preparations into one row even when several were proposed.
+  const removed = useMemo(() => prior && tail && prior.parts.length > tail.parts.length
+    ? prior.parts.slice(tail.parts.length) : undefined, [prior, tail])
+  const hold = activeRunId && tail && prior && previous.current.turn === turn && prior.id === tail.id
     && (tail.runTiming?.sourceRunId ?? tail.runId) === activeRunId
-    && preview?.type === 'tool-call' && preview.preparing && prior.parts.length === tail.parts.length + 1
-    && prior.parts.slice(0, -1).every((part, index) => part === tail.parts[index]))
+    && removed?.every(part => part.type === 'tool-call' && part.preparing && !part.subagentCallId)
+    && tail.parts.every((part, index) => {
+      const earlier = prior.parts[index]
+      // text.final replaces the prose object even when it confirms the last delta.
+      return part === earlier || (part.type === 'text' && earlier.type === 'text' && part.afterTools === earlier.afterTools)
+    })
   useLayoutEffect(() => {
     if (!hold) previous.current = { message: tail, turn }
   }, [hold, tail, turn])
-  return useMemo(() => hold && prior ? [...messages.slice(0, -1), prior] : messages, [hold, prior, messages])
+  return useMemo(() => hold && removed
+    ? [...messages.slice(0, -1), { ...tail, parts: [...tail.parts, ...removed] }]
+    : messages, [hold, removed, tail, messages])
 }
 
 /** Present one live report or activity label at a time. The underlying stream,
@@ -74,7 +83,13 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
     if (!liveReceipts?.size) setPlayed(previous => Object.keys(previous).length ? {} : previous)
   }, [liveReceipts])
 
+  const previousProse = useRef<{ shown: Map<string, string>; groups: Set<string>; waiting?: string }>({ shown: new Map(), groups: new Set() })
+  const [paintedProse, setPaintedProse] = useState<string>()
   const frame = useMemo(() => {
+    const shownProse = new Map<string, string>()
+    const shownGroups = new Set<string>()
+    let waitingForPaint: string | undefined
+    let precedingProse: { id: string; text: string; run?: string | null } | undefined
     const passed = new Set<string>()
     let lastVisibleGroup: string | undefined
     let owner: Omit<ActivityMotion, 'settle'> | undefined
@@ -98,12 +113,34 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           const group = complete.byMessage.get(message.id)?.get(part.callId)
           if (!group || (part.preparing && run !== activeRunId)) continue
           if (owner && owner.groupId !== group.id) { end = index; clipped = true; break }
+          shownGroups.add(group.id)
           if (lastVisibleGroup && lastVisibleGroup !== group.id) passed.add(lastVisibleGroup)
           lastVisibleGroup = group.id
-          if (owner || !liveReceipts?.size || !group.receiptKeys.some(key => liveReceipts.has(key))) continue
+          if (owner) continue
+          // A later append updates the existing row. Admit its motion at its
+          // own transcript position, after any report between the two writes.
+          if (group.writeSegments?.has(group.callKeys.at(-1)!) && group.receiptKeys.at(-1) !== JSON.stringify([message.id, null, part.callId])) continue
+          const liveReceipt = liveReceipts?.size && group.receiptKeys.some(key => liveReceipts.has(key))
+          const runningIcon = liveReceipts !== undefined && run === activeRunId && part.status === 'running'
+          if (!liveReceipt && !runningIcon) { precedingProse = undefined; continue }
           const latest = group.calls.at(-1)!
           const ticket = JSON.stringify([group.receiptKeys.at(-1), latest.preparing, latest.status, group.unsettled?.callId])
-          if (played[group.id] !== ticket && played[group.id] !== '*') owner = { groupId: group.id, messageId: group.messageId, ticket }
+          const playReceipt = liveReceipt && played[group.id] !== ticket && played[group.id] !== '*'
+          // Historical prose has no glyph callbacks. An already running tool
+          // can still animate its icon even if its receipt predates the replay cursor.
+          if (!previousProse.current.groups.has(group.id) && (playReceipt || runningIcon) &&
+            precedingProse && precedingProse.run === run && !targets?.[precedingProse.id]) {
+            const key = JSON.stringify([run, precedingProse.id, group.id, precedingProse.text])
+            if (paintedProse !== key && (previousProse.current.waiting === key || previousProse.current.shown.get(precedingProse.id) !== precedingProse.text)) {
+              waitingForPaint = key
+              shownGroups.delete(group.id)
+              end = index
+              clipped = true
+              break
+            }
+          }
+          if (playReceipt) owner = { groupId: group.id, messageId: group.messageId, ticket }
+          precedingProse = undefined
         } else if (part.type === 'text') {
           const [projected] = projectAgentAuthorParts([part])
           if (projected?.type !== 'text' || visibility?.hidden.has(ordinal++)) continue
@@ -111,6 +148,8 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           if (lastVisibleGroup) passed.add(lastVisibleGroup)
           lastVisibleGroup = undefined
           visible += projected.text
+          shownProse.set(message.id, visible)
+          precedingProse = { id: message.id, text: visible, run }
           if (targets && message.id in targets && !settled[message.id]?.startsWith(visible)) owner = { messageId: message.id, text: visible }
         }
       }
@@ -121,8 +160,28 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
       if (end === message.parts.length) shown.push(message)
       else if (end) shown.push({ ...message, parts: message.parts.slice(0, end) })
     }
-    return { shown: clipped ? shown : messages, passed, owner }
-  }, [messages, targets, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds])
+    return { shown: clipped ? shown : messages, passed, owner, shownProse, shownGroups, waitingForPaint }
+  }, [messages, targets, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds, paintedProse])
+  useLayoutEffect(() => {
+    previousProse.current = { shown: frame.shownProse, groups: frame.shownGroups, waiting: frame.waitingForPaint }
+  }, [frame])
+  useLayoutEffect(() => {
+    const key = frame.waitingForPaint
+    if (!key) return
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const skip = () => {
+      if (document.visibilityState === 'hidden' || media?.matches) setPaintedProse(key)
+    }
+    skip()
+    document.addEventListener('visibilitychange', skip)
+    media?.addEventListener('change', skip)
+    let next = requestAnimationFrame(() => { next = requestAnimationFrame(() => setPaintedProse(key)) })
+    return () => {
+      cancelAnimationFrame(next)
+      document.removeEventListener('visibilitychange', skip)
+      media?.removeEventListener('change', skip)
+    }
+  }, [frame.waitingForPaint])
   useLayoutEffect(() => {
     const { owner } = frame
     reading.current = owner?.text && owner.messageId

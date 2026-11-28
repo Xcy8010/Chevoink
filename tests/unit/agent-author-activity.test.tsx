@@ -552,6 +552,61 @@ it('upgrades one focused disclosure from preparation to persisted write, without
   expect(view.container.textContent).not.toMatch(/RAW_THOUGHT_ONLY|RAW_PARAMETER_ONLY|internal-chapter-id|已允许|INTERNAL_FAILURE_CODE|r5/)
 })
 
+it('retains the painted preparation and current prose through the tombstone, final and admission', () => {
+  const text = { type: 'text', text: '最后保存细纲。' } as const
+  const prep = call('save-plan', 'plan_save', { preparing: true, status: 'running' })
+  const frame = (...parts: AgentMessagePart[]) => <Transcript active="r" messages={[message('save', parts)]} />
+  const view = render(frame(text, prep))
+  const row = screen.getByRole('button', { name: /正在准备/ })
+  row.focus()
+  view.rerender(frame(text))
+  view.rerender(frame({ ...text }))
+  expect(screen.getByRole('button', { name: /正在准备/ })).toBe(row)
+  const corrected = { ...text, text: '最后保存第二版细纲。' }
+  view.rerender(frame(corrected))
+  expect(screen.getByText(corrected.text)).toBeTruthy()
+  expect(screen.getByRole('button', { name: /正在准备/ })).toBe(row)
+  view.rerender(frame(corrected, { ...prep, preparing: false }))
+  expect(screen.getByRole('button', { name: '正在写入创作计划' })).toBe(row)
+  expect(document.activeElement).toBe(row)
+})
+
+it('inks a changed working label in place and keeps its animation across parameter-only updates', () => {
+  const receipt = new Set([JSON.stringify(['work', null, 'save'])])
+  const renderStatus = (title: string, progressChars: number) =>
+    <Transcript active="r" liveToolReceiptIds={receipt} messages={[message('work', [
+      { type: 'activity-title', title }, call('save', 'plan_save', { status: 'running', progressChars }),
+    ])]} />
+  const view = render(renderStatus('撰写章节摘要', 40))
+  const row = screen.getByRole('button', { name: '正在撰写章节摘要' })
+  view.rerender(renderStatus('整理创作计划', 80))
+  expect(screen.getByRole('button', { name: '正在整理创作计划' })).toBe(row)
+  const ink = row.querySelector<HTMLElement>('[data-activity-ink]')
+  expect(ink?.textContent).toBe('正在整理创作计划')
+  expect(ink?.style.animationDuration).toBe('746ms')
+  view.rerender(renderStatus('整理创作计划', 120))
+  expect(row.querySelector('[data-activity-ink]')).toBe(ink)
+})
+
+it('keeps the visible progress row when a single event retires several parameter streams', () => {
+  const report = { type: 'text', text: '继续保存细纲。' } as const
+  const save = call('save', 'plan_save', { preparing: true, status: 'running' })
+  const read = call('read', 'chapter_read', { preparing: true, status: 'running' })
+  const frame = (...parts: AgentMessagePart[]) => <Transcript active="r" messages={[message('work', [report, ...parts])]} />
+  const view = render(frame(save))
+  const row = screen.getByRole('button', { name: /正在准备/ })
+  row.focus()
+  view.rerender(frame({ ...save, progressChars: 900 }, read))
+  expect(screen.getByRole('button', { name: /正在准备/ })).toBe(row)
+  view.rerender(frame())
+  expect(screen.getByRole('button', { name: /正在准备/ })).toBe(row)
+  view.rerender(frame({ ...save, preparing: false }))
+  expect(screen.getByRole('button', { name: '正在写入创作计划' })).toBe(row)
+  expect(document.activeElement).toBe(row)
+  view.rerender(<Transcript messages={[message('work', [report])]} />)
+  expect(view.container.querySelector('.agent-activity-step')).toBeNull()
+})
+
 it('preserves the live disclosure across separate preparation, execution and author report events', () => {
   vi.useFakeTimers()
   const store = useAgentStore.getState()
@@ -636,7 +691,7 @@ it('preserves only the latest terminal status in the headline and the failed att
   expect(view.container.querySelectorAll('[data-author-activity]')).toHaveLength(1)
 })
 
-it('groups a 49-call timeline through replay, preserving author-facing paragraphs and every receipt in details', () => {
+it('keeps all 49 independent receipts through replay even when they modify the same chapter', () => {
   const actions = [
     ...Array.from({ length: 12 }, (_, i) => call(`read-${i}`, i < 6 ? 'chapter_read' : 'project_search')),
     ...Array.from({ length: 12 }, (_, i) => saved(`write-${i}`)),
@@ -661,6 +716,11 @@ it('groups a 49-call timeline through replay, preserving author-facing paragraph
   expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(0)
   view.container.querySelectorAll('[data-author-activity] > button').forEach(button => fireEvent.click(button))
   expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(49)
+  expect(view.container.querySelectorAll('[data-activity-tool="chapter_write"]')).toHaveLength(12)
+  expect(view.container.querySelector('[data-activity-write-progress]')).toBeNull()
+  const projection = projectActivityGroups(replayed)
+  const projectedGroups = new Set([...projection.byMessage.values()].flatMap(groups => [...groups.values()]))
+  expect([...projectedGroups].flatMap(group => group.calls.map(call => call.callId))).toEqual(actions.map(call => call.callId))
   expect(view.container.textContent).not.toMatch(/RAW_THOUGHT_ONLY|RAW_PARAMETER_ONLY|internal-chapter-id|已允许|INTERNAL_FAILURE_CODE/)
 })
 
@@ -872,6 +932,18 @@ it('releases the preview slot when the withdrawn tool never starts', () => {
   expect(view.container.querySelector('.agent-activity-step')).toBe(row)
   view.rerender(<Transcript messages={[message('first', [])]} />)
   expect(view.container.querySelector('.agent-activity-step')).toBeNull()
+})
+
+it.each([true, false])('paints restored prose before the tool icon, including across the replay cursor (new receipt %s)', newReceipt => {
+  vi.useFakeTimers()
+  const prose = { type: 'text', text: '已核对合成场景。' } as const
+  const save = call('save', 'plan_save', { status: 'running' })
+  const live = new Set(newReceipt ? [JSON.stringify(['next', null, 'save'])] : [])
+  const view = render(<Transcript active="r" messages={[message('next', [prose, save])]} liveToolReceiptIds={live} />)
+  expect(view.container.querySelector('p')?.textContent).toBe(prose.text)
+  expect(view.container.querySelector('.agent-activity-step')).toBeNull()
+  act(() => vi.advanceTimersByTime(40))
+  expect(screen.getByRole('button', { name: '正在写入创作计划' })).toBeTruthy()
 })
 
 it('keeps a visible later tool mounted when an earlier live receipt finishes', () => {
@@ -1155,6 +1227,58 @@ it('keeps different chapter batch checks openable under their own headlines even
   render(<Transcript active="r" messages={[message('batch-checks', [activity, review('continuity'), review('quality')])]} />)
   expect(screen.getByRole('button', { name: '第 4–5 章 · 章节衔接复查完成' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '第 4–5 章 · 行文自然度复查完成' }).querySelector('.agent-processing-shimmer')).toBeNull()
+})
+
+it.each(['plan', 'chapter'] as const)('shows one file tool for three %s sections both expanded and restored', kind => {
+  const initial = kind === 'plan' ? 'plan_save' : 'chapter_write'
+  const append = kind === 'plan' ? 'plan_save' : 'chapter_append'
+  const args = { writeBatchId: 'long-write', ...(kind === 'plan' ? { planId: 'target', mode: 'append' } : { chapterId: 'target' }) }
+  const diff = (before: string, after: string): ActivityCall['display'] => kind === 'plan'
+    ? { kind: 'planDiff', artifactId: 'target', title: '计划', beforeTitle: '计划', before, after }
+    : { kind: 'chapterDiff', chapterId: 'target', chapterTitle: '章节', before, after, appliedDirectly: true }
+  const first = call('one', initial, { args: kind === 'plan' ? { writeBatchId: 'long-write' } : args, display: kind === 'plan'
+    ? { kind: 'planFile', artifactId: 'target', title: '计划', content: '第一段' } : diff('', '第一段') })
+  const report = { type: 'text', text: '第一段已完成，接着写下一段。' } as const
+  const remaining = [message('two', [report, call('two', append, { args, display: diff('第一段', '第一段第二段') })]),
+    message('three', [call('three', append, { args: { ...args, writeBatchFinal: true }, display: diff('第一段第二段', '第一段第二段第三段') })])]
+  const start = message('one', [first])
+  const view = render(<Transcript messages={[start]} active="r" />)
+  const row = view.container.querySelector('.agent-activity-step')!
+  fireEvent.click(row)
+  view.rerender(<Transcript messages={[start, ...remaining]} active="r" />)
+  const assertThree = () => {
+    expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)
+    expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+    expect(screen.getByText(report.text)).toBeTruthy()
+    expect(row.textContent).not.toMatch(/批|分段/)
+  }
+  expect(view.container.querySelector('.agent-activity-step')).toBe(row)
+  assertThree()
+  view.unmount()
+  const restored = render(<Transcript messages={structuredClone([start, ...remaining])} />)
+  fireEvent.click(restored.container.querySelector('.agent-activity-step')!)
+  expect(restored.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)
+  expect(restored.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+  const single = render(<Transcript messages={[message('single', [call('ordinary', initial, { args: {}, display: kind === 'plan'
+    ? { kind: 'planFile', artifactId: 'target', title: '计划', content: '第一段第二段第三段' } : diff('', '第一段第二段第三段') })])]} />)
+  fireEvent.click(single.container.querySelector('.agent-activity-step')!)
+  expect(restored.container.querySelector('[data-author-activity]')?.textContent).toBe(single.container.querySelector('[data-author-activity]')?.textContent)
+  single.unmount()
+  const read = message('verify', [call('verify', kind === 'plan' ? 'plan_read' : 'chapter_read', { args })])
+  restored.rerender(<Transcript messages={[start, read, ...remaining]} />)
+  expect(restored.container.querySelectorAll('.agent-activity-step')).toHaveLength(2)
+  expect(restored.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+  expect(restored.container.querySelector('[data-activity-tool]')?.getAttribute('data-activity-tool')).toBe(initial)
+  const failed = message('three', [call('three', append, { args, status: 'failed' })])
+  restored.rerender(<Transcript messages={[start, remaining[0], failed]} />)
+  const entries = restored.container.querySelectorAll('[data-activity-tool]')
+  expect(entries).toHaveLength(1)
+  expect(entries[0].textContent).toContain('已保留部分内容，写入未完成')
+  const otherTarget = kind === 'plan' ? { planId: 'other' } : { chapterId: 'other' }
+  for (const otherArgs of [{ ...args, ...otherTarget }, { ...args, writeBatchId: undefined }, { ...args, writeBatchId: 'separate-work' }]) {
+    restored.rerender(<Transcript messages={[start, ...remaining, message('other', [call('four', append, { args: otherArgs })])]} />)
+    expect(restored.container.querySelectorAll('.agent-activity-step')).toHaveLength(2)
+  }
 })
 
 it('uses completion labels for saved actions while keeping all grouped receipts available', () => {

@@ -175,7 +175,7 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   expect(screen.queryByRole('button', { name: '补全建议：另一任务的建议' })).toBeNull()
 })
 
-it('offers the next instruction on the completion event without waiting for a history response', () => {
+it.each([false, true])('offers the next instruction after visible text settles, independent of history (live reply: %s)', async liveReply => {
   const sessionId = 'completion-session', runId = 'cover-turn', novelId = 'book'
   const runStreams: EventTarget[] = []
   vi.stubGlobal('EventSource', class extends EventTarget {
@@ -187,7 +187,7 @@ it('offers the next instruction on the completion event without waiting for a hi
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
   client.setQueryData(['agent', 'model-assignments', 'novel:' + novelId], { effective: {} })
   client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
-  restoreActiveRunHistory([], runId, sessionId)
+  restoreActiveRunHistory([], runId, sessionId, null, null, 0)
   render(<QueryClientProvider client={client}><ToastProvider>
     <AgentPanel novelId={novelId} novelName="合成作品" sessionId={sessionId} voiceScopeKey={sessionId} ensureSession={async () => sessionId} />
   </ToastProvider></QueryClientProvider>)
@@ -195,11 +195,29 @@ it('offers the next instruction on the completion event without waiting for a hi
   const option = () => screen.queryByRole('button', { name: '补全建议：' + nextPrompt })
   expect(option()).toBeNull()
   expect(runStreams).toHaveLength(1)
+  if (liveReply) {
+    const apply = useAgentStore.getState().applyEvent
+    const base = { ts: new Date().toISOString(), messageId: 'final', runId }
+    act(() => {
+      apply({ ...base, type: 'message.start', role: 'assistant', seq: 1 })
+      apply({ ...base, type: 'text.final', asReasoning: false, text: '合成细纲已保存。'.repeat(4), seq: 2 })
+    })
+  }
   act(() => { runStreams[0].dispatchEvent(new MessageEvent('run.finished', { data: JSON.stringify({
-    type: 'run.finished', runId, seq: 1, ts: new Date().toISOString(), status: 'succeeded',
+    type: 'run.finished', runId, seq: 3, ts: new Date().toISOString(), status: 'succeeded',
     usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, artifacts: [], nextPrompt,
   }) })) })
   expect(useAgentStore.getState().nextPrompt).toEqual({ runId, text: nextPrompt })
+  if (liveReply) {
+    expect(useAgentStore.getState().textRevealTargets.final).toBeTruthy()
+    expect(option()).toBeNull()
+    expect(document.querySelector('[data-task-header]')?.textContent).toContain('回复中')
+    expect(screen.queryByRole('button', { name: '复制回复' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Agent 提示词' }).getAttribute('contenteditable')).toBe('true')
+    await waitFor(() => expect(option()).toBeTruthy(), { timeout: 3000 })
+    expect(document.querySelector('[data-task-header]')?.textContent).toContain('已完成')
+    expect(screen.getByRole('button', { name: '复制回复' })).toBeTruthy()
+  }
   expect(option()).toBeTruthy()
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/next-prompt'))).toBe(false)
 })

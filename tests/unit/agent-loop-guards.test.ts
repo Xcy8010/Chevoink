@@ -253,7 +253,7 @@ describe('same-state admission and continuation', () => {
       expect(promisesFurtherAction(text), text).toBe(false)
     }
     for (const text of ['下一步建议完善封面，我现在先修订正文。', '第一章已完成，接下来我会检查第二章。', '建议稍后再看，我马上写入正文。',
-      '我现在先检查第二章，需要我再写第三章吗？']) {
+      '我现在先检查第二章，需要我再写第三章吗？', '我会先检查第一卷，要先写正文，还是先补齐细纲？']) {
       expect(promisesFurtherAction(text), text).toBe(true)
     }
   })
