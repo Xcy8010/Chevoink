@@ -286,6 +286,7 @@ type AgentStoreState = {
   skillRoute: AgentSkillRouteState | null
   /** 正文已定稿（text.final 已到达）的消息 id：定稿后正文尾部不再画流式光标，
       避免等作者答题/审批或工具执行期间光标在已完成正文后常闪 */
+  openReportIds: string[]
   finalizedTextIds: string[]
   /** Cosmetic live reveal only; received text/run status remain authoritative. */
   textRevealTargets: Record<string, string>
@@ -712,6 +713,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   composerSubagent: null,
   skillRoute: null,
   finalizedTextIds: [],
+  openReportIds: [],
   textRevealTargets: {},
   motionAfterSeq: null,
   trackLocalRequestTiming: false,
@@ -790,6 +792,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       // 新一轮重新路由技能：上一轮的技能标识不能留到本轮
       skillRoute: null,
       finalizedTextIds: [],
+      openReportIds: [],
       textRevealTargets: {},
       motionAfterSeq: 0,
       trackLocalRequestTiming: true,
@@ -833,6 +836,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       return ({
       messages,
+      openReportIds: [],
       textRevealTargets: {},
       motionAfterSeq: typeof motionBoundary === 'number' ? motionBoundary : motionBoundary?.historyThrough ?? null,
       trackLocalRequestTiming: typeof motionBoundary === 'number',
@@ -1011,6 +1015,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       toolNavigationRequest: null,
       skillRoute: null,
       finalizedTextIds: [],
+      openReportIds: [],
       textRevealTargets: {},
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
@@ -1401,6 +1406,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             ...(event.runId === state.runId && delta.trim() ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+            ...(delta && !state.openReportIds.includes(event.messageId) ? { openReportIds: [...state.openReportIds, event.messageId] } : {}),
             ...(delta ? { messages, ...(state.motionAfterSeq !== null && event.seq > state.motionAfterSeq
               ? { textRevealTargets: { ...state.textRevealTargets, [event.messageId]: text } } : {}) } : {}),
           }
@@ -1456,6 +1462,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ...base,
             ...(visible && revealedText !== previousText ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
             ...(revealTargets ? { textRevealTargets: revealTargets } : {}),
+            ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             finalizedTextIds: state.finalizedTextIds.includes(event.messageId)
               ? state.finalizedTextIds : [...state.finalizedTextIds, event.messageId],
             messages,
@@ -1496,6 +1503,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ...(!isSubagentInternal && (!priorCall || priorCall.type === 'tool-call' && priorCall.preparing)
               ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
             // 进入工具执行即证明该消息正文流已结束：登记定稿，text.final 因断线重连等丢失时光标也不残留
+            ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             ...(state.finalizedTextIds.includes(event.messageId) ? {} : { finalizedTextIds: [...state.finalizedTextIds, event.messageId] }),
             ...(question ? { phase: 'awaiting_input' as const, pendingQuestion: question } : {}),
             ...(event.importWaiting ? { phase: 'awaiting_input' as const } : {}),
@@ -1658,6 +1666,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
               ? { planFolderWriteReceipts: new Set([...state.planFolderWriteReceipts, planReceipt]) } : {}),
             ...(!event.subagentCallId && visibleResultChanged ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
             // 工具结果到达同样证明正文流早已结束：兜底登记定稿，确保光标不残留
+            ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             ...(state.finalizedTextIds.includes(event.messageId) ? {} : { finalizedTextIds: [...state.finalizedTextIds, event.messageId] }),
             ...(clearQuestion ? { phase: 'running' as const, pendingQuestion: null, ...withoutActiveSessionSignal(state) } : {}),
             ...(clearImport ? { phase: 'running' as const, ...withoutActiveSessionSignal(state) } : {}),
@@ -1713,6 +1722,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         case 'step.finish':
           return {
             ...base,
+            openReportIds: [],
             // All admitted tools have settled at a step boundary. Reconcile old/speculative
             // events and discard parameter-only drafts even when admission was blocked.
             messages: settleRunningToolParts(state.messages, '本轮已结束，未收到工具完成结果'),
@@ -1731,6 +1741,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
+            openReportIds: [],
             textRevealTargets: {},
             motionAfterSeq: null,
             ...(event.reason === 'model_stalled' ? { outputSummary: '模型暂未完成任务，已保留进度并暂停。请补充指示后继续。' } : {}),
@@ -1779,6 +1790,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
               ? {}
               : {
                   phase: 'failed' as const,
+                  openReportIds: [],
                   textRevealTargets: {},
                   motionAfterSeq: null,
                   liveToolDrafts: {},

@@ -5,41 +5,60 @@ import { activityReportVisibility, projectActivityGroups } from './activity-grou
 
 export type ActivityMotion = {
   groupId?: string
+  text?: string
   ticket?: string
   messageId?: string
   settle: (groupId: string, ticket: string) => void
 }
 
-/** Keep the last painted preview in place across the short gap between withdrawal
- * of streamed arguments and admission of the tool. Only the view is retained. */
-export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], activeRunId?: string | null) {
-  const previous = useRef<T | undefined>(undefined)
-  const [expired, setExpired] = useState<T>()
+/** Keep a painted preparation until the stream advances or the turn ends. */
+export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], activeRunId?: string | null, turn?: number) {
+  const previous = useRef<{ message?: T; turn?: number }>({})
   const tail = messages.at(-1)
-  const prior = previous.current
+  const prior = previous.current.message
   const preview = prior?.parts.at(-1)
-  const hold = Boolean(activeRunId && tail && prior && prior !== expired && prior.id === tail.id
+  const hold = Boolean(activeRunId && tail && prior && previous.current.turn === turn && prior.id === tail.id
     && (tail.runTiming?.sourceRunId ?? tail.runId) === activeRunId
     && preview?.type === 'tool-call' && preview.preparing && prior.parts.length === tail.parts.length + 1
     && prior.parts.slice(0, -1).every((part, index) => part === tail.parts[index]))
   useLayoutEffect(() => {
-    if (!hold) {
-      previous.current = tail
-      return
-    }
-    // A replaced or skipped proposal must also disappear without another event.
-    const timer = window.setTimeout(() => setExpired(prior), 320)
-    return () => window.clearTimeout(timer)
-  }, [hold, prior, tail])
+    if (!hold) previous.current = { message: tail, turn }
+  }, [hold, tail, turn])
   return useMemo(() => hold && prior ? [...messages.slice(0, -1), prior] : messages, [hold, prior, messages])
 }
 
 /** Present one live report or activity label at a time. The underlying stream,
  * approvals and tool receipts continue independently of the reading cursor. */
-export function useActivityPresentation<T extends AgentUIMessage>(messages: T[], targets: Readonly<Record<string, string>> | undefined,
-  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>) {
-  const complete = useMemo(() => projectActivityGroups(messages), [messages])
+export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[], targets: Readonly<Record<string, string>> | undefined,
+  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>, openReportIds?: readonly string[]) {
+
+  // A final and the last delta can share a React commit. Give the final
+  // text one painted frame before handing the transcript to the next row.
+  const [paintedOpenIds, setPaintedOpenIds] = useState(openReportIds)
+  useLayoutEffect(() => {
+    if (paintedOpenIds === openReportIds) return
+    if (!openReportIds || openReportIds.some(id => !paintedOpenIds?.includes(id))) {
+      setPaintedOpenIds(openReportIds)
+      return
+    }
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setPaintedOpenIds(openReportIds))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [openReportIds, paintedOpenIds])
   const [settled, setSettled] = useState<Record<string, string>>({})
+  // A late call may be inserted into an earlier message. Keep the transcript
+  // that started the visible ink until the renderer acknowledges its last glyph.
+  const reading = useRef<{ messages: T[]; id: string; text: string; run?: string | null } | undefined>(undefined)
+  const prior = reading.current
+  const messages = prior && prior.run === activeRunId && targets?.[prior.id]?.includes(prior.text)
+    && !settled[prior.id]?.startsWith(prior.text) && !approvalId
+    && incoming.some(message => message.id === prior.id)
+    && !incoming.some(message => message.role === 'user' && !prior.messages.some(old => old.id === message.id))
+    && !incoming.some(message => message.runId === activeRunId && message.parts.some(part =>
+      part.type === 'tool-call' && part.status === 'running' && (part.toolName === 'ask_user' || part.importWaiting)))
+    ? prior.messages : incoming
+  const complete = useMemo(() => projectActivityGroups(messages), [messages])
   const [played, setPlayed] = useState<Record<string, string>>({})
   const onVisibleTextSettled = useCallback((id: string, text: string) => {
     setSettled(previous => previous[id] === text ? previous : { ...previous, [id]: text })
@@ -92,14 +111,23 @@ export function useActivityPresentation<T extends AgentUIMessage>(messages: T[],
           if (lastVisibleGroup) passed.add(lastVisibleGroup)
           lastVisibleGroup = undefined
           visible += projected.text
-          if (targets && message.id in targets && !settled[message.id]?.startsWith(visible)) owner = {}
+          if (targets && message.id in targets && !settled[message.id]?.startsWith(visible)) owner = { messageId: message.id, text: visible }
         }
       }
+      // A quiet interval between text deltas can outlast the glyph animation.
+      // Replayed deltas can also grow the paragraph without starting any ink.
+      if (!owner && visible && run === activeRunId && openReportIds && (openReportIds.includes(message.id) || paintedOpenIds?.includes(message.id))
+        && message.parts.at(-1)?.type === 'text') owner = { messageId: message.id, text: visible }
       if (end === message.parts.length) shown.push(message)
       else if (end) shown.push({ ...message, parts: message.parts.slice(0, end) })
     }
     return { shown: clipped ? shown : messages, passed, owner }
-  }, [messages, targets, complete, activeRunId, approvalId, settled, played, liveReceipts])
+  }, [messages, targets, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds])
+  useLayoutEffect(() => {
+    const { owner } = frame
+    reading.current = owner?.text && owner.messageId
+      ? { messages, id: owner.messageId, text: owner.text, run: activeRunId } : undefined
+  }, [frame, messages, activeRunId])
   // Finishing an earlier concurrent call must not rewind a later report that
   // has already started. Its final receipt still updates in the transcript.
   useLayoutEffect(() => {

@@ -868,7 +868,9 @@ it('releases the preview slot when the withdrawn tool never starts', () => {
   expect(row).toBeTruthy()
   view.rerender(timeline([]))
   expect(view.container.querySelector('.agent-activity-step')).toBe(row)
-  act(() => vi.advanceTimersByTime(350))
+  act(() => vi.advanceTimersByTime(1500))
+  expect(view.container.querySelector('.agent-activity-step')).toBe(row)
+  view.rerender(<Transcript messages={[message('first', [])]} />)
   expect(view.container.querySelector('.agent-activity-step')).toBeNull()
 })
 

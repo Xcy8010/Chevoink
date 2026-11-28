@@ -1320,6 +1320,8 @@ body.autohide-scrollbars .agent-conversation-scroll--mobile:not([data-scrolling=
 }
 .agent-floating-footer > .agent-conversation-width > * { pointer-events: auto; }
 /* Padding/gaps are transparent hit-test space, not a full-width bottom card. */
+/* A tool receipt can mount the track before there is a visible capsule. */
+.agent-floating-footer [data-agent-activity]:empty { display: none; }
 .agent-floating-footer [data-agent-composer], .agent-floating-footer [data-agent-activity] { pointer-events: none; }
 .agent-floating-footer [data-agent-composer] > *, .agent-floating-footer .agent-activity-capsule { pointer-events: auto; }
 .agent-composer-glass { background: var(--studio-composer-bg, var(--surface-default)); }

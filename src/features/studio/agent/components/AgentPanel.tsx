@@ -287,11 +287,13 @@ export function AgentPanel({
   const requestClocks = useOutgoingMessages(state => state.requestClocks)
   const sendScope = voiceScopeKey ?? `${novelId}:${sessionId ?? 'new'}`
   const messages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
-  const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null)
+  const currentTurn = useAgentStore(state => state.currentTurn)
+  const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null, currentTurn)
   const lastUserRequest = [...messages].reverse().find(message => message.role === 'user')
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
   const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
+  const openReportIds = useAgentStore(state => state.openReportIds)
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
   const finishTextReveal = useAgentStore(state => state.finishTextReveal)
   const pendingApproval = useAgentStore((state) => state.pendingApproval)
@@ -736,7 +738,7 @@ export function AgentPanel({
   const panelPhase = selectAgentPanelPhase(goalView, phase)
   const waitingQuestion = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion : null
   const active = isRunActive(panelPhase) || Boolean(waitingQuestion)
-  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds)
+  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds, phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined)
   const settlingBlocks = useMemo(() => {
     const ids = Object.keys(textRevealTargets)
     if (presentation.motion.messageId) ids.push(presentation.motion.messageId)
