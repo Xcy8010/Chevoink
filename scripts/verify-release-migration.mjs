@@ -58,6 +58,9 @@ export const governanceMigrations = [
   ['20261128120040_yunshu_request_links', 'deaa15cce02085a4dc17d2e1d0da86d2f3ec830b3d328466e0bab650feb2ff8e'],
 ]
 const governanceCandidateSchema = 'a5bf90a4cce94a9cf2e0d0098e2d75e93d79919d7bd96c96190988c7963a29ca'
+export const nextPromptMigrationName = '20261129032000_agent_next_prompt_supplement'
+export const nextPromptMigrationChecksum = 'ac9d555653350c0e2e71382e3002f3e5a193dad33aad7c839ee753bd608823be'
+const nextPromptCandidateSchema = '3ccd5bb7e840bc6509a8f500f2f8d5e5ade473d0f1062f388a5728a04c151c0c'
 const verifiedCreditCandidateSchema = 'ff346a3d5845f97654b27000ee0028deef8d35057276f89aaf27df2bf09f1dcc'
 export const adminExperiencePlan = '20261106_admin_model_experience'
 export const adminExperienceMigrations = [
@@ -86,12 +89,14 @@ reviewed.set(deviceSessionsMigrationName, deviceSessionsMigrationChecksum)
 reviewed.set(directedEmailPlan, createHash('sha256').update(JSON.stringify(directedEmailMigrations)).digest('hex'))
 reviewed.set(verifiedCreditMigrationName, verifiedCreditMigrationChecksum)
 reviewed.set(governancePlan, createHash('sha256').update(JSON.stringify(governanceMigrations)).digest('hex'))
+reviewed.set(nextPromptMigrationName, nextPromptMigrationChecksum)
 reviewed.set(storyProfilesMigrationName, storyProfilesMigrationChecksum)
 const fullHistoryPlans = new Set([adminExperiencePlan, appReleaseRetentionMigrationName, announcementReadsMigrationName, userNotificationsMigrationName, emailAccountMigrationName, agentPersonalizationMigrationName, personalizationRulesMigrationName, personalizationRuleTextsMigrationName, storyProfilesMigrationName, deviceSessionsMigrationName])
 const oldIndex = 'quality_findings_report_id_source_signal_evidence_hash_key'
 fullHistoryPlans.add(directedEmailPlan)
 fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
+fullHistoryPlans.add(nextPromptMigrationName)
 const newIndex = 'quality_findings_report_source_signal_span_key'
 const oldDeclaration = '@@unique([reportId, source, signal, evidenceHash])'
 const newDeclaration = '@@unique([reportId, source, signal, startOffset, endOffset, evidenceHash], map: "quality_findings_report_source_signal_span_key")'
@@ -114,6 +119,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const nextPromptTarget = `${nextPromptMigrationName}/migration.sql`
+  if (digest(previous.replaceAll('\r\n', '\n')) === governanceCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === nextPromptCandidateSchema
+    && !oldFiles.some(([name]) => name === nextPromptTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== nextPromptTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === nextPromptTarget)?.[1] === nextPromptMigrationChecksum) return nextPromptMigrationName
   const governanceTargets = new Map(governanceMigrations.map(([name, sum]) => [`${name}/migration.sql`, sum]))
   if (digest(previous.replaceAll('\r\n', '\n')) === verifiedCreditCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === governanceCandidateSchema
@@ -1308,6 +1319,16 @@ export function assertGovernanceCatalog(state, phase, before) {
   }
 }
 
+export function assertNextPromptColumn(rows, phase) {
+  if (!['before', 'after'].includes(phase)) throw Error('Invalid next prompt migration phase')
+  const [row] = rows
+  if (rows.length !== 1 || row.kind !== 'r'
+    || (phase === 'before' ? row.type !== null
+      : row.type !== 'jsonb' || row.required !== false || row.defaultValue !== null || row.generated !== '')) {
+    throw Error('Agent run next prompt column does not match the reviewed migration')
+  }
+}
+
 async function main() {
   const [phase, candidate, baseline, receipt] = process.argv.slice(2)
   const plan = releaseMigrationPlan(candidate, baseline)
@@ -1339,6 +1360,17 @@ async function main() {
       if (before && (before.migration !== plan || before.checksum !== reviewed.get(plan) || before.phase !== 'before')) throw Error('Migration preflight receipt mismatch')
       if (before) assertDatabaseIdentity(database, before.database)
       assertMigrationState(rows, checksums, phase, before?.migrations, plan)
+      if (plan === nextPromptMigrationName) {
+        const catalog = await tx.$queryRawUnsafe(`SELECT c.relkind::text AS kind,
+          pg_catalog.format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS required,
+          pg_get_expr(d.adbin, d.adrelid) AS "defaultValue", a.attgenerated::text AS generated
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'next_prompt_supplement' AND a.attnum > 0 AND NOT a.attisdropped
+          LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+          WHERE n.nspname = current_schema() AND c.relname = 'agent_runs'`)
+        assertNextPromptColumn(catalog, phase)
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
+      }
       if (plan === governancePlan) {
         const catalog = await readGovernanceCatalog(tx, phase)
         assertGovernanceCatalog(catalog, phase, before?.catalog)

@@ -14,6 +14,7 @@ import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex,
   agentPersonalizationMigrationName, agentPersonalizationMigrationChecksum,
   deviceSessionsMigrationName, deviceSessionsMigrationChecksum,
   verifiedCreditMigrationName, verifiedCreditMigrationChecksum, governanceMigrations, governancePlan,
+  assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum,
   storyProfilesMigrationName, storyProfilesMigrationChecksum, readStoryProfilesState, assertStoryProfilesState,
   assertAgentPersonalizationState, readAgentPersonalizationState } from '../../scripts/verify-release-migration.mjs'
 
@@ -156,6 +157,43 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
+  const nextPromptSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const withoutNextPromptColumn = (schema: string) => schema.replace(/^  \/\/\/ Optional post-completion suggestion:[^\n]+\n  nextPromptSupplement[^\n]+\n/m, '')
+
+  it('admits only the reviewed next prompt schema transition and exact SQL', () => {
+    const f = fixture()
+    const candidate = nextPromptSchema()
+    const relative = path.join('prisma', 'migrations', nextPromptMigrationName, 'migration.sql')
+    const migration = path.join(f.candidate, relative)
+    const sql = readFileSync(relative, 'utf8').replaceAll('\r\n', '\n')
+    try {
+      writeFileSync(path.join(f.baseline, 'prisma/schema.prisma'), withoutNextPromptColumn(candidate))
+      writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), candidate)
+      mkdirSync(path.dirname(migration))
+      writeFileSync(migration, sql)
+      expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(nextPromptMigrationName)
+      writeFileSync(migration, sql + 'SELECT 1;\n')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+      writeFileSync(migration, sql)
+      writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), candidate + '\n')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+    } finally {
+      rmSync(path.dirname(f.candidate), { recursive: true })
+    }
+  })
+
+  it('requires the Agent run table before migration and a nullable, default-free JSONB column afterward', () => {
+    const before = { kind: 'r', type: null, required: null, defaultValue: null, generated: null }
+    const after = { kind: 'r', type: 'jsonb', required: false, defaultValue: null, generated: '' }
+    expect(() => assertNextPromptColumn([before], 'before')).not.toThrow()
+    expect(() => assertNextPromptColumn([after], 'after')).not.toThrow()
+    expect(() => assertNextPromptColumn([after], 'before')).toThrow()
+    expect(() => assertNextPromptColumn([], 'before')).toThrow()
+    expect(() => assertNextPromptColumn([{ ...after, required: true }], 'after')).toThrow()
+    expect(() => assertNextPromptColumn([{ ...after, type: 'json' }], 'after')).toThrow()
+    expect(() => assertNextPromptColumn([{ ...after, defaultValue: "'{}'::jsonb" }], 'after')).toThrow()
+  })
+
   const retentionFixture = () => {
     const f = fixture()
     const baseline = readFileSync(new URL('../fixtures/release-admin-experience.schema.prisma', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
@@ -553,6 +591,7 @@ model AgentPersonalizationMemory {
     [storyProfilesMigrationName, storyProfilesMigrationChecksum],
     [deviceSessionsMigrationName, deviceSessionsMigrationChecksum],
     [verifiedCreditMigrationName, verifiedCreditMigrationChecksum],
+    [nextPromptMigrationName, nextPromptMigrationChecksum],
   ])('requires only %s pending, one exact successful row afterwards and unchanged full history', (migration, checksum) => {
     const old = { migration_name: 'old', checksum: 'a'.repeat(64), finished_at: new Date(), rolled_back_at: null, applied_steps_count: 1, historyHash: 'a'.repeat(32) }
     const target = { ...old, migration_name: migration, checksum }
@@ -571,7 +610,7 @@ model AgentPersonalizationMemory {
     try {
       const frozen = readFileSync(new URL('../fixtures/release-verified-credit.schema.prisma', import.meta.url), 'utf8')
       writeFileSync(path.join(f.baseline,'prisma/schema.prisma'), frozen)
-      const schema = readFileSync('prisma/schema.prisma', 'utf8')
+      const schema = withoutNextPromptColumn(nextPromptSchema())
       writeFileSync(path.join(f.candidate,'prisma/schema.prisma'), schema)
       const old = { migration_name:'old', checksum:'1'.repeat(64), historyHash:'a'.repeat(32), finished_at:new Date(), rolled_back_at:null, applied_steps_count:1 }
       const changes = governanceMigrations.map(([name, checksum]) => {
