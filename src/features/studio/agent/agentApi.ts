@@ -2,7 +2,7 @@ import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
 import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest } from '../../../../shared/contracts/agent-queue.js'
 import type {
-  AgentNextPrompt,
+  AgentHistoryNextPrompt,
   AgentSession,
   AgentSessionRunStatusPayload,
   AgentTodoItem,
@@ -113,6 +113,14 @@ export function stopAgentLoopRun(runId: string): Promise<{ stopped: boolean }> {
   return requestData<{ stopped: boolean }>(`/api/agent/runs/${runId}/stop`, { method: 'POST' })
 }
 
+export function supplementAgentNextPrompt(sessionId: string, runId: string): Promise<{ nextPrompt: string | null }> {
+  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/next-prompt`, { method: 'POST' })
+}
+
+export function observeAgentNextPrompt(sessionId: string, runId: string, signal: AbortSignal): Promise<{ nextPrompt: string | null }> {
+  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/next-prompt`, { signal })
+}
+
 /** 续跑时携带的模型选择：缺省沿用原任务档位 */
 export type ContinueAgentLoopRunModel = {
   modelTier: CreditModelTier
@@ -158,7 +166,7 @@ export type AgentAuthorEndedPayload = { fulfilled: boolean; todoItems?: AgentTod
 /** 分支溯源：非空说明本任务是副本，forkedAt 之后的对话属于分支内新增 */
 export type AgentSessionForkInfo = { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null }
 
-type AgentSessionMessagesResponse = { historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; nextPrompt?: AgentNextPrompt; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null }
+type AgentSessionMessagesResponse = { historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
 
 export function fetchAgentSessionMessages(
   sessionId: string,

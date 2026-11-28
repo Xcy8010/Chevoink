@@ -13,6 +13,14 @@ it('validates only a UUID at the public boundary and leaves legacy requests opti
   const { clientRequestId: _marker, ...legacy } = request
   expect(startAgentLoopRunSchema.parse(legacy)).not.toHaveProperty('clientRequestId')
 })
+it('binds supplemental generation to the admitted author request and excludes unattended goals', () => {
+  const legacy = withHumanAdmission({ ...request, predictNextPrompt: true })
+  expect(readHumanAdmission(legacy)?.request.supplementNextPrompt).toBeUndefined()
+  expect(readHumanAdmission({ ...legacy, supplementNextPrompt: true })).toBeNull()
+  const enabled = withHumanAdmission({ ...request, predictNextPrompt: true, supplementNextPrompt: true })
+  expect(readHumanAdmission(enabled)?.request.supplementNextPrompt).toBe(true)
+  expect(agentGoalExecutionOptionsSchema.parse({ mode: 'build', supplementNextPrompt: true })).not.toHaveProperty('supplementNextPrompt')
+})
 it('preserves the original server admission envelope while persisting display correlation', () => {
   const saved = withHumanAdmission(startAgentLoopRunSchema.parse(request))
   expect(saved.clientRequestId).toBe(marker)
@@ -40,7 +48,7 @@ vi.mock('../../api/lib/prisma.js', () => ({ prisma: db, DataAccessError: class e
 vi.mock('../../api/lib/agent/events.js', () => ({ loadServerRunNotices: async () => new Set() }))
 vi.mock('../../api/lib/agent/message-timing.js', () => ({ loadMessageTimings: async () => new Map() }))
 vi.mock('../../api/lib/agent/quality-body-change-history.js', () => ({ projectLegacyQualityBodyChanges: async (_user: string, records: unknown[]) => records }))
-vi.mock('../../api/lib/agent/runtime-event-projection.js', () => ({ publishDurableEvents: vi.fn() }))
+vi.mock('../../api/lib/agent/runtime-event-projection.js', () => ({ publishCommittedHistory: vi.fn() }))
 vi.mock('../../api/lib/agent/active-runs.js', () => ({ getActiveRunIdBySession: () => null, hasActiveRunInSession: () => false }))
 vi.mock('../../api/lib/agent/runtime-child.js', () => ({ MAIN_RUN_FILTER: { incomingChildGrant: { is: null } }, prepareChildGrantDeletion: vi.fn() }))
 import { listLoopSessionMessages } from '../../api/lib/agent/session-messages'
@@ -74,6 +82,21 @@ it.each([
   db.agentRunEvent.findFirst.mockResolvedValue({ payload: { status: 'succeeded', outputSummary: '正式封面已保存。要不要先建立全书大纲？', nextPrompt: saved } })
   const history = await listLoopSessionMessages('owner', 'session', { runLimit: 1 })
   expect(history.nextPrompt).toEqual(expected ? { runId: 'run', text: expected } : undefined)
+})
+
+it('exposes only a fresh pending suggestion on the current successful run', async () => {
+  const read = async (claimedAt: number, status = 'succeeded', nextPrompt?: string) => {
+    db.agentRun.findFirst.mockImplementation(async q => q.select?.goalExecution && q.select.runtimeProtocolVersion
+      ? { id: 'run', status: 'completed', runtimeProtocolVersion: 0, finishedAt: new Date(claimedAt), nextPromptSupplement: { state: 'claimed', claimedAt } } : null)
+    db.agentRunEvent.findFirst.mockResolvedValue({ payload: { status, nextPrompt } })
+    return listLoopSessionMessages('owner', 'session', { runLimit: 1 })
+  }
+  expect((await read(Date.now())).pendingNextPromptRunId).toBe('run')
+  expect((await read(Date.now() - 120_000)).pendingNextPromptRunId).toBeUndefined()
+  expect((await read(Date.now(), 'cancelled')).pendingNextPromptRunId).toBeUndefined()
+  const original = await read(Date.now(), 'succeeded', '帮我列出全书大纲。')
+  expect(original.nextPrompt?.text).toBe('帮我列出全书大纲。')
+  expect(original.pendingNextPromptRunId).toBeUndefined()
 })
 
 it('rejects a different owner before loading any run correlation or messages', async () => {

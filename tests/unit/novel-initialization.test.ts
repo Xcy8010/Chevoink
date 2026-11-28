@@ -6,7 +6,11 @@ import { novelCreateTool, novelUpdateMetaTool } from '../../api/lib/agent/tools/
 import { assertNovelMetadataIntent, formatNovelSetupRecap, getNovelSetupFollowup, isEmptyNovelMetadata, readNovelInitializationCompletion, readNovelSetupCover } from '../../api/lib/agent/novel-initialization.js'
 import { enableAgentWritingScope } from '../../api/lib/agent/agent-writing-scope.js'
 import { BOOTSTRAP_NOVEL_SUMMARY } from '../../shared/contracts/novel-publish.js'
-import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
+import { originalToolParameterSchemas, toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
+import { toOpenAITools } from '../../api/lib/agent/tools/registry.js'
+import { taskRespondTool } from '../../api/lib/agent/tools/task-response-tool.js'
+import { toolWithNativeView } from '../../api/lib/agent/runtime-tool-view.js'
+import { modelNovelSetupNextPrompt, readTaskResponseNextPrompt } from '../../api/lib/agent/next-prompt.js'
 import { askUserTool } from '../../api/lib/agent/tools/interact-tools.js'
 import { buildTaskSpec, isNovelDirectionSetup, renderTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { restrictToolsToTask } from '../../api/lib/agent/tool-authority.js'
@@ -26,6 +30,38 @@ const directionPrompt = '我想创作一部轻松幻想小说。'
 const question = '选定方向后，为当前空作品初始化书名、简介与标签。偏好哪种人物关系？'
 const fields = { title: '纸舟旅店', summary: '旅店主人和迷路旅客寻找回家的路。', tags: ['都市'] }
 const empty = { title: '新作品', displayTitle: null, summary: '', tagNames: [], chapterCount: 0, wordCount: 0 }
+
+it('asks for an authored suggestion in each enabled native terminal schema and keeps it outside the metadata write', () => {
+  const scope = { novelId: 'n', novelInitializationProtocol: 2 as const, novelInitializationTarget: 'empty' as const }
+  const tools = [novelCreateTool, novelUpdateMetaTool, taskRespondTool]
+  const definitions = toOpenAITools(tools, scope, { novelSetup: true })
+  for (const [index, save] of [novelCreateTool, novelUpdateMetaTool].entries()) {
+    const definition = definitions[index]
+    expect(definition.function.parameters.required).toContain('nextPrompt')
+    expect(originalToolParameterSchemas(save, scope)).toContainEqual(definition.function.parameters)
+    const validator = toolWithNativeView(save, definition).parameters
+    for (const advisory of [{}, { nextPrompt: { cover: 'missing', text: '先帮我设置封面。' } }, { nextPrompt: 42 }]) {
+      expect(validator.parse({ ...fields, ...advisory })).toEqual(fields)
+      expect(validator.safeParse({ ...fields, tags: 'wrong', ...advisory }).success).toBe(false)
+    }
+    expect(toOpenAITools([save], scope)[0].function.parameters.properties).not.toHaveProperty('nextPrompt')
+    expect(toOpenAITools([save], scope, { novelSetup: false })[0].function.parameters.properties).not.toHaveProperty('nextPrompt')
+  }
+  expect(definitions[2].function.parameters.required).toContain('nextPrompt')
+  const response = readTaskResponseNextPrompt('{"answer":"合成答复"}')
+  expect(taskRespondTool.parameters.parse(JSON.parse(response.args))).toEqual({ answer: '合成答复' })
+  expect(response.proposal).toEqual({})
+})
+
+it('only displays the successful write’s model instruction for an applicable saved state', () => {
+  const text = '给纸舟旅店设计一张封面，选好就设为作品封面。'
+  const args = JSON.stringify({ ...fields, nextPrompt: { cover: 'missing', text } })
+  expect(modelNovelSetupNextPrompt({}, { cover: 'missing' }, args)).toBe(text)
+  expect(modelNovelSetupNextPrompt({}, { cover: 'candidate' }, args)).toBeUndefined()
+  expect(modelNovelSetupNextPrompt({}, { cover: 'missing', skipCover: true }, args)).toBeUndefined()
+  expect(modelNovelSetupNextPrompt({}, { cover: 'missing', skipFollowup: true }, args)).toBeUndefined()
+  expect(modelNovelSetupNextPrompt({ nextPromptSuppressed: true }, { cover: 'missing' }, args)).toBeUndefined()
+})
 const context = (answer?: string, identity = who): ToolContext => ({ ...who, mode: 'build', signal: new AbortController().signal,
   authorQuestionAnswers: new Map(answer ? [['q', { ...identity, question, answer }]] : []),
 } as ToolContext)

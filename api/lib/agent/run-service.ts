@@ -3,7 +3,7 @@ import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { freezeWritingScope, readWritingScope } from './writing-scope.js'
 import { enableAgentWritingScope } from './agent-writing-scope.js'
 import { readLegacyAttachmentResumeNote } from './legacy-attachment-resume.js'
-import { isEmptyNovelMetadata } from './novel-initialization.js'
+import { hasNovelDirectionDelivery, isEmptyNovelMetadata } from './novel-initialization.js'
 import { isInternalAgentArtifact } from './artifact-visibility.js'
 import { syncBuiltinSkillCatalog } from './skills/service.js'
 import { readAuthorEnded } from './author-ended.js'
@@ -229,7 +229,10 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const currentTools = applyPersonalizationToolRules(sessionTools, input.mode, await readPersonalizationRules(userId),
     tool => hasPersonalizationSessionOverride(session.toolPolicy, governedPolicyKey(tool)))
   const tools = activationCeiling ? intersectToolAuthority(currentTools, input.mode, new Map(activationCeiling)) : currentTools
-  const toolDefinitions = toOpenAITools(tools, spec.scope)
+  const nextPromptOnCompletion = !goalBinding && !session.spawnedFromRunId && agent.type === 'orchestrator'
+    && readHumanAdmission(run.startRequest)?.request.predictNextPrompt && allowsNextPrompt(input.prompt)
+  const predictNextPrompt = nextPromptOnCompletion && !spec.scope.writing?.titleAndBodyOnly && allowsModelNextPrompt(input.prompt)
+  const toolDefinitions = toOpenAITools(tools, spec.scope, predictNextPrompt ? { novelSetup: hasNovelDirectionDelivery(spec) } : undefined)
   const maxOutputTokens = Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
   const assembled = await assembleContext({ agent, mode: input.mode, userId, sessionId: run.sessionId, runId, novelId: run.novelId, chapterId: run.chapterId,
     prompt: input.prompt, selection: input.selection, attachments: input.attachments, visionEnabled: runtime.visionEnabled, taskSpec: spec,
@@ -242,10 +245,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     const catalog = await (await import('./productivity.js')).renderSubagentCatalog(userId, run.novelId, input.pinnedSubagentId)
     insertSubagentCatalog(assembled.messages, catalog, 'system')
   }
-  const nextPromptOnCompletion = !goalBinding && !session.spawnedFromRunId && agent.type === 'orchestrator'
-    && readHumanAdmission(run.startRequest)?.request.predictNextPrompt && allowsNextPrompt(input.prompt)
-  const nextPromptMarker = nextPromptOnCompletion && !spec.scope.writing?.titleAndBodyOnly && allowsModelNextPrompt(input.prompt)
-    ? addNextPromptInstruction(assembled.messages) : undefined
+  const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(assembled.messages) : undefined
   await initializeDurableTask({ userId, runId, sourceMessageId: original.id, tokenBudget: input.tokenBudget })
   const lease = await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
   try {
@@ -452,7 +452,9 @@ export async function startLoopRunLocked(
   if (steering?.publicWebQuestion || input.publicWebQuestion && (!networkAdmission || input.pinnedSubagentId)) {
     throw new DataAccessError(403, 'WEB_VERIFICATION_SCOPE', '请把公开联网查证作为一条普通主 Agent 请求发送。')
   }
-  if (!networkAdmission && input.predictNextPrompt) input = { ...input, predictNextPrompt: undefined }
+  if (!networkAdmission && (input.predictNextPrompt || input.supplementNextPrompt)) {
+    input = { ...input, predictNextPrompt: undefined, supplementNextPrompt: undefined }
+  }
   const researchAdmission = !input.selection ? networkAdmission : undefined
   const purposeSpec = buildTaskSpec({ runId: 'model-purpose', novelId: input.novelId, chapterId: input.chapterId, prompt: input.prompt, selection: input.selection, researchAdmission, networkAdmission })
   const writingPurpose = ['write', 'revise'].includes(purposeSpec.intent) && !['proposal_only', 'conversation_only'].includes(purposeSpec.writingPacing ?? '')
@@ -966,6 +968,7 @@ export async function resolveLoopRunQuestion(
           mode: run.mode === 'act' ? 'build' : run.mode,
           modelTier: run.modelTier as CreditModelTier, customModelId: run.customModelId ?? undefined,
           reasoningEffort: run.reasoningEffort as ModelReasoningEffort, modelSelectionExplicit: true, agentQuestionProtocol: 2, predictNextPrompt: true,
+          ...(readHumanAdmission(run.startRequest)?.request.supplementNextPrompt ? { supplementNextPrompt: true as const } : {}),
           clientTimeZone: admitted?.clientTimeZone,
           ...(admitted?.agentProfile ? { agentProfile: admitted.agentProfile } : {}),
           ...(admitted?.qualityMode ? { qualityMode: admitted.qualityMode } : {}),

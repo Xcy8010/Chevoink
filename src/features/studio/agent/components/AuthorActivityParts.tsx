@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { useStreamingTextState } from '../../components/use-streaming-text'
 import { useAgentStore } from '../agentStore'
 import { getMemorySpotlight } from '../tool-argument-view'
+import type { ActivityMotion } from '../lib/use-activity-presentation'
 import { activityChapterId, activityReviewProblem, isActivityDetailReport, projectActivityGroups, type ActivityCall, type ActivityGroup, type ActivityReportVisibility, type MessageActivityGroups } from '../lib/activity-groups'
 import { projectAgentAuthorParts, projectAgentAuthorText } from '../../../../../shared/agent-author-view.js'
 import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation.js'
@@ -197,8 +198,8 @@ function memorySearchSourceTitle({ title, preview, memoryType }: ReadSource, req
   return name ? `第 ${chapter.orderIndex} 章 · ${name}` : `第 ${chapter.orderIndex} 章`
 }
 
-const ActivityDetail = memo(function ActivityDetail({ part, runActive, moving, chapters, readOnly, stale, reviewChapterRevisions }: {
-  part: ActivityCall; runActive: boolean; moving: boolean; chapters?: ActivityChapters; readOnly?: boolean; stale?: boolean
+const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters, readOnly, stale, reviewChapterRevisions }: {
+  part: ActivityCall; runActive: boolean; chapters?: ActivityChapters; readOnly?: boolean; stale?: boolean
   reviewChapterRevisions?: ReadonlyMap<string, number>
 }) {
   const [open, setOpen] = useState(false)
@@ -260,7 +261,7 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, moving, c
   </div> : null
   return <li className="min-w-0 font-normal" data-activity-tool={part.toolName}>
     {display?.kind !== 'reviewBatch' && <div className="agent-activity-line min-h-7 items-start py-1 text-xs leading-5 text-[var(--text-secondary)]">
-      <ActivityToolIcon part={part} moving={moving} className="mt-0.5 h-4 w-4 text-[var(--text-tertiary)]" />
+      <ActivityToolIcon part={part} moving={false} className="mt-0.5 h-4 w-4 text-[var(--text-tertiary)]" />
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
         {collapsible ? <button type="button" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}
           data-activity-detail-toggle className="min-w-0 break-words text-left underline-offset-2 hover:underline focus-visible:underline">
@@ -279,20 +280,43 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, moving, c
 
 const glyphSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
 
-function ActivityStatusText({ text, live }: { text: string; live: boolean }) {
+function ActivityStatusText({ text, live, groupId, ticket, settle }: {
+  text: string; live: boolean; groupId: string; ticket?: string; settle?: ActivityMotion['settle']
+}) {
   const [revealing, setRevealing] = useState(() => live && document.visibilityState !== 'hidden'
     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  if (!revealing) return <span>{text}</span>
-  const length = glyphSegmenter ? Array.from(glyphSegmenter.segment(text)).length : Array.from(text).length
-  return <span data-activity-ink style={{ animationDuration: `${410 + Math.min(700, length * 42)}ms` }}
+  const length = !revealing || !live ? 0 : glyphSegmenter ? Array.from(glyphSegmenter.segment(text)).length : Array.from(text).length
+  const duration = 410 + Math.min(700, length * 42)
+  useEffect(() => {
+    if (!live || !revealing) {
+      if (ticket) settle?.(groupId, ticket)
+      return
+    }
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const finish = () => setRevealing(false)
+    const skip = () => { if (document.visibilityState === 'hidden' || media?.matches) finish() }
+    skip()
+    document.addEventListener('visibilitychange', skip)
+    media?.addEventListener('change', skip)
+    // Browsers can discard animationend when an author collapses the process.
+    const timer = window.setTimeout(finish, duration + 50)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', skip)
+      media?.removeEventListener('change', skip)
+    }
+  }, [duration, live, revealing, groupId, ticket, settle])
+  if (!live || !revealing) return <span>{text}</span>
+  return <span data-activity-ink style={{ animationDuration: `${duration}ms` }}
     onAnimationEnd={() => setRevealing(false)}>{text}</span>
 }
 
-const ActivityRow = memo(function ActivityRow({ group, runActive, active, continuing, chapters, readOnly, awaitingApprovalCallId, animateLive }: {
+const ActivityRow = memo(function ActivityRow({ group, runActive, active, continuing, chapters, readOnly, awaitingApprovalCallId, animateLive, activityMotion }: {
   group: ActivityGroup; runActive: boolean; active: boolean; chapters?: ActivityChapters; readOnly?: boolean
   continuing: boolean
   awaitingApprovalCallId?: string
   animateLive?: boolean
+  activityMotion?: ActivityMotion
 }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
@@ -336,7 +360,8 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
     else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part))
   }
   const showingActivity = Boolean(running && !waiting)
-  const shimmer = runActive && Boolean(showingActivity || namedInProgress || continuing) && !waiting && !settledBatch
+  const motionAllowed = !activityMotion || activityMotion.groupId === group.id
+  const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuing) && !waiting && !settledBatch
   // A terminal receipt can clear the live set in the same paint as its final label.
   const wasLive = useRef(false)
   useLayoutEffect(() => {
@@ -348,14 +373,16 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
       onClick={() => setOpen(value => !value)}
       className="agent-activity-step min-h-7 w-fit max-w-full text-left text-sm font-medium leading-7 text-[var(--text-secondary)] focus-visible:underline focus-visible:outline-none">
       <span className="agent-activity-line items-center">
-        {iconPart && <ActivityToolIcon part={iconPart} moving={showingActivity} className="h-4 w-4" />}
+        {iconPart && <ActivityToolIcon part={iconPart} moving={motionAllowed && showingActivity} className="h-4 w-4" />}
         <span className="min-w-0 break-words text-balance">
           <span aria-live={group.title || active || running ? 'polite' : undefined}
             data-activity-continuing={runActive && continuing && !waiting && !settledBatch || undefined}
             data-activity-preparing={showingActivity && running?.preparing || undefined}
             data-activity-running={showingActivity && !running?.preparing || undefined}
             className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
-            {label && <ActivityStatusText key={`${iconPart?.toolName}:${label}`} text={label} live={!readOnly && Boolean(animateLive || wasLive.current)} />}
+            {label && <ActivityStatusText key={`${iconPart?.toolName}:${label}`} text={label} groupId={group.id}
+              live={motionAllowed && !readOnly && (activityMotion ? Boolean(activityMotion.ticket) : Boolean(animateLive || wasLive.current))}
+              ticket={motionAllowed ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
           </span>
           <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 inline-block h-3.5 w-3.5 align-text-bottom motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />
         </span>
@@ -368,7 +395,6 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
           const key = group.callKeys[index]
           const receipts = [call, ...(group.childrenByCall.get(key) ?? [])].map(detail =>
             <ActivityDetail key={JSON.stringify([key, detail.subagentCallId ?? null, detail.callId])} part={detail} runActive={runActive} chapters={chapters} readOnly={readOnly}
-              moving={open && runActive && !waiting && detail.status === 'running' && detail.toolName !== 'ask_user' && !isOpenImport(detail, runActive) && detail.callId !== awaitingApprovalCallId}
               stale={group.staleReviewCalls?.has(detail)} reviewChapterRevisions={group.reviewChapterRevisions} />)
           const reports = group.reportsAfterCall.get(key)?.filter(report => isActivityDetailReport(report, runActive, awaitingApprovalCallId))
           return [...receipts, ...reports?.map(report => <li key={report.id} data-activity-report className="ml-6 text-[var(--text-secondary)]">
@@ -402,7 +428,7 @@ export function AuthorProgressText({ text, className }: { text: string; classNam
 }
 
 export const AuthorActivityParts = memo(function AuthorActivityParts({
-  parts, messageId, groups, activeGroupId, continuingGroupId, runActive, processOpen, collapseText = false, revealText, onTextRevealed, onVisibleTextSettled, activityChapters, readOnly, awaitingApprovalCallId, reportVisibility, liveToolReceiptIds,
+  parts, messageId, groups, activeGroupId, continuingGroupId, runActive, processOpen, collapseText = false, revealText, onTextRevealed, onVisibleTextSettled, activityChapters, readOnly, awaitingApprovalCallId, reportVisibility, liveToolReceiptIds, activityMotion,
 }: {
   parts: AgentMessagePart[]
   messageId: string
@@ -420,6 +446,7 @@ export const AuthorActivityParts = memo(function AuthorActivityParts({
   awaitingApprovalCallId?: string
   reportVisibility?: ActivityReportVisibility
   liveToolReceiptIds?: ReadonlySet<string>
+  activityMotion?: ActivityMotion
 }) {
   const authorParts = useMemo(() => {
     const projected = projectAgentAuthorParts(parts.filter(part => part.type !== 'reasoning'), false, { includePreparing: runActive })
@@ -479,6 +506,7 @@ export const AuthorActivityParts = memo(function AuthorActivityParts({
       return <AgentProcessRegion key={key} open={processOpen ?? true}>
         <ActivityRow key="activity" group={group} runActive={runActive} active={activeGroupId === group.id} continuing={continuingGroupId === group.id} chapters={activityChapters} readOnly={readOnly}
           awaitingApprovalCallId={awaitingApprovalCallId}
+          activityMotion={activityMotion}
           animateLive={!readOnly && group.receiptKeys.some(key => liveToolReceiptIds?.has(key))} />
       </AgentProcessRegion>
   })

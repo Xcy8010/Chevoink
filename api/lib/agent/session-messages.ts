@@ -1,10 +1,11 @@
+import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
 import type { Prisma } from '@prisma/client'
 import { readAuthorEnded } from './author-ended.js'
 import { readRunOutcome } from './run-outcome.js'
-import type { AgentNextPrompt, AgentRun, AgentTodoSnapshot } from '../../../shared/contracts/index.js'
+import type { AgentHistoryNextPrompt, AgentRun, AgentTodoSnapshot } from '../../../shared/contracts/index.js'
 import { getTaskRunIds } from './task-lineage.js'
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
@@ -17,7 +18,7 @@ import { normalizeNovelStructure } from '../data/volume.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
 import { getActiveRun, getActiveRunIdBySession, hasActiveRunInSession } from './active-runs.js'
-import { publishDurableEvents } from './runtime-event-projection.js'
+import { publishCommittedHistory } from './runtime-event-projection.js'
 import { MAIN_RUN_FILTER, prepareChildGrantDeletion } from './runtime-child.js'
 import { historyClientRequest } from './message-client-request.js'
 import { sessionHistoryHead } from './session-history-head.js'
@@ -72,7 +73,7 @@ async function synchronizeDurableHistory(userId: string, runs: Array<{ id: strin
     roots.add(run.taskRootId)
     // History must also work when no browser was connected during execution.
     // Batches are bounded; all writes remain the same root-locked projection.
-    while ((await publishDurableEvents(userId, run.id, 200)).length >= 200) { /* drain committed history */ }
+    await publishCommittedHistory(userId, run.id)
   }
 }
 
@@ -125,7 +126,7 @@ async function activeRunLastSeq(runId: string) {
 /** 刷新后「继续执行」按钮的数据来源：当前无活跃 run 时，仅当会话「最近一个」run 停在 failed/paused 才供前端续跑。
  * 不能取历史任意 failed run：旧 run 失败后作者已开新 run 并正常收尾时，任务已闭环，
  * 刷新后不应再冒「继续执行」按钮（作者反馈：收尾完成后刷新仍见按钮）。 */
-async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome']; nextPrompt?: AgentNextPrompt }> {
+async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
   const local = getActiveRunIdBySession(sessionId)
   if (local) {
     const localRun = await prisma.agentRun.findUnique({ where: { id: local }, select: { goalExecution: { select: { goalId: true } } } })
@@ -134,7 +135,7 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
   const run = await prisma.agentRun.findFirst({
     where: { sessionId, ...MAIN_RUN_FILTER },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, status: true, usage: true, runtimeProtocolVersion: true, taskRoot: { select: { status: true } }, goalExecution: { select: { goalId: true } } },
+    select: { id: true, status: true, usage: true, finishedAt: includeNextPrompt, nextPromptSupplement: includeNextPrompt, runtimeProtocolVersion: true, taskRoot: { select: { status: true } }, goalExecution: { select: { goalId: true } } },
   })
   const durableActive = run?.runtimeProtocolVersion === 1 && ((run.taskRoot?.status === 'active' || run.taskRoot?.status === QUESTION_CLOSING_ROOT_STATUS)
     && ['queued', 'running', 'awaiting_approval'].includes(run.status)
@@ -145,9 +146,11 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
     : null
   const payload = terminal?.payload
   const succeeded = payload && typeof payload === 'object' && !Array.isArray(payload) && payload.status === 'succeeded' ? payload : null
-  const nextPrompt = readNextPromptText(succeeded?.nextPrompt)
+  const nextPrompt = readNextPromptText(succeeded?.nextPrompt) ?? (succeeded ? supplementedNextPrompt(run?.nextPromptSupplement) : undefined)
   return { activeRunId: durableActive ? run.id : null, ...(durableActive ? { activeRunLastSeq: await activeRunLastSeq(run.id) } : {}), runGoalId: durableActive ? run.goalExecution?.goalId ?? null : null, ...ending, ...readRunOutcome(run?.usage),
-    ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } : {}),
+    ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } :
+      includeNextPrompt && run?.status === 'completed' && (!payload || succeeded) && pendingNextPromptSupplement(run.nextPromptSupplement, run.finishedAt)
+        ? { pendingNextPromptRunId: run.id } : {}),
     resumeRunId: !ending.authorEnded && run && (run.status === 'failed' || run.status === 'paused') ? run.id : null }
 }
 
@@ -198,12 +201,11 @@ export async function listLoopSessionMessages(
   resumeRunId: string | null
   authorEnded?: AgentRun['authorEnded']
   outcome?: AgentRun['outcome']
-  nextPrompt?: AgentNextPrompt
   todoSnapshot: AgentTodoSnapshot | null
   pagination: { hasMore: boolean; earliestRunStartedAt: string | null }
   /** 分支溯源：非空时前端在复制过来的对话下方渲染「从聊天中继续」分隔线 */
   fork: { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null } | null
-}> {
+} & AgentHistoryNextPrompt> {
   const session = await prisma.agentSession.findFirst({
     where: { id: sessionId, userId },
     select: { id: true, updatedAt: true, forkedFromSessionId: true, forkedFromMessageId: true, forkedAt: true },

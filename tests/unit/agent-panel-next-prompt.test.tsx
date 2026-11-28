@@ -201,6 +201,121 @@ it('offers the next instruction on the completion event without waiting for a hi
   }) })) })
   expect(useAgentStore.getState().nextPrompt).toEqual({ runId, text: nextPrompt })
   expect(option()).toBeTruthy()
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/next-prompt'))).toBe(false)
+})
+
+it.each(['draft', 'another task', 'new turn', 'restored same turn', 'request fails'] as const)(
+  'keeps completion usable while a missing prediction is generated: %s', async scenario => {
+    const sessionId = 'local-completion-' + scenario.replaceAll(' ', '-'), runId = 'model-omission'
+    const text = '帮我设计一张封面，再设为作品封面。'
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    let release!: (response: Response) => void
+    const endpoint = `/api/agent/sessions/${sessionId}/runs/${runId}/next-prompt`
+    const fetch = vi.fn<typeof globalThis.fetch>((url, options) => {
+      if (String(url).endsWith(endpoint) && options?.method === 'POST') return new Promise(resolve => { release = resolve })
+      return new Promise(() => {})
+    })
+    vi.stubGlobal('fetch', fetch)
+    const posts = () => fetch.mock.calls.filter(([url]) => String(url).endsWith('/next-prompt'))
+    const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+    client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+    client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
+    const store = useAgentStore.getState()
+    const history = [{ id: 'final', role: 'assistant' as const, runId, createdAt: new Date().toISOString(), parts: [{ type: 'text' as const, text: '已保存作品资料。' }] }]
+    store.restoreMessages(history, sessionId)
+    const panel = (id: string) => <QueryClientProvider client={client}><ToastProvider>
+      <AgentPanel novelId="book" novelName="合成作品" sessionId={id} voiceScopeKey={id} ensureSession={async () => id} />
+    </ToastProvider></QueryClientProvider>
+    const view = render(panel(sessionId))
+    expect(posts()).toHaveLength(0)
+    const finish = { type: 'run.finished' as const, seq: 1, runId, ts: new Date().toISOString(), status: 'succeeded' as const,
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, artifacts: [], outputSummary: '' }
+    act(() => {
+      restoreActiveRunHistory(history, runId, sessionId)
+      store.applyEvent(finish)
+      store.applyEvent(finish)
+    })
+    expect(posts()).toHaveLength(1)
+    expect(useAgentStore.getState().phase).toBe('succeeded')
+    const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+    if (scenario === 'draft') {
+      editor.textContent = '我想先写大纲'
+      fireEvent.input(editor)
+    } else if (scenario === 'another task') {
+      view.rerender(panel('other-session'))
+    } else if (scenario === 'new turn') {
+      act(() => store.beginRun('new-run', '另一轮请求', sessionId))
+    } else if (scenario === 'restored same turn') {
+      act(() => store.restoreMessages(history, sessionId, null, undefined, runId))
+    }
+    await act(async () => release(scenario === 'request fails' ? new Response(null, { status: 503 })
+      : new Response(JSON.stringify({ success: true, data: { nextPrompt: text } }))))
+    if (scenario === 'draft') {
+      expect(editor.textContent).toBe('我想先写大纲')
+      expect(screen.queryByRole('button', { name: '补全建议：' + text })).toBeNull()
+      editor.replaceChildren(document.createElement('br'))
+      fireEvent.input(editor)
+    }
+    if (scenario === 'draft' || scenario === 'restored same turn') {
+      expect(useAgentStore.getState().nextPrompt).toEqual({ runId, text })
+      expect(screen.getByRole('button', { name: '补全建议：' + text })).toBeTruthy()
+      editor.focus()
+      fireEvent.keyDown(editor, { key: 'Tab' })
+      expect(editor.textContent).toBe(text)
+    } else {
+      expect(useAgentStore.getState().nextPrompt).toBeNull()
+    }
+    expect(posts()).toHaveLength(1)
+  })
+
+it.each(['same task', 'switch away'] as const)('reopens a pending prediction with a read-only request: %s', async scenario => {
+  const sessionId = 'refresh-during-supplement', runId = 'already-completed'
+  const text = '帮我把封面设为作品的正式封面。'
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  let release!: (value: Response) => void
+  const fetch = vi.fn<typeof globalThis.fetch>((resource, init) => {
+    const url = String(resource)
+    if (url.endsWith('/next-prompt')) {
+      expect(init?.method ?? 'GET').toBe('GET')
+      return new Promise(resolve => { release = resolve })
+    }
+    if (url.includes('/messages?') && url.includes(sessionId)) return Promise.resolve(response({
+      messages: [{ id: 'latest', runId, role: 'assistant', createdAt: new Date().toISOString(), parts: [{ type: 'text', text: '已生成候选封面。' }] }],
+      activeRunId: null, runGoalId: null, pendingNextPromptRunId: runId,
+    }))
+    return new Promise(() => {})
+  })
+  vi.stubGlobal('fetch', fetch)
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
+  const panel = (id: string) => <QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={id} voiceScopeKey={id} ensureSession={async () => id} />
+  </ToastProvider></QueryClientProvider>
+  const view = render(panel(sessionId))
+  await waitFor(() => expect(release).toBeTypeOf('function'))
+  const reads = () => fetch.mock.calls.filter(([url]) => String(url).endsWith('/next-prompt'))
+  expect(reads()).toHaveLength(1)
+  const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
+  expect(editor.getAttribute('contenteditable')).toBe('true')
+  editor.textContent = '我想先核对大纲'
+  fireEvent.input(editor)
+  if (scenario === 'switch away') {
+    view.rerender(panel('another-task'))
+    expect(reads()[0][1]?.signal?.aborted).toBe(true)
+  }
+  await act(async () => release(response({ nextPrompt: text })))
+  if (scenario === 'same task') {
+    expect(useAgentStore.getState().nextPrompt).toEqual({ runId, text })
+    expect(editor.textContent).toBe('我想先核对大纲')
+    editor.replaceChildren(document.createElement('br'))
+    fireEvent.input(editor)
+    expect(screen.getByRole('button', { name: '补全建议：' + text })).toBeTruthy()
+  } else expect(useAgentStore.getState().nextPrompt).toBeNull()
+  expect(reads()).toHaveLength(1)
 })
 
 it('observes another device starting the open conversation once and preserves an unsent draft', async () => {
@@ -299,7 +414,9 @@ it('observes another device starting the open conversation once and preserves an
   act(() => remote.changed?.(sessionId))
   await waitFor(() => expect(useAgentStore.getState().messages).toEqual([]))
   expect(editor.textContent).toBe('本机未发送的草稿')
-  expect(fetch.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+  const posted = fetch.mock.calls.filter(([, options]) => options?.method === 'POST')
+  expect(posted.map(([url]) => new URL(String(url), 'http://localhost').pathname))
+    .toEqual([`/api/agent/sessions/${sessionId}/runs/${runId}/next-prompt`])
 })
 
 it('keeps previously opened pages at completion and reconciles a confirmed deletion inside the loaded range', async () => {

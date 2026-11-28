@@ -42,6 +42,7 @@ import { readPersonalizationRules } from './personalization.js'
 import { applyPersonalizationToolRules, hasPersonalizationSessionOverride } from './personalization-tool-policy.js'
 import { readPersonalizationWriteAdmission } from './personalization-authority.js'
 import { STALE_PERSONALIZATION_REQUEST } from './runtime-personalization.js'
+import { nextPromptOffer, supplementAdmission, startOfferedNextPrompt, type NextPromptOffer } from './next-prompt-offer.js'
 import { addNextPromptInstruction, allowsModelNextPrompt, allowsNextPrompt, modelNextPrompt, isNovelSetupPredictionTurn, modelNovelSetupNextPrompt, readTaskResponseNextPrompt } from './next-prompt.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { withGoalEffects, withGoalExecutionContext } from './goal-context.js'
@@ -829,6 +830,7 @@ async function finalizeLegacyRun(
     signal: AbortSignal; messageId: string; parts: AgentMessagePart[]; assertObligations: () => void; nextPrompt?: string },
   nextPrompt?: string,
   terminalNotice?: { kind: LocalTerminalNoticeKind; messageId: string; sessionId: string; text: string; parts: AgentMessagePart[]; signal: AbortSignal },
+  supplement?: NextPromptOffer,
 ) {
   // 事件协议用 succeeded，DB 枚举用 completed
   const dbStatus = status === 'succeeded' ? 'completed' : status
@@ -842,6 +844,8 @@ async function finalizeLegacyRun(
     : writingDelivery?.displayText ?? writingDelivery?.expected.text
 
   const suggestion = nextPrompt ?? responseDelivery?.nextPrompt ?? writingDelivery?.nextPrompt
+  const offered = status === 'succeeded' && !suggestion && !authorEnded && !limitedDelivery
+    && (!terminalNotice || terminalNotice.kind === 'novel_setup') ? supplement : undefined
   const terminalBody = status === 'paused'
     ? { type: 'run.paused' as const, reason: pauseReason }
     : { type: 'run.finished' as const, status, usage, artifacts: [], outputSummary, ...(authorEnded ? { authorEnded } : {}), ...(limitedDelivery ? { outcome: limitedDelivery.expected.outcome } : {}),
@@ -897,6 +901,7 @@ async function finalizeLegacyRun(
       where: { id: runId, runtimeProtocolVersion: 0, taskRootId: null },
       data: {
         status: dbStatus,
+        ...(offered ? { nextPromptSupplement: offered } : {}),
         outputSummary: outputSummary || null,
         errorMessage: errorMessage ?? null,
         usage: { ...usage, ...(checkpoint ? { checkpoint } : {}), ...(limitedDelivery ? { outcome: limitedDelivery.expected.outcome, deliveryProof: limitedDelivery.expected } : {}), ...(authorEnded ? { authorEnded: { fulfilled: authorEnded.fulfilled, ...(authorEnded.todoItems ? { todoItems: authorEnded.todoItems.map(item => ({ ...item })) } : {}) } } : {}) },
@@ -955,6 +960,7 @@ async function finalizeLegacyRun(
       message: '任务执行已停止，但最终状态尚未确认。已保存内容保留，请稍后刷新核对；不要重复发送同一任务。' })
   } else {
     committed?.publish()
+    if (finalizedRun && offered) startOfferedNextPrompt(finalizedRun.userId, finalizedRun.sessionId, runId)
   }
 
   if (getActiveRun(runId)?.bus === bus) {
@@ -1146,7 +1152,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let initializationCompletionRequired = false
   let lastInitializationReminder: string | undefined
   let initializationAuthorityBlocked = false
+  let pendingSupplement: NextPromptOffer | undefined
   const finalizeRun = (...args: Parameters<typeof finalizeLegacyRun>) => {
+    args[18] = pendingSupplement
     args[8] = checkpointSnapshot()
     const explicitFence = args[14]
     args[14] = async tx => {
@@ -1633,7 +1641,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const ceiling = params.toolAuthorityCeiling ?? (activationCeiling ? new Map(activationCeiling) : null)
     const availableTools = ceiling ? intersectToolAuthority(currentTools, params.mode, ceiling) : currentTools
     const stableTools = availableTools.filter(tool => !PERSONALIZATION_TOOL_NAMES.has(tool.name))
-    const availableDefinitions = toOpenAITools(availableTools, taskSpec.scope)
+    const predictNextPrompt = Boolean(params.predictNextPrompt && !ownedGoalExecution && (params.agentType ?? 'orchestrator') === 'orchestrator'
+      && !taskSpec.scope.writing?.titleAndBodyOnly && allowsNextPrompt(params.prompt) && allowsModelNextPrompt(params.prompt))
+    const availableDefinitions = toOpenAITools(availableTools, taskSpec.scope,
+      predictNextPrompt ? { novelSetup: hasNovelDirectionDelivery(taskSpec) } : undefined)
     const stableDefinitions = availableDefinitions.filter(tool => !PERSONALIZATION_TOOL_NAMES.has(tool.function.name))
     const configuredOutputTokens = () => Math.min(env.aiTextMaxOutputTokens, modelRuntime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
     let requestOutputTokens = configuredOutputTokens()
@@ -1665,10 +1676,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     console.info('[agent-context-input]', assembledContext.inputEstimates ?? {})
     const messages: ChatMessage[] = assembledContext.messages
     const contentPolicyEnabled = usesAgentContentPolicy(messages)
-    const offerCompletedNextPrompt = Boolean(params.predictNextPrompt && !ownedGoalExecution && (params.agentType ?? 'orchestrator') === 'orchestrator'
-      && allowsNextPrompt(params.prompt))
-    const nextPromptMarker = offerCompletedNextPrompt && !taskSpec.scope.writing?.titleAndBodyOnly && allowsModelNextPrompt(params.prompt)
-      ? addNextPromptInstruction(messages) : undefined
+    const canSupplement = params.tokenBudget === undefined && supplementAdmission(storedRun.startRequest)
+    const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(messages) : undefined
     // The last assembled user message is the original goal input. Attach its
     // pixels before adding steering or orchestration messages to the tail.
     if (directVisionEnabled) {
@@ -2181,6 +2190,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     if (taskSpec.controlPolicy !== 'until_completion') checkpointOrigin = 'unknown_legacy'
     const executionControl = untilCompletionControl(checkpointOrigin)
     while (executionControl.controlPolicy === 'until_completion') {
+      pendingSupplement = undefined
       if (controller.signal.aborted) throw new DOMException('run aborted', 'AbortError')
       const attachmentPause = attachmentStage.pauseNotice()
       const localAttachmentPause = attachmentStage.tokenLimitNotice(params.tokenBudget, inheritedTokens + usage.totalTokens, 1)
@@ -2417,9 +2427,14 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
 
       const observeTurnUsage = trackRequestUsage(usage)
       const recoverySystem = JSON.stringify(messages), recoveryContent = JSON.stringify(openAITools)
+      let completedModelOffer: NextPromptOffer | undefined
       const result: ChatCompletionResult | null = bootstrapCall ? { content: '', reasoning: '', toolCalls: [bootstrapCall], finishReason: 'tool_calls' as const,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null } } : await chatWithTools({
         weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
+        onCompletedModelRoute: canSupplement && nextPromptMarker && !attachmentPause ? route => {
+          completedModelOffer = nextPromptOffer({ ...modelRuntime, modelName: route.model ?? runtimeModelName, provider: route.provider ?? modelRuntime.provider,
+            customModelId: params.customModelId, physicalRouteId: route.physicalRouteId, weightedRoute: route.weightedRoute, tokenPrice: route.operationPrice ?? modelRuntime.tokenPrice })
+        } : undefined,
         onUsage: observeTurnUsage,
         messages,
         personalization,
@@ -2559,6 +2574,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const responseCall = effectiveToolCalls.length === 1 && result.toolCalls[0]?.name === 'task_respond' ? result.toolCalls[0] : undefined
       const responseSuggestion = responseCall ? readTaskResponseNextPrompt(responseCall.arguments) : undefined
       if (responseCall && responseSuggestion) effectiveToolCalls[0] = { ...responseCall, arguments: responseSuggestion.args }
+      pendingSupplement = nextPromptMarker && canSupplement && result.finishReason !== 'length'
+        && !result.nextPromptSuppressed && !responseSuggestion?.proposal.nextPromptSuppressed
+        ? completedModelOffer : undefined
       const prediction = nextPromptMarker && result.finishReason === 'stop' && !effectiveToolCalls.length ? modelNextPrompt(result) : undefined
       const chapterMemoryBatch = chapterMemoryWrapUp && effectiveToolCalls.some(call => CHAPTER_MEMORY_TOOLS.includes(call.name))
       if (effectiveToolCalls.length) releaseWritingToolText()
@@ -2857,7 +2875,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const novelSetupOnly = hasNovelDirectionDelivery(taskSpec)
       let questionTimedOut = false
       let cancelledQuestionWrapUp: string | null = null
-      let novelSetupSaved = false
+      let novelSetupSaved: ToolCallRequest | undefined
       const legacyBatchRenames: ToolCallOutcome['part'][] = []
       const decisionFeedback: NonNullable<ToolCallOutcome['reviewDecisionFeedback']>[] = []
       const admitRegisteredReview = async (dispatch: PendingReviewCall) => {
@@ -3232,7 +3250,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           const display = outcome.part.display
           cancelledQuestionWrapUp = formatUnansweredQuestionWrapUp(display?.kind === 'question' ? display : { options: [] }, novelSetupOnly)
         }
-        novelSetupSaved = novelSetupOnly && outcome.part.status === 'success' && isNovelMetadataWrite
+        if (novelSetupOnly && outcome.part.status === 'success' && isNovelMetadataWrite) novelSetupSaved = call
         parts.push(outcome.part)
         // 子 Agent 内嵌执行产生的内部工具卡片随父消息一并直播与落库，刷新后仍可展开查看
         if (outcome.extraParts?.length) parts.push(...outcome.extraParts)
@@ -3269,10 +3287,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       if (novelSetupSaved && !pendingReviews.size && !forceWrapUpReason) {
         const saved = await readNovelInitializationCompletion(prisma, { userId: params.userId, novelId: params.novelId, runId }, { includeRecap: true })
         if (saved.status === 'complete' && saved.recap) {
+          if (saved.recap.skipFollowup) pendingSupplement = undefined
+          else if (pendingSupplement && saved.recap.skipCover) pendingSupplement = { ...pendingSupplement, skipCover: true }
           await finishWithNotice('novel_setup', formatNovelSetupRecap(saved.recap), 'succeeded',
-            nextPromptMarker && isNovelSetupPredictionTurn(result.finishReason, result.toolCalls)
-              ? modelNovelSetupNextPrompt(result, saved.recap)
-              : undefined)
+            nextPromptMarker ? modelNovelSetupNextPrompt(isNovelSetupPredictionTurn(result.finishReason, result.toolCalls) ? result : {},
+              saved.recap, novelSetupSaved.arguments) : undefined)
           return
         }
       }

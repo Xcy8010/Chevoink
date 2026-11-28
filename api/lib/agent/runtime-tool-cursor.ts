@@ -3,6 +3,7 @@ import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { DataAccessError } from '../prisma.js'
 import { findPlanByIdentity } from './novel-plan-contract.js'
 import { hasRetiredNativeArguments, verifiedAssistantToolViews, toolWithNativeView } from './runtime-tool-view.js'
+import { effectToolParameters } from './next-prompt.js'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { runtimeError, runtimeJson, runtimeJsonHash, TASK_ARTIFACT_ACTIONS } from './runtime-common.js'
@@ -309,7 +310,7 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
       // final parse here: it may strip custom fields before they are checked.
       const sourceNormalized = sourceTool ? normalizeToolInput(sourceTool, raw) : raw
       if (!definition || hasRetiredNativeArguments(input.action, raw)
-        || !z.fromJSONSchema(definition.function.parameters).safeParse(sourceNormalized).success)
+        || !z.fromJSONSchema(effectToolParameters(input.action, definition.function.parameters)).safeParse(sourceNormalized).success)
         return runtimeError('RUNTIME_INPUT_INVALID', '工具参数不符合产生本轮助手的实际工具视图，未执行。')
       published = definition
     }

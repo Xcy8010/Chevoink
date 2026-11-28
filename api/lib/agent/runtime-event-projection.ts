@@ -23,11 +23,21 @@ import { contextUsageSchema } from '../../../shared/contracts/context-compaction
  * New source families retain their outbox rows until their projector is added;
  * no global publishedAt cursor skips facts this version doesn't understand. */
 export async function publishDurableEvents(userId: string, runId: string, limit = 100) {
+  return (await projectDurableBatch(userId, runId, limit)).events
+}
+
+export async function publishCommittedHistory(userId: string, runId: string) {
+  while ((await projectDurableBatch(userId, runId, 200)).moreSources) {
+    // The source cursor advances independently of the number of emitted UI events.
+  }
+}
+
+async function projectDurableBatch(userId: string, runId: string, limit: number) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) runtimeError('RUNTIME_INPUT_INVALID', '事件批次大小无效。')
   const contentionScope = await readParentContentionScope(userId, runId)
   return runtimeTransaction(async tx => {
     const deleted = await (await import('./runtime-novel-delete-events.js')).readDeletedNovelEvents(tx, userId, runId, 0, limit)
-    if (deleted) return deleted
+    if (deleted) return { events: deleted, moreSources: false }
     const { root } = await lockRunRoot(tx, userId, runId)
     const sources = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: root.id,
       OR: [{ type: { in: ['child.admitted', 'approval.requested', 'approval.resolved', 'execution.state.saved', 'writing.delivery.projected', 'question.requested', 'import.requested', 'import.commit_requested', 'goal.activation_registered', 'configuration.changed'] } },
@@ -287,7 +297,7 @@ export async function publishDurableEvents(userId: string, runId: string, limit 
       events.push(event)
       }
     }
-    return events
+    return { events, moreSources: sources.length === limit }
   }, { contentionScope })
 }
 

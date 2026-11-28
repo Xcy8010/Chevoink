@@ -87,6 +87,7 @@ import { selectAgentActivityRunActive, selectAgentGoalView, selectAgentPanelPhas
 import { buildGoalResumeModel } from '../goal-command'
 import { formatSessionTime, getMessageText, phaseLabel, shouldKeepLiveSessionMessages, skillPhaseLabel } from '../lib/panel-helpers'
 import { useAgentStream } from '../useAgentStream'
+import { useMissingNextPrompt } from '../useMissingNextPrompt'
 import { resolveComposerModelEffort, useAgentModelPreference } from '../useAgentModelPreference'
 import { useAgentGoalStream } from '../useAgentGoalStream'
 import { useGoalBarVisibility } from '../useGoalBarVisibility'
@@ -277,6 +278,7 @@ export function AgentPanel({
   const authorEnded = useAgentStore((state) => state.authorEnded)
   const outcome = useAgentStore((state) => state.outcome)
   const completedNextPrompt = useAgentStore((state) => state.nextPrompt)
+  const requestMissingNextPrompt = useMissingNextPrompt(sessionId)
   const resumeableRunId = useAgentStore((state) => state.resumeableRunId)
   const canonicalMessages = useAgentStore((state) => state.messages)
   const hydratingSessionId = useAgentStore((state) => state.hydratingSessionId)
@@ -289,7 +291,6 @@ export function AgentPanel({
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
   const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(messages), [messages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
-  const settlingBlocks = useMemo(() => new Set(Object.keys(textRevealTargets).map(id => blockInfoById.get(id)?.firstId)), [textRevealTargets, blockInfoById])
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
   const finishTextReveal = useAgentStore(state => state.finishTextReveal)
   const pendingApproval = useAgentStore((state) => state.pendingApproval)
@@ -318,7 +319,7 @@ export function AgentPanel({
     : sessionResolving)
   const { scrollRef, scrollContentRef, returnFrameRef, pinnedToBottomRef, lastScrollTopRef, handleMessagesScroll, captureRemoteViewport } = useMessageScroll({
     scopeKey: sendScope, messages, pendingApproval, pendingQuestion, conversationLoading, collapsed: workConversation.collapsed,
-    revealingText: settlingBlocks.size > 0,
+    revealingText: Object.keys(textRevealTargets).length > 0,
   })
   const refreshPendingQuestion = useCallback(() => {
     if (!questionOwner || !sessionId) return
@@ -533,7 +534,9 @@ export function AgentPanel({
         connect(payload.activeRunId, cursor)
       } else {
         now.restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt,
-          head.latestRunStatus === 'completed' ? latestId : undefined)
+          head.latestRunStatus === 'completed' ? latestId : undefined, payload.pendingNextPromptRunId)
+        if (latestId && head.latestRunStatus === 'completed' && now.runId === latestId && isRunActive(now.phase)
+          && !now.runGoalId && !payload.authorEnded) requestMissingNextPrompt(latestId, payload.nextPrompt?.text)
         now.setAuthorEnded(payload.authorEnded ?? null)
         now.setRunOutcome(payload.outcome ?? null)
         now.noteResumeableRun(payload.resumeRunId ?? null)
@@ -543,7 +546,7 @@ export function AgentPanel({
       }
     }).catch(() => { /* Next queue poll retries; never erase existing history. */ })
     return () => { cancelled = true }
-  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, onRemoteTurnCompleted, captureRemoteViewport])
+  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt])
 
   // 开始/结束时仅同步当前任务清单；请求期间有新待办事件或切换任务则丢弃响应。
   const todoSyncStage = phase === 'starting' ? null : isRunActive(phase) ? 'active' : 'settled'
@@ -732,7 +735,12 @@ export function AgentPanel({
   const panelPhase = selectAgentPanelPhase(goalView, phase)
   const waitingQuestion = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion : null
   const active = isRunActive(panelPhase) || Boolean(waitingQuestion)
-  const presentation = useActivityPresentation(messages, textRevealTargets, active ? runId : null, pendingApproval?.callId)
+  const presentation = useActivityPresentation(messages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds)
+  const settlingBlocks = useMemo(() => {
+    const ids = Object.keys(textRevealTargets)
+    if (presentation.motion.messageId) ids.push(presentation.motion.messageId)
+    return new Set(ids.map(id => blockInfoById.get(id)?.firstId))
+  }, [textRevealTargets, presentation.motion.messageId, blockInfoById])
   const activityGroups = presentation.groups
   const nextPrompt = completedNextPrompt && sessionId && storeLoadedSessionId === sessionId
     && (panelPhase === 'idle' || panelPhase === 'succeeded' && runId === completedNextPrompt.runId)
@@ -1183,7 +1191,7 @@ export function AgentPanel({
           restoreActiveRunHistory(history, activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq)
           connect(activeRunId, payload.activeRunReplayAfterSeq ?? 0)
         } else {
-          useAgentStore.getState().restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt)
+          useAgentStore.getState().restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt, undefined, payload.pendingNextPromptRunId)
           useAgentStore.getState().setAuthorEnded(payload.authorEnded ?? null)
           useAgentStore.getState().setRunOutcome(payload.outcome ?? null)
           // 无活跃 run：若服务端派生出可续跑的 failed/paused run，刷新后仍保留「继续执行」按钮
@@ -1249,6 +1257,7 @@ export function AgentPanel({
             prompt,
             ...(publicWebQuestion ? { publicWebQuestion } : {}),
             predictNextPrompt: true as const,
+            supplementNextPrompt: true as const,
             agentQuestionProtocol: 2 as const,
             selection: targetChapterId ? selection ?? null : null,
             attachments: attachments.length > 0 ? attachments : undefined,
@@ -1457,10 +1466,10 @@ export function AgentPanel({
       // 删除/回退后的重拉：不带分页参数走全量，避免已加载的更早轮次被页窗口截掉；
       // 同时清掉分页游标，防止顶部按钮残留过期状态
       const beforeRunId = useAgentStore.getState().runId
-      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt } = await fetchAgentSessionMessages(sessionId)
+      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId } = await fetchAgentSessionMessages(sessionId)
       if (viewSession.current !== sessionId || useAgentStore.getState().runId !== beforeRunId) return
       setOlderPagination(null)
-      useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt)
+      useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt, undefined, pendingNextPromptRunId)
       useAgentStore.getState().setAuthorEnded(authorEnded ?? null)
       useAgentStore.getState().setRunOutcome(restoredOutcome ?? null)
     } catch {
@@ -1955,7 +1964,7 @@ export function AgentPanel({
                 messageId={message.id}
                 revealText={revealText}
                 onTextRevealed={finishTextReveal}
-                onVisibleTextSettled={presentation.onVisibleTextSettled}
+                activityMotion={presentation.motion} onVisibleTextSettled={presentation.onVisibleTextSettled}
                 runActive={messageRunActive}
                 processOpen={hasProcess && !wholeMessageIsProcess ? processOpen : undefined}
                 collapseText={hasProcess && !isBlockLast && !wholeMessageIsProcess}

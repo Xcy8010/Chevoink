@@ -4015,7 +4015,7 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     await run('写下一章')
     expect(mocks.openAITools).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ writing: expect.objectContaining({
       kind: 'bounded', targets: [{ orderIndex: 20, chapterId: null }],
-    }) }))
+    }) }), undefined)
   })
 
   it('returns specific failed feedback for chapter position mismatch without certifying completion', async () => {
@@ -4740,6 +4740,28 @@ describe('author-directed task ending in the real execution loop', () => {
     mocks.currentOriginal = { prompt, taskSpec: spec }
     return spec
   }
+  it('commits the supplemental offer only after a signed new turn succeeds without its same-turn suggestion', async () => {
+    const prompt = '第一卷要写多少章？'
+    const taskSpec = await responseTask(prompt)
+    const { withHumanAdmission } = await import('../../api/lib/agent/goal-activation-authority.js')
+    Object.assign(mocks.runs.get('run')!, { taskSpec, startRequest: withHumanAdmission({
+      sessionId: 'session', novelId: 'novel', chapterId: 'c', prompt, mode: 'build', predictNextPrompt: true, supplementNextPrompt: true,
+    }) })
+    const start = vi.spyOn(await import('../../api/lib/agent/next-prompt-offer.js'), 'startOfferedNextPrompt').mockImplementation(() => {})
+    try {
+      mocks.chat.mockImplementationOnce(async (params: Parameters<typeof chatType>[0]) => {
+        params.onCompletedModelRoute?.({ model: params.model, provider: params.provider,
+          operationPrice: {version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 12000} })
+        return response('第一卷建议二十章。')
+      })
+      await executeRealAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c', mode: 'build',
+        prompt, predictNextPrompt: true })
+      expect(events().at(-1)).toMatchObject({type: 'run.finished', status: 'succeeded'})
+      expect(mocks.runs.get('run')?.nextPromptSupplement).toMatchObject({state: 'offered', modelName: 'selected-current-model',
+        price: {modelTier: 'speed', multiplierBps: 12000}})
+      expect(start).toHaveBeenCalledOnce()
+    } finally { start.mockRestore() }
+  })
   it('publishes an opted-in next prompt separately from the final answer after one model call', async () => {
     const prompt = '第一卷要写多少章？'
     await responseTask(prompt)
@@ -4760,6 +4782,7 @@ describe('author-directed task ending in the real execution loop', () => {
     { prompt: '第一卷要写多少章？别再在结尾给我补全提示。', nextPrompt: '帮我分配这二十章的节奏', published: false },
     { prompt: '第一卷要写多少章？回答完就结束，别引导我继续。', nextPrompt: '帮我分配这二十章的节奏', published: false },
     { prompt: '第一卷要写多少章？', nextPrompt: { invalid: 'model metadata' }, published: false },
+    { prompt: '第一卷要写多少章？', nextPrompt: undefined, published: false },
   ])('keeps the native answer exact and handles advisory metadata from the same call ($published, $prompt)', async ({ prompt, nextPrompt, published }) => {
     await responseTask(prompt)
     const { taskRespondTool } = await import('../../api/lib/agent/tools/task-response-tool.js')
@@ -5302,7 +5325,7 @@ describe('author-directed task ending in the real execution loop', () => {
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
 
-  it('waits for the actual direction before composing metadata and finishes with the outline invitation', async () => {
+  it.each([true, false])('publishes only the successful setup call prediction in a mixed batch (model field %s)', async hasPrediction => {
     const { prisma } = await import('../../api/lib/prisma.js')
     const prompt = '帮我创建一部末日生存类型的小说'
     mocks.currentOriginal = { prompt, taskSpec: buildTaskSpec({ runId: 'run', novelId: 'novel', prompt,
@@ -5324,11 +5347,15 @@ describe('author-directed task ending in the real execution loop', () => {
       ? (mocks.persist.mock.calls as unknown as Array<[{ create?: { parts?: AgentMessagePart[] } }]>).flatMap(([entry]) => entry.create?.parts ? [{ parts: entry.create.parts }] : []) as Awaited<ReturnType<typeof prisma.agentMessage.findMany>>
       : previousMessages(input))
     try {
-      queue(response('', [call('direction', 'ask_user', '{"purpose":"novel_direction"}'), call('guessed-save', 'novel_update_meta', args)]),
-        response('', [call('confirmed-save', 'novel_update_meta', args), call('premature-outline', 'plan_save')]))
+      const predicted = '先帮我做张封面，选好就设为作品封面。'
+      queue(response('', [call('direction', 'ask_user', '{"purpose":"novel_direction"}'), call('guessed-save', 'novel_update_meta',
+        JSON.stringify({ ...fields, nextPrompt: { cover: 'general', text: '帮我写一份另一方向的大纲。' } }))]),
+        response('', [call('confirmed-save', 'novel_update_meta', hasPrediction
+          ? JSON.stringify({ ...fields, nextPrompt: { cover: 'missing', text: predicted } }) : args), call('premature-outline', 'plan_save')]))
       await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c',
         mode: 'build', prompt, predictNextPrompt: true })
-      expect(events().at(-1)).not.toHaveProperty('nextPrompt')
+      if (hasPrediction) expect(events().at(-1)).toMatchObject({ nextPrompt: predicted })
+      else expect(events().at(-1)).not.toHaveProperty('nextPrompt')
       expect(mocks.chat).toHaveBeenCalledTimes(2)
       expect(save.execute).toHaveBeenCalledOnce()
       expect(outline.execute).not.toHaveBeenCalled()

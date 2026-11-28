@@ -27,7 +27,7 @@ const fields = { title: '漫长的停电', summary: '旧城区的幸存者互助
 const predictedCover = '帮我生成一张作品封面，选图交给你，设为当前封面。'
 const marker = '[[CHEVOINK_NEXT_PROMPT_91a5ed28]]'
 
-async function completeNovelSetup(f: Parameters<Parameters<typeof fixture>[0]>[0], predictionState?: 'missing' | 'candidate') {
+async function completeNovelSetup(f: Parameters<Parameters<typeof fixture>[0]>[0], predictionState?: 'missing' | 'candidate' | 'legacy-footer') {
   // An older task in the same session cannot provide this root's metadata proof.
   await prisma.agentRun.create({ data: { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId,
     mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator', engine: 'loop', status: 'completed', createdAt: new Date(0) } })
@@ -40,7 +40,7 @@ async function completeNovelSetup(f: Parameters<Parameters<typeof fixture>[0]>[0
     version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
     nextPromptMarker: marker,
     model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
-    tools: toOpenAITools(tools, f.spec.scope),
+    tools: toOpenAITools(tools, f.spec.scope, predictionState === 'legacy-footer' ? undefined : { novelSetup: true }),
     toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })),
     protectedChapterIds: [], pinnedSkillVersions: [],
   }, snapshot: {
@@ -57,27 +57,31 @@ async function completeNovelSetup(f: Parameters<Parameters<typeof fixture>[0]>[0
   if (waiting.longWait) lease = await claim(f)
   await executeDurableToolStep(lease, signal)
   const { frame } = await loadExecutionState(f.userId, f.runId)
-  const nextPrompt = predictionState
-    ? splitNextPrompt(marker + ' ' + JSON.stringify({ cover: predictionState, text: predictedCover }), marker, false, true).nextPrompt
+  const footer = predictionState === 'legacy-footer'
+    ? splitNextPrompt(marker + ' ' + JSON.stringify({ cover: 'missing', text: predictedCover }), marker, false, true).nextPrompt
     : undefined
   await saveExecutionState(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
     snapshot: { ...frame.state, messages: [...frame.state.messages, { role: 'assistant', content: null,
-      ...(nextPrompt ? { nextPrompt } : {}),
-      toolCalls: [{ id: 'confirmed-create', name: 'novel_create', arguments: JSON.stringify(fields) }] }] } })
+      ...(footer ? { nextPrompt: footer } : {}),
+      toolCalls: [{ id: 'confirmed-create', name: 'novel_create', arguments: JSON.stringify({
+        ...fields, ...(predictionState && !footer ? { nextPrompt: { cover: predictionState, text: predictedCover } } : {}),
+      }) }] }] } })
   await expect(runReviewedDurableExecution(lease, signal)).resolves.toMatchObject({ kind: 'completed' })
 }
 
 describe.runIf(available)('completed durable question followup', () => {
-  it.each(['answer', 'cancel', 'stale prediction', 'historical'] as const)('preserves completion and usage after %s', async scenario => {
+  it.each(['answer', 'cancel', 'stale prediction', 'legacy-footer', 'historical'] as const)('preserves completion and usage after %s', async scenario => {
     await fixture(async f => {
       vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('This fixture must never call a provider') }))
-      await completeNovelSetup(f, scenario === 'answer' ? 'missing' : scenario === 'stale prediction' ? 'candidate' : undefined)
+      await completeNovelSetup(f, scenario === 'answer' ? 'missing' : scenario === 'stale prediction' ? 'candidate'
+        : scenario === 'legacy-footer' ? 'legacy-footer' : undefined)
       const readQuestion = () => readSessionPendingQuestion(f.userId, f.sessionId).then(result => result.question)
       const question = await readQuestion()
       const finished = (await publishDurableEvents(f.userId, f.runId, 200)).at(-1)
       expect(finished).toMatchObject({ type: 'run.finished', status: 'succeeded' })
-      if (scenario === 'answer') expect(finished).toMatchObject({ nextPrompt: predictedCover })
+      if (scenario === 'answer' || scenario === 'legacy-footer') expect(finished).toMatchObject({ nextPrompt: predictedCover })
       else expect(finished).not.toHaveProperty('nextPrompt')
+      if (scenario === 'legacy-footer') return
       if (scenario === 'historical') {
         expect(question).toBeNull()
         return

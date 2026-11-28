@@ -33,6 +33,20 @@ function stream(text: string) {
 }
 const invoke = () => chatWithTools({ messages: [], tools: [], providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
 
+it('sends the supplemental instruction exactly once to the retained Responses route without tools or retry', async () => {
+  const fetcher = vi.fn().mockResolvedValue(new Response('rate limited', {status: 429}))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(chatWithTools({messages: [{role: 'system', content: '合成指令'}, {role: 'user', content: '合成输入'}],
+    singlePhysicalRequest: true, tools: [], toolCallingProtocol: 'responses', providerApiKey: 'fake-test-key',
+    model: 'synthetic', provider: 'custom', providerBaseUrl: 'https://example.test/v1',
+    operationPrice: {version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000},
+    usageLog: {userId: 'test', action: 'agentNextPromptSupplement', modelTier: 'speed'}})).rejects.toThrow()
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://example.test/v1/responses', expect.objectContaining({method: 'POST', redirect: 'error'}))
+  const body = JSON.parse(fetcher.mock.calls[0][1].body)
+  expect(body).toMatchObject({model: 'synthetic', store: false})
+  expect(body).not.toHaveProperty('tools')
+})
+
 it('keeps reported usage and prevents content or tools from a filtered Chat turn from being delivered', async () => {
   const fetch = vi.fn().mockResolvedValue(new Response([
     { choices: [{ delta: { content: 'Partial answer', reasoning_content: 'Partial reasoning' } }] },

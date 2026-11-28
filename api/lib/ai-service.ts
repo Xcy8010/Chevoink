@@ -834,6 +834,9 @@ export type ChatWithToolsParams = {
   /** Read-only instruction for a main text-only request without a public query. */
   textOnlyWebQuestionRequired?: boolean
   onChunk?: (chunk: ChatStreamChunk) => void
+  /** Server-owned tool-free continuation on the already selected physical route. */
+  singlePhysicalRequest?: true
+  onCompletedModelRoute?: (route: Pick<ChatWithToolsParams, 'model' | 'provider' | 'physicalRouteId' | 'weightedRoute' | 'operationPrice'>) => void
   /** Internal output side channel for an opted-in author turn. */
   nextPromptMarker?: string
   /** Internal budget observation, not a success event or executable result. */
@@ -942,15 +945,17 @@ export async function chatWithTools(params: ChatWithToolsParams): Promise<ChatCo
   // being loaded must never change the frozen model request.
   const frozenParams = snapshotDurableChatParams(params)
   const runId = frozenParams.usageLog.agentRunId ?? (frozenParams.usageLog.targetType === 'agentRun' ? frozenParams.usageLog.targetId : undefined)
+  // An automatically suggested author message was never submitted by the author.
+  const authorRequest = !(params.singlePhysicalRequest && params.usageLog.action === 'agentNextPromptSupplement')
   const context = currentGoalExecution() ?? (runId ? await readGoalExecution(frozenParams.usageLog.userId, runId) : undefined)
   try {
     const result = await withGoalExecutionContext(context, () => withoutGoalEffects(() => chatWithGoalAccounting(frozenParams)))
-    if (runId && usesAgentContentPolicy(frozenParams.messages) && result.finishReason === 'stop' && !result.toolCalls.length && (isFullContentRefusal(result.content) || result.content === AGENT_PROVIDER_REFUSAL_MESSAGE)) {
+    if (authorRequest && runId && usesAgentContentPolicy(frozenParams.messages) && result.finishReason === 'stop' && !result.toolCalls.length && (isFullContentRefusal(result.content) || result.content === AGENT_PROVIDER_REFUSAL_MESSAGE)) {
       await recordRefusalLead(frozenParams.usageLog.userId, 'agent', runId, runId)
     }
     return result
   } catch (error) {
-    if (runId && error instanceof DataAccessError && error.code === 'AGENT_CONTENT_REFUSED') {
+    if (authorRequest && runId && error instanceof DataAccessError && error.code === 'AGENT_CONTENT_REFUSED') {
       await recordRefusalLead(frozenParams.usageLog.userId, 'agent_provider', runId, runId)
     }
     throw error
@@ -1001,13 +1006,18 @@ async function chatWithGoalAccounting(params: ChatWithToolsParams): Promise<Chat
       throw new DataAccessError(409, 'RUNTIME_SCOPE_MISMATCH', '摘要必须使用独立的无工具请求。')
     if (!params.durableExecution) return chatWithToolsImpl(params)
   }
+  if (!params.durableExecution && params.singlePhysicalRequest && !params.tools.length) return chatWithToolsImpl(params)
   if (!params.durableExecution) return withModelRoutePool(params, async route => {
-    try { return await chatWithToolsImpl(route) }
+    let result: ChatCompletionResult
+    try { result = await chatWithToolsImpl(route) }
     catch (error) {
       if (!(error instanceof ResponsesToolProtocolRequired)) throw error
       route.signal?.throwIfAborted()
-      return chatWithToolsImpl(route, true)
+      result = await chatWithToolsImpl(route, true)
     }
+    params.onCompletedModelRoute?.({ model: route.model, provider: route.provider, physicalRouteId: route.physicalRouteId,
+      weightedRoute: route.weightedRoute, operationPrice: route.operationPrice })
+    return result
   })
   return withLeaseHeartbeat(params.durableExecution.lease, params.signal, signal => chatWithToolsImpl({ ...params, signal }))
 }
@@ -1071,7 +1081,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
   const useResponses = responsesEndpoint !== null && (frozenRequest
     ? frozenRequest.endpoint === responsesEndpoint
-    : hasToolWork || params.semanticCompaction)
+    : hasToolWork || params.semanticCompaction || params.singlePhysicalRequest)
   const endpoint = useResponses ? responsesEndpoint : chatEndpoint
   if (useResponses && frozenMain) {
     const opaqueItems = (frozenMain.body.input as Array<{ type?: unknown } | null>).filter(item => item?.type === 'reasoning')
@@ -1104,7 +1114,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     ...(params.reasoningParameterMode || reasoningEffort !== 'none' ? {} : { temperature: params.temperature ?? 0.6 }),
     // 显式拉满单轮输出上限：不传时 DeepSeek 默认仅 4096，
     // Agent 写 3000+ 字长章时工具参数 JSON 会被 length 截断导致写入失败
-    [params.semanticCompaction ? resolveTextOutputTokenParameter(params.outputTokenParameter, { provider: params.provider, providerBaseUrl: baseUrl, model }, true)
+    [params.semanticCompaction || params.singlePhysicalRequest ? resolveTextOutputTokenParameter(params.outputTokenParameter, { provider: params.provider, providerBaseUrl: baseUrl, model }, true)
       : params.outputTokenParameter ?? 'max_tokens']: params.maxOutputTokens ?? env.aiTextMaxOutputTokens,
     stream: true,
     stream_options: { include_usage: true },
@@ -1195,7 +1205,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     providerDispatched = true
     const requestInit = {
       method: 'POST',
-      ...(useResponses || params.semanticCompaction ? { redirect: 'error' as const } : {}),
+      ...(useResponses || params.semanticCompaction || params.singlePhysicalRequest ? { redirect: 'error' as const } : {}),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${params.providerApiKey ?? env.aiTextApiKey}`,
@@ -1549,7 +1559,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     : { content }
   const reasoningItems = responsesFrame?.reasoningItems()
   const result: ChatCompletionResult = { ...delivery, reasoning, toolCalls, finishReason, usage,
-    ...(params.nextPromptMarker && truncated ? { nextPromptSuppressed: true as const } : {}),
+    ...((params.nextPromptMarker || params.singlePhysicalRequest) && (truncated || providerRefused) ? { nextPromptSuppressed: true as const } : {}),
     ...(finishReason === 'tool_calls' && responsesBinding && reasoningItems?.length
       ? { responsesContinuation: { binding: responsesBinding, items: reasoningItems } } : {}) }
   if (durable) return durable.finish(result)

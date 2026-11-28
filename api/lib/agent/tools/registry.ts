@@ -23,6 +23,7 @@ import { novelExportTool } from './export-tools.js'
 import { novelImportTool } from './import-tools.js'
 import { askUserTool } from './interact-tools.js'
 import { taskRespondTool } from './task-response-tool.js'
+import { nextPromptToolParameters } from '../next-prompt.js'
 import { taskScopeBindTool } from './task-scope-tools.js'
 import {
   coverPromptSetTool,
@@ -287,7 +288,7 @@ export function getToolsForMode(mode: AgentExecutionMode): AgentTool[] {
 }
 
 /** zod schema → OpenAI function calling 定义（zod v4 原生转换） */
-export function toOpenAITools(tools: AgentTool[], scope?: TaskSpec['scope']): OpenAIToolDefinition[] {
+export function toOpenAITools(tools: AgentTool[], scope?: TaskSpec['scope'], prediction?: { novelSetup: boolean }): OpenAIToolDefinition[] {
   return tools.map((tool) => {
     let parameters: Record<string, unknown> | undefined
     if (toolsByName.get(tool.name)?.parameters === tool.parameters) {
@@ -300,11 +301,13 @@ export function toOpenAITools(tools: AgentTool[], scope?: TaskSpec['scope']): Op
       // nested arrays/properties; neither can mutate the cached base.
       parameters = structuredClone(base)
     }
+    const view = toOpenAIToolPresentation(tool, scope, parameters)
     return {
       type: 'function',
       function: {
         name: tool.name,
-        ...toOpenAIToolPresentation(tool, scope, parameters),
+        ...view,
+        parameters: prediction ? nextPromptToolParameters(tool.name, view.parameters, prediction.novelSetup) : view.parameters,
       }
     }
   })

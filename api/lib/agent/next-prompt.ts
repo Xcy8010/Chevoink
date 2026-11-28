@@ -1,4 +1,7 @@
 import type { ChatMessage } from '../ai-service.js'
+import { isDeepStrictEqual } from 'node:util'
+import { parseToolArgsTolerant } from './tool-argument-parser.js'
+import { coerceToolArgumentEnvelope } from './tools/argument-coercion.js'
 import {
   NEXT_PROMPT_MAX_LENGTH, NOVEL_SETUP_PREDICTION_STATES, readNextPromptText, readNovelSetupPredictionPayload,
   readPlainNextPrompt, type NovelSetupPredictionState,
@@ -11,6 +14,37 @@ const skip = '[[CHEVOINK_NO_NEXT_PROMPT]]'
 const setupPrefix = '[[NP:'
 const setupPrefixLength = '[[NP:0]]'.length
 type NextPromptDecision = { nextPrompt?: string; nextPromptSuppressed?: true }
+
+const setupSuggestionSchema = {
+  type: 'object', additionalProperties: false, required: ['text', 'cover'],
+  description: '作品保存成功后给作者的一句输入建议。由你根据刚写入的内容和当前作品状态拟定。',
+  properties: {
+    text: { type: 'string', minLength: 1, maxLength: NEXT_PROMPT_MAX_LENGTH, description: '作者可以直接发送的一句具体指令。' },
+    cover: { type: 'string', enum: [...NOVEL_SETUP_PREDICTION_STATES], description: '建议依赖的封面状态；与封面无关用 general。' },
+  },
+}
+
+function isSetupSave(name: string) { return name === 'novel_create' || name === 'novel_update_meta' }
+
+export function hasSetupPredictionField(parameters?: Record<string, unknown>) {
+  return isDeepStrictEqual((parameters?.properties as Record<string, unknown> | undefined)?.nextPrompt, setupSuggestionSchema)
+}
+
+/** Request the suggestion with the operation the model is already composing. */
+export function nextPromptToolParameters(name: string, parameters: Record<string, unknown>, setup: boolean) {
+  if (name !== 'task_respond' && !(setup && isSetupSave(name))) return parameters
+  return { ...parameters, required: [...new Set([...(parameters.required as string[] ?? []), 'nextPrompt'])],
+    ...(isSetupSave(name) ? { properties: { ...parameters.properties as Record<string, unknown>, nextPrompt: structuredClone(setupSuggestionSchema) } } : {}) }
+}
+
+/** Only the built-in advisory field may fail independently of the authorized write.
+ * Keep every business field and custom constraint from the authenticated provider schema. */
+export function effectToolParameters(name: string, parameters: Record<string, unknown>) {
+  const properties = parameters.properties as Record<string, unknown> | undefined
+  if (!isSetupSave(name) || !hasSetupPredictionField(parameters)) return parameters
+  return { ...parameters, properties: { ...properties, nextPrompt: {} },
+    required: (parameters.required as string[] ?? []).filter(field => field !== 'nextPrompt') }
+}
 
 export function readNextPromptDecision(value: unknown): NextPromptDecision {
   if (typeof value === 'string' && value.trim() === skip) return { nextPromptSuppressed: true }
@@ -61,8 +95,17 @@ export function modelNovelSetupNextPrompt(proposal: NextPromptDecision, recap: {
   cover?: Exclude<NovelSetupPredictionState, 'general'>
   skipCover?: true
   skipFollowup?: true
-}): string | undefined {
+}, savedArguments?: string): string | undefined {
   if (recap.skipFollowup || proposal.nextPromptSuppressed) return
+  if (savedArguments) {
+    try {
+      const { nextPrompt } = coerceToolArgumentEnvelope(parseToolArgsTolerant(savedArguments, false)) as { nextPrompt?: { cover?: unknown; text?: unknown } | null }
+      if (nextPrompt && (nextPrompt.cover === 'general' || !recap.skipCover && recap.cover && nextPrompt.cover === recap.cover)) {
+        const text = readPlainNextPrompt(nextPrompt.text)
+        if (text) return text
+      }
+    } catch { /* An unreadable presentation field does not invalidate the saved result. */ }
+  }
   const match = proposal.nextPrompt?.match(/^\[\[NP:([0-3])\]\](.+)$/u)
   if (!match) return
   const state = NOVEL_SETUP_PREDICTION_STATES[Number(match[1])]
@@ -83,7 +126,7 @@ export function readTaskResponseNextPrompt(raw: string): { args: string; proposa
 
 export function addNextPromptInstruction(messages: ChatMessage[]): string {
   const instruction = `【输入框建议】每个成功完成的作者回合，在收尾时亲自写一句作者可以直接发送的下一步指令，限 ${NEXT_PROMPT_MAX_LENGTH} 字。先核对作者最近的请求、你刚交付的内容以及本轮工具已确认的作品状态。用作者自己的语言和口吻，说清要对哪个对象做什么；只保留执行所需的范围。若回复以询问收尾，建议应直接承接其中一个可执行选项。省去复述、解释和泛泛索要下一步建议。资料不足时，针对本轮交付写一个有明确对象的核对请求。作品信息齐备、尚无大纲时可承接建立大纲；已有大纲或作者已指定下一步时遵从实际进度。涉及封面时区分讨论方向、生成、选择候选和设为作品封面，尊重作者的跳过与选图意愿、已有成果和费用确认流程。仅在下一步确实需要时带上题材或风格。
-普通答复后另起一行写 ${marker} 和一条纯文本建议。如果本来就用 task_respond 收尾，只将纯文本建议放入 nextPrompt，answer 保持原样。这两种情况只写作者会发送的话，不加 JSON、字段名或 Markdown 包装。作品初始化将在这次保存后结束时（单独 novel_create、novel_update_meta，或同批先 novel_rename 再 novel_update_meta），在同次回复的文本中另起一行写 ${marker}，后接单行 JSON，字段 text 是建议（限 ${NEXT_PROMPT_MAX_LENGTH - setupPrefixLength} 字），cover 是建议适用状态。缺少封面且无候选用 missing，有候选未应用用 candidate，已设置用 applied；与封面无关的建议用 general。允许这一行是唯一文本，工具参数照常。应用只会在保存成功、状态匹配且本轮完成后展示它。其他未完成回合不输出建议。输入框是否显示建议由应用按作者偏好和任务状态决定。建议不属于正文，不改变当前任务、权限或交付要求，也不为此补读资料或调用工具。`
+普通答复后另起一行写 ${marker} 和一条纯文本建议。如果本来就用 task_respond 收尾，只将纯文本建议放入 nextPrompt，answer 保持原样。这两种情况只写作者会发送的话，不加 JSON、字段名或 Markdown 包装。初始化作品时，在本次 novel_create 或 novel_update_meta 保存调用的 nextPrompt 参数里填写 text 和 cover，工具调用没有附带正文时也要填写。text 要能直接回答保存后关于封面或大纲的询问。cover 仅标注该指令依赖的状态：缺少封面且无候选用 missing，有候选未应用用 candidate，已设置用 applied；与封面无关用 general。应用只会在保存成功、状态匹配且本轮完成后展示它。其他未完成回合不输出建议。输入框是否显示建议由应用按作者偏好和任务状态决定。建议不属于正文，不改变当前任务、权限或交付要求，也不为此补读资料或调用工具。`
   const system = messages.find(message => message.role === 'system')
   if (system) system.content += `\n\n${instruction}`
   else messages.unshift({ role: 'system', content: instruction })

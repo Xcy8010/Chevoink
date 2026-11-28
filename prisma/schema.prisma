@@ -1914,6 +1914,8 @@ model AgentRun {
   inputSummary       String?                @map("input_summary")
   startRequest       Json?                  @map("start_request")
   outputSummary      String?                @map("output_summary")
+  /// Optional post-completion suggestion: offered route, claimed request, or accepted model text.
+  nextPromptSupplement Json?                @map("next_prompt_supplement")
   errorMessage       String?                @map("error_message")
   engine             String                 @default("legacy") @db.VarChar(16)
   currentTurn        Int                    @default(0) @map("current_turn")

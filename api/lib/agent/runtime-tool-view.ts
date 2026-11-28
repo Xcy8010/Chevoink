@@ -8,6 +8,7 @@ import { originalToolParameterSchemas, toOpenAIParameters, toOpenAIToolPresentat
 import { novelImportArguments } from './tools/import-arguments.js'
 import { isResponsesToolRequest } from '../ai-responses-route.js'
 import { PERSONALIZATION_TOOL_NAMES } from './personalization-operations.js'
+import { effectToolParameters } from './next-prompt.js'
 
 export type NativeToolView = { type: 'function'; function: { name: string; strict?: boolean; description: string; parameters: Record<string, unknown> } }
 const simplified = new Set(['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'continuity_validate', 'quality_analyze', 'chapter_bridge_commit', 'scene_task_build'])
@@ -93,7 +94,7 @@ export function usesCurrentNativeView(action: string): boolean { return simplifi
 
 export function toolWithNativeView<T extends Pick<AgentTool, 'name' | 'parameters'>>(tool: T, definition: NativeToolView): T {
   if (tool.name !== definition.function.name) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '工具名称与实际模型视图不同。')
-  const frozen = z.fromJSONSchema(definition.function.parameters)
+  const frozen = z.fromJSONSchema(effectToolParameters(tool.name, definition.function.parameters))
   // Zod intersections intentionally merge object keys, which lets a newly
   // introduced current key bypass an older strict frozen object. Keep the
   // original input for the current parser, but enforce frozen ownership first.

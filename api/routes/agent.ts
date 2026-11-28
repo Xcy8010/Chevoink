@@ -1,3 +1,4 @@
+import { observeRunNextPrompt, supplementRunNextPrompt } from '../lib/agent/next-prompt-supplement.js'
 import { planKindSchema, planMetadataPatchSchema, planTargetSchema } from '../../shared/contracts/novel-plans.js'
 import { Router, type Request, type Response } from 'express'
 import styleLearningRouter from './style-learning.js'
@@ -839,8 +840,29 @@ router.delete('/novels/:novelId/skills/:skillId', async (req: Request, res: Resp
   }
 })
 
+router.post('/sessions/:sessionId/runs/:runId/next-prompt', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const nextPrompt = await supplementRunNextPrompt(requireSessionUserId(req), String(req.params.sessionId), String(req.params.runId))
+    res.json(buildSuccess(requestId, { nextPrompt }))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
 // 新链路：会话消息（parts 结构），用于历史恢复与切换会话；
 // 支持按 run 轮次分页（runLimit/before）：只服务用户端历史展示，Agent 链路不受影响
+router.get('/sessions/:sessionId/runs/:runId/next-prompt', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  res.once('close', abort)
+  try {
+    const nextPrompt = await observeRunNextPrompt(requireSessionUserId(req), String(req.params.sessionId), String(req.params.runId), controller.signal)
+    if (!controller.signal.aborted) res.json(buildSuccess(requestId, { nextPrompt }))
+  } catch (error) {
+    if (!controller.signal.aborted) sendRouteError(res, requestId, error)
+  } finally { res.off('close', abort) }
+})
+
 router.get('/sessions/:sessionId/messages', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
@@ -936,6 +958,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
       prompt: body.prompt.trim(),
       ...(body.publicWebQuestion ? { publicWebQuestion: body.publicWebQuestion } : {}),
       ...(body.predictNextPrompt ? { predictNextPrompt: true } : {}),
+      ...(body.predictNextPrompt && body.supplementNextPrompt ? { supplementNextPrompt: true } : {}),
       selection: body.selection ?? null,
       ...(body.agentWritingProtocol ? { agentWritingProtocol: body.agentWritingProtocol } : {}),
       ...(body.agentQuestionProtocol ? { agentQuestionProtocol: body.agentQuestionProtocol } : {}),

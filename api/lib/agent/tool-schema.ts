@@ -7,6 +7,7 @@ import type { TaskSpec } from '../../../shared/contracts/index.js'
 import type { AgentTool } from './tools/types.js'
 import { coordinatedWriterActions, coordinatedWriterParameters } from './coordinated-writing-input.js'
 import { novelImportArguments, novelImportModelArguments } from './tools/import-arguments.js'
+import { nextPromptToolParameters } from './next-prompt.js'
 import { legacyAskUserParameters, previousBatchAskUserParameters, QUESTION_OPTION_LIMIT } from './tools/interact-tools.js'
 
 /** 保证 function parameters 顶层 type 为 object，保留原有参数约束。 */
@@ -107,6 +108,11 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     return hasChapterPosition ? [...original, ...original.map(schema => previousChapterBody(tool.name, schema))] : original
   }
   const current = toOpenAIParameters(tool.parameters)
+  if (tool.name === 'novel_create' || tool.name === 'novel_update_meta') {
+    const historical = tool.name === 'novel_update_meta' ? [{ ...current, properties: Object.fromEntries(
+      Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'title')) }] : []
+    return [current, nextPromptToolParameters(tool.name, current, true), ...historical]
+  }
   if (hasChapterPosition) return [current, previousChapterBody(tool.name, current)]
   if (tool.name === 'memory_search') return [current, toOpenAIParameters(legacyMemorySearchParameters)]
   if (tool.name === 'memory_save') {
@@ -155,8 +161,7 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
   const oldTerminal = previousTerminal && previousPatch ? { ...previousTerminal,
     properties: Object.fromEntries(Object.entries(previousTerminal.properties).filter(([key]) => key !== 'terminalPatch')) } : null
   const previousVolumeCreate = tool.name === 'volume_create' ? { ...current, properties: Object.fromEntries(Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'boundary' && key !== 'targetOrderIndex')) } : null
-  const previousNovelMetadata = tool.name === 'novel_update_meta' ? { ...current, properties: Object.fromEntries(Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'title')) } : null
-  return [current, toolPresentation(tool, current, scope).parameters, ...(previousNovelMetadata ? [previousNovelMetadata] : []), ...(previousVolumeCreate ? [previousVolumeCreate] : []), ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
+  return [current, toolPresentation(tool, current, scope).parameters, ...(previousVolumeCreate ? [previousVolumeCreate] : []), ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
     ...(previousPatch ? [previousPatch, withoutTopLevelProofs(previousPatch), ...(oldTerminal ? [oldTerminal, withoutTopLevelProofs(oldTerminal)] : [])] : []),
     ...(previousProofSelection.length ? previousProofSelection : previousTerminal ? [previousTerminal] : []), ...(previousResearch ? [previousResearch] : [])]
 }

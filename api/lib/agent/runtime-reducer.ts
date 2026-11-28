@@ -16,7 +16,7 @@ import { executionContextReadTool } from './tools/task-context-tools.js'
 import { toOpenAIParameters } from './tool-schema.js'
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, isNovelSetupAuthorityFailure, NOVEL_SETUP_BLOCKED_NOTICE, novelSetupNotice, novelSetupRecapSchema } from './novel-initialization.js'
 import { QUESTION_CANCELLED_NOTICE, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
-import { modelNovelSetupNextPrompt } from './next-prompt.js'
+import { hasSetupPredictionField, modelNovelSetupNextPrompt } from './next-prompt.js'
 export { formatDurableToolObservation } from './runtime-common.js'
 
 type Message = z.infer<typeof executionSnapshotSchema>['messages'][number]
@@ -165,7 +165,9 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
                 ? '此调用在作者回答前拟定，未执行。请按作者实际选择重新拟定下一步。' : '本轮已结束，此调用未执行。' })
           }
         }
-        const setupSuggestion = setupTitle && tool.novelSetupRecap ? modelNovelSetupNextPrompt(assistant, tool.novelSetupRecap) : undefined
+        const setupSuggestion = setupTitle && tool.novelSetupRecap ? modelNovelSetupNextPrompt(assistant, tool.novelSetupRecap,
+          hasSetupPredictionField(current.configuration.tools.find(item => item.function.name === operation.action)?.function.parameters)
+            ? calls[0].arguments : undefined) : undefined
         if (cancelled || timeout || setupTitle) followup.push({ role: 'assistant',
           content: unanswered ? output : cancelled ? QUESTION_CANCELLED_NOTICE : timeout ? QUESTION_TIMEOUT_NOTICE
             : tool.novelSetupRecap ? formatNovelSetupRecap(tool.novelSetupRecap) : novelSetupNotice(setupTitle),

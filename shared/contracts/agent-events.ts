@@ -558,6 +558,7 @@ export type AgentStreamEvent = {
 } & AgentStreamEventBody
 
 export type AgentNextPrompt = { runId: EntityId; text: string }
+export type AgentHistoryNextPrompt = { nextPrompt?: AgentNextPrompt; pendingNextPromptRunId?: EntityId }
 
 /** 消息分部：AgentMessage.parts 的元素结构，前端按 type 分发渲染 */
 export type AgentMessagePart =
@@ -643,6 +644,8 @@ export interface StartAgentLoopRunRequest {
   agentQuestionProtocol?: 1 | 2
   /** Request one optional composer suggestion in the existing model reply. */
   predictNextPrompt?: true
+  /** Allow one model request if this successful author turn omits its suggestion. */
+  supplementNextPrompt?: true
   /** UUID for matching this author message to local delivery UI, without idempotency semantics. */
   clientRequestId?: string
   publicWebQuestion?: string

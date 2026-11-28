@@ -239,6 +239,7 @@ type AgentStoreState = {
   authorEnded: AgentAuthorEnded | null
   outcome: AgentRunOutcome | null
   nextPrompt: AgentNextPrompt | null
+  pendingNextPromptRunId: string | null
   agentTitle: string
   messages: AgentUIMessage[]
   pendingApproval: PendingApproval | null
@@ -322,7 +323,7 @@ type AgentStoreState = {
   /** 刷新历史或终态事件提供作者结束事实，并优先采用其最终待办快照。 */
   setAuthorEnded: (value: AgentAuthorEnded | null) => void
   setRunOutcome: (value: AgentRunOutcome | null) => void
-  restoreMessages: (messages: AgentUIMessage[], sessionId?: string | null, snapshot?: AgentTodoSnapshot | null, nextPrompt?: AgentNextPrompt, observedCompletedRunId?: string | null) => void
+  restoreMessages: (messages: AgentUIMessage[], sessionId?: string | null, snapshot?: AgentTodoSnapshot | null, nextPrompt?: AgentNextPrompt, observedCompletedRunId?: string | null, pendingNextPromptRunId?: string) => void
   reconcileTodoSnapshot: (snapshot: AgentTodoSnapshot, sessionId: string, runId: string, expectedVersion: number) => void
   /** 加载更早对话：把更早轮次前插合并（按 id 去重），不触碰进行中的 run */
   prependMessages: (messages: AgentUIMessage[]) => void
@@ -679,6 +680,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   authorEnded: null,
   outcome: null,
   nextPrompt: null,
+  pendingNextPromptRunId: null,
   agentTitle: '写作主控',
   messages: [],
   pendingApproval: null,
@@ -771,6 +773,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       authorEnded: null,
       outcome: null,
       nextPrompt: null,
+      pendingNextPromptRunId: null,
       activeSessionId: sessionId,
       loadedSessionId: sessionId,
       pendingApproval: null,
@@ -842,6 +845,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       authorEnded: null,
       outcome: null,
       nextPrompt: null,
+      pendingNextPromptRunId: null,
       activeSessionId: sessionId,
       loadedSessionId: sessionId,
       ...(state.loadedSessionId === sessionId ? {} : { planFolderWriteReceipts: new Set<string>() }),
@@ -867,7 +871,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       // Persisted tool history is authoritative; replay only reconciles later witnesses.
     }) }),
 
-  restoreMessages: (messages, sessionId = null, snapshot, nextPrompt, observedCompletedRunId) => {
+  restoreMessages: (messages, sessionId = null, snapshot, nextPrompt, observedCompletedRunId, pendingNextPromptRunId) => {
     authorTextStreams.clear()
     restoredMessageReplay.clear()
     const restored = decorateAcceptedMessages(messages.map(projectStoredMessage))
@@ -902,7 +906,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       authorEnded: null,
       outcome: null,
       nextPrompt: nextPrompt ?? (sessionId && state.loadedSessionId === sessionId
-        && observedCompletedRunId && state.nextPrompt?.runId === observedCompletedRunId ? state.nextPrompt : null),
+        && state.nextPrompt && (state.nextPrompt.runId === observedCompletedRunId || state.nextPrompt.runId === pendingNextPromptRunId) ? state.nextPrompt : null),
+      pendingNextPromptRunId: nextPrompt ? null : pendingNextPromptRunId ?? null,
       resumeableRunId: null,
       activeSessionId: null,
       loadedSessionId: sessionId,
@@ -984,6 +989,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       authorEnded: null,
       outcome: null,
       nextPrompt: null,
+      pendingNextPromptRunId: null,
       activeSessionId: null,
       loadedSessionId: null,
       goal: null,
@@ -1745,6 +1751,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: event.status,
+            pendingNextPromptRunId: null,
             nextPrompt: event.status === 'succeeded' && event.nextPrompt ? { runId: event.runId, text: event.nextPrompt } : null,
             ...(event.status !== 'succeeded' ? { textRevealTargets: {}, motionAfterSeq: null } : {}),
             authorEnded: event.authorEnded ?? null,

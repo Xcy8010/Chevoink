@@ -44,7 +44,7 @@ function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptI
   finishTextReveal?: (messageId: string, text: string) => void
   working?: boolean
 }) {
-  const presentation = useActivityPresentation(messages, textRevealTargets, active, awaitingApprovalCallId)
+  const presentation = useActivityPresentation(messages, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds)
   const projection = presentation.groups
   return <>{presentation.messages.map(item => {
     const runActive = (item.runTiming?.sourceRunId ?? item.runId) === active
@@ -54,7 +54,7 @@ function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptI
       runActive={runActive} activityChapters={chapters} awaitingApprovalCallId={awaitingApprovalCallId}
       liveToolReceiptIds={runActive ? liveToolReceiptIds : undefined}
       revealText={textRevealTargets?.[item.id]} onTextRevealed={finishTextReveal}
-      onVisibleTextSettled={presentation.onVisibleTextSettled}
+      activityMotion={presentation.motion} onVisibleTextSettled={presentation.onVisibleTextSettled}
       reportVisibility={activityReportVisibility(presentation.reports.get(item.id), runActive, awaitingApprovalCallId)} />
   })}</>
 }
@@ -338,7 +338,7 @@ it('does not release a later-stage report while a previous stage still has an ac
   const next = message('outline', [report, call('plan', 'plan_save', { status: 'running' })])
   const view = render(<Transcript active="r" messages={[message('read', [activity, initial]), next]} />)
   expect(screen.queryByText(report.text)).toBeNull()
-  expect(screen.getByRole('button', { name: `正在${goalTitle}` }).querySelector('.agent-processing-shimmer')).toBeTruthy()
+  expect(screen.getByRole('button', { name: `正在${goalTitle}` }).querySelector('.agent-processing-shimmer')).toBeNull()
   expect(screen.getByRole('button', { name: '正在写入创作计划' }).querySelector('.agent-processing-shimmer')).toBeTruthy()
   view.rerender(<Transcript active="r" messages={[message('read', [activity, { ...initial, status: 'success' }]), next]} />)
   const finished = screen.getByRole('button', { name: `已${goalTitle}` })
@@ -552,6 +552,7 @@ it('upgrades one focused disclosure from preparation to persisted write, without
 })
 
 it('preserves the live disclosure across separate preparation, execution and author report events', () => {
+  vi.useFakeTimers()
   const store = useAgentStore.getState()
   const runId = 'historical-activity-stream'
   const base = { runId, ts: '2026-11-19T16:35:00.000Z' }
@@ -598,6 +599,8 @@ it('preserves the live disclosure across separate preparation, execution and aut
     const report = '细纲已经保存。我再补记这次的线索。'
     receive({ type: 'message.start', messageId: 'report', role: 'assistant' })
     receive({ type: 'text.delta', messageId: 'report', delta: report })
+    expect(screen.queryByText(report)).toBeNull()
+    act(() => vi.advanceTimersByTime(1200))
     expect(screen.getByText(report)).toBeTruthy()
     receive({ type: 'tool.call', messageId: 'report', callId: 'memory', toolName: 'memory_save', title: '保存记忆', args: {} })
     expect(screen.getByRole('button', { name: '已完成创作计划', expanded: true })).toBe(toggle)
@@ -805,6 +808,73 @@ it.each(['opening', 'following-turn'])('finishes the opening ink before showing 
     expect(useAgentStore.getState().textRevealTargets).toEqual({})
   } finally {
     act(() => store.resetRun())
+  }
+})
+
+it.each([false, true])('finishes each concurrent tool label before the next label and both reports (split messages: %s)', split => {
+  vi.useFakeTimers()
+  const read = call('read', 'chapter_read', { status: 'running' })
+  const save = call('save', 'plan_save', { status: 'running' })
+  const report = '已经核实了渡口证词，接下来整理人物时间线。'
+  const reply = '细纲已经整理好，可以逐章阅读。'
+  const nextId = split ? 'second' : 'first'
+  const live = new Set([JSON.stringify(['first', null, 'read']), JSON.stringify([nextId, null, 'save'])])
+  const timeline = (readPart: ActivityCall, savePart: ActivityCall, done = false) => {
+    const records = split ? [message('first', [readPart]), message(nextId, [savePart])] : [message('first', [readPart, savePart])]
+    if (done) records.push(message('report', [{ type: 'text', text: report }]), message('answer', [{ type: 'text', text: reply }]))
+    return <Transcript messages={done ? completed(records) : records} active={done ? undefined : 'r'}
+      liveToolReceiptIds={live} textRevealTargets={done ? { report, answer: reply } : undefined} />
+  }
+  const view = render(timeline(read, save))
+  const movingRows = () => view.container.querySelectorAll('button:has([data-activity-ink],.agent-processing-shimmer,[data-agent-tool-motion])')
+  const finishInk = () => {
+    const ink = view.container.querySelector('[data-activity-ink]')
+    expect(ink).toBeTruthy()
+    fireEvent(ink!, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  }
+  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)
+  expect(movingRows()).toHaveLength(1)
+  finishInk()
+  const second = screen.getByRole('button', { name: '正在写入创作计划' })
+  expect(movingRows()).toHaveLength(1)
+  expect(movingRows()[0]).toBe(second)
+  view.rerender(timeline({ ...read, status: 'success' }, save))
+  expect(screen.getByRole('button', { name: '正在写入创作计划' })).toBe(second)
+  expect(movingRows()).toHaveLength(1)
+  view.rerender(timeline({ ...read, status: 'success' }, { ...save, status: 'success' }, true))
+  expect(view.container.querySelector('p')).toBeNull()
+  finishInk()
+  expect(movingRows()).toHaveLength(0)
+  expect(view.container.querySelectorAll('p')).toHaveLength(1)
+  act(() => vi.advanceTimersByTime(600))
+  expect(view.container.querySelector('p')!.textContent).toBe(report)
+  expect(view.container.querySelectorAll('p')).toHaveLength(1)
+  act(() => vi.advanceTimersByTime(200))
+  expect(view.container.querySelectorAll('p')).toHaveLength(2)
+  expect(view.container.querySelectorAll('p')[1].textContent).toBe(reply.slice(0, 3))
+  expect(view.container.querySelectorAll('p')[0].querySelector('.agent-reply-ink')).toBeNull()
+  act(() => vi.advanceTimersByTime(800))
+  expect(view.container.querySelectorAll('p')[1].textContent).toBe(reply)
+})
+
+it.each(['hidden', 'reduced'])('flushes live tool ink and the final reply immediately when %s', mode => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(mode === 'hidden' ? 'hidden' : 'visible')
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: mode === 'reduced' && query.includes('prefers-reduced-motion'),
+    addEventListener: () => undefined, removeEventListener: () => undefined,
+  }))
+  try {
+    const reply = '卷纲已经保存。'
+    const tools = message('tools', [call('a', 'chapter_read'), call('b', 'plan_save')])
+    const records = completed([tools, message('answer', [{ type: 'text', text: reply }])])
+    const recent = new Set([JSON.stringify(['tools', null, 'a']), JSON.stringify(['tools', null, 'b'])])
+    const view = render(<Transcript messages={records} textRevealTargets={{ answer: reply }} liveToolReceiptIds={recent} />)
+    expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(2)
+    expect(screen.getByText(reply)).toBeTruthy()
+    expect(view.container.querySelector('[data-activity-ink],.agent-reply-ink,.agent-processing-shimmer')).toBeNull()
+  } finally {
+    visibility.mockRestore()
+    vi.unstubAllGlobals()
   }
 })
 

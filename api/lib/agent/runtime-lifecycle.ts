@@ -18,6 +18,7 @@ import { humanizeAgentVisibleText } from './visible-text.js'
 import { assertLimitedWritingDelivery, limitedWritingDeliverySchema } from './writing-delivery-limitations.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { originalPrompt } from './original-request.js'
+import { nextPromptOffer, supplementAdmission, startOfferedNextPrompt, type NextPromptOffer } from './next-prompt-offer.js'
 import { allowsNextPrompt, modelNextPrompt } from './next-prompt.js'
 import { QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROOT_STATUS } from './run-slots.js'
 import { recordCompletedQuestionOffer } from './runtime-question-followup.js'
@@ -31,7 +32,7 @@ const maxEpoch = 9223372036854775807n
 export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }) {
   const lease = { ...token }, expected = { ...cursor }
   const contentionScope = await readParentContentionScope(lease.userId, lease.runId, true)
-  return runtimeTransaction(async tx => {
+  const completed = await runtimeTransaction(async tx => {
     const identity = await tx.agentRun.findFirst({ where: { id: lease.runId, userId: lease.userId, taskRootId: lease.taskRootId }, select: { novelId: true } })
     if (!identity) return runtimeError('RUNTIME_SCOPE_MISMATCH', '终态作品身份无法核实。')
     await lockNovelActiveScope(tx, identity.novelId)
@@ -88,11 +89,19 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
       ? setupProof.data.toolResult.novelSetupRecap : null
     const setupFollowup = setupRecap !== null ? getNovelSetupFollowup(setupRecap) : null
     const questionFollowup = !goal && !parent && !limited && spec.data?.scope.agentQuestionProtocol === 2 ? setupFollowup : null
+    let supplement: NextPromptOffer | undefined
     let nextPrompt: string | undefined
     const offersNextPrompt = configuration.nextPromptOnCompletion || configuration.nextPromptMarker
     if (configuration.nextPromptMarker && spec.success && !limited && !facts.terminalReason && !goal && !parent
       && !setupRecap?.skipFollowup && (!setup || setupRecap) && allowsNextPrompt(originalPrompt(originalRequest))) {
       nextPrompt = modelNextPrompt(candidate)
+      if (!nextPrompt && !candidate.nextPromptSuppressed && !spec.data.scope.writing?.titleAndBodyOnly
+        && supplementAdmission(run.startRequest)) {
+        // The local setup recap follows the provider's tool turn. Preserve an
+        // explicit suppression on that turn without rewriting historic frames.
+        const source = setup && frame.state.messages.slice(0, -1).reverse().find(message => message.role === 'assistant')
+        if (source?.role !== 'assistant' || !source.nextPromptSuppressed) supplement = nextPromptOffer(configuration.model, setupRecap?.skipCover)
+      }
     }
     const operation = await prepareOperationInTransaction(tx, lease, {
       key: `finalize:${frame.revision}`, kind: 'internal', action: 'completion_finalize',
@@ -119,6 +128,7 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status } })
     const previousUsage = run.usage && typeof run.usage === 'object' && !Array.isArray(run.usage) ? run.usage : {}
     await tx.agentRun.update({ where: { id: run.id }, data: { status, finishedAt: now, errorMessage: null,
+      ...(supplement ? { nextPromptSupplement: supplement } : {}),
       ...(candidate.localCompletion ? { outputSummary: candidate.content.slice(0, 300) } : {}),
       ...(limited ? { usage: runtimeJson({ ...previousUsage, outcome: limited.outcome, deliveryProof: limited }).value } : {}) } })
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } },
@@ -126,8 +136,10 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     if (held.expiresAt <= await databaseNow(tx)) return runtimeError('RUNTIME_LEASE_LOST', '终态提交前原执行所有权已过期。')
     await assertChildParentFence(tx, run.id, lease.parent)
     if (!cancelled) await tx.agentChildExecutionGrant.updateMany({ where: { childRunId: run.id }, data: { status: 'completed' } })
-    return { kind: status, frame: next }
+    return { kind: status, frame: next, ...(supplement ? { nextPromptSessionId: run.sessionId } : {}) }
   }, { contentionScope, contentionBackoff: Boolean(lease.parent), deadline: contentionScope?.deadline, timeoutMs: 20_000 })
+  if (completed.nextPromptSessionId) startOfferedNextPrompt(lease.userId, completed.nextPromptSessionId, lease.runId, true)
+  return { kind: completed.kind, frame: completed.frame }
 }
 
 /** Close the read/abort/admission race: queued legacy runs cannot migrate after a stop. */
