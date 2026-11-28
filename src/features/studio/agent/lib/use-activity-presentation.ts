@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { projectAgentAuthorParts } from '../../../../../shared/agent-author-view.js'
 import type { AgentUIMessage } from '../../../../../shared/contracts/index.js'
 import { activityReportVisibility, projectActivityGroups } from './activity-groups'
@@ -8,6 +8,30 @@ export type ActivityMotion = {
   ticket?: string
   messageId?: string
   settle: (groupId: string, ticket: string) => void
+}
+
+/** Keep the last painted preview in place across the short gap between withdrawal
+ * of streamed arguments and admission of the tool. Only the view is retained. */
+export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], activeRunId?: string | null) {
+  const previous = useRef<T | undefined>(undefined)
+  const [expired, setExpired] = useState<T>()
+  const tail = messages.at(-1)
+  const prior = previous.current
+  const preview = prior?.parts.at(-1)
+  const hold = Boolean(activeRunId && tail && prior && prior !== expired && prior.id === tail.id
+    && (tail.runTiming?.sourceRunId ?? tail.runId) === activeRunId
+    && preview?.type === 'tool-call' && preview.preparing && prior.parts.length === tail.parts.length + 1
+    && prior.parts.slice(0, -1).every((part, index) => part === tail.parts[index]))
+  useLayoutEffect(() => {
+    if (!hold) {
+      previous.current = tail
+      return
+    }
+    // A replaced or skipped proposal must also disappear without another event.
+    const timer = window.setTimeout(() => setExpired(prior), 320)
+    return () => window.clearTimeout(timer)
+  }, [hold, prior, tail])
+  return useMemo(() => hold && prior ? [...messages.slice(0, -1), prior] : messages, [hold, prior, messages])
 }
 
 /** Present one live report or activity label at a time. The underlying stream,
@@ -33,6 +57,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(messages: T[],
 
   const frame = useMemo(() => {
     const passed = new Set<string>()
+    let lastVisibleGroup: string | undefined
     let owner: Omit<ActivityMotion, 'settle'> | undefined
     const liveRuns = new Set(messages.filter(m => targets && m.id in targets).map(m => m.runTiming?.sourceRunId ?? m.runId))
     if (activeRunId) liveRuns.add(activeRunId)
@@ -54,15 +79,18 @@ export function useActivityPresentation<T extends AgentUIMessage>(messages: T[],
           const group = complete.byMessage.get(message.id)?.get(part.callId)
           if (!group || (part.preparing && run !== activeRunId)) continue
           if (owner && owner.groupId !== group.id) { end = index; clipped = true; break }
+          if (lastVisibleGroup && lastVisibleGroup !== group.id) passed.add(lastVisibleGroup)
+          lastVisibleGroup = group.id
           if (owner || !liveReceipts?.size || !group.receiptKeys.some(key => liveReceipts.has(key))) continue
           const latest = group.calls.at(-1)!
           const ticket = JSON.stringify([group.receiptKeys.at(-1), latest.preparing, latest.status, group.unsettled?.callId])
-          if (played[group.id] === ticket || played[group.id] === '*') passed.add(group.id)
-          else owner = { groupId: group.id, messageId: group.messageId, ticket }
+          if (played[group.id] !== ticket && played[group.id] !== '*') owner = { groupId: group.id, messageId: group.messageId, ticket }
         } else if (part.type === 'text') {
           const [projected] = projectAgentAuthorParts([part])
           if (projected?.type !== 'text' || visibility?.hidden.has(ordinal++)) continue
           if (owner) { end = index; clipped = true; break }
+          if (lastVisibleGroup) passed.add(lastVisibleGroup)
+          lastVisibleGroup = undefined
           visible += projected.text
           if (targets && message.id in targets && !settled[message.id]?.startsWith(visible)) owner = {}
         }
@@ -75,10 +103,10 @@ export function useActivityPresentation<T extends AgentUIMessage>(messages: T[],
   // Finishing an earlier concurrent call must not rewind a later report that
   // has already started. Its final receipt still updates in the transcript.
   useLayoutEffect(() => {
-    if (!frame.owner || !frame.passed.size) return
+    if (!liveReceipts?.size || !frame.passed.size) return
     setPlayed(previous => Array.from(frame.passed).every(id => previous[id] === '*') ? previous
       : { ...previous, ...Object.fromEntries(Array.from(frame.passed, id => [id, '*'])) })
-  }, [frame])
+  }, [frame, liveReceipts])
   const groups = useMemo(() => frame.shown === messages ? complete : projectActivityGroups(frame.shown), [complete, frame.shown, messages])
   const idleGroup = activeRunId ? (groups.activeByRun.get(activeRunId) ?? groups.continuingByRun.get(activeRunId))?.id : undefined
   const motion: ActivityMotion = { ...(frame.owner ?? { groupId: idleGroup }), settle }

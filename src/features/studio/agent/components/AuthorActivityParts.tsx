@@ -381,7 +381,7 @@ const ActivityRow = memo(function ActivityRow({ group, runActive, active, contin
             data-activity-running={showingActivity && !running?.preparing || undefined}
             className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
             {label && <ActivityStatusText key={`${iconPart?.toolName}:${label}`} text={label} groupId={group.id}
-              live={motionAllowed && !readOnly && (activityMotion ? Boolean(activityMotion.ticket) : Boolean(animateLive || wasLive.current))}
+              live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
               ticket={motionAllowed ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
           </span>
           <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 inline-block h-3.5 w-3.5 align-text-bottom motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />

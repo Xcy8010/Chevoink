@@ -7,7 +7,7 @@ import { AuthorActivityParts, AuthorActivitySummary } from '../../src/features/s
 
 import { getMessageText } from '../../src/features/studio/agent/lib/panel-helpers'
 import { activityAnswerText, activityReportVisibility, projectActivityGroups, type ActivityCall } from '../../src/features/studio/agent/lib/activity-groups'
-import { useActivityPresentation } from '../../src/features/studio/agent/lib/use-activity-presentation'
+import { useActivityPresentation, usePreparationHandoff } from '../../src/features/studio/agent/lib/use-activity-presentation'
 import { isRunActive, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
@@ -44,7 +44,8 @@ function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptI
   finishTextReveal?: (messageId: string, text: string) => void
   working?: boolean
 }) {
-  const presentation = useActivityPresentation(messages, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds)
+  const displayed = usePreparationHandoff(messages, active)
+  const presentation = useActivityPresentation(displayed, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds)
   const projection = presentation.groups
   return <>{presentation.messages.map(item => {
     const runActive = (item.runTiming?.sourceRunId ?? item.runId) === active
@@ -585,8 +586,9 @@ it('preserves the live disclosure across separate preparation, execution and aut
     expect(view.container.querySelectorAll('[data-author-activity]')).toHaveLength(1)
 
     receive({ type: 'tool.preparation.end', messageId: 'save', callIds: ['plan'] })
-    expect(screen.getByRole('button', { name: `正在${goalTitle}`, expanded: true })).toBe(toggle)
-    expect(view.container.querySelector('[data-activity-preparing], [data-activity-running]')).toBeNull()
+    act(() => vi.advanceTimersByTime(150))
+    expect(screen.getByRole('button', { name: '正在准备 · 保存创作计划', expanded: true })).toBe(toggle)
+    expect(useAgentStore.getState().messages.find(item => item.id === 'save')?.parts).toEqual([])
     receive({ type: 'tool.call', messageId: 'save', callId: 'plan', toolName: 'plan_save', title: '保存计划', args: { title: '合成细纲' } })
     expect(screen.getByRole('button', { name: '正在写入创作计划', expanded: true })).toBe(toggle)
     expect(document.activeElement).toBe(toggle)
@@ -855,6 +857,34 @@ it.each([false, true])('finishes each concurrent tool label before the next labe
   expect(view.container.querySelectorAll('p')[0].querySelector('.agent-reply-ink')).toBeNull()
   act(() => vi.advanceTimersByTime(800))
   expect(view.container.querySelectorAll('p')[1].textContent).toBe(reply)
+})
+
+it('releases the preview slot when the withdrawn tool never starts', () => {
+  vi.useFakeTimers()
+  const preview = call('read', 'chapter_read', { preparing: true, status: 'running' })
+  const timeline = (parts: AgentMessagePart[]) => <Transcript active="r" messages={[message('first', parts)]} />
+  const view = render(timeline([preview]))
+  const row = view.container.querySelector('.agent-activity-step')
+  expect(row).toBeTruthy()
+  view.rerender(timeline([]))
+  expect(view.container.querySelector('.agent-activity-step')).toBe(row)
+  act(() => vi.advanceTimersByTime(350))
+  expect(view.container.querySelector('.agent-activity-step')).toBeNull()
+})
+
+it('keeps a visible later tool mounted when an earlier live receipt finishes', () => {
+  const read = call('read', 'chapter_read', { status: 'running' })
+  const save = call('save', 'plan_save', { status: 'running' })
+  const live = new Set([JSON.stringify(['first', null, 'read'])])
+  const timeline = (part: ActivityCall, showSave: boolean) => <Transcript active="r" liveToolReceiptIds={live}
+    messages={[message('first', [part]), ...(showSave ? [message('second', [save])] : [])]} />
+  const view = render(timeline(read, false))
+  const ink = view.container.querySelector('[data-activity-ink]')!
+  fireEvent(ink, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  view.rerender(timeline(read, true))
+  const later = screen.getByRole('button', { name: '正在写入创作计划' })
+  view.rerender(timeline({ ...read, status: 'success' }, true))
+  expect(screen.getByRole('button', { name: '正在写入创作计划' })).toBe(later)
 })
 
 it.each(['hidden', 'reduced'])('flushes live tool ink and the final reply immediately when %s', mode => {

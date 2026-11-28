@@ -94,7 +94,7 @@ import { useGoalBarVisibility } from '../useGoalBarVisibility'
 import { openGoalEntry } from '../goal-entry'
 import { projectBlockTimings, projectMessages, shouldRenderAuthorMessage } from '../lib/message-projection'
 import { activityAnswerText, activityReportVisibility, hasVisibleActivityText } from '../lib/activity-groups'
-import { useActivityPresentation } from '../lib/use-activity-presentation'
+import { useActivityPresentation, usePreparationHandoff } from '../lib/use-activity-presentation'
 import MobileConversationScrollbar from './MobileConversationScrollbar'
 import { AgentReturnOrb } from './AgentReturnOrb'
 import { useConversationDistance } from './use-conversation-distance'
@@ -287,9 +287,10 @@ export function AgentPanel({
   const requestClocks = useOutgoingMessages(state => state.requestClocks)
   const sendScope = voiceScopeKey ?? `${novelId}:${sessionId ?? 'new'}`
   const messages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
+  const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null)
   const lastUserRequest = [...messages].reverse().find(message => message.role === 'user')
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
-  const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(messages), [messages])
+  const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
   const finishTextReveal = useAgentStore(state => state.finishTextReveal)
@@ -735,7 +736,7 @@ export function AgentPanel({
   const panelPhase = selectAgentPanelPhase(goalView, phase)
   const waitingQuestion = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion : null
   const active = isRunActive(panelPhase) || Boolean(waitingQuestion)
-  const presentation = useActivityPresentation(messages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds)
+  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds)
   const settlingBlocks = useMemo(() => {
     const ids = Object.keys(textRevealTargets)
     if (presentation.motion.messageId) ids.push(presentation.motion.messageId)
