@@ -158,7 +158,7 @@ function fixture() {
 
 describe('exact reviewed production migration', () => {
   const nextPromptSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
-  const withoutNextPromptColumn = (schema: string) => schema.replace(/^  \/\/\/ Optional post-completion suggestion:[^\n]+\n  nextPromptSupplement[^\n]+\n/m, '')
+  const withoutNextPromptColumn = (schema: string) => schema.replace(/^ {2}\/\/\/ Optional post-completion suggestion:[^\n]+\n {2}nextPromptSupplement[^\n]+\n/m, '')
 
   it('admits only the reviewed next prompt schema transition and exact SQL', () => {
     const f = fixture()
