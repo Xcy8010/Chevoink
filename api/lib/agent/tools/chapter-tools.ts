@@ -31,6 +31,7 @@ import { writingNewVolumeSchema } from '../../../../shared/contracts/writing-vol
 import { createWritingTailVolume } from '../writing-volume.js'
 import { projectChapterBodyResult, projectConfirmedToolFailure } from './contract.js'
 import { readReviewBoundEditPlan } from '../review-bound-edit.js'
+import { chapterAnchorFailureSummary } from '../tool-failure-recovery.js'
 
 function requireChapterTitle(value: string): string {
   const title = plainChapterTitle(value)
@@ -488,7 +489,10 @@ export const chapterEditRangeTool = defineTool({
       edit = composeChapterEdit(before, args, originalSelectionBoundary(scope.spec) || originalLocalEditBoundary(scope.spec) ? 1 : 2)
     } catch (error) {
       if (!(error instanceof DataAccessError)) throw error
-      return projectConfirmedToolFailure(ctx, { outcome: 'failed', failureCode: error.code, summary: '正文片段需要纠正定位', output: `chapterId=${chapter.id}，当前 r${chapter.revision}。${error.message}` }, error.code)
+      // Single-anchor legacy recovery still recognizes the historical receipt.
+      const summary = args.patches && error.code === 'CHAPTER_ANCHOR_CONFLICT'
+        ? chapterAnchorFailureSummary(error.message) : '正文片段需要纠正定位'
+      return projectConfirmedToolFailure(ctx, { outcome: 'failed', failureCode: error.code, summary, output: `chapterId=${chapter.id}，当前 r${chapter.revision}。${error.message}` }, error.code)
     }
 
     const baseline = getChapterBaseline(ctx.runId, chapter.id)

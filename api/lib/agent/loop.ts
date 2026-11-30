@@ -939,18 +939,6 @@ async function finalizeLegacyRun(
     }
   })
 
-  const goalExecution = finalizedRun ? await readGoalExecution(finalizedRun.userId, runId) : undefined
-  // Goal tools/commit receipts own their memory work. Starting a separate
-  // paid graph rebuild after publishing the run's terminal event would escape
-  // its budget/activity/cancellation boundary.
-  if (status !== 'paused' && finalizedRun && allowContextSideEffects && !goalExecution) {
-    if (taskSpecSchema.safeParse(finalizedRun.taskSpec).data?.intent !== 'research_analysis') {
-      await syncNovelMemoryProjection(finalizedRun.userId, finalizedRun.novelId, { runId }).catch((error) => {
-        console.error('[agent-loop] 对话结束后自动更新作品记忆失败', runId, error)
-      })
-    }
-  }
-
   if (!finalizedRun && !goalFenced && !ownerFenced) {
     // R01/R09: a DB failure is not proof of either completion or rollback.
     // Preserve saved messages, stop the local executor, and report uncertainty;
@@ -976,6 +964,19 @@ async function finalizeLegacyRun(
     // retains its pending batch for recovery; do not re-enter finalize or emit
     // another terminal event on the now-sealed bus.
     console.error('[agent-loop] 终态事件仍待持久化', { runId, status })
+  }
+  // The terminal transaction and its stream notification are already done.
+  // Projection may outlast the reply and must not hold the conversation open.
+  if (finalizedRun && status !== 'paused' && allowContextSideEffects
+    && taskSpecSchema.safeParse(finalizedRun.taskSpec).data?.intent !== 'research_analysis') {
+    try {
+      // Goal tools own their memory work and its budget.
+      if (!await readGoalExecution(finalizedRun.userId, runId)) {
+        await syncNovelMemoryProjection(finalizedRun.userId, finalizedRun.novelId, { runId })
+      }
+    } catch {
+      console.error('[agent-loop] 对话结束后自动更新作品记忆失败', runId)
+    }
   }
   return !!finalizedRun
 }

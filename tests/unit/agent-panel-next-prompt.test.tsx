@@ -175,6 +175,66 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   expect(screen.queryByRole('button', { name: '补全建议：另一任务的建议' })).toBeNull()
 })
 
+it.each([true, false])('shows the original thinking animation until resumed output (same run ID: %s)', async sameRun => {
+  const sessionId = sameRun ? 'paused-session-legacy' : 'paused-session-durable'
+  const pausedRunId = 'paused-run', runId = sameRun ? pausedRunId : 'continued-run'
+  const streams: EventTarget[] = []
+  const encode = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  let accept!: (response: Response) => void
+  const continuation = new Promise<Response>(resolve => { accept = resolve })
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor(url: string) { super(); if (url.includes(runId)) streams.push(this) }
+    close() {}
+  })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).includes('/continue') ? continuation : Promise.resolve(encode(null))))
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
+  client.setQueryData(['credits', 'summary'], { models: [] })
+  const ts = new Date().toISOString()
+  useAgentStore.getState().restoreMessages([
+    { id: 'author', runId: pausedRunId, role: 'user', createdAt: ts, parts: [{ type: 'text', text: '请检查本章' }] },
+    { id: 'old-answer', runId: pausedRunId, role: 'assistant', createdAt: ts, parts: [{ type: 'text', text: '已读到旧稿' }] },
+  ], sessionId)
+  useAgentStore.getState().noteResumeableRun(pausedRunId)
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+
+  // Unauthenticated panels share an in-memory composer in this test file.
+  act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
+  const continueButton = screen.getByRole('button', { name: '继续运行' })
+  expect(continueButton).toHaveProperty('disabled', false)
+  fireEvent.click(continueButton)
+  const thinking = await screen.findByText('正在思考')
+  expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
+  expect(screen.getByText('已读到旧稿').compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const cursor = sameRun ? 8 : 0
+  await act(async () => accept(encode({ runId, sessionId, status: 'running', ...(sameRun ? { eventStartSeq: cursor } : {}) })))
+  expect(streams).toHaveLength(1)
+  const emit = (type: string, seq: number, data: object = {}) => streams[0].dispatchEvent(
+    new MessageEvent(type, { data: JSON.stringify({ type, runId, ts, seq, ...data }) }))
+  act(() => {
+    if (sameRun) emit('run.finished', cursor, { status: 'failed' })
+    emit('run.started', cursor + 1, { agent: { title: '合成续跑' } })
+    emit('message.start', cursor + 2, { messageId: 'new-answer', role: 'assistant' })
+    emit('reasoning.delta', cursor + 3, { messageId: 'new-answer', delta: '模拟内部推理', activity: true })
+  })
+  await waitFor(() => expect(useAgentStore.getState().lastSeq).toBe(cursor + 3))
+  expect(screen.getByText('正在思考')).toBe(thinking)
+  act(() => emit('text.delta', cursor + 4, { messageId: 'new-answer', delta: '本章' }))
+  await waitFor(() => expect(screen.queryByText('正在思考')).toBeNull())
+  act(() => {
+    emit('text.final', cursor + 5, { messageId: 'new-answer', text: '本章复查完毕。' })
+    emit('run.finished', cursor + 6, { status: 'succeeded', artifacts: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  })
+  expect(screen.queryByText('运行中', { exact: true })).toBeNull()
+  expect(useAgentStore.getState().runningSessionIds.has(sessionId)).toBe(false)
+  expect(await screen.findByText('已完成', { exact: true })).toBeTruthy()
+  client.clear()
+})
+
 it.each([false, true])('offers the next instruction after visible text settles, independent of history (live reply: %s)', async liveReply => {
   const sessionId = 'completion-session', runId = 'cover-turn', novelId = 'book'
   const runStreams: EventTarget[] = []

@@ -125,6 +125,7 @@ const loadAuthorActivity = () => import('./AuthorActivityParts')
 const CONVERSATION_SKELETON_DELAY_MS = 120
 const INITIAL_HISTORY_RUN_LIMIT = 10
 const AuthorActivityParts = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivityParts }))
+const AuthorOpeningThinking = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorOpeningThinking }))
 const AuthorActivitySummary = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivitySummary }))
 const AuthorProgressText = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorProgressText }))
 
@@ -294,6 +295,7 @@ export function AgentPanel({
   const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
   const openReportIds = useAgentStore(state => state.openReportIds)
+  const resumeAwaitingOutput = useAgentStore(state => state.resumeAwaitingOutput)
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
   const finishTextReveal = useAgentStore(state => state.finishTextReveal)
   const pendingApproval = useAgentStore((state) => state.pendingApproval)
@@ -650,7 +652,7 @@ export function AgentPanel({
   // 续跑必须跟随作者当前的模型选择：ref 在下方每次渲染同步最新值，点击续跑时读取。
   // 否则旧任务保存的收费档会重新把 0 余额用户拦在额度闸门外。
   const continueModelRef = useRef<ContinueAgentLoopRunModel | null>(null)
-  const { stoppingRunId,
+  const { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion } = useRunControls({
     runId, resumeableRunId, sessionId, authorId: questionOwner, phase, pendingApproval, pendingQuestion, connect, setActionError,
     refreshPendingQuestion, clearPendingQuestion,
@@ -757,6 +759,7 @@ export function AgentPanel({
   })
   const activityRunActive = selectAgentActivityRunActive(goalView, phase)
   const working = activityRunActive && (panelPhase === 'starting' || panelPhase === 'running') && !pendingApproval && !pendingQuestion
+  const showResumeThinking = Boolean(continuingRunId) || working && resumeAwaitingOutput
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
@@ -1932,7 +1935,7 @@ export function AgentPanel({
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
                     <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen}
-                      openingPending={headerActive && (preparing || working) && !block?.hasAuthorOutput}
+                      openingPending={!showResumeThinking && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
                   </div> : null}
                 </div>
@@ -1990,7 +1993,7 @@ export function AgentPanel({
                 >
                   <Suspense fallback={null}>
                   {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen}
-                    openingPending={blockRunActive && working && !block?.hasAuthorOutput}
+                    openingPending={!showResumeThinking && blockRunActive && working && !block?.hasAuthorOutput}
                     onToggle={hasProcess && !blockRunActive && !settling ? () => toggleBlock(message.id) : undefined} /> : null}
                   {authorParts}
                   {receipt ? <AuthorProgressText text={receipt} /> : null}
@@ -2030,6 +2033,9 @@ export function AgentPanel({
                 </AgentProcessRegion>
               )
             })}
+            {showResumeThinking ? <div className="agent-reading-column">
+              <Suspense fallback={null}><AuthorOpeningThinking /></Suspense>
+            </div> : null}
             {/* 分支副本尚无新对话：底部分隔线提示可从此继续聊，一发新消息就消失 */}
             {branchContinueVisible ? (
               <div className="flex select-none items-center gap-3 py-1 text-[11px] text-[var(--text-tertiary)]">

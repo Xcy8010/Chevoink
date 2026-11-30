@@ -3523,11 +3523,20 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     const commit = tool('chapter_bridge_commit', async () => { committed = true; mocks.committedChapter.mockResolvedValue(true); return { output: '正文与终态已核验提交' } }, false)
     mocks.tools = [editing, commit]
     queue(response('', [call('optional-edit', editing.name), call('allowed-commit', commit.name)]), response('正文已保存，警告保留待审。'))
-    await run('写下一章')
+    const { syncNovelMemoryProjection } = await import('../../api/lib/agent/story-memory.js')
+    let markProjectionStarted!: () => void, releaseProjection!: () => void
+    const projectionStarted = new Promise<void>(resolve => { markProjectionStarted = resolve })
+    const projectionGate = new Promise<null>(resolve => { releaseProjection = () => resolve(null) })
+    vi.mocked(syncNovelMemoryProjection).mockImplementationOnce(() => { markProjectionStarted(); return projectionGate })
+    const running = run('写下一章')
+    try {
+      await Promise.race([projectionStarted, running])
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+      expect(mocks.dispose).toHaveBeenCalledOnce()
+    } finally { releaseProjection(); await running }
     expect(committed).toBe(true)
     expect(commitEffect(commit)).toHaveBeenCalledOnce()
     expect(mocks.chapters[0].content).toBe(before)
-    const { syncNovelMemoryProjection } = await import('../../api/lib/agent/story-memory.js')
     expect(syncNovelMemoryProjection).toHaveBeenCalledWith('user', 'novel', { runId: 'run' })
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
     const handoffContext = mocks.chat.mock.calls[1][0].messages

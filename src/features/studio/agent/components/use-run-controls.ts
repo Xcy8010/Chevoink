@@ -23,12 +23,14 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
   const epoch = useRef(0)
   const pending = useRef(new Set<string>())
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
+  const [continuingRunId, setContinuingRunId] = useState<string | null>(null)
   const waitingRunId = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion.runId : null
   const stoppableRunId = isRunActive(phase) ? runId ?? waitingRunId : waitingRunId
   useLayoutEffect(() => {
     const owner = ++epoch.current
     pending.current = new Set()
     setStoppingRunId(null)
+    setContinuingRunId(null)
     return () => { epoch.current = owner + 1 }
   }, [sessionId, runId, resumeableRunId, authorId])
   useEffect(() => {
@@ -66,10 +68,14 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     const target = runId ?? resumeableRunId
     if (!target) return
     setActionError(null)
-    await command(`continue:${target}`, () => continueAgentLoopRun(target, selectedModelRef?.current ?? null), (result) => {
-      useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq)
+    await command(`continue:${target}`, () => {
+      setContinuingRunId(target)
+      return continueAgentLoopRun(target, selectedModelRef?.current ?? null)
+    }, (result) => {
+      setContinuingRunId(null)
+      useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
       connect(result.runId, result.eventStartSeq ?? 0)
-    }, '续跑失败，请稍后再试。')
+    }, '续跑失败，请稍后再试。', () => setContinuingRunId(null))
   }, [runId, resumeableRunId, sessionId, connect, command, setActionError, selectedModelRef])
 
   const handleResolveApproval = useCallback(async (approved: boolean, alwaysAllow: boolean) => {
@@ -104,6 +110,6 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     return result?.resolved === true
   }, [runId, sessionId, pendingQuestion, command, clearPendingQuestion, connect])
 
-  return { stoppingRunId,
+  return { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion }
 }

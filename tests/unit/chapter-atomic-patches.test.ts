@@ -70,6 +70,24 @@ describe('one immutable chapter patch batch', () => {
     expect(() => composeChapterEdit('甲。\n\n乙。', { patches: [{ oldText: '甲。乙。', newText: '一' }, { oldText: '乙。', newText: '二' }] })).toThrow()
     expect(() => composeChapterEdit('甲。', { oldText: '\n\n', newText: '空白定位' })).toThrow()
   })
+  it('gives a read-only hint for the sixth anchor with one changed character and only saves after exact readback', () => {
+    const openings = ['甲门锁着。', '乙灯亮着。', '丙楼关着。', '丁箱封着。', '戊轮停着。']
+    const opening = openings.join('')
+    const paragraph = '夜里小镇的长街上只剩一盏灯。老周把挂在门前的信取下，小心收在柜子的底层。'
+    const body = opening + paragraph
+    const patches = [...openings.map((oldText, index) => ({ oldText, newText: `修订${index + 1}。` })),
+      { oldText: paragraph.replace('信', '书'), newText: '老周关门前收起了信。' }]
+    const params = { patches }
+    expect(() => composeChapterEdit(body, params)).toThrow(expect.objectContaining({
+      code: 'CHAPTER_ANCHOR_CONFLICT', message: expect.stringMatching(/第 6 处.*全部正文变更未执行.*chapter_read\(offset=1, limit=84\)/u),
+    }))
+    expect(() => composeChapterEdit(body + '\n' + paragraph, params)).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining('chapter_read(') }))
+    expect(() => composeChapterEdit(body, params, 1)).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining('chapter_read(') }))
+    patches[5].oldText = body.slice(opening.length)
+    expect(composeChapterEdit(body, params).after).toBe('修订1。修订2。修订3。修订4。修订5。老周关门前收起了信。')
+  })
   it.each(['“向左走。”', '甲说：“向左走。”乙仍留在门前。'])(
     'separates a unique copied anchor from its actual changed effect: %s', oldText => {
       const body = '前段。甲说：“向左走。”乙仍留在门前。后段。'

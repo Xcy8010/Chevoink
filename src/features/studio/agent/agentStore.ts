@@ -292,6 +292,7 @@ type AgentStoreState = {
   textRevealTargets: Record<string, string>
   motionAfterSeq: number | null
   trackLocalRequestTiming: boolean
+  resumeAwaitingOutput: boolean
   liveToolCallIds: ReadonlySet<string>
   liveToolReceiptIds: ReadonlySet<string>
   finishTextReveal: (messageId: string, text: string) => void
@@ -317,7 +318,7 @@ type AgentStoreState = {
   applyEvent: (event: AgentStreamEvent) => void
   beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null) => void
   /** 续接服务端仍在进行的 run（刷新后恢复）：不追加用户消息，从 seq 0 重放事件重建直播 */
-  resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough: number }, questionSourceRunId?: string) => void
+  resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
   /** 记录刷新后从服务端派生的可续跑 run（拉历史消息时写入，续跑成功后清空） */
   noteResumeableRun: (runId: string | null) => void
@@ -717,6 +718,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   textRevealTargets: {},
   motionAfterSeq: null,
   trackLocalRequestTiming: false,
+  resumeAwaitingOutput: false,
   liveToolCallIds: new Set<string>(),
   liveToolReceiptIds: new Set<string>(),
   finishTextReveal: (messageId, text) => set(state => {
@@ -796,6 +798,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: 0,
       trackLocalRequestTiming: true,
+      resumeAwaitingOutput: false,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       // 开新 run 后旧的「可续跑」派生状态失效，避免按钮误留
@@ -840,6 +843,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: typeof motionBoundary === 'number' ? motionBoundary : motionBoundary?.historyThrough ?? null,
       trackLocalRequestTiming: typeof motionBoundary === 'number',
+      resumeAwaitingOutput: typeof motionBoundary === 'number' || motionBoundary?.explicitResume === true,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       runId,
@@ -857,7 +861,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingQuestion: null,
       usage: emptyUsage,
       currentTurn: 0,
-      lastSeq: 0,
+      lastSeq: typeof motionBoundary === 'number' ? motionBoundary : 0,
       lastVisibleOutput: null,
       outputSummary: '',
       errorMessage: null,
@@ -900,6 +904,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets,
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
+      resumeAwaitingOutput: false,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       messages: restored,
@@ -1019,6 +1024,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
+      resumeAwaitingOutput: false,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       // 切换会话视为“离开旧对话”：清空消息，由渲染层按「未水合」展示图标流光；
@@ -1405,7 +1411,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           const text = messages.find(message => message.id === event.messageId)?.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('') ?? ''
           return {
             ...base,
-            ...(event.runId === state.runId && delta.trim() ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+            ...(event.runId === state.runId && delta.trim()
+              ? { lastVisibleOutput: { runId: event.runId, at: Date.now() }, resumeAwaitingOutput: false } : {}),
             ...(delta && !state.openReportIds.includes(event.messageId) ? { openReportIds: [...state.openReportIds, event.messageId] } : {}),
             ...(delta ? { messages, ...(state.motionAfterSeq !== null && event.seq > state.motionAfterSeq
               ? { textRevealTargets: { ...state.textRevealTargets, [event.messageId]: text } } : {}) } : {}),
@@ -1460,7 +1467,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           }
           return {
             ...base,
-            ...(visible && revealedText !== previousText ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+            ...(visible && revealedText !== previousText
+              ? { lastVisibleOutput: { runId: event.runId, at: Date.now() }, resumeAwaitingOutput: false } : {}),
             ...(revealTargets ? { textRevealTargets: revealTargets } : {}),
             ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             finalizedTextIds: state.finalizedTextIds.includes(event.messageId)
@@ -1501,7 +1509,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             ...(!isSubagentInternal && (!priorCall || priorCall.type === 'tool-call' && priorCall.preparing)
-              ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+              ? { lastVisibleOutput: { runId: event.runId, at: Date.now() },
+                  ...(event.toolName !== 'task_respond' ? { resumeAwaitingOutput: false } : {}) } : {}),
             // 进入工具执行即证明该消息正文流已结束：登记定稿，text.final 因断线重连等丢失时光标也不残留
             ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             ...(state.finalizedTextIds.includes(event.messageId) ? {} : { finalizedTextIds: [...state.finalizedTextIds, event.messageId] }),
@@ -1584,12 +1593,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           const existing = messages.find(message => message.id === event.messageId)?.parts
             .find(part => matchesToolEvent(part, event))
           if (existing?.type === 'tool-call' && existing.status !== 'running') return base
+          const toolName = event.toolName ?? event.draft?.toolName
           return {
             ...base,
-            ...(!existing && (event.toolName || event.draft?.toolName) ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+            ...(!existing && toolName ? { lastVisibleOutput: { runId: event.runId, at: Date.now() },
+              ...(toolName !== 'task_respond' ? { resumeAwaitingOutput: false } : {}) } : {}),
             ...(event.draft ? { liveToolDrafts: { ...state.liveToolDrafts, [event.callId]: event.draft } } : {}),
             messages: updateMessageParts(messages, event.messageId, (parts) => {
-              const toolName = event.toolName ?? event.draft?.toolName
               if (!existing && toolName) return [...parts, {
                 type: 'tool-call', callId: event.callId, toolName, title: getAgentToolPresentation(toolName).label,
                 args: null, status: 'running', preparing: true, progressChars: event.argsChars,
@@ -1664,7 +1674,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ...base,
             ...(planReceipt && !state.planFolderWriteReceipts.has(planReceipt)
               ? { planFolderWriteReceipts: new Set([...state.planFolderWriteReceipts, planReceipt]) } : {}),
-            ...(!event.subagentCallId && visibleResultChanged ? { lastVisibleOutput: { runId: event.runId, at: Date.now() } } : {}),
+            ...(!event.subagentCallId && visibleResultChanged ? { lastVisibleOutput: { runId: event.runId, at: Date.now() },
+              ...(event.toolName !== 'task_respond' ? { resumeAwaitingOutput: false } : {}) } : {}),
             // 工具结果到达同样证明正文流早已结束：兜底登记定稿，确保光标不残留
             ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             ...(state.finalizedTextIds.includes(event.messageId) ? {} : { finalizedTextIds: [...state.finalizedTextIds, event.messageId] }),
