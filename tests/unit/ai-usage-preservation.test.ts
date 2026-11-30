@@ -11,6 +11,7 @@ vi.mock('../../api/lib/billing/resolve-token-price.js', async original => ({ ...
 import { chatWithTools, generateTextCompletion, generateCoverImageData } from '../../api/lib/ai-service.js'
 import { env } from '../../api/config/env.js'
 import { TEXT_ACTION_TASKS, withModelAssignmentContext } from '../../api/lib/agent/model-assignment-context.js'
+import { selectWeightedModelRuntime } from '../../api/lib/model-weighted-routing.js'
 import { generateReviewCompletion } from '../../api/lib/agent/review-completion.js'
 import { consumeTextRequestRecovery, createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../../api/lib/text-request-trace.js'
 import { reserveTokenCredits } from '../../api/lib/credits.js'
@@ -320,7 +321,7 @@ describe('review reasoning compatibility after actual model resolution', () => {
   })
 
   it.each(['agent3HumanityCritic', 'agent3ContinuityCritic'].flatMap(action =>
-    (['low', 'medium', 'high', 'xhigh', 'max'] as const).map(effort => ({ action, effort }))))('reviews with built-in thinking-only $action at $effort in one HTTP request', async ({ action, effort }) => {
+    (['low', 'medium', 'high', 'xhigh', 'max'] as const).map(effort => ({ action, effort }))))('reviews at supported low even when the main thinking-only $action uses $effort', async ({ action, effort }) => {
     const modelRuntime = qualityRuntime({ provider: 'openai', modelName: 'synthetic-thinking-model', tier: 'builtin_0123456789abcdef',
       baseUrl: 'https://gateway.example/v1', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], reasoningEffort: effort,
       thinkingEnabled: undefined, reasoningParameterMode: undefined, outputTokenParameter: 'max_completion_tokens' })
@@ -330,7 +331,7 @@ describe('review reasoning compatibility after actual model resolution', () => {
     await expect(generateTextCompletion('规则', '合成完整正文', { userId: 'test', action, modelRuntime, reasoningEffort: effort,
       boundedReview: true, maxOutputTokens: 1024 })).resolves.toBe('{"findings":[]}')
     const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
-    expect(body).toMatchObject({ model: modelRuntime.modelName, reasoning_effort: effort, max_completion_tokens: 1024 })
+    expect(body).toMatchObject({ model: modelRuntime.modelName, reasoning_effort: 'low', max_completion_tokens: 1024 })
     expect(body).not.toHaveProperty('thinking')
     expect(body).not.toHaveProperty('temperature')
     expect(body).not.toHaveProperty('max_tokens')
@@ -527,7 +528,7 @@ describe('explicit zero provider usage is not missing usage', () => {
     expect(mocks.charge).toHaveBeenCalledWith(expect.objectContaining({ requestTokens: 20, responseTokens: 8 }))
   })
 
-  it.each(Object.entries(TEXT_ACTION_TASKS).filter(([, task]) => task !== 'quality' && task !== 'continuity'))('routes ordinary auxiliary %s body through frozen purpose %s and honors effort', async (action, task) => {
+  it.each(Object.entries(TEXT_ACTION_TASKS).filter(([, task]) => task !== 'quality' && task !== 'continuity' && task !== 'creative_critique'))('routes ordinary auxiliary %s body through frozen purpose %s and honors effort', async (action, task) => {
     mocks.runtime.mockImplementation(async (tier, _user, _custom, effort) => ({ tier, provider: 'openai', modelName: 'selected-model',
       baseUrl: 'https://selected.example/v1', apiKey: 'fixture-not-a-key', reasoningEffort: effort ?? 'high', reasoningEfforts: ['none', 'low', 'medium', 'high'],
       reasoningParameterMode: 'native', thinkingEnabled: false,
@@ -547,7 +548,7 @@ describe('explicit zero provider usage is not missing usage', () => {
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ modelTier: 'ultimate', multiplierBps: 25000,
       billingSnapshot: { version: 'credits-v1-exact', modelTier: 'ultimate', multiplierBps: 25000 } }) }))
   })
-  it.each(Object.entries(TEXT_ACTION_TASKS).filter(([, task]) => task === 'quality' || task === 'continuity')
+  it.each(Object.entries(TEXT_ACTION_TASKS).filter(([, task]) => task === 'quality' || task === 'continuity' || task === 'creative_critique')
     .flatMap(([action, task]) => ([
       { tier: 'speed', multiplierBps: 10000 }, { tier: 'builtin_1234567890abcdef', multiplierBps: 17500 }, { tier: 'custom', multiplierBps: 0 },
     ] as const).map(selected => ({ action, task, ...selected }))))(
@@ -1043,7 +1044,7 @@ describe('explicit zero provider usage is not missing usage', () => {
     expect(mocks.create).toHaveBeenCalledOnce()
   })
 })
-it('keeps a fresh builtin weighted review and its paid output recovery on one admitted supplier/tier price', async () => {
+it('keeps a review and its paid output recovery on the admitted weighted supplier and tier price', async () => {
   const draw = vi.spyOn(Math, 'random').mockReturnValue(0.75)
   try {
     mocks.findUsage.mockResolvedValue({ usageSource: 'reported', billingStatus: 'settled', requestTokens: 100, responseTokens: 20, reservedCreditMilli: 0 })
@@ -1052,9 +1053,11 @@ it('keeps a fresh builtin weighted review and its paid output recovery on one ad
         modelName: 'unlisted-review-alias', baseUrl: 'https://review.invalid/v1', apiKeyCiphertext: 'synthetic-weighted-key' }] } })
     const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => qualityResponse()).mockImplementationOnce(async () => qualityResponse('length'))
     vi.stubGlobal('fetch', fetcher)
-    await expect(generateReviewCompletion('rules', 'complete manuscript', { userId: 'test', action: 'agent3HumanityCritic', modelRuntime: selected }))
+    const admitted = selectWeightedModelRuntime(selected)
+    draw.mockClear()
+    await expect(generateReviewCompletion('rules', 'complete manuscript', { userId: 'test', action: 'agent3HumanityCritic', modelRuntime: admitted }))
       .resolves.toBe('{"findings":[]}')
-    expect(draw).toHaveBeenCalledOnce()
+    expect(draw).not.toHaveBeenCalled()
     expect(fetcher).toHaveBeenCalledTimes(2)
     for (const [url, init] of fetcher.mock.calls) {
       expect(url).toBe('https://review.invalid/v1/chat/completions')

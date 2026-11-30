@@ -60,9 +60,13 @@ describe('independent weighted selection at logical request admission', () => {
       source: 'candidate', candidateId: 'A', provider: 'relay-a', model: 'arbitrary-alias-a', physicalRouteId: 'physical-A' } })
     expect(JSON.stringify(weightedRouteEvidence(saved.weightedRoute, saved.provider, saved.modelName!))).not.toMatch(/secret|https:/)
   })
-  it('selects a fresh builtin review once, inherits an admitted choice and freezes an optional identity without changing old route hashes', async () => {
+  it('keeps the current route and inherits an admitted weighted choice and freezes an optional identity without changing old route hashes', async () => {
     const draw = vi.spyOn(Math, 'random').mockReturnValue(0.75)
-    const fresh = await resolveDurableAuxiliaryRuntime({ userId: 'owner', modelRuntime: runtime() })
+    const current = runtime()
+    expect((await resolveDurableAuxiliaryRuntime({ userId: 'owner', modelRuntime: current })).runtime).toBe(current)
+    expect(draw).not.toHaveBeenCalled()
+    const admitted = selectWeightedModelRuntime(current)
+    const fresh = await resolveDurableAuxiliaryRuntime({ userId: 'owner', modelRuntime: admitted })
     const route = auxiliaryRouteForRuntime(fresh.runtime, fresh.selection, 16384)
     expect(route).toMatchObject({ tier: 'standard', provider: 'relay-a', model: 'arbitrary-alias-a', weightedRoute: { source: 'candidate', candidateId: 'A' } })
     expect((await resolveDurableAuxiliaryRuntime({ userId: 'owner', modelRuntime: fresh.runtime })).runtime).toBe(fresh.runtime)

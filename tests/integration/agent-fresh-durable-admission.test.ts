@@ -711,8 +711,9 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(fetch).not.toHaveBeenCalled()
   }))
 
-  it.for(['none', 'low'] as const)('runs a genuine fresh writer with %s review reasoning through natural completion',
-    { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async (reviewEffort, { signal }) => {
+  const fullChainName = 'runs a genuine fresh writer through real read, coordinated body/reviews/commit and natural completion'
+  it.for([{ title: fullChainName, reviewEffort: 'none' }, { title: fullChainName + ' with low review reasoning', reviewEffort: 'low' }] as const)(
+    '$title', { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async ({ reviewEffort }, { signal }) => {
     const lifecycle = createDurableTestLifecycle(signal, entry => console.info('[durable-quality-stage]', JSON.stringify(entry)))
     // Keep sampling opt-in: the timing control and covered run use the same
     // assertions without inspector startup cost.
