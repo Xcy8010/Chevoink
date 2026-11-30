@@ -50,13 +50,13 @@ afterEach(() => {
   vi.clearAllMocks(); vi.restoreAllMocks()
 })
 
-async function ready(f: { userId: string; runId: string; rootId: string }) {
+async function ready(f: { userId: string; runId: string; rootId: string }, reviewEffort: 'none' | 'low' = 'none') {
   env.agentDurableRolloutUserIds = [f.userId]
   await prisma.agentRun.update({ where: { id: f.runId }, data: { status: 'completed' } })
   await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: { status: 'completed' } })
   vi.spyOn(credits, 'assertCreditAccess').mockResolvedValue(undefined)
   vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 10000, provider: 'fixture', modelName: 'fixture',
-    baseUrl: 'https://provider.invalid/v1', apiKey: 'synthetic-only', reasoningEffort: 'high', reasoningEfforts: ['none', 'high'],
+    baseUrl: 'https://provider.invalid/v1', apiKey: 'synthetic-only', reasoningEffort: 'high', reasoningEfforts: [reviewEffort, 'high'],
     reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null })
   const features = flags.resolveAgent2FeatureFlags(f.userId)
   vi.spyOn(flags, 'resolveAgent2FeatureFlags').mockReturnValue({ ...features, storyCompiler: true, humanityQuality: true })
@@ -711,13 +711,14 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(fetch).not.toHaveBeenCalled()
   }))
 
-  it('runs a genuine fresh writer through real read, coordinated body/reviews/commit and natural completion', { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async ({ signal }) => {
+  it.for(['none', 'low'] as const)('runs a genuine fresh writer with %s review reasoning through natural completion',
+    { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async (reviewEffort, { signal }) => {
     const lifecycle = createDurableTestLifecycle(signal, entry => console.info('[durable-quality-stage]', JSON.stringify(entry)))
     // Keep sampling opt-in: the timing control and covered run use the same
     // assertions without inspector startup cost.
     const stopCpu = process.env.CHEVOINK_TEST_CPU_PROFILE === '1' ? await startDurableTestCpuProfile() : undefined
     try { await fixture(async f => {
-    await ready(f)
+    await ready(f, reviewEffort)
     const failures = observeBootstrapFailures(lifecycle)
     // The derivative is owned by the native executor, not a parallel legacy job.
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
@@ -732,8 +733,10 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const fetcher = vi.fn(async (_url: unknown, init: RequestInit) => {
       lifecycle.mockRequest()
       const body = JSON.parse(String(init.body))
+      expect(body.model).toBe('fixture')
       let delta: object
       if (body.tools) {
+        expect(body.reasoning_effort).toBe('high')
         mainCalls++
         if (mainCalls > 2) throw Error('Fresh completion must not request another main-model loop')
         const visible = body.tools.map((tool: { function: { name: string } }) => tool.function.name)
@@ -749,7 +752,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
         ] } : { content: '第一章已保存并完成核对。' }
       } else {
         criticCalls++
-        expect(body.reasoning_effort).toBe('none')
+        expect(body.reasoning_effort).toBe(reviewEffort)
         expect(body.thinking?.type).not.toBe('enabled')
         if (criticCalls > 2) throw Error('A successful current-version report must not be paid twice')
         expect(body.messages[1].content).toContain(content)

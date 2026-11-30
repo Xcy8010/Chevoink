@@ -1,5 +1,4 @@
 import { getModelTierRuntime } from '../credits.js'
-import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { generateTextCompletion } from '../ai-service.js'
 import { DataAccessError } from '../prisma.js'
 import { consumeTextRequestRecovery } from '../text-request-trace.js'
@@ -19,8 +18,7 @@ export async function generateReviewCompletion(
 ) {
   options.signal?.throwIfAborted()
   const runtime = options.modelRuntime ?? (options.modelTier ? await getModelTierRuntime(options.modelTier, options.userId) : undefined)
-  options = { ...options, responseFormat: 'json_object',
-    ...(runtime && !options.authorizedRequest && !options.singlePhysicalRequest ? { modelRuntime: selectWeightedModelRuntime(runtime) } : {}) }
+  options = { ...options, modelRuntime: runtime, responseFormat: 'json_object' }
   try {
     const result = await generateTextCompletion(system, content, { ...options, maxOutputTokens: REVIEW_MAX_OUTPUT_TOKENS, boundedReview: true })
     options.signal?.throwIfAborted()

@@ -45,13 +45,35 @@ it('inherits a frozen free candidate before the existing creative identity check
   expect(capturedWork()).toMatchObject({ route: { provider: 'relay', model: 'free-alias', weightedRoute: { source: 'candidate', candidateId: 'A' } }, price: { modelTier: 'standard', multiplierBps: 0 } })
   expect(random).not.toHaveBeenCalled()
 })
-it.each(['assigned', 'fallback'] as const)('selects a fresh %s builtin creative work once before freezing its exact route', async source => {
+it.each(['assigned', 'fallback'] as const)('selects a fresh %s builtin selective revision before freezing its exact route', async source => {
   if (source === 'assigned') mocks.assigned.mockResolvedValue({ runtime: base(), selection: { modelTier: 'standard' } })
   const random = vi.spyOn(Math, 'random').mockReturnValue(0.8)
-  await expect(executeDurableCreative(context(), tool, {})).rejects.toThrow('captured before admission/send')
+  await expect(executeDurableCreative(context(), { ...tool, name: 'creative_revision_draft' }, {})).rejects.toThrow('captured before admission/send')
   expect(capturedWork()).toMatchObject({ route: { provider: 'relay', model: 'free-alias', weightedRoute: { source: 'candidate', candidateId: 'A' } }, price: { modelTier: source === 'assigned' ? 'standard' : 'speed', multiplierBps: 12000 } })
   expect(random).toHaveBeenCalledOnce()
 })
+it.each(['runtime', 'selection'] as const)('locks new critique to the paid main %s without drawing a different model', async entry => {
+  const configured = base()
+  mocks.assigned.mockResolvedValue({ runtime: base('speed'), selection: { modelTier: 'speed' } })
+  const ctx = context()
+  ctx.modelSelection = { tier: 'standard', customModelId: null, reasoningEffort: 'high', provider: configured.provider,
+    modelName: configured.modelName!, routeRevision: 'b'.repeat(64) }
+  if (entry === 'runtime') ctx.modelRuntime = configured
+  const random = vi.spyOn(Math, 'random')
+  await expect(executeDurableCreative(ctx, tool, {})).rejects.toThrow('captured before admission/send')
+  expect(capturedWork()).toMatchObject({ route: { provider: 'primary', model: 'main' },
+    price: { modelTier: 'standard', multiplierBps: 12000 } })
+  expect(mocks.assigned).not.toHaveBeenCalled()
+  expect(mocks.runtime).toHaveBeenCalledTimes(entry === 'runtime' ? 0 : 1)
+  expect(random).not.toHaveBeenCalled()
+})
+
+it('refuses a new critique with missing model identity before preparing a provider operation', async () => {
+  await expect(executeDurableCreative(context(), tool, {})).rejects.toMatchObject({ code: 'RUNTIME_MODEL_ADAPTER_REQUIRED' })
+  expect(mocks.runtime).not.toHaveBeenCalled()
+  expect(mocks.capture).not.toHaveBeenCalled()
+})
+
 it('restores an already frozen work before consulting today’s weighted candidates', async () => {
   const work = { kind: 'creative', version: 1, review: { system: 'rules', content: 'synthetic full chapter', temperature: 0.4 },
     route: { tier: 'standard', customModelId: null, reasoningEffort: 'high', provider: 'old-provider', model: 'old-model', baseUrl: 'https://old.invalid/v1', maxOutputTokens: 16384 },

@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ findModel: vi.fn(), create: vi.fn(), update: v
 vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
 }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, agentModelAssignment: { findMany: vi.fn(async () => []) }, agentGoalExecution: { findUnique: vi.fn(async () => null) },
-  appReleaseChannel: { findMany: vi.fn(async () => []) },
+  novel: { findFirst: async () => ({ id: 'novel' }) }, appReleaseChannel: { findMany: vi.fn(async () => []) },
   yunshuRequestLink: {createMany:vi.fn(async () => ({count:1}))},
   aiModelConfig: { findFirst: mocks.findModel },
   aiUsageLog: { create: mocks.create, update: mocks.update, updateMany: mocks.updateMany, findUnique: vi.fn(async () => null) } } }))
@@ -18,6 +18,13 @@ vi.mock('../../api/lib/agent/runtime-provider.js', () => ({ beginDurableChat: mo
 vi.mock('../../api/lib/agent/runtime-heartbeat.js', () => ({ withLeaseHeartbeat: (_lease: unknown, signal: AbortSignal | undefined,
   invoke: (signal: AbortSignal | undefined) => unknown) => invoke(signal) }))
 
+vi.mock('../../api/lib/agent/tools/creative-review.js', () => ({
+  prepareCreativeReview: async () => ({ system: 'rules', content: 'synthetic chapter', chapter: { id: 'chapter' }, temperature: 0.4 }),
+  saveCreativeReview: vi.fn(),
+}))
+
+import { creativeCritiqueTool } from '../../api/lib/agent/tools/skill-tools.js'
+import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 import { chatWithTools, generateTextCompletion } from '../../api/lib/ai-service.js'
 import { ModelRouteRejected } from '../../api/lib/model-route-pool.js'
 import { isProviderQuotaError } from '../../api/lib/provider-quota-error.js'
@@ -52,6 +59,31 @@ beforeEach(() => {
   mocks.begin.mockResolvedValue({ rejected: mocks.rejected })
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+it('sends independent critique to the paid model selected in the conversation', async () => {
+  const current: NonNullable<ToolContext['modelRuntime']> = { ...customRuntime, tier: 'standard',
+    modelName: 'selected-review-model', provider: 'selected-provider', multiplierBps: 17500, reasoningEfforts: ['high'],
+    weightedRoutes: { primaryWeight: 0, candidates: [{ id: 'other', label: 'Other', weight: 100,
+      provider: 'alternative', modelName: 'wrong-alternate-model', baseUrl: 'https://other.invalid/v1', apiKeyCiphertext: 'synthetic' }] },
+  }
+  mocks.runtime.mockResolvedValue({ ...current, tier: 'speed', modelName: 'wrong-speed-model' })
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+    new Response('{"error":{"code":"insufficient_quota"}}', { status: 429 }))
+  vi.stubGlobal('fetch', fetcher)
+  const ctx: ToolContext = { userId: 'owner', runId: 'run', sessionId: 'session', novelId: 'novel', chapterId: 'chapter',
+    mode: 'build', creativeFreedom: 'balanced', qualityMode: 'balanced', emit: vi.fn(),
+    signal: new AbortController().signal, modelRuntime: current }
+  await expect(creativeCritiqueTool.execute(ctx, { chapterId: 'chapter', skillIds: ['skill'], creativeFreedom: 'balanced' }))
+    .rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED' })
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(fetcher.mock.calls[0]?.[0]).toBe(current.baseUrl + '/chat/completions')
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).model).toBe(current.modelName)
+  expect(mocks.runtime).not.toHaveBeenCalled()
+  expect(mocks.findModel).not.toHaveBeenCalled()
+  expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+    modelName: current.modelName, modelTier: current.tier, multiplierBps: current.multiplierBps,
+  }) }))
+})
 
 describe('provider HTTP rejection diagnostics', () => {
   const action = 'diagnostic-fixture'

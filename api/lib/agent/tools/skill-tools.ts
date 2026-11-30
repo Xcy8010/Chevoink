@@ -1,4 +1,5 @@
 import { auxiliaryTextModel } from '../auxiliary-text-model.js'
+import { resolveReviewModelRuntime } from '../runtime-auxiliary-call.js'
 import { z } from 'zod'
 
 import { generateTextCompletion } from '../../ai-service.js'
@@ -187,10 +188,11 @@ export const creativeCritiqueTool = defineTool({
   }),
   permission: { plan: 'deny', build: 'allow', review: 'allow' }, readOnly: false,
   async execute(ctx, args) {
+    const modelRuntime = await resolveReviewModelRuntime(ctx)
     const work = await prepareCreativeReview(ctx, args, 'critique')
     const critique = await generateTextCompletion(
       work.system, work.content,
-      { modelRuntime: auxiliaryTextModel(ctx.modelRuntime), signal: ctx.signal, userId: ctx.userId, action: 'agentCreativeCritique', novelId: ctx.novelId, chapterId: work.chapter.id, targetType: 'chapter', targetId: work.chapter.id, temperature: work.temperature },
+      { modelRuntime, explicitModelSelection: true, signal: ctx.signal, userId: ctx.userId, agentRunId: ctx.runId, action: 'agentCreativeCritique', novelId: ctx.novelId, chapterId: work.chapter.id, targetType: 'chapter', targetId: work.chapter.id, temperature: work.temperature },
     )
     return saveCreativeReview(ctx, work, critique)
   },

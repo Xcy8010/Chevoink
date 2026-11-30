@@ -66,6 +66,39 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
+describe('review reasoning uses the current model capability before dispatch', () => {
+  const cases = [
+    { name: 'standard with low', tier: 'standard', model: 'gpt-6-luna', efforts: ['low', 'high'], expected: { reasoning_effort: 'low' } },
+    { name: 'custom with low', tier: 'custom', model: 'thinking-only', mode: 'native', efforts: ['low', 'high'], expected: { reasoning_effort: 'low' } },
+    { name: 'custom with an off mode', tier: 'custom', model: 'model-with-off', mode: 'native', efforts: ['none', 'low', 'high'], expected: { reasoning_effort: 'none' } },
+    { name: 'custom with fixed high', tier: 'custom', model: 'fixed-high', mode: 'native', efforts: ['high'], expected: { reasoning_effort: 'high' } },
+    { name: 'custom relying on the gateway default', tier: 'custom', model: 'deepseek-alias', mode: 'omit', efforts: ['none'], expected: {} },
+    { name: 'GLM whose thinking cannot be disabled', tier: 'custom', model: 'glm-5.3-flash', mode: 'native', efforts: ['low', 'high'], expected: { reasoning_effort: 'low' } },
+  ] as const
+
+  it.each(cases)('encodes all legacy review types for $name', async ({ tier, model, efforts, expected, ...capability }) => {
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => response())
+    vi.stubGlobal('fetch', fetcher)
+    const selected = { ...runtime, tier, modelName: model, reasoningEffort: 'high' as const,
+      reasoningEfforts: [...efforts], reasoningParameterMode: 'mode' in capability ? capability.mode : undefined,
+      multiplierBps: tier === 'custom' ? 0 : runtime.multiplierBps }
+    for (const action of ['agentCreativeCritique', 'agent3ContinuityCritic', 'agent3HumanityCritic', 'chapter_review_batch']) {
+      await expect(generateTextCompletion('rules', 'synthetic chapter', { userId: 'owner', action, modelRuntime: selected,
+        singlePhysicalRequest: action === 'chapter_review_batch', boundedReview: action === 'chapter_review_batch' })).resolves.toBe('complete')
+    }
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(url).toBe(runtime.baseUrl + '/chat/completions')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-key')
+      const body = JSON.parse(String(init?.body))
+      expect(body.model).toBe(model)
+      expect(Object.fromEntries(Object.entries(body).filter(([key]) => key === 'thinking' || key === 'reasoning_effort'))).toEqual(expected)
+    }
+    expect(mocks.findModel).not.toHaveBeenCalled()
+    expect(mocks.runtime).not.toHaveBeenCalled()
+  })
+})
+
 describe('actual singleton rate-limit request accounting', () => {
   for (const channel of ['chat', 'auxiliary', 'quality', 'continuity'] as const) {
     it.each([undefined, { prompt_tokens: 0, completion_tokens: 0 }])(`${channel} retries only an actual known zero-fee rejection %j`, async usage => {

@@ -66,7 +66,7 @@ export default function ModelAssignmentsSettings({ novelId, novelTitle }: { nove
   }
   const error = errors[owner] || (assignments.error instanceof Error ? assignments.error.message : '') || (models.error instanceof Error ? models.error.message : '') || (customModels.error instanceof Error ? customModels.error.message : '')
   const row = (task: typeof MODEL_ASSIGNMENT_TASKS[number]) => {
-    if (task.key === 'quality' || task.key === 'continuity') return <div key={task.key}
+    if (task.key === 'quality' || task.key === 'continuity' || task.key === 'creative_critique') return <div key={task.key}
       className="studio-settings-model-row grid min-h-14 gap-2 py-3 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center">
       <span className="text-sm font-medium">{task.label}</span>
       <span className="text-sm text-[var(--text-secondary)]">跟随对话中当前选择的模型与 Credits 倍率</span>

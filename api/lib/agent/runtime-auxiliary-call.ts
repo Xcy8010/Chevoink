@@ -1,4 +1,4 @@
-import { selectWeightedModelRuntime, resolveWeightedModelRuntime } from '../model-weighted-routing.js'
+import { resolveWeightedModelRuntime } from '../model-weighted-routing.js'
 import { z } from 'zod'
 import { weightedRouteSelectionSchema, type WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
 import { supportsReviewJsonObject } from '../ai-response-format.js'
@@ -74,12 +74,11 @@ async function resolveReviewRuntime(input: ReviewRuntimeInput, nativeIdentity: b
 /** Legacy main/inline calls already carry owned credentials/capabilities; a
  * custom runtime needs no reconstructed model ID for its in-process request. */
 export async function resolveReviewModelRuntime(input: ReviewRuntimeInput) {
-  return selectWeightedModelRuntime((await resolveReviewRuntime(input, false)).runtime)
+  return (await resolveReviewRuntime(input, false)).runtime
 }
 
 export async function resolveDurableAuxiliaryRuntime(input: ReviewRuntimeInput) {
-  const resolved = await resolveReviewRuntime(input, true)
-  return { ...resolved, runtime: selectWeightedModelRuntime(resolved.runtime) }
+  return resolveReviewRuntime(input, true)
 }
 
 export function auxiliaryRouteForRuntime(runtime: NonNullable<ToolContext['modelRuntime']> & { honorAssignedReasoning?: true }, selection: DurableAuxiliaryModelSelection, maxOutputTokens: number) {

@@ -705,12 +705,15 @@ export function buildProviderReasoningPayload(input: ProviderReasoningInput): Re
   return { reasoning_effort: input.reasoningEffort }
 }
 
-/** Prefer a verified non-thinking protocol for reviews; otherwise use the
- * selected model's ordinary reasoning mode. A thinking-only model can review. */
+/** Review requests keep the selected route and use only its supported controls. */
 function buildReviewReasoningPayload(input: ProviderReasoningInput & {
   reasoningEfforts?: import('../../shared/contracts/index.js').ModelReasoningEffort[]
-}): Record<string, unknown> {
-  if (isGlmThinkingOnly(input.model)) return buildProviderReasoningPayload({ ...input, boundedReview: false })
+}, preferLow: boolean): Record<string, unknown> {
+  const useLow = preferLow && input.reasoningParameterMode !== 'omit'
+    && input.reasoningEffort !== 'none' && input.reasoningEffort !== 'minimal'
+    && input.reasoningEfforts?.includes('low')
+  const configured = { ...input, boundedReview: false, reasoningEffort: useLow ? 'low' as const : input.reasoningEffort }
+  if (isGlmThinkingOnly(input.model)) return buildProviderReasoningPayload(configured)
   let endpoint: URL | undefined
   try { endpoint = new URL(input.providerBaseUrl ?? '') } catch { /* no protocol proof */ }
   const hostname = endpoint?.hostname.toLowerCase() ?? ''
@@ -744,7 +747,7 @@ function buildReviewReasoningPayload(input: ProviderReasoningInput & {
     ...(input.thinkingEnabled === true && switchSupported ? { thinking: { type: 'disabled' } } : {}),
   }
   if (input.thinkingEnabled !== false && switchSupported) return { thinking: { type: 'disabled' } }
-  return buildProviderReasoningPayload({ ...input, boundedReview: false })
+  return buildProviderReasoningPayload(configured)
 }
 
 /**
@@ -1094,12 +1097,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
   }
   const auxiliaryReview = params.tools.length === 0 && params.durableExecution?.auxiliaryStep === params.usageLog.action
-    && ['chapter_review_batch', 'quality_critic', 'quality_format_recovery', 'quality_evidence_correction', 'quality_repair', 'quality_repair_retry',
+    && ['creative_critique', 'chapter_review_batch', 'quality_critic', 'quality_format_recovery', 'quality_evidence_correction', 'quality_repair', 'quality_repair_retry',
       'continuity_critic', 'continuity_format_recovery', 'continuity_evidence_correction', 'continuity_reassessment', 'continuity_repair', 'continuity_repair_retry', 'continuity_coordinated_revision'].includes(params.usageLog.action)
   const isolatedReview = !frozenRequest && (auxiliaryReview || params.semanticCompaction)
   const reviewTransport = auxiliaryReview || params.semanticCompaction || params.tools.length === 0 && params.boundedReview === true
   const reviewReasoning = isolatedReview ? buildReviewReasoningPayload({ ...params, model,
-    providerBaseUrl: params.providerBaseUrl ?? env.aiTextBaseUrl, reasoningEffort }) : undefined
+    providerBaseUrl: params.providerBaseUrl ?? env.aiTextBaseUrl, reasoningEffort }, auxiliaryReview) : undefined
   const body: Record<string, unknown> = frozenRequest ? structuredClone(frozenRequest.body)
     : useResponses ? buildResponsesToolRequest({
       model, messages: providerMessages!, tools: params.tools,
@@ -1588,12 +1591,12 @@ async function generateGoalTextCompletion(systemPrompt: string, userPrompt: stri
   options = { ...options }
   options.signal?.throwIfAborted()
   const task = resolveTextActionTask(options.action)
-  const review = task === 'quality' || task === 'continuity'
+  const review = task === 'quality' || task === 'continuity' || task === 'creative_critique'
   if (review && !options.modelRuntime && !options.modelTier) throw new DataAccessError(409, 'RUNTIME_MODEL_ADAPTER_REQUIRED', '检查缺少当前选择的模型身份，未派发请求。')
   const assigned = task && !review && !options.explicitModelSelection ? await assignedTaskModel(options.userId, options.novelId, task) : undefined
   if (assigned) options = { ...options, modelRuntime: assigned.runtime, reasoningEffort: assigned.runtime.reasoningEffort, multiplierBps: undefined, boundedReview: false }
   const resolvedRuntime = options.modelRuntime ?? await getModelTierRuntime(options.modelTier ?? 'speed', options.userId)
-  const sourceRuntime = options.authorizedRequest || options.singlePhysicalRequest ? resolvedRuntime : selectWeightedModelRuntime(resolvedRuntime)
+  const sourceRuntime = review || options.authorizedRequest || options.singlePhysicalRequest ? resolvedRuntime : selectWeightedModelRuntime(resolvedRuntime)
   const resolvedModelRuntime = sourceRuntime.tier === 'custom' ? sourceRuntime : { ...sourceRuntime, multiplierBps: effectiveModelMultiplier({
     multiplierBps: sourceRuntime.multiplierBps, metadata: { freePromotion: sourceRuntime.freePromotion },
   }) }
@@ -1608,7 +1611,7 @@ async function generateGoalTextCompletion(systemPrompt: string, userPrompt: stri
   if (options.authorizedRequest || options.singlePhysicalRequest) return generateTextCompletionImpl(systemPrompt, userPrompt, {
     ...options, ...(review ? { multiplierBps: undefined } : {}), modelRuntime,
   })
-  if (review) return invokeExactRouteWithRateLimitRetry({ messages: [], tools: [], boundedReview: true, model: modelRuntime.modelName ?? env.aiTextModel,
+  if (review) return invokeExactRouteWithRateLimitRetry({ messages: [], tools: [], boundedReview: task !== 'creative_critique', model: modelRuntime.modelName ?? env.aiTextModel,
     provider: modelRuntime.provider, providerBaseUrl: modelRuntime.baseUrl, providerApiKey: modelRuntime.apiKey,
     weightedRoute: modelRuntime.weightedRoute, signal: options.signal, usageLog: { userId: options.userId, action: options.action, modelTier: modelRuntime.tier } }, route => {
     return generateTextCompletionImpl(systemPrompt, userPrompt, { ...options, multiplierBps: undefined,
@@ -1638,9 +1641,10 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
   const completionReasoning = modelRuntime.reasoningEfforts && !modelRuntime.reasoningEfforts.includes(requestedReasoning)
     ? modelRuntime.reasoningEffort : requestedReasoning
   const reviewTask = resolveTextActionTask(options.action)
-  const reviewReasoning = (reviewTask === 'quality' || reviewTask === 'continuity')
+  const reviewReasoning = (reviewTask === 'quality' || reviewTask === 'continuity' || reviewTask === 'creative_critique'
+    || options.action === 'chapter_review_batch')
     ? buildReviewReasoningPayload({ ...modelRuntime, model: modelRuntime.modelName ?? env.aiTextModel,
-      providerBaseUrl: modelRuntime.baseUrl ?? env.aiTextBaseUrl, reasoningEffort: completionReasoning }) : undefined
+      providerBaseUrl: modelRuntime.baseUrl ?? env.aiTextBaseUrl, reasoningEffort: completionReasoning }, true) : undefined
   ensureTextProviderConfigured(modelRuntime.apiKey)
   const authorized = options.authorizedRequest
   if (authorized) {

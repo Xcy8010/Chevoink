@@ -370,7 +370,7 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
     expect(mocks.existing).toBeNull()
   })
 
-  it.each(['quality_critic', 'continuity_critic'] as const)('reviews with a built-in thinking-only model without explicit protocol metadata (%s)', async step => {
+  it.each(['quality_critic', 'continuity_critic'] as const)('uses declared low for a built-in thinking-only model even without explicit protocol metadata (%s)', async step => {
     const selected = { ...runtime, tier: 'builtin_0123456789abcdef' as const, provider: 'openai', modelName: 'synthetic-thinking-model',
       baseUrl: 'https://gateway.example/v1', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] as const }
     mocks.runtime.mockResolvedValue(selected)
@@ -379,7 +379,7 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
       { tier: selected.tier, customModelId: null, reasoningEffort: 'high' }, 1024) }
     await expect(callDurableAuxiliary(request)).resolves.toMatchObject({ content: result.content })
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))
-    expect(body).toMatchObject({ model: selected.modelName, reasoning_effort: 'high', max_tokens: 1024 })
+    expect(body).toMatchObject({ model: selected.modelName, reasoning_effort: 'low', max_tokens: 1024 })
     expect(body).not.toHaveProperty('thinking')
     expect(body).not.toHaveProperty('temperature')
     expect(mocks.begin.mock.calls[0][0].request).toMatchObject({ body })
@@ -388,6 +388,19 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  it.each(['creative_critique', 'chapter_review_batch', 'quality_critic', 'continuity_critic'] as const)(
+    'uses the accepted low setting for a thinking-only custom model (%s)', async step => {
+      const selected = { ...runtime, provider: 'fixture', modelName: 'custom-reasoning', baseUrl: 'https://custom.invalid/v1',
+        reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>, reasoningParameterMode: 'native' as const, thinkingEnabled: false }
+      mocks.runtime.mockResolvedValue(selected)
+      await callDurableAuxiliary({ ...input(), step, route: auxiliaryRouteForRuntime(selected, selection, 1024) })
+      const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))
+      expect(body).toMatchObject({ model: selected.modelName, reasoning_effort: 'low' })
+      expect(body).not.toHaveProperty('thinking')
+      expect(mocks.begin.mock.calls[0][0].request).toMatchObject({ body })
+      expect(mocks.begin.mock.calls[0][0].price).toEqual(price)
+      expect(fetch).toHaveBeenCalledOnce()
+    })
   it('does not apply quality policy to a main tool-bearing request', async () => {
     const params: Parameters<typeof Chat>[0] = { messages: [], tools: [{ type: 'function', function: { name: 'chapter_write', description: '合成工具', parameters: {} } }],
       provider: runtime.provider, model: runtime.modelName, providerBaseUrl: runtime.baseUrl, providerApiKey: runtime.apiKey,
