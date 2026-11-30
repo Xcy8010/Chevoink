@@ -79,12 +79,12 @@ describe('one immutable chapter patch batch', () => {
       { oldText: paragraph.replace('信', '书'), newText: '老周关门前收起了信。' }]
     const params = { patches }
     expect(() => composeChapterEdit(body, params)).toThrow(expect.objectContaining({
-      code: 'CHAPTER_ANCHOR_CONFLICT', message: expect.stringMatching(/第 6 处.*全部正文变更未执行.*chapter_read\(offset=1, limit=84\)/u),
+      code: 'CHAPTER_ANCHOR_CONFLICT', message: expect.stringMatching(/第 6 处.*全部正文变更未执行.*chapter_read.*显式传入本次修改的 chapterId.*offset=1、limit=84/u),
     }))
     expect(() => composeChapterEdit(body + '\n' + paragraph, params)).toThrow(
-      expect.objectContaining({ message: expect.not.stringContaining('chapter_read(') }))
+      expect.objectContaining({ message: expect.not.stringContaining('只读定位线索') }))
     expect(() => composeChapterEdit(body, params, 1)).toThrow(
-      expect.objectContaining({ message: expect.not.stringContaining('chapter_read(') }))
+      expect.objectContaining({ message: expect.not.stringContaining('只读定位线索') }))
     patches[5].oldText = body.slice(opening.length)
     expect(composeChapterEdit(body, params).after).toBe('修订1。修订2。修订3。修订4。修订5。老周关门前收起了信。')
   })

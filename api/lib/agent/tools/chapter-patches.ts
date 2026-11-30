@@ -19,7 +19,7 @@ function chapterAnchorReadHint(body: string, anchor: string): string {
   if (candidate < 0) return ''
   const offset = Math.max(0, candidate - 24)
   const limit = Math.min(12_000, candidate - offset + anchor.length + 24)
-  return `只读定位线索：chapter_read(offset=${offset}, limit=${limit})。回读当前版后从正文复制该处精确原文，保留其余修改项，再重提整批；定位线索不可直接作为写入区间。`
+  return `只读定位线索：调用 chapter_read 时显式传入本次修改的 chapterId，并使用 offset=${offset}、limit=${limit}。回读当前版后从正文复制该处精确原文，保留其余修改项，再重提整批；定位线索不可直接作为写入区间。`
 }
 
 /** Tool-side offsets refer to the saved revision, including the effect of earlier replacements. */
