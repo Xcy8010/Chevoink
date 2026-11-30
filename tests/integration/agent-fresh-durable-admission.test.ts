@@ -711,9 +711,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(fetch).not.toHaveBeenCalled()
   }))
 
-  const fullChainName = 'runs a genuine fresh writer through real read, coordinated body/reviews/commit and natural completion'
-  it.for([{ title: fullChainName, reviewEffort: 'none' }, { title: fullChainName + ' with low review reasoning', reviewEffort: 'low' }] as const)(
-    '$title', { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async ({ reviewEffort }, { signal }) => {
+  async function runFreshWriter(reviewEffort: 'none' | 'low', signal: AbortSignal) {
     const lifecycle = createDurableTestLifecycle(signal, entry => console.info('[durable-quality-stage]', JSON.stringify(entry)))
     // Keep sampling opt-in: the timing control and covered run use the same
     // assertions without inspector startup cost.
@@ -780,5 +778,10 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(executeAgentRun).not.toHaveBeenCalled()
     }, undefined, '修改本章', { lifecycle })
     } finally { if (stopCpu) console.info('[durable-quality-cpu]', JSON.stringify(await stopCpu())) }
-  })
+  }
+
+  it('runs a genuine fresh writer through real read, coordinated body/reviews/commit and natural completion',
+    { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, ({ signal }) => runFreshWriter('none', signal))
+  it('runs a genuine fresh writer with low review reasoning through natural completion',
+    { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, ({ signal }) => runFreshWriter('low', signal))
 })
