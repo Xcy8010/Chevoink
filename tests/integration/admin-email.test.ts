@@ -26,10 +26,10 @@ describe.skipIf(!dbAvailable)('directed email persistence with mock SES (isolate
   }))
   afterAll(() => prisma.user.deleteMany({ where: { id: adminId } }))
 
-  async function createRecipient(nickname: string, at: Date) {
+  async function createRecipient(nickname: string, at: Date, createdAt?: Date) {
     const email = `${randomUUID()}@chevoink.invalid`
     const user = await prisma.user.create({
-      data: { nickname, email, emailVerifiedAt: at, passwordHash: 'unused-fixture-password', lastActiveAt: at },
+      data: { nickname, email, createdAt, emailVerifiedAt: at, passwordHash: 'unused-fixture-password', lastActiveAt: at },
     })
     fixtureIds.push(user.id)
     fixtureEmails.push(email)
@@ -228,10 +228,14 @@ describe.skipIf(!dbAvailable)('directed email persistence with mock SES (isolate
 
   it('preserves the drawn recipient set and creates exactly one confirm audit and one provider attempt per eligible recipient', async () => {
     const at = new Date()
-    const targets = await Promise.all(['新用户', '回访用户', '第三个用户'].map(nickname => createRecipient(nickname, at)))
-    const selection = { mode: 'sample' as const, filters: { role: 'user' as const }, size: 2, weighting: 'recent_activity' as const }
+    const cohortDay = '2001-04-16'
+    const registeredAt = new Date(cohortDay + 'T12:00:00+08:00')
+    const targets = await Promise.all(['新用户', '回访用户', '第三个用户'].map(nickname => createRecipient(nickname, at, registeredAt)))
+    const filters = { role: 'user' as const, registeredSince: cohortDay, registeredBefore: cohortDay }
+    const selection = { mode: 'sample' as const, filters, size: 2, weighting: 'recent_activity' as const }
     const replaced = await createEmailPreview(adminId, selection, { now: at })
     const first = await createEmailPreview(adminId, selection, { now: at, replaces: replaced.id })
+    expect(first.eligibleCount).toBe(targets.length)
     expect((await getEmailBatch(adminId, replaced.id)).replacedById).toBe(first.id)
     await expect(confirmEmailBatch(adminId, replaced.id, replaced.previewHash, null, at)).rejects.toMatchObject({ code: 'EMAIL_PREVIEW_CHANGED' })
     const ids = first.recipients.map(row => row.userId)
