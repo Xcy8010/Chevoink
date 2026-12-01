@@ -8,7 +8,7 @@ vi.mock('../../api/lib/agent/agents.js', () => ({ getAgentDefinition: () => ({ t
 vi.mock('../../api/lib/agent2-feature-flags.js', () => ({ resolveAgent2FeatureFlags: () => ({}) }))
 vi.mock('../../api/lib/agent/tool-authority.js', () => ({ intersectToolAuthority: () => [], snapshotToolAuthority: () => new Map() }))
 vi.mock('../../api/lib/secret-box.js', () => ({ decryptSecret: (value: string) => 'key-' + value, encryptSecret: (value: string) => value }))
-vi.mock('../../api/lib/prisma.js', () => ({ prisma: { aiModelConfig: { findFirstOrThrow: mocks.catalog } } }))
+vi.mock('../../api/lib/prisma.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/prisma.js')>(), prisma: { aiModelConfig: { findFirstOrThrow: mocks.catalog } } }))
 import { runSubagentInline } from '../../api/lib/agent/subagent-runner.js'
 
 const pool = { primaryWeight: 70, candidates: [

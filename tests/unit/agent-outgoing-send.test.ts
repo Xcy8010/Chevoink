@@ -496,7 +496,7 @@ it.each(['terminal-A', 'newer-B', 'active-A'] as const)('only connects the still
   if (mode === 'newer-B') { useAgentStore.getState().resumeRun('B', 'session-a'); useAgentStore.setState({ phase: 'running', lastSeq: 12 }) }
   admitted.resolve({ runId: 'run-a', runGoalId: null }); await request
   if (mode === 'active-A') {
-    expect(context.connect).toHaveBeenCalledExactlyOnceWith('run-a')
+    expect(context.connect).toHaveBeenCalledExactlyOnceWith('run-a', 0, undefined)
     expect(useAgentStore.getState().runId).toBe('run-a')
   } else {
     expect(context.connect).not.toHaveBeenCalled()

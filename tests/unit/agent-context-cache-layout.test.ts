@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // 2) 快照消息位于 history 与 todoDigest 之间，且原文包含被移出的全部动态内容
 // 3) 相同规则下跨 Run 数据变化（字数/记忆/视觉能力）时 system 消息逐字节不变
 
-vi.mock('../../api/lib/prisma.js', () => ({
+vi.mock('../../api/lib/prisma.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/prisma.js')>(),
   prisma: {
     $transaction: vi.fn(),
     $queryRaw: vi.fn(async () => []),

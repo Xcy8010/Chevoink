@@ -8,7 +8,7 @@ vi.mock('../../api/lib/agent/agents.js', () => ({
 }))
 vi.mock('../../api/lib/agent2-feature-flags.js', () => ({ resolveAgent2FeatureFlags: () => ({}) }))
 vi.mock('../../api/lib/agent/tool-authority.js', () => ({ intersectToolAuthority: () => [], snapshotToolAuthority: () => new Map() }))
-vi.mock('../../api/lib/prisma.js', () => ({ prisma: {} }))
+vi.mock('../../api/lib/prisma.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/prisma.js')>(), prisma: {} }))
 import { runSubagentInline, type SubagentInlineParams } from '../../api/lib/agent/subagent-runner.js'
 
 const params = (signal = new AbortController().signal): SubagentInlineParams => ({
