@@ -10,7 +10,7 @@ import { originalTaskRunIds, originalRepairAuthority, effectiveOriginalRepairAut
 import { readEffectiveWritingRequest as readOriginalTaskRequest } from './writing-scope.js'
 import { activeChapterScope } from '../data/internal.js'
 import { compilerContinuityCoverage, currentCompilerContinuityAssessment, continuityStoryInput, storedContinuityProtocol } from './compiler-continuity-contract.js'
-import { qualityReportCheckedCurrentContent, selectAutomaticQualityFindings } from './quality-report-contract.js'
+import { pendingQualityDecisions, qualityReportCheckedCurrentContent, selectAutomaticQualityFindings } from './quality-report-contract.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { runtimeJson } from './runtime-common.js'
 import { assertSelectionBodyEffect, effectiveWritingTaskSpec, originalSelectionBoundary } from './writing-scope.js'
@@ -25,6 +25,7 @@ import type { ChapterReviewProgressEvidence } from './semantic-progress.js'
 import { originalChapterReviewRequirements } from './chapter-review-requirements.js'
 export { originalChapterReviewRequirements } from './chapter-review-requirements.js'
 import { projectReviewBoundEditPlan, type ReviewBoundEditPlan, type ReviewBoundEvidence } from './review-bound-edit.js'
+import { retainedFindingSchema } from './tools/chapter-arguments.js'
 
 export type ChapterReviewDecision = { source: 'continuity' | 'quality'; reportId: string; findingId: string }
 export type RetainedChapterReviewDecision = ChapterReviewDecision & { reason: string }
@@ -412,6 +413,51 @@ export async function recordChapterReviewDecisions(tx: Prisma.TransactionClient,
   return { changed: runtimeJson(findings).hash !== runtimeJson(readiness.retainedDecisions ?? []).hash, findings }
 }
 
+/** Standalone findings accompany an authorized edit of the reviewed draft.
+ * Their audit stays on that report and does not certify a compiler or the revised body. */
+async function prepareStandaloneReviewDecisions(tx: Prisma.TransactionClient,
+  subject: { userId: string; novelId: string }, chapter: { id: string; revision: number; content: string },
+  runIds: string[], incoming: RetainedChapterReviewDecision[]) {
+  const ids = [...new Set(incoming.filter(item => item.source === 'quality').map(item => item.reportId))]
+  if (!ids.length) return { pending: incoming }
+  const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM chapter_quality_reports
+    WHERE id IN (${Prisma.join(ids)}) AND user_id = ${subject.userId} AND novel_id = ${subject.novelId}
+      AND chapter_id = ${chapter.id} AND chapter_revision = ${chapter.revision}
+      AND run_id IN (${Prisma.join(runIds)}) AND compilation_id IS NULL
+    ORDER BY id FOR UPDATE`)
+  if (!rows.length) return { pending: incoming }
+  for (const { id } of rows) {
+    await tx.$queryRaw`SELECT id FROM quality_findings WHERE report_id = ${id} ORDER BY id FOR SHARE`
+  }
+  const standaloneIds = new Set(rows.map(row => row.id))
+  const reports = await tx.chapterQualityReport.findMany({ where: { id: { in: [...standaloneIds] } },
+    include: { findings: { where: { userId: subject.userId, novelId: subject.novelId } } } })
+  const updates = reports.flatMap(report => {
+    const valid = !!report.checkedAt && qualityReportCheckedCurrentContent(report, chapter.revision, chapter.content)
+    const entries = valid ? pendingQualityDecisions(report.findings, false).map(finding => ({
+      source: 'quality' as const, reportId: report.id, findingId: finding.id,
+    })) : []
+    const metrics = report.deterministicMetrics as Prisma.JsonObject
+    const saved = metrics?.manuscriptRetention
+    const previous = saved && typeof saved === 'object' && !Array.isArray(saved) && saved.version === 1
+      && saved.revision === chapter.revision && saved.contentHash === metrics.contentHash
+      ? retainedFindingSchema.array().safeParse(saved.findings).data ?? [] : []
+    const findings = mergeReviewDecisions(entries, previous, incoming.filter(item => item.source === 'quality' && item.reportId === report.id),
+      'REVIEW_DECISION_REQUIRED')
+    const next = runtimeJson({ ...metrics,
+      manuscriptRetention: { version: 1, revision: chapter.revision, contentHash: metrics.contentHash, findings } })
+    return next.hash === runtimeJson(metrics).hash ? [] : [{ id: report.id, deterministicMetrics: next.value }]
+  })
+  return {
+    pending: incoming.filter(item => item.source !== 'quality' || !standaloneIds.has(item.reportId)),
+    async record() {
+      for (const { id, deterministicMetrics } of updates) {
+        await tx.chapterQualityReport.update({ where: { id }, data: { deterministicMetrics } })
+      }
+    },
+  }
+}
+
 export function continuityDecisionBinding(compilationId: string, revision: number, validation: unknown) {
   const current = validation && typeof validation === 'object' && !Array.isArray(validation) ? (validation as Record<string, unknown>).continuityReport as { version?: number; id?: string; revision?: number } | undefined : undefined
   if (current?.version === 1 && current.revision === revision && current.id) return current.id
@@ -526,21 +572,29 @@ export async function assertChapterManuscriptRevision(tx: Prisma.TransactionClie
   const compilations = await tx.storyCompilation.findMany({ where: { userId: subject.userId, novelId: subject.novelId,
     chapterId: chapter.id, runId: { in: runIds } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
   const latest = compilations[0]
-  if (options.retainedFindings?.length) {
+  const standalone = options.retainedFindings?.length
+    ? await prepareStandaloneReviewDecisions(tx, subject, current, runIds, options.retainedFindings) : undefined
+  if (standalone?.pending.length) {
     const readiness = latest && await readChapterReviewReadiness(tx, subject, latest.id, { readScope: options.readScope })
     if (!readiness) throw new DataAccessError(409, 'REVIEW_DECISION_REQUIRED', '没有当前版本可引用的真实报告，未保存留置或改稿。')
-    await recordChapterReviewDecisions(tx, subject, readiness, options.retainedFindings)
+    await recordChapterReviewDecisions(tx, subject, readiness, standalone.pending)
   }
-  if (!latest || typeof options.after !== 'string' || options.after === current.content) return
+  if (typeof options.after !== 'string' || options.after === current.content) {
+    await standalone?.record?.()
+    return
+  }
   let transition: Awaited<ReturnType<typeof prepareReviewCycleTransition>>
-  try {
-    transition = await prepareReviewCycleTransition(tx, subject, current, latest.id, options.after, options.editRanges, options.readScope)
-  } catch (error) {
-    if (!(error instanceof DataAccessError) || !['PLAN_CONTEXT_STALE', 'REVIEW_CYCLE_CONFLICT'].includes(error.code)) throw error
+  if (latest) {
+    try {
+      transition = await prepareReviewCycleTransition(tx, subject, current, latest.id, options.after, options.editRanges, options.readScope)
+    } catch (error) {
+      if (!(error instanceof DataAccessError) || !['PLAN_CONTEXT_STALE', 'REVIEW_CYCLE_CONFLICT'].includes(error.code)) throw error
+    }
   }
-  if (!transition) return
+  if (!transition && !standalone?.record) return
   return async () => {
-    try { await transition() } catch (error) {
+    await standalone?.record?.()
+    try { await transition?.() } catch (error) {
       if (!(error instanceof DataAccessError) || error.code !== 'REVIEW_CYCLE_CONFLICT') throw error
     }
   }

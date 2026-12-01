@@ -45,7 +45,8 @@ import { STALE_PERSONALIZATION_REQUEST } from './runtime-personalization.js'
 import { executeDurablePublicWeb, isDurablePublicWebOperation, prepareDurablePublicWeb } from './runtime-public-web.js'
 import { isTextOnlyModel, textOnlyWebQuestionGuidance } from './public-web-verification.js'
 import { markRunInputsConsumed, readPendingRunInputs } from './live-run-input.js'
-import { LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
+import { LIVE_INPUT_CONTINUE_GUIDANCE, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
+import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
 
 const reasoning = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -215,6 +216,7 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     return { scope, inputs, frame, model: { ...configuration.model, tier: run.modelTier, customModelId: run.customModelId, reasoningEffort: run.reasoningEffort } }
   })
   if (!candidate) return null
+  const continuing = candidate.frame.state.liveInputPhase !== 'reply' && candidate.inputs.every(isPlainRunContinuation)
   const delivered = await Promise.all(candidate.inputs.map(async input => {
     const parts = [{ type: 'text' as const, text: liveInputReference(input) }, ...input.attachments.map(({ kind, url, name, size }) =>
       ({ type: 'attachment' as const, kind, url, name, size }))]
@@ -227,9 +229,10 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     const { frame } = await readExecutionStateInTransaction(tx, token.taskRootId)
     if (frame.snapshotHash !== candidate.frame.snapshotHash || frame.revision !== candidate.frame.revision) return null
     const saved = await saveExecutionStateInTransaction(tx, token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-      snapshot: { ...frame.state, liveInputPhase: 'reply',
-        liveInputAttachments: [...(frame.state.liveInputPhase === 'reply' ? frame.state.liveInputAttachments ?? [] : []), ...delivered.flatMap(item => item.attachments)],
-        messages: [...frame.state.messages, { role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }, ...delivered.map(item => item.message)] } })
+      snapshot: { ...frame.state, ...(!continuing ? { liveInputPhase: 'reply' as const,
+        liveInputAttachments: [...(frame.state.liveInputPhase === 'reply' ? frame.state.liveInputAttachments ?? [] : []), ...delivered.flatMap(item => item.attachments)] } : {}),
+        messages: [...frame.state.messages, { role: 'system', content: continuing ? LIVE_INPUT_CONTINUE_GUIDANCE : LIVE_INPUT_REPLY_GUIDANCE },
+          ...delivered.map(item => item.message)] } })
     await markRunInputsConsumed(tx, candidate.scope, candidate.inputs.map(item => item.id))
     return saved
   })
@@ -453,6 +456,13 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const originalSpec = taskSpecSchema.parse(current.state.originalSpec)
   const textOnlyModel = isTextOnlyModel(runtime)
   const replyingToInput = frame.state.liveInputPhase === 'reply'
+  let liveInputStart = frame.state.messages.length
+  while (replyingToInput && liveInputStart > 0 && frame.state.messages[liveInputStart - 1].role !== 'assistant') {
+    liveInputStart -= 1
+  }
+  const containsLiveImage = replyingToInput && frame.state.messages.slice(liveInputStart)
+    .some(message => message.role === 'user' && message.historySourceId?.startsWith('live-')
+      && Array.isArray(message.content) && message.content.some(part => part.type === 'image_url'))
   if (inputLimit > 0 && !prepared && !replyingToInput && !lease.parent && textOnlyModel && originalSpec.publicWebQuestion) {
     const operation = await prepareDurablePublicWeb(lease, frame)
     if (operation) return executeDurablePublicWeb(lease, operation, signal)
@@ -465,12 +475,13 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const tools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
     .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
+  const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
   const requestOverhead = estimateToolDefinitionTokens(tools) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateChatMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization))
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
-  if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens) {
+  if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens && (!briefAuthorReply || estimatedTokens > inputLimit)) {
     const compacted = await advanceDurableContext(lease, { contextWindowTokens: window, hardLimit: inputLimit, compactAtTokens, estimate,
       canReadArchive: tools.some(tool => tool.function.name === 'execution_context_read'),
       ...(configuration.model.tokenPrice ? { summarize: (source, system, content) => {
@@ -507,6 +518,11 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     weightedRoute: runtime.weightedRoute, provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
     providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: prepared ? maxOutputTokens : fitAgentOutputTokens(window, maxOutputTokens, estimatedTokens), signal,
     toolCallingProtocol: configuration.model.toolCallingProtocol,
+    ...(briefAuthorReply ? {
+      briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts,
+      reasoningParameterMode: runtime.reasoningParameterMode, thinkingEnabled: runtime.thinkingEnabled,
+      outputTokenParameter: runtime.outputTokenParameter,
+    } : {}),
     ...(resolveResponsesEndpoint({ model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
       reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol })
       && runtime.reasoningParameterMode === 'omit' ? { reasoningParameterMode: runtime.reasoningParameterMode } : {}),

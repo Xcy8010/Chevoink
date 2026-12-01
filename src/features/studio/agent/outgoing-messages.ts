@@ -132,7 +132,8 @@ export function projectOutgoingMessages(messages: AgentUIMessage[], items: Outgo
   }
   const localClocks = clocks.filter(clock => inScope(clock, scope, novelId, sessionId))
   return projected.map(message => {
-    if (message.liveInput) return message
+    if (message.liveInput) return message.clientRequestId
+      ? { ...message, presentationId: `live-input-${message.clientRequestId}` } : message
     const clock = localClocks.find(item => message.role === 'user'
       ? message.id === item.id || message.clientRequestId === item.clientRequestId || message.runId === item.runId
       : message.runId === item.runId || Boolean(item.timing.scopeId && message.runTiming?.scopeId === item.timing.scopeId))

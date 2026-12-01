@@ -13,7 +13,8 @@ import { observeChapterReviewProgress, observeLegacyContentProgress, observeRequ
 import { freezeWritingScope, effectiveWritingTaskSpec, readWritingScope, readCompletedWritingDelivery, readRecoveredChapterDelivery, readCompletedWritingPresentation, readSavedChapterWrapUp, requiresCompletedWritingPresentation, completedWritingPresentationText, assertCompletedWritingDelivery, usesBriefStandaloneWritingClosing, WritingDeliveryChanged } from './writing-scope.js'
 import { cancelPendingRunInputs, readPendingRunInputs, markRunInputsConsumed, hasPendingRunInputs, type LiveRunInput } from './live-run-input.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
-import { buildGoalSteeringMessage, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
+import { buildGoalSteeringMessage, LIVE_INPUT_CONTINUE_GUIDANCE, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
+import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { readPersistedWritingWorkflowMilestones } from './story-compiler.js'
 import { consumeTextRequestRecovery, createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../text-request-trace.js'
 import { readReviewRequestRecovery, readCompletedReviewRequestRecovery } from './review-request-recovery.js'
@@ -1905,11 +1906,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const publishContextUsage = (estimatedTokens: number) => bus.emit({ type: 'context.usage',
       estimatedTokens, contextWindowTokens: contextBudget.contextWindowTokens, compactAtTokens: contextBudget.compactAtTokens })
 
-    const prepareContextForRequest = async (beforeTokens: number, estimate: (candidate: ChatMessage[]) => number) => {
+    const prepareContextForRequest = async (beforeTokens: number, estimate: (candidate: ChatMessage[]) => number, briefAuthorReply: boolean) => {
       const triggerTokens = Math.min(contextBudget.compactAtTokens, contextBudget.hardRequestTokens)
       const requestBudget = (afterTokens: number, configurationChanged = false) => ({ beforeTokens, afterTokens,
         fits: afterTokens <= contextBudget.hardRequestTokens, configurationChanged })
-      if (beforeTokens < triggerTokens) return requestBudget(beforeTokens)
+      if (beforeTokens < triggerTokens || briefAuthorReply && beforeTokens <= contextBudget.hardRequestTokens) return requestBudget(beforeTokens)
 
       const fast = planInRunCompaction(messages, beforeTokens, contextBudget, CONTEXT_SLIM_KEEP_RECENT_TOOL_OUTPUTS, estimate)
       const safeMessages = fast?.messages ?? messages
@@ -1919,7 +1920,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const admittedCustomModel = customId && customId === storedRun.customModelId && customRevision
         && customAdmission && typeof customAdmission === 'object' && !Array.isArray(customAdmission)
         && customAdmission.id === customId && customAdmission.revision === customRevision ? { id: customId, revision: customRevision } : null
-      const plan = modelRuntime.tier !== 'custom' || admittedCustomModel
+      const plan = (!briefAuthorReply || safeTokens > contextBudget.hardRequestTokens) && (modelRuntime.tier !== 'custom' || admittedCustomModel)
         ? planSemanticCompaction(safeMessages, targetContextTokens(triggerTokens), estimate) : null
       let compacted = safeMessages
       let historyDigest: ReturnType<NonNullable<typeof plan>['receipt']>
@@ -2284,6 +2285,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     if (taskSpec.controlPolicy !== 'until_completion') checkpointOrigin = 'unknown_legacy'
     const executionControl = untilCompletionControl(checkpointOrigin)
     let liveInputs: LiveRunInput[] = []
+    let followingPlainContinuation = false
     let awaitingSupplementWork = false
     const liveAttachmentReads: ToolCallRequest[] = []
     const liveInputInstruction: ChatMessage = { role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }
@@ -2293,6 +2295,18 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       if (controller.signal.aborted) throw new DOMException('run aborted', 'AbortError')
       if (!liveInputs.length) {
         liveInputs = await readPendingRunInputs(prisma, inputScope)
+        if (liveInputs.length && liveInputs.every(isPlainRunContinuation)) {
+          const continuations = liveInputs
+          await prisma.$transaction(async tx => {
+            await assertLegacyOwnerReceipt(tx)
+            controller.signal.throwIfAborted()
+            await markRunInputsConsumed(tx, inputScope, continuations.map(input => input.id))
+          })
+          messages.push(...continuations.map(input => ({ role: 'user' as const, content: input.prompt })),
+            { role: 'system', content: LIVE_INPUT_CONTINUE_GUIDANCE })
+          followingPlainContinuation = true
+          liveInputs = []
+        }
         for (const input of liveInputs) {
           try {
             messages.push(await buildGoalSteeringMessage({ ...input, ...inputScope, mode: params.mode }, params.userId, Boolean(modelRuntime.visionEnabled)))
@@ -2461,6 +2475,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const budgetStarted = performance.now()
       if (attachmentPause) messages.push({ role: 'system', content: '本轮仅交付阶段性结果。请结合作者目标，简洁写出已返回附件片段里有文字依据的发现，逐项给出对应片段线索。不可推断未读部分、宣称全文已阅或已完成写入。没有依据的项明确列为待核。服务器会附上读取位置并暂停。' })
       const supplementalAttachments = liveInputs.flatMap(input => input.attachments)
+      const replyingToInput = liveInputs.length > 0 && !bootstrapCall
+      const briefAuthorReply = replyingToInput && !supplementalAttachments.length
       const openAITools = textOnlyModel || attachmentPause ? [] : (personalizationEnabled ? availableDefinitions : stableDefinitions)
         .filter(definition => toolContext.toolAuthority?.has(definition.function.name)
           && (!liveInputs.length || supplementalAttachments.length > 0 && ['view_image', 'read_file'].includes(definition.function.name)))
@@ -2485,7 +2501,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // 在发往供应商之前执行模型窗口感知的压缩；仍超限则安全收尾，不把必失败请求交给供应商。
       let requestBudget = bootstrapCall
         ? { beforeTokens: estimatedRequestTokens, afterTokens: estimatedRequestTokens, fits: true, configurationChanged: false }
-        : await prepareContextForRequest(estimatedRequestTokens, estimateRequest)
+        : await prepareContextForRequest(estimatedRequestTokens, estimateRequest, briefAuthorReply)
       if (requestBudget.configurationChanged) continue
       if (!bootstrapCall && outputRecoveryFrom !== undefined) {
         const fittingOutput = emptyResponseRecoveryOutputTokens(outputRecoveryFrom, modelRuntime.maxOutputTokens, contextWindowTokens, requestBudget.afterTokens)
@@ -2520,7 +2536,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
 
-      const messageId = liveInputs.length && !bootstrapCall ? `live-reply-${randomUUID()}` : randomUUID()
+      const messageId = replyingToInput || followingPlainContinuation && !bootstrapCall ? `live-reply-${randomUUID()}` : randomUUID()
       const started = bus.emit({ type: 'message.start', messageId, role: 'assistant' })
       // 登记本轮缓冲：流式正文/思考与轮末组装的 parts 都记在这里，供中止时补落库
       liveTurn = { messageId, startedAt: started.ts, parts: [], streamedAuthorText: '', streamedReasoning: '' }
@@ -2547,7 +2563,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         ? attachmentStage.nextUnreadPage() : undefined
       const holdPartialAttachmentAnswer = Boolean(needsWholeAttachment
         ? attachmentStage.unfinishedAnswer(true, '') : attachmentStage.pauseNotice(true))
-      let writingTextHeld = Boolean(attachmentPause) || holdPartialAttachmentAnswer || requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters
+      // A reply to a supplemental message is not the task's manuscript
+      // delivery. Normal final-writing verification still applies next turn.
+      let writingTextHeld = !replyingToInput
+        && (Boolean(attachmentPause) || holdPartialAttachmentAnswer || requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters)
       let writingTextBuffer = ''
       const releaseWritingToolText = () => {
         if (completedWritingWrapUp.value) return
@@ -2592,6 +2611,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         provider: modelRuntime.provider,
         reasoningEffort: modelRuntime.reasoningEffort,
         reasoningParameterMode: modelRuntime.reasoningParameterMode,
+        ...(briefAuthorReply
+          ? { briefAuthorReply: true as const, reasoningEfforts: modelRuntime.reasoningEfforts } : {}),
         toolCallingProtocol: modelRuntime.toolCallingProtocol,
         thinkingEnabled: modelRuntime.thinkingEnabled,
         outputTokenParameter: modelRuntime.outputTokenParameter,
@@ -2676,6 +2697,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         liveTurn = null
         continue
       }
+      if (!bootstrapCall) followingPlainContinuation = false
       if (!bootstrapCall) observeTurnUsage(result.usage)
       await persistCheckpoint()
       const readingLiveAttachment = liveInputs.length && (bootstrapCall || result.toolCalls.length > 0 && result.toolCalls.every(call =>

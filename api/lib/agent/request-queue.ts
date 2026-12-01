@@ -2,6 +2,7 @@ import { assertGovernanceAllowed } from '../governance-access.js'
 import type { AgentQueuedRequest, Prisma } from '@prisma/client'
 import { startAgentLoopRunSchema, type StartAgentLoopRunRequest } from '../../../shared/contracts/index.js'
 import type { AgentQueueAction, AgentQueueSnapshot, EnqueueAgentResult } from '../../../shared/contracts/agent-queue.js'
+import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
@@ -48,8 +49,12 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
   const roots = sourceRuns.flatMap(run => run.taskRootId ? [run.taskRootId] : [])
   const lastInput = latest && active.some(status => latest.status === status) ? await prisma.agentQueuedRequest.findFirst({
     where: { userId, sessionId, status: { in: liveInputStatuses }, payload: { path: ['targetRunId'], equals: latest.id } },
-    orderBy: { sequence: 'desc' }, select: { id: true, payload: true },
+    orderBy: { sequence: 'desc' }, select: { id: true, status: true, payload: true },
   }) : null
+  const liveInput = lastInput?.payload as unknown as StartAgentLoopRunRequest | undefined
+  const liveInputMessageId = lastInput ? liveRunMessageId(lastInput.id, liveInput?.clientRequestId) : undefined
+  const liveInputContinuationId = liveInput && lastInput?.status !== 'in_run_cancelled' && typeof liveInput.prompt === 'string'
+    && isPlainRunContinuation(liveInput) ? liveInputMessageId : undefined
   const liveAttempts = roots.length ? await prisma.agentRun.findMany({ where: { userId, sessionId, taskRootId: { in: roots }, status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { taskRootId: true } }) : []
   return {
     items: rows.map(row => {
@@ -62,7 +67,8 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
         error: endedConsent ? '原任务已结束，目标模式尚未登记；请求已保留，请先处理原任务。' : row.error ?? (!queueCanDispatch(latest?.status, row.priority) && ['paused', 'failed', 'cancelled'].includes(latest?.status ?? '') ? '当前任务已停止；可继续原任务，或调整方向发送此需求。' : null) }
     }),
     ...sessionHistoryHead(session.updatedAt, latest),
-    ...(lastInput ? { liveInputMessageId: liveRunMessageId(lastInput.id, (lastInput.payload as { clientRequestId?: string }).clientRequestId) } : {}),
+    ...(liveInputMessageId ? { liveInputMessageId } : {}),
+    ...(liveInputContinuationId ? { liveInputContinuationId } : {}),
   }
 }
 

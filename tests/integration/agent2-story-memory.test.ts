@@ -259,6 +259,50 @@ describe.skipIf(!dbAvailable)('Agent 2.0 P4 故事记忆与混合召回（需 DB
     expect(listed.body.data).toMatchObject({ total: 1, items: [{ id: character.savedMemoryId, title: '青松' }] })
   })
 
+  it('repairs an absent memory ID only for a unique current card and verified source section', async () => {
+    const session = await prisma.agentSession.create({ data: { userId, novelId, title: '核对设定卡' } })
+    const { manuscriptRevision } = await prisma.novel.findUniqueOrThrow({ where: { id: novelId }, select: { manuscriptRevision: true } })
+    const run = await prisma.agentRun.create({ data: { userId, novelId, sessionId: session.id, mode: 'act', action: 'workspaceAgent',
+      agentType: 'writingOrchestrator', status: 'queued', engine: 'loop', manuscriptRevision } })
+    const ctx: ToolContext = { userId, novelId, sessionId: session.id, runId: run.id, chapterId: null, callId: 'recover-section',
+      mode: 'build', creativeFreedom: 'balanced', qualityMode: 'balanced', signal: new AbortController().signal, emit: () => {} }
+    const save = (args: Record<string, unknown>) => memorySaveTool.execute(ctx, memorySaveTool.parameters.parse(normalizeToolInput(memorySaveTool, args)))
+    const title = '紫晶钥匙原卡'
+    const memoryType = 'itemCard'
+    const original = await save({ memoryType, title, content: '## 来历\n\n来自钟楼。\n\n## 持有人\n\n无人持有。', sourceChapterId: chapterIds[1] })
+    const otherType = await save({ memoryType: 'locationCard', title, content: '地名卡，与钥匙无关。' })
+    const deleted = await save({ memoryType, title: '作者删除的钥匙', content: '已删除。' })
+    const deletedCard = await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: deleted.savedMemoryId } })
+    await deleteStoryMemoryEntry(userId, deletedCard.id, deletedCard.version)
+    const patch = { memoryType, title, section: '持有人', content: '林舟。', memoryId: randomUUID(),
+      sourceChapterId: chapterIds[72], revision: 1, sourceQuote: '林舟在钟楼下找到紫晶钥匙，并把它藏进旧怀表。' }
+    for (const args of [{ ...patch, memoryId: otherType.savedMemoryId }, { ...patch, memoryId: deletedCard.id },
+      { ...patch, sourceChapterId: undefined }, { ...patch, section: undefined }, { ...patch, renameTo: '另一个标题' },
+      { ...patch, revision: undefined }, { ...patch, sourceQuote: undefined }]) {
+      await expect(save(args)).rejects.toMatchObject({ code: 'MEMORY_TARGET_MISSING' })
+    }
+    await expect(save({ ...patch, revision: 2 })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_REQUIRED' })
+    const competing = await save({ memoryType, title: '另一把钥匙', content: '独立物品。', aliases: [title], identityKey: 'other-key' })
+    await expect(save(patch)).rejects.toMatchObject({ code: 'MEMORY_TARGET_MISSING' })
+    expect(await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: original.savedMemoryId } })).toMatchObject({
+      title, version: 1, content: '## 来历\n\n来自钟楼。\n\n## 持有人\n\n无人持有。',
+    })
+    const other = await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: competing.savedMemoryId } })
+    await deleteStoryMemoryEntry(userId, other.id, other.version)
+    expect(await save(patch)).toMatchObject({ savedMemoryId: original.savedMemoryId, summary: `更新记忆「${title}」` })
+    expect(await prisma.projectMemoryEntry.findMany({ where: { novelId, memoryType, title } })).toMatchObject([{
+      id: original.savedMemoryId, version: 2, content: '## 来历\n\n来自钟楼。\n\n## 持有人\n\n林舟。',
+    }])
+    await updateStoryMemoryEntry(userId, original.savedMemoryId!, { content: '## 持有人\n\n作者已改成顾纭。', expectedVersion: 2 })
+    await expect(save(patch)).rejects.toMatchObject({ code: 'MEMORY_TARGET_MISSING' })
+    expect(await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: original.savedMemoryId } })).toMatchObject({
+      version: 3, content: '## 持有人\n\n作者已改成顾纭。',
+    })
+    expect(await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: deletedCard.id } })).toMatchObject({ status: 'invalid' })
+    expect(await prisma.projectMemoryEntry.findUniqueOrThrow({ where: { id: otherType.savedMemoryId } })).toMatchObject({ version: 1 })
+    expect(await prisma.aiUsageLog.count({ where: { agentRunId: run.id } })).toBe(0)
+  })
+
   it('corrects an evidenced mistaken title in place and keeps the graph identity', async () => {
     const base = { userId, novelId, memoryType: 'characterCard' as const, layer: 'L1' as const,
       importance: 70, status: 'inferred' as const, confidence: 0.8, explicitSave: true,

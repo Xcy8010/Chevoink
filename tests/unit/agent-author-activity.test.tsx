@@ -35,17 +35,18 @@ const saved = (callId: string, toolName = 'chapter_write') => call(callId, toolN
   display: { kind: 'chapterDiff', chapterId: 'internal-chapter-id', chapterTitle: title, before: '原文。', after: '正文写好了。', appliedDirectly: true, revision: 5 },
 })
 
-function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptIds, textRevealTargets, finishTextReveal, working = true }: {
+function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptIds, textRevealTargets, finishTextReveal, plainContinuationId, working = true }: {
   messages: AgentUIMessage[]
   active?: string
   awaitingApprovalCallId?: string
   liveToolReceiptIds?: ReadonlySet<string>
   textRevealTargets?: Record<string, string>
   finishTextReveal?: (messageId: string, text: string) => void
+  plainContinuationId?: string
   working?: boolean
 }) {
   const displayed = usePreparationHandoff(messages, active)
-  const presentation = useActivityPresentation(displayed, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds)
+  const presentation = useActivityPresentation(displayed, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds, undefined, plainContinuationId)
   const projection = presentation.groups
   return <>{presentation.messages.map(item => {
     const runActive = (item.runTiming?.sourceRunId ?? item.runId) === active
@@ -54,7 +55,7 @@ function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptI
       continuingGroupId={active && working ? projection.continuingByRun.get(active)?.id : undefined}
       runActive={runActive} activityChapters={chapters} awaitingApprovalCallId={awaitingApprovalCallId}
       liveToolReceiptIds={runActive ? liveToolReceiptIds : undefined}
-      revealText={textRevealTargets?.[item.id]} onTextRevealed={finishTextReveal}
+      revealText={presentation.revealTargets?.[item.id]} onTextRevealed={finishTextReveal}
       activityMotion={presentation.motion} onVisibleTextSettled={presentation.onVisibleTextSettled}
       reportVisibility={activityReportVisibility(presentation.reports.get(item.id), runActive, awaitingApprovalCallId)} />
   })}</>
@@ -63,6 +64,22 @@ function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptI
 const goalTitle = '核对老周的出场时间'
 const activity: AgentMessagePart = { type: 'activity-title', title: goalTitle }
 const completed = (messages: AgentUIMessage[]) => messages.map(item => ({ ...item, completedAt: '2026-11-19T16:31:00.000Z' }))
+
+it.each(['live-reply-location', 'dm-continued-work'])('paints the first text delta for %s while a previous report is revealing', replyId => {
+  vi.useFakeTimers()
+  const report = '我先核对开场和渡船位置。旧稿里还留着前一段需要检查的线索。'
+  const old = message('before-question', [{ type: 'text', text: report }, saved('late-write')])
+  const question: AgentUIMessage = { id: 'live-location', runId: 'r', role: 'user', createdAt: '', liveInput: true, parts: [] }
+  const plainContinuationId = replyId.startsWith('dm-') ? question.id : undefined
+  const view = render(<Transcript active="r" plainContinuationId={plainContinuationId} messages={[old, question, message(replyId, [reasoning])]}
+    textRevealTargets={{ [old.id]: report }} />)
+  expect(screen.queryByText('船停在')).toBeNull()
+  const firstDelta = '船停在北岸'
+  view.rerender(<Transcript active="r" plainContinuationId={plainContinuationId} messages={[old, question, message(replyId, [{ type: 'text', text: firstDelta }])]}
+    textRevealTargets={{ [old.id]: report, [replyId]: firstDelta }} />)
+  expect(screen.getByText(report)).toBeTruthy()
+  expect(view.container.querySelector('p:has(.agent-reply-ink)')?.textContent).toBe('船停在')
+})
 
 it('keeps a read row moving during the next private turn while its details confirm the reads', () => {
   const read = message('read', [
@@ -1150,6 +1167,29 @@ it('combines writing and appending on one chapter but separates a different chap
   expect(projection?.get('other')?.calls.map(item => item.callId)).toEqual(['other'])
 })
 
+it.each([false, true])('shows readable chapter preparation rather than serialized plans and volume context (active=%s)', active => {
+  const plan = '冻结提纲（计划意图，不是前文既成事实；场景与正文落实细纲，不能遗漏或违背父大纲）：\n'
+    + JSON.stringify({ outline: { title: '全书大纲', content: '# RAW_PLAN_BODY', planHash: 'RAW_PLAN_HASH' },
+      detail: { title: '第三章细纲', content: 'RAW_DETAIL_BODY' } })
+  const volume = '已记录的卷安排：' + JSON.stringify({ kind: 'continue', reason: '保持原卷' }) + '；卷上下文：'
+    + JSON.stringify({ volumeTitle: '第一卷', previousChapter: { orderIndex: 2, title: '第二章 半页', ending: 'RAW_PREVIOUS_BODY' },
+      plans: [{ id: 'RAW_PLAN_ID', title: '另一份卷计划', content: '# RAW_VOLUME_PLAN\n下一行' }] }) + '。按作者要求和真实剧情决定后续工具。'
+  const prepare = call('prepare', 'story_compiler_prepare', {
+    summary: '准备第 3 章写作', display: { kind: 'storyCompiler', phase: 'prepare', title: '准备章节写作',
+      detail: '第 3 章 · 平衡', items: [plan, volume, '连续时空：黄昏 · 渡口', '无已记录开放钩子'] },
+  })
+  render(<Transcript active={active ? 'r' : undefined} messages={[message('prepared', [prepare])]} />)
+  fireEvent.click(screen.getByRole('button', { name: active ? '准备章节' : '已准备章节' }))
+  expect(screen.queryByText('卷安排：接续《第一卷》')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '展开章节准备详情' }))
+  expect(screen.getByText('参考提纲：《全书大纲》、《第三章细纲》')).toBeTruthy()
+  expect(screen.getByText('卷安排：接续《第一卷》')).toBeTruthy()
+  expect(screen.getByText('承接前文：第 2 章《半页》')).toBeTruthy()
+  expect(screen.getByText('承接时空：黄昏 · 渡口')).toBeTruthy()
+  expect(screen.queryByText(/RAW_|卷上下文|冻结提纲|无已记录开放钩子/)).toBeNull()
+  expect(prepare.display).toMatchObject({ items: [plan, volume, '连续时空：黄昏 · 渡口', '无已记录开放钩子'] })
+})
+
 it('names review types, groups matching checks, and keeps optional details inside the report', () => {
   const continuity = call('continuity', 'continuity_validate', { display: {
     kind: 'storyCompiler', phase: 'check', title: '章节衔接复查', detail: '已检查', items: ['检查项仍可展开'], errorCount: 2, warningCount: 3,
@@ -1245,6 +1285,16 @@ it.each(['plan', 'chapter'] as const)('shows one file tool for three %s sections
   const view = render(<Transcript messages={[start]} active="r" />)
   const row = view.container.querySelector('.agent-activity-step')!
   fireEvent.click(row)
+  const liveInput: AgentUIMessage = { id: 'live-interjection', runId: 'r', role: 'user', createdAt: '', liveInput: true, parts: [] }
+  const liveReply = message('live-reply-interjection', [{ type: 'text', text: '收到，接着写。', afterTools: true }])
+  view.rerender(<Transcript messages={[start, liveInput, liveReply]} active="r" />)
+  expect(view.container.querySelector('.agent-activity-step')).toBe(row)
+  expect(row.querySelector('[data-activity-running]')).toBeTruthy()
+  expect(row.textContent).not.toContain('未完成')
+  expect(screen.getByText('收到，接着写。')).toBeTruthy()
+  view.rerender(<Transcript messages={[start, liveInput, liveReply, ...remaining]} active="r" />)
+  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)
+  expect(view.container.querySelector('.agent-activity-step')).toBe(row)
   view.rerender(<Transcript messages={[start, ...remaining]} active="r" />)
   const assertThree = () => {
     expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)

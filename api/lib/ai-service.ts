@@ -813,6 +813,8 @@ export type ChatWithToolsParams = {
   responseFormat?: ReviewResponseFormat
   /** Internal critic/repair calls only; main creative turns retain author effort. */
   boundedReview?: boolean
+  /** A short tool-free answer inside an active run, before resuming its work. */
+  briefAuthorReply?: true
   /** Server-resolved offer; reevaluate only before a new provider operation. */
   freePromotion?: ModelPromotion | null
   /** Internal protocol correction only; never grants additional tool authority. */
@@ -834,7 +836,7 @@ export type ChatWithToolsParams = {
   providerApiKey?: string | null
   provider?: string
   reasoningEffort?: import('../../shared/contracts/index.js').ModelReasoningEffort
-  /** Validated runtime capability for isolated durable quality calls only. */
+  /** Allowed reasoning levels of the selected model route. */
   reasoningEfforts?: import('../../shared/contracts/index.js').ModelReasoningEffort[]
   thinkingEnabled?: boolean
   outputTokenParameter?: 'max_tokens' | 'max_completion_tokens'
@@ -1022,6 +1024,12 @@ async function chatWithGoalAccounting(params: ChatWithToolsParams): Promise<Chat
   }
   if (!params.durableExecution && params.singlePhysicalRequest && !params.tools.length) return chatWithToolsImpl(params)
   if (!params.durableExecution) return withModelRoutePool(params, async route => {
+    // Route fallback may have a different reasoning contract. Keep its
+    // normal request settings unless this is the selected provider/model.
+    if (params.briefAuthorReply && (params.provider !== route.provider || params.model !== route.model
+      || params.providerBaseUrl !== route.providerBaseUrl)) {
+      route = { ...route, briefAuthorReply: undefined }
+    }
     let result: ChatCompletionResult
     try { result = await chatWithToolsImpl(route) }
     catch (error) {
@@ -1050,6 +1058,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const lowest = params.semanticCompaction && (['none', 'minimal', 'low'] as const).find(effort =>
     !(effort === 'none' && isGlmThinkingOnly(model)) && params.reasoningEfforts?.includes(effort))
   const reasoningEffort = lowest || params.reasoningEffort || env.aiReasoningEffort
+  const briefReply = params.briefAuthorReply && !params.tools.length
+  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+  const replyEffort = briefReply && params.reasoningParameterMode !== 'omit'
+    ? effortOrder.find((effort, index) => index < effortOrder.indexOf(reasoningEffort)
+      && !(effort === 'none' && isGlmThinkingOnly(model)) && params.reasoningEfforts?.includes(effort)) ?? reasoningEffort
+    : reasoningEffort
   const frozenAuxiliary = params.preparedAuxiliaryRequest
   const frozenMain = params.preparedMainRequest
   const route = { model, baseUrl, reasoningEffort, reasoningParameterMode: params.reasoningParameterMode }
@@ -1095,7 +1109,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
   const useResponses = responsesEndpoint !== null && (frozenRequest
     ? frozenRequest.endpoint === responsesEndpoint
-    : hasToolWork || params.semanticCompaction || params.singlePhysicalRequest)
+    : hasToolWork || params.semanticCompaction || params.singlePhysicalRequest
+      || briefReply && params.toolCallingProtocol === 'responses')
   const endpoint = useResponses ? responsesEndpoint : chatEndpoint
   if (useResponses && frozenMain) {
     const opaqueItems = (frozenMain.body.input as Array<{ type?: unknown } | null>).filter(item => item?.type === 'reasoning')
@@ -1114,10 +1129,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const reviewTransport = auxiliaryReview || params.semanticCompaction || params.tools.length === 0 && params.boundedReview === true
   const reviewReasoning = isolatedReview ? buildReviewReasoningPayload({ ...params, model,
     providerBaseUrl: params.providerBaseUrl ?? env.aiTextBaseUrl, reasoningEffort }, auxiliaryReview) : undefined
+  const replyWithoutReasoning = briefReply && replyEffort === 'none' && reasoningEffort !== 'none'
+    ? buildReviewReasoningPayload({ ...params, model, providerBaseUrl: baseUrl, reasoningEffort: replyEffort }, false) : undefined
   const body: Record<string, unknown> = frozenRequest ? structuredClone(frozenRequest.body)
     : useResponses ? buildResponsesToolRequest({
       model, messages: providerMessages!, tools: params.tools,
-      reasoningEffort: params.reasoningParameterMode === 'omit' ? undefined : reasoningEffort,
+      reasoningEffort: params.reasoningParameterMode === 'omit' ? undefined : replyEffort,
       maxOutputTokens: params.maxOutputTokens ?? env.aiTextMaxOutputTokens,
       toolChoice: params.toolChoice,
     }) : {
@@ -1136,14 +1153,14 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     ...(params.tools.length === 0 ? reviewResponseFormatPayload(params.responseFormat, params.providerBaseUrl ?? env.aiTextBaseUrl, model) : {}),
   }
 
-  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? buildProviderReasoningPayload({
+  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? replyWithoutReasoning ?? buildProviderReasoningPayload({
     boundedReview: params.boundedReview,
     thinkingEnabled: params.thinkingEnabled,
     reasoningParameterMode: params.reasoningParameterMode,
     provider: params.provider,
     providerBaseUrl: params.providerBaseUrl,
     model,
-    reasoningEffort,
+    reasoningEffort: replyEffort,
   }))
 
   if (!frozenRequest && !useResponses && params.tools.length > 0) {

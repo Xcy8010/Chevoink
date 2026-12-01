@@ -7091,6 +7091,44 @@ describe('legacy semantic context compaction', () => {
   const digests = () => mocks.persist.mock.calls.flatMap(([data]) => (data.create?.parts ?? []).flatMap((part: { historyDigest?: unknown }) =>
     part.historyDigest ? [part.historyDigest] : []))
 
+  it.each([
+    ['人物在哪里？', '人物停在渡口。'],
+    ['接下来这一场把地点放在北岸。', '接下来的场景会放在北岸。'],
+    ['先给这一章取两个备选名，然后继续。', '备选名是《纸灯》和《渡口夜色》。'],
+  ])('streams a live reply for %s before optional context compaction when the request fits', async (question, firstSentence) => {
+    const { prisma } = await import('../../api/lib/prisma.js')
+    const runtime = await seedCompactionRuntime()
+    mocks.modelRuntime.mockResolvedValue({ ...runtime, contextWindowTokens: 200_000, maxOutputTokens: 4096 })
+    const longHistory = quote + '旧'.repeat(180_000)
+    vi.mocked(assembleContext).mockResolvedValueOnce({ messages: [
+      { role: 'assistant', content: longHistory, historySourceId: 'older-message:text' },
+      { role: 'user', content: original },
+    ], skillRoute: null, availableSkillVersions: [], timings: {} })
+    vi.mocked(prisma.agentQueuedRequest.findMany).mockResolvedValueOnce([{ id: 'live-author-question', payload: {
+      sessionId: 'session', novelId: 'novel', mode: 'build', prompt: question,
+    } }] as never)
+    mocks.chat.mockImplementationOnce(async options => {
+      expect(options.briefAuthorReply).toBe(true)
+      expect(options.semanticCompaction).toBeUndefined()
+      expect(options.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: longHistory }))
+      expect(JSON.stringify(options.messages)).toContain(question)
+      const measurement = events().filter(event => event.type === 'context.usage').at(-1)
+      if (measurement?.type !== 'context.usage') throw new Error('No context measurement')
+      expect(measurement.estimatedTokens).toBeGreaterThan(measurement.compactAtTokens)
+      options.onChunk?.({ type: 'text-delta', delta: firstSentence })
+      expect(events()).toContainEqual(expect.objectContaining({ type: 'text.delta', messageId: expect.stringMatching(/^live-reply-/), delta: firstSentence }))
+      expect(events().some(event => event.type === 'text.final' && event.messageId.startsWith('live-reply-'))).toBe(false)
+      return response(firstSentence)
+    }).mockImplementation(async options => {
+      if (!options.semanticCompaction) return response('已核对。')
+      await prepared(options)
+      return response(modelOutput)
+    })
+    await run(original)
+    expect(events().filter(event => event.type === 'run.started')).toHaveLength(1)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+
   it('dispatches once to the admitted model, preserves the original author and native pair, and records usage and the digest', async () => {
     const runtime = await seedCompactionRuntime()
     seedCompactionContext()

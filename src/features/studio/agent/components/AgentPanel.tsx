@@ -47,6 +47,7 @@ import type {
 import { fetchCustomModels, fetchReferral } from '@/features/account/credits-api'
 import { useModelCreditSummary } from '@/features/account/use-model-prices'
 import type { NovelImportModelSelection } from '../../../../../shared/contracts/novel-import.js'
+import { isPlainRunContinuation } from '../../../../../shared/contracts/agent-queue.js'
 import { AgentCreditLimitCard, AgentCreditLimitNotice } from './AgentCreditLimit'
 import { useAgentCreditLimit } from '../hooks/use-agent-credit-limit'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
@@ -111,6 +112,7 @@ import { GoalEditorDialog, type GoalEditBase } from './GoalEditorDialog'
 import { AgentQueueTray } from './AgentQueueTray'
 import type { ActivityChapters } from './AuthorActivityParts'
 import { AuthorRequestBubble } from './AuthorRequestBubble'
+import { AuthorThinking } from './AuthorThinking'
 import { AgentProcessRegion } from './AgentProcessRegion'
 import { useMessageBlockExpansion } from './use-message-block-expansion'
 import { AgentPermissionCard } from './AgentPermissionCard'
@@ -126,7 +128,6 @@ const loadAuthorActivity = () => import('./AuthorActivityParts')
 const CONVERSATION_SKELETON_DELAY_MS = 120
 const INITIAL_HISTORY_RUN_LIMIT = 10
 const AuthorActivityParts = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivityParts }))
-const AuthorOpeningThinking = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorOpeningThinking }))
 const AuthorActivitySummary = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivitySummary }))
 const AuthorProgressText = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorProgressText }))
 
@@ -722,6 +723,7 @@ export function AgentPanel({
   const [rollbackPreview, setRollbackPreview] = useState<RollbackPreviewState | null>(null)
   // 操作成功提示（如回退后保留已发布章节）：下次操作或发送时清除
   const [actionNotice, setActionNotice] = useState<string | null>(null)
+  const [acceptedContinuation, setAcceptedContinuation] = useState<string>()
   const reconcileOutgoingDelivery = useCallback(() => {
     if (storeLoadedSessionId !== sessionId) return
     const failure = deliveryErrorRef.current
@@ -751,12 +753,21 @@ export function AgentPanel({
   const panelPhase = selectAgentPanelPhase(goalView, phase)
   const waitingQuestion = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion : null
   const active = isRunActive(panelPhase) || Boolean(waitingQuestion)
-  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds, phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined)
+  const recordedContinuation = queueQuery.data?.latestRunId === runId ? queueQuery.data?.liveInputContinuationId : undefined
+  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds,
+    phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined, recordedContinuation ?? acceptedContinuation)
+  const presentedRevealTargets = presentation.revealTargets
+  useEffect(() => {
+    if (!presentedRevealTargets || presentedRevealTargets === textRevealTargets) return
+    for (const [id, text] of Object.entries(textRevealTargets)) {
+      if (presentedRevealTargets[id] === undefined) finishTextReveal(id, text)
+    }
+  }, [presentedRevealTargets, textRevealTargets, finishTextReveal])
   const settlingBlocks = useMemo(() => {
-    const ids = Object.keys(textRevealTargets)
+    const ids = Object.keys(presentedRevealTargets ?? {})
     if (presentation.motion.messageId) ids.push(presentation.motion.messageId)
     return new Set(ids.map(id => blockInfoById.get(id)?.firstId))
-  }, [textRevealTargets, presentation.motion.messageId, blockInfoById])
+  }, [presentedRevealTargets, presentation.motion.messageId, blockInfoById])
   const activityGroups = presentation.groups
   const replySettling = Boolean(lastAssistantId && settlingBlocks.has(blockInfoById.get(lastAssistantId)?.firstId))
   const nextPrompt = !replySettling && completedNextPrompt && sessionId && storeLoadedSessionId === sessionId
@@ -771,6 +782,26 @@ export function AgentPanel({
   const activityRunActive = selectAgentActivityRunActive(goalView, phase)
   const working = activityRunActive && (panelPhase === 'starting' || panelPhase === 'running') && !pendingApproval && !pendingQuestion
   const showResumeThinking = Boolean(continuingRunId) || working && resumeAwaitingOutput
+  const liveInputWaiting = useMemo(() => {
+    if (!working || !runId) return undefined
+    // Only this task's visible reply to the author can end the wait. Old
+    // tools and prose may still arrive while the input is being picked up.
+    let durableWorkStarted = false
+    for (let index = presentation.messages.length - 1; index >= 0; index--) {
+      const message = presentation.messages[index]
+      if (message.runId !== runId && message.runTiming?.sourceRunId !== runId) continue
+      if (message.role === 'user' && message.liveInput && message.delivery?.status !== 'failed') {
+        return durableWorkStarted && (message.id === acceptedContinuation || message.id === recordedContinuation) ? undefined : message.id
+      }
+      if (message.role !== 'assistant' || !/^(?:live-reply-|dm-)/.test(message.id)) continue
+      const visible = hasVisibleActivityText(message.parts, activityReportVisibility(presentation.reports.get(message.id), true))
+        || message.parts.some(part => part.type === 'tool-call' && !part.preparing && !part.subagentCallId)
+      if (!visible) continue
+      if (message.id.startsWith('live-reply-')) break
+      durableWorkStarted = true
+    }
+  }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
+  const showThinkingAfterRun = showResumeThinking && !liveInputWaiting
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
@@ -1274,9 +1305,10 @@ export function AgentPanel({
             queueRetry.current = { signature: retryKey, id: clientRequestId }
             const receipt = await enqueueAgentRequest({ id: clientRequestId, input, ...(targetRunId ? { targetRunId } : requireActiveOnly ? { requireActiveOnly: true } : {}) })
             const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
-            if (receipt.targetRunId && receipt.messageId && sent) {
-              useAgentStore.getState().mergeLiveInputs(resolvedSessionId, [{ ...sent.message, id: receipt.messageId, runId: receipt.targetRunId,
+            if (receipt.targetRunId && receipt.messageId) {
+              if (sent) useAgentStore.getState().mergeLiveInputs(resolvedSessionId, [{ ...sent.message, id: receipt.messageId, runId: receipt.targetRunId,
                 createdAt: receipt.messageCreatedAt ?? sent.message.createdAt, liveInput: true }])
+              if (viewSession.current === resolvedSessionId && isPlainRunContinuation(input)) setAcceptedContinuation(receipt.messageId)
             }
             queueRetry.current = null
             await queueQuery.refetch()
@@ -1890,6 +1922,7 @@ export function AgentPanel({
                 // Expanding execution history must not turn internal goal
                 // continuation context into another author request.
                 if (!shouldRenderAuthorMessage(message)) return null
+                const waitingForLiveReply = message.id === liveInputWaiting
                 const block = blockByAuthorId.get(message.id)
                 const preparing = !message.liveInput && !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
                   && (message.delivery?.status === 'sending' || message.requestTiming?.status === 'running' || working && message.runId === runId)
@@ -1910,15 +1943,15 @@ export function AgentPanel({
                   key={message.presentationId ?? message.id}
                   data-agent-author-turn=""
                   id={`agent-message-${message.id}`}
-                  className={cn('flex min-w-0 max-w-full flex-col items-end gap-1.5', !message.delivery && message.id !== messages.filter(item => item.role === 'user').at(-1)?.id && 'agent-msg-cv')}
+                  className={cn('flex min-w-0 max-w-full flex-col items-end gap-1.5', waitingForLiveReply && 'group/message', !message.delivery && message.id !== messages.filter(item => item.role === 'user').at(-1)?.id && 'agent-msg-cv')}
                 >
-                  <div className="group/message flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5"
+                  <div className={cn('flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5', !waitingForLiveReply && 'group/message')}
                     onTouchStart={() => startLongPress(message.id)}
                     onTouchEnd={cancelLongPress}
                     onTouchMove={cancelLongPress}
                     onTouchCancel={cancelLongPress}>
                     <AuthorRequestBubble parts={message.parts} onPreview={setAttachmentPreview} />
-                    {messageActions}
+                    {!waitingForLiveReply && messageActions}
                   </div>
                   {message.delivery?.status === 'failed' ? <div className="flex max-w-full items-center gap-2 text-xs text-[var(--text-secondary)]">
                     <span role="alert">发送未确认：{message.delivery.error}</span>
@@ -1926,8 +1959,12 @@ export function AgentPanel({
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
                     <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen}
-                      openingPending={!showResumeThinking && headerActive && (preparing || working) && !block?.hasAuthorOutput}
+                      openingPending={!showResumeThinking && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
+                  </div> : null}
+                  {waitingForLiveReply ? <div className="agent-reading-column agent-live-input-thinking flex items-start gap-3">
+                    <AuthorThinking />
+                    {messageActions ? <div className="ml-auto">{messageActions}</div> : null}
                   </div> : null}
                 </div>
                 )
@@ -1953,7 +1990,7 @@ export function AgentPanel({
               const liveReply = message.id.startsWith('live-reply-')
               const wholeMessageIsProcess = hasProcess && !showSummary && !finalText && !receipt && !liveReply
               const messageKey = JSON.stringify([novelId, sessionId, voiceScopeKey ?? null, message.id])
-              const revealText = textRevealTargets[message.id]
+              const revealText = presentedRevealTargets?.[message.id]
               const authorParts = <AuthorActivityParts
                 key={messageKey}
                 parts={message.parts}
@@ -1985,7 +2022,7 @@ export function AgentPanel({
                 >
                   <Suspense fallback={null}>
                   {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen}
-                    openingPending={!showResumeThinking && blockRunActive && working && !block?.hasAuthorOutput}
+                    openingPending={!showResumeThinking && !liveInputWaiting && blockRunActive && working && !block?.hasAuthorOutput}
                     onToggle={hasProcess && !blockRunActive && !settling ? () => toggleBlock(message.id) : undefined} /> : null}
                   {authorParts}
                   {receipt ? <AuthorProgressText text={receipt} /> : null}
@@ -2025,8 +2062,8 @@ export function AgentPanel({
                 </AgentProcessRegion>
               )
             })}
-            {showResumeThinking ? <div className="agent-reading-column">
-              <Suspense fallback={null}><AuthorOpeningThinking /></Suspense>
+            {showThinkingAfterRun ? <div className="agent-reading-column">
+              <AuthorThinking />
             </div> : null}
             {/* 分支副本尚无新对话：底部分隔线提示可从此继续聊，一发新消息就消失 */}
             {branchContinueVisible ? (

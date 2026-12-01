@@ -78,8 +78,10 @@ describe.runIf(available)('durable worker orchestration', () => {
       expect(reply.runId).toBe(f.runId)
     }, undefined, '修改本章。')
   }, 30000)
-  it.each(['tool-in-flight', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {
-    const prompt = '请概括本章。', interruption = '你读到哪里了？'
+  it.each(['tool-in-flight', 'plain continue', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {
+    const plainContinue = timing === 'plain continue'
+    const duringTool = timing === 'tool-in-flight' || plainContinue
+    const prompt = '请概括本章。', interruption = plainContinue ? '请继续' : '你读到哪里了？'
     await fixture(async f => {
       const lease = await claim(f), window = getCreditWindow(), inputId = randomUUID()
       const attach = timing.startsWith('file-') || timing === 'missing-image'
@@ -106,12 +108,12 @@ describe.runIf(available)('durable worker orchestration', () => {
         rateCardId: 'worker-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
       if (timing === 'missing-image') vi.mocked(credits.getModelTierRuntime).mockResolvedValue({ ...(await credits.getModelTierRuntime('speed', f.userId)), visionEnabled: true })
       const requests: { role: string; content?: string; tool_call_id?: string }[][] = []
-      const turnCount = timing === 'file-read' ? 4 : 3
+      const turnCount = plainContinue ? 2 : timing === 'file-read' ? 4 : 3
       vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
         const { messages } = JSON.parse(String(init.body))
         requests.push(messages)
         if (requests.length > turnCount) throw new Error('unexpected model dispatch')
-        const tool = requests.length === 1 && timing === 'tool-in-flight'
+        const tool = requests.length === 1 && duringTool
         if (tool) await enqueue()
         const readFile = requests.length === 2 && timing === 'file-read'
         if (readFile) expect(JSON.parse(String(init.body)).tools.map((item: { function: { name: string } }) => item.function.name)).toEqual(['read_file'])
@@ -119,11 +121,11 @@ describe.runIf(available)('durable worker orchestration', () => {
         const delta = readFile ? { tool_calls: [{ index: 0, id: 'read-attachment', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ url: attachment?.url }) } }] }
           : tool ? { tool_calls: [{ index: 0, id: 'original-read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }] }
           : timing === 'file-read' && requests.length === 3 ? { content: sourceText } : attach && requests.length === 2 ? { content: '未经读取的附件猜测' }
-          : { content: requests.length === 2 ? '已经读到本章末段。' : '本章概括已经整理好了。' }
+          : { content: requests.length === 2 && !plainContinue ? '已经读到本章末段。' : '本章概括已经整理好了。' }
         return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool || readFile ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
       }))
       const signal = new AbortController().signal
-      if (timing !== 'tool-in-flight') {
+      if (!duringTool) {
         const reviewed = await runDurableExecution(lease, signal)
         expect(reviewed.kind).toBe('completion_review')
         if (reviewed.kind !== 'completion_review') throw new Error('expected completion candidate')
@@ -133,16 +135,19 @@ describe.runIf(available)('durable worker orchestration', () => {
       }
       expect(await runReviewedDurableExecution(lease, signal)).toMatchObject({ kind: 'completed' })
       expect(requests).toHaveLength(turnCount)
-      expect(requests[1]).toContainEqual(expect.objectContaining({ role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }))
-      if (timing === 'tool-in-flight') {
+      expect(requests[1]).toContainEqual(expect.objectContaining({ role: 'system', content: plainContinue
+        ? expect.stringContaining('直接从原任务的已保存进度接着做') : LIVE_INPUT_REPLY_GUIDANCE }))
+      if (duringTool) {
         const receipt = requests[1].findIndex(message => message.role === 'tool' && message.tool_call_id === 'original-read')
         expect(receipt).toBeGreaterThan(-1)
         expect(receipt).toBeLessThan(requests[1].findIndex(message => message.content === interruption))
       }
       const last = requests.at(-1)!
       expect(last.filter(message => message.role === 'user' && message.content?.includes(interruption))).toHaveLength(1)
-      expect(last).toContainEqual(expect.objectContaining({ role: 'assistant', content: timing === 'file-read' ? sourceText : attach ? expect.stringContaining('没能读到') : '已经读到本章末段。' }))
-      expect(last).toContainEqual(expect.objectContaining({ role: 'system', content: LIVE_INPUT_RESUME_GUIDANCE }))
+      if (!plainContinue) {
+        expect(last).toContainEqual(expect.objectContaining({ role: 'assistant', content: timing === 'file-read' ? sourceText : attach ? expect.stringContaining('没能读到') : '已经读到本章末段。' }))
+        expect(last).toContainEqual(expect.objectContaining({ role: 'system', content: LIVE_INPUT_RESUME_GUIDANCE }))
+      }
       expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: inputId } })).toMatchObject({ status: 'in_run_consumed' })
       expect(await prisma.agentRun.count({ where: { userId: f.userId } })).toBe(1)
       const saved = await loadExecutionState(f.userId, f.runId)

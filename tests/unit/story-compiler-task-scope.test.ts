@@ -17,7 +17,7 @@ vi.mock('../../api/lib/agent/writing-continuity-reference.js', async original =>
   ...await original<typeof import('../../api/lib/agent/writing-continuity-reference.js')>(), readWritingContinuityReference: vi.fn(async () => null),
 }))
 import * as volumeData from '../../api/lib/data/volume.js'
-import { createWritingTailVolume, assertExplicitWritingVolumePlacement } from '../../api/lib/agent/writing-volume.js'
+import { createWritingTailVolume, assertExplicitWritingVolumePlacement, readWritingVolumeContext } from '../../api/lib/agent/writing-volume.js'
 import { readWritingContinuityReference } from '../../api/lib/agent/writing-continuity-reference.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
@@ -69,10 +69,19 @@ describe('story compiler task identity', () => {
       facts: [{ field: 'body', claim: '林岑左腿伤残未愈', proofHash: 'b'.repeat(64), preserved: false,
         sources: [{ chapterId: 'old29', revision: 1, contentHash: 'c'.repeat(64), start: 3, end: 12 }] }] }
     vi.mocked(readWritingContinuityReference).mockResolvedValueOnce(reference)
+    const findChapter = db.chapter.findFirst.getMockImplementation()!
+    db.chapter.findFirst.mockImplementation(query => query.where.orderIndex?.lt
+      ? { id: 'old31', orderIndex: 31, title: '霜前', revision: 3, content: '合成章末' } : findChapter(query))
+    vi.mocked(readWritingVolumeContext).mockResolvedValueOnce({ volumeId: 'volume', volumeTitle: '第一卷', summary: '', chapterCount: 31,
+      previousChapter: { id: 'old31', revision: 3, orderIndex: 31, title: '霜前', ending: '合成章末' },
+      planStatus: '已保存卷计划', plans: [{ id: 'plan', title: '第一卷提纲', content: '不放进工具详情的计划正文。' }] })
     const result = await storyCompilerPrepareTool.execute(ctx, { intentSummary: '写下一章' })
     expect(result.output).toContain('[body] 林岑左腿伤残未愈')
     expect(result.output).toContain('old29@r1:3-12')
     expect(result.output).toContain('不是新授权或本章检查通过证明')
+    expect(result.output).toContain('不放进工具详情的计划正文。')
+    expect(result.display).toMatchObject({ items: expect.arrayContaining(['卷安排：接续《第一卷》', '承接前文：第 31 章《霜前》', '参考计划：《第一卷提纲》']) })
+    expect(JSON.stringify(result.display)).not.toMatch(/卷上下文|不放进工具详情的计划正文|合成章末/)
     const data = db.storyCompilation.create.mock.calls[0][0].data
     expect(data.preparedContext.writingContinuityReference).toEqual(reference)
     expect(data.bridge.create.bodyState).toEqual([])
@@ -351,6 +360,8 @@ describe('story compiler task identity', () => {
 
     expect(result.output).toContain(`场景任务（计划）：${JSON.stringify([scene])}`)
     expect(result.output).toContain('实际发生的事以已保存正文为准')
+    expect(result.display).toMatchObject({ detail: '正文与检查进度',
+      items: expect.arrayContaining(['章节衔接：尚未检查', '行文自然度：尚未检查', '提纲一致性：未绑定提纲']) })
     expect(db.storyCompilation.update).not.toHaveBeenCalled()
   })
   it('re-reads predecessor evidence for bridge_get and never returns a stale saved injury reference', async () => {

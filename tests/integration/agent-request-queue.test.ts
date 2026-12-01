@@ -77,6 +77,12 @@ describe.skipIf(!dbAvailable)('queue database transactions (isolated test DB)', 
     const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })
     expect(run.chapterId).toBeNull()
     expect(run.startRequest).toMatchObject({ prompt: '讨论开头。' })
+    const plain = await enqueueRequest(userId, randomUUID(), { ...input, prompt: '请继续', selection: undefined }, 'http', runId)
+    expect(await listQueuedRequests(userId, sessionId)).toMatchObject({ liveInputContinuationId: plain.messageId })
+    const selected = await enqueueRequest(userId, randomUUID(), { ...input, prompt: '请继续' }, 'http', runId)
+    const queue = await listQueuedRequests(userId, sessionId)
+    expect(queue.liveInputMessageId).toBe(selected.messageId)
+    expect(queue.liveInputContinuationId).toBeUndefined()
   })
   it('delivers an explicit steer of a pending request to the active task in place', async () => {
     const id = await enqueue()

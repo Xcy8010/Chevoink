@@ -11,6 +11,24 @@ export type ActivityMotion = {
   settle: (groupId: string, ticket: string) => void
 }
 
+function latestInRunReply(messages: AgentUIMessage[], activeRunId: string | null | undefined, plainContinuationId?: string) {
+  let replyIndex = -1
+  let inputId: string | undefined
+  if (!activeRunId) return replyIndex
+  for (const [index, message] of messages.entries()) {
+    if ((message.runTiming?.sourceRunId ?? message.runId) !== activeRunId) continue
+    if (message.role === 'user' && !message.goalContinuation) {
+      inputId = message.liveInput ? message.id : undefined
+    } else if (inputId && message.role === 'assistant' && (message.id.startsWith('live-reply-')
+      || inputId === plainContinuationId && message.id.startsWith('dm-'))
+      && projectAgentAuthorParts(message.parts).some(part => part.type === 'text' && part.text.trim())) {
+      replyIndex = index
+      inputId = undefined
+    }
+  }
+  return replyIndex
+}
+
 /** Keep a painted preparation until the stream advances or the turn ends. */
 export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], activeRunId?: string | null, turn?: number) {
   const previous = useRef<{ message?: T; turn?: number }>({})
@@ -39,7 +57,22 @@ export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], a
 /** Present one live report or activity label at a time. The underlying stream,
  * approvals and tool receipts continue independently of the reading cursor. */
 export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[], targets: Readonly<Record<string, string>> | undefined,
-  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>, openReportIds?: readonly string[]) {
+  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>, openReportIds?: readonly string[], plainContinuationId?: string) {
+
+  // Once the new answer has real prose, finish the previous segment's ink
+  // in place. The reply starts its own reveal below the author's interjection.
+  const replyIndex = useMemo(() => latestInRunReply(incoming, activeRunId, plainContinuationId), [incoming, activeRunId, plainContinuationId])
+  const revealTargets = useMemo(() => {
+    if (!targets || replyIndex < 0) return targets
+    let remaining: Record<string, string> | undefined
+    for (let index = 0; index < replyIndex; index++) {
+      const message = incoming[index]
+      if ((message.runTiming?.sourceRunId ?? message.runId) !== activeRunId || targets[message.id] === undefined) continue
+      remaining ??= { ...targets }
+      delete remaining[message.id]
+    }
+    return remaining ?? targets
+  }, [incoming, targets, replyIndex, activeRunId])
 
   // A final and the last delta can share a React commit. Give the final
   // text one painted frame before handing the transcript to the next row.
@@ -60,9 +93,10 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
   // that started the visible ink until the renderer acknowledges its last glyph.
   const reading = useRef<{ messages: T[]; id: string; text: string; run?: string | null } | undefined>(undefined)
   const prior = reading.current
-  const messages = prior && prior.run === activeRunId && targets?.[prior.id]?.includes(prior.text)
+  const priorIndex = prior ? incoming.findIndex(message => message.id === prior.id) : -1
+  const messages = prior && prior.run === activeRunId && revealTargets?.[prior.id]?.includes(prior.text)
     && !settled[prior.id]?.startsWith(prior.text) && !approvalId
-    && incoming.some(message => message.id === prior.id)
+    && priorIndex >= Math.max(0, replyIndex)
     && !incoming.some(message => message.role === 'user' && !prior.messages.some(old => old.id === message.id))
     && !incoming.some(message => message.runId === activeRunId && message.parts.some(part =>
       part.type === 'tool-call' && part.status === 'running' && (part.toolName === 'ask_user' || part.importWaiting)))
@@ -76,9 +110,9 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
     setPlayed(previous => previous[id] === '*' || previous[id] === ticket ? previous : { ...previous, [id]: ticket })
   }, [])
   useEffect(() => {
-    setSettled(previous => Object.keys(previous).some(id => !targets || !(id in targets))
-      ? Object.fromEntries(Object.entries(previous).filter(([id]) => targets && id in targets)) : previous)
-  }, [targets])
+    setSettled(previous => Object.keys(previous).some(id => !revealTargets || !(id in revealTargets))
+      ? Object.fromEntries(Object.entries(previous).filter(([id]) => revealTargets && id in revealTargets)) : previous)
+  }, [revealTargets])
   useEffect(() => {
     if (!liveReceipts?.size) setPlayed(previous => Object.keys(previous).length ? {} : previous)
   }, [liveReceipts])
@@ -93,13 +127,13 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
     const passed = new Set<string>()
     let lastVisibleGroup: string | undefined
     let owner: Omit<ActivityMotion, 'settle'> | undefined
-    const liveRuns = new Set(messages.filter(m => targets && m.id in targets).map(m => m.runTiming?.sourceRunId ?? m.runId))
+    const liveRuns = new Set(messages.filter(m => revealTargets && m.id in revealTargets).map(m => m.runTiming?.sourceRunId ?? m.runId))
     if (activeRunId) liveRuns.add(activeRunId)
     const shown: T[] = []
     let clipped = false
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
       const run = message.runTiming?.sourceRunId ?? message.runId
-      if (message.role !== 'assistant' || !liveRuns.has(run)) {
+      if (message.role !== 'assistant' || !liveRuns.has(run) || run === activeRunId && index < replyIndex) {
         shown.push(message)
         continue
       }
@@ -129,7 +163,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           // Historical prose has no glyph callbacks. An already running tool
           // can still animate its icon even if its receipt predates the replay cursor.
           if (!previousProse.current.groups.has(group.id) && (playReceipt || runningIcon) &&
-            precedingProse && precedingProse.run === run && !targets?.[precedingProse.id]) {
+            precedingProse && precedingProse.run === run && !revealTargets?.[precedingProse.id]) {
             const key = JSON.stringify([run, precedingProse.id, group.id, precedingProse.text])
             if (paintedProse !== key && (previousProse.current.waiting === key || previousProse.current.shown.get(precedingProse.id) !== precedingProse.text)) {
               waitingForPaint = key
@@ -150,7 +184,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           visible += projected.text
           shownProse.set(message.id, visible)
           precedingProse = { id: message.id, text: visible, run }
-          if (targets && message.id in targets && !settled[message.id]?.startsWith(visible)) owner = { messageId: message.id, text: visible }
+          if (revealTargets && message.id in revealTargets && !settled[message.id]?.startsWith(visible)) owner = { messageId: message.id, text: visible }
         }
       }
       // A quiet interval between text deltas can outlast the glyph animation.
@@ -161,7 +195,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
       else if (end) shown.push({ ...message, parts: message.parts.slice(0, end) })
     }
     return { shown: clipped ? shown : messages, passed, owner, shownProse, shownGroups, waitingForPaint }
-  }, [messages, targets, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds, paintedProse])
+  }, [messages, revealTargets, replyIndex, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds, paintedProse])
   useLayoutEffect(() => {
     previousProse.current = { shown: frame.shownProse, groups: frame.shownGroups, waiting: frame.waitingForPaint }
   }, [frame])
@@ -197,5 +231,5 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
   const groups = useMemo(() => frame.shown === messages ? complete : projectActivityGroups(frame.shown), [complete, frame.shown, messages])
   const idleGroup = activeRunId ? (groups.activeByRun.get(activeRunId) ?? groups.continuingByRun.get(activeRunId))?.id : undefined
   const motion: ActivityMotion = { ...(frame.owner ?? { groupId: idleGroup }), settle }
-  return { messages: frame.shown, groups, reports: complete.reportsByMessage, onVisibleTextSettled, motion }
+  return { messages: frame.shown, groups, reports: complete.reportsByMessage, revealTargets, onVisibleTextSettled, motion }
 }

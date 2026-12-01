@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it } from 'vitest'
-import { AgentMessageParts } from '../../src/features/studio/agent/components/AgentMessageParts'
+import { AgentMessageParts, ToolDisplayRenderer } from '../../src/features/studio/agent/components/AgentMessageParts'
 import type { AgentMessagePart, AgentToolDisplayPayload } from '../../shared/contracts/index.js'
 
 afterEach(cleanup)
@@ -76,6 +76,24 @@ it('expands and folds each real report with one click, independently of the othe
   fireEvent.click(checkButton)
   expect(checkButton.getAttribute('aria-expanded')).toBe('false')
   await waitFor(() => expect(screen.queryByText(continuity.items[0])).toBeNull())
+})
+
+it('renders old chapter progress codes and saved revisions as factual author-facing details', () => {
+  const raw = '连续性报告：missing；人类感质量报告：incomplete；提纲一致性：stale'
+  render(<>
+    <ToolDisplayRenderer authorActivity display={{ kind: 'storyCompiler', phase: 'prepare', title: '章节桥',
+      detail: raw, items: ['第 3 章；当前正文尚未提交', raw] }} />
+    <ToolDisplayRenderer authorActivity display={{ kind: 'storyCompiler', phase: 'commit', title: '章节已提交',
+      detail: 'r6', items: ['保留意见 0 条'] }} />
+  </>)
+  fireEvent.click(screen.getByRole('button', { name: '展开章节进展' }))
+  fireEvent.click(screen.getByRole('button', { name: '展开保存详情' }))
+  expect(screen.getByText('第 3 章；当前正文尚未提交')).toBeTruthy()
+  expect(screen.getByText('章节衔接：尚未检查')).toBeTruthy()
+  expect(screen.getByText('行文自然度：检查未完成')).toBeTruthy()
+  expect(screen.getByText('提纲一致性：需按最新版核对')).toBeTruthy()
+  expect(screen.getByText('已保存正文第 6 版')).toBeTruthy()
+  expect(screen.queryByText(/missing|incomplete|stale|保留意见 0 条/)).toBeNull()
 })
 
 it('supports keyboard focus, Enter expansion and Space collapse', async () => {

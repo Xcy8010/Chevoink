@@ -44,6 +44,7 @@ import { describeToolArguments, getMemorySpotlight, getToolTargetTitle } from '.
 import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation'
 import { projectedReviewAction, type ReviewOutcome } from '../../../../../shared/review-lifecycle.js'
 import { normalizeAgentProgressText } from '../../../../../shared/agent-progress.js'
+import { presentStoryCompilerDetails } from '../../../../../shared/agent-story-tool-details.js'
 
 /**
  * 消息 Parts 渲染器（plan/13 §5.3 + plan/20 §3.3）：
@@ -246,19 +247,25 @@ const storyCompilerPhaseLabel = {
   charter: '创作宪章', prepare: '准备', beat: '场景', write: '写作', check: '检查', repair: '修补', commit: '提交',
 } as const
 
-function StoryCompilerCard({ display, authorActivity = false }: { display: Extract<AgentToolDisplayPayload, { kind: 'storyCompiler' }>; authorActivity?: boolean }) {
+function StoryCompilerCard({ display: original, authorActivity = false }: { display: Extract<AgentToolDisplayPayload, { kind: 'storyCompiler' }>; authorActivity?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
+  const display = useMemo(() => presentStoryCompilerDetails(original), [original])
   const hasProblems = (display.errorCount ?? 0) > 0 || (display.warningCount ?? 0) > 0
+  const activityLabel = display.title === '章节桥' ? '章节进展'
+    : display.title === '章节已提交' || display.phase === 'commit' ? '保存详情'
+    : display.phase === 'prepare' ? '章节准备详情' : display.phase === 'beat' ? '场景安排'
+    : display.phase === 'charter' ? '创作设定详情' : '章节检查详情'
+  const disclosureLabel = activityLabel === '章节检查详情' ? '检查详情' : activityLabel
   if (!hasProblems && display.items.length === 0) return null
   return (
     <div className="border-t border-[var(--border-subtle)]">
-      <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-controls={detailsId} aria-label={expanded ? '收起检查详情' : '展开检查详情'} disabled={display.items.length === 0} className="group flex min-h-7 w-full items-center gap-1.5 py-1.5 text-left">
+      <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-controls={detailsId} aria-label={`${expanded ? '收起' : '展开'}${disclosureLabel}`} disabled={display.items.length === 0} className="group flex min-h-7 w-full items-center gap-1.5 py-1.5 text-left">
         <span className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-tertiary)]">
           <Brain className={cn('h-3.5 w-3.5 transition-opacity', display.items.length > 0 && !expanded && 'group-hover:opacity-0')} />
           {display.items.length > 0 ? <ChevronDown className={cn('absolute h-3.5 w-3.5 transition-[opacity,transform]', expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover:opacity-100')} /> : null}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-secondary)]">{authorActivity ? '查看章节检查详情' : `${storyCompilerPhaseLabel[display.phase]} · ${projectAgentAuthorText(display.detail)}`}</span>
+        <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-secondary)]">{authorActivity ? `查看${activityLabel}` : `${storyCompilerPhaseLabel[display.phase]} · ${projectAgentAuthorText(display.detail)}`}</span>
         {hasProblems && !authorActivity ? (
           <span className={cn('shrink-0 text-[11px]', (display.errorCount ?? 0) > 0 ? 'text-rose-500' : 'text-amber-500')}>
             {(display.errorCount ?? 0) > 0 ? `${display.errorCount} 错误` : `${display.warningCount} 警告`}
@@ -267,7 +274,7 @@ function StoryCompilerCard({ display, authorActivity = false }: { display: Extra
       </button>
       <ToolResultDetails open={expanded && display.items.length > 0} id={detailsId} authorActivity={authorActivity}>
         <ul className="space-y-1 pb-1.5 pl-[22px]">
-          {display.items.map((item, index) => <li key={`${index}-${item}`} className="break-words text-[11px] leading-5 text-[var(--text-secondary)]">{projectAgentAuthorText(item)}</li>)}
+          {display.items.map((item, index) => <li key={index} className="break-words text-xs leading-5 text-[var(--text-secondary)]">{projectAgentAuthorText(item)}</li>)}
         </ul>
       </ToolResultDetails>
     </div>

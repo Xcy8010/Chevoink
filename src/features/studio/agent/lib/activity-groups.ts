@@ -276,7 +276,7 @@ function canGroup(current: ActivityGroup, next: ActivityCall, afterText: boolean
 
 /** Only presentation is grouped. Individual tool receipts retain their identity
  * and order, even when a preview is upgraded or a result is replayed. */
-export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'id' | 'role' | 'runId' | 'goalId' | 'parts' | 'runTiming' | 'completedAt' | 'goalContinuation'>[]) {
+export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'id' | 'role' | 'runId' | 'goalId' | 'parts' | 'runTiming' | 'completedAt' | 'goalContinuation' | 'liveInput'>[]) {
   const byMessage = new Map<string, Map<string, ActivityGroup>>()
   const reportsByMessage = new Map<string, Map<number, ActivityReport>>()
   const runningByRun = new Map<string, ActivityGroup>()
@@ -287,13 +287,19 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
   const groups: Array<{ group: ActivityGroup; scope: string }> = []
   const seen = new Map<string, { group?: ActivityGroup; calls: ActivityCall[]; index: number }>()
   const branches = new Map<string, ActivityCall[]>()
-  const transcript = messages.map(message => ({
-    message,
-    scope: JSON.stringify([message.runTiming?.scopeId ?? message.runId, message.goalId ?? null]),
-    parts: message.role === 'assistant'
+  const transcript = messages.map(message => {
+    const parts = message.role === 'assistant'
       ? projectAgentAuthorParts(message.parts.filter(part => part.type !== 'reasoning'), false, { includePreparing: true })
-      : [],
-  }))
+      : []
+    return {
+      message,
+      scope: JSON.stringify([message.runTiming?.scopeId ?? message.runId, message.goalId ?? null]),
+      parts,
+      // In-task conversation leaves the original write in place. A reply
+      // with an actual tool call still projects its own tool receipt.
+      interjection: message.liveInput || message.id.startsWith('live-reply-') && !parts.some(part => part.type === 'tool-call'),
+    }
+  })
   const callIdentity = (scope: string, messageId: string, part: ActivityCall) => JSON.stringify([scope, messageId, part.subagentCallId ?? null, part.callId])
   // Parameter deltas can describe several proposed calls in the same provider
   // turn. Only call/result events establish which operations have started.
@@ -319,7 +325,8 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
   let openWrite: { call: ActivityCall; owner: NonNullable<typeof previousCall> } | undefined
   let proposedTitle: string | undefined
 
-  for (const { message, scope, parts } of transcript) {
+  for (const { message, scope, parts, interjection } of transcript) {
+    if (interjection) continue
     const newAuthorMessage = message.role !== 'assistant' && !message.goalContinuation
     if (newAuthorMessage && scope === previousScope && current) current.closed = true
     if (newAuthorMessage || scope !== previousScope) {
@@ -519,7 +526,8 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
   for (const [runId, group] of runningByRun) activeByRun.set(runId, group)
 
   const continuingByRun = new Map<string, ActivityGroup>()
-  for (const { message, parts } of transcript) {
+  for (const { message, parts, interjection } of transcript) {
+    if (interjection) continue
     const runId = message.runTiming?.sourceRunId ?? message.runId
     if (message.role !== 'assistant') {
       if (!message.goalContinuation) continuingByRun.delete(runId)

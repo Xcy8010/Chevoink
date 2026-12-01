@@ -17,7 +17,7 @@ const files: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(files.splice(0).map(file => rm(file, { force: true }))) })
 
 describe.runIf(available)('long attachment through the admitted legacy loop', () => {
-  it.each(['continue', 'live question', 'live attachment', 'direct answer', 'task response', 'before first read', 'repeat explicit opening', 'exhausted budget'] as const)('finishes consecutive pages in one run and preserves real limits: %s', async scenario => fixture(async f => {
+  it.each(['continue', 'live question', 'live attachment', 'plain live continue', 'direct answer', 'task response', 'before first read', 'repeat explicit opening', 'exhausted budget'] as const)('finishes consecutive pages in one run and preserves real limits: %s', async scenario => fixture(async f => {
     const novel = await prisma.novel.create({ data: { authorId: f.userId, title: '离线附件测试', slug: randomUUID(), summary: '' } })
     const session = await prisma.agentSession.create({ data: { userId: f.userId, novelId: novel.id, title: '阅读原稿' } })
     const runId = randomUUID()
@@ -46,7 +46,8 @@ describe.runIf(available)('long attachment through the admitted legacy loop', ()
       dataUrl: 'data:application/octet-stream;base64,' + Buffer.from('合成便笺写着青铜船铃。').toString('base64') }) : null
     if (supplement) files.push(resolveManagedAttachmentPath(supplement.url)!)
     const intervenes = scenario === 'live question' || Boolean(supplement)
-    const question = supplement ? '补记里写了什么？' : '开头船停在哪里？'
+    const plainContinue = scenario === 'plain live continue'
+    const question = plainContinue ? '请继续' : supplement ? '补记里写了什么？' : '开头船停在哪里？'
     const liveAnswer = supplement ? '补记中写到青铜船铃。' : '开头的船停在北岸。'
     let originalStart: Date | null = null
     const early = '我已经读完了整份附件。'
@@ -57,7 +58,7 @@ describe.runIf(available)('long attachment through the admitted legacy loop', ()
       turn++
       if (turn > 4) throw Error('unexpected extra model request')
       if (turn === 1) {
-        if (intervenes) {
+        if (intervenes || plainContinue) {
           originalStart = (await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).startedAt
           expect(await enqueueRequest(f.userId, randomUUID(), { sessionId: session.id, novelId: novel.id, mode: 'build', prompt: question,
             ...(supplement ? { attachments: [supplement] } : {}) }, 'http', runId)).toMatchObject({ targetRunId: runId })
@@ -71,13 +72,21 @@ describe.runIf(available)('long attachment through the admitted legacy loop', ()
       expect(JSON.stringify(request.messages)).toContain('船在北岸靠泊')
       if (tokenBudget) throw Error('exhausted run issued another provider request')
       if (turn === 2) {
+        if (plainContinue) {
+          expect(request.briefAuthorReply).toBeUndefined()
+          expect(request.messages).toContainEqual({ role: 'user', content: question })
+          return read([24000])
+        }
         if (intervenes) {
           const readers = request.tools?.map(tool => tool.function.name) ?? []
           if (supplement) {
             expect(readers).toContain('read_file')
             expect(request.toolChoice).not.toBe('required')
             expect(readers.every(name => name === 'read_file' || name === 'view_image')).toBe(true)
-          } else expect(readers).toEqual([])
+          } else {
+            expect(readers).toEqual([])
+            expect(request.briefAuthorReply).toBe(true)
+          }
           if (supplement) expect(JSON.stringify(request.messages)).toContain('合成便笺写着青铜船铃')
           expect(JSON.stringify(request.messages)).toContain(question)
           return answer(liveAnswer)
@@ -111,6 +120,12 @@ describe.runIf(available)('long attachment through the admitted legacy loop', ()
     const resume = await readLegacyAttachmentResumeNote(runId, [attachment], run.errorMessage)
     expect(resume?.coverage).toEqual([{ url: attachment.url, total: body.length, spans: [{ start: 0, end: tokenBudget ? 24000 : body.length }] }])
     const saved = await prisma.agentMessage.findMany({ where: { runId, role: 'assistant' }, orderBy: { createdAt: 'asc' } })
+    if (plainContinue) {
+      expect(run.startedAt).toEqual(originalStart)
+      expect(chat).toHaveBeenCalledTimes(3)
+      expect(await prisma.agentRun.count({ where: { sessionId: session.id } })).toBe(1)
+      expect(await prisma.agentQueuedRequest.count({ where: { sessionId: session.id, status: 'in_run_consumed' } })).toBe(1)
+    }
     if (intervenes) {
       expect(originalStart).not.toBeNull()
       expect(run.startedAt).toEqual(originalStart)

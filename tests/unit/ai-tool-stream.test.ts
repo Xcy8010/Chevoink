@@ -33,6 +33,42 @@ function stream(text: string) {
 }
 const invoke = () => chatWithTools({ messages: [], tools: [], providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
 
+it.each([
+  ['native', ['low', 'high'], true, 'low'],
+  ['native', ['medium', 'high'], true, 'medium'],
+  ['native', ['high'], true, 'high'],
+  ['omit', ['low', 'high'], true, undefined],
+  ['native', ['low', 'high'], false, 'high'],
+] as const)('uses supported reasoning for a brief reply without changing the selected model (%s, %j, %s)', async (mode, levels, brief, effort) => {
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
+    'data: {"choices":[{"delta":{"content":"正文已保存。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\ndata: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(chatWithTools({ messages: [{ role: 'user', content: '正文保存了吗？' }], tools: [],
+    ...(brief ? { briefAuthorReply: true as const } : {}),
+    model: 'selected-model', provider: 'custom', providerBaseUrl: 'https://model.example/v1',
+    providerApiKey: 'fixture', reasoningParameterMode: mode, reasoningEffort: 'high', reasoningEfforts: [...levels],
+    usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: 'custom' } })).resolves.toMatchObject({ content: '正文已保存。' })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://model.example/v1/chat/completions', expect.anything())
+  const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
+  expect(body.model).toBe('selected-model')
+  expect(body.reasoning_effort).toBe(effort)
+  expect(body).not.toHaveProperty('tools')
+  if (mode === 'omit') expect(body).not.toHaveProperty('thinking')
+})
+
+it.each(['native', 'omit'] as const)('keeps the configured thinking policy on the built-in DeepSeek gateway for brief replies (%s)', async mode => {
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
+    'data: {"choices":[{"delta":{"content":"已保存。"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetcher)
+  await chatWithTools({ messages: [], tools: [], briefAuthorReply: true, model: 'deepseek-flash', provider: 'custom',
+    providerBaseUrl: 'https://yunshu.chevolink.com/v1', providerApiKey: 'fixture', reasoningParameterMode: mode,
+    thinkingEnabled: mode === 'native' ? true : undefined, reasoningEffort: 'high', reasoningEfforts: ['high'],
+    usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: 'custom' } })
+  const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
+  if (mode === 'native') expect(body.thinking).toEqual({ type: 'enabled' })
+  else expect(body).not.toHaveProperty('thinking')
+})
+
 it('sends the supplemental instruction exactly once to the retained Responses route without tools or retry', async () => {
   const fetcher = vi.fn().mockResolvedValue(new Response('rate limited', {status: 429}))
   vi.stubGlobal('fetch', fetcher)

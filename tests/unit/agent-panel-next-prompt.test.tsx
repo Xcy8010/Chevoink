@@ -430,15 +430,19 @@ it.each(['same task', 'switch away'] as const)('reopens a pending prediction wit
   expect(reads()).toHaveLength(1)
 })
 
-it('fills an earlier remote interjection when the latest one is already local, without reconnecting or resetting the running timer', async () => {
+it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote interjection and waits on %s without resetting the running timer', async prompt => {
   const sessionId = 'same-run-interjections', runId = 'same-live-run', novelId = 'interjection-work'
   const encode = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
   const times = [60_000, 30_000, 15_000].map(ago => new Date(Date.now() - ago).toISOString())
   const original = { id: 'original', role: 'user' as const, runId, createdAt: times[0], parts: [{ type: 'text' as const, text: '写开头。' }],
     requestTiming: { status: 'running' as const, activeSince: times[0], elapsedMs: 900, lastSeq: 0 } }
+  const oldAnswer: AgentUIMessage = { id: 'original-progress', role: 'assistant', runId, createdAt: times[0],
+    parts: [{ type: 'text', text: '我正在核对旧稿。' }] }
   const first = { id: 'live-from-device-a', role: 'user' as const, runId, liveInput: true as const, createdAt: times[1],
     parts: [{ type: 'text' as const, text: '甲设备先发的补充。' }] }
   let second: typeof first | undefined
+  let releaseAdmission!: () => void
+  const admission = new Promise<void>(resolve => { releaseAdmission = resolve })
   let releaseReconciliation!: (response: Response) => void
   const delayed = new Promise<Response>(resolve => { releaseReconciliation = resolve })
   const streams: EventTarget[] = []
@@ -457,12 +461,12 @@ it('fills an earlier remote interjection when the latest one is already local, w
       const request = JSON.parse(String(init.body)) as { id: string; targetRunId: string; input: { prompt: string } }
       expect(request.targetRunId).toBe(runId)
       second = { ...first, id: 'live-' + request.id, createdAt: times[2], parts: [{ type: 'text', text: request.input.prompt }] }
-      return encode({ id: request.id, targetRunId: runId, messageId: second.id, messageCreatedAt: second.createdAt })
+      return admission.then(() => encode({ id: request.id, targetRunId: runId, messageId: second!.id, messageCreatedAt: second!.createdAt }))
     }
     if (url.endsWith('/queue')) return encode({ ...head(), items: [] })
     if (url.includes('/messages?runLimit=10')) {
       reads++
-      return second ? delayed : encode({ historyHead: head(), activeRunId: runId, messages: [original] })
+      return second ? delayed : encode({ historyHead: head(), activeRunId: runId, messages: [original, oldAnswer] })
     }
     return encode(null)
   }))
@@ -478,23 +482,57 @@ it('fills an earlier remote interjection when the latest one is already local, w
     const item = document.querySelector('[data-author-timer]')
     expect(item?.querySelector('[data-clock-ticking]')).toBeTruthy()
     return item
-  })
+  }, { timeout: 3000 })
   const readCount = reads
   const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
-  editor.textContent = '乙设备后发的补充。'
+  editor.textContent = prompt
   fireEvent.input(editor)
   fireEvent.click(screen.getByRole('button', { name: '发送到当前任务' }))
+  const thinking = screen.getByText('正在思考')
+  expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
+  const localBubble = screen.getByText(prompt, { selector: '[data-agent-author-turn] div' })
+  expect(localBubble.closest('[data-agent-author-turn]')).toBe(thinking.closest('[data-agent-author-turn]'))
+  expect(localBubble.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const ts = new Date().toISOString(), seq = useAgentStore.getState().lastSeq
+  const emit = (type: string, offset: number, data: object) => streams[0].dispatchEvent(
+    new MessageEvent(type, { data: JSON.stringify({ ...data, type, seq: seq + offset, runId, ts }) }))
+  act(() => emit('text.final', 1, { messageId: oldAnswer.id, text: '旧稿已经核对完毕。' }))
+  expect(screen.getByText('正在思考')).toBe(thinking)
+  expect(screen.queryByText('已收到', { exact: true })).toBeNull()
+  expect(screen.queryByText('已收到，继续当前任务')).toBeNull()
+
+  await act(async () => releaseAdmission())
   await waitFor(() => expect(useAgentStore.getState().messages.some(message => message.id === second?.id)).toBe(true))
+  expect(screen.getByText('正在思考')).toBe(thinking)
+  expect(screen.queryByText(/^已收到(?:，继续当前任务)?$/u)).toBeNull()
   expect(screen.queryByText('甲设备先发的补充。')).toBeNull()
   await waitFor(() => expect(reads).toBe(readCount + 1))
-  await act(async () => releaseReconciliation(encode({ historyHead: head(), activeRunId: runId, messages: [original, first, second] })))
+  await act(async () => releaseReconciliation(encode({ historyHead: head(), activeRunId: runId, messages: [original, oldAnswer, first, second] })))
   const remoteText = await screen.findByText('甲设备先发的补充。')
-  const localText = screen.getByText('乙设备后发的补充。')
+  const localText = screen.getByText(prompt)
   expect(remoteText.compareDocumentPosition(localText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([original.id, first.id, second!.id])
+  expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([original.id, oldAnswer.id, first.id, second!.id])
   expect(document.querySelector('[data-author-timer]')).toBe(timer)
   expect(timer?.querySelector('[data-clock-ticking]')).toBeTruthy()
   expect(streams).toHaveLength(1)
+
+  act(() => {
+    emit('message.start', 2, { messageId: 'live-reply-both', role: 'assistant' })
+    emit('reasoning.delta', 3, { messageId: 'live-reply-both', delta: '内部思考。', activity: true })
+  })
+  expect(screen.getByText('正在思考')).toBe(thinking)
+  if (prompt === '请继续') {
+    const args = { chapterId: 'fixture-chapter', content: '合成续写正文' }
+    act(() => emit('tool.call', 4, { messageId: 'live-reply-both', callId: 'continued-write', toolName: 'chapter_append', args }))
+    expect(await screen.findByRole('button', { name: /正在写入/u })).toBeTruthy()
+  } else {
+    act(() => emit('text.final', 4, { messageId: 'live-reply-both', text: '收到两条补充，我会继续写。' }))
+    expect(await screen.findByText('收到两条补充，我会继续写。')).toBeTruthy()
+  }
+  expect(screen.queryByText('正在思考')).toBeNull()
+  expect(screen.queryByText('已收到', { exact: true })).toBeNull()
+  expect(screen.queryByText('已收到，继续当前任务')).toBeNull()
+  expect(useAgentStore.getState().runId).toBe(runId)
   client.clear()
 })
 

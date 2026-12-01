@@ -48,6 +48,8 @@ type SaveMemoryInput = ProfileWrite & {
   /** Automatic manuscript projections must preserve manual edits of the same card. */
   systemDerived?: boolean
   explicitSave?: boolean
+  /** Direct section saves may repair an absent ID after checking the manuscript source. */
+  recoverSectionTarget?: boolean
   graphProposal?: MemoryGraphProposal
 }
 
@@ -191,6 +193,21 @@ export async function findAvailableStoryMemory(db: Prisma.TransactionClient, inp
   return findMemoryTarget(db, input, await currentStoryMemoryWhere(db, input.novelId))
 }
 
+export async function findMissingMemorySectionTarget(db: Prisma.TransactionClient,
+  input: MemoryIdentity & { novelId: string; memoryId: string; section?: string; renameTo?: string; restoreTitle?: string },
+  current?: Prisma.ProjectMemoryEntryWhereInput) {
+  if (!input.section?.trim() || input.renameTo || input.restoreTitle || !isStoryProfile(input.memoryType)) return null
+  // An existing ID in any work or status cannot select a different card.
+  if (await db.projectMemoryEntry.count({ where: { id: input.memoryId } })) return null
+  const active = current ?? await currentStoryMemoryWhere(db, input.novelId)
+  const matches = await db.projectMemoryEntry.findMany({
+    where: { AND: [active, { memoryType: input.memoryType, ...(input.identityKey ? { identityKey: input.identityKey } : {}),
+      OR: [{ title: input.title }, { aliases: { has: input.title } }] }] },
+    take: 2,
+  })
+  return matches.length === 1 && matches[0].title === input.title ? matches[0] : null
+}
+
 /** Legacy proposals and their original cards share a title. Use the latest
  * current version in every consumer without rewriting historical rows. */
 export async function currentStoryMemoryWhere(
@@ -307,7 +324,16 @@ export async function saveStoryMemory(input: SaveMemoryInput, transaction?: Pris
   const requested = { title, memoryType: input.memoryType, sourceChapterId: input.sourceChapterId, identityKey: profile ? input.identityKey : undefined }
   const rebuildingRollup = !!input.systemDerived && !!memoryRollup(requested)
   const current = await currentStoryMemoryWhere(db, input.novelId, rebuildingRollup)
-  const existing = await findMemoryTarget(db, { ...requested, novelId: input.novelId, memoryId: input.memoryId }, current)
+  const target = { ...requested, novelId: input.novelId, memoryId: input.memoryId }
+  const canRecoverSection = input.recoverSectionTarget && input.explicitSave && !input.systemDerived && !input.aliases?.length
+    && input.evidence.sourceType === 'chapter' && input.evidence.revision !== undefined && Boolean(input.evidence.span)
+  const addressed = await findMemoryTarget(db, target, current)
+  const recovered = !addressed && input.memoryId && canRecoverSection
+    ? await findMissingMemorySectionTarget(db, { ...target, memoryId: input.memoryId, section: input.section,
+      renameTo: input.renameTo, restoreTitle: input.restoreTitle }, current) : null
+  // Without the exact original ID, reread cards with author edits before writing.
+  const authorEdited = recovered && await db.memoryRevision.findFirst({ where: { memoryId: recovered.id, reason: 'author_edit' }, select: { id: true } })
+  const existing = addressed ?? (authorEdited ? null : recovered)
   if (input.memoryId && !existing) {
     throw new DataAccessError(409, 'MEMORY_TARGET_MISSING', '原卡片不存在或已删除/失效，未覆盖也未新建。')
   }

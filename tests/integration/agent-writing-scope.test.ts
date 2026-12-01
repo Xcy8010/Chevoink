@@ -1122,6 +1122,51 @@ describe.skipIf(!available)('atomic original chapter scope', () => {
     expect(await prisma.storyCompilation.findUniqueOrThrow({ where: { id: comp.id } })).toMatchObject({ status: 'completed', validation: { checkRounds: 1 } })
     expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' } }, runId: ctx.runId } })).toBe(0)
   }))
+  it('edits the reviewed draft using a standalone finding without creating or passing a compiler', () => {
+    const prompt = '修改第一章的两处动作，其余正文保留。'
+    return fixture(prompt, async ctx => {
+      const volume = await prisma.volume.findFirstOrThrow({ where: { novelId: ctx.novelId } })
+      const chapter = await prisma.chapter.create({ data: { authorId: ctx.userId, novelId: ctx.novelId, volumeId: volume.id,
+        title: '潮汐', content: '雨未停。他打开门。又匆匆走进屋。', orderIndex: 1, orderInVolume: 1, revision: 5 } })
+      const spec = await prisma.$transaction(tx => freezeWritingScope(tx, ctx, buildTaskSpec({ ...ctx, prompt }), prompt))
+      await prisma.agentRun.update({ where: { id: ctx.runId }, data: { taskSpec: runtimeJson(JSON.parse(JSON.stringify(spec))).value } })
+      const contentHash = createHash('sha256').update(chapter.content).digest('hex')
+      const report = await prisma.chapterQualityReport.create({ data: { userId: ctx.userId, novelId: ctx.novelId,
+        runId: ctx.runId, chapterId: chapter.id, chapterRevision: chapter.revision, checkedAt: new Date(), status: 'needs_repair',
+        deterministicMetrics: { independentCheck: 'complete', contentHash } } })
+      const addFinding = (signal: string, authorFeedback?: 'rejected') => prisma.qualityFinding.create({ data: {
+        reportId: report.id, userId: ctx.userId, novelId: ctx.novelId, source: 'critic', signal, severity: 'advisory',
+        startOffset: 0, endOffset: 3, evidenceExcerpt: '雨未停', evidenceHash: createHash('sha256').update('雨未停').digest('hex'),
+        explanation: '停顿较短', suggestion: '也可以增加一处声音', authorFeedback,
+      } })
+      const finding = await addFinding('emotion_grounding')
+      const rejected = await addFinding('rhythm', 'rejected')
+      const retained = { source: 'quality' as const, reportId: report.id, findingId: finding.id, reason: '保留短句的停顿。' }
+      const args = { chapterId: chapter.id, patches: [{ oldText: '他打开门', newText: '他推开门' }, { oldText: '又匆匆走进屋', newText: '又快步走进屋' }] }
+      for (const findingId of ['0', rejected.id]) {
+        await expectToolDenied(chapterEditRangeTool.execute(ctx, { ...args, retainedFindings: [{ ...retained, findingId }] }),
+          { code: 'REVIEW_DECISION_REQUIRED' })
+      }
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toEqual(chapter)
+      expect(await prisma.chapterQualityReport.findUniqueOrThrow({ where: { id: report.id } })).toEqual(report)
+      const result = await chapterEditRangeTool.execute(ctx, { ...args, retainedFindings: [retained] })
+      expect(result.output).toContain('2 处')
+      const revised = await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })
+      expect(revised).toMatchObject({ revision: 6, content: '雨未停。他推开门。又快步走进屋。' })
+      expect(await prisma.chapterQualityReport.findUniqueOrThrow({ where: { id: report.id } })).toMatchObject({
+        chapterRevision: 5, status: 'needs_repair', compilationId: null,
+        deterministicMetrics: { independentCheck: 'complete', contentHash,
+          manuscriptRetention: { version: 1, revision: 5, contentHash, findings: [retained] } },
+      })
+      await expectToolDenied(chapterEditRangeTool.execute(ctx, { chapterId: chapter.id, oldText: '他推开门', newText: '他关上门',
+        retainedFindings: [retained] }), { code: 'REVIEW_DECISION_REQUIRED' })
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toEqual(revised)
+      expect(await prisma.qualityFinding.findUniqueOrThrow({ where: { id: rejected.id } })).toEqual(rejected)
+      expect(await prisma.qualityFinding.findUniqueOrThrow({ where: { id: finding.id } })).toEqual(finding)
+      expect(await prisma.storyCompilation.count({ where: { chapterId: chapter.id } })).toBe(0)
+      expect(await prisma.aiUsageLog.count({ where: { agentRunId: ctx.runId } })).toBe(0)
+    })
+  })
   it.each(['legacy', 'durable'] as const)('%s permits range → range → write without paid checks per fragment and requires truthful final review', mode => fixture('写第一章', async ctx => {
     const f = await newDraftReview(ctx, '写第一章', '同一扇门已经锁上。随后他却说这扇门从未锁过。钥匙已经交出。随后他却说钥匙一直在手中。', mode === 'durable')
     const budget = f.lease ? await prisma.agentTaskBudget.findUniqueOrThrow({ where: { taskRootId: f.lease.taskRootId } }) : null

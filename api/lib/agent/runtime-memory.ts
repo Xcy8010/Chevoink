@@ -4,7 +4,7 @@ import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
 import { collectDurableToolEvidence } from './runtime-evidence.js'
 import { prepareOperationInTransaction, commitOperationEffectInTransaction } from './runtime-operations.js'
-import { applyMemoryExtractionJob, findAvailableStoryMemory } from './story-memory.js'
+import { applyMemoryExtractionJob, findAvailableStoryMemory, findMissingMemorySectionTarget } from './story-memory.js'
 import type { ProjectMemoryEntry } from '@prisma/client'
 import type { ToolContext, AgentTool, ToolResult } from './tools/types.js'
 import { prepareToolCursorOperation } from './runtime-tool-cursor.js'
@@ -43,7 +43,19 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
     const sourceChapterId = typeof effective.sourceChapterId === 'string' ? effective.sourceChapterId : undefined
     const identityKey = typeof effective.identityKey === 'string' ? effective.identityKey : undefined
     const target = await findAvailableStoryMemory(tx, { novelId: root.novelId, memoryType, title, memoryId, sourceChapterId, identityKey })
-    if (memoryId && !target) return runtimeError('MEMORY_TARGET_MISSING', '原卡片不存在或不属于本作品，不能改为新建。')
+    if (memoryId && !target) {
+      const match = tool.name === 'memory_save' ? await findMissingMemorySectionTarget(tx, {
+        novelId: root.novelId, memoryType, title, memoryId, identityKey,
+        section: typeof effective.section === 'string' ? effective.section : undefined,
+        renameTo: typeof effective.renameTo === 'string' ? effective.renameTo : undefined,
+        restoreTitle: typeof effective.restoreTitle === 'string' ? effective.restoreTitle : undefined,
+      }) : null
+      // The prepared call still describes the original target. A new call must
+      // use the ID and current version observed by the ordinary read tool.
+      return runtimeError('MEMORY_TARGET_MISSING', match
+        ? `本作品有唯一同名同类的卡片。用 memory_search 检索标题 ${JSON.stringify(match.title)} 和类型 ${match.memoryType}，读取最新版后用真实 ID 更新原小节。本次未写入。`
+        : '原卡片不存在或不属于本作品，不能改为新建。')
+    }
     if (target) {
       const observed = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'memory', id: target.id })
       if (observed?.kind === 'memory' && observed.hash !== memoryTargetHash(target)) {

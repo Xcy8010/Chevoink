@@ -164,6 +164,39 @@ describe.runIf(available)('durable explicit memory save', () => {
     ])
   }))
 
+  it('guides an absent prepared card ID to a new read without retargeting the original operation', () => fixture(async f => {
+    const lease = await claim(f)
+    const title = '潮汐信匣'
+    const original = await storyMemory.saveStoryMemory({ userId: f.userId, novelId: f.novelId, title, memoryType: 'itemCard',
+      layer: 'L1', content: '## 持有人\n\n渡船人。', importance: 70, confidence: 1, status: 'confirmed',
+      evidence: { sourceType: 'author_input', sourceId: f.sourceMessageId, confidence: 1 } })
+    const absentId = randomUUID()
+    const args = { memoryType: 'itemCard', title, memoryId: absentId, section: '持有人', content: '邮差。', sourceChapterId: f.chapterId, importance: 70 }
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: [{ type: 'function', function: { name: memorySaveTool.name, description: memorySaveTool.description,
+        parameters: z.toJSONSchema(memorySaveTool.parameters, { io: 'input' }) } }],
+      toolAuthority: [{ name: memorySaveTool.name, permission: 'allow', alwaysConfirm: false, dangerous: false }],
+      protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '更新信匣的持有人' }, { role: 'assistant', content: null,
+          toolCalls: [{ id: 'bad-card-id', name: memorySaveTool.name, arguments: JSON.stringify(args) }] }], successfulToolSignatures: [] } })
+    const invoke = () => executeDurableToolStep(lease, new AbortController().signal)
+    vi.spyOn(runtimeOperations, 'commitOperationEffect').mockRejectedValueOnce(new Error('fixture interrupted after preparation'))
+    await expect(invoke()).rejects.toThrow('fixture interrupted')
+    const prepared = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: memorySaveTool.name } })
+    expect(prepared.inputSnapshot).toMatchObject({ input: { args: { memoryId: absentId } } })
+    expect(await invoke()).toMatchObject({ kind: 'tool', result: { outcome: 'failed',
+      output: expect.stringContaining(`memory_search 检索标题 "${title}" 和类型 itemCard`) } })
+    expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: prepared.id }, include: { effectReceipt: true } })).toMatchObject({
+      status: 'failed', inputSnapshot: prepared.inputSnapshot, inputHash: prepared.inputHash,
+      effectReceipt: { result: { outcome: 'failed', effectApplied: false } },
+    })
+    expect(await prisma.projectMemoryEntry.findMany({ where: { novelId: f.novelId, title } })).toMatchObject([{
+      id: original.id, version: 1, content: '## 持有人\n\n渡船人。',
+    }])
+  }))
+
   it('retains the character biography and settings as the story advances through the actual Markdown tool', () => fixture(async f => {
     const lease = await claim(f)
     const introduction = '林汐是潮汐邮局的夜班邮差。父亲离开后，她接下了他的班。'

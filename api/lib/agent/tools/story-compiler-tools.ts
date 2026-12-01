@@ -10,6 +10,7 @@ import { persistedContentHash } from '../semantic-progress.js'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { writingVolumeDecisionSchema } from '../../../../shared/contracts/writing-volume-contracts.js'
+import { presentStoryCompilerDetails } from '../../../../shared/agent-story-tool-details.js'
 
 import { readerPromiseInputSchema, sceneTaskInputSchema, storyCharterSaveInputSchema, storyStateSchema } from '../../../../shared/contracts/index.js'
 import { REVIEW_MAX_OUTPUT_TOKENS } from '../review-completion.js'
@@ -249,10 +250,10 @@ export const storyCompilerPrepareTool = defineTool({
       output: `上下文已准备，compilationId=${prepared.compilation.id}，chapterId=${prepared.compilation.chapterId ?? '尚未创建'}，目标全书第 ${prepared.compilation.targetOrderIndex} 章。根据原请求选择写入、场景记录或检查，不要求固定顺序。\n${items.join('\n')}\n${renderWritingContinuityReference(prepared.continuityReference) ?? ''}${profiles ? '\n本章相关档案：\n' + profiles : ''}`,
       summary: `准备第 ${prepared.compilation.targetOrderIndex} 章写作`,
       ...(workflowMilestone ? { workflowMilestone } : {}),
-      display: {
+      display: presentStoryCompilerDetails({
         kind: 'storyCompiler', compilationId: prepared.compilation.id, phase: 'prepare', title: '准备章节写作',
         detail: `第 ${prepared.compilation.targetOrderIndex} 章 · ${ctx.qualityMode === 'premium' ? '精品' : '平衡'}`, items,
-      },
+      }),
     }
   },
 })
@@ -446,7 +447,7 @@ ${renderWritingContinuityReference(continuityReference) ?? ''}
 场景任务记录拟定选择及后果；实际发生的事以已保存正文为准。
 当前报告意见：${JSON.stringify(review?.decisionDetails ?? [])}
 明确保留意见：${JSON.stringify(retained)}\n${review ? chapterReviewDecisionGuidance(review, ctx.chapterReviewWorkflowEnabled) : ''}`,
-      display: { kind: 'storyCompiler', compilationId: compilation.id, phase: compilation.stage, title: review?.terminalCommitted ? '章节已提交' : '章节桥', detail: items[1], items } }
+      display: presentStoryCompilerDetails({ kind: 'storyCompiler', compilationId: compilation.id, phase: compilation.stage, title: review?.terminalCommitted ? '章节已提交' : '章节桥', detail: items[1], items }) }
 },
 })
 
@@ -508,6 +509,6 @@ export const chapterBridgeCommitTool = defineTool({
       semanticTransition: { targetId: result.compilationId,
         beforeHash: runtimeJson({ committed: wasCommitted, chapterId: chapter.id, chapterRevision: chapter.revision, contentHash }).hash,
         afterHash: runtimeJson({ committed: true, chapterId: chapter.id, chapterRevision: chapter.revision, contentHash }).hash },
-      display: { kind: 'storyCompiler', compilationId: result.compilationId, phase: 'commit', title: '章节已提交', detail: 'r' + result.chapterRevision, items: [`保留意见 ${retainedCount} 条`] } }
+      display: presentStoryCompilerDetails({ kind: 'storyCompiler', compilationId: result.compilationId, phase: 'commit', title: '章节已提交', detail: 'r' + result.chapterRevision, items: [`保留意见 ${retainedCount} 条`] }) }
   },
 })
