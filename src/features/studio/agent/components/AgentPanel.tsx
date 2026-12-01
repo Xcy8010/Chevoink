@@ -802,6 +802,8 @@ export function AgentPanel({
     }
   }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
   const showThinkingAfterRun = showResumeThinking && !liveInputWaiting
+  const toolMotion = showThinkingAfterRun || liveInputWaiting
+    ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
@@ -2001,7 +2003,7 @@ export function AgentPanel({
                 messageId={message.id}
                 revealText={revealText}
                 onTextRevealed={finishTextReveal}
-                activityMotion={presentation.motion} onVisibleTextSettled={presentation.onVisibleTextSettled}
+                activityMotion={toolMotion} onVisibleTextSettled={presentation.onVisibleTextSettled}
                 runActive={messageRunActive}
                 processOpen={hasProcess && !wholeMessageIsProcess ? processOpen : undefined}
                 collapseText={hasProcess && !isBlockLast && !wholeMessageIsProcess && !liveReply}

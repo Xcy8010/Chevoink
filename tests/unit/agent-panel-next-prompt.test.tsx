@@ -210,7 +210,9 @@ it.each([true, false])('shows the original thinking animation until resumed outp
   fireEvent.click(continueButton)
   const thinking = await screen.findByText('正在思考')
   expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
-  expect(screen.getByText('已读到旧稿').compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const oldTurn = document.querySelector('[data-agent-author-turn]')
+  expect(oldTurn).toBeTruthy()
+  expect(oldTurn!.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   const cursor = sameRun ? 8 : 0
   await act(async () => accept(encode({ runId, sessionId, status: 'running', ...(sameRun ? { eventStartSeq: cursor } : {}) })))
   expect(streams).toHaveLength(1)
@@ -223,7 +225,17 @@ it.each([true, false])('shows the original thinking animation until resumed outp
     emit('reasoning.delta', cursor + 3, { messageId: 'new-answer', delta: '模拟内部推理', activity: true })
   })
   await waitFor(() => expect(useAgentStore.getState().lastSeq).toBe(cursor + 3))
+  if (sameRun) {
+    // History can still contain the tool active at the pause boundary.
+    const restoredTool: AgentUIMessage = { id: 'history-read', role: 'assistant', runId, createdAt: ts,
+      parts: [{ type: 'tool-call', callId: 'resume-read', status: 'running', toolName: 'chapter_read', title: '核对章节', args: {} }] }
+    act(() => useAgentStore.setState(state => ({ messages: state.messages.some(message => message.id === 'old-answer')
+      ? state.messages.map(message => message.id === 'old-answer' ? { ...message, parts: [...message.parts, ...restoredTool.parts] } : message)
+      : [...state.messages.slice(0, -1), restoredTool, ...state.messages.slice(-1)] })))
+    await waitFor(() => expect(document.querySelector('[data-activity-running]')).toBeTruthy())
+  }
   expect(screen.getByText('正在思考')).toBe(thinking)
+  expect(document.querySelector('.agent-activity-step :is(.agent-processing-shimmer, [data-activity-ink], [data-agent-tool-motion])')).toBeNull()
   act(() => emit('text.delta', cursor + 4, { messageId: 'new-answer', delta: '本章' }))
   await waitFor(() => expect(screen.queryByText('正在思考')).toBeNull())
   act(() => {
@@ -484,12 +496,20 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
     return item
   }, { timeout: 3000 })
   const readCount = reads
+  const activeTool = '.agent-activity-step :is(.agent-processing-shimmer, [data-activity-ink], [data-agent-tool-motion])'
+  act(() => streams[0].dispatchEvent(new MessageEvent('tool.call', { data: JSON.stringify({
+    type: 'tool.call', runId, ts: new Date().toISOString(), seq: useAgentStore.getState().lastSeq + 1,
+    messageId: oldAnswer.id, callId: 'old-read', toolName: 'chapter_read', title: '核对章节', args: {},
+  }) })))
+  expect(document.querySelector(activeTool)).toBeTruthy()
   const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
   editor.textContent = prompt
   fireEvent.input(editor)
   fireEvent.click(screen.getByRole('button', { name: '发送到当前任务' }))
   const thinking = screen.getByText('正在思考')
   expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
+  expect(document.querySelector('[data-activity-running]')).toBeTruthy()
+  expect(document.querySelector(activeTool)).toBeNull()
   const localBubble = screen.getByText(prompt, { selector: '[data-agent-author-turn] div' })
   expect(localBubble.closest('[data-agent-author-turn]')).toBe(thinking.closest('[data-agent-author-turn]'))
   expect(localBubble.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

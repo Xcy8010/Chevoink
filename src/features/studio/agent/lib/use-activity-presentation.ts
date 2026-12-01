@@ -5,6 +5,7 @@ import { activityReportVisibility, projectActivityGroups } from './activity-grou
 
 export type ActivityMotion = {
   groupId?: string
+  suspended?: true
   text?: string
   ticket?: string
   messageId?: string

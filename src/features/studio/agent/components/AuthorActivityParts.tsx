@@ -366,7 +366,9 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part))
   }
   const showingActivity = Boolean(running && !waiting)
-  const motionAllowed = !activityMotion || activityMotion.groupId === group.id
+  // A static label still settles its ticket so the next reply can appear.
+  const ownsMotion = !activityMotion || activityMotion.groupId === group.id
+  const motionAllowed = ownsMotion && !activityMotion?.suspended
   const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
   // A terminal receipt can clear the live set in the same paint as its final label.
   const wasLive = useRef(false)
@@ -389,7 +391,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
             className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
             {label && <ActivityStatusText key={JSON.stringify([callIdentity, label])} text={label} groupId={group.id}
               live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
-              ticket={motionAllowed ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
+              ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
           </span>
           <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 inline-block h-3.5 w-3.5 align-text-bottom motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />
         </span>
