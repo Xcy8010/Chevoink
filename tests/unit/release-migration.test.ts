@@ -14,7 +14,7 @@ import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex,
   agentPersonalizationMigrationName, agentPersonalizationMigrationChecksum,
   deviceSessionsMigrationName, deviceSessionsMigrationChecksum,
   verifiedCreditMigrationName, verifiedCreditMigrationChecksum, governanceMigrations, governancePlan,
-  assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum,
+  assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum, emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum,
   storyProfilesMigrationName, storyProfilesMigrationChecksum, readStoryProfilesState, assertStoryProfilesState,
   assertAgentPersonalizationState, readAgentPersonalizationState } from '../../scripts/verify-release-migration.mjs'
 
@@ -157,8 +157,26 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const nextPromptSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const emailSettingsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const nextPromptSchema = () => emailSettingsSchema().replace(/^ {2}(?:eventKey String\? @unique @map\("event_key"\)|librarySettings Json\? @map\("library_settings"\)|templateSnapshot Json\? @map\("template_snapshot"\))\n/gm, '')
   const withoutNextPromptColumn = (schema: string) => schema.replace(/^ {2}\/\/\/ Optional post-completion suggestion:[^\n]+\n {2}nextPromptSupplement[^\n]+\n/m, '')
+
+  it('binds the email template migration to its exact predecessor, schema and SQL', () => {
+    const f = fixture()
+    try {
+      const relative = path.join('prisma', 'migrations', emailTemplateSettingsMigrationName, 'migration.sql')
+      const migration = path.join(f.candidate, relative)
+      mkdirSync(path.dirname(migration))
+      writeFileSync(migration, readFileSync(relative, 'utf8').replaceAll('\r\n', '\n'))
+      writeFileSync(path.join(f.baseline, 'prisma/schema.prisma'), nextPromptSchema())
+      writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), emailSettingsSchema())
+      expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(emailTemplateSettingsMigrationName)
+      writeFileSync(migration, 'SELECT 1;')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+    } finally {
+      rmSync(path.dirname(f.candidate), { recursive: true })
+    }
+  })
 
   it('admits only the reviewed next prompt schema transition and exact SQL', () => {
     const f = fixture()
@@ -592,6 +610,7 @@ model AgentPersonalizationMemory {
     [deviceSessionsMigrationName, deviceSessionsMigrationChecksum],
     [verifiedCreditMigrationName, verifiedCreditMigrationChecksum],
     [nextPromptMigrationName, nextPromptMigrationChecksum],
+    [emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum],
   ])('requires only %s pending, one exact successful row afterwards and unchanged full history', (migration, checksum) => {
     const old = { migration_name: 'old', checksum: 'a'.repeat(64), finished_at: new Date(), rolled_back_at: null, applied_steps_count: 1, historyHash: 'a'.repeat(32) }
     const target = { ...old, migration_name: migration, checksum }

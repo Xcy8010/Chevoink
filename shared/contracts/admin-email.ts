@@ -71,7 +71,7 @@ export const adminEmailConfirmSchema = z.object({
 }).strict()
 
 export const adminEmailExclusions = [
-  'missing_user', 'banned', 'unverified_email', 'unsubscribed', 'hard_bounce', 'complained', 'no_permission', 'duplicate_email',
+  'missing_user', 'banned', 'unverified_email', 'unsubscribed', 'hard_bounce', 'complained', 'no_permission', 'consent_owner_changed', 'consent_predates_verification', 'duplicate_email',
   'outside_send_scope',
 ] as const
 export type AdminEmailExclusion = typeof adminEmailExclusions[number]

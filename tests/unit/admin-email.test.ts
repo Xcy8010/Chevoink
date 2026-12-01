@@ -28,6 +28,7 @@ vi.mock('../../api/lib/admin-auth.js', () => ({ requireAdmin: mocks.auth, getReq
 import { env } from '../../api/config/env.js'
 import { customMockRecipientKey, emailCandidateWhere, sampleEmailCandidates } from '../../api/lib/admin-email-audience.js'
 import { mockAdminEmailDelivery, mockAdminEmailProvider } from '../../api/lib/admin-email-provider.js'
+import { createTencentAdminEmailDelivery } from '../../api/lib/admin-email-tencent.js'
 import { adminEmailTemplateHash, mockEmailTemplate } from '../../api/lib/admin-email-template.js'
 import { confirmEmailBatch, createEmailPreview } from '../../api/lib/admin-email-batches.js'
 import { processAdminEmailQueue } from '../../api/lib/admin-email-queue.js'
@@ -59,6 +60,44 @@ beforeEach(() => {
 })
 
 describe('admin email audience and approval', () => {
+  it('saves, edits, revalidates and removes a local reference through the HTTP library routes', async () => {
+    const url = '/api/admin/email/templates'
+    const entry = { id: 707301, name: '活动', subject: '邀请', body: '{{reader}}，欢迎', defaults: { reader: '创作者' } }
+    mocks.db.$executeRaw.mockResolvedValue(1)
+    const created = await request(app).post(url).send(entry).expect(200)
+    expect(created.body.data).toEqual(entry)
+    const edited = { ...entry, id: 707302, name: '新邀请' }
+    expect((await request(app).put(url+'/'+entry.id).send(edited).expect(200)).body.data).toEqual(edited)
+    const { defaults, ...item } = edited
+    mocks.db.$queryRaw.mockResolvedValueOnce([{ ...item, librarySettings: { defaults }, eventKey: null }])
+    expect((await request(app).get(url).expect(200)).body.data.items).toEqual([edited])
+    mocks.db.$queryRaw.mockResolvedValueOnce([{ ...edited, defaults: { ...defaults, old_key: '旧默认值' }, eventKey: null }])
+    expect((await request(app).post(url+'/'+item.id+'/sync').send({}).expect(200)).body.data).toEqual(edited)
+    const before = mocks.db.$executeRaw.mock.calls.length
+    await request(app).put(url+'/'+item.id).send({ ...edited, defaults: { wrong: '无效变量' } }).expect(400)
+    expect(mocks.db.$executeRaw).toHaveBeenCalledTimes(before)
+    await request(app).delete(url+'/'+item.id).expect(200)
+    expect(mocks.db.$executeRaw.mock.lastCall?.[0].join('')).toContain('DELETE FROM admin_email_templates')
+    mocks.db.$executeRaw.mockResolvedValueOnce(0)
+    await request(app).delete(url+'/'+item.id).expect(404)
+  })
+
+  it('binds verification to event-owned content and keeps the local mock binding unverified', async () => {
+    const url = '/api/admin/email/templates'
+    mocks.db.$executeRaw.mockResolvedValue(1)
+    const input = { id: 707310, eventKey: 'verification', name: '合成验证码', subject: '合成测试输入', body: '合成测试正文' }
+    const result = (await request(app).post(url).send(input).expect(200)).body.data
+    expect(result).toMatchObject({ id: input.id, eventKey: input.eventKey, subject: '【启创墨域】邮箱验证码', contentHash: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(result.body).toContain('{{code}}')
+    expect(result.body).not.toBe(input.body)
+    expect(result.verifiedAt).toBeUndefined()
+    expect(mocks.db.$executeRaw.mock.calls[0]).toContain('verification')
+    await request(app).post(url).send({ ...input, defaults: { code: '123456' } }).expect(400)
+    expect(mocks.db.$executeRaw).toHaveBeenCalledTimes(1)
+    mocks.db.$executeRaw.mockResolvedValueOnce(0)
+    expect((await request(app).post(url).send(input).expect(409)).body.error.code).toBe('EMAIL_TEMPLATE_EXISTS')
+  })
+
   it('uses the existing tester rule and Beijing date, and draws deterministically without replacement', () => {
     const filters = { role: 'user' as const, registeredSince: '2026-11-24', activeWithinDays: 10, tester: 'effective' as const }
     expect(emailCandidateWhere({ mode: 'filter', filters }, now)).toMatchObject({
@@ -91,9 +130,9 @@ describe('admin email audience and approval', () => {
       mode: 'manual', userIds: [allowed.id, allowed.id, retired.id, rebound.id, unverified.id, banned.id, 'missing'],
     }, { now })
     expect(preview).toMatchObject({
-      candidateCount: 6, eligibleCount: 1, recipientCount: 1,
-      exclusions: { unsubscribed: 1, no_permission: 1, unverified_email: 1, missing_user: 1, banned: 1 },
-      recipients: [{ userId: allowed.id, maskedEmail: 'a•••@chevoink.invalid', state: 'preview' }],
+      candidateCount: 6, eligibleCount: 2, recipientCount: 2,
+      exclusions: { unsubscribed: 1, unverified_email: 1, missing_user: 1, banned: 1 },
+      recipients: [{ userId: allowed.id, maskedEmail: 'a•••@chevoink.invalid', state: 'preview' }, { userId: rebound.id }],
     })
     expect(preview.template.sampleBody).toContain('allowed')
     expect(JSON.stringify(preview)).not.toContain(allowed.email)
@@ -108,7 +147,7 @@ describe('admin email audience and approval', () => {
     const selection = { mode: 'emails' as const, emails: [bound.email, bound.email, unverified.email, external, suppressed] }
     mocks.db.user.findMany.mockResolvedValue([bound, unverified])
     mocks.db.adminEmailPermission.findMany.mockImplementation(async query =>
-      query.where.suppression ? [{ email: suppressed, suppression: 'complained' }] : [permission(bound)])
+      query.where.email.in.includes(suppressed) ? [{ email: suppressed, suppression: 'complained' }] : [])
     mocks.db.adminEmailBatch.create.mockImplementation(async ({ data }) => ({
       ...data, state: 'preview', recipients: data.recipients.create.map(recipient => ({ ...recipient, state: 'preview', updatedAt: now })),
     }))
@@ -141,8 +180,8 @@ describe('admin email audience and approval', () => {
     }))
     mocks.db.adminEmailRecipient.findMany.mockImplementation(async ({ where }) => where.state === 'queued' ? rows : [])
     mocks.db.user.findFirst.mockImplementation(async ({ where }) => where.email.equals === addresses[2] ? { id: 'nowbound' } : null)
-    mocks.db.adminEmailPermission.findUnique.mockImplementation(async ({ where }) =>
-      where.purpose_email.email === addresses[1] ? { suppression: 'complained' } : null)
+    mocks.db.adminEmailPermission.findMany.mockImplementation(async ({ where }) =>
+      where.email.in.includes(addresses[1]) ? [{ email: addresses[1], suppression: 'complained' }] : [])
     mocks.db.adminEmailRecipient.updateMany.mockResolvedValue({ count: 1 })
     const provider = { send: vi.fn(mockAdminEmailProvider.send), status: vi.fn(mockAdminEmailProvider.status) }
     await processAdminEmailQueue({ ...mockAdminEmailDelivery, provider }, () => now)
@@ -160,12 +199,10 @@ describe('admin email audience and approval', () => {
     expect(where.OR).toEqual([{ lastActiveAt: { lte: cutoff } }, { lastActiveAt: null, createdAt: { lte: cutoff } }])
   })
 
-  it('freezes return incentive parameters and consults only the return campaign consent', async () => {
+  it('freezes return incentive parameters for a verified recipient with no preference row', async () => {
     const account = user('approved')
     const campaign = { maxCredits: 50, deadline: { mode: 'relative' as const, days: 3 }, workspacePath: 'studio' }
     mocks.db.user.findMany.mockResolvedValue([account])
-    mocks.db.adminEmailPermission.findMany.mockImplementation(async ({ where }) =>
-      where.purpose === 'creator_return' ? [permission(account)] : [])
     mocks.db.adminEmailBatch.create.mockImplementation(async ({ data }) => ({
       ...data, state: 'preview', recipients: data.recipients.create.map(row => ({ ...row, updatedAt: now })),
     }))
@@ -280,6 +317,25 @@ type TestRecipient = {
   batch: { purpose: string; templateHash: string; template: typeof mockEmailTemplate }
 }
 
+function mockQueueRows(rows: TestRecipient[]) {
+  mocks.db.adminEmailRecipient.findMany.mockImplementation(async ({ where }) => rows.filter(row =>
+    (typeof where.state === 'string' ? row.state === where.state : where.state.in.includes(row.state))
+    && (!where.nextCheckAt || (row.nextCheckAt && row.nextCheckAt <= where.nextCheckAt.lte)),
+  ).map(row => ({ ...row })))
+  mocks.db.adminEmailRecipient.updateMany.mockImplementation(async ({ where, data }) => {
+    const found = rows.filter(row =>
+      (!where.batchId || row.batchId === where.batchId)
+      && (!where.userId || row.userId === where.userId)
+      && (!where.attemptId || row.attemptId === where.attemptId)
+      && (!where.attemptedAt || (row.attemptedAt && row.attemptedAt < where.attemptedAt.lt))
+      && (!where.nextCheckAt || row.nextCheckAt?.getTime() === where.nextCheckAt.getTime())
+      && (typeof where.state === 'string' ? row.state === where.state : where.state.in.includes(row.state)),
+    )
+    for (const row of found) Object.assign(row, data)
+    return { count: found.length }
+  })
+}
+
 it('sends each claimed record at most once and reconciles mock receipts without replaying unknown outcomes', async () => {
   const accounts = ['mock-delivered', 'mock-deferred', 'mock-bounce', 'mock-unsubscribe', 'mock-complaint', 'mock-unknown',
     'mock-rejected', 'rebound', 'withdraw-before-claim', 'interrupted'].map(id => user(id))
@@ -302,22 +358,7 @@ it('sends each claimed record at most once and reconciles mock receipts without 
   })
   mocks.db.adminEmailPermission.findMany.mockImplementation(async ({ where }) =>
     allowed.filter(item => where.email.in.includes(item.email)))
-  mocks.db.adminEmailRecipient.findMany.mockImplementation(async ({ where }) => rows.filter(row =>
-    (typeof where.state === 'string' ? row.state === where.state : where.state.in.includes(row.state))
-    && (!where.nextCheckAt || (row.nextCheckAt && row.nextCheckAt <= where.nextCheckAt.lte)),
-  ).map(row => ({ ...row })))
-  mocks.db.adminEmailRecipient.updateMany.mockImplementation(async ({ where, data }) => {
-    const found = rows.filter(row =>
-      (!where.batchId || row.batchId === where.batchId)
-      && (!where.userId || row.userId === where.userId)
-      && (!where.attemptId || row.attemptId === where.attemptId)
-      && (!where.attemptedAt || (row.attemptedAt && row.attemptedAt < where.attemptedAt.lt))
-      && (!where.nextCheckAt || row.nextCheckAt?.getTime() === where.nextCheckAt.getTime())
-      && (typeof where.state === 'string' ? row.state === where.state : where.state.in.includes(row.state)),
-    )
-    for (const row of found) Object.assign(row, data)
-    return { count: found.length }
-  })
+  mockQueueRows(rows)
   const rebound = accounts.find(row => row.id === 'rebound')!
   rebound.email = 'new@chevoink.invalid'
   allowed.push(permission(rebound))
@@ -343,4 +384,66 @@ it('sends each claimed record at most once and reconciles mock receipts without 
   expect(rows[4]).toMatchObject({ state: 'delivered', reason: 'complained', nextCheckAt: null })
   expect(suppressionWrites()).toEqual(['hard_bounce', 'unsubscribed', 'complained'])
   expect(provider.send).toHaveBeenCalledTimes(7)
+})
+
+
+it('confirms one saved SES activity, dispatches its queued snapshot after removal, and reconciles its receipt', async () => {
+  const reader = user('activity-reader')
+  const custom = { id: 99111, name: '活动', subject: '本月活动', body: '<p>{{topic}}</p>', values: { topic: '读书会' } }
+  let listed = true
+  const from = 'activity@chevoink.invalid'
+  const selection = { mode: 'manual' as const, userIds: [reader.id] }
+  mocks.db.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+    sql.join('').includes('admin_email_templates') ? (listed ? [custom] : []) : [{ id: adminId }])
+  mocks.db.user.findMany.mockResolvedValue([reader])
+  mocks.db.user.findUnique.mockResolvedValue(reader)
+  mocks.db.adminEmailPermission.findMany.mockResolvedValue([])
+
+  const rows: TestRecipient[] = []
+  mockQueueRows(rows)
+  mocks.db.adminEmailBatch.create.mockImplementation(async ({ data }) => {
+    rows.push({ ...data.recipients.create[0], batchId: data.id, state: 'preview', updatedAt: now,
+      batch: { purpose: data.purpose, template: data.template, templateHash: data.templateHash } })
+    const batch = { ...data, state: 'preview', recipients: rows }
+    mocks.db.adminEmailBatch.findFirst.mockResolvedValue(batch)
+    mocks.db.adminEmailBatch.updateMany.mockImplementation(async ({ data: changes }) => {
+      Object.assign(batch, changes)
+      return { count: 1 }
+    })
+    return batch
+  })
+  const actions: string[] = []
+  const transport = vi.fn<typeof fetch>(async (_url, init) => {
+    const action = new Headers(init?.headers).get('X-TC-Action')!
+    actions.push(action)
+    let reply
+    if (action === 'GetEmailTemplate') {
+      reply = { TemplateStatus: 0, TemplateContent: { Html: Buffer.from(custom.body).toString('base64') } }
+    } else if (action === 'SendEmail') {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ Destination: [reader.email], FromEmailAddress: from,
+        Unsubscribe: '1', Template: { TemplateID: custom.id, TemplateData: JSON.stringify(custom.values) } })
+      reply = { MessageId: 'fixture-message' }
+    } else {
+      expect(action).toBe('GetSendEmailStatus')
+      reply = { EmailStatusList: [{ MessageId: 'fixture-message', FromEmailAddress: from, ToEmailAddress: reader.email,
+        SendStatus: 0, DeliverStatus: 1 }] }
+    }
+    return Response.json({ Response: { ...reply, RequestId: 'fixture-request' } })
+  })
+  const delivery = createTencentAdminEmailDelivery({ region: 'ap-hongkong', from, replyTo: from,
+    secretId: 'fixture', secretKey: 'fixture', allowedRecipients: new Set([reader.email]) }, transport)
+
+  const preview = await createEmailPreview(adminId, selection, { now, customTemplate: custom, delivery })
+  expect(preview.template.sampleBody).toBe('<p>读书会</p>')
+  await confirmEmailBatch(adminId, preview.id, preview.previewHash, null, now, delivery)
+  await confirmEmailBatch(adminId, preview.id, preview.previewHash, null, now, delivery)
+  expect(mocks.db.adminAuditLog.create).toHaveBeenCalledTimes(1)
+  listed = false
+  await expect(createEmailPreview(adminId, selection, { now, customTemplate: custom, delivery }))
+    .rejects.toMatchObject({ code: 'EMAIL_LIBRARY_CHANGED' })
+  await processAdminEmailQueue(delivery, () => now)
+  expect(rows[0]).toMatchObject({ state: 'accepted', providerRequestId: 'fixture-request', providerMessageId: 'fixture-message' })
+  await processAdminEmailQueue(delivery, () => new Date(+now + 5_000))
+  expect(rows[0].state).toBe('delivered')
+  expect(actions.filter(action => action === 'SendEmail')).toHaveLength(1)
 })

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, adminEmailPurposeSchema } from '../../shared/contracts/admin-email.js'
 import { DataAccessError, prisma } from './prisma.js'
-import { customMockRecipientKey, customMockAddressExclusion, emailCandidateSelect, excludeCandidate, normalizedEmail, permissionsFor } from './admin-email-audience.js'
+import { customMockRecipientKey, customMockAddressExclusion, emailCandidateSelect, excludeCandidate, normalizedEmail, candidateSuppressions } from './admin-email-audience.js'
 import { adminEmailTemplateHash, campaignDeadline, emailTemplateVariables, type AdminEmailTemplateSnapshot } from './admin-email-template.js'
 import { createRewardLink } from './admin-return-reward-link.js'
 import type { AdminEmailDelivery, AdminEmailProvider, AdminEmailStatusResult, AdminEmailSuppression } from './admin-email-provider.js'
@@ -20,7 +20,7 @@ const queuedEmailInclude = {
 type QueuedEmail = Prisma.AdminEmailRecipientGetPayload<{ include: typeof queuedEmailInclude }>
 
 async function lockRecipientAddress(tx: Prisma.TransactionClient, item: QueuedEmail) {
-  const key = `admin-email-suppression:${item.batch.purpose}:${item.email}`
+  const key = `admin-email-suppression:${ADMIN_RETURN_EMAIL_PURPOSE}:${item.email}`
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`
 }
 
@@ -50,15 +50,15 @@ async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, 
       WHERE purpose = ${item.batch.purpose} AND email = ${item.email} FOR SHARE
     `
     const user = await tx.user.findUnique({ where: { id: item.userId }, select: emailCandidateSelect })
-    const permissions = await permissionsFor(tx, user ? [user] : [], item.batch.purpose)
+    const permissions = await candidateSuppressions(tx, user ? [user] : [])
     const claimedAt = clock()
     const expired = template.campaign?.deadline.mode === 'fixed' && Date.parse(template.campaign.deadline.at) <= claimedAt.getTime()
     const blocked = expired ? 'campaign_expired' : item.batch.templateHash !== currentTemplateHash ? 'template_changed'
       : delivery.allowedRecipients && !delivery.allowedRecipients.has(item.email) ? 'outside_send_scope'
       : user && normalizedEmail(user.email) !== item.email ? 'email_changed'
       : delivery.mode === 'mock' && item.userId === customMockRecipientKey(item.email)
-        ? await customMockAddressExclusion(tx, item.email, item.batch.purpose)
-        : excludeCandidate(user ?? undefined, permissions, item.batch.purpose)
+        ? await customMockAddressExclusion(tx, item.email)
+        : excludeCandidate(user ?? undefined, permissions)
     if (blocked) {
       await tx.adminEmailRecipient.updateMany({ where: { ...key, state: 'queued' }, data: { state: 'skipped', reason: blocked } })
       return null
@@ -72,7 +72,7 @@ async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, 
 
   const result = await delivery.provider.send({
     attemptId, to: item.email, providerTemplateId: template.providerTemplateId, from: template.from,
-    replyTo: template.replyTo, subject: template.subject,
+    replyTo: template.replyTo, subject: template.subject, ...(template.customTemplate && { customTemplate: template.customTemplate }),
     variables: { ...emailTemplateVariables(template, item.nickname, attemptedAt), ...(rewardLink && { workspace_path: rewardLink.workspacePath }) },
   }).catch(() => ({ state: 'unknown', reason: 'provider_unknown' } as const))
 

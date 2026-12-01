@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ChangeEvent } from 'react'
 import { Eye, FilePlus2, FileUp, Mail, ChevronRight } from 'lucide-react'
-import { emailLibraryEntrySchema, emailVariables, type EmailLibraryEntry } from '../../../../shared/contracts/email-library'
+import { emailLibraryInputSchema, emailTemplateEvents, emailVariables, type EmailTemplateEvent, type EmailLibraryInput, type EmailLibraryEntry } from '../../../../shared/contracts/email-library'
 import { governanceLibrary, returnMail } from './email-composer'
 import approvedHtml from './creator-return.html?raw'
 const htmlEsc = (s: string) => s.replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]!))
@@ -74,37 +74,124 @@ function TemplateBodyField({ body, onChange }: { body: string; onChange: (body: 
   </div>
 }
 
-export function TemplateLibrary({ items, choose, save, error, loading }: {
-  items: EmailLibraryEntry[]; choose:(item:EmailLibraryEntry)=>void; save:(item:EmailLibraryEntry)=>Promise<void>; error?:string;loading:boolean
+type TemplateDraft = { id: string; name: string; subject: string; body: string; eventKey?: EmailTemplateEvent }
+const emptyDraft: TemplateDraft = { id: '', name: '', subject: '', body: '' }
+
+export function TemplateLibrary({ items, choose, save, sync, remove, mock, error, loading }: {
+  items: EmailLibraryEntry[]
+  choose: (item: EmailLibraryEntry) => void
+  save: (item: EmailLibraryInput, previousId?: number) => Promise<EmailLibraryEntry>
+  sync: (id: number) => Promise<EmailLibraryEntry>
+  remove: (id: number) => Promise<void>
+  mock: boolean
+  error?: string
+  loading: boolean
 }) {
-  const [edit,setEdit] = useState(false)
-  const [selected,setSelected] = useState<EmailLibraryEntry>(returnMail)
-  const [draft,setDraft] = useState({id:'',name:'',subject:'',body:''})
-  const [problem,setProblem] = useState('')
-  const [saving,setSaving] = useState(false)
+  const [selection, setSelection] = useState(returnMail.id)
+  const selected = items.find(entry => entry.id === selection) ?? returnMail
+  const [edit, setEdit] = useState<'new' | 'existing' | null>(null)
+  const [draft, setDraft] = useState<TemplateDraft>(emptyDraft)
+  const [problem, setProblem] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [values, setValues] = useState<Record<string, string>>({})
   const selectedGovernance = governanceLibrary.find(entry => entry.id === selected.id)
-  const sample = edit ? {...draft,id:Number(draft.id)} : selected
-  const [values,setValues] = useState<Record<string,string>>({})
-  async function persist() {
+  const custom = selected.id !== 0 && selected.id !== returnMail.id && !selectedGovernance && !selected.builtinVerification
+  const sample: EmailLibraryEntry = edit ? { ...draft, id: Number(draft.id) } : selected
+  const variables = emailVariables(sample.subject + '\n' + sample.body)
+  const eventKey = sample.eventKey
+  const eventAction = selected.eventKey && governanceLibrary.find(entry => entry.eventKey === selected.eventKey)
+  const governed = selectedGovernance ?? eventAction
+  function select(item: EmailLibraryEntry) {
+    setSelection(item.id)
+    setValues(item.defaults ?? {})
+    setDeleting(false)
     setProblem('')
-    const result = emailLibraryEntrySchema.safeParse(sample)
-    if (!result.success) { setProblem(result.error.issues[0]?.code==='custom' ? result.error.issues[0].message : '请填写有效的 SES 模板 ID、名称、邮件主题和正文。'); return }
-    setSaving(true)
-    try { await save(result.data); setSelected(result.data); setDraft({id:'',name:'',subject:'',body:''}); setEdit(false) }
-    catch (e) { setProblem(e instanceof Error ? e.message : '模板保存失败。') }
-    finally { setSaving(false) }
   }
+  function startEdit(existing: boolean) {
+    setEdit(existing ? 'existing' : 'new')
+    setDraft(existing ? { ...selected, id: String(selected.id) } : emptyDraft)
+    setValues(existing ? selected.defaults ?? {} : {})
+    setProblem('')
+    setDeleting(false)
+  }
+  async function persist() {
+    const source = sample
+    const defaults = Object.fromEntries(variables.filter(key => Object.prototype.hasOwnProperty.call(values, key) && values[key]).map(key => [key, values[key]]))
+    const input = { id: source.id, name: source.name,
+      ...(source.eventKey ? { eventKey: source.eventKey } : { subject: source.subject, ...(mock && { body: source.body }) }),
+      ...(Object.keys(defaults).length && !source.eventKey ? { defaults } : {}),
+    }
+    const parsed = emailLibraryInputSchema.safeParse(input)
+    if (!parsed.success) {
+      setProblem(parsed.error.issues[0]?.code === 'custom' ? parsed.error.issues[0].message : '请核对模板 ID、名称和邮件主题。')
+      return
+    }
+    setBusy(true)
+    setProblem('')
+    try {
+      const saved = await save(parsed.data, edit === 'existing' ? selected.id : undefined)
+      select(saved)
+      setEdit(null)
+    } catch (err) { setProblem(err instanceof Error ? err.message : '模板保存失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function synchronize() {
+    setBusy(true)
+    setProblem('')
+    try { select(await sync(selected.id)) }
+    catch (err) { setProblem(err instanceof Error ? err.message : '同步失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function confirmDelete() {
+    setBusy(true)
+    try { await remove(selected.id); select(returnMail) }
+    catch (err) { setProblem(err instanceof Error ? err.message : '模板删除失败。') }
+    finally { setBusy(false) }
+  }
+
   return <div className="mail-columns"><section className="mail-sheet">
-    <header className="mail-heading"><h2>{edit ? '添加模板' : '模板库'}</h2>{!edit && <button className="mail-secondary" onClick={()=>{setEdit(true);setValues({});setProblem('')}}><FilePlus2 size={16}/>添加模板</button>}</header>
+    <header className="mail-heading"><h2>{edit === 'new' ? '添加模板' : edit ? '编辑模板' : '模板库'}</h2>
+      {!edit && <button className="mail-secondary" disabled={busy} onClick={() => startEdit(false)}><FilePlus2 size={16}/>添加模板</button>}
+    </header>
     {error && <p role="alert">{error}</p>}{loading && <p role="status">正在读取模板…</p>}
-    {edit ? <div className="mail-fields">
-      <label>腾讯云 SES 模板 ID<input type="number" min="1" value={draft.id} onChange={e=>setDraft({...draft,id:e.target.value})}/></label>
-      <label>模板名称<input maxLength={80} value={draft.name} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
-      <label>邮件主题<input maxLength={150} value={draft.subject} onChange={e=>setDraft({...draft,subject:e.target.value})}/></label>
-      <TemplateBodyField body={draft.body} onChange={body => setDraft(old => ({ ...old, body }))}/>
-      <div className="mail-actions"><button className="mail-primary" disabled={saving} onClick={()=>void persist()}>保存模板</button><button className="mail-secondary" onClick={()=>{setEdit(false);setProblem('')}}>取消</button></div>
-    </div> : <><div className="mail-template-list">{items.map(t=><button key={t.id} aria-pressed={t.id===selected.id} onClick={()=>{setSelected(t);setValues({})}}><Mail size={18}/><span><b>{t.name}</b><small>{t.id ? 'SES · '+t.id : '内置模板'}</small></span><ChevronRight size={16}/></button>)}</div>
-    {selectedGovernance ? <div className="space-y-3"><p className="text-sm text-[var(--text-secondary)]">对应决定记录后，系统向当事人发送此通知。</p><a className="mail-primary" href={selectedGovernance.to}>{selectedGovernance.action}</a></div> : <button className="mail-primary" onClick={()=>choose(selected)}>使用此模板</button>}</>}
+    {edit ? <fieldset className="mail-fields" disabled={busy}>
+      <label>用途<select value={draft.eventKey ?? ''} onChange={e => setDraft({ ...draft, eventKey: e.target.value as EmailTemplateEvent || undefined })}>
+        <option value="" disabled={edit === 'existing' && !!selected.eventKey}>活动通知</option>
+        {Object.entries(emailTemplateEvents).map(([key, label]) => <option key={key} value={key}
+          disabled={edit === 'existing' && !selected.eventKey}>{label}</option>)}
+      </select></label>
+      <label>腾讯云 SES 模板 ID<input type="number" min="1" value={draft.id} onChange={e => setDraft({ ...draft, id: e.target.value })}/></label>
+      <label>模板名称<input maxLength={80} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })}/></label>
+      {!draft.eventKey && <label>邮件主题<input maxLength={150} value={draft.subject} onChange={e => setDraft({ ...draft, subject: e.target.value })}/></label>}
+      {mock && !draft.eventKey ? <TemplateBodyField body={draft.body} onChange={body => setDraft(old => ({ ...old, body }))}/>
+        : <p className="text-sm">保存时从对应通道读取审核正文及变量。</p>}
+      {draft.eventKey && <p>此模板将用于后续「{emailTemplateEvents[draft.eventKey]}」事件通知。</p>}
+      <div className="mail-actions"><button className="mail-primary" onClick={() => void persist()}>保存模板</button>
+        <button className="mail-secondary" onClick={() => { setEdit(null); select(selected) }}>取消</button></div>
+    </fieldset> : <><div className="mail-template-list">{items.map(t => <button key={t.id} disabled={busy} aria-pressed={t.id === selected.id}
+      onClick={() => select(t)}><Mail size={18}/><span><b>{t.name}</b><small>{t.id ? 'SES · '+t.id : '内置模板'}</small></span><ChevronRight size={16}/></button>)}</div>
+      <p className="text-sm">{selectedGovernance ? '治理通知' : eventKey ? emailTemplateEvents[eventKey] : '活动通知'}
+        {custom && (selected.verifiedAt ? ' · 上次审核通过 '+new Date(selected.verifiedAt).toLocaleString('zh-CN') : mock ? ' · 模拟模板' : ' · 尚无 SES 校验记录')}{selected.from && ' · '+selected.from}</p>
+      <div className="mail-actions">
+        {governed ? <a className="mail-primary" href={governed.to}>{governed.action}</a>
+          : selected.eventKey === 'verification' ? <span>由邮箱验证请求触发</span> : <button className="mail-primary" disabled={busy} onClick={() => choose(selected)}>使用此模板</button>}
+        {custom && <><button className="mail-secondary" disabled={busy} onClick={() => startEdit(true)}>编辑模板</button>
+          {(!mock || selected.eventKey) && <button className="mail-secondary" disabled={busy} onClick={() => void synchronize()}>重新同步 SES</button>}
+          <button className="mail-secondary" disabled={busy} onClick={() => setDeleting(true)}>删除条目</button></>}
+      </div>
+      {deleting && <div role="group" aria-label="确认删除模板"><p>从墨域模板库移除「{selected.name}」。已排队邮件和历史记录保留，腾讯云模板继续存在。{eventKey && '后续事件将使用原内置模板。'}</p>
+        <button className="mail-secondary" disabled={busy} onClick={() => void confirmDelete()}>确认删除</button>
+        <button className="mail-secondary" disabled={busy} onClick={() => setDeleting(false)}>取消删除</button></div>}
+    </>}
     {problem && <p role="alert">{problem}</p>}</section>
-    <section className="mail-library-proof">{emailVariables(sample.subject+'\n'+sample.body).length>0 && <details className="mail-sheet"><summary>填写变量预览</summary><div className="mail-fields">{emailVariables(sample.subject+'\n'+sample.body).map(k=><label key={k}>{k}<input value={Object.prototype.hasOwnProperty.call(values,k)?values[k]:''} onChange={e=>setValues({...values,[k]:e.target.value})}/></label>)}</div></details>}<MailProof template={sample} values={values}/></section></div>
+    <section className="mail-library-proof">{variables.length > 0 && <details className="mail-sheet">
+      <summary>{edit && !eventKey ? '变量默认值' : '填写变量预览'}</summary><div className="mail-fields">
+        {variables.map(key => <label key={key}>{key}<input maxLength={2000} value={Object.prototype.hasOwnProperty.call(values,key) ? values[key] : ''}
+          onChange={e => setValues({ ...values, [key]: e.target.value })}/></label>)}
+      </div></details>}{sample.builtinVerification
+        ? <div className="mail-sheet"><h2>{sample.subject}</h2><p>正文由腾讯云 SES 的模板 {sample.id} 提供。</p></div>
+        : <MailProof template={sample} values={values}/>}</section></div>
 }

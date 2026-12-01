@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto'
 import { Prisma } from '@prisma/client'
-import { ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, type AdminEmailCandidate, type AdminEmailExclusion, type AdminEmailSelection } from '../../shared/contracts/admin-email.js'
+import { adminEmailPurposeSchema, type AdminEmailCandidate, type AdminEmailExclusion, type AdminEmailSelection } from '../../shared/contracts/admin-email.js'
 import { effectiveTesterWhere } from './tester-entitlement.js'
 
 const day = 24 * 60 * 60 * 1000
@@ -10,13 +10,7 @@ export const emailCandidateSelect = {
   id: true, nickname: true, email: true, emailVerifiedAt: true, bannedAt: true, lastActiveAt: true,
 } satisfies Prisma.UserSelect
 export type EmailCandidate = Prisma.UserGetPayload<{ select: typeof emailCandidateSelect }>
-type EmailPermission = {
-  userId: string | null
-  email: string
-  consentedAt: Date | null
-  source: string | null
-  suppression: 'unsubscribed' | 'hard_bounce' | 'complained' | null
-}
+type Suppression = 'unsubscribed' | 'hard_bounce' | 'complained'
 
 export function emailCandidateWhere(selection: AdminEmailSelection, now: Date): Prisma.UserWhereInput {
   if (selection.mode === 'manual') return { id: { in: selection.userIds } }
@@ -62,12 +56,12 @@ export function customMockRecipientKey(email: string) {
   return 'mock-address:' + createHash('sha256').update(email).digest('hex').slice(0, 48)
 }
 
-export async function customMockAddressExclusion(db: Prisma.TransactionClient, email: string, purpose: string) {
-  const [boundUser, permission] = await Promise.all([
+export async function customMockAddressExclusion(db: Prisma.TransactionClient, email: string) {
+  const [boundUser, suppressed] = await Promise.all([
     db.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true } }),
-    db.adminEmailPermission.findUnique({ where: { purpose_email: { purpose, email } }, select: { suppression: true } }),
+    emailSuppressions(db, [email]),
   ])
-  return boundUser ? 'email_changed' : permission?.suppression ?? null
+  return boundUser ? 'email_changed' : suppressed.get(email) ?? null
 }
 
 export function normalizedEmail(value: string | null) {
@@ -80,41 +74,39 @@ export function maskedEmail(email: string | null) {
   return at > 0 ? `${email[0]}•••${email.slice(at)}` : '•••'
 }
 
-export async function permissionsFor(db: Prisma.TransactionClient, candidates: EmailCandidate[], purpose: string = ADMIN_EMAIL_PURPOSE) {
-  const emails = [...new Set(candidates.flatMap(candidate => {
-    const email = normalizedEmail(candidate.email)
-    return email ? [email] : []
-  }))]
-  const permissions = await db.adminEmailPermission.findMany({
-    where: { purpose, email: { in: emails } },
-    select: { email: true, userId: true, consentedAt: true, source: true, suppression: true },
+// Older SES receipts store opt-outs under the individual campaign purpose.
+export async function emailSuppressions(db: Pick<Prisma.TransactionClient, 'adminEmailPermission'>, emails: string[]) {
+  const rows = await db.adminEmailPermission.findMany({
+    where: { email: { in: emails }, OR: [
+      { purpose: { in: adminEmailPurposeSchema.options }, suppression: 'unsubscribed' },
+      { suppression: { in: ['hard_bounce', 'complained'] } },
+    ] },
+    select: { email: true, suppression: true },
   })
-  return new Map(permissions.map(permission => [permission.email, permission]))
+  const result = new Map<string, Suppression>()
+  for (const { email, suppression } of rows) {
+    if (suppression && (!result.has(email) || suppression === 'complained' || (suppression === 'hard_bounce' && result.get(email) === 'unsubscribed'))) {
+      result.set(email, suppression)
+    }
+  }
+  return result
 }
 
-export function excludeCandidate(
-  candidate: EmailCandidate | undefined, permissions: Map<string, EmailPermission>, purpose: string,
-): AdminEmailExclusion | null {
+export function candidateSuppressions(db: Prisma.TransactionClient, candidates: EmailCandidate[]) {
+  return emailSuppressions(db, candidates.flatMap(candidate => normalizedEmail(candidate.email) ?? []))
+}
+
+export function excludeCandidate(candidate: EmailCandidate | undefined, suppressed: Map<string, Suppression>): AdminEmailExclusion | null {
   if (!candidate) return 'missing_user'
   if (candidate.bannedAt) return 'banned'
   const email = normalizedEmail(candidate.email)
   if (!candidate.emailVerifiedAt || !email || !/^[^\s<>@,]+@[^\s<>@,]+\.[^\s<>@,]+$/.test(email)) return 'unverified_email'
-  const permission = permissions.get(email)
-  if (permission?.suppression) return permission.suppression
-  if (purpose === ADMIN_RETURN_EMAIL_PURPOSE) return null
-  if (!permission?.consentedAt || !permission.source || permission.userId !== candidate.id || permission.consentedAt < candidate.emailVerifiedAt) {
-    return 'no_permission'
-  }
-  return null
+  return suppressed.get(email) ?? null
 }
 
-export function presentCandidate(
-  candidate: EmailCandidate, permissions: Map<string, EmailPermission>, purpose: string,
-): AdminEmailCandidate {
-  return {
-    id: candidate.id, nickname: candidate.nickname, maskedEmail: maskedEmail(normalizedEmail(candidate.email)),
-    exclusion: excludeCandidate(candidate, permissions, purpose),
-  }
+export function presentCandidate(candidate: EmailCandidate, suppressed: Map<string, Suppression>): AdminEmailCandidate {
+  return { id: candidate.id, nickname: candidate.nickname, maskedEmail: maskedEmail(normalizedEmail(candidate.email)),
+    exclusion: excludeCandidate(candidate, suppressed) }
 }
 
 export function sampleEmailCandidates<T extends Pick<EmailCandidate, 'id' | 'lastActiveAt'>>(

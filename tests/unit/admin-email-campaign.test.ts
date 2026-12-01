@@ -38,6 +38,6 @@ describe('directed campaign and custom templates', () => {
     const config = { region: 'ap-hongkong', secretId: 'unused', secretKey: 'unused', templateId: 1, from: 'x@example.test', replyTo: 'y@example.test', allowedRecipients: new Set<string>() }
     const delivery = createTencentAdminEmailDelivery(config, () => { throw Error('unexpected network call') })
     await expect(delivery.loadTemplate(relative)).rejects.toMatchObject({ code: 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE' })
-    await expect(delivery.loadTemplate(undefined, custom)).rejects.toMatchObject({ code: 'CAMPAIGN_MOCK_ONLY' })
+    await expect(delivery.loadTemplate(undefined, { ...custom, id: config.templateId })).rejects.toMatchObject({ code: 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE' })
   })
 })

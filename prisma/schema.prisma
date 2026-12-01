@@ -3857,6 +3857,8 @@ model AdminEmailTemplate {
   name      String
   subject   String
   body      String
+  eventKey String? @unique @map("event_key")
+  librarySettings Json? @map("library_settings")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("admin_email_templates")
@@ -3978,6 +3980,7 @@ model AgentSafetyPolicy {
 
 /// Transactional notice outbox; attempts of uncertain outcome are never redispatched.
 model GovernanceMail {
+  templateSnapshot Json? @map("template_snapshot")
   id          String   @id @default(cuid())
   eventId     String
   userId      String

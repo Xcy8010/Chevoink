@@ -58,6 +58,9 @@ export const governanceMigrations = [
   ['20261128120040_yunshu_request_links', 'deaa15cce02085a4dc17d2e1d0da86d2f3ec830b3d328466e0bab650feb2ff8e'],
 ]
 const governanceCandidateSchema = 'a5bf90a4cce94a9cf2e0d0098e2d75e93d79919d7bd96c96190988c7963a29ca'
+export const emailTemplateSettingsMigrationName = '20261202010000_email_template_settings'
+export const emailTemplateSettingsChecksum = 'b5063bb940fc34b77eb013000ff5c88a15433b2b69c8a7c7fe8c13dd2c9219f2'
+const emailTemplateSettingsSchema = 'f93de80e06ae4cd5f6c92fbcd112030615830dcc1dc22c7ea125b1ff783ee9da'
 export const nextPromptMigrationName = '20261129032000_agent_next_prompt_supplement'
 export const nextPromptMigrationChecksum = 'ac9d555653350c0e2e71382e3002f3e5a193dad33aad7c839ee753bd608823be'
 const nextPromptCandidateSchema = '3ccd5bb7e840bc6509a8f500f2f8d5e5ade473d0f1062f388a5728a04c151c0c'
@@ -89,6 +92,7 @@ reviewed.set(deviceSessionsMigrationName, deviceSessionsMigrationChecksum)
 reviewed.set(directedEmailPlan, createHash('sha256').update(JSON.stringify(directedEmailMigrations)).digest('hex'))
 reviewed.set(verifiedCreditMigrationName, verifiedCreditMigrationChecksum)
 reviewed.set(governancePlan, createHash('sha256').update(JSON.stringify(governanceMigrations)).digest('hex'))
+reviewed.set(emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum)
 reviewed.set(nextPromptMigrationName, nextPromptMigrationChecksum)
 reviewed.set(storyProfilesMigrationName, storyProfilesMigrationChecksum)
 const fullHistoryPlans = new Set([adminExperiencePlan, appReleaseRetentionMigrationName, announcementReadsMigrationName, userNotificationsMigrationName, emailAccountMigrationName, agentPersonalizationMigrationName, personalizationRulesMigrationName, personalizationRuleTextsMigrationName, storyProfilesMigrationName, deviceSessionsMigrationName])
@@ -97,6 +101,7 @@ fullHistoryPlans.add(directedEmailPlan)
 fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
 fullHistoryPlans.add(nextPromptMigrationName)
+fullHistoryPlans.add(emailTemplateSettingsMigrationName)
 const newIndex = 'quality_findings_report_source_signal_span_key'
 const oldDeclaration = '@@unique([reportId, source, signal, evidenceHash])'
 const newDeclaration = '@@unique([reportId, source, signal, startOffset, endOffset, evidenceHash], map: "quality_findings_report_source_signal_span_key")'
@@ -119,6 +124,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const emailSettingsTarget = `${emailTemplateSettingsMigrationName}/migration.sql`
+  if (digest(previous.replaceAll('\r\n', '\n')) === nextPromptCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === emailTemplateSettingsSchema
+    && !oldFiles.some(([name]) => name === emailSettingsTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== emailSettingsTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === emailSettingsTarget)?.[1] === emailTemplateSettingsChecksum) return emailTemplateSettingsMigrationName
   const nextPromptTarget = `${nextPromptMigrationName}/migration.sql`
   if (digest(previous.replaceAll('\r\n', '\n')) === governanceCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === nextPromptCandidateSchema
@@ -1360,6 +1371,25 @@ async function main() {
       if (before && (before.migration !== plan || before.checksum !== reviewed.get(plan) || before.phase !== 'before')) throw Error('Migration preflight receipt mismatch')
       if (before) assertDatabaseIdentity(database, before.database)
       assertMigrationState(rows, checksums, phase, before?.migrations, plan)
+      if (plan === emailTemplateSettingsMigrationName) {
+        const columns = await tx.$queryRawUnsafe(`SELECT table_name, column_name, data_type, is_nullable, column_default
+          FROM information_schema.columns WHERE table_schema = current_schema() AND
+          ((table_name = 'admin_email_templates' AND column_name IN ('library_settings','event_key'))
+          OR (table_name = 'governance_mail' AND column_name = 'template_snapshot'))
+          ORDER BY table_name, column_name`)
+        const indexes = await tx.$queryRawUnsafe(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
+          AND tablename = 'admin_email_templates' AND indexname = 'admin_email_templates_event_key_key'`)
+        const expected = phase === 'before' ? [] : [
+          ['admin_email_templates', 'event_key', 'text'], ['admin_email_templates', 'library_settings', 'jsonb'], ['governance_mail', 'template_snapshot', 'jsonb'],
+        ]
+        if (columns.length !== expected.length || columns.some((row, i) => row.table_name !== expected[i][0] ||
+          row.column_name !== expected[i][1] || row.data_type !== expected[i][2] || row.is_nullable !== 'YES' || row.column_default !== null)
+          || (phase === 'before' ? indexes.length !== 0 : indexes.length !== 1 ||
+            !/^CREATE UNIQUE INDEX admin_email_templates_event_key_key ON \S+\.admin_email_templates USING btree \(event_key\)$/.test(indexes[0].indexdef))) {
+          throw Error('Email template settings do not match the reviewed migration')
+        }
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, columns, indexes }
+      }
       if (plan === nextPromptMigrationName) {
         const catalog = await tx.$queryRawUnsafe(`SELECT c.relkind::text AS kind,
           pg_catalog.format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS required,

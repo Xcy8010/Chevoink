@@ -8,7 +8,7 @@ import appealHtml from '../../../../api/templates/governance/chevoink-appeal-res
 
 const systemTemplate = (kind: keyof typeof governanceMailTemplates, body: string, to: string, action: string) => {
   const { id, name, subject } = governanceMailTemplates[kind]
-  return { id, name, subject, body, to, action }
+  return { id, name, subject, body, to, action, eventKey: kind }
 }
 export const governanceLibrary = [
   systemTemplate('warning', warningHtml, '/admin/governance/safety', '前往安全复核'),

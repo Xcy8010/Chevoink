@@ -9,7 +9,7 @@ import {
 import { DataAccessError, prisma } from './prisma.js'
 import {
   emailCandidateSelect, matchingEmailCandidates, customMockRecipientKey, customMockAddressExclusion, EMAIL_CANDIDATE_LIMIT, excludeCandidate,
-  maskedEmail, normalizedEmail, permissionsFor, presentCandidate, sampleEmailCandidates,
+  maskedEmail, normalizedEmail, emailSuppressions, candidateSuppressions, presentCandidate, sampleEmailCandidates,
 } from './admin-email-audience.js'
 import { adminEmailTemplateHash, emailTemplateVariables, substituteEmailVariables, type AdminEmailTemplateSnapshot } from './admin-email-template.js'
 import { mockAdminEmailDelivery, type AdminEmailDelivery } from './admin-email-provider.js'
@@ -75,7 +75,7 @@ async function lockEmailAdmin(tx: Prisma.TransactionClient, adminId: string) {
   if (!actor.length) throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '定向邮件仅限超级管理员。')
 }
 
-export async function listEmailCandidates(search: string, page: number, delivery = mockAdminEmailDelivery, purpose: string = ADMIN_EMAIL_PURPOSE) {
+export async function listEmailCandidates(search: string, page: number, delivery = mockAdminEmailDelivery, _purpose?: string) {
   const pageSize = 20
   const where: Prisma.UserWhereInput = search ? { OR: [
     { id: { contains: search, mode: 'insensitive' } },
@@ -86,9 +86,9 @@ export async function listEmailCandidates(search: string, page: number, delivery
     where, select: emailCandidateSelect, orderBy: { id: 'asc' }, skip: (page - 1) * pageSize, take: pageSize + 1,
   })
   const candidates = users.slice(0, pageSize)
-  const permissions = await permissionsFor(prisma, candidates, purpose)
+  const permissions = await candidateSuppressions(prisma, candidates)
   const items = candidates.map(candidate => {
-    const view = presentCandidate(candidate, permissions, purpose)
+    const view = presentCandidate(candidate, permissions)
     if (!view.exclusion && delivery.allowedRecipients && !delivery.allowedRecipients.has(normalizedEmail(candidate.email) ?? '')) {
       view.exclusion = 'outside_send_scope'
     }
@@ -112,12 +112,12 @@ export async function getEmailBatch(adminId: string, batchId: string, mode: Admi
 
 type AudienceDelivery = Pick<AdminEmailDelivery, 'mode' | 'allowedRecipients'>
 
-async function previewAudience(tx: Prisma.TransactionClient, selection: AdminEmailSelection, now: Date, purpose: string, delivery: AudienceDelivery) {
+async function previewAudience(tx: Prisma.TransactionClient, selection: AdminEmailSelection, now: Date, delivery: AudienceDelivery) {
   const users = await matchingEmailCandidates(tx, selection, now)
   if (users.length > EMAIL_CANDIDATE_LIMIT) {
     throw new DataAccessError(409, 'EMAIL_CANDIDATE_LIMIT', '候选范围超过 10000 个账号，请缩小筛选条件。')
   }
-  const permissions = await permissionsFor(tx, users, purpose)
+  const permissions = await candidateSuppressions(tx, users)
   const userById = new Map(users.map(user => [user.id, user]))
   const candidateIds = selection.mode === 'manual' ? [...new Set(selection.userIds)] : users.map(user => user.id)
   const candidates: AdminEmailCandidate[] = []
@@ -129,7 +129,7 @@ async function previewAudience(tx: Prisma.TransactionClient, selection: AdminEma
   const seenEmail = new Set<string>()
   const eligible = candidateIds.flatMap(id => {
     const user = userById.get(id)
-    let exclusion = excludeCandidate(user, permissions, purpose)
+    let exclusion = excludeCandidate(user, permissions)
     const email = normalizedEmail(user?.email ?? null)
     if (!exclusion && email) {
       if (delivery.allowedRecipients && !delivery.allowedRecipients.has(email)) exclusion = 'outside_send_scope'
@@ -145,11 +145,7 @@ async function previewAudience(tx: Prisma.TransactionClient, selection: AdminEma
     const userByEmail = new Map(users.map(user => [normalizedEmail(user.email), user]))
     const supplied = selection.emails.map(email => email.trim().toLowerCase())
     const missing = [...new Set(supplied)].filter(email => !userByEmail.has(email))
-    const suppressed = missing.length && delivery.mode === 'mock' ? await tx.adminEmailPermission.findMany({
-      where: { purpose, email: { in: missing }, suppression: { not: null } },
-      select: { email: true, suppression: true },
-    }) : []
-    const suppression = new Map(suppressed.map(item => [item.email, item.suppression]))
+    const suppression = missing.length && delivery.mode === 'mock' ? await emailSuppressions(tx, missing) : new Map()
     const seenInput = new Set<string>()
     for (const email of supplied) {
       const user = userByEmail.get(email)
@@ -179,7 +175,7 @@ export async function listEmailPreviewCandidates(
     if (!batch) throw new DataAccessError(404, 'EMAIL_BATCH_NOT_FOUND', '找不到此邮件预览。')
     // Candidate rows extend the existing sampling audit metadata without changing older batch payloads.
     const snapshot = (batch.sampling as { candidates?: AdminEmailCandidate[] } | null)?.candidates
-    const candidates = snapshot ?? (await previewAudience(tx, batch.selection as AdminEmailSelection, batch.createdAt, batch.purpose, delivery)).candidates
+    const candidates = snapshot ?? (await previewAudience(tx, batch.selection as AdminEmailSelection, batch.createdAt, delivery)).candidates
     const selected = new Set(batch.recipients.map(recipient => recipient.userId))
     const pageSize = 25
     const offset = (page - 1) * pageSize
@@ -190,6 +186,15 @@ export async function listEmailPreviewCandidates(
       })),
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+async function checkLibraryTemplate(tx: Prisma.TransactionClient, custom: AdminCustomEmailTemplate) {
+  const [entry] = await tx.$queryRaw<Array<Pick<AdminCustomEmailTemplate, 'name' | 'subject' | 'body'>>>`
+    SELECT name, subject, body FROM admin_email_templates WHERE id = ${custom.id} AND event_key IS NULL
+  `
+  if (!entry || entry.name !== custom.name || entry.subject !== custom.subject || entry.body !== custom.body) {
+    throw new DataAccessError(409, 'EMAIL_LIBRARY_CHANGED', '活动模板已移除或更新，请重新选择并预览。')
+  }
 }
 
 export async function createEmailPreview(
@@ -204,6 +209,7 @@ export async function createEmailPreview(
   const templateHash = adminEmailTemplateHash(template)
   const savePreview = () => prisma.$transaction(async tx => {
     await lockEmailAdmin(tx, adminId)
+    if (customTemplate && delivery.mode === 'tencent') await checkLibraryTemplate(tx, customTemplate)
     const id = randomUUID()
     if (replaces) {
       const replaced = await tx.adminEmailBatch.updateMany({
@@ -212,7 +218,7 @@ export async function createEmailPreview(
       })
       if (!replaced.count) throw previewChanged()
     }
-    const { candidates, eligible, exclusions } = await previewAudience(tx, selection, now, purpose, delivery)
+    const { candidates, eligible, exclusions } = await previewAudience(tx, selection, now, delivery)
 
     let blocker: AdminEmailBatchDetail['blocker'] = null
     if (!eligible.length) blocker = 'empty'
@@ -270,6 +276,7 @@ export async function confirmEmailBatch(
     const batch = await batchFor(tx, adminId, batchId, delivery.mode)
     if (batch.previewHash !== previewHash || batch.replacedById) throw previewChanged()
     if (batch.confirmedAt) return presentBatch(batch)
+    if (delivery.mode === 'tencent' && savedTemplate?.customTemplate) await checkLibraryTemplate(tx, savedTemplate.customTemplate)
     if (batch.blocker || !batch.recipients.length) {
       throw new DataAccessError(409, 'EMAIL_BATCH_INELIGIBLE', '此预览无法发送，请调整收件范围。')
     }
@@ -288,15 +295,15 @@ export async function confirmEmailBatch(
     const users = await tx.user.findMany({
       where: { id: { in: batch.recipients.map(recipient => recipient.userId) } }, select: emailCandidateSelect,
     })
-    const permissions = await permissionsFor(tx, users, batch.purpose)
+    const permissions = await candidateSuppressions(tx, users)
     const userById = new Map(users.map(user => [user.id, user]))
     for (const recipient of batch.recipients) {
       if (batch.mode === 'mock' && recipient.userId === customMockRecipientKey(recipient.email)) {
-        if (await customMockAddressExclusion(tx, recipient.email, batch.purpose)) throw previewChanged()
+        if (await customMockAddressExclusion(tx, recipient.email)) throw previewChanged()
         continue
       }
       const user = userById.get(recipient.userId)
-      if (!user || normalizedEmail(user.email) !== recipient.email || excludeCandidate(user, permissions, batch.purpose)
+      if (!user || normalizedEmail(user.email) !== recipient.email || excludeCandidate(user, permissions)
         || (delivery.allowedRecipients && !delivery.allowedRecipients.has(recipient.email))) throw previewChanged()
     }
 

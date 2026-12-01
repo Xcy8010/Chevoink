@@ -266,3 +266,66 @@ it('previews the three original governance templates and keeps their variables, 
   for (const item of cases) expect(ids).not.toContain(item.id)
   expect(mocks.request.mock.calls.every(([, options]) => !options?.method || options.method==='GET')).toBe(true)
 })
+
+it('syncs production content, updates a saved template and confirms removal of its local reference', async () => {
+  const original = mocks.request.getMockImplementation()!
+  const id = 710007
+  let items = [{ id, name: '活动邀请', subject: '邀请', body: '你好 {{reader}}', verifiedAt: '2026-11-01T00:00:00Z' }]
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === endpoint+'/settings') return { mode: 'tencent' }
+    if (path === endpoint+'/templates') return { items }
+    if (path === endpoint+'/templates/'+id+'/sync') {
+      expect(init?.method).toBe('POST')
+      items = [{ ...items[0], body: '最新正文 {{reader}}' }]
+      return items[0]
+    }
+    if (path === endpoint+'/templates/'+id) {
+      if (init?.method === 'DELETE') { items = []; return { id } }
+      const updated = JSON.parse(init!.body as string)
+      expect(updated).not.toHaveProperty('body')
+      items = [{ ...items[0], ...updated, body: '最新正文 {{reader}}' }]
+      return items[0]
+    }
+    return original(path, init)
+  })
+  mount('/admin/email?tab=library')
+  fireEvent.click(await screen.findByRole('button', { name: /活动邀请.*710007/ }))
+  fireEvent.click(screen.getByRole('button', { name: '重新同步 SES' }))
+  await waitFor(() => expect(screen.getByTitle('邮件正文预览').getAttribute('srcdoc')).toContain('最新正文'))
+  fireEvent.click(screen.getByRole('button', { name: '编辑模板' }))
+  expect(screen.queryByLabelText('模板正文')).toBeNull()
+  fireEvent.change(screen.getByLabelText('模板名称'), { target: { value: '更新邀请' } })
+  fireEvent.change(screen.getByLabelText('reader'), { target: { value: '创作者' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存模板' }))
+  await screen.findByRole('button', { name: /更新邀请.*710007/ })
+  expect(items[0]).toMatchObject({ defaults: { reader: '创作者' } })
+  fireEvent.click(screen.getByRole('button', { name: '删除条目' }))
+  expect(mocks.request.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /更新邀请.*710007/ })).toBeNull())
+  expect(mocks.request.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1)
+})
+
+it('keeps saved verification and governance bindings in their event workflows', async () => {
+  const original = mocks.request.getMockImplementation()!
+  const items = [
+    { id: 710001, name: '验证模板', subject: '邮箱验证码', body: '{{code}}', eventKey: 'verification' },
+    { id: 710002, name: '新提醒', subject: '账号提醒', body: '{{reason}}', eventKey: 'warning' },
+  ]
+  const verification = { id: 710003, name: '邮箱验证码（内置）', subject: '邮箱验证码', body: '', from: 'verification@example.test',
+    eventKey: 'verification', builtinVerification: true }
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => path === endpoint+'/templates' ? {items, verification} : original(path, init))
+  mount('/admin/email?tab=library')
+  fireEvent.click(await screen.findByRole('button', {name: /邮箱验证码（内置）.*710003/}))
+  expect(screen.getByText(/正文由腾讯云 SES 的模板 710003 提供/)).toBeTruthy()
+  expect(screen.queryByTitle('邮件正文预览')).toBeNull()
+  expect(screen.queryByRole('button', {name:'编辑模板'})).toBeNull()
+  fireEvent.click(await screen.findByRole('button', {name: /验证模板.*710001/}))
+  expect(screen.getByText('由邮箱验证请求触发')).toBeTruthy()
+  expect(screen.queryByRole('button', {name: '使用此模板'})).toBeNull()
+  fireEvent.click(screen.getByRole('button', {name: /新提醒.*710002/}))
+  expect(screen.getByRole('link', {name: '前往安全复核'})).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '编写邮件' }))
+  const menu = screen.getByLabelText('选择模板') as HTMLSelectElement
+  for (const item of items) expect(Array.from(menu.options, option => Number(option.value))).not.toContain(item.id)
+})

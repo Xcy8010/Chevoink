@@ -1,13 +1,17 @@
+import { decodeTemplate, readApprovedSesContent, readApprovedSesTemplate, templateUnavailable } from './tencent-ses-template.js'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { parseHTML } from 'linkedom'
-import { ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, ADMIN_EMAIL_TEMPLATE } from '../../shared/contracts/admin-email.js'
+import { emailVariables } from '../../shared/contracts/email-library.js'
+import { isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
+import { ADMIN_CUSTOM_EMAIL_PURPOSE, ADMIN_RETURN_TEMPLATE_ID, ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, ADMIN_EMAIL_TEMPLATE } from '../../shared/contracts/admin-email.js'
 import type { AdminEmailDelivery } from './admin-email-provider.js'
-import { returnEmailTemplate } from './admin-email-template.js'
+import { customEmailTemplate, returnEmailTemplate } from './admin-email-template.js'
 import { DataAccessError } from './prisma.js'
 import { requestTencentSes, TENCENT_SES_TIMEOUT_MS, type TencentSesCredentials } from './tencent-ses-client.js'
 
 export type DirectedSesConfig = TencentSesCredentials & {
+  verificationTemplateId?: number
   templateId?: number
   returnTemplateId?: number
   from: string
@@ -20,10 +24,6 @@ const apiReply = z.object({
   RequestId: providerId.optional(),
   MessageId: messageId.optional(),
   Error: z.object({ Code: z.string() }).optional(),
-})
-const templateReply = z.object({
-  TemplateStatus: z.literal(0),
-  TemplateContent: z.object({ Text: z.string().max(131_072).nullish(), Html: z.string().max(131_072).nullish() }),
 })
 const statusReply = z.object({
   EmailStatusList: z.array(z.object({
@@ -48,24 +48,12 @@ const rejectedApiErrors = new Set([
 ])
 const rejectedSendStatuses = new Set([1006, 1007, 1008, 1010, 1011, 3007, 3008, 3009, 3010, 3014, 3020, 3024, 3030, 3033])
 const statusUnavailable = () => new Error('Directed email SES status is not confirmed.')
-const templateUnavailable = (changed = false) => new DataAccessError(
-  changed ? 409 : 503, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '无法核对已审核的定向邮件模板，请检查香港 SES 模板及其参数。',
-)
 const claimHref = 'https://chevoink.chevolink.com/{{workspace_path}}'
 const returnVariable = /\{\{(?:max_credits|expires_at|workspace_path)\}\}/g
 const returnMessage = z.object({
   max_credits: z.string().regex(/^[1-9]\d{0,6}$/), expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}（北京时间）$/),
   workspace_path: z.string().regex(/^api\/credits\/return-reward\/open#[A-Za-z0-9_-]{43}$/),
 }).strict()
-
-function decodeTemplate(value: string | null | undefined) {
-  if (!value || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw templateUnavailable()
-  const decoded = Buffer.from(value, 'base64')
-  if (decoded.toString('base64').replace(/=+$/, '') !== value.replace(/=+$/, '')) throw templateUnavailable()
-  const body = new TextDecoder('utf-8', { fatal: true }).decode(decoded)
-  if (!body.trim()) throw templateUnavailable()
-  return body
-}
 
 // Reviewed copy from the approved 237702 submission. Ignore presentation and
 // whitespace, but preserve every word, amount and deadline placeholder.
@@ -95,32 +83,40 @@ const hongKongDay = new Intl.DateTimeFormat('sv-SE', {
 export function createTencentAdminEmailDelivery(config: DirectedSesConfig, fetcher: typeof fetch = fetch): AdminEmailDelivery {
   const request = (action: Parameters<typeof requestTencentSes>[1], payload: object) =>
     requestTencentSes(config, action, payload, fetcher)
-  const tencentPurposes: NonNullable<AdminEmailDelivery['tencentPurposes']> = []
+  const tencentPurposes: NonNullable<AdminEmailDelivery['tencentPurposes']> = [ADMIN_CUSTOM_EMAIL_PURPOSE]
   if (config.templateId) tencentPurposes.push(ADMIN_EMAIL_PURPOSE)
   if (config.returnTemplateId) tencentPurposes.push(ADMIN_RETURN_EMAIL_PURPOSE)
+
+  const isCustomId = (id: number) => id !== config.templateId && id !== config.returnTemplateId
+    && id !== config.verificationTemplateId && id !== Number(ADMIN_RETURN_TEMPLATE_ID) && !isGovernanceMailTemplateId(id)
+
+  async function inspectCustomTemplate(id: number) {
+    if (!isCustomId(id)) throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '该模板属于专用发信流程，请选择活动通知模板。')
+    return { ...await readApprovedSesTemplate(config, id, fetcher), from: config.from }
+  }
 
   return {
     mode: 'tencent',
     allowedRecipients: config.allowedRecipients,
     tencentPurposes,
+    inspectCustomTemplate,
     async loadTemplate(campaign, customTemplate) {
-      if (customTemplate) throw new DataAccessError(409, 'CAMPAIGN_MOCK_ONLY', '自定义模板当前仅开放模拟投递。')
+      if (customTemplate) {
+        const remote = await inspectCustomTemplate(customTemplate.id)
+        if (remote.body !== customTemplate.body) {
+          throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', 'SES 模板正文已变化，请重新同步并预览。')
+        }
+        const keys = emailVariables(customTemplate.subject + '\n' + remote.body)
+        if (keys.length !== Object.keys(customTemplate.values).length || keys.some(key => !Object.prototype.hasOwnProperty.call(customTemplate.values, key))) {
+          throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '填写的变量与 SES 模板或邮件主题不匹配。')
+        }
+        return { ...customEmailTemplate(customTemplate), from: config.from, replyTo: config.replyTo,
+          ...(remote.alternativeText && { alternativeText: remote.alternativeText }) }
+      }
       const templateId = campaign ? config.returnTemplateId : config.templateId
       if (!templateId) throw templateUnavailable()
-      let inspected = false
+      const { Text, Html } = await readApprovedSesContent(config, templateId, fetcher)
       try {
-        const response = await request('GetEmailTemplate', { TemplateID: templateId })
-        const reply = apiReply.safeParse(response.reply)
-        const template = templateReply.safeParse(response.reply)
-        if (!response.ok || !reply.success || !reply.data.RequestId || reply.data.Error) {
-          inspected = response.status < 500 && reply.success && !!reply.data.RequestId
-            && reply.data.Error?.Code === 'InvalidParameterValue.TemplateNotExist'
-          throw templateUnavailable()
-        }
-        const status = z.object({ TemplateStatus: z.number().int() }).safeParse(response.reply)
-        inspected = status.success
-        if (!template.success) throw templateUnavailable()
-        const { Text, Html } = template.data.TemplateContent
         if (campaign) {
           const body = decodeTemplate(Html)
           checkReturnContent(body, true, templateId)
@@ -138,22 +134,27 @@ export function createTencentAdminEmailDelivery(config: DirectedSesConfig, fetch
           subject: '【启创墨域】内测邀请', body,
         }
       } catch {
-        throw templateUnavailable(inspected)
+        throw templateUnavailable(true)
       }
     },
     provider: {
       async send(message) {
         if (config.recipientScope !== 'consented' && !config.allowedRecipients.has(message.to)) return { state: 'rejected', reason: 'outside_send_scope' }
         const isReturn = !!config.returnTemplateId && message.providerTemplateId === config.returnTemplateId
-        const permitted = isReturn ? returnMessage.safeParse(message.variables).success
+        const custom = message.customTemplate
+        const permitted = custom ? isCustomId(custom.id) && message.providerTemplateId === custom.id
+          : isReturn ? returnMessage.safeParse(message.variables).success
           : !!config.templateId && message.providerTemplateId === config.templateId && Object.keys(message.variables).every(key => key === 'nickname')
         if (!permitted || message.from !== config.from || message.replyTo !== config.replyTo) {
           return { state: 'rejected', reason: 'template_changed' }
         }
+        const templateData = custom
+          ? Object.fromEntries(emailVariables(custom.body).map(key => [key, message.variables[key]]))
+          : message.variables
         try {
           const response = await request('SendEmail', {
             FromEmailAddress: message.from, ReplyToAddresses: message.replyTo, Subject: message.subject,
-            Destination: [message.to], Template: { TemplateID: message.providerTemplateId, TemplateData: JSON.stringify(message.variables) },
+            Destination: [message.to], Template: { TemplateID: message.providerTemplateId, TemplateData: JSON.stringify(templateData) },
             TriggerType: 0, Unsubscribe: '1',
             SmtpMessageId: `<chevoink-${message.attemptId}@${config.from.split('@')[1]}>`,
           })

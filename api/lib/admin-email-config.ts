@@ -34,12 +34,12 @@ export function configuredAdminEmailDelivery() {
     recipientScope: env.adminEmailTencentRecipientScope, recipients: env.adminEmailTencentRecipients,
   })
   if (!parsed.success || (parsed.data.recipientScope === 'consented' ? env.appEnv !== 'production' : !parsed.data.recipients.length)
-    || parsed.data.templateId === parsed.data.returnTemplateId || parsed.data.from === env.emailTencentFromAddress?.toLowerCase()
+    || (parsed.data.templateId !== undefined && parsed.data.templateId === parsed.data.returnTemplateId) || parsed.data.from === env.emailTencentFromAddress?.toLowerCase()
     || [parsed.data.templateId, parsed.data.returnTemplateId].some(id => id && (id === env.emailTencentTemplateId || isGovernanceMailTemplateId(id)))
     || (!useAccountEmail && parsed.data.secretId === env.emailTencentSecretId)) {
     throw invalid()
   }
   const { recipients, recipientScope, ...config } = parsed.data
   const scope = recipientScope === 'consented' ? { recipientScope } as const : { allowedRecipients: new Set(recipients) }
-  return createTencentAdminEmailDelivery({ ...config, ...scope, region: 'ap-hongkong' })
+  return createTencentAdminEmailDelivery({ ...config, ...scope, verificationTemplateId: env.emailTencentTemplateId, region: 'ap-hongkong' })
 }

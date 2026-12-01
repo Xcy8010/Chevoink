@@ -5,6 +5,8 @@ import { accountEmailAuthPreview, assertPreviewEmailAllowed } from './account-em
 import { DataAccessError, prisma } from './prisma.js'
 import { EMAIL_CODE_COOLDOWN_SECONDS, emailCodeConfig, sendTencentEmailCode } from './tencent-ses.js'
 
+import { boundEventTemplate, verifyEventBinding } from './transactional-email-template.js'
+
 type CodeScope = { email: string; purpose: EmailVerificationPurpose; userId: string | null }
 const hourMs = 3_600_000
 const maxAttempts = 5
@@ -31,7 +33,7 @@ export async function sendAccountEmailCode(scope: CodeScope, requester: string, 
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
   const expireInSeconds = config.emailCodeExpireMinutes * 60
 
-  const shouldSend = await prisma.$transaction(async tx => {
+  const reservation = await prisma.$transaction(async tx => {
     await lockAccountKey(tx, `account-email-send-ip:${requesterKey}`)
     await lockAccountKey(tx, `account-email-send-address:${codeScope.email}`)
     if (preview && await tx.emailVerificationCode.findFirst({
@@ -69,13 +71,19 @@ export async function sendAccountEmailCode(scope: CodeScope, requester: string, 
       data: { ...codeScope, id, requesterKey, codeHash: codeDigest(id, code),
         expiresAt: new Date(now + expireInSeconds * 1000), sendState: send ? 'pending' : 'suppressed' },
     })
-    return send
+    return { send, binding: send ? await boundEventTemplate(tx, 'verification', false) : null }
   })
 
-  if (shouldSend) {
+  if (reservation.send) {
     // Return after the reservation in both branches so provider latency cannot
     // expose whether the target account exists. Never replay a pending send.
-    void sendTencentEmailCode(codeScope.email, code, config).then(result =>
+    const dispatch = async () => {
+      if (reservation.binding) {
+        try { await verifyEventBinding('verification', reservation.binding) } catch { return { state: 'rejected' as const, requestId: undefined } }
+      }
+      return sendTencentEmailCode(codeScope.email, code, { ...config, emailTencentTemplateId: reservation.binding?.id ?? config.emailTencentTemplateId })
+    }
+    void dispatch().then(result =>
       prisma.emailVerificationCode.update({
         where: { id }, data: { sendState: result.state, providerRequestId: result.requestId },
       }),

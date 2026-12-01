@@ -30,6 +30,48 @@ describe('directed Tencent SES adapter with mock HTTP transport', () => {
   const returnTemplateId = 237702
   const approved = (content: string, status = 0) => success({ TemplateStatus: status, TemplateContent: { Html: Buffer.from(content).toString('base64') } })
 
+  it('loads a new activity template by ID with the existing sender and sends only its SES body variables', async () => {
+    const custom = { id: 99942, name: '本周活动', subject: '活动 {{topic}}', body: '<p>{{date}}</p>',
+      values: { topic: '写作交流', date: '明天' } }
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(approved(custom.body)).mockResolvedValueOnce(approved(custom.body))
+      .mockResolvedValueOnce(success({ MessageId: lookup.messageId }))
+    const delivery = createTencentAdminEmailDelivery(config, transport)
+    expect(await delivery.inspectCustomTemplate!(custom.id)).toMatchObject({ from: sender, body: custom.body, variables: ['date'] })
+    const template = await delivery.loadTemplate(undefined, custom)
+    expect(template).toMatchObject({ from: sender, replyTo: config.replyTo, subject: '活动 写作交流', customTemplate: custom })
+    const message = { ...attempt, customTemplate: custom, providerTemplateId: custom.id, subject: template.subject, variables: custom.values }
+    expect(await delivery.provider.send({ ...message, to: 'outside@example.test' })).toMatchObject({ reason: 'outside_send_scope' })
+    expect(await delivery.provider.send(message)).toMatchObject({ state: 'accepted' })
+    expect(JSON.parse(String(transport.mock.calls[2][1]?.body))).toMatchObject({ FromEmailAddress: sender, Unsubscribe: '1',
+      Template: { TemplateID: custom.id, TemplateData: JSON.stringify({ date: '明天' }) } })
+    expect(transport).toHaveBeenCalledTimes(3)
+  })
+
+  it('distinguishes reserved IDs, changed content, invalid bindings, review, and read permissions', async () => {
+    const transport = vi.fn<typeof fetch>()
+    const delivery = createTencentAdminEmailDelivery({ ...config, verificationTemplateId: 97, returnTemplateId: 88 }, transport)
+    const custom = { id: 99941, name: '活动', subject: '活动', body: '{{topic}}', values: { topic: '写作' } }
+    for (const id of [97, 88, config.templateId, 237702, 238307]) {
+      await expect(delivery.inspectCustomTemplate!(id)).rejects.toThrow('专用发信流程')
+      expect(await delivery.provider.send({ ...attempt, providerTemplateId: id, customTemplate: { ...custom, id } })).toMatchObject({ state: 'rejected' })
+    }
+    expect(transport).not.toHaveBeenCalled()
+    transport.mockResolvedValueOnce(approved('新正文')).mockResolvedValueOnce(approved(custom.body))
+      .mockResolvedValueOnce(approved(custom.body, 1)).mockResolvedValueOnce(approved(custom.body, 2))
+      .mockResolvedValueOnce(approved(custom.body, 9)).mockResolvedValueOnce(success({ Error: { Code: 'UnauthorizedOperation' } }))
+      .mockResolvedValueOnce(success({ Error: { Code: 'InvalidParameterValue.TemplateNotExist' } }))
+      .mockResolvedValueOnce(approved('{{bad-key}}'))
+    await expect(delivery.loadTemplate(undefined, custom)).rejects.toThrow('正文已变化')
+    await expect(delivery.loadTemplate(undefined, { ...custom, values: {} })).rejects.toThrow('变量与 SES 模板')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('审核中')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('审核被拒绝')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('审核状态不可用')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('权限')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('未找到')
+    await expect(delivery.inspectCustomTemplate!(custom.id)).rejects.toThrow('变量格式')
+  })
+
   it('retains the approved 237702 wording and sends its existing CTA to the authenticated claim ingress', async () => {
     const original = readFileSync(new URL('../fixtures/admin-email-return-237702.html', import.meta.url), 'utf8')
     const summary = '邀请一段时间未使用创作功能的启创墨域用户回来与创作 Agent 小墨交流，并说明创作额度福利及适用条件。'
@@ -66,7 +108,7 @@ describe('directed Tencent SES adapter with mock HTTP transport', () => {
     const previous = Object.fromEntries((Object.keys(values) as Array<keyof typeof values>).map(key => [key, env[key]]))
     try {
       Object.assign(env, values)
-      expect(configuredAdminEmailDelivery()).toMatchObject({ mode: 'tencent', tencentPurposes: ['creator_return'], allowedRecipients: new Set([recipient]) })
+      expect(configuredAdminEmailDelivery()).toMatchObject({ mode: 'tencent', tencentPurposes: ['custom_notification', 'creator_return'], allowedRecipients: new Set([recipient]) })
       for (const id of [238307,238308,238309]) {
         env.adminEmailTencentTemplateId = id
         expect(configuredAdminEmailDelivery).toThrow()
@@ -96,7 +138,7 @@ describe('directed Tencent SES adapter with mock HTTP transport', () => {
   it('loads an approved return-only SES account and sends the three variables through the protected claim ingress', async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(approved(html)).mockResolvedValueOnce(success({ MessageId: 'fixture-return' }))
     const delivery = createTencentAdminEmailDelivery({ ...config, templateId: undefined, returnTemplateId }, transport)
-    expect(delivery.tencentPurposes).toEqual(['creator_return'])
+    expect(delivery.tencentPurposes).toEqual(['custom_notification', 'creator_return'])
     await expect(delivery.loadTemplate()).rejects.toMatchObject({ code: 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE' })
     const template = await delivery.loadTemplate(campaign)
     expect(template).toMatchObject({ providerTemplateId: returnTemplateId, body: html, campaign })

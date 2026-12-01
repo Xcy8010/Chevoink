@@ -24,7 +24,8 @@ const labels: Record<AdminEmailRecipientState, string> = {
   delivered: '已送达', rejected: '拒绝', bounced: '退信', unknown: '待核对', skipped: '已跳过', cancelled: '已停止',
 }
 const exclusions: Record<AdminEmailExclusion, string> = {
-  missing_user: '账号不存在', banned: '已封禁', unverified_email: '无已验证邮箱', no_permission: '缺少订阅许可',
+  missing_user: '账号不存在', banned: '已封禁', unverified_email: '无已验证邮箱', no_permission: '缺少此用途的有效订阅记录',
+  consent_owner_changed: '订阅记录属于其他账号', consent_predates_verification: '邮箱重新验证后尚未订阅',
   unsubscribed: '已退订', hard_bounce: '曾硬退信', complained: '曾投诉', duplicate_email: '重复邮箱',
   outside_send_scope: '不在本地试发地址范围',
 }
@@ -176,16 +177,20 @@ export default function AdminEmailPage() {
   })
   const ready = !!admin?.isSuperAdmin && settings.isSuccess
   const deliveryMode = settings.data?.mode
-  const library = useQuery({queryKey:[...adminScope,'templates'],enabled:ready,retry:false,queryFn:()=>requestJson<{items:EmailLibraryEntry[]}>(endpoint+'/templates')})
-  const templates=[returnMail, invitation, ...(library.data?.items ?? []).filter(entry=>!governanceLibrary.some(builtin=>builtin.id===entry.id))]
-  const activeTemplate=templates.find(t=>t.id===templateId) ?? returnMail
+  const library = useQuery({queryKey:[...adminScope,'templates'],enabled:!!admin?.isSuperAdmin,retry:false,queryFn:()=>requestJson<{items:EmailLibraryEntry[]; verification?:EmailLibraryEntry}>(endpoint+'/templates')})
+  const verificationTemplate = library.data?.verification
+  const savedTemplates = (library.data?.items ?? []).filter(entry => entry.id !== verificationTemplate?.id && !governanceLibrary.some(builtin => builtin.id === entry.id))
+  const templates = [returnMail, invitation, ...savedTemplates.filter(entry => !entry.eventKey)]
+  const activeTemplate = templates.find(t => t.id === templateId) ?? returnMail
   type Segment = {id:string;name:string;filters:Filters}
   const segments=useQuery({queryKey:[...adminScope,'segments'],enabled:ready,retry:false,queryFn:()=>requestJson<{items:Segment[]}>(endpoint+'/segments')})
   const saveSegment=useMutation({mutationFn:()=>requestJson(endpoint+'/segments',post({name:segmentName.trim(),filters})),onSuccess:()=>{setSegmentName('');void segments.refetch()}})
-  const campaign = templateId === returnMail.id ? {
+  const campaign = activeTemplate.id === returnMail.id ? {
     maxCredits:Number(reward.credits),deadline:reward.kind==='relative'?{mode:'relative' as const,days:Number(reward.days)}:{mode:'fixed' as const,at:Number.isFinite(resolvedDate(reward,new Date()).getTime())?resolvedDate(reward,new Date()).toISOString():''},workspacePath:reward.path,
   }:undefined
-  const customTemplate = templateId !== 0 && templateId!==returnMail.id ? {...activeTemplate,values:variables}:undefined
+  const customTemplate = activeTemplate.id !== 0 && activeTemplate.id !== returnMail.id
+    ? { id: activeTemplate.id, name: activeTemplate.name, subject: activeTemplate.subject, body: activeTemplate.body, values: variables }
+    : undefined
   const purpose = campaign ? 'creator_return' : customTemplate ? 'custom_notification' : 'tester_invitation'
   const cacheScope = [...adminScope, deliveryMode] as const
   const batchKey = (id: string | null) => [...cacheScope, 'batch', id] as const
@@ -282,22 +287,41 @@ export default function AdminEmailPage() {
   }
 
   function chooseTemplate(item:EmailLibraryEntry) {
-    clearPreview();setBatchId(null);setSelected({});setVariables({});setTemplateId(item.id);setView('content')
+    clearPreview();setBatchId(null);setSelected({});setVariables(item.defaults ?? {});setTemplateId(item.id);setView('content')
   }
   return <div className="admin-email">
     <header className="mail-page-head"><div><AdminPageHeader title="定向邮件"/></div><span className="mail-mode">{deliveryMode==='mock'?'模拟 SES': deliveryMode==='tencent'?'腾讯云 SES':'读取配置'}</span></header>
     {settings.isError && <p role="alert">{errorMessage(settings.error)}</p>}
     {admin && !admin.isSuperAdmin && <p>定向邮件仅限超级管理员。</p>}
     {settings.isPending && admin?.isSuperAdmin && <AdminLoading layout={view === 'history' ? 'list' : 'mail'} label="正在读取邮件配置…"/>}
-    {ready && <>
+    {(ready || (admin?.isSuperAdmin && settings.isError)) && <>
       <nav className="mail-tabs" aria-label="邮件管理">
-        <button aria-current={!['library','history'].includes(view)?'page':undefined} onClick={()=>setView('content')}><Mail size={16}/>编写邮件</button>
+        <button disabled={!ready} aria-current={!['library','history'].includes(view)?'page':undefined} onClick={()=>setView('content')}><Mail size={16}/>编写邮件</button>
         <button aria-current={view==='library'?'page':undefined} onClick={()=>setView('library')}><Layers size={16}/>模板库</button>
-        <button aria-current={view==='history'?'page':undefined} onClick={()=>setView('history')}><History size={16}/>发送记录</button>
+        <button disabled={!ready} aria-current={view==='history'?'page':undefined} onClick={()=>setView('history')}><History size={16}/>发送记录</button>
       </nav>
-      {!['library','history'].includes(view) && <nav className="mail-steps" aria-label="编写步骤">{(['content','audience','review'] as const).map((item,index)=><span key={item}><button aria-label={'步骤 '+(index+1)+' · '+['设置内容','选择收件人','核对发送'][index]} disabled={item==='review'?!batchId:item==='audience'&&view==='content'} aria-current={view===item?'step':undefined} onClick={()=>setView(item)}>{['设置内容','选择收件人','核对发送'][index]}</button>{index<2 && <ChevronRight size={14}/>}</span>)}</nav>}
-      {view==='library' && <TemplateLibrary items={[...templates, ...governanceLibrary]} choose={chooseTemplate} loading={library.isLoading} error={library.isError?errorMessage(library.error):undefined} save={async item=>{await requestJson(endpoint+'/templates',post(item));await library.refetch()}}/>}
-      {view==='content' && <CampaignSettings templates={templates} selected={activeTemplate} choose={id=>chooseTemplate(templates.find(t=>t.id===id)!)} fields={reward} update={v=>{clearPreview();setReward(v)}} values={variables} change={v=>{clearPreview();setVariables(v)}} next={()=>{
+      {ready && !['library','history'].includes(view) && <nav className="mail-steps" aria-label="编写步骤">{(['content','audience','review'] as const).map((item,index)=><span key={item}><button aria-label={'步骤 '+(index+1)+' · '+['设置内容','选择收件人','核对发送'][index]} disabled={item==='review'?!batchId:item==='audience'&&view==='content'} aria-current={view===item?'step':undefined} onClick={()=>setView(item)}>{['设置内容','选择收件人','核对发送'][index]}</button>{index<2 && <ChevronRight size={14}/>}</span>)}</nav>}
+      {view==='library' && <TemplateLibrary items={[returnMail, invitation, ...savedTemplates, ...governanceLibrary, ...(verificationTemplate ? [verificationTemplate] : [])]}
+        choose={chooseTemplate} mock={deliveryMode === 'mock'} loading={library.isLoading} error={library.isError ? errorMessage(library.error) : undefined}
+        save={async (item, previousId) => {
+          const url = endpoint + '/templates' + (previousId === undefined ? '' : '/' + previousId)
+          const result = await requestJson<EmailLibraryEntry>(url, { method: previousId === undefined ? 'POST' : 'PUT', body: JSON.stringify(item) })
+          await library.refetch()
+          if (previousId === templateId) { setTemplateId(result.id); setVariables(result.defaults ?? {}); clearPreview() }
+          return result
+        }}
+        sync={async id => {
+          const result = await requestJson<EmailLibraryEntry>(endpoint+'/templates/'+id+'/sync', post({}))
+          await library.refetch()
+          if (templateId === id) { setVariables(result.defaults ?? {}); clearPreview() }
+          return result
+        }}
+        remove={async id => {
+          await requestJson(endpoint+'/templates/'+id, { method: 'DELETE' })
+          await library.refetch()
+          if (id === templateId) { setTemplateId(returnMail.id); setVariables({}); clearPreview() }
+        }}/>}
+      {ready && view==='content' && <CampaignSettings templates={templates} selected={activeTemplate} choose={id=>chooseTemplate(templates.find(t=>t.id===id)!)} fields={reward} update={v=>{clearPreview();setReward(v)}} values={variables} change={v=>{clearPreview();setVariables(v)}} next={()=>{
         if(campaign && (!/^studio(?:\/novel\/[a-z\d_-]+)?$/i.test(reward.path) || (reward.kind==='fixed' && !(resolvedDate(reward,new Date()).getTime()>Date.now())))){setProblem('请核对创作入口和未来的截止时间。');return}
         setProblem('');setView('audience')
       }}/>}

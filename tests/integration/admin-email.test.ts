@@ -124,6 +124,13 @@ describe.skipIf(!dbAvailable)('directed email persistence with mock SES (isolate
       const templates = await request(app).get('/api/admin/email/templates').set('Cookie', cookie).expect(200)
       expect(templates.body.data.items).toContainEqual(entry)
       await request(app).post('/api/admin/email/templates').set('Cookie', cookie).send(entry).expect(409)
+      const path = '/api/admin/email/templates/' + entry.id
+      const edited = { ...entry, name: '编辑模板', defaults: { topic: '默认主题' } }
+      expect((await request(app).put(path).set('Cookie', cookie).send(edited).expect(200)).body.data).toEqual(edited)
+      await request(app).put(path).set('Cookie', cookie).send({ ...edited, defaults: { absent: '无效' } }).expect(400)
+      await request(app).delete(path).set('Cookie', cookie).expect(200)
+      await request(app).put(path).set('Cookie', cookie).send(entry).expect(404)
+      await request(app).delete(path).set('Cookie', cookie).expect(404)
     } finally {
       env.adminEmailMockEnabled = previousMock
       if (inserted) await prisma.$executeRaw`DELETE FROM admin_email_templates WHERE id = ${entry.id}`
@@ -146,7 +153,35 @@ describe.skipIf(!dbAvailable)('directed email persistence with mock SES (isolate
     expect((await prisma.adminEmailBatch.findUniqueOrThrow({where:{id:preview.id}})).template).toMatchObject({providerTemplateId:238309})
   })
 
-  it('keeps custom template variables through JSONB and requires the matching consent at confirmation', async () => {
+  it('admits only a matching saved activity entry and sends the confirmed snapshot after library removal', async () => {
+    const at = new Date()
+    const account = await createRecipient('活动库回执', at)
+    const id = randomInt(10000000, 2147483647)
+    const entry = { id, name: '例会', subject: '通知 {{topic}}', body: '{{topic}}' }
+    const customTemplate = { ...entry, values: { topic: '读书交流' } }
+    const provider = { ...mockAdminEmailProvider, send: vi.fn(mockAdminEmailProvider.send) }
+    const delivery: AdminEmailDelivery = { ...mockAdminEmailDelivery, mode: 'tencent', provider,
+      tencentPurposes: [ADMIN_CUSTOM_EMAIL_PURPOSE], allowedRecipients: new Set([account.email!]) }
+    const selection = { mode: 'manual' as const, userIds: [account.id] }
+    const preview = () => createEmailPreview(adminId, selection, { now: at, customTemplate, delivery })
+    await expect(preview()).rejects.toMatchObject({ code: 'EMAIL_LIBRARY_CHANGED' })
+    await prisma.adminEmailTemplate.create({ data: entry })
+    try {
+      await expect(createEmailPreview(adminId, selection, { now: at, delivery, customTemplate: { ...customTemplate, subject: '替换主题' } }))
+        .rejects.toMatchObject({ code: 'EMAIL_LIBRARY_CHANGED' })
+      const batch = await preview()
+      await confirmEmailBatch(adminId, batch.id, batch.previewHash, null, at, delivery)
+      await prisma.adminEmailTemplate.delete({ where: { id } })
+      await processAdminEmailQueue(delivery, () => at)
+      await processAdminEmailQueue(delivery, () => at)
+      expect(provider.send.mock.calls.filter(([message]) => message.to === account.email)).toHaveLength(1)
+      expect((await getEmailBatch(adminId, batch.id, delivery.mode)).recipients[0].state).toBe('accepted')
+    } finally {
+      await prisma.adminEmailTemplate.deleteMany({ where: { id } })
+    }
+  })
+
+  it('keeps custom variables through JSONB and rechecks the profile opt-out at confirmation', async () => {
     const at = new Date()
     const account = await createRecipient('自定义模板账号', at)
     const selection = { mode: 'manual' as const, userIds: [account.id] }
@@ -154,13 +189,10 @@ describe.skipIf(!dbAvailable)('directed email persistence with mock SES (isolate
       name: '创作通知', id: 990021, subject: '活动 {{topic}}', body: '{{line}}，{{topic}}！',
       values: { topic: '创作日', line: '周五见' },
     }
-    const excluded = await createEmailPreview(adminId, selection, { now: at, customTemplate })
-    expect(excluded.blocker).toBe('empty')
-    const permission = { purpose: ADMIN_CUSTOM_EMAIL_PURPOSE, email: account.email! }
-    await prisma.adminEmailPermission.create({ data: { ...permission, userId: account.id, consentedAt: at, source: 'custom-opt-in' } })
+    const permission = { purpose: ADMIN_RETURN_EMAIL_PURPOSE, email: account.email! }
     const snapshot = await createEmailPreview(adminId, selection, { now: at, customTemplate })
     expect(snapshot.template).toMatchObject({ subject: '活动 创作日', sampleBody: '周五见，创作日！' })
-    await prisma.adminEmailPermission.update({ where: { purpose_email: permission }, data: { suppression: 'unsubscribed' } })
+    await prisma.adminEmailPermission.create({ data: { ...permission, suppression: 'unsubscribed' } })
     await expect(confirmEmailBatch(adminId, snapshot.id, snapshot.previewHash, null, at)).rejects.toMatchObject({ code: 'EMAIL_PREVIEW_CHANGED' })
     expect((await getEmailBatch(adminId, snapshot.id)).state).toBe('preview')
     await prisma.adminEmailPermission.update({ where: { purpose_email: permission }, data: { suppression: null } })

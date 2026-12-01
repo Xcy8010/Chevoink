@@ -1,6 +1,6 @@
 import { isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
 import { DataAccessError } from './prisma.js'
-import type { ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, AdminCustomEmailTemplate, AdminEmailCampaign, AdminEmailMode } from '../../shared/contracts/admin-email.js'
+import type { adminEmailPurposeSchema, AdminCustomEmailTemplate, AdminEmailCampaign, AdminEmailMode } from '../../shared/contracts/admin-email.js'
 import { mockEmailTemplate, returnEmailTemplate, customEmailTemplate, type AdminEmailTemplateSnapshot } from './admin-email-template.js'
 
 export type AdminEmailSuppression = 'unsubscribed' | 'hard_bounce' | 'complained'
@@ -24,6 +24,7 @@ export type AdminEmailProvider = {
     from: string
     replyTo: string
     subject: string
+    customTemplate?: AdminCustomEmailTemplate
     variables: Record<string, string>
   }): Promise<AdminEmailSendResult>
   status(message: { messageId: string; to: string; from: string; attemptedAt: Date; now: Date }): Promise<AdminEmailStatusResult>
@@ -34,7 +35,8 @@ export type AdminEmailDelivery = {
   provider: AdminEmailProvider
   loadTemplate: (campaign?: AdminEmailCampaign, customTemplate?: AdminCustomEmailTemplate) => Promise<AdminEmailTemplateSnapshot>
   allowedRecipients?: ReadonlySet<string>
-  tencentPurposes?: Array<typeof ADMIN_EMAIL_PURPOSE | typeof ADMIN_RETURN_EMAIL_PURPOSE>
+  inspectCustomTemplate?: (id: number) => Promise<{ body: string; alternativeText?: string; variables: string[]; from: string }>
+  tencentPurposes?: Array<typeof adminEmailPurposeSchema._output>
 }
 
 /** The mock is deterministic and never reads secrets or uses an external service. */

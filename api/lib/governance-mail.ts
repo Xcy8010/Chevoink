@@ -9,6 +9,8 @@ import { hasPlatformGovernanceCapability } from './app-releases.js'
 
 import { governanceMailTemplates as templates, type GovernanceMailKind as Kind } from '../../shared/contracts/governance-mail.js'
 
+import { boundEventTemplate, boundTemplateSchema, governanceFrom, governanceSesChannel, verifyEventBinding, type BoundTemplate } from './transactional-email-template.js'
+
 type Notice = { eventId: string; userId: string; reason: string } & (
   | { kind: 'warning'; measure?: never }
   | { kind: 'enforcement'; measure: string }
@@ -35,7 +37,8 @@ export async function queueGovernanceMail(tx: Prisma.TransactionClient, input: N
   }
   const { eventId, userId, kind, reason } = input
   const measure = kind === 'appeal_result' ? JSON.stringify({ version: 1, result: input.result, measure: input.measure }) : input.measure
-  await tx.governanceMail.createMany({ data: [{ eventId, userId, kind, reason, measure, recipient, mode: delivery?.mode ?? null, state }], skipDuplicates: true })
+  const binding = state === 'pending' ? await boundEventTemplate(tx, kind, delivery?.mode === 'mock') : null
+  await tx.governanceMail.createMany({ data: [{ eventId, userId, kind, reason, measure, recipient, mode: delivery?.mode ?? null, state, ...(binding && { templateSnapshot: binding }) }], skipDuplicates: true })
 }
 
 function escapeHtml(value: string) {
@@ -72,52 +75,50 @@ function matchesApprovedHtml(original: string, received: string) {
   return clean(sesHtml) === clean(received)
 }
 
-type Delivery = { mode: 'mock' | 'tencent' | 'tencent-verified'; from: string; replyTo: string; provider: AdminEmailProvider; ids: Partial<Record<Kind,number>>; verify(kind: Kind): Promise<void> }
+type Delivery = { mode: 'mock' | 'tencent' | 'tencent-verified'; from: string; replyTo: string; provider: AdminEmailProvider; ids: Partial<Record<Kind,number>>; verify(kind: Kind): Promise<void>; withBinding?(kind: Kind, binding: BoundTemplate): Delivery }
 export function governanceDelivery(config = process.env, fetcher: typeof fetch = fetch): Delivery | null {
-  const from = 'notice@chevolink.com'
+  const from = governanceFrom
   if (config.GOVERNANCE_MAIL_MODE === 'mock') return {
     mode: 'mock', from, replyTo: 'mock@chevoink.invalid', provider: mockAdminEmailProvider, ids: { warning: templates.warning.id, enforcement: templates.enforcement.id, appeal_result: templates.appeal_result.id }, verify: async () => {},
   }
-  const verifiedRecipients = config.GOVERNANCE_MAIL_MODE === 'tencent'
-  if (!verifiedRecipients && config.GOVERNANCE_MAIL_MODE !== 'tencent-allowlist') return null
-  const { GOVERNANCE_SES_SECRET_ID: secretId, GOVERNANCE_SES_SECRET_KEY: secretKey, GOVERNANCE_SES_REPLY_TO: replyTo } = config
-  if (!secretId || !secretKey || !replyTo || !z.string().email().safeParse(replyTo).success) return null
-  const allowedRecipients = new Set((config.GOVERNANCE_SES_ALLOWLIST ?? '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean))
+  const channel = governanceSesChannel(config)
+  if (!channel) return null
+  const { verifiedRecipients, replyTo, allowedRecipients, credentials } = channel
   const ids = { warning: templates.warning.id, enforcement: templates.enforcement.id, appeal_result: templates.appeal_result.id }
-  const reserved = [Number(config.ADMIN_EMAIL_TENCENT_TEMPLATE_ID), Number(config.ADMIN_EMAIL_TENCENT_RETURN_TEMPLATE_ID), Number(config.EMAIL_TENCENT_TEMPLATE_ID)]
-  for (const kind of Object.keys(ids) as Kind[]) {
-    const configured = config['GOVERNANCE_SES_' + kind.toUpperCase() + '_TEMPLATE_ID']
-    if ((configured && Number(configured) !== ids[kind]) || reserved.includes(ids[kind])) return null
-  }
-  const credentials = { secretId, secretKey, region: 'ap-hongkong' }
   const delivery = createTencentAdminEmailDelivery({ ...credentials, from, replyTo, allowedRecipients }, fetcher)
-  return { mode: verifiedRecipients ? 'tencent-verified' : 'tencent', from, replyTo, ids,
-    async verify(kind) {
-      const id = ids[kind]
-      if (!id) throw Error('治理模板待配置')
-      const response = await requestTencentSes(credentials, 'GetEmailTemplate', { TemplateID: id }, fetcher)
-      const parsed = z.object({ RequestId: z.string().min(1), TemplateStatus: z.literal(0), TemplateContent: z.object({ Html: z.string().min(1), Text: z.string().nullish() }) }).safeParse(response.reply)
-      if (!response.ok || !parsed.success || parsed.data.TemplateContent.Text?.trim()) throw Error('模板审核待核实')
-      const html = await readFile(new URL('../templates/governance/' + templates[kind].file, import.meta.url), 'utf8')
-      if (!matchesApprovedHtml(html, Buffer.from(parsed.data.TemplateContent.Html, 'base64').toString('utf8'))) throw Error('治理模板与批准原件不符')
-    },
-    provider: { status: delivery.provider.status,
-      async send(m): Promise<AdminEmailSendResult> {
-        const kind = (Object.keys(ids) as Kind[]).find(key => ids[key] === m.providerTemplateId)
-        const variables = kind === 'appeal_result' ? ['measure','reason','result'] : kind === 'enforcement' ? ['measure','reason'] : ['reason']
-        const validRecipient = verifiedRecipients ? z.email().safeParse(m.to).success : allowedRecipients.has(m.to)
-        if (!kind || !m.providerTemplateId || !validRecipient || m.from !== from || m.replyTo !== replyTo || m.subject !== templates[kind].subject || Object.keys(m.variables).sort().join(',') !== variables.join(',')) return { state: 'rejected', reason: 'outside_send_scope' }
-        try {
-          const response = await requestTencentSes(credentials, 'SendEmail', { FromEmailAddress: from, ReplyToAddresses: replyTo, Destination: [m.to], Subject: m.subject,
-            Template: { TemplateID: m.providerTemplateId, TemplateData: JSON.stringify(m.variables) }, TriggerType: 0, SmtpMessageId: '<governance-' + m.attemptId + '@chevolink.com>' }, fetcher)
-          const reply = z.object({ MessageId: z.string().min(1).optional(), RequestId: z.string().min(1), Error: z.object({ Code: z.string() }).optional() }).safeParse(response.reply)
-          if (response.ok && reply.success && reply.data.MessageId && !reply.data.Error) return { state: 'accepted', messageId: reply.data.MessageId, requestId: reply.data.RequestId }
-          if (response.status < 500 && reply.success && !reply.data.MessageId && /^(InvalidParameter|AuthFailure|FailedOperation\.(IncorrectEmail|InvalidTemplateID|EmailAddrInBlacklist|ReceiverHasUnsubscribed))/.test(reply.data.Error?.Code ?? '')) return { state: 'rejected', requestId: reply.data.RequestId, reason: 'provider_rejected' }
-          return { state:'unknown', reason:'provider_unknown' }
-        } catch { return { state:'unknown', reason:'provider_unknown' } }
+  const sender = (bound?: { kind: Kind; template: BoundTemplate }): Delivery => {
+    const permittedIds = bound ? { [bound.kind]: bound.template.id } : ids
+    return { mode: verifiedRecipients ? 'tencent-verified' : 'tencent', from, replyTo, ids: permittedIds,
+      withBinding: (kind, template) => sender({ kind, template }),
+      async verify(kind) {
+        if (bound) return verifyEventBinding(kind, bound.template, config, fetcher)
+        const id = ids[kind]
+        if (!id) throw Error('治理模板待配置')
+        const response = await requestTencentSes(credentials, 'GetEmailTemplate', { TemplateID: id }, fetcher)
+        const parsed = z.object({ RequestId: z.string().min(1), TemplateStatus: z.literal(0), TemplateContent: z.object({ Html: z.string().min(1), Text: z.string().nullish() }) }).safeParse(response.reply)
+        if (!response.ok || !parsed.success || parsed.data.TemplateContent.Text?.trim()) throw Error('模板审核待核实')
+        const html = await readFile(new URL('../templates/governance/' + templates[kind].file, import.meta.url), 'utf8')
+        if (!matchesApprovedHtml(html, Buffer.from(parsed.data.TemplateContent.Html, 'base64').toString('utf8'))) throw Error('治理模板与批准原件不符')
       },
-    },
+      provider: { status: delivery.provider.status,
+        async send(m): Promise<AdminEmailSendResult> {
+          const kind = (Object.keys(permittedIds) as Kind[]).find(key => permittedIds[key] === m.providerTemplateId)
+          const variables = kind === 'appeal_result' ? ['measure','reason','result'] : kind === 'enforcement' ? ['measure','reason'] : ['reason']
+          const validRecipient = verifiedRecipients ? z.email().safeParse(m.to).success : allowedRecipients.has(m.to)
+          if (!kind || !m.providerTemplateId || !validRecipient || m.from !== from || m.replyTo !== replyTo || m.subject !== templates[kind].subject || Object.keys(m.variables).sort().join(',') !== variables.join(',')) return { state: 'rejected', reason: 'outside_send_scope' }
+          try {
+            const response = await requestTencentSes(credentials, 'SendEmail', { FromEmailAddress: from, ReplyToAddresses: replyTo, Destination: [m.to], Subject: m.subject,
+              Template: { TemplateID: m.providerTemplateId, TemplateData: JSON.stringify(m.variables) }, TriggerType: 0, SmtpMessageId: '<governance-' + m.attemptId + '@chevolink.com>' }, fetcher)
+            const reply = z.object({ MessageId: z.string().min(1).optional(), RequestId: z.string().min(1), Error: z.object({ Code: z.string() }).optional() }).safeParse(response.reply)
+            if (response.ok && reply.success && reply.data.MessageId && !reply.data.Error) return { state: 'accepted', messageId: reply.data.MessageId, requestId: reply.data.RequestId }
+            if (response.status < 500 && reply.success && !reply.data.MessageId && /^(InvalidParameter|AuthFailure|FailedOperation\.(IncorrectEmail|InvalidTemplateID|EmailAddrInBlacklist|ReceiverHasUnsubscribed))/.test(reply.data.Error?.Code ?? '')) return { state: 'rejected', requestId: reply.data.RequestId, reason: 'provider_rejected' }
+            return { state:'unknown', reason:'provider_unknown' }
+          } catch { return { state:'unknown', reason:'provider_unknown' } }
+        },
+      },
+    }
   }
+  return sender()
 }
 
 export async function processGovernanceMail(delivery: Delivery, now = new Date()) {
@@ -151,14 +152,23 @@ export async function processGovernanceMail(delivery: Delivery, now = new Date()
         await prisma.governanceMail.updateMany({ where:{id:row.id,state:'pending'},data:{state:'unconfigured',detail:'notice_snapshot_unavailable'} })
         continue
       }
-      try { await delivery.verify(kind) } catch {
+      let sender = delivery
+      try {
+        if (row.templateSnapshot) {
+          const binding = boundTemplateSchema.parse(row.templateSnapshot)
+          if (delivery.mode === 'mock') sender = { ...delivery, ids: { [kind]: binding.id } }
+          else if (delivery.withBinding) sender = delivery.withBinding(kind, binding)
+          else throw Error('事务发信通道不可用')
+        }
+        await sender.verify(kind)
+      } catch {
         await prisma.governanceMail.updateMany({ where:{id:row.id,state:'pending'},data:{detail:'template_unavailable',nextCheckAt:new Date(+now+300_000)} })
         continue
       }
       // Commit uncertainty before crossing the provider boundary. A crashed worker cannot send twice.
       const claim = await prisma.governanceMail.updateMany({ where:{id:row.id,state:'pending'},data:{state:'unknown',mode:delivery.mode,attemptedAt:now,detail:'dispatch_started'} })
       if (!claim.count) continue
-      const result = await delivery.provider.send({ attemptId:row.id,to:row.recipient,from:delivery.from,replyTo:delivery.replyTo,subject:templates[kind].subject,providerTemplateId:delivery.ids[kind] ?? null,variables })
+      const result = await sender.provider.send({ attemptId:row.id,to:row.recipient,from:delivery.from,replyTo:delivery.replyTo,subject:templates[kind].subject,providerTemplateId:sender.ids[kind] ?? null,variables })
       await prisma.governanceMail.update({ where:{id:row.id},data:{ state:result.state, requestId:result.requestId, messageId:'messageId' in result ? result.messageId : null, detail:'reason' in result ? result.reason : null, nextCheckAt:new Date(+now+60_000) } })
     } else if (row.messageId && row.attemptedAt) {
       const nextCheckAt = new Date(+now+300_000)
