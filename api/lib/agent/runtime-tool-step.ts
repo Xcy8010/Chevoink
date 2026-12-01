@@ -1,4 +1,5 @@
 import { DataAccessError } from '../prisma.js'
+import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
 import { findOwnedPlan, findPlanByIdentity, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { hasRetiredNativeArguments, verifiedAssistantToolViews, toolWithNativeView, needsNativeToolProjection,
@@ -201,6 +202,8 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     const call = assistant?.role === 'assistant' ? assistant.toolCalls?.find(item => !frame.state.messages.slice(index + 1).some(message => message.role === 'tool' && message.toolCallId === item.id)) : undefined
     if (!call) return { idle: true as const }
     const cursor = { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }
+    if (current.frame.state.phase === 'idle' && frame.state.liveInputPhase === 'reply'
+      && !liveAttachmentCall(frame.state.liveInputAttachments, call.name, call.arguments)) return { reject: { cursor, callId: call.id } }
     const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
     const originalSpec = taskSpecSchema.parse(root.specSnapshot)
     const effective = current.frame.state.phase === 'idle' || admittedTool
@@ -225,7 +228,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     // prepared request on its original receipt path, even after delivery.
     // The original plan still exists after its last update clears unfinished
     // items; later calls in that same batch must not redo the delivered work.
-    if (current.frame.state.phase === 'idle' && isCompletedWritingRepeatProposal(call.name)
+    if (current.frame.state.phase === 'idle' && current.frame.state.liveInputPhase !== 'apply' && isCompletedWritingRepeatProposal(call.name)
       && (await readDurableTodoItems(tx, root.id, frame.revision)).length > 0
       && await readWritingTodoSyncDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }, originalSpec)) {
       return { deferred: await deferWritingTodoProposalInTransaction(tx, lease, frame, call,

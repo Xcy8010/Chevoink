@@ -97,7 +97,7 @@ export default function EditNovelDialog({ state }: EditNovelDialogProps) {
               </Link>
             </div>
             {uploadCoverMutation.isError ? (
-              <p className="rounded-[var(--radius-lg)] bg-rose-50 px-4 py-3 text-sm text-rose-600 dark:bg-rose-950/30 dark:text-rose-300">
+              <p className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
                 {uploadCoverMutation.error instanceof Error ? uploadCoverMutation.error.message : '封面上传失败，请稍后再试。'}
               </p>
             ) : null}
@@ -207,7 +207,7 @@ export default function EditNovelDialog({ state }: EditNovelDialogProps) {
               />
             </label>
             {editNovelMutation.isError ? (
-              <p className="rounded-[var(--radius-lg)] bg-rose-50 px-4 py-3 text-sm text-rose-600 dark:bg-rose-950/30 dark:text-rose-300">
+              <p className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
                 {editNovelMutation.error instanceof Error ? editNovelMutation.error.message : '保存失败，请稍后再试。'}
               </p>
             ) : null}

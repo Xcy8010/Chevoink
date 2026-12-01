@@ -1,3 +1,4 @@
+import { pauseExplanation, type AgentInterruption } from '../../../../shared/agent-interruption'
 import { publicAgentProgressEvent } from '../../../../shared/agent-progress.js'
 import { create } from 'zustand'
 import { appendAgentFinalTextAfterTools, createAgentAuthorTextStream, projectAgentAuthorParts, projectAgentAuthorText, projectAgentToolSummary } from '../../../../shared/agent-author-view.js'
@@ -257,6 +258,7 @@ type AgentStoreState = {
   lastVisibleOutput: { runId: string; at: number } | null
   outputSummary: string
   errorMessage: string | null
+  interruptionAt: string | null
   errorCode: string | null
   /** 当前 run 所属会话：面板重挂载（沉浸切换/路由往返）时用于判断能否续接直播而非重置 */
   activeSessionId: string | null
@@ -316,12 +318,13 @@ type AgentStoreState = {
   memorySpotlight: MemorySpotlightRequest | null
   /** 事件 reducer：live 与 replay 共用同一构建逻辑 */
   applyEvent: (event: AgentStreamEvent) => void
+  mergeLiveInputs: (sessionId: string, messages: AgentUIMessage[]) => void
   beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null) => void
   /** 续接服务端仍在进行的 run（刷新后恢复）：不追加用户消息，从 seq 0 重放事件重建直播 */
   resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
   /** 记录刷新后从服务端派生的可续跑 run（拉历史消息时写入，续跑成功后清空） */
-  noteResumeableRun: (runId: string | null) => void
+  noteResumeableRun: (runId: string | null, interruption?: AgentInterruption) => void
   /** 刷新历史或终态事件提供作者结束事实，并优先采用其最终待办快照。 */
   setAuthorEnded: (value: AgentAuthorEnded | null) => void
   setRunOutcome: (value: AgentRunOutcome | null) => void
@@ -698,7 +701,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   lastVisibleOutput: null,
   outputSummary: '',
   errorMessage: null,
-  errorCode: null,
+  errorCode: null, interruptionAt: null,
   activeSessionId: null,
   loadedSessionId: null,
   hydratingSessionId: null,
@@ -736,6 +739,23 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   toolNavigationRequest: null,
   memorySpotlight: null,
 
+  mergeLiveInputs: (sessionId, incoming) => set(state => {
+    if (state.loadedSessionId !== sessionId) return state
+    const messages = [...state.messages]
+    let changed = false
+    for (const message of incoming) {
+      if (!message.liveInput || message.role !== 'user') continue
+      const existing = messages.findIndex(item => item.id === message.id || Boolean(message.clientRequestId && item.clientRequestId === message.clientRequestId))
+      if (existing >= 0) {
+        if (messages[existing].id === message.id && messages[existing].createdAt === message.createdAt) continue
+        messages.splice(existing, 1)
+      }
+      const next = messages.findIndex(item => item.createdAt > message.createdAt || item.createdAt === message.createdAt && item.id > message.id)
+      messages.splice(next < 0 ? messages.length : next, 0, message)
+      changed = true
+    }
+    return changed ? { messages } : state
+  }),
   beginRun: (runId, userPrompt, sessionId, attachments, runGoalId = null, optimisticMessageId, expectedPreviousRunId) =>
     set((state) => {
       const existingUser = state.messages.some(message => message.role === 'user' && message.runId === runId)
@@ -788,7 +808,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       lastVisibleOutput: null,
       outputSummary: '',
       errorMessage: null,
-      errorCode: null,
+      errorCode: null, interruptionAt: null,
       liveToolDrafts: {},
       toolNavigationRequest: null,
       // 新一轮重新路由技能：上一轮的技能标识不能留到本轮
@@ -865,7 +885,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       lastVisibleOutput: null,
       outputSummary: '',
       errorMessage: null,
-      errorCode: null,
+      errorCode: null, interruptionAt: null,
       liveToolDrafts: {},
       toolNavigationRequest: null,
       // 续接仍在进行的 run：侧栏保持运行中展示（刷新后恢复场景）；
@@ -923,7 +943,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingApproval: null,
       pendingQuestion: null,
       errorMessage: null,
-      errorCode: null,
+      errorCode: null, interruptionAt: null,
       liveToolDrafts: {},
       toolNavigationRequest: null,
       // 工作区活动取历史轨迹，待办取任务级快照；分页不应覆盖此快照。
@@ -1012,7 +1032,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       lastVisibleOutput: null,
       outputSummary: '',
       errorMessage: null,
-      errorCode: null,
+      errorCode: null, interruptionAt: null,
       workspaceActivities: [],
       planFolderWriteReceipts: new Set(),
       todos: [],
@@ -1035,8 +1055,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   clearError: () => set({ errorMessage: null, errorCode: null }),
 
-  noteResumeableRun: (runId) =>
-    set((state) => (state.resumeableRunId === runId ? {} : { resumeableRunId: runId })),
+  noteResumeableRun: (runId, interruption) =>
+    set(state => runId && interruption ? { resumeableRunId: runId, errorCode: interruption.code,
+      errorMessage: interruption.message, interruptionAt: interruption.at } : state.resumeableRunId === runId ? {} : { resumeableRunId: runId }),
 
   setRunOutcome: (value) => set({ outcome: value }),
 
@@ -1752,11 +1773,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
+            ...(pauseExplanation(event.reason) && !state.errorCode ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},
             motionAfterSeq: null,
             ...(event.reason === 'model_stalled' ? { outputSummary: '模型暂未完成任务，已保留进度并暂停。请补充指示后继续。' } : {}),
-            ...(event.reason === 'review_receipt_pending' ? { errorMessage: null, outputSummary: '检查正在等待原请求确认，正文和已完成的检查已保留。' } : {}),
+            ...(event.reason === 'review_receipt_pending' ? { outputSummary: '检查正在等待原请求确认，正文和已完成的检查已保留。' } : {}),
             pendingApproval: null,
             pendingQuestion: null,
             liveToolDrafts: {},
@@ -1773,6 +1795,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: event.status,
+            ...(event.status === 'failed' && !state.errorCode ? { errorCode: 'run_failed',
+              errorMessage: '这次任务没能完成，已保存的内容还在。', interruptionAt: event.ts } : {}),
             pendingNextPromptRunId: null,
             nextPrompt: event.status === 'succeeded' && event.nextPrompt ? { runId: event.runId, text: event.nextPrompt } : null,
             ...(event.status !== 'succeeded' ? { textRevealTargets: {}, motionAfterSeq: null } : {}),
@@ -1797,6 +1821,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ...base,
             errorMessage: projectAgentToolSummary(event.message, 'failed'),
             errorCode: event.code,
+            interruptionAt: event.ts,
             ...(event.recoverable
               ? {}
               : {

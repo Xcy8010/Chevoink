@@ -13,6 +13,17 @@ const page = (offset: number, end: number, totalChars = 30, source = url) => ({ 
 const summary = (p: ReturnType<typeof page>) => `返回字符 [${p.offset},${p.end})，提取文字共 ${p.totalChars} 字符；${p.end === p.totalChars ? '已到提取文字末尾' : '续读 offset=' + p.end}`
 
 describe('legacy attachment stage and continuation receipts', () => {
+  it('reads an unstarted sole upload once and never treats an unreadable file as fully read', () => {
+    const file = { kind: 'file' as const, id: 'one', url, name: '稿件.txt' }
+    const stage = new AttachmentReadStage([file])
+    expect(stage.nextUnreadPage()).toEqual({ url, offset: 0 })
+    stage.recordAutomaticRead({ url, offset: 0 })
+    expect(stage.nextUnreadPage()).toBeUndefined()
+    expect(stage.unfinishedAnswer(true, '')).toContain('还没有返回可核对的文字')
+    expect(stage.unfinishedAnswer(false, '我已经读完了整份附件。')).toContain('还没有返回可核对的文字')
+    expect(stage.unfinishedAnswer(false, '暂时没有可读的文字。')).toBeUndefined()
+    expect(new AttachmentReadStage([file, { ...file, id: 'two', url: second }]).nextUnreadPage()).toBeUndefined()
+  })
   it('distinguishes explicit whole-document reading from a request for a passage or ordinary summary', () => {
     expect(requestsWholeAttachment('请通读整份文档再说明人物的变化。')).toBe(true)
     expect(requestsWholeAttachment('概括整个附件里的事件。')).toBe(true)
@@ -35,6 +46,8 @@ describe('legacy attachment stage and continuation receipts', () => {
     expect(stage.resumeOffset({ url: second })).toBeUndefined()
     expect(stage.observe(page(21000, 23000, 50000))).toBe(true)
     expect(stage.observe(page(22000, 22500, 50000))).toBe(false)
+    stage.reused({ url })
+    expect(stage.pauseNotice()).toBeUndefined()
     stage.reused({ url })
     expect(stage.pauseNotice()).toContain('offset=24000')
   })
@@ -89,6 +102,8 @@ describe('legacy attachment stage and continuation receipts', () => {
     expect(stage.observe(page(2, 4, 8))).toBe(false)
     expect(stage.pauseNotice()).toBeUndefined()
     stage.reused({ url })
+    expect(stage.pauseNotice()).toBeUndefined()
+    stage.reused({ url })
     expect(stage.pauseNotice()).toContain('offset=4')
     expect(stage.observe(page(4, 8, 8))).toBe(true)
     expect(stage.pauseNotice()).toBeUndefined()
@@ -101,8 +116,9 @@ describe('legacy attachment stage and continuation receipts', () => {
     expect(stage.pauseNotice(true)).toContain('offset=0')
     expect(stage.observe(page(30, 30))).toBe(false)
     expect(stage.observe({ ...page(0, 3), contentHash: 'd'.repeat(64) })).toBe(true)
-    expect(stage.pauseNotice()).toContain('[0,3)')
-    expect(stage.pauseNotice()).not.toContain('[10,20)')
+    expect(stage.pauseNotice()).toBeUndefined()
+    expect(stage.pauseNotice(true)).toContain('[0,3)')
+    expect(stage.pauseNotice(true)).not.toContain('[10,20)')
     expect(stage.observe(page(-1, 8))).toBe(false)
   })
 

@@ -215,7 +215,7 @@ export function structureContentTargets(action: string, args: Record<string, unk
 
 export const durablePauseSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('user_stop'), runIds: z.array(z.string()) }).strict(),
-  z.object({ reason: z.literal('needs_input'), runIds: z.array(z.string()),
+  z.object({ reason: z.enum(['needs_input', 'connection_lost', 'review_retry_decision', 'review_receipt_pending']), runIds: z.array(z.string()),
     sourceRevision: z.number().int().nonnegative(), sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ reason: z.literal('model_stalled'), runIds: z.array(z.string()),
     sourceRevision: z.number().int().nonnegative(), sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),

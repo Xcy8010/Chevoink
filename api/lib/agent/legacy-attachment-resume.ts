@@ -10,7 +10,7 @@ type ReadEvent = {
 type Range = { start: number; end: number; total?: number }
 type Coverage = { url: string; spans: Range[]; total?: number; contentHash?: string }
 export type AttachmentResume = { note: string; coverage: Coverage[] }
-const stageReadLimit = 3
+const repeatReadLimit = 3
 const contextWindowStop = '当前任务上下文已达到所选模型的安全窗口上限。'
 
 function mergeRanges(ranges: Range[]) {
@@ -49,7 +49,8 @@ export class AttachmentReadStage {
   private readonly files = new Map<string, Coverage>()
   private readonly touched = new Set<string>()
   private samples: Array<{ url: string; text: string }> = []
-  private calls = 0
+  private repeatedReads = 0
+  private readonly automaticOffsets = new Map<string, number>()
   private freshReads = 0
 
   constructor(private readonly attachments: readonly AgentAttachmentMeta[] = [], prior?: AttachmentResume) {
@@ -78,14 +79,14 @@ export class AttachmentReadStage {
     }
     // Even an explicitly rechecked passage can supply a direct local excerpt.
     // It does not count as new coverage or earn another summary request.
-    if (sample && read.end > read.offset && (fresh || !this.samples.length) && this.samples.length < stageReadLimit) {
+    if (sample && read.end > read.offset && (fresh || !this.samples.length) && this.samples.length < 3) {
       const quote = sample.slice(0, Math.min(140, read.end - read.offset)).replace(/[\uD800-\uDBFF]$/u, '')
       const fence = '~'.repeat(Math.max(3, ...[...quote.matchAll(/~+/gu)].map(run => run[0].length + 1)))
       this.samples.push({ url: read.url, text: `《${this.filename(read.url)}》字符 [${read.offset},${read.offset + quote.length}) 的原文片段\n${fence}\n${quote}\n${fence}` })
     }
     this.files.set(read.url, file)
     this.touched.add(read.url)
-    this.calls++
+    this.repeatedReads = fresh ? 0 : this.repeatedReads + 1
     return fresh
   }
 
@@ -93,12 +94,16 @@ export class AttachmentReadStage {
   hasNewRange() { return this.freshReads > 0 }
 
   unfinishedAnswer(needsWhole: boolean, proposed: string) {
-    return needsWhole || claimsCompleteReading.test(proposed) ? this.pauseNotice(true) : undefined
+    if (!needsWhole && !claimsCompleteReading.test(proposed)) return
+    const partial = this.pauseNotice(true)
+    if (partial) return partial
+    const uploads = this.attachments.filter(file => file.kind === 'file')
+    if (uploads.length === 1 && !this.files.has(uploads[0].url)) return `《${this.filename(uploads[0].url)}》还没有返回可核对的文字。`
   }
 
   reused(args: unknown) {
     if (args && typeof args === 'object' && 'url' in args && typeof args.url === 'string' && this.files.has(args.url)) {
-      this.calls++
+      this.repeatedReads++
       this.touched.add(args.url)
     }
   }
@@ -111,12 +116,29 @@ export class AttachmentReadStage {
     return firstMissing(file)
   }
 
+  /** Only take over a file already selected for this task, or its sole upload.
+   * Never repeat a local read that failed to advance this file's cursor. */
+  nextUnreadPage() {
+    const uploads = this.attachments.filter(file => file.kind === 'file')
+    for (const upload of uploads) {
+      const file = this.files.get(upload.url)
+      if (!file && uploads.length !== 1) continue
+      const offset = file ? firstMissing(file) : 0
+      if (file?.total === offset || (this.automaticOffsets.get(upload.url) ?? -1) >= offset) continue
+      return { url: upload.url, offset }
+    }
+  }
+
+  recordAutomaticRead(page: { url: string; offset: number }) {
+    this.automaticOffsets.set(page.url, page.offset)
+  }
+
   pauseNotice(atBudgetLimit = false): string | undefined {
-    if (!atBudgetLimit && this.calls < stageReadLimit) return
+    if (!atBudgetLimit && this.repeatedReads < repeatReadLimit) return
     const files = atBudgetLimit ? [...this.files.values()] : [...this.touched].map(url => this.files.get(url)!)
     const partial = files.filter(file => firstMissing(file) !== file.total)
     if (!partial.length) return
-    return this.describe(partial) + '\n附件分段读取已暂停。需要后文时可点击「继续」。'
+    return this.describe(partial)
   }
 
   tokenLimitNotice(limit: number | undefined, consumed: number, requestTokens: number) {

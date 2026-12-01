@@ -14,6 +14,7 @@ import { collectDurableDeliverables } from './runtime-deliverables.js'
 import { collectDurableMemoryWork } from './runtime-memory.js'
 import { readCompletedWritingDelivery, readCompletedWritingPresentation, effectiveWritingTaskSpec } from './writing-scope.js'
 import { readOriginalTaskRequest } from './original-request.js'
+import { missingReviewEvidence } from './runtime-missing-review.js'
 import { durableQuestionContent, durableQuestionSchema, questionCancellationReceiptSchema } from './runtime-question.js'
 import { readLimitedWritingDelivery, limitedReviewDependency, verifyRunLimitedWritingOutcome, permitsLimitedWritingContract } from './writing-delivery-limitations.js'
 import { z } from 'zod'
@@ -26,8 +27,8 @@ export async function collectDurableCompletionEvidence(token: RunLeaseToken, cur
   return withManuscriptRunLease(lease, tx => collectCompletionEvidenceInTransaction(tx, lease, expected), { timeoutMs: 20_000 })
 }
 
-/** Caller owns the current lease transaction; unresolved operations are never
- * excluded to make a completion check pass. */
+/** Caller owns the current lease transaction. A limited delivery records the
+ * exact outstanding review and usage IDs independently of completion blockers. */
 export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, lease: RunLeaseToken,
   expected: { expectedRevision: number; expectedHash: string }) {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
@@ -79,7 +80,8 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
     const todos = await readDurableTodoItems(tx, root.id, frame.revision)
     const writingDelivery = await (spec.scope.agentWritingBinding ? readCompletedWritingPresentation : readCompletedWritingDelivery)(tx,
       { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
-    const limitedWritingDelivery = writingDelivery ? null : await readLimitedWritingDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
+    const missing = await missingReviewEvidence(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
+    const limitedWritingDelivery = missing?.proof ?? (writingDelivery ? null : await readLimitedWritingDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }))
     const budget = await readTaskBudgetInTransaction(tx, root.id)
     const compilations = await tx.storyCompilation.findMany({ where: { userId: lease.userId, novelId: root.novelId, run: { taskRootId: root.id } },
       select: { id: true, chapterId: true, status: true, stage: true, bridge: { select: { targetRevision: true, committedAt: true } }, chapter: { select: { revision: true } } }, orderBy: { id: 'asc' } })
@@ -108,10 +110,10 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       ...postconditionChecks.filter(item => item.severity === 'error' && item.status !== 'passed' && item.status !== 'deferred').map(item => ({ code: `postcondition_${item.status}`, reference: item.code })),
       ...todos.filter(item => !(limitedWritingDelivery && limitedReviewDependency(item.content))
         && (item.status === 'pending' || item.status === 'in_progress')).map(item => ({ code: 'unfinished_todo', reference: runtimeJsonHash({ content: item.content }) })),
-      ...pendingOperations.map(item => ({ code: 'unresolved_operation', reference: item.id })),
+      ...pendingOperations.filter(item => !missing?.operationIds.includes(item.id)).map(item => ({ code: 'unresolved_operation', reference: item.id })),
       ...subtasks.filter(item => !['completed', 'cancelled'].includes(item.status)).map(item => ({ code: 'unresolved_subtask', reference: item.id })),
       ...limitedChildren.map(item => ({ code: 'limited_child_delivery', reference: item.childRunId })),
-      ...(budget.unresolvedAttempts > 0n ? [{ code: 'unresolved_usage', reference: root.id }] : []),
+      ...(budget.unresolvedAttempts !== BigInt(missing?.attemptIds.length ?? 0) ? [{ code: 'unresolved_usage', reference: root.id }] : []),
     ]
     // Ending the conversation defers known unfinished work without marking
     // any output or todo complete. Unknown effects and child fences stay live.
@@ -138,6 +140,7 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       ...(closedQuestion ? { terminalReason: closedQuestion.kind, deferredBlockers: deferred } : {}),
       ...(reviewObservation ? { reviewObservation } : {}),
       ...(limitedWritingDelivery ? { limitedWritingDelivery } : {}),
+      ...(missing ? { pendingReviewOperations: missing.operationIds, pendingReviewUsage: missing.attemptIds } : {}),
       memoryJobs: memoryWork.map(item => ({ id: item.job.id, sourceOperationId: item.source.operationId, chapterId: item.job.chapterId,
         chapterRevision: item.job.chapterRevision, verified: item.completed })),
       compilations: compilations.map(item => ({ id: item.id, chapterId: item.chapterId, status: item.status, stage: item.stage, currentRevision: item.chapter?.revision ?? null, committedRevision: item.bridge?.targetRevision ?? null })),

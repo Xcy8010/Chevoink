@@ -1,9 +1,9 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useQuery } from '@tanstack/react-query'
-import { Bug, ChevronDown, Gauge, Gift, Lightbulb, MoreHorizontal, Settings } from 'lucide-react'
+import { Bug, ChevronDown, CircleAlert, Gauge, Gift, Lightbulb, MoreHorizontal, Settings } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { formatCreditAmount, formatCreditResetLabel } from '@/features/account/credit-format'
+import { creditMeterColor, formatCreditAmount, formatCreditResetLabel } from '@/features/account/credit-format'
 import { fetchCreditSummary, fetchReferral } from '@/features/account/credits-api'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
@@ -85,7 +85,7 @@ export default function StudioMoreMenu(props: Props) {
           <span className="font-medium">公测期间，每日送 450 Credits！</span>
         </div> : null}
         <button type="button" onClick={() => setUsageExpanded((value) => !value)} className={cn(item, 'font-medium')}>
-          <Gauge className="h-3.5 w-3.5" />
+          {summary && (summary.balance ?? summary.totalRemaining + (summary.reserved ?? 0)) <= 0 ? <CircleAlert aria-hidden="true" className="h-3.5 w-3.5 text-red-500" /> : <Gauge className="h-3.5 w-3.5" />}
           <span className="flex-1">剩余用量</span>
           <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', usageExpanded && 'rotate-180')} />
         </button>
@@ -98,7 +98,7 @@ export default function StudioMoreMenu(props: Props) {
             </div>
             {betaEnabled ? <span className="text-[10px] text-[var(--text-tertiary)]">{remainingPercent}%</span> : null}
           </div>
-          {betaEnabled ? <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${remainingPercent}%` }} /></div> : null}
+          {betaEnabled ? <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${remainingPercent}%`, backgroundColor: creditMeterColor(summary?.totalRemaining, summary?.dailyAllowance) }} /></div> : null}
           <div className="mt-2 flex justify-between text-[10px] text-[var(--text-tertiary)]">
             <span>{betaEnabled ? '每日' : '基础额度'} {summary ? formatCreditAmount(summary.dailyAllowance) : '—'} Credits</span>
             {betaEnabled ? <span>{formatCreditResetLabel(summary?.resetsAt)}</span> : null}

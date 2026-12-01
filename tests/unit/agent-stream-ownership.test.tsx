@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { useRef } from 'react'
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAgentStream } from '../../src/features/studio/agent/useAgentStream'
+import { AgentConnectionNotice } from '../../src/features/studio/agent/components/AgentConnectionNotice'
+import * as agentApi from '../../src/features/studio/agent/agentApi'
 import { restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 import { claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ChapterStreamOwner, type ReviewStreamCursor } from '../../src/features/studio/components/chapter-stream-handoff'
 import type { AgentStreamEvent, AgentUIMessage } from '../../shared/contracts/index.js'
@@ -13,7 +15,8 @@ import { observePlanFolderWrites } from '../../src/features/studio/lib/plan-fold
 class Source {
   static opened: Source[] = []
   listeners = new Map<string, (event: MessageEvent) => void>()
-  onerror: (() => void) | null = null
+  onerror: ((event?: Event) => void) | null = null
+  onopen: (() => void) | null = null
   close = vi.fn()
   constructor(readonly url: string) { Source.opened.push(this) }
   addEventListener(type: string, callback: (event: MessageEvent) => void) { this.listeners.set(type, callback) }
@@ -29,7 +32,7 @@ beforeEach(() => {
   vi.stubGlobal('EventSource', Source)
   useAgentStore.setState({ runId: 'run-a', activeSessionId: 'session-a', phase: 'running', lastSeq: 0, messages: [], planFolderWriteReceipts: new Set() })
 })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
 function savedPlanHistory(runId: string, orders: number[]): AgentUIMessage[] {
   return [{ id: `${runId}-message`, runId, role: 'assistant', createdAt: '2026-11-27T02:05:00Z', parts: orders.map(order => ({
@@ -37,6 +40,18 @@ function savedPlanHistory(runId: string, orders: number[]): AgentUIMessage[] {
     status: 'success', display: { kind: 'planFile', artifactId: `${runId}-plan-${order}`, title: `第${order}章细纲`, content: '合成细纲。' },
   })) }]
 }
+
+it('announces the first reconnect and its subsequent attempt count without requiring an action', () => {
+  const view = render(<AgentConnectionNotice attempt={1} />)
+  const notice = view.getByRole('status')
+  expect(notice.getAttribute('aria-live')).toBe('polite')
+  expect(notice.textContent).toContain('正在重新连接')
+  expect(notice.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+  view.rerender(<AgentConnectionNotice attempt={2} />)
+  expect(notice.querySelector('.agent-connection-counter-new')?.textContent).toBe('2')
+  expect(notice.textContent).toContain('第 2 次重连，共 5 次')
+  expect(view.queryByRole('button')).toBeNull()
+})
 
 it.each(['already active', 'active', 'completed'] as const)('refreshes the plan folder once when %s history supplies both missed receipts', (phase) => {
   const cloudFiles = Array.from({ length: 20 }, (_, index) => buildServerPlanFile({
@@ -147,6 +162,120 @@ it('rejects callbacks and errors from an old source even when a new connection r
   expect(useAgentStore.getState().lastSeq).toBe(0)
   act(() => Source.opened[1].send(resultEvent()))
   expect(received).toHaveBeenCalledExactlyOnceWith(resultEvent())
+})
+
+it('reconnects every ten seconds to the same event cursor and delivers a replayed save only once', () => {
+  vi.useFakeTimers()
+  const received = vi.fn(), reconcile = vi.fn()
+  const hook = renderHook(() => useAgentStream(received, reconcile))
+  act(() => hook.result.current.connect('run-a'))
+  const first = Source.opened[0]
+  const progress: AgentStreamEvent = { type: 'text.delta', seq: 2, runId: 'run-a', ts: '', messageId: 'm', delta: '合成正文' }
+  act(() => { first.send(progress); first.onerror?.(); first.onerror?.() })
+  expect(hook.result.current.reconnectingRunId).toBe('run-a')
+  expect(hook.result.current.reconnectAttempt).toBe(1)
+  expect(useAgentStore.getState().lastSeq).toBe(2)
+  expect(reconcile).toHaveBeenCalledTimes(1)
+  act(() => vi.advanceTimersByTime(9_999))
+  expect(Source.opened).toHaveLength(1)
+  act(() => vi.advanceTimersByTime(1))
+  expect(hook.result.current.reconnectAttempt).toBe(1)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=2$/)
+  // A handshake that never reports either success or failure gets a fresh attempt.
+  act(() => vi.advanceTimersByTime(10_000))
+  expect(hook.result.current.reconnectAttempt).toBe(2)
+  expect(Source.opened[1].close).toHaveBeenCalledOnce()
+  const active = Source.opened[2]
+  expect(active.url).toBe(Source.opened[1].url)
+  act(() => {
+    Source.opened[1].onopen?.()
+    active.onopen?.()
+    active.send(progress)
+    active.send(resultEvent())
+    active.send(resultEvent())
+    vi.advanceTimersByTime(30_000)
+  })
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+  expect(hook.result.current.reconnectAttempt).toBe(0)
+  expect(received.mock.calls.map(([event]) => event.seq)).toEqual([2, 3])
+  expect(Source.opened).toHaveLength(3)
+})
+
+it('keeps application errors separate from a broken connection and cancels retries on switch or unmount', () => {
+  vi.useFakeTimers()
+  const reconcile = vi.fn()
+  const hook = renderHook(() => useAgentStream(undefined, reconcile))
+  act(() => hook.result.current.connect('run-a', 8))
+  const first = Source.opened[0]
+  act(() => first.onerror?.(new MessageEvent('error', { data: '{}' })))
+  expect(reconcile).not.toHaveBeenCalled()
+  act(() => {
+    first.onerror?.()
+    useAgentStore.getState().resumeRun('run-b', 'session-b')
+    hook.result.current.connect('run-b')
+    Source.opened[1].onopen?.()
+    vi.advanceTimersByTime(20_000)
+  })
+  expect(Source.opened).toHaveLength(2)
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+  act(() => Source.opened[1].onerror?.())
+  hook.unmount()
+  act(() => vi.advanceTimersByTime(30_000))
+  expect(Source.opened).toHaveLength(2)
+})
+
+it('stops reconnecting if the persisted task status confirms completion during the outage', () => {
+  vi.useFakeTimers()
+  const hook = renderHook(() => useAgentStream())
+  act(() => {
+    hook.result.current.connect('run-a')
+    Source.opened[0].onerror?.()
+    useAgentStore.getState().syncRemoteRunStatuses({ 'session-a': { runId: 'run-a', status: 'completed', finishedAt: '2026-12-01T10:20:00.000Z' } })
+    vi.advanceTimersByTime(30_000)
+  })
+  expect(Source.opened).toHaveLength(1)
+  expect(useAgentStore.getState().phase).toBe('succeeded')
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+})
+
+it('detects a stalled first handshake and can restore the connection on the first valid replay frame', () => {
+  vi.useFakeTimers()
+  const reconcile = vi.fn()
+  const hook = renderHook(() => useAgentStream(undefined, reconcile))
+  act(() => { hook.result.current.connect('run-a', 8); vi.advanceTimersByTime(10_000) })
+  expect(Source.opened.map(source => source.url)).toHaveLength(2)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=8$/)
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith('run-a')
+  expect(hook.result.current.reconnectingRunId).toBe('run-a')
+  act(() => { Source.opened[1].send(resultEvent(9)); vi.advanceTimersByTime(20_000) })
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+  expect(Source.opened).toHaveLength(2)
+})
+
+it.each([false, true])('allows at most five stream retries and stops only the owning tab (%s)', async owns => {
+  vi.useFakeTimers()
+  const stop = vi.spyOn(agentApi, 'stopDisconnectedAgentRun').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'changed' })
+  const hook = renderHook(() => useAgentStream())
+  act(() => { hook.result.current.connect('network-' + owns, 0, owns ? 'owner-grant' : undefined) })
+  useAgentStore.setState({ runId: 'network-' + owns, phase: 'running' })
+  act(() => Source.opened[0].onerror?.())
+  for (let n = 1; n <= 5; n++) {
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(hook.result.current.reconnectAttempt).toBe(n)
+    await act(async () => Source.opened[n].onerror?.())
+  }
+  expect(Source.opened).toHaveLength(6)
+  expect(hook.result.current.reconnectStatus).toBe(owns ? 'stop_pending' : 'observer')
+  expect(stop).toHaveBeenCalledTimes(owns ? 1 : 0)
+  if (owns) {
+    hook.unmount()
+    const restored = renderHook(() => useAgentStream())
+    await act(async () => restored.result.current.connect('network-true'))
+    expect(restored.result.current.reconnectStatus).toBe('changed')
+    expect(stop).toHaveBeenLastCalledWith('network-true', 'owner-grant', expect.any(AbortSignal))
+  }
+  act(() => vi.advanceTimersByTime(60_000))
+  expect(Source.opened).toHaveLength(6)
 })
 
 it('forwards only store-accepted events and a foreign or duplicate terminal cannot close the active stream', () => {

@@ -1,4 +1,5 @@
 import { currentNativeToolViews, previousImplicitStrictToolViews, readFrozenModelToolViews } from './runtime-tool-view.js'
+import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { runtimeError, runtimeJson } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
@@ -54,6 +55,10 @@ export async function validateModelCursor(token: RunLeaseToken, cursor: ModelExe
     const spec = taskSpecSchema.parse(current.originalSpec)
     const effective = current.frame.state.phase === 'idle' ? await readEffectiveNativeTooling(tx, token, current.configuration, spec) : current.configuration
     const projected = await currentNativeToolViews(effective.tools, spec.scope)
+    if (frame.state.liveInputPhase === 'reply' && (!Array.isArray(input.tools) || input.tools.some(tool =>
+      !liveAttachmentToolAllowed(frame.state.liveInputAttachments, tool?.function?.name)))) {
+      return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '补充消息答复只能请求本次附件读取工具。')
+    }
     let tools: unknown = projected
     let previousTools: unknown = previousImplicitStrictToolViews(current.configuration.tools, projected)
     if (current.frame.state.phase === 'awaiting_operation' && current.frame.state.pendingOperationId) {

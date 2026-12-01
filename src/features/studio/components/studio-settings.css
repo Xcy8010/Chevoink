@@ -390,6 +390,7 @@ html.dark .studio-settings-style {
 .studio-usage-source-amount { margin: 12px 0 6px; font-size: 23px; font-weight: 600; line-height: 1.3; }
 .studio-usage-progress { display: flex; align-items: center; gap: 9px; color: var(--studio-settings-muted); font-size: 11px; }
 .studio-usage-progress meter {
+  color: var(--studio-settings-accent);
   display: block;
   flex: 1;
   min-width: 0;
@@ -401,8 +402,8 @@ html.dark .studio-settings-style {
   background: var(--studio-settings-button);
 }
 .studio-usage-progress meter::-webkit-meter-bar { height: 5px; border: 0; border-radius: 999px; background: var(--studio-settings-button); }
-.studio-usage-progress meter::-webkit-meter-optimum-value { border-radius: 999px; background: var(--studio-settings-accent); }
-.studio-usage-progress meter::-moz-meter-bar { border-radius: 999px; background: var(--studio-settings-accent); }
+.studio-usage-progress meter::-webkit-meter-optimum-value { border-radius: 999px; background: currentColor; }
+.studio-usage-progress meter::-moz-meter-bar { border-radius: 999px; background: currentColor; }
 .studio-usage-source-note { margin-top: auto; padding-top: 12px; color: var(--studio-settings-muted); font-size: 11px; }
 .studio-usage-section { margin-top: 28px; }
 .studio-usage-section > h2,

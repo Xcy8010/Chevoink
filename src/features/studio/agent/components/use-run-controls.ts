@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { AgentQuestionDecision, PendingAgentQuestion } from '../../../../../shared/contracts/agent-events.js'
-import { continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
+import { AgentApiError, continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
 import { isRunActive, useAgentStore, type AgentRunPhase, type PendingApproval, type PendingQuestion } from '../agentStore'
 
 /** Commands are bound to a view epoch: late responses must never affect another task. */
 export function useRunControls({ runId, resumeableRunId, sessionId, authorId, phase, pendingApproval, pendingQuestion,
-  connect, setActionError, selectedModelRef, refreshPendingQuestion, clearPendingQuestion }: {
+  connect, setActionError, selectedModelRef, refreshPendingQuestion, clearPendingQuestion, refreshHistory, onCreditExhausted }: {
   runId: string | null
   resumeableRunId: string | null
   sessionId: string | null
@@ -13,9 +13,11 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
   phase: AgentRunPhase
   pendingApproval: PendingApproval | null
   pendingQuestion: PendingQuestion | PendingAgentQuestion | null
-  connect: (runId: string, sinceSeq?: number) => void
+  connect: (runId: string, sinceSeq?: number, connectionStopToken?: string) => void
   setActionError: (error: string | null) => void
   refreshPendingQuestion?: () => void
+  refreshHistory?: () => void
+  onCreditExhausted?: () => void
   clearPendingQuestion?: (requestId: string) => void
   /** 续跑随请求携带作者当前模型选择：点击时从 ref 读取最新值，避免闭包过期 */
   selectedModelRef?: RefObject<ContinueAgentLoopRunModel | null>
@@ -37,7 +39,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     if (stoppingRunId !== stoppableRunId) setStoppingRunId(null)
   }, [stoppableRunId, stoppingRunId])
 
-  const command = useCallback(async <T,>(key: string, request: () => Promise<T>, success: (value: T) => void, fallback?: string, failed?: () => void) => {
+  const command = useCallback(async <T,>(key: string, request: () => Promise<T>, success: (value: T) => void, fallback?: string, failed?: (error: unknown) => boolean | void) => {
     const owner = epoch.current
     const locks = pending.current
     if (locks.has(key)) return
@@ -48,7 +50,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
       return result
     } catch (error) {
       if (owner !== epoch.current) return
-      failed?.()
+      if (failed?.(error)) return
       if (fallback === undefined) throw error
       setActionError(error instanceof Error ? error.message : fallback)
     } finally {
@@ -74,9 +76,20 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     }, (result) => {
       setContinuingRunId(null)
       useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
-      connect(result.runId, result.eventStartSeq ?? 0)
-    }, '续跑失败，请稍后再试。', () => setContinuingRunId(null))
-  }, [runId, resumeableRunId, sessionId, connect, command, setActionError, selectedModelRef])
+      connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken)
+    }, '刚才没有继续成功，请稍后再试。', error => {
+      setContinuingRunId(null)
+      if (onCreditExhausted && error instanceof AgentApiError && error.code === 'CREDITS_EXHAUSTED') {
+        onCreditExhausted()
+        return true
+      }
+      if (refreshHistory && error instanceof AgentApiError
+        && ['STALE_RESUME_TARGET', 'RUN_NOT_PAUSED', 'RUN_IN_PROGRESS', 'RUN_AUTHOR_ENDED'].includes(error.code ?? '')) {
+        refreshHistory()
+        return true
+      }
+    })
+  }, [runId, resumeableRunId, sessionId, connect, command, setActionError, selectedModelRef, refreshHistory, onCreditExhausted])
 
   const handleResolveApproval = useCallback(async (approved: boolean, alwaysAllow: boolean) => {
     if (!runId || !pendingApproval) return

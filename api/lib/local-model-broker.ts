@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DataAccessError } from './prisma.js'
 
 export class LocalModelTransportError extends DataAccessError {
-  constructor(readonly dispatched: boolean, message = '本地模型连接已断开；未自动重发请求，请保持连接器运行。') { super(503, 'LOCAL_MODEL_UNAVAILABLE', message) }
+  constructor(readonly dispatched: boolean, message = '本地模型连接已断开，请保持连接器运行。', readonly temporary = false) { super(503, 'LOCAL_MODEL_UNAVAILABLE', message) }
 }
 type Job = { id: string; body: string }
 type Pending = { job: Job; key: string; delivered: boolean; sequence: number; bytes: number; settled: boolean;
@@ -45,9 +45,9 @@ export class LocalModelBroker {
   request(key: string, body: string, signal?: AbortSignal): Promise<Response> {
     signal?.throwIfAborted()
     if (Buffer.byteLength(body) > 2 * 1024 * 1024) return Promise.reject(new LocalModelTransportError(false, '本地模型请求超过大小上限。'))
-    if (!this.online(key)) return Promise.reject(new LocalModelTransportError(false, '本地连接器未在线，请先在提供模型的电脑上启动连接器。'))
+    if (!this.online(key)) return Promise.reject(new LocalModelTransportError(false, '本地连接器未在线，请先在提供模型的电脑上启动连接器。', true))
     const d = this.device(key)
-    if (d.request || this.requests.size >= 128) return Promise.reject(new LocalModelTransportError(false, '本地模型正在处理请求，请稍后再试。'))
+    if (d.request || this.requests.size >= 128) return Promise.reject(new LocalModelTransportError(false, '本地模型正在处理请求，请稍后再试。', true))
     return new Promise((resolve, reject) => {
       const id = randomUUID()
       const abort = () => this.fail(id)
@@ -63,7 +63,7 @@ export class LocalModelBroker {
   private fail(id: string) {
     const p = this.requests.get(id)
     if (!p) return
-    const error = new LocalModelTransportError(p.delivered)
+    const error = new LocalModelTransportError(p.delivered, undefined, !p.delivered)
     if (p.settled) { try { p.controller?.error(error) } catch { /* A consumer may already have cancelled its stream. */ } } else p.reject(error)
     p.drain?.(); p.dispose()
   }

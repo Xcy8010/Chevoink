@@ -17,7 +17,7 @@ import { semanticHistoryDigest } from './semantic-compaction.js'
 import { isChapterBodyWriter } from './saved-chapter-work.js'
 import { readSavedChapterWrapUp } from './writing-scope.js'
 
-export const durableMessageId = (rootId: string, turn: number) => `dm-${runtimeJson({ rootId, turn }).hash.slice(0, 48)}`
+export const durableMessageId = (rootId: string, turn: number, liveReply = false) => `${liveReply ? 'live-reply' : 'dm'}-${runtimeJson({ rootId, turn }).hash.slice(0, 48)}`
 const sourceSchema = z.object({ revision: z.number().int().nonnegative(), snapshotHash: z.string(), previousHash: z.string().nullable() }).strict()
 const operationInput = z.object({ input: z.object({ callId: z.string(), args: z.unknown() }) })
 const historyRollback = z.object({ toolResult: z.object({ snapshot: z.object({ target: z.enum(['chapter', 'novel']),
@@ -88,7 +88,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
   if (frame.revision === 0) return [{ type: 'run.started', agent: { type: current.configuration.agentType, title: 'Chevoink Agent',
     model: current.configuration.model.modelName ?? current.configuration.model.tier }, mode: current.configuration.mode, title: '创作任务' }]
   const previous = await readExecutionFrame(tx, source.taskRootId, frame.revision - 1)
-  const messageId = durableMessageId(source.taskRootId, frame.state.turn)
+  const messageId = durableMessageId(source.taskRootId, frame.state.turn, frame.state.liveInputPhase === 'reply')
   const deferred = await projectReviewWriteDeferral(tx, source.taskRootId, previous, frame, messageId)
   if (deferred) return deferred
   if (frame.state.phase === 'awaiting_operation' && previous.state.pendingOperationId !== frame.state.pendingOperationId) {
@@ -131,7 +131,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const toolCall = appended.toolCalls?.find(call => call.name !== 'task_respond')
       const metadata = toolCall ? readAgentActivityTitle(raw) : { text: normalizeAgentFinalText(raw) }
       const title = metadata.title && visibleAgentActivityTitle(metadata.title)
-      const wrapUp = !toolCall && previous.state.messages.some(message => message.role === 'assistant' && message.toolCalls?.some(call => isChapterBodyWriter(call.name)))
+      const wrapUp = previous.state.liveInputPhase !== 'reply' && !toolCall && previous.state.messages.some(message => message.role === 'assistant' && message.toolCalls?.some(call => isChapterBodyWriter(call.name)))
         ? await readSavedChapterWrapUp(tx, { runId: source.runId, novelId: current.root.novelId, userId: current.root.userId }, metadata.text)
         : undefined
       const prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
@@ -142,6 +142,15 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
     }
     if (appended.role === 'tool') {
       const operation = await tx.agentOperation.findFirst({ where: { id: previous.state.pendingOperationId!, taskRootId: source.taskRootId }, include: { effectReceipt: true } })
+      if (operation && !followup.length && ['quality_analyze', 'continuity_validate'].includes(operation.action)) {
+        const { missingReviewNotice, recordedMissingReview } = await import('./runtime-missing-review.js')
+        if (appended.content === missingReviewNotice) {
+          if (!await recordedMissingReview(tx, operation, previous.snapshotHash, appended.toolCallId))
+            return runtimeError('RUNTIME_RECEIPT_INVALID', '检查状态缺少原操作记录。')
+          return [{ type: 'tool.result', messageId, callId: appended.toolCallId, toolName: operation.action, ok: false,
+            reviewOutcome: 'provider_unresolved', summary: '检查回执尚未确认', durationMs: 0 }]
+        }
+      }
       const receipt = operation?.effectReceipt
       const parsedResult = z.object({ code: z.string().optional(), toolResult: z.object({ output: z.string().optional(), summary: z.string(), failureCode: z.string().optional(), reviewOutcome: z.enum(REVIEW_OUTCOMES).optional(), display: z.unknown().optional(), outcome: z.literal('failed').optional(), questionTimedOut: z.literal(true).optional(),
         questionCancelled: z.literal(true).optional(), questionCancellationVersion: z.literal(2).optional(), novelSetupRecap: novelSetupRecapSchema.optional(),

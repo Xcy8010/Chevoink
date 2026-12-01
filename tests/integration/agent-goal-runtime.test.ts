@@ -6,6 +6,7 @@ import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { createAgentGoal, actOnAgentGoal, pauseGoalForRun, readAgentGoal, updateAgentGoal } from '../../api/lib/agent/goal-service.js'
 import { superviseAgentGoal } from '../../api/lib/agent/goal-supervisor.js'
 import { initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
+import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { acquireRunLease, type RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import { commitOperationEffect, markProviderDispatched, prepareOperation, prepareProviderAttempt, recordProviderResult, recordProviderUsage } from '../../api/lib/agent/runtime-operations.js'
 import { initializeExecutionState, loadExecutionState, saveExecutionState } from '../../api/lib/agent/runtime-state.js'
@@ -51,14 +52,14 @@ function executionSnapshot() {
     pendingOperationId: null, messages: [{ role: 'user' as const, content: 'runtime fixture' }], successfulToolSignatures: [] }
 }
 
-async function createGoalRun(f: Pick<Fixture, 'userId' | 'novelId' | 'sessionId' | 'goalId'>, trigger: 'goal_auto' | 'subagent', continuationIndex: number) {
+async function createGoalRun(f: Pick<Fixture, 'userId' | 'novelId' | 'sessionId' | 'goalId'>, trigger: 'goal_auto' | 'subagent', continuationIndex: number, epoch = 1n) {
   const runId = randomUUID()
   const sourceMessageId = randomUUID()
   const spec = buildTaskSpec({ runId, novelId: f.novelId, chapterId: null, prompt: '完成持久目标测试' })
   await prisma.agentRun.create({ data: { id: runId, userId: f.userId, novelId: f.novelId, sessionId: f.sessionId,
     status: 'queued', mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator', engine: 'loop', taskSpec: JSON.parse(JSON.stringify(spec)) } })
   await prisma.agentMessage.create({ data: { id: sourceMessageId, runId, sessionId: f.sessionId, role: 'system', parts: [{ type: 'text', text: 'goal runtime fixture' }] } })
-  await prisma.agentGoalExecution.create({ data: { goalId: f.goalId, goalRevision: 1, epoch: 1n, runId,
+  await prisma.agentGoalExecution.create({ data: { goalId: f.goalId, goalRevision: 1, epoch, runId,
     continuationIndex, trigger, sourceEventId: `fixture:${f.goalId}:${runId}` } })
   const root = await initializeDurableTask({ userId: f.userId, runId, sourceMessageId })
   const lease = await acquireRunLease({ userId: f.userId, runId, ownerId: `fixture-${trigger}`, claimId: randomUUID() })
@@ -110,6 +111,29 @@ describe.skipIf(!available)('agent goal runtime transaction fences (isolated tes
     while (fixtures.length) await cleanup(fixtures.pop()!.userId)
   })
   afterAll(async () => { await prisma.$disconnect() })
+
+  it('parks a durable goal on its own connection loss across two scheduler passes and preserves a later author execution', async () => {
+    const f = await fixture(); fixtures.push(f)
+    const { frame } = await loadExecutionState(f.userId, f.runId)
+    await pauseDurableTaskForAttention(f.lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'connection_lost')
+    const tick = () => superviseAgentGoal(f.userId, f.sessionId, f.goalId)
+    const goal = () => prisma.agentGoal.findUniqueOrThrow({ where: { id: f.goalId } })
+    await tick()
+    const stopped = await goal()
+    expect(stopped).toMatchObject({ status: 'paused', reasonCode: 'GOAL_CONNECTION_LOST', epoch: 2n, currentRunId: f.runId, nextEligibleAt: null })
+    await tick()
+    expect(await goal()).toEqual(stopped)
+    expect(await prisma.agentRun.count({ where: { userId: f.userId } })).toBe(1)
+    expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(0)
+    expect(await prisma.aiUsageLog.count({ where: { userId: f.userId } })).toBe(0)
+
+    await actOnAgentGoal(f.userId, f.sessionId, f.goalId, { requestId: randomUUID(), expectedStateVersion: stopped.stateVersion, action: 'resume' })
+    const resumed = await goal()
+    const next = await createGoalRun(f, 'goal_auto', 2, resumed.epoch)
+    await prisma.agentGoal.update({ where: { id: f.goalId }, data: { currentRunId: next.runId, phase: 'executing', continuationIndex: 2 } })
+    await tick()
+    expect(await goal()).toMatchObject({ status: 'active', currentRunId: next.runId, epoch: resumed.epoch })
+  })
 
   it('disables scheduling and late writes while retaining read/cancel controls when the rollout flag is turned off', async () => {
     const f = await fixture(); fixtures.push(f)

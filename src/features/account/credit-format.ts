@@ -17,3 +17,13 @@ export function formatCreditResetLabel(value?: string | null): string {
   return `${date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })} ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 重置`
 }
 
+
+/** Compare the real balance before rounding the percentage for display. */
+export function creditMeterColor(remaining?: number, allowance?: number) {
+  if (remaining === undefined) return undefined
+  if (remaining <= 0) return '#ef4444'
+  if (!allowance || allowance <= 0) return undefined
+  if (remaining < allowance * 0.1) return '#ef4444'
+  if (remaining < allowance * 0.3) return '#eab308'
+  return undefined
+}

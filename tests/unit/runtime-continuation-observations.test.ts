@@ -44,21 +44,21 @@ function observedBatch(index: number) {
       { role: 'tool', toolCallId: 'call' + index, content: '同一保存正文，当前完整报告仍待处置。' }] })
 }
 const lease = { userId: 'user', runId: 'run', taskRootId: 'root' } as RunLeaseToken
+function cutoff(index: number, repeated: boolean, chars = 1700) {
+  const source = observedBatch(index)
+  const calls = ['a', 'b'].map(id => ({ id: id + index, name: 'chapter_append', arguments: 'x'.repeat(chars), incomplete: true }))
+  source.state.messages = [{ role: 'assistant', content: null, toolCalls: calls }, ...calls.map(call => ({
+    role: 'tool' as const, toolCallId: call.id,
+    content: formatDurableToolObservation(call.name, incompleteWriteGuidance(call.name, call.arguments.length, repeated)!),
+  }))]
+  source.snapshotHash = runtimeJson(source.state).hash
+}
 beforeEach(() => {
   mocks.frames.clear(); mocks.events = []; mocks.current = 0; mocks.progress = '0'; mocks.children = []; mocks.denied = null
   mocks.budget.mockReset(); mocks.budget.mockImplementation(async () => { if (mocks.denied) throw mocks.denied })
 })
 describe('native repeated observations preserve progress truth without a task-stop count', () => {
   it('pauses only a repeatedly truncated writer after observed failures, counting a batch once and preserving reads', async () => {
-    function cutoff(index: number, repeated: boolean) {
-      const source = observedBatch(index)
-      const calls = ['a', 'b'].map(id => ({ id: id + index, name: 'chapter_append', arguments: 'x'.repeat(1700), incomplete: true }))
-      source.state.messages = [{ role: 'assistant', content: null, toolCalls: calls }, ...calls.map(call => ({
-        role: 'tool' as const, toolCallId: call.id,
-        content: formatDurableToolObservation(call.name, incompleteWriteGuidance(call.name, call.arguments.length, repeated)!),
-      }))]
-      source.snapshotHash = runtimeJson(source.state).hash
-    }
     cutoff(1, false)
     expect(await advanceDurableToolStagnation(lease)).toBeNull()
     observedBatch(2)
@@ -74,7 +74,18 @@ describe('native repeated observations preserve progress truth without a task-st
     expect(await advanceDurableToolStagnation(resumed)).toBeNull()
     cutoff(5, false)
     expect(await advanceDurableToolStagnation(resumed)).toBeNull()
-    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 1 })
+    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 1, chapterChars: 1700 })
+  })
+  it('continues smaller write attempts and bounds repeated or oscillating sizes across worker recovery', async () => {
+    const sizes = [2000, 1200, 700, 1800, 700]
+    for (const [index, chars] of sizes.entries()) {
+      cutoff(index + 1, index > 0, chars)
+      const decision = await advanceDurableToolStagnation(lease)
+      if (index === sizes.length - 1) expect(decision?.kind).toBe('needs_attention')
+      else expect(decision).toBeNull()
+    }
+    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 3, chapterChars: 700 })
+    expect(mocks.events.at(-1)?.payload.progressSequence).toBe('0')
   })
   it('records ten actual unchanged batches and replays each once without attention or counter reset', async () => {
     for (let index = 1; index <= 10; index++) {

@@ -104,7 +104,7 @@ export function GoalEditorDialog({ open, goal, initialObjective, busy, error, de
             </details>
           ) : null}
 
-          {validationError || error ? <p role="alert" className="mt-3 rounded-[9px] bg-rose-500/8 px-3 py-2 text-xs leading-5 text-rose-600">{validationError || error}</p> : null}
+          {validationError || error ? <p role="alert" className="mt-3 rounded-[9px] border border-[var(--border-subtle)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">{validationError || error}</p> : null}
         </div>
 
         <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-5">

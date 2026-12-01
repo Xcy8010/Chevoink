@@ -18,7 +18,7 @@ const toneConfig: Record<ToastTone, { icon: typeof Info; className: string }> = 
   },
   error: {
     icon: XCircle,
-    className: 'border-[var(--color-error)]/30 bg-[var(--color-error)] text-white',
+    className: 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)]',
   },
   info: {
     icon: Info,

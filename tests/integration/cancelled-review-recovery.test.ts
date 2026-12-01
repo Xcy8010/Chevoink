@@ -100,4 +100,48 @@ describe.runIf(available)('author-exempt cancelled reviewer execution lock', () 
         expect(await prisma.storyCompilation.findUniqueOrThrow({ where: { id: compilation.id } })).toEqual(beforeCompilation)
       } finally { await prisma.aiUsageLog.deleteMany({ where: { userId: f.userId } }) }
     }))
+
+  it.each(['observed', 'unobserved', 'other-chapter', 'other-usage-target'] as const)('uses exact BYOK evidence for an interrupted direct check in an older task (%s)', scenario => fixture(async f => {
+    const responseObserved = scenario !== 'unobserved'
+    const scope = { novelId: f.novelId, ...(scenario === 'other-chapter' ? { chapterIds: ['other'] } : {}) }
+    await prisma.agentRun.update({ where: { id: f.runId }, data: { taskRootId: null, runtimeProtocolVersion: 0, status: 'running',
+      taskSpec: JSON.parse(JSON.stringify({ ...f.spec, scope })) } })
+    const now = Date.now() + 5_000
+    const event = (seq: number, type: string, payload: object) => prisma.agentRunEvent.create({ data: {
+      runId: f.runId, seq, type, createdAt: new Date(now + seq * 1_000), payload: JSON.parse(JSON.stringify(payload)),
+    } })
+    const pending = { callId: 'direct-quality', compilationId: null, chapterId: f.chapterId, revision: 1, toolName: 'quality_analyze' as const }
+    await event(1, 'tool.call', { callId: pending.callId, toolName: pending.toolName, args: { chapterId: f.chapterId } })
+    const result = await event(2, 'tool.result', { callId: pending.callId, toolName: pending.toolName, ok: false,
+      failureCode: 'UNEXPECTED_TOOL_ERROR', summary: '已中断' })
+    const stop = await event(3, 'run.paused', { reason: 'user_stop' })
+    await event(4, 'run.started', { authorContinue: { eventId: stop.id, afterSeq: 3 } })
+    const receipt = (createdAt: Date) => prisma.aiUsageLog.create({ data: {
+      userId: f.userId, novelId: f.novelId, agentRunId: f.runId, chapterId: f.chapterId, targetType: 'chapter',
+      targetId: scenario === 'other-usage-target' ? 'other-chapter' : f.chapterId,
+      providerType: 'text', providerMode: 'provider', modelTier: 'custom', modelName: 'isolated-no-provider',
+      action: 'agent3HumanityCritic', durationMs: 0, createdAt, requestTokens: 100, responseTokens: 45,
+      usageSource: 'reported', billingStatus: 'exempt', billingSnapshot: { version: 'byok-exempt' }, billingEvidence: { responseObserved },
+    } })
+    try {
+      await receipt(new Date(now + 500))
+      const usage = await receipt(new Date(now + 1_500))
+      const read = () => prisma.$transaction(tx => readCancelledReviewRetirements(tx, f, [pending]))
+      const recovered = await read()
+      if (scenario !== 'observed') {
+        expect(recovered).toEqual([])
+        return
+      }
+      expect(recovered).toEqual([expect.objectContaining({ ...pending, persisted: false, retirement: expect.objectContaining({
+        status: 'cancelled_review_usage_recorded', usageOutcome: 'known_preserved', sourceResultId: result.id,
+        sourceStopEventId: stop.id, usageIds: [usage.id], sourceReportId: null,
+      }) })])
+      await event(5, 'review.reconciled', { ...pending, receipt: recovered[0].retirement })
+      expect(await read()).toEqual([{ ...recovered[0], persisted: true }])
+      expect(await prisma.aiUsageLog.findUnique({ where: { id: usage.id } })).toEqual(usage)
+      expect(await prisma.chapterQualityReport.count({ where: { runId: f.runId } })).toBe(0)
+    } finally {
+      await prisma.aiUsageLog.deleteMany({ where: { userId: f.userId } })
+    }
+  }))
 })

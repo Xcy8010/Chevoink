@@ -672,6 +672,7 @@ export const apiEndpointCatalog: ApiEndpointDefinition[] = [
   { method: 'GET', path: '/api/novels/:novelId/studio', summary: '创作工作台聚合数据' },
   { method: 'GET', path: '/api/novels/:novelId/reader/:chapterId', summary: '阅读页数据' },
   { method: 'GET', path: '/api/novels/:novelId/chapters/:chapterId', summary: '创作区单章详情' },
+  { method: 'GET', path: '/api/novels/:novelId/chapters/:chapterId/updates', summary: '创作区单章版本通知或当前版本' },
   { method: 'POST', path: '/api/novels/:novelId/chapters', summary: '新建章节' },
   { method: 'PATCH', path: '/api/novels/:novelId/chapters/:chapterId', summary: '更新章节' },
   { method: 'DELETE', path: '/api/novels/:novelId', summary: '删除作品' },

@@ -2,13 +2,12 @@ import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive, BookOpenText, ChevronRight, Clock3, Copy, Flag, FolderDown,
-  Gauge, Gift, GitBranch, ListFilter, LoaderCircle, MoreHorizontal, PencilLine, Pin, PinOff, Plus, RotateCcw,
-  Search, Settings2, Trash2, Upload, X,
+  GitBranch, ListFilter, LoaderCircle, MoreHorizontal, PencilLine, Pin, PinOff, Plus, RotateCcw,
+  Search, Settings2, Trash2, Upload,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { useToast } from '@/components/ui/toast-context'
-import { useStudioCredits } from '../hooks/useStudioCredits'
 import { COPY_TASK_ID_LABEL, UNSAVED_TASK_ID_HINT, copyStudioTaskId } from '../lib/copy-task-id'
 import { cn } from '@/lib/utils'
 import { groupTimelineTasks, type SidebarTask } from './studio-task-timeline'
@@ -64,7 +63,6 @@ type Props = {
   onImportNovel: () => void
   onPublishNovel?: () => void
   onToggleNovelCompletion?: () => void
-  onInvite?: () => void
 }
 type ContextTargetInput =
   | { kind: 'novel'; id: string; title: string; pinned: boolean }
@@ -153,7 +151,6 @@ export default function StudioWorkspaceSidebar(props: Props) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [timeline, setTimeline] = useState(false)
   const [searchText, setSearchText] = useState('')
-  const [warningDismissed, setWarningDismissed] = useState(false)
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
   const [expandedTaskLists, setExpandedTaskLists] = useState<Set<string>>(() => new Set())
   const taskListPrefix = useId()
@@ -217,7 +214,6 @@ export default function StudioWorkspaceSidebar(props: Props) {
     staleTime: 8_000,
     enabled: searchOpen && searchText.trim().length > 0,
   })
-  const creditQuery = useStudioCredits()
   const sessions = useMemo(() => (sessionsQuery.data?.items ?? []).filter(
     session => session.status !== 'archived' && !archivedNovelIds.has(session.novelId),
   ), [sessionsQuery.data?.items, archivedNovelIds])
@@ -272,17 +268,6 @@ export default function StudioWorkspaceSidebar(props: Props) {
     if (!statuses) return
     useAgentStore.getState().syncRemoteRunStatuses(statuses)
   }, [runStatusQuery.data])
-  const summary = creditQuery.data
-  const betaEnabled = summary?.publicBetaEnabled === true
-  const remainingPercent = summary?.dailyAllowance ? Math.max(0, Math.min(100, Math.round(summary.totalRemaining / summary.dailyAllowance * 100))) : 100
-  const warningThreshold: 5 | 10 | 20 | null = remainingPercent <= 5 ? 5 : remainingPercent <= 10 ? 10 : remainingPercent <= 20 ? 20 : null
-  // 用真实余额而不是取整百分比判耗尽：0.4% 会四舍五入成 0%，但额度还能用
-  const creditsExhausted = summary ? summary.totalRemaining <= 0 : false
-
-  useEffect(() => {
-    const key = summary?.resetsAt && warningThreshold ? `chevoink:credit-warning:${summary.resetsAt}:${warningThreshold}` : null
-    setWarningDismissed(Boolean(key && window.localStorage.getItem(key) === 'dismissed'))
-  }, [summary?.resetsAt, warningThreshold])
   useEffect(() => {
     const close = (event: PointerEvent) => {
       if (event.target instanceof Node && (
@@ -765,7 +750,6 @@ export default function StudioWorkspaceSidebar(props: Props) {
       </div>
 
       <div className="relative shrink-0" data-studio-region="sidebar-notices">
-        {betaEnabled && warningThreshold && !warningDismissed ? <div className="mx-2 my-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-2.5 text-[10px]"><div className="flex items-start gap-2"><Gauge className="mt-px h-3.5 w-3.5 shrink-0 text-amber-500" /><span className="min-w-0 flex-1 leading-4">{creditsExhausted ? <><span className="font-medium text-[var(--text-primary)]">额度已耗尽</span><br />邀请好友领取 300 Credits！</> : `剩余 ${remainingPercent}% 使用量`}</span><button type="button" onClick={props.onInvite} className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2 font-medium text-white transition-opacity hover:opacity-90"><Gift className="h-3 w-3" />邀请</button><button type="button" onClick={() => { if (summary?.resetsAt) window.localStorage.setItem(`chevoink:credit-warning:${summary.resetsAt}:${warningThreshold}`, 'dismissed'); setWarningDismissed(true) }} className="shrink-0 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]" aria-label="关闭提醒"><X className="h-3 w-3" /></button></div></div> : null}
       </div>
     </div>
   }

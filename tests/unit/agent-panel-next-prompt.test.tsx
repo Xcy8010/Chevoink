@@ -8,6 +8,7 @@ import { AgentPanel } from '../../src/features/studio/agent/components/AgentPane
 import { WorkConversationContext } from '../../src/features/studio/components/work-conversation-context'
 import WorkPerspective from '../../src/features/studio/components/WorkPerspective'
 import { restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
+import type { AgentUIMessage } from '../../shared/contracts/agent-events'
 
 const remote = vi.hoisted(() => ({ changed: undefined as undefined | ((id: string) => void) }))
 vi.mock('../../src/features/studio/agent/useAgentGoalStream', () => {
@@ -231,7 +232,40 @@ it.each([true, false])('shows the original thinking animation until resumed outp
   })
   expect(screen.queryByText('运行中', { exact: true })).toBeNull()
   expect(useAgentStore.getState().runningSessionIds.has(sessionId)).toBe(false)
-  expect(await screen.findByText('已完成', { exact: true })).toBeTruthy()
+  expect(useAgentStore.getState().phase).toBe('succeeded')
+  expect(document.querySelector('[data-task-header]')?.textContent).not.toContain('已完成')
+  client.clear()
+})
+
+it('refreshes a stale Continue button without replaying a request or displaying a server error', async () => {
+  const sessionId = 'stale-continue-session', runId = 'old-paused-run'
+  const ts = new Date().toISOString()
+  const message = { id: 'current-answer', runId: 'current-run', role: 'assistant', createdAt: ts,
+    parts: [{ type: 'text' as const, text: '最新一轮已经完成。' }] }
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/continue')) return new Response(JSON.stringify({
+      success: false, error: { code: 'STALE_RESUME_TARGET', message: '请刷新后继续最新任务。' },
+    }), { status: 409 })
+    return new Response(JSON.stringify({ success: true, data: url.includes('/messages') ? { messages: [message] } : null }))
+  })
+  vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
+  client.setQueryData(['credits', 'summary'], { models: [] })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId)
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
+  fireEvent.click(screen.getByRole('button', { name: '继续运行' }))
+  expect(await screen.findByText('最新一轮已经完成。')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '继续运行' })).toBeNull()
+  expect(screen.queryByText('请刷新后继续最新任务。')).toBeNull()
+  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/continue'))).toHaveLength(1)
   client.clear()
 })
 
@@ -271,11 +305,11 @@ it.each([false, true])('offers the next instruction after visible text settles, 
   if (liveReply) {
     expect(useAgentStore.getState().textRevealTargets.final).toBeTruthy()
     expect(option()).toBeNull()
-    expect(document.querySelector('[data-task-header]')?.textContent).toContain('回复中')
+    expect(document.querySelector('[data-task-header]')?.textContent).not.toContain('回复中')
     expect(screen.queryByRole('button', { name: '复制回复' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Agent 提示词' }).getAttribute('contenteditable')).toBe('true')
     await waitFor(() => expect(option()).toBeTruthy(), { timeout: 3000 })
-    expect(document.querySelector('[data-task-header]')?.textContent).toContain('已完成')
+    expect(document.querySelector('[data-task-header]')?.textContent).not.toContain('已完成')
     expect(screen.getByRole('button', { name: '复制回复' })).toBeTruthy()
   }
   expect(option()).toBeTruthy()
@@ -394,6 +428,109 @@ it.each(['same task', 'switch away'] as const)('reopens a pending prediction wit
     expect(screen.getByRole('button', { name: '补全建议：' + text })).toBeTruthy()
   } else expect(useAgentStore.getState().nextPrompt).toBeNull()
   expect(reads()).toHaveLength(1)
+})
+
+it('fills an earlier remote interjection when the latest one is already local, without reconnecting or resetting the running timer', async () => {
+  const sessionId = 'same-run-interjections', runId = 'same-live-run', novelId = 'interjection-work'
+  const encode = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  const times = [60_000, 30_000, 15_000].map(ago => new Date(Date.now() - ago).toISOString())
+  const original = { id: 'original', role: 'user' as const, runId, createdAt: times[0], parts: [{ type: 'text' as const, text: '写开头。' }],
+    requestTiming: { status: 'running' as const, activeSince: times[0], elapsedMs: 900, lastSeq: 0 } }
+  const first = { id: 'live-from-device-a', role: 'user' as const, runId, liveInput: true as const, createdAt: times[1],
+    parts: [{ type: 'text' as const, text: '甲设备先发的补充。' }] }
+  let second: typeof first | undefined
+  let releaseReconciliation!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { releaseReconciliation = resolve })
+  const streams: EventTarget[] = []
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor(url: string) { super(); if (url.includes(runId)) streams.push(this) }
+    close() {}
+  })
+  const head = () => ({ latestRunId: runId, latestRunStatus: 'running', historyRevision: 'fixed-active-revision',
+    ...(second ? { liveInputMessageId: second.id } : {}) })
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (resource, init) => {
+    const url = String(resource)
+    if (url.endsWith('/configuration')) return encode({ sessionId, novelId, title: '', revision: 0, configuration: { creativeFreedom: 'balanced', model: null } })
+    if (url.endsWith('/queue') && init?.method === 'POST') {
+      const request = JSON.parse(String(init.body)) as { id: string; targetRunId: string; input: { prompt: string } }
+      expect(request.targetRunId).toBe(runId)
+      second = { ...first, id: 'live-' + request.id, createdAt: times[2], parts: [{ type: 'text', text: request.input.prompt }] }
+      return encode({ id: request.id, targetRunId: runId, messageId: second.id, messageCreatedAt: second.createdAt })
+    }
+    if (url.endsWith('/queue')) return encode({ ...head(), items: [] })
+    if (url.includes('/messages?runLimit=10')) {
+      reads++
+      return second ? delayed : encode({ historyHead: head(), activeRunId: runId, messages: [original] })
+    }
+    return encode(null)
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+  client.setQueryData(['credits', 'summary'], { models: [] })
+  client.setQueryData(['agent', 'window-configuration', sessionId], { sessionId, novelId, revision: 0, configuration: { creativeFreedom: 'balanced', model: null } })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId={novelId} novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  await waitFor(() => expect(streams).toHaveLength(1))
+  const timer = await waitFor(() => {
+    const item = document.querySelector('[data-author-timer]')
+    expect(item?.querySelector('[data-clock-ticking]')).toBeTruthy()
+    return item
+  })
+  const readCount = reads
+  const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
+  editor.textContent = '乙设备后发的补充。'
+  fireEvent.input(editor)
+  fireEvent.click(screen.getByRole('button', { name: '发送到当前任务' }))
+  await waitFor(() => expect(useAgentStore.getState().messages.some(message => message.id === second?.id)).toBe(true))
+  expect(screen.queryByText('甲设备先发的补充。')).toBeNull()
+  await waitFor(() => expect(reads).toBe(readCount + 1))
+  await act(async () => releaseReconciliation(encode({ historyHead: head(), activeRunId: runId, messages: [original, first, second] })))
+  const remoteText = await screen.findByText('甲设备先发的补充。')
+  const localText = screen.getByText('乙设备后发的补充。')
+  expect(remoteText.compareDocumentPosition(localText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([original.id, first.id, second!.id])
+  expect(document.querySelector('[data-author-timer]')).toBe(timer)
+  expect(timer?.querySelector('[data-clock-ticking]')).toBeTruthy()
+  expect(streams).toHaveLength(1)
+  client.clear()
+})
+
+it('restores the author interjection and its reply in a finished run with execution history folded', async () => {
+  const runId = 'completed-run-with-reply', sessionId = 'refresh-live-reply', novelId = 'book-with-reply'
+  const saved = (id: string, role: AgentUIMessage['role'], text: string, index: number): AgentUIMessage => ({
+    id, runId, role, createdAt: new Date(1760000000000 + index * 1000).toISOString(), parts: [{ type: 'text', text }],
+    runTiming: { elapsedMs: 11_000, activeSince: null, status: 'finished', lastSeq: 10 },
+  })
+  const tool = saved('read-chapter', 'assistant', '', 1)
+  tool.parts = [{ type: 'tool-call', callId: 'reading', toolName: 'chapter_read', title: '核对现有章节', status: 'success', args: {} }]
+  const history = [saved('original', 'user', '写这一章。', 0), tool,
+    { ...saved('live-question', 'user', '插一句，船停在哪里？', 2), liveInput: true },
+    saved('live-reply-answer', 'assistant', '船停在北岸，我接着写。', 3),
+    saved('final', 'assistant', '章节已经写完。', 4)]
+  const head = { latestRunId: runId, latestRunStatus: 'completed', historyRevision: 'completed-with-reply' }
+  const encode = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async resource => {
+    const url = String(resource)
+    if (url.endsWith('/queue')) return encode({ ...head, items: [] })
+    return encode(url.includes('/messages?') ? { historyHead: head, activeRunId: null, messages: history } : null)
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  useAgentStore.getState().restoreMessages([], null)
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId={novelId} novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  const question = await screen.findByText('插一句，船停在哪里？')
+  const reply = await screen.findByText('船停在北岸，我接着写。')
+  const final = await screen.findByText('章节已经写完。')
+  expect(reply.closest('[hidden], [aria-hidden="true"], [style*="display: none"]')).toBeNull()
+  expect(question.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(reply.compareDocumentPosition(final) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(document.querySelector('[data-author-timer] [aria-expanded="false"], [data-author-timer][aria-expanded="false"]')).toBeTruthy()
+  client.clear()
 })
 
 it('observes another device starting the open conversation once and preserves an unsent draft', async () => {

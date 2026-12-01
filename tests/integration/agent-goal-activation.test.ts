@@ -354,6 +354,46 @@ describe.skipIf(!available)('current task goal activation (isolated PostgreSQL g
     expect(await prisma.agentGoalUsage.count({ where: { goalId: goal.id } })).toBe(1)
     expect(await prisma.agentRun.count({ where: { userId: f.userId } })).toBe(1)
   })
+  it('requires fresh consent for each legacy activation connection loss on the same run', async () => {
+    const f = await fixture(), initial = await enable(f)
+    const tick = () => superviseAgentGoal(f.userId, f.sessionId, initial.id)
+    const goal = () => prisma.agentGoal.findUniqueOrThrow({ where: { id: initial.id } })
+    const pause = async () => {
+      const last = await prisma.agentRunEvent.findFirst({ where: { runId: f.runId }, orderBy: { seq: 'desc' } })
+      const seq = (last?.seq ?? 0) + 1
+      await prisma.$transaction([prisma.agentRun.update({ where: { id: f.runId }, data: { status: 'paused' } }),
+        prisma.agentRunEvent.create({ data: { runId: f.runId, seq, type: 'run.paused', payload: { type: 'run.paused', runId: f.runId, seq, reason: 'connection_lost' } } })])
+    }
+    const resume = async () => actOnAgentGoal(f.userId, f.sessionId, initial.id, { requestId: randomUUID(),
+      expectedStateVersion: (await goal()).stateVersion, action: 'resume' })
+    await pause()
+    await tick()
+    const first = await goal()
+    expect(first).toMatchObject({ status: 'paused', reasonCode: 'GOAL_CONNECTION_LOST' })
+    await tick()
+    expect(await goal()).toMatchObject({ status: 'paused', epoch: first.epoch })
+    await resume()
+    const reconcile = () => prisma.$transaction(async tx => reconcileGoalActivation(tx, await lockOwnedGoal(tx, f.userId, f.sessionId, initial.id), new Date()))
+    expect(await reconcile()).toMatchObject({ kind: 'activation_continue', runId: f.runId })
+    // This later receipt supersedes the earlier continue grant before it reaches dispatch.
+    const earlierGrant = await goal()
+    await pause()
+    await expect(startLegacyRuntimeRun(f.userId, f.runId, true, { goalId: initial.id, epoch: earlierGrant.epoch })).rejects.toMatchObject({ code: 'GOAL_VERSION_CONFLICT' })
+    await tick()
+    const second = await goal()
+    expect(second).toMatchObject({ status: 'paused', reasonCode: 'GOAL_CONNECTION_LOST' })
+    await tick()
+    expect(await goal()).toEqual(second)
+    await resume()
+    expect(await reconcile()).toMatchObject({ kind: 'activation_continue', runId: f.runId })
+    const granted = await goal()
+    await startLegacyRuntimeRun(f.userId, f.runId, true, { goalId: initial.id, epoch: granted.epoch })
+    await tick()
+    expect(await goal()).toMatchObject({ status: 'active', epoch: granted.epoch, currentRunId: f.runId })
+    expect(await prisma.agentRun.count({ where: { userId: f.userId } })).toBe(1)
+    expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(0)
+    expect(await prisma.aiUsageLog.count({ where: { userId: f.userId } })).toBe(0)
+  })
   it('preserves a pending manual pause/cancel and rejects edits until settlement', async () => {
     const f = await fixture(), goal = await enable(f)
     await expect(updateAgentGoal(f.userId, f.sessionId, goal.id, { requestId: randomUUID(), expectedStateVersion: goal.stateVersion,

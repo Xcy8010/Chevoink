@@ -47,6 +47,23 @@ describe.skipIf(!dbAvailable)('R01 real PostgreSQL journal commit and resume', (
     return run.id
   }
 
+  it('restores the interruption from this attempt and drops it after a new attempt stopped by its author', async () => {
+    const id = await newRun()
+    const at = '2026-12-01T10:00:00Z'
+    await prisma.agentRun.update({ where: { id }, data: { status: 'failed' } })
+    await prisma.agentRunEvent.create({ data: { runId: id, seq: 1, type: 'error',
+      payload: { code: 'credits_exhausted', message: '今日创作额度已用尽。', recoverable: false, ts: at } } })
+    for (const options of [{}, { runLimit: 4 }]) {
+      const history = await listLoopSessionMessages(userId, sessionId, options)
+      expect(history.resumeRunId).toBe(id)
+      expect(history.interruption).toEqual({ code: 'credits_exhausted', message: '今日创作额度已用尽。', at })
+    }
+    await prisma.agentRun.update({ where: { id }, data: { status: 'paused' } })
+    await prisma.agentRunEvent.createMany({ data: [{ runId: id, seq: 2, type: 'run.started', payload: {} },
+      { runId: id, seq: 3, type: 'run.paused', payload: { reason: 'user_stop' } }] })
+    expect((await listLoopSessionMessages(userId, sessionId)).interruption).toBeUndefined()
+  })
+
   it('commits the legacy run state and final event together before live publication', async () => {
     const runId = await newRun()
     const bus = createRunEventBus(runId)

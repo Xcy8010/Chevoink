@@ -136,7 +136,7 @@ describe('Agent voice draft integration', () => {
     let reject!: (error: Error) => void
     const input = { ...props(), running: true, onSend: vi.fn(() => new Promise<void>((_, fail) => { reject = fail })) }
     render(<AgentComposer {...input} />)
-    const button = screen.getByRole('button', { name: '加入待发队列' })
+    const button = screen.getByRole('button', { name: '发送到当前任务' })
     fireEvent.click(button); fireEvent.click(button)
     expect(input.onSend).toHaveBeenCalledTimes(1)
     await act(async () => reject(new Error('offline')))

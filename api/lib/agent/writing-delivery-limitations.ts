@@ -2,8 +2,11 @@ import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import { DataAccessError } from '../prisma.js'
-import { readOriginalTaskRequest } from './original-request.js'
-import { allowsChapterOnlyCompletion } from './writing-scope.js'
+import { originalTaskRunIds, readOriginalTaskRequest } from './original-request.js'
+import { allowsChapterOnlyCompletion, readCompletedWritingPresentation, readRecoveredChapterDelivery } from './writing-scope.js'
+import { savedRunUsageSchema, type PendingReviewCall } from './checkpoint.js'
+import { parseAuthorWritingRequest } from './author-writing-request.js'
+import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { MAX_CONTINUITY_CHECKS } from './story-compiler.js'
 import { runtimeJson } from './runtime-common.js'
 import { qualityUnavailableProofSchema } from './quality-unavailable-proof.js'
@@ -28,14 +31,45 @@ const limitedWritingDeliveryV2Schema = limitedWritingDeliveryV1Schema.extend({
     qualityStatus: z.literal('unavailable'), qualityFailure: qualityUnavailableProofSchema,
   }).strict().refine(item => item.continuityStatus === 'complete' || item.continuityCheckRounds >= MAX_CONTINUITY_CHECKS)).length(1),
 }).strict()
-export const limitedWritingDeliverySchema = z.discriminatedUnion('version', [limitedWritingDeliveryV1Schema, limitedWritingDeliveryV2Schema])
+const missingReviewCallSchema = z.object({ callId: z.string().min(1), sourceId: z.string().min(1), compilationId: z.string().nullable(),
+  chapterId: z.string().min(1), revision: z.number().int().positive(), toolName: z.enum(['quality_analyze', 'continuity_validate']) }).strict()
+const limitedWritingDeliveryV3Schema = limitedWritingDeliveryV1Schema.extend({ version: z.literal(3),
+  chapters: z.array(z.object({ id: z.string(), title: z.string(), revision: z.number().int().positive(), contentHash: hash }).strict()).min(1),
+  calls: z.array(missingReviewCallSchema).min(1),
+}).strict()
+export const limitedWritingDeliverySchema = z.discriminatedUnion('version', [limitedWritingDeliveryV1Schema, limitedWritingDeliveryV2Schema, limitedWritingDeliveryV3Schema])
 export type LimitedWritingDelivery = z.infer<typeof limitedWritingDeliverySchema>
-export const requiresCompletedReview = (text: string) => /(?:检查|复核|审查|审阅|校验|质量|连续性|一致性|check|review|validat|quality|continuity).{0,30}(?:通过|合格|无误|完成后|才能|才可|再交付|pass|before|deliver)|(?:必须|务必|确保|一定|only|must).{0,25}(?:通过|合格|无误|复核|检查|pass|review|check)|(?:不得|不能|禁止|must not|never).{0,10}(?:跳过|省略|bypass|skip).{0,10}(?:复核|检查|review|check)/iu.test(text)
+export const requiresCompletedReview = (text: string) => /(?:检查|复查|复核|审查|审阅|校验|质量|连续性|一致性|check|review|validat|quality|continuity).{0,30}(?:通过|合格|无误|完成后|才能|才可|才交付|再交付|pass|before|deliver)|(?:必须|务必|确保|一定|only|must).{0,25}(?:通过|合格|无误|复查|复核|检查|pass|review|check)|(?:不得|不能|禁止|must not|never).{0,10}(?:跳过|省略|bypass|skip).{0,10}(?:复查|复核|检查|review|check)/iu.test(text)
+
+export function requiresInitialChapterRead(prompt: string | null) {
+  if (!prompt) return false
+  const ops = parseAuthorWritingRequest(prompt).evidence.operations.filter(op => op.polarity === 'affirmative')
+  const write = ops.find(op => ['write', 'revise'].includes(op.kind))
+  return !!write && ops.some(op => op.kind === 'read' && op.span.start < write.span.start)
+}
+
+export function currentChapterWritingRequest(prompt: string | null) {
+  if (!prompt || requiresCompletedReview(prompt)) return false
+  const request = parseAuthorWritingRequest(prompt)
+  if (request.ambiguous || request.range || !['write', 'revise'].includes(request.intent ?? '')) return false
+  const operations = request.evidence.operations.filter(op => op.polarity === 'affirmative')
+  if (!operations.some(op => ['write', 'revise'].includes(op.kind) && op.accepted)) return false
+  return request.evidence.clauses.every(clause => {
+    const inClause = operations.filter(op => op.span.start >= clause.start && op.span.end <= clause.end)
+    if (inClause.some(op => ['structure', 'artifact'].includes(op.kind))
+      || /(?:另|再|还|并|然后|同时|单独).{0,10}(?:提供|给我|给出|输出|列出|制作|生成|提交|导出)/u.test(clause.masked)) return false
+    if (inClause.some(op => op.kind === 'review')
+      && !/(?:可选|方便|有余力|有空|如有时间|如果可以|可以顺便|optional|if time)/iu.test(clause.masked)) return false
+    if (inClause.some(op => op.kind === 'read') && !/(?:开头|开场|开篇|本章|当前章|这章|这一章)/u.test(clause.masked)) return false
+    return true
+  })
+}
 
 /** Original author requirements cannot be waived by a tool, a model's todo or
  * a default premium policy. Unknown requirements keep the ordinary gate. */
 export function allowsLimitedWritingDelivery(prompt: string | null): boolean {
   const chapterOnly = allowsChapterOnlyCompletion(prompt, false)
+    || currentChapterWritingRequest(prompt)
     || /^(?:请)?(?:修改|润色|修订|改写)(?:当前|本)(?:章节|章)(?:的)?(?:正文)?[。.!！]?$/iu.test(prompt?.trim() ?? '')
   return chapterOnly && !requiresCompletedReview(prompt ?? '')
 }
@@ -45,7 +79,7 @@ export function allowsLimitedWritingDelivery(prompt: string | null): boolean {
 export function allowsLimitedWritingContract(spec: TaskSpec, prompt: string | null) {
   const outputs = spec.expectedOutputs.filter(item => item.required)
   return ['write', 'revise'].includes(spec.intent) && allowsLimitedWritingDelivery(prompt)
-    && !spec.hardConstraints.some(item => requiresCompletedReview(item.text))
+    && !spec.goals.some(requiresCompletedReview) && !spec.hardConstraints.some(item => requiresCompletedReview(item.text))
     && outputs.length === 1 && outputs.every(item => ['artifact', 'text'].includes(item.kind) && item.minimumChineseCharacters === undefined)
 }
 
@@ -66,17 +100,86 @@ export async function permitsLimitedWritingContract(tx: Prisma.TransactionClient
   return checks.filter(item => item.severity === 'error').every(item => item.status === 'passed')
 }
 
-/** Historical proof shapes remain readable, but a technical assessment failure
- * never authorizes a new completed task. The normal completion path requires
- * current checks and an actual chapter commit. */
-export async function readLimitedWritingDelivery(_tx: Prisma.TransactionClient, _subject: Subject): Promise<LimitedWritingDelivery | null> {
-  return null
+export function missingReviewDeliveryProof(subject: Subject, original: { taskId: string; sourceRunId: string },
+  delivery: { text: string; chapters: { id: string; title: string; revision: number; contentHash: string }[] },
+  calls: z.infer<typeof missingReviewCallSchema>[]) {
+  if (!calls.length || !calls.every(call => delivery.chapters.some(chapter => chapter.id === call.chapterId && chapter.revision === call.revision))) return null
+  const names = [...new Set(calls.map(call => call.toolName === 'quality_analyze' ? '质量' : '连续性'))]
+  const summary = `${names.join('、')}检查未返回。`
+  return limitedWritingDeliveryV3Schema.parse({ version: 3, targetRunId: subject.runId, sourceRunId: original.sourceRunId, taskId: original.taskId,
+    chapters: delivery.chapters.map(({ id, title, revision, contentHash }) => ({ id, title, revision, contentHash })), calls,
+    text: `${delivery.text}\n\n${summary}`, outcome: { kind: 'delivered_with_limitations', summary } })
+}
+
+/** An unavailable optional assessment can accompany a verified chapter-only
+ * delivery. Its original operation and accounting remain pending in the audit. */
+export async function readLimitedWritingDelivery(tx: Prisma.TransactionClient, subject: Subject, pending?: readonly PendingReviewCall[]): Promise<LimitedWritingDelivery | null> {
+  const run = await tx.agentRun.findFirst({ where: { id: subject.runId, userId: subject.userId, novelId: subject.novelId,
+    status: { in: ['queued', 'running'] } } })
+  if (run?.taskRootId) return (await import('./runtime-missing-review.js')).readDurableMissingReviewDelivery(tx, subject)
+  if (!pending?.length || run?.runtimeProtocolVersion !== 0 || run.status !== 'running') return null
+  const saved = savedRunUsageSchema.safeParse(run?.usage)
+  const checkpoint = saved.success ? saved.data.checkpoint : null
+  if (!run || !checkpoint?.pendingReviews?.length || checkpoint.authorInputRequired
+    || runtimeJson(checkpoint.pendingReviews).hash !== runtimeJson(pending).hash) return null
+  const original = await readOriginalTaskRequest(tx, subject)
+  const spec = taskSpecSchema.safeParse(original.spec)
+  if (!spec.success || original.parentRunId || !await permitsLimitedWritingContract(tx, { spec: spec.data, prompt: original.prompt })) return null
+  const runIds = await originalTaskRunIds(tx, subject, original)
+  const todos = await loadSessionTodoItems(run.sessionId, runIds, tx)
+  if (todos.some(item => ['pending', 'in_progress'].includes(item.status) && !limitedReviewDependency(item.content))
+    || await tx.agentSubtaskRun.count({ where: { userId: subject.userId, novelId: subject.novelId, parentRunId: { in: runIds }, status: { notIn: ['completed', 'cancelled'] } } })) return null
+  const currentChapter = currentChapterWritingRequest(original.prompt)
+  const delivery = await readRecoveredChapterDelivery(tx, subject)
+    ?? (currentChapter ? await readCompletedWritingPresentation(tx, subject) : null)
+  if (!delivery) return null
+  if (currentChapter && (delivery.chapters.length !== 1 || delivery.chapters[0].id !== run.chapterId)) return null
+  if (requiresInitialChapterRead(original.prompt)) {
+    const results = await tx.agentRunEvent.findMany({ where: { runId: { in: runIds }, type: 'tool.result',
+      payload: { path: ['ok'], equals: true } }, orderBy: [{ createdAt: 'asc' }, { seq: 'asc' }], select: { payload: true } })
+    const parts = results.map(row => z.object({ toolName: z.string(), display: z.object({ chapterId: z.string(), revision: z.number().int(),
+      kind: z.string(), range: z.object({ start: z.number(), end: z.number() }).optional(), after: z.string().optional() }) }).safeParse(row.payload))
+    const chapter = delivery.chapters[0]
+    const firstWrite = parts.findIndex(part => part.success && ['chapter_write', 'chapter_edit_range', 'chapter_append', 'chapter_create'].includes(part.data.toolName)
+      && part.data.display.kind === 'chapterDiff' && part.data.display.chapterId === chapter.id)
+    if (firstWrite < 0 || !parts.slice(0, firstWrite).some(part => part.success && part.data.toolName === 'chapter_read'
+      && part.data.display.kind === 'chapterRef' && part.data.display.chapterId === chapter.id && part.data.display.revision < chapter.revision
+      && part.data.display.range?.start === 0 && part.data.display.range.end > 0)) return null
+  }
+  const history = await tx.agentRunEvent.findMany({ where: { runId: { in: runIds }, type: { in: ['tool.call', 'tool.result'] },
+    OR: pending.map(({ callId }) => ({ payload: { path: ['callId'], equals: callId } })) } })
+  const calls: z.infer<typeof missingReviewCallSchema>[] = []
+  for (const item of pending) {
+    const matches = history.filter(row => {
+      if (row.type !== 'tool.call') return false
+      const event = z.object({ callId: z.string(), toolName: z.string(), args: z.object({ chapterId: z.string().optional(), compilationId: z.string().optional() }) }).safeParse(row.payload)
+      if (!event.success || event.data.callId !== item.callId || event.data.toolName !== item.toolName) return false
+      const { args } = event.data
+      return (!args.chapterId || args.chapterId === item.chapterId) && (!args.compilationId || args.compilationId === item.compilationId)
+        && (args.chapterId === item.chapterId || args.compilationId === item.compilationId)
+    })
+    if (matches.length !== 1) return null
+    const call = matches[0]
+    if (history.some(row => row.runId === call.runId && row.type === 'tool.result' && row.seq > call.seq
+      && z.object({ callId: z.literal(item.callId), toolName: z.literal(item.toolName), ok: z.literal(true) }).safeParse(row.payload).success)) return null
+    // An independent proposal that was held for safety is still work. This
+    // journal survives a process restart even if no todo existed for the edit.
+    const held = await tx.agentRunEvent.findMany({ where: { runId: call.runId, type: 'tool.deferred', seq: { gt: call.seq },
+      payload: { path: ['execution'], equals: 'not_dispatched' } }, select: { payload: true } })
+    if (held.some(row => {
+      const proposal = z.object({ toolName: z.string(), reason: z.string() }).safeParse(row.payload)
+      return proposal.success && !['quality_analyze', 'continuity_validate', 'chapter_bridge_commit'].includes(proposal.data.toolName)
+        && proposal.data.reason.startsWith('独立检查仍有未确认的请求')
+    })) return null
+    calls.push({ ...item, sourceId: matches[0].id })
+  }
+  return missingReviewDeliveryProof(subject, original, delivery, calls)
 }
 
 export async function assertLimitedWritingDelivery(tx: Prisma.TransactionClient, subject: Subject, expected: LimitedWritingDelivery) {
   const parsed = limitedWritingDeliverySchema.safeParse(expected)
   if (!parsed.success || parsed.data.targetRunId !== subject.runId) throw new DataAccessError(409, 'RUNTIME_RECEIPT_INVALID', '受限交付凭证损坏或不属于当前执行。')
-  const current = await readLimitedWritingDelivery(tx, subject)
+  const current = await readLimitedWritingDelivery(tx, subject, parsed.data.version === 3 ? parsed.data.calls.map(({ sourceId: _sourceId, ...call }) => call) : undefined)
   if (!current || runtimeJson(current).hash !== runtimeJson(parsed.data).hash) throw new DataAccessError(409, 'WRITING_DELIVERY_STALE', '受限交付前正文、检查依据或任务状态已变化；保留当前正文重新核对。')
 }
 

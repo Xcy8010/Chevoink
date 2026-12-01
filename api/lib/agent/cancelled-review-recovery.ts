@@ -159,29 +159,58 @@ export async function readCancelledReviewRetirements(tx: Prisma.TransactionClien
       return row.createdAt >= call.createdAt || ends.length !== 1 || ends[0].createdAt >= call.createdAt
     })) continue
     const chapter = await tx.chapter.findFirst({ where: { id: item.chapterId, authorId: subject.userId, ...activeChapterScope(subject.novelId) } })
-    if (!chapter || chapter.revision < item.revision || !inScope(original.spec, subject.novelId, chapter)) continue
+    if (!chapter || chapter.revision < item.revision) continue
     if (item.compilationId && !await tx.storyCompilation.findFirst({ where: { id: item.compilationId, userId: subject.userId,
       novelId: subject.novelId, runId: { in: ids }, chapterId: item.chapterId, status: 'active' } })) continue
     const { family, primary, actions } = reviewActions(item.toolName)
     const related = await tx.aiUsageLog.findMany({ where: { userId: subject.userId, novelId: subject.novelId, action: { startsWith: family },
       createdAt: { gte: first.createdAt }, OR: [{ chapterId: item.chapterId }, { targetId: { in: [item.chapterId, ...(item.compilationId ? [item.compilationId] : [])] } }, { agentRunId: { in: ids } }] } })
     const payments = related.filter(row => row.createdAt >= call.createdAt && row.createdAt <= result.createdAt)
+    const semanticPayments = payments.filter(row => !isKnownRejectedTextRequestAttempt(row))
     if (!payments.length || payments.some(row => !actions.has(row.action)
-      || !cancelledUsage(row) && !isKnownRejectedTextRequestAttempt(row) || row.agentRunId !== null && row.agentRunId !== call.runId)
-      || !payments.some(row => row.usageSource === 'unknown' || !isKnownTextRequestBilling(row))) continue
-    if (related.some(row => !payments.some(payment => payment.id === row.id) && !retiredUsageIds.has(row.id) && !isKnownRejectedTextRequestAttempt(row) && (row.usageSource !== 'reported'
-      || row.billingStatus !== 'settled' || row.requestTokens === null || row.responseTokens === null || row.reservedCreditMilli !== 0))) continue
+      || !cancelledUsage(row) && !isKnownRejectedTextRequestAttempt(row) || row.agentRunId !== null && row.agentRunId !== call.runId)) continue
+    const unknownUsage = payments.some(row => !isKnownTextRequestBilling(row))
+    const returnedUsage = admission.id.startsWith('author-continue:') && semanticPayments.filter(row => row.action === primary).length === 1
+      && semanticPayments.every(row => row.agentRunId === call.runId && row.chapterId === item.chapterId
+        && (row.targetType === 'chapter' && row.targetId === item.chapterId
+          || item.compilationId !== null && row.targetType === 'story_compilation' && row.targetId === item.compilationId)
+        && row.usageSource === 'reported'
+        && isKnownTextRequestBilling(row) && object(row.billingEvidence).responseObserved === true
+        && (row.billingStatus === 'settled' || row.creditChargeMilli === 0))
+    if (!unknownUsage && !returnedUsage) continue
+    const scope = object(object(original.spec).scope)
+    // Older direct checks recorded the chapter on the actual tool call. When
+    // the original scope has no chapter list, that exact owned call can prove
+    // which execution stopped, without authorizing a new review or edit.
+    const historicalDirectReview = returnedUsage && !unknownUsage && item.compilationId === null
+      && call.runId === subject.runId && original.sourceRunId === call.runId && original.parentRunId === null
+      && args.chapterId === chapter.id && scope.novelId === subject.novelId && scope.writing === undefined && scope.writingActions === undefined
+      && (scope.chapterIds === undefined || Array.isArray(scope.chapterIds) && !scope.chapterIds.length)
+    if (!inScope(original.spec, subject.novelId, chapter) && !historicalDirectReview) continue
+    if (related.some(row => !payments.some(payment => payment.id === row.id) && !retiredUsageIds.has(row.id)
+      && !isKnownRejectedTextRequestAttempt(row) && (row.usageSource !== 'reported' || !isKnownTextRequestBilling(row)))) continue
     const sourceReportId = item.toolName === 'quality_analyze'
       ? await cancelledQualityReportId(tx, subject, item, call, result.createdAt, ids) : null
-    const previous = history.find(row => payments.every(payment => retiredUsageIds.has(payment.id)) && row.type === 'review.reconciled' && object(row.payload).callId === item.callId
-      && cancelledStatus(object(object(row.payload).receipt).status)
-      && object(object(row.payload).receipt).sourceResultId === result.id && object(object(row.payload).receipt).sourceStopEventId === stop.id)
+    const previous = history.find(row => {
+      if (row.type !== 'review.reconciled' || row.runId !== subject.runId) return false
+      const payload = object(row.payload), receipt = object(payload.receipt)
+      if (payload.callId !== item.callId || receipt.sourceResultId !== result.id || receipt.sourceStopEventId !== stop.id) return false
+      if (unknownUsage) return cancelledStatus(receipt.status) && payments.every(payment => retiredUsageIds.has(payment.id))
+      const usageIds = receipt.usageIds
+      return receipt.status === 'cancelled_review_usage_recorded' && receipt.usageOutcome === 'known_preserved'
+        && receipt.sourceRunId === call.runId && receipt.sourceCallId === item.callId
+        && Array.isArray(usageIds) && usageIds.length === payments.length && payments.every(payment => usageIds.includes(payment.id))
+    })
     const receipt = object(object(previous?.payload).receipt)
-    retired.push({ ...item, persisted: Boolean(previous), retirement: {
-      status: payments.filter(row => row.action === primary && !isKnownRejectedTextRequestAttempt(row)).length === 1
+    const billingOutcome = unknownUsage ? {
+      status: semanticPayments.filter(row => row.action === primary).length === 1
         && payments.every(row => exemptUsage(row) || isKnownRejectedTextRequestAttempt(row)) ? 'cancelled_review_billing_exempt' : 'cancelled_review',
+      usageOutcome: 'unknown_preserved',
+    } as const : { status: 'cancelled_review_usage_recorded', usageOutcome: 'known_preserved' } as const
+    retired.push({ ...item, persisted: Boolean(previous), retirement: {
+      ...billingOutcome,
       sourceRunId: call.runId, sourceResultId: result.id, sourceReportId,
-      sourceStopEventId: stop.id, sourceCallId: item.callId, usageOutcome: 'unknown_preserved', usageIds: payments.map(row => row.id),
+      sourceStopEventId: stop.id, sourceCallId: item.callId, usageIds: payments.map(row => row.id),
       admissionId: typeof receipt.admissionId === 'string' ? receipt.admissionId : admission.id,
       currentRevision: chapter.revision, currentContentHash: createHash('sha256').update(chapter.content).digest('hex'),
     } })

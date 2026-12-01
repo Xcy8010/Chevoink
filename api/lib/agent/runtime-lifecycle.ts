@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { databaseNow, lockOwnedRun, lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 import type { RunLeaseToken } from './runtime-lease.js'
+import { pauseExplanation } from '../../../shared/agent-interruption.js'
+import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../shared/agent-reconnect.js'
 import { MODEL_STALLED_MESSAGE } from './runtime-common.js'
 import { collectCompletionEvidenceInTransaction } from './runtime-completion-evidence.js'
 import { prepareOperationInTransaction, commitOperationEffectInTransaction } from './runtime-operations.js'
@@ -23,6 +25,7 @@ import { allowsNextPrompt, modelNextPrompt } from './next-prompt.js'
 import { QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROOT_STATUS } from './run-slots.js'
 import { recordCompletedQuestionOffer } from './runtime-question-followup.js'
 import { getNovelSetupFollowup, novelSetupRecapSchema } from './novel-initialization.js'
+import { cancelPendingRunInputs, hasPendingRunInputs } from './live-run-input.js'
 
 const liveStatuses = ['queued', 'running', 'awaiting_approval'] as const
 const maxEpoch = 9223372036854775807n
@@ -48,6 +51,14 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     if (root.id !== lease.taskRootId || root.authorizationMode !== 'legacy' || !['active', QUESTION_CLOSING_ROOT_STATUS].includes(root.status) || !['queued', 'running'].includes(run.status)
       || !held?.enabled || held.ownerId !== lease.ownerId || held.claimId !== lease.claimId || held.epoch !== lease.epoch
       || !held.expiresAt || held.expiresAt <= now) return runtimeError('RUNTIME_LEASE_LOST', '终态提交已失去原执行所有权。')
+    const scope = { userId: lease.userId, runId: run.id, sessionId: run.sessionId, novelId: root.novelId }
+    if (await hasPendingRunInputs(tx, scope)) {
+      const { frame } = await readExecutionStateInTransaction(tx, root.id)
+      const last = frame.state.messages.at(-1)
+      if (last?.role === 'assistant' && (last.localCompletion?.kind === 'question_unanswered' || last.localCompletion?.kind === 'question_cancelled')) {
+        await cancelPendingRunInputs(tx, scope)
+      } else return { kind: 'live_input_pending' as const, frame }
+    }
     const evidence = await collectCompletionEvidenceInTransaction(tx, lease, expected)
     const childGrants = await tx.agentChildExecutionGrant.findMany({ where: { parentRootId: root.id }, include: { childRun: { include: { taskRoot: true } } } })
     if (childGrants.some(grant => grant.status !== 'completed' || grant.childRun.status !== 'completed' || grant.childRun.taskRoot?.status !== 'completed')) return runtimeError('RUNTIME_CHILD_COMPLETION_REQUIRED', '子任务尚未获得真实完成终态，父任务不能宣称完成。')
@@ -138,7 +149,7 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     if (!cancelled) await tx.agentChildExecutionGrant.updateMany({ where: { childRunId: run.id }, data: { status: 'completed' } })
     return { kind: status, frame: next, ...(supplement ? { nextPromptSessionId: run.sessionId } : {}) }
   }, { contentionScope, contentionBackoff: Boolean(lease.parent), deadline: contentionScope?.deadline, timeoutMs: 20_000 })
-  if (completed.nextPromptSessionId) startOfferedNextPrompt(lease.userId, completed.nextPromptSessionId, lease.runId, true)
+  if ('nextPromptSessionId' in completed && completed.nextPromptSessionId) startOfferedNextPrompt(lease.userId, completed.nextPromptSessionId, lease.runId, true)
   return { kind: completed.kind, frame: completed.frame }
 }
 
@@ -160,12 +171,12 @@ export async function pauseDurableTask(userId: string, runId: string) {
 
 /** Internal executor handoff, after heartbeat cleanup. A stale worker cannot
  * pause a replacement owner or a newer saved execution frame. */
-export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: 'model_stalled' | 'needs_input' = 'model_stalled') {
+export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' = 'model_stalled') {
   const lease = { ...token }
   return pauseTask(lease.userId, lease.runId, { lease, ...cursor, reason })
 }
 
-async function pauseTask(userId: string, runId: string, attention?: { lease: RunLeaseToken; expectedRevision: number; expectedHash: string; reason: 'model_stalled' | 'needs_input' }) {
+async function pauseTask(userId: string, runId: string, attention?: { lease: RunLeaseToken; expectedRevision: number; expectedHash: string; reason: 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' }) {
   const eventId = randomUUID()
   const contentionScope = attention ? await readParentContentionScope(userId, runId, true) : undefined
   return runtimeTransaction(async tx => {
@@ -194,7 +205,8 @@ async function pauseTask(userId: string, runId: string, attention?: { lease: Run
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } }, data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
     await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage: attention
-      ? attention.reason === 'model_stalled' ? MODEL_STALLED_MESSAGE : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
+      ? attention.reason === 'model_stalled' ? MODEL_STALLED_MESSAGE
+        : attention.reason.startsWith('review_') ? pauseExplanation(attention.reason) : attention.reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
       : '任务已由用户暂停，原始状态与已提交内容保留。' } })
     await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId,
       eventKey: `pause:${eventId}`, type: 'run.paused', payload: attention ? { reason: attention.reason, runIds, sourceRevision: attention.expectedRevision, sourceHash: attention.expectedHash } : { reason: 'user_stop', runIds } } })

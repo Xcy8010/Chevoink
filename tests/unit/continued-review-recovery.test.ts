@@ -65,6 +65,23 @@ function fixture(toolName: 'quality_analyze' | 'continuity_validate' = 'quality_
     snapshot: () => JSON.stringify({ run, events, usage, reports, compilation }) }
 }
 beforeEach(() => { vi.clearAllMocks(); mocks.rules = 'full rules'; mocks.continuation.mockResolvedValue(null) })
+it('keeps the authenticated recovery available after more than 2000 earlier tool events', async () => {
+  const f = fixture()
+  const older = Array.from({ length: 1100 }, (_, index) => {
+    const callId = `completed-read-${index}`
+    return [
+      { id: callId, runId: 'run', seq: -2200 + index * 2, type: 'tool.call', createdAt: new Date(100), payload: { callId, toolName: 'chapter_read' } },
+      { id: `${callId}-result`, runId: 'run', seq: -2199 + index * 2, type: 'tool.result', createdAt: new Date(200), payload: { callId, ok: true } },
+    ]
+  }).flat()
+  f.events.unshift(...older)
+  const recovered = await f.read()
+  expect(recovered).toEqual([expect.objectContaining({ callId: f.pending.callId,
+    receipt: expect.objectContaining({ sourceResultId: 'old-result', usageOutcome: 'unknown_preserved' }) })])
+  f.persist(recovered[0])
+  expect(await f.read([])).toEqual([{ ...recovered[0], persisted: true }])
+})
+
 describe('cancelled quality format recovery admission', () => {
   function cancelledFixture(legacy = false) {
     const f = fixture()

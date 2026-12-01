@@ -1,4 +1,5 @@
 import { assertGovernanceAllowed } from '../governance-access.js'
+import { connectionPauseId } from './goal-connection-pause.js'
 import type { AgentGoal, Prisma } from '@prisma/client'
 import { actOnAgentGoalSchema, createAgentGoalSchema, goalIsTerminal, updateAgentGoalSchema,
   type ActOnAgentGoalRequest, type AgentGoalDetail, type AgentGoalSnapshot, type CreateAgentGoalRequest,
@@ -239,10 +240,12 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
         if (await tx.agentGoalUsage.count({ where: { goalId, status: { in: ['reserved', 'unknown'] } } })) return goalError('GOAL_RECONCILIATION_REQUIRED', '原任务用量仍待核对，请稍后继续。')
         const snapshot = (await changeGoal(tx, goal, { status: 'active', phase: 'reconciling', activeSince: null, nextEligibleAt: null,
           epoch: { increment: 1 }, reasonCode: 'GOAL_ACTIVATION_PENDING' }, 'activation.resume_requested')).snapshot
+        const resumeReceipt = { epoch: String(goal.epoch + 1n), sourceRunId: source.id, requestId: body.requestId,
+          afterConnectionPauseId: await connectionPauseId(tx, source) }
         await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId, revision: 1, criterionId: 'activation-resume' } },
           create: { goalId, revision: 1, criterionId: 'activation-resume', kind: 'author-resume', description: '作者要求继续原任务。', status: 'verified', verifiedAt: now,
-            receipt: { epoch: String(goal.epoch + 1n), sourceRunId: source.id, requestId: body.requestId } },
-          update: { status: 'verified', verifiedAt: now, receipt: { epoch: String(goal.epoch + 1n), sourceRunId: source.id, requestId: body.requestId } } })
+            receipt: resumeReceipt },
+          update: { status: 'verified', verifiedAt: now, receipt: resumeReceipt } })
         return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds: [] }
       }
       if (await tx.agentGoalUsage.count({ where: { goalId, status: { in: ['reserved', 'unknown'] } } })) {

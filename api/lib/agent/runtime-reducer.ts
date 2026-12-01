@@ -1,4 +1,5 @@
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
+import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { agentQuestionPromptsSchema } from '../../../shared/contracts/schemas.js'
 import { hasRetiredNativeArguments, verifiedAssistantToolViews } from './runtime-tool-view.js'
 import { parseToolArgsTolerant } from './tool-argument-parser.js'
@@ -62,6 +63,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
     if (!operation || (operation.status !== 'succeeded' && !(operation.kind === 'tool' && operation.status === 'failed'))) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作没有确认终态，不能将部分结果当成交付。')
     if (!operation.inputSnapshot || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原操作输入损坏。')
     let appended: Message
+    let liveAttachments = frame.state.liveInputAttachments
     const followup: Message[] = []
     let emptyProviderReasoning = false
     if (operation.kind === 'provider') {
@@ -76,6 +78,9 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
       emptyProviderReasoning = result.reasoning === ''
       if (result.toolCalls.some(call => !call.id || !call.name) || new Set(result.toolCalls.map(call => call.id)).size !== result.toolCalls.length) runtimeError('RUNTIME_RECEIPT_INVALID', '模型工具调用身份缺失或重复。')
       appended = projectDurableAssistantResult(result)
+      if (frame.state.liveInputPhase === 'reply' && !result.toolCalls.length && liveAttachments?.some(item => !item.observed)) {
+        appended = { role: 'assistant', content: '这次补充里还有附件内容没能读到，我暂时无法核实其中的细节。' }
+      }
     } else if (operation.kind === 'tool') {
       const receipt = operation.effectReceipt, parsedInput = toolInput.safeParse(operation.inputSnapshot)
       const parsedResult = toolResult.safeParse(receipt?.result)
@@ -134,6 +139,17 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         if (runtimeJsonHash(originalArgs) !== runtimeJsonHash(parsedInput.data.input.args)) runtimeError('RUNTIME_STATE_CONFLICT', '工具回执参数与原调用不同，需要明确的参数归一化回执。')
       }
       const output = parsedResult.data.toolResult.output
+      if (frame.state.liveInputPhase === 'reply' && liveAttachments?.length) {
+        const call = calls![0]
+        const source = liveAttachmentCall(liveAttachments, call.name, call.arguments)
+        if (source) {
+          const observed = !failed && z.object({ toolResult: z.object({ outcome: z.enum(['failed']).optional(),
+            observedAttachment: z.object({ url: z.string(), end: z.number().positive() }).optional(), display: z.object({ kind: z.string() }).optional() }) }).safeParse(receipt.result)
+          const hasContent = observed && observed.success && observed.data.toolResult.outcome !== 'failed'
+            && (call.name === 'read_file' ? observed.data.toolResult.observedAttachment?.url === source.url : Boolean(observed.data.toolResult.display))
+          liveAttachments = liveAttachments.map(item => item.url === source.url ? { ...item, attempted: true, ...(hasContent ? { observed: true } : {}) } : item)
+        }
+      }
       const canReadArchive = current.configuration.tools.some(tool => tool.function.name === 'execution_context_read'
         && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(executionContextReadTool.parameters)))
         && current.configuration.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm)
@@ -177,7 +193,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
           localCompletion: { kind: 'novel_setup_blocked', operationId: operation.id } })
       }
     } else return runtimeError('RUNTIME_STATE_CONFLICT', '内部操作不能伪装成模型工具回复。')
-    const snapshot = { ...frame.state, phase: 'idle' as const, pendingOperationId: null, messages: [...frame.state.messages, appended, ...followup] }
+    const snapshot = { ...frame.state, ...(liveAttachments ? { liveInputAttachments: liveAttachments } : {}), phase: 'idle' as const, pendingOperationId: null, messages: [...frame.state.messages, appended, ...followup] }
     if (emptyProviderReasoning && current.head.revision > cursor.expectedRevision && appended.role === 'assistant') {
       // Old reducers omitted a genuinely empty provider field. Replay only that
       // exact already-saved projection; the normal state writer still checks

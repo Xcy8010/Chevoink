@@ -1,14 +1,20 @@
 import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
-import { describe,expect,it,vi } from 'vitest'
+import { describe,expect,it,onTestFinished,vi } from 'vitest'
+import { rm } from 'node:fs/promises'
+import { resolveManagedAttachmentPath, storeAgentAttachment } from '../../api/lib/agent-attachment-storage.js'
+import { readFileTool } from '../../api/lib/agent/tools/attachment-tools.js'
 import { z } from 'zod'
 import { env } from '../../api/config/env.js'
 import { resolveDurableApproval } from '../../api/lib/agent/runtime-approval.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
-import { runDurableExecution } from '../../api/lib/agent/runtime-executor.js'
-import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
+import { runDurableExecution, runReviewedDurableExecution } from '../../api/lib/agent/runtime-executor.js'
+import { finalizeDurableTask, pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
+import { enqueueRequest } from '../../api/lib/agent/request-queue.js'
+import * as writingScope from '../../api/lib/agent/writing-scope.js'
+import { LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE } from '../../api/lib/agent/goal-steering-message.js'
 import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
 import * as runtimeOperations from '../../api/lib/agent/runtime-operations.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
@@ -25,6 +31,126 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('durable worker orchestration', () => {
+  it('keeps a delivered chapter open for the authorized adjustment and rejects an unsolicited write during its reply', async () => {
+    vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
+    await fixture(async f => {
+      const lease = await claim(f), window = getCreditWindow()
+      await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 10000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+      const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' }
+      const tools = [chapterReadTool, chapterWriteTool], prompt = '修改本章。', revised = '新的结尾是雨停了。'
+      await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: route.provider, modelName: route.model, customModelId: null, reasoningEffort: 'high', routeRevision: modelRouteRevision(route) },
+        tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
+        snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+          messages: [{ role: 'user', content: prompt }], successfulToolSignatures: [] } })
+      vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 10000, provider: 'fixture', modelName: 'fixture',
+        baseUrl: 'https://provider.invalid/v1', apiKey: 'fixture-not-real', reasoningEffort: 'high', reasoningEfforts: ['high'], visionEnabled: false, contextWindowTokens: null })
+      vi.spyOn(tokenPrices, 'resolveDurableTokenPrice').mockResolvedValue({ version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
+        rateCardId: 'worker-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
+      const before = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+      // A previous valid chapter delivery is available until the chapter changes.
+      vi.spyOn(writingScope, 'readCompletedWritingDelivery').mockImplementation(async tx =>
+        (await tx.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).revision === before.revision
+          ? { chapters: [], text: '旧稿已交付。', titleAndBodyOnly: false, presentation: null, presentationKind: 'auto' } : null)
+      await enqueueRequest(f.userId, randomUUID(), { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '请把本章结尾改成雨停。' }, 'http', f.runId)
+      let turns = 0
+      vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        if (++turns > 4) throw new Error('unexpected model dispatch')
+        const write = (id: string, content: string, index = 0) => ({ index, id, type: 'function', function: { name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content }) } })
+        if (turns <= 2) expect(body.tools ?? []).toEqual([])
+        if (turns === 3) {
+          expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe(before.content)
+          expect(body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'chapter_write' }) }))
+        }
+        const calls = turns === 1 ? [write('unoffered-side-write', '不得执行的插话副作用')] : turns === 3 ? [
+          { index: 0, id: 'apply-read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }, write('apply-write', revised, 1)] : []
+        const delta = calls.length ? { tool_calls: calls } : { content: turns === 2 ? '会按你的补充改结尾。' : '结尾已修改并保存。' }
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
+      }))
+      const step = await runDurableExecution(lease, new AbortController().signal)
+      expect(step.kind).toBe('completion_review')
+      expect(turns).toBe(4)
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ content: revised, revision: before.revision + 1 })
+      await publishDurableEvents(f.userId, f.runId)
+      const reply = await prisma.agentMessage.findFirstOrThrow({ where: { runId: f.runId, role: 'assistant', id: { startsWith: 'live-reply-' }, parts: { array_contains: [{ type: 'text', text: '会按你的补充改结尾。' }] } } })
+      expect(reply.runId).toBe(f.runId)
+    }, undefined, '修改本章。')
+  }, 30000)
+  it.each(['tool-in-flight', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {
+    const prompt = '请概括本章。', interruption = '你读到哪里了？'
+    await fixture(async f => {
+      const lease = await claim(f), window = getCreditWindow(), inputId = randomUUID()
+      const attach = timing.startsWith('file-') || timing === 'missing-image'
+      const sourceText = '合成附件暗号：海盐灯塔'
+      const attachment = !attach ? null : timing === 'missing-image' ? await storeAgentAttachment({ userId: f.userId, name: 'example.png', kind: 'image',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQxkAAAAASUVORK5CYII=' })
+        : await storeAgentAttachment({ userId: f.userId, name: 'example.txt', kind: 'file', dataUrl: 'data:text/plain;base64,' + Buffer.from(sourceText).toString('base64') })
+      const diskPath = attachment && resolveManagedAttachmentPath(attachment.url)
+      if (diskPath) onTestFinished(() => rm(diskPath, { force: true }))
+      const enqueue = () => enqueueRequest(f.userId, inputId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: interruption,
+        ...(attachment ? { attachments: [attachment] } : {}) }, 'http', f.runId)
+      await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 10000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+      const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' }
+      const allowed = attach ? [chapterReadTool, readFileTool] : [chapterReadTool]
+      const configuration = { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: route.provider, modelName: route.model, customModelId: null, reasoningEffort: 'high', routeRevision: modelRouteRevision(route) },
+        tools: allowed.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        toolAuthority: allowed.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] }
+      await initializeExecutionState(lease, { configuration, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle',
+        pendingOperationId: null, messages: [{ role: 'user', content: prompt }], successfulToolSignatures: [] } })
+      vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 10000, provider: 'fixture', modelName: 'fixture',
+        baseUrl: 'https://provider.invalid/v1', apiKey: 'fixture-not-real', reasoningEffort: 'high', reasoningEfforts: ['high'], visionEnabled: false, contextWindowTokens: null })
+      vi.spyOn(tokenPrices, 'resolveDurableTokenPrice').mockResolvedValue({ version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
+        rateCardId: 'worker-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
+      if (timing === 'missing-image') vi.mocked(credits.getModelTierRuntime).mockResolvedValue({ ...(await credits.getModelTierRuntime('speed', f.userId)), visionEnabled: true })
+      const requests: { role: string; content?: string; tool_call_id?: string }[][] = []
+      const turnCount = timing === 'file-read' ? 4 : 3
+      vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+        const { messages } = JSON.parse(String(init.body))
+        requests.push(messages)
+        if (requests.length > turnCount) throw new Error('unexpected model dispatch')
+        const tool = requests.length === 1 && timing === 'tool-in-flight'
+        if (tool) await enqueue()
+        const readFile = requests.length === 2 && timing === 'file-read'
+        if (readFile) expect(JSON.parse(String(init.body)).tools.map((item: { function: { name: string } }) => item.function.name)).toEqual(['read_file'])
+        if (timing === 'file-read' && requests.length === 3) expect(messages).toContainEqual(expect.objectContaining({ role: 'tool', content: expect.stringContaining(sourceText) }))
+        const delta = readFile ? { tool_calls: [{ index: 0, id: 'read-attachment', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ url: attachment?.url }) } }] }
+          : tool ? { tool_calls: [{ index: 0, id: 'original-read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }] }
+          : timing === 'file-read' && requests.length === 3 ? { content: sourceText } : attach && requests.length === 2 ? { content: '未经读取的附件猜测' }
+          : { content: requests.length === 2 ? '已经读到本章末段。' : '本章概括已经整理好了。' }
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool || readFile ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
+      }))
+      const signal = new AbortController().signal
+      if (timing !== 'tool-in-flight') {
+        const reviewed = await runDurableExecution(lease, signal)
+        expect(reviewed.kind).toBe('completion_review')
+        if (reviewed.kind !== 'completion_review') throw new Error('expected completion candidate')
+        await enqueue()
+        if (timing === 'missing-image' && diskPath) await rm(diskPath)
+        expect(await finalizeDurableTask(lease, { expectedRevision: reviewed.frame.revision, expectedHash: reviewed.frame.snapshotHash })).toMatchObject({ kind: 'live_input_pending' })
+      }
+      expect(await runReviewedDurableExecution(lease, signal)).toMatchObject({ kind: 'completed' })
+      expect(requests).toHaveLength(turnCount)
+      expect(requests[1]).toContainEqual(expect.objectContaining({ role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }))
+      if (timing === 'tool-in-flight') {
+        const receipt = requests[1].findIndex(message => message.role === 'tool' && message.tool_call_id === 'original-read')
+        expect(receipt).toBeGreaterThan(-1)
+        expect(receipt).toBeLessThan(requests[1].findIndex(message => message.content === interruption))
+      }
+      const last = requests.at(-1)!
+      expect(last.filter(message => message.role === 'user' && message.content?.includes(interruption))).toHaveLength(1)
+      expect(last).toContainEqual(expect.objectContaining({ role: 'assistant', content: timing === 'file-read' ? sourceText : attach ? expect.stringContaining('没能读到') : '已经读到本章末段。' }))
+      expect(last).toContainEqual(expect.objectContaining({ role: 'system', content: LIVE_INPUT_RESUME_GUIDANCE }))
+      expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: inputId } })).toMatchObject({ status: 'in_run_consumed' })
+      expect(await prisma.agentRun.count({ where: { userId: f.userId } })).toBe(1)
+      const saved = await loadExecutionState(f.userId, f.runId)
+      expect(saved.configuration).toEqual(configuration)
+      expect(saved.frame.state.liveInputPhase).toBeUndefined()
+      expect(saved.frame.state.turn).toBe(turnCount)
+    }, undefined, prompt)
+  }, 30000)
   it.each(['todo-finish', 'todo-noop-stall'] as const)('%s checks the actual task list and continues past repeated no-op observations', async scenario => {
     await fixture(async f => {
       const lease = await claim(f)

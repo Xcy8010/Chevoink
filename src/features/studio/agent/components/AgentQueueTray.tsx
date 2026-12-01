@@ -52,7 +52,7 @@ export function AgentQueueTray({ items, onAction }: Props) {
           <ListEnd aria-hidden="true" className="mr-1 h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
           <span className="min-w-0 flex-1 truncate font-medium" title={item.prompt}>{item.prompt}</span>
           {item.attachmentCount > 0 ? <span className="shrink-0 text-[10px] text-[var(--text-secondary)]">{item.attachmentCount} 附件</span> : null}
-          <button type="button" disabled={busy} className={actionClass} aria-label="调整方向" title="停止当前任务，然后发送此需求" onClick={() => void act(item, 'steer')}><CornerDownRight className="h-4 w-4" /><span className="ml-1 mobile:hidden">调整方向</span></button>
+          <button type="button" disabled={busy} className={actionClass} aria-label="调整方向" title="把这条需求发给 Agent" onClick={() => void act(item, 'steer')}><CornerDownRight className="h-4 w-4" /><span className="ml-1 mobile:hidden">调整方向</span></button>
           <button type="button" disabled={busy} className={actionClass} aria-label="删除待发需求" onClick={() => void act(item, 'delete')}><Trash2 className="h-4 w-4" /></button>
           <button type="button" disabled={busy} className={actionClass} aria-label="更多待发操作" aria-haspopup="menu" aria-expanded={menu?.id === item.id} onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect()

@@ -3,7 +3,7 @@ import { Archive, ArrowUpRight, Bell, BookOpen, Bot, CircleHelp, CircleUserRound
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
 import { DesktopDestinationLinks } from '@/components/layout/DesktopNavigation'
-import { formatCreditAmount } from '@/features/account/credit-format'
+import { creditMeterColor, formatCreditAmount } from '@/features/account/credit-format'
 import Avatar from '@/features/community/components/Avatar'
 import { useShellStore } from '@/store/useShellStore'
 import { useStudioCredits } from '../hooks/useStudioCredits'
@@ -177,9 +177,11 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
         aria-label="查看剩余额度" aria-expanded={panel === 'usage'} aria-controls={panel === 'usage' ? cardId + '-usage' : undefined}
         onClick={event => toggle('usage', event.currentTarget)}>
         <svg className="studio-credit-ring" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <path d="m14 10.5 3.5 3.5-3.5 3.5-3.5-3.5z" fill="currentColor" />
+          {summary && (summary.balance ?? summary.totalRemaining + (summary.reserved ?? 0)) <= 0
+            ? <g fill="#ef4444"><path d="M13 8.8h2l-.25 6.8h-1.5z" /><circle cx="14" cy="18" r="1.15" /></g>
+            : <path d="m14 10.5 3.5 3.5-3.5 3.5-3.5-3.5z" fill="currentColor" />}
           <circle className="studio-ring-track" cx="14" cy="14" r="9.5" />
-          {fraction !== null && fraction > 0 ? <circle className="studio-ring-value" cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray={fraction < 1 ? String(fraction * 100) + ' 100' : undefined} transform="rotate(-90 14 14)" /> : null}
+          {fraction !== null && fraction > 0 ? <circle className="studio-ring-value" style={{ stroke: creditMeterColor(summary?.dailyRemaining, summary?.dailyAllowance) }} cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray={fraction < 1 ? String(fraction * 100) + ' 100' : undefined} transform="rotate(-90 14 14)" /> : null}
         </svg>
       </button>
       <RailCard open={panel === 'usage'} id={cardId + '-usage'} className="studio-credit-card" label="额度概览">

@@ -214,6 +214,11 @@ export async function createChapterData(
 
 
 
+export function listActiveChapterRevisions(ids: string[]) {
+  return prisma.chapter.findMany({ where: { id: { in: ids }, ...activeChapterScope() },
+    select: { id: true, novelId: true, revision: true, novel: { select: { authorId: true } } } })
+}
+
 export async function getChapterData(userId: string, novelId: string, chapterId: string): Promise<Chapter | null> {
   await ensureNovelOwner(userId, novelId)
 

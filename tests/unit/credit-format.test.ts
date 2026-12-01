@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatCreditAmount, roundCreditAmount } from '../../src/features/account/credit-format.js'
+import { creditMeterColor, formatCreditAmount, roundCreditAmount } from '../../src/features/account/credit-format.js'
 import { ledgerLabel } from '../../src/features/account/ledger-label.js'
 import type { CreditLedgerItem } from '../../shared/contracts/credits.js'
 
@@ -28,4 +28,11 @@ describe('user-visible Credits formatting', () => {
     expect(roundCreditAmount(Number.NaN)).toBe(0)
     expect(Object.is(roundCreditAmount(-0.1), -0)).toBe(false)
   })
+})
+
+it('uses exact remaining credit thresholds before display rounding', () => {
+  expect([30, 29.99, 10, 9.99, 0.4, 0].map(amount => creditMeterColor(amount, 100))).toEqual([
+    undefined, '#eab308', '#eab308', '#ef4444', '#ef4444', '#ef4444',
+  ])
+  expect(creditMeterColor(undefined, undefined)).toBeUndefined()
 })

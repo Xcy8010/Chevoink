@@ -476,7 +476,7 @@ describe('local goal draft mode exit', () => {
     expect(input.onGoalSubmit).not.toHaveBeenCalled()
     expect(input.onGoalCommand).not.toHaveBeenCalled()
     expect(input.onStop).not.toHaveBeenCalled()
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '加入待发队列' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '发送到当前任务' })))
     expect(input.onSend).toHaveBeenCalledOnce()
     expect(input.onSend.mock.calls[0][0]).toContain('普通补充')
     expect(input.onSend.mock.calls[0][1]).toEqual([attachment])

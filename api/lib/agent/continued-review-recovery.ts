@@ -171,8 +171,7 @@ async function readRecovery(tx: Prisma.TransactionClient, subject: Subject, pend
   const original = await readOriginalTaskRequest(tx, subject), ids = await originalTaskRunIds(tx, subject, original)
   if (!ids.includes(subject.runId) || !original.prompt?.trim() || original.parentRunId !== null) return recovered
   const history = await tx.agentRunEvent.findMany({ where: { runId: { in: ids }, type: { in: ['run.started', 'run.paused', 'run.finished', 'tool.call', 'tool.result', 'review.reconciled'] } },
-    orderBy: [{ createdAt: 'asc' }, { seq: 'asc' }], take: 2001 })
-  if (history.length >= 2001) return recovered
+    orderBy: [{ createdAt: 'asc' }, { seq: 'asc' }] })
   const starts = history.filter(event => event.runId === subject.runId && event.type === 'run.started'
     && `author-continue:${object(object(event.payload).authorContinue).eventId}` === admission.id
     && event.seq === Number(object(object(event.payload).authorContinue).afterSeq) + 1)
@@ -195,6 +194,15 @@ async function readRecovery(tx: Prisma.TransactionClient, subject: Subject, pend
       toolName: object(call?.payload).toolName, callId: payload.callId })
     if (item.success && !candidates.some(saved => saved.callId === item.data.callId)) candidates.push(item.data)
   }
+  if (!candidates.length) return recovered
+  const toolResults = new Map<string, typeof history>()
+  for (const event of history) {
+    if (event.type !== 'tool.result') continue
+    const key = JSON.stringify([event.runId, object(event.payload).callId])
+    const results = toolResults.get(key)
+    if (results) results.push(event)
+    else toolResults.set(key, [event])
+  }
   for (const item of candidates) {
     // A generic Continue can retain an old unknown-result audit, but cannot
     // grant another independent continuity request. Known raw application and
@@ -214,7 +222,7 @@ async function readRecovery(tx: Prisma.TransactionClient, subject: Subject, pend
     if (history.some(other => {
       if (other.type !== 'tool.call' || other.id === call.id || !['quality_analyze', 'continuity_validate', 'chapter_write', 'chapter_edit_range', 'chapter_append'].includes(String(object(other.payload).toolName))
         || other.createdAt > result.createdAt) return false
-      const ends = history.filter(end => end.type === 'tool.result' && end.runId === other.runId && object(end.payload).callId === object(other.payload).callId && end.seq > other.seq)
+      const ends = (toolResults.get(JSON.stringify([other.runId, object(other.payload).callId])) ?? []).filter(end => end.seq > other.seq)
       return other.createdAt >= call.createdAt || ends.length !== 1 || ends[0].createdAt >= call.createdAt
     })) continue
     const chapter = await tx.chapter.findFirst({ where: { id: item.chapterId, authorId: subject.userId, ...activeChapterScope(subject.novelId) } })

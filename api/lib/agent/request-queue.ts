@@ -1,11 +1,11 @@
 import { assertGovernanceAllowed } from '../governance-access.js'
 import type { AgentQueuedRequest, Prisma } from '@prisma/client'
 import { startAgentLoopRunSchema, type StartAgentLoopRunRequest } from '../../../shared/contracts/index.js'
-import type { AgentQueueAction, AgentQueueSnapshot } from '../../../shared/contracts/agent-queue.js'
+import type { AgentQueueAction, AgentQueueSnapshot, EnqueueAgentResult } from '../../../shared/contracts/agent-queue.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
-import { getActiveRunIdBySession, hasActiveRunInSession, stopAgentRun } from './active-runs.js'
+import { hasActiveRunInSession } from './active-runs.js'
 import { forkAgentSessionData, startLoopRunLocked, toAgentSession } from './run-service.js'
 import { withUserRunLock } from './run-lock.js'
 import { readHumanAdmission, withHumanAdmission } from './goal-activation-authority.js'
@@ -14,8 +14,14 @@ import { bindConfigurationConsent, configurationConsentSchema } from './configur
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { sessionHistoryHead } from './session-history-head.js'
 import { fallbackSessionTitle } from './session-title.js'
+import { liveRunMessageId } from './live-run-input.js'
+import { lockOwnedRun, runtimeJson } from './runtime-common.js'
+import { QUESTION_CLOSING_ROOT_STATUS } from './run-slots.js'
 
 const editable = ['pending', 'held']
+const active = ['queued', 'running', 'awaiting_approval'] as const
+const liveInputStatuses = ['in_run', 'in_run_consumed', 'in_run_cancelled']
+const endedInputTarget = () => new DataAccessError(409, 'LIVE_RUN_ENDED', '这项任务已经结束，这条消息还没有发送。')
 const conflict = () => new DataAccessError(409, 'QUEUE_CHANGED', '待发需求已发送或被修改，请刷新后再操作。')
 async function ownedSession(userId: string, sessionId: string) {
   const session = await prisma.agentSession.findFirst({ where: { id: sessionId, userId } })
@@ -40,6 +46,10 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
   })
   const sourceRuns = consentSources.length ? await prisma.agentRun.findMany({ where: { id: { in: consentSources }, userId, sessionId }, select: { id: true, status: true, taskRootId: true } }) : []
   const roots = sourceRuns.flatMap(run => run.taskRootId ? [run.taskRootId] : [])
+  const lastInput = latest && active.some(status => latest.status === status) ? await prisma.agentQueuedRequest.findFirst({
+    where: { userId, sessionId, status: { in: liveInputStatuses }, payload: { path: ['targetRunId'], equals: latest.id } },
+    orderBy: { sequence: 'desc' }, select: { id: true, payload: true },
+  }) : null
   const liveAttempts = roots.length ? await prisma.agentRun.findMany({ where: { userId, sessionId, taskRootId: { in: roots }, status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { taskRootId: true } }) : []
   return {
     items: rows.map(row => {
@@ -52,10 +62,46 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
         error: endedConsent ? '原任务已结束，目标模式尚未登记；请求已保留，请先处理原任务。' : row.error ?? (!queueCanDispatch(latest?.status, row.priority) && ['paused', 'failed', 'cancelled'].includes(latest?.status ?? '') ? '当前任务已停止；可继续原任务，或调整方向发送此需求。' : null) }
     }),
     ...sessionHistoryHead(session.updatedAt, latest),
+    ...(lastInput ? { liveInputMessageId: liveRunMessageId(lastInput.id, (lastInput.payload as { clientRequestId?: string }).clientRequestId) } : {}),
   }
 }
 
-export async function enqueueRequest(userId: string, id: string, raw: StartAgentLoopRunRequest, humanOrigin?: 'http') {
+async function liveTarget(tx: Prisma.TransactionClient, userId: string, input: StartAgentLoopRunRequest, expected?: string) {
+  const candidate = await tx.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, userId, sessionId: input.sessionId,
+    novelId: input.novelId, engine: 'loop', status: { in: [...active] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } })
+  if (expected && expected !== candidate?.id) throw endedInputTarget()
+  if (!candidate) return null
+  const run = await lockOwnedRun(tx, userId, candidate.id)
+  if (!active.some(status => run.status === status)) throw endedInputTarget()
+  if (run.taskRootId) {
+    const root = await tx.agentTaskRoot.findUnique({ where: { id: run.taskRootId }, select: { status: true } })
+    if (root?.status === QUESTION_CLOSING_ROOT_STATUS) throw endedInputTarget()
+  }
+  return run.id
+}
+
+async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: string, input: StartAgentLoopRunRequest, targetRunId: string, revision?: number) {
+  if (input.chapterId && !await tx.chapter.findFirst({ where: { id: input.chapterId, novelId: input.novelId }, select: { id: true } })) {
+    throw new DataAccessError(400, 'VALIDATION_ERROR', '这段选文对应的章节不在当前作品中。')
+  }
+  const messageId = liveRunMessageId(id, input.clientRequestId)
+  const payload: Prisma.InputJsonValue = JSON.parse(JSON.stringify({ ...input, targetRunId }))
+  if (revision === undefined) {
+    await tx.agentQueuedRequest.create({ data: { id, userId, sessionId: input.sessionId, payload, status: 'in_run' } })
+  } else {
+    const changed = await tx.agentQueuedRequest.updateMany({ where: { id, userId, sessionId: input.sessionId, revision, status: { in: editable } },
+      data: { payload, status: 'in_run', error: null, revision: { increment: 1 } } })
+    if (changed.count !== 1) throw conflict()
+  }
+  const parts = [{ type: 'text', text: input.prompt }, ...(input.attachments ?? []).map(item => ({
+    type: 'attachment', kind: item.kind, name: item.name, url: item.url, ...(item.size === undefined ? {} : { size: item.size }),
+  }))]
+  const message = await tx.agentMessage.create({ data: { id: messageId, sessionId: input.sessionId, runId: targetRunId, role: 'user', parts }, select: { createdAt: true } })
+  return { id, targetRunId, messageId, messageCreatedAt: message.createdAt.toISOString() }
+}
+
+export async function enqueueRequest(userId: string, id: string, raw: StartAgentLoopRunRequest, humanOrigin?: 'http',
+  targetRunId?: string, requireActiveOnly = false): Promise<EnqueueAgentResult> {
   await assertGovernanceAllowed(userId, 'agent')
   return withUserRunLock(userId, async () => {
     const input = startAgentLoopRunSchema.parse(raw)
@@ -69,14 +115,27 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       await lockNovelActiveScope(tx, session.novelId)
       const prior = await tx.agentQueuedRequest.findUnique({ where: { id } })
       if (prior) {
-        if (prior.userId !== userId) throw conflict()
+        if (prior.userId !== userId || prior.sessionId !== session.id) throw conflict()
+        if (liveInputStatuses.includes(prior.status)) {
+          const saved = prior.payload as Record<string, unknown>
+          if (typeof saved.targetRunId !== 'string' || targetRunId && saved.targetRunId !== targetRunId
+            || saved.prompt !== input.prompt || (saved.chapterId ?? null) !== (input.chapterId ?? null)
+            || runtimeJson([saved.selection ?? null, saved.attachments ?? []]).hash !== runtimeJson([input.selection ?? null, input.attachments ?? []]).hash) throw conflict()
+          const messageId = liveRunMessageId(id, typeof saved.clientRequestId === 'string' ? saved.clientRequestId : undefined)
+          const message = await tx.agentMessage.findFirst({ where: { id: messageId, sessionId: session.id, runId: saved.targetRunId, role: 'user' }, select: { createdAt: true } })
+          if (!message) throw conflict()
+          return { id, targetRunId: saved.targetRunId, messageId, messageCreatedAt: message.createdAt.toISOString() }
+        }
         return { id: prior.id }
       }
-      const count = await tx.agentQueuedRequest.count({ where: { userId, status: { in: editable } } })
-      if (count >= 50) throw new DataAccessError(400, 'QUEUE_FULL', '待发需求最多保留 50 条，请先处理已有需求。')
       const request = { ...input, mode: 'build' as const }
       const consent = humanOrigin === 'http' ? await bindCurrentTaskGoalConsent(tx, userId, request) : null
       const configurationConsent = humanOrigin === 'http' && !consent ? await bindConfigurationConsent(tx, userId, request) : null
+      const target = humanOrigin === 'http' ? await liveTarget(tx, userId, request, targetRunId) : null
+      if (requireActiveOnly && !target) throw endedInputTarget()
+      if (target && !consent && !configurationConsent) return addLiveMessage(tx, userId, id, request, target)
+      const count = await tx.agentQueuedRequest.count({ where: { userId, status: { in: editable } } })
+      if (count >= 50) throw new DataAccessError(400, 'QUEUE_FULL', '待发需求最多保留 50 条，请先处理已有需求。')
       let alreadyEnabled = false
       if (consent) {
         const goal = await tx.agentGoal.findFirst({ where: { userId, sessionId: session.id, novelId: session.novelId, status: { notIn: ['completed', 'cancelled'] } } })
@@ -136,8 +195,13 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       data.payload = (readHumanAdmission(item.payload) ? withHumanAdmission(parsed) : parsed) as Prisma.InputJsonValue
     }
     if (action === 'steer') {
-      // Do not launch while abort cleanup/tools are still in flight. Worker waits
-      // for deregistration AND a persisted terminal status, including after restart.
+      const delivered = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
+        await lockNovelActiveScope(tx, input.novelId)
+        const target = await liveTarget(tx, userId, input)
+        return target ? addLiveMessage(tx, userId, id, input, target, revision) : null
+      })
+      if (delivered) return {}
       data.priority = 1
       data.status = 'pending'
       data.error = null
@@ -145,10 +209,6 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     }
     const updated = await prisma.agentQueuedRequest.updateMany({ where: { id, userId, sessionId, revision, status: { in: editable } }, data })
     if (updated.count !== 1) throw conflict()
-    if (action === 'steer') {
-      const activeId = getActiveRunIdBySession(sessionId)
-      if (activeId) stopAgentRun(activeId)
-    }
     return {}
   })
 }

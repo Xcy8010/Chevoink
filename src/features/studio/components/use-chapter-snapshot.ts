@@ -3,6 +3,7 @@ import type { Chapter } from '../../../../shared/contracts/index.js'
 import { buildChapterDraft } from '../lib/form-state'
 import { formatDateTime } from '../lib/agent-session'
 import type { ChapterDraftState, SaveState } from '../types'
+import { afterChapterBuffer, hasChapterBuffer } from '../lib/chapter-input-buffer'
 import { canApplyChapterSnapshot } from './chapter-stream-handoff'
 import { adoptChapterCopy, chapterRecoveryKey, currentChapterCopy, pendingChapterCopies, retireChapterCopy, sameChapterEdits, storeChapterEdits, viewSyncedChapter, type ChapterCopy } from '../lib/chapter-recovery'
 
@@ -18,6 +19,8 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
   const key = selectedChapterId ? chapterRecoveryKey(userId, novelId, selectedChapterId) : undefined
   const checked = useRef<{ key: string; choiceRevision?: number }>()
   const [choices, setChoices] = useState<{ key: string; copies: ChapterCopy[]; activeSlot?: string } | null>(null)
+  const [bufferFlush, setBufferFlush] = useState(0)
+  const dirty = dirtyRef.current
   const draftRevision = draftRef.current?.revision
   useLayoutEffect(() => {
     checked.current = undefined
@@ -50,6 +53,9 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
     if (!data || data.id !== selectedChapterId || !scope || scope !== hydratedScope || data.novelId !== novelId) return
     const incoming = buildChapterDraft(data)
     const active = draftRef.current
+    if (key && active?.id === incoming.id && incoming.revision > active.revision && hasChapterBuffer(key)) {
+      return afterChapterBuffer(key, () => setBufferFlush(n => n + 1))
+    }
     const diverged = !!key && dirtyRef.current && active?.id === incoming.id && incoming.revision > active.revision
     if (!diverged && !canApplyChapterSnapshot(active, incoming, dirtyRef.current)) return
     if (key && (checked.current?.key !== key || diverged
@@ -72,10 +78,10 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
       }
       setChoices(copies.length ? { key, copies, activeSlot: diverged ? currentChapterCopy(key)?.slot : undefined } : null)
       if (copies.length) checked.current.choiceRevision = incoming.revision
-      if (diverged && copies.length) return
+      if (diverged && (copies.length || !sameChapterEdits(active, incoming))) return
     }
     showSaved(data)
-  }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, draftRef, dirtyRef, restore, showSaved])
+  }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, dirty, bufferFlush, draftRef, dirtyRef, restore, showSaved])
   if (!choices || choices.key !== key || !data || data.id !== selectedChapterId || data.novelId !== novelId || scope !== hydratedScope) return null
   // Input committed by the editor blur can arrive while the choice opens.
   // A newer immutable copy of those edits must replace the old preview.

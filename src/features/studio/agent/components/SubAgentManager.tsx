@@ -234,7 +234,7 @@ export default function SubAgentManager({ novelId, sessionId, chapterId }: { nov
         <Button variant="primary" size="sm" onClick={() => setEditor(editorFor())}><Plus className="h-4 w-4" />新建子 Agent</Button>
       </div>
 
-      {error ? <p role="alert" className="mt-4 border-l-2 border-rose-500 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/20 dark:text-rose-300">{error}</p> : null}
+      {error ? <p role="alert" className="mt-4 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">{error}</p> : null}
 
       <div className="mt-5 flex gap-1 overflow-x-auto border-b border-[var(--border-subtle)] pb-2" aria-label="子 Agent 分类">
         <button type="button" onClick={() => setActiveRole('all')} className={cn('h-8 shrink-0 rounded-[8px] px-3 text-xs transition-colors', activeRole === 'all' ? 'bg-[var(--surface-muted)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]/70')}>全部 {items.length}</button>

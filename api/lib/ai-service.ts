@@ -34,6 +34,8 @@ import { effectiveModelMultiplier, type ModelPromotion } from '../../shared/mode
 import { fetch as undiciFetch, Agent as UndiciAgent } from 'undici'
 import { isLocalModelProvider } from '../../shared/local-model.js'
 import { assertLocalModelReady, localModelFetch } from './local-model-transport.js'
+import { withAgentModelConnection } from './agent-model-connection.js'
+import { captureModelConnectionStop } from './agent/connection-owner.js'
 import { LocalModelTransportError } from './local-model-broker.js'
 
 import { prisma, DataAccessError } from './prisma.js'
@@ -265,6 +267,13 @@ async function markUnobservedUsage(id: string | undefined, dispatched = true, au
     data: { usageSource: 'unknown', billingStatus: dispatched ? authorizationHeld ? 'pending_authorization' : 'pending_usage' : 'not_dispatched',
       ...(!dispatched ? { reservedCreditMilli: 0, reservationExpiresAt: null } : {}) } }).catch(() => undefined)
   await syncGoalLegacyUsage(id)
+}
+
+async function assertPreparedConnectionIsCurrent(userId: string, usageId: string) {
+  const row = await prisma.aiUsageLog.findUnique({ where: { id: usageId, userId }, select: { billingStatus: true, reservationExpiresAt: true } })
+  if (!row || row.billingStatus !== 'prepared' || row.reservationExpiresAt && row.reservationExpiresAt.getTime() <= Date.now()) {
+    throw new DataAccessError(409, 'TEXT_REQUEST_RESERVATION_EXPIRED', '本次模型请求的原额度预留已结束。')
+  }
 }
 
 /** An HTTP status/token shape is only a candidate. Automatic replay requires
@@ -948,6 +957,7 @@ export async function chatWithTools(params: ChatWithToolsParams): Promise<ChatCo
   // being loaded must never change the frozen model request.
   const frozenParams = snapshotDurableChatParams(params)
   const runId = frozenParams.usageLog.agentRunId ?? (frozenParams.usageLog.targetType === 'agentRun' ? frozenParams.usageLog.targetId : undefined)
+  const stopOnDisconnect = runId ? captureModelConnectionStop(frozenParams.usageLog.userId, runId) : undefined
   // An automatically suggested author message was never submitted by the author.
   const authorRequest = !(params.singlePhysicalRequest && params.usageLog.action === 'agentNextPromptSupplement')
   const context = currentGoalExecution() ?? (runId ? await readGoalExecution(frozenParams.usageLog.userId, runId) : undefined)
@@ -958,6 +968,7 @@ export async function chatWithTools(params: ChatWithToolsParams): Promise<ChatCo
     }
     return result
   } catch (error) {
+    if (error instanceof DataAccessError && error.code === 'AGENT_CONNECTION_RETRIES_EXHAUSTED') stopOnDisconnect?.(error.message)
     if (authorRequest && runId && error instanceof DataAccessError && error.code === 'AGENT_CONTENT_REFUSED') {
       await recordRefusalLead(frozenParams.usageLog.userId, 'agent_provider', runId, runId)
     }
@@ -1147,6 +1158,18 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const routeEvidence = { ...weightedRouteEvidence(params.weightedRoute, params.provider ?? env.aiTextProvider, model, params.physicalRouteId),
     ...(params.semanticCompactionEvidence ? { semanticCompaction: params.semanticCompactionEvidence } : {}) }
   const tier = params.usageLog.modelTier ?? 'speed'
+  const retryAgentConnection = Boolean(params.usageLog.agentRunId || params.durableExecution || params.usageLog.targetType === 'agentRun') && !params.singlePhysicalRequest
+  const assertRetryOwner = async () => {
+    if (params.durableExecution) await (await import('./agent/runtime-lease.js')).withRunLease(params.durableExecution.lease, async () => undefined)
+    await assertGovernanceAllowed(params.usageLog.userId, 'agent')
+    await assertGoalProviderAdmission()
+  }
+  const checkLocalReady = async () => {
+    if (!isLocalModelProvider(params.provider ?? '')) return
+    const check = () => assertLocalModelReady({ userId: params.usageLog.userId, provider: params.provider!, baseUrl: params.providerBaseUrl!,
+      apiKey: params.providerApiKey!, body: encodedBody, signal: params.signal })
+    await (retryAgentConnection ? withAgentModelConnection(check, params.signal ?? AbortSignal.timeout(env.aiTextTimeoutMs), assertRetryOwner) : check())
+  }
   if (params.durableExecution?.cursor) await validateModelCursor(params.durableExecution.lease, params.durableExecution.cursor, {
     operationKey: params.durableExecution.operationKey, parentOperationId: params.durableExecution.parentOperationId,
     messages: params.messages, tools: params.tools, tier,
@@ -1170,14 +1193,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       params.signal?.throwIfAborted()
       ensureTextProviderConfigured(params.providerApiKey)
       await assertCreditAccess(params.usageLog.userId, tier, false)
-      if (isLocalModelProvider(params.provider ?? '')) await assertLocalModelReady({ userId: params.usageLog.userId,
-        provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: params.signal })
+      await checkLocalReady()
     },
   }) : undefined
   if (durable?.replay) return durable.replay
   if (!durable) await assertGovernanceAllowed(params.usageLog.userId, 'agent')
-  if (!durable && isLocalModelProvider(params.provider ?? '')) await assertLocalModelReady({ userId: params.usageLog.userId,
-    provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: params.signal })
+  if (!durable) await checkLocalReady()
   params.signal?.throwIfAborted()
   const prepared = durable ? undefined : await prepareTextUsage({ ...params.usageLog, modelName: model,
     inputEstimate: estimateTokenCount(encodedBody), maxOutput: params.maxOutputTokens ?? env.aiTextMaxOutputTokens,
@@ -1205,7 +1226,6 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     params.signal?.throwIfAborted()
     if (prepared && params.beforeProviderDispatch) await params.beforeProviderDispatch(prepared.id)
     params.signal?.throwIfAborted()
-    providerDispatched = true
     const requestInit = {
       method: 'POST',
       ...(useResponses || params.semanticCompaction || params.singlePhysicalRequest ? { redirect: 'error' as const } : {}),
@@ -1221,8 +1241,15 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     const firstResponseTimer = firstResponse ? setTimeout(() => firstResponse.abort(new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
       '模型未在等待时间内开始响应，已中止本次请求；检查未完成。')), env.aiTextTimeoutMs) : undefined
     try {
-      response = isLocalModelProvider(params.provider ?? '') ? await localModelFetch({ userId: params.usageLog.userId,
-        provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: requestSignal }) : await fetch(endpoint, requestInit)
+      const connect = () => {
+        providerDispatched = true
+        return isLocalModelProvider(params.provider ?? '') ? localModelFetch({ userId: params.usageLog.userId,
+          provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: requestSignal }) : fetch(endpoint, requestInit)
+      }
+      response = retryAgentConnection ? await withAgentModelConnection(connect, requestSignal ?? AbortSignal.timeout(env.aiTextTimeoutMs), async () => {
+        await assertRetryOwner()
+        if (prepared) await assertPreparedConnectionIsCurrent(params.usageLog.userId, prepared.id)
+      }, () => { providerDispatched = false }) : await connect()
     } finally { clearTimeout(firstResponseTimer) }
   } catch (error) {
     if (error instanceof LocalModelTransportError && !error.dispatched) providerDispatched = false
@@ -1584,7 +1611,12 @@ export async function generateTextCompletion(
   userPrompt: string,
   options: TextCompletionOptions,
 ) {
-  return withoutGoalEffects(() => generateGoalTextCompletion(systemPrompt, userPrompt, options))
+  const stopOnDisconnect = options.agentRunId ? captureModelConnectionStop(options.userId, options.agentRunId) : undefined
+  try { return await withoutGoalEffects(() => generateGoalTextCompletion(systemPrompt, userPrompt, options)) }
+  catch (error) {
+    if (error instanceof DataAccessError && error.code === 'AGENT_CONNECTION_RETRIES_EXHAUSTED') stopOnDisconnect?.(error.message)
+    throw error
+  }
 }
 
 async function generateGoalTextCompletion(systemPrompt: string, userPrompt: string, options: TextCompletionOptions) {
@@ -1682,7 +1714,6 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
   await options.beforeProviderDispatch?.(prepared.id)
   options.signal?.throwIfAborted()
   await assertGoalProviderAdmission()
-  dispatched = true
   // Bound the wait for HTTP headers, then let body activity drive the idle
   // watchdog. An active review stream must not be cut off by total elapsed time.
   const firstResponse = new AbortController()
@@ -1722,8 +1753,16 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
   }
   let response: Response
   try {
-    response = isLocalModelProvider(modelRuntime.provider) ? await localModelFetch({ userId: options.userId,
-      provider: modelRuntime.provider, baseUrl: modelRuntime.baseUrl!, apiKey: modelRuntime.apiKey!, body: requestInit.body, signal: requestSignal }) : await fetch(endpoint, requestInit)
+    const connect = () => {
+      dispatched = true
+      return isLocalModelProvider(modelRuntime.provider) ? localModelFetch({ userId: options.userId,
+        provider: modelRuntime.provider, baseUrl: modelRuntime.baseUrl!, apiKey: modelRuntime.apiKey!, body: requestInit.body, signal: requestSignal }) : fetch(endpoint, requestInit)
+    }
+    response = options.agentRunId && !authorized && !options.singlePhysicalRequest
+      ? await withAgentModelConnection(connect, requestSignal, async () => {
+        await assertGoalProviderAdmission()
+        await assertPreparedConnectionIsCurrent(options.userId, prepared.id)
+      }, () => { dispatched = false }) : await connect()
   } catch (error) {
     options.signal?.throwIfAborted()
     if (firstResponse.signal.aborted) throw firstResponse.signal.reason

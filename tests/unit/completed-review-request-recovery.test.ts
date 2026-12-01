@@ -52,6 +52,21 @@ function fixture(toolName: PendingReviewCall['toolName']) {
 }
 
 describe('successful journal results retire only their authenticated pending request', () => {
+  it.each(['exact', 'changed-body', 'unknown-usage', 'no-report', 'foreign-live-fee'] as const)('checks a standalone chapter result without creating a compiler: %s', async variant => {
+    const f = fixture('quality_analyze')
+    f.item.compilationId = null
+    Object.assign(f.history[0].payload, { args: { chapterId: f.chapter.id } })
+    Object.assign(f.payload, { display: { kind: 'qualityReport', reportId: f.report.id, chapterId: f.chapter.id, chapterRevision: 3 } })
+    Object.assign(f.report, { status: 'needs_repair', compilationId: null })
+    Object.assign(f.report.deterministicMetrics, { independentCheck: 'complete', contentHash: createHash('sha256').update(f.chapter.content).digest('hex') })
+    if (variant === 'changed-body') f.chapter.content += ' Later edit.'
+    if (variant === 'unknown-usage') f.usage[0].usageSource = 'unknown'
+    if (variant === 'no-report') vi.mocked(f.db.chapterQualityReport.findFirst).mockResolvedValue(null)
+    const ids = variant === 'foreign-live-fee' ? ['unrelated'] : ['usage']
+    expect(await readCompletedReviewRequestRecovery(f.db, f.subject, [f.item], ids)).toEqual(variant === 'exact' ? [f.item] : [])
+    expect(f.db.storyCompilation.findFirst).not.toHaveBeenCalled()
+    expect(f.readiness).not.toHaveBeenCalled()
+  })
   it.each(['continuity_validate', 'quality_analyze'] as const)('retires %s despite another missing check and ordinary opinions, with no new fee or write', async toolName => {
     const f = fixture(toolName), before = JSON.stringify({ history: f.history, frames: f.frames, usage: f.usage })
     expect(await readCompletedReviewRequestRecovery(f.db, f.subject, [f.item])).toEqual([f.item])

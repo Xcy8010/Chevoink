@@ -3,8 +3,10 @@ import { z } from 'zod'
 export const writeCutoffCounts = z.object({
   plan: z.number().int().min(0).max(3),
   chapter: z.number().int().min(0).max(3),
+  planChars: z.number().int().nonnegative().optional(),
+  chapterChars: z.number().int().nonnegative().optional(),
 }).strict()
-export type WriteFamily = keyof z.infer<typeof writeCutoffCounts>
+export type WriteFamily = 'plan' | 'chapter'
 
 export function stalledWriteReason(counts: z.infer<typeof writeCutoffCounts>) {
   const family = counts.plan === 3 ? '计划' : counts.chapter === 3 ? '章节' : undefined
@@ -30,12 +32,24 @@ export function incompleteWriteGuidance(name: string, receivedChars: number, rep
   return `本次写入因供应商输出上限未执行。${route}分段时${size}，每轮一个完整片段，等回执再写尚缺部分。非空稿件的整份替换必须一次完整、原子写入，无法完整替换时保留原稿并报告；禁止先覆盖首段、擅自改为续写或补括号执行残文。保留原交付总量。${BATCH_GUIDANCE}`
 }
 
-/** Count provider rounds, not sibling tool calls. Reads cannot replenish a failed write. */
-export function updateWriteCutoffs(counts: z.infer<typeof writeCutoffCounts>, cutoffs: Set<WriteFamily>, saved: Set<WriteFamily>): string | undefined {
-  for (const family of saved) counts[family] = 0
-  for (const family of cutoffs) {
+export function recordWriteCutoff(cutoffs: Map<WriteFamily, number>, family: WriteFamily, chars: number) {
+  cutoffs.set(family, Math.min(cutoffs.get(family) ?? chars, chars))
+}
+
+/** Count provider rounds once. A materially smaller attempt gets room to finish
+ * its section. The low-water mark only falls, so varying sizes cannot loop. */
+export function updateWriteCutoffs(counts: z.infer<typeof writeCutoffCounts>, cutoffs: Map<WriteFamily, number>, saved: Set<WriteFamily>): string | undefined {
+  for (const family of saved) {
+    counts[family] = 0
+    delete counts[`${family}Chars`]
+  }
+  for (const [family, chars] of cutoffs) {
     if (saved.has(family)) continue
-    counts[family] = Math.min(3, counts[family] + 1)
+    const sizeKey = `${family}Chars` as const
+    const previous = counts[sizeKey]
+    const shorter = previous !== undefined && chars < previous && chars <= previous / 2
+    counts[family] = shorter ? 1 : Math.min(3, counts[family] + 1)
+    if (previous === undefined || shorter) counts[sizeKey] = chars
   }
   return stalledWriteReason(counts)
 }

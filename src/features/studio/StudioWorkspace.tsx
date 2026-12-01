@@ -103,6 +103,8 @@ import { createPlanDocumentActions } from './components/plan-document-actions'
 import { createPlanReviewActions } from './components/plan-review-actions'
 import { openWorkDocument } from './components/work-viewer-events'
 import { adoptChapterResult, canApplyChapterSnapshot, claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ReviewStreamCursor } from './components/chapter-stream-handoff'
+import { useLiveChapter } from './components/use-live-chapter'
+import { hasChapterBuffer } from './lib/chapter-input-buffer'
 import { useChapterSnapshot } from './components/use-chapter-snapshot'
 
 import WorkPerspective from './components/WorkPerspective'
@@ -1909,6 +1911,24 @@ export default function StudioWorkspace() {
     && !(chapterUnavailable && viewerChapterId === selectedChapterId) ? chapterDraft : null
   const showingChapter = workDesktop ? Boolean(workChapterDraft)
     : (desktopLayout || mobileView === 'editor') && Boolean(chapterDraft && !activeWorkspaceDocument)
+  useLiveChapter({
+    novelId: activeNovelId, chapterId: selectedChapterId, scope: workPanelReady && showingChapter ? taskUiScope : undefined,
+    revision: () => chapterDraftStateRef.current?.id === selectedChapterId ? chapterDraftStateRef.current?.revision ?? 0 : 0,
+    busy: () => !chapterDraftStateRef.current || chapterDraftStateRef.current.id !== selectedChapterId
+      || chapterDirtyRef.current || Boolean(chapterDraftChoice) || hasChapterBuffer(manuscriptKey),
+    accept: chapter => {
+      const key = ['studio-chapter', activeNovelId, chapter.id]
+      const cached = queryClient.getQueryData<Chapter>(key)
+      if (cached && cached.revision >= chapter.revision) return
+      queryClient.setQueryData(key, chapter)
+      const item = toChapterListItem(chapter)
+      setChapters(current => replaceChapterItem(current, null, item))
+      syncStudioPayload(current => current ? { ...current,
+        chapters: replaceChapterItem(current.chapters, null, item),
+        draftChapter: current.draftChapter?.id === chapter.id ? chapter : current.draftChapter,
+      } : current)
+    },
+  })
   const { rendered: visibleDraftChoice } = useStudioPresence(showingChapter && chapterDraftChoice ? {
     choice: chapterDraftChoice, scope: taskUiScope, chapterId: selectedChapterId,
   } : null)
@@ -4235,7 +4255,6 @@ export default function StudioWorkspace() {
     close?: () => void,
     showCloseAction = true,
     mobileIntegratedHeader = false,
-    showCreditWarning = false,
   ) {
     if (sessionResolutionError) return <div role="alert" className="flex h-full flex-col items-center justify-center gap-4 p-6 text-sm text-[var(--text-secondary)]"><p>{sessionResolutionError}</p><button type="button" className="rounded-lg border border-[var(--border-subtle)] px-4 py-2" onClick={() => setSessionResolutionAttempt(value => value + 1)}>重新读取任务</button></div>
     return (
@@ -4293,7 +4312,6 @@ export default function StudioWorkspace() {
             if (activeAgentTaskWindow) void handleRenameAgentTaskWindow(activeAgentTaskWindow.id, title)
           }}
           onOpenBranches={() => openStudioSettings('operations')}
-          showCreditWarning={showCreditWarning}
           showEmptySuggestions={workspacePerspective === 'work'}
           hideHeader={false}
           referenceOptions={composerReferenceOptions}
@@ -4527,7 +4545,7 @@ export default function StudioWorkspace() {
               data-page="assistant"
               className={cn('z-20 min-h-0 flex-1 flex-col overflow-visible', mobileMotion && mobilePrimary ? 'studio-mobile-tab-page flex' : cn('relative', mobileView === 'assistant' ? 'flex' : 'hidden'))}
             >
-              {renderWritingAgent(undefined, false, true, true)}
+              {renderWritingAgent(undefined, false, true)}
             </div>
 
             {mobileView === 'memory' && featureFlags.memory2 ? (
@@ -4741,7 +4759,6 @@ export default function StudioWorkspace() {
             onNovelDeleted={(deletedNovelId) => void handleNovelDeletedFromSidebar(deletedNovelId)}
             onNovelArchived={handleNovelArchivedFromSidebar}
             currentNovelStatus={novelForm?.status}
-            onInvite={() => openStudioSurface({ kind: 'invite' })}
             onOpenNovelMeta={() => openStudioSurface({ kind: 'meta' })}
             onExportNovel={() => openStudioSurface({ kind: 'export' })}
             onImportNovel={openNovelImport}

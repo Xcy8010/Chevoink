@@ -21,13 +21,12 @@ export type AgentReviewFailureReconciliation = {
   currentContentHash: string
 }
 
-/** A stopped request stays unknown; retirement only releases its execution lock. */
+/** Retirement releases an interrupted check without creating a report or changing usage. */
 export type AgentCancelledReviewRetirement = Omit<AgentReviewFailureReconciliation, 'status'> & {
-  status: 'cancelled_review' | 'cancelled_review_billing_exempt'
   sourceStopEventId: string
   sourceCallId: string
-  usageOutcome: 'unknown_preserved'
-}
+} & ({ status: 'cancelled_review' | 'cancelled_review_billing_exempt'; usageOutcome: 'unknown_preserved' }
+  | { status: 'cancelled_review_usage_recorded'; usageOutcome: 'known_preserved' })
 
 /** A separately authorized current report satisfies an execution dependency.
  * The original request and its unknown bill remain intact. This is no retry key. */
@@ -533,7 +532,7 @@ export type AgentStreamEventBody =
     }
   | { type: 'permission.resolved'; callId: string; approved: boolean; approvalId?: string }
   | { type: 'step.finish'; turn: number; usage: AgentTokenUsage }
-  | { type: 'run.paused'; reason: 'user_stop' | 'approval_timeout' | 'model_stalled' | 'needs_input' | 'review_receipt_pending' }
+  | { type: 'run.paused'; reason: 'user_stop' | 'approval_timeout' | 'model_stalled' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' }
   | { type: 'run.question_wait'; waiting: boolean }
   | {
       type: 'run.finished'
@@ -621,6 +620,7 @@ export type AgentRunTiming = {
 }
 
 export interface AgentUIMessage {
+  liveInput?: true
   /** Optional client display correlation; never an operation or authorization identity. */
   clientRequestId?: string
   id: string
@@ -692,6 +692,7 @@ export interface AgentReviewReceiptWait {
 }
 
 export interface StartAgentLoopRunResponse {
+  connectionStopToken?: string
   runId: EntityId
   sessionId: EntityId
   /** 服务端确认本轮是否由目标执行；普通运行明确返回 null。 */

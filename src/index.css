@@ -1768,3 +1768,14 @@ html.dark .post-composer-dialog::backdrop { background: rgb(0 0 0 / .65); }
 @media (prefers-reduced-motion: reduce) {
   .post-composer-dialog, .post-composer-dialog::backdrop { animation: none !important; }
 }
+
+.agent-connection-counter { display: inline-grid; overflow: hidden; line-height: 1.25; }
+.agent-connection-counter > span { grid-area: 1 / 1; }
+.agent-connection-counter-old { animation: agent-connection-digit-out 180ms ease-in both; }
+.agent-connection-counter-new { animation: agent-connection-digit-in 180ms ease-out both; }
+@keyframes agent-connection-digit-out { to { transform: translateY(-100%); } }
+@keyframes agent-connection-digit-in { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .agent-connection-counter-old { display: none; }
+  .agent-connection-counter-new { animation: none; }
+}

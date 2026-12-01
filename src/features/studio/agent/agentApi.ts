@@ -1,6 +1,6 @@
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
-import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest } from '../../../../shared/contracts/agent-queue.js'
+import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest, EnqueueAgentResult } from '../../../../shared/contracts/agent-queue.js'
 import type {
   AgentHistoryNextPrompt,
   AgentSession,
@@ -40,6 +40,8 @@ import type {
   StoryBranchDiffView,
   StoryBranchView,
 } from '../../../../shared/contracts/index.js'
+
+import { rememberStartedConnection } from './connection-owner'
 
 /** Agent Loop 新链路 API 客户端（与旧 api.ts 并行，迁移完成后旧链路下线） */
 
@@ -96,7 +98,7 @@ export function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<Star
   return requestData<StartAgentLoopRunResponse>('/api/agent/runs', {
     method: 'POST',
     body: JSON.stringify({ ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }),
-  })
+  }).then(rememberStartedConnection)
 }
 
 /** 上传单个对话附件（选件即传，run 请求只携带返回的元数据） */
@@ -111,6 +113,12 @@ export function uploadAgentAttachment(
 
 export function stopAgentLoopRun(runId: string): Promise<{ stopped: boolean }> {
   return requestData<{ stopped: boolean }>(`/api/agent/runs/${runId}/stop`, { method: 'POST' })
+}
+
+export function stopDisconnectedAgentRun(runId: string, token: string, signal: AbortSignal) {
+  return requestData<{ status: 'requested' | 'ended' | 'changed' | 'unconfirmed' }>(`/api/agent/runs/${encodeURIComponent(runId)}/disconnect-stop`, {
+    method: 'POST', body: JSON.stringify({ token }), signal,
+  })
 }
 
 export function supplementAgentNextPrompt(sessionId: string, runId: string): Promise<{ nextPrompt: string | null }> {
@@ -132,7 +140,7 @@ export function continueAgentLoopRun(runId: string, model?: ContinueAgentLoopRun
   return requestData<StartAgentLoopRunResponse>(`/api/agent/runs/${runId}/continue`, {
     method: 'POST',
     ...(model ? { body: JSON.stringify(model) } : {}),
-  })
+  }).then(rememberStartedConnection)
 }
 
 export function resolveAgentApproval(
@@ -166,7 +174,7 @@ export type AgentAuthorEndedPayload = { fulfilled: boolean; todoItems?: AgentTod
 /** 分支溯源：非空说明本任务是副本，forkedAt 之后的对话属于分支内新增 */
 export type AgentSessionForkInfo = { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null }
 
-type AgentSessionMessagesResponse = { historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
+type AgentSessionMessagesResponse = { interruption?: import('../../../../shared/agent-interruption').AgentInterruption; historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
 
 export function fetchAgentSessionMessages(
   sessionId: string,
@@ -194,7 +202,7 @@ export function searchAgentSessions(query: string, signal?: AbortSignal): Promis
   return requestData('/api/agent/sessions/search', { method: 'POST', body: JSON.stringify({ query }), signal })
 }
 
-export function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<{ id: string }> {
+export function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<EnqueueAgentResult> {
   return requestData('/api/agent/queue', { method: 'POST', body: JSON.stringify(input) })
 }
 export function fetchAgentQueue(sessionId: string, signal?: AbortSignal): Promise<AgentQueueSnapshot> {

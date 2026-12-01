@@ -57,7 +57,9 @@ const selectedRuntime: NonNullable<ToolContext['modelRuntime']> = { tier: 'speed
   reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null }
 
 describe.runIf(available)('native paid failed quality response and limited delivery proof', () => {
-  it.each(['continuity-complete', 'continuity-capped', 'response-outbox', 'settlement', 'usage-observation', 'charge-association', 'continuity-error', 'protocol-marker', 'critic-marker', 'unknown-work-version'] as const)('%s requires the authentic saved body, response and settled payment chain', async scenario => fixture(async f => {
+  const missingScenarios = ['missing-optional-receipt', 'missing-read-then-write', 'missing-required-receipt', 'missing-independent-prefix'] as const
+  const reportedScenarios = ['continuity-complete', 'continuity-capped', 'response-outbox', 'settlement', 'usage-observation', 'charge-association', 'continuity-error', 'protocol-marker', 'critic-marker', 'unknown-work-version'] as const
+  const checkQuality = (scenario: typeof missingScenarios[number] | typeof reportedScenarios[number]) => fixture(async f => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     const lease = await claim(f)
     const { compilation } = await prepareStoryCompilation({ ...f, mode: 'premium', intentSummary: '修改本章' })
@@ -81,6 +83,8 @@ describe.runIf(available)('native paid failed quality response and limited deliv
           { id: 'save-body', name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '他把钥匙交给守门人，沿着山路向上走去。门已锁好，灯仍亮着。' }) },
           { id: 'bridge', name: 'chapter_bridge_get', arguments: JSON.stringify({ compilationId }) },
           { id: 'quality', name: 'quality_analyze', arguments: JSON.stringify({ compilationId }) },
+          ...(scenario.startsWith('missing-') ? [{ id: 'independent-read', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) }] : []),
+          ...(scenario === 'missing-independent-prefix' ? [{ id: 'dependent-write', name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '依赖评审的改稿' }) }] : []),
         ] }] } })
     const step = () => executeDurableToolStep(lease, new AbortController().signal)
     await step()
@@ -104,6 +108,42 @@ describe.runIf(available)('native paid failed quality response and limited deliv
     })
     vi.stubGlobal('fetch', fetchMock)
     await step()
+    if (scenario.startsWith('missing-')) {
+      fetchMock.mockRejectedValue(new Error('fixture lost the paid reply'))
+      const { executeDurableStep, runReviewedDurableExecution } = await import('../../api/lib/agent/runtime-executor.js')
+      const signal = new AbortController().signal
+      expect(await executeDurableStep(lease, signal)).toMatchObject({ kind: 'context' })
+      const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, operation: { action: 'quality_critic' } }, include: { usageReceipt: true } })
+      expect(attempt.status).toBe('unknown')
+      expect(await executeDurableStep(lease, signal)).toMatchObject({ kind: 'tool' })
+      const state = await loadExecutionState(f.userId, f.runId)
+      expect(state.frame.state.messages.filter(msg => msg.role === 'tool' && msg.toolCallId === 'independent-read')).toHaveLength(1)
+      if (scenario === 'missing-required-receipt' || scenario === 'missing-independent-prefix') {
+        const required = scenario === 'missing-required-receipt'
+        const reason = required ? 'review_retry_decision' : 'review_receipt_pending'
+        const paused = await runReviewedDurableExecution(lease, signal)
+        expect(paused).toMatchObject({ kind: 'needs_attention', pauseReason: reason })
+        const events = await publishDurableEvents(f.userId, f.runId)
+        expect(events).toContainEqual(expect.objectContaining({ type: 'run.paused', reason }))
+        if (required) {
+          const { listLoopSessionMessages } = await import('../../api/lib/agent/session-messages.js')
+          expect((await listLoopSessionMessages(f.userId, f.sessionId)).interruption).toMatchObject({
+            code: reason, message: expect.stringContaining('重新检查可能再次收费'),
+          })
+        }
+      } else {
+        const terminal = await runReviewedDurableExecution(lease, signal)
+        expect(terminal).toMatchObject({ kind: 'completed' })
+        expect('frame' in terminal && terminal.frame.state.messages.at(-1)?.content).toContain('质量检查未返回')
+        const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })
+        expect(run.usage).toMatchObject({ outcome: { kind: 'delivered_with_limitations' }, deliveryProof: { version: 3 } })
+      }
+      expect(await prisma.agentProviderAttempt.findMany({ where: { runId: f.runId, operation: { action: 'quality_critic' } }, include: { usageReceipt: true } })).toEqual([attempt])
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toEqual(chapter)
+      expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(0)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      return
+    }
     // Historical v4 operations never gain an extra paid format stage after
     // deployment. Freeze the old work before its original operation admission.
     const originalPrepare = toolCursor.prepareToolCursorOperation
@@ -177,7 +217,10 @@ describe.runIf(available)('native paid failed quality response and limited deliv
     expect(await prisma.storyCompilation.findUniqueOrThrow({ where: { id: compilationId } })).toMatchObject({ status: 'active' })
     expect((await prisma.chapterBridge.findUniqueOrThrow({ where: { compilationId } })).committedAt).toBeNull()
     expect(await prisma.sceneTask.count({ where: { compilationId, status: 'completed' } })).toBe(0)
-  }))
+  }, undefined, scenario === 'missing-required-receipt' ? '修改本章，必须完成质量检查后才能交付。'
+        : scenario === 'missing-read-then-write' ? '读一下开场，再续写本章。' : '修改本章')
+  it.each(reportedScenarios)('%s requires the authentic saved body, response and settled payment chain', checkQuality)
+  it.each(missingScenarios)('%s preserves the original paid attempt across delivery or a persisted decision', checkQuality, 30_000)
 })
 
 describe.runIf(available)('new-draft quality-first prepayment admission', () => {

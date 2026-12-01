@@ -65,7 +65,7 @@ export async function readOriginalTaskRequest(tx: Prisma.TransactionClient, subj
       taskSpec: { path: ['id'], equals: taskId }, incomingChildGrant: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
   }
   const request = record(run.startRequest)
-  const admissionMessage = request?.prompt ? null : await tx.agentMessage.findFirst({ where: { runId: run.id, role: 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true } })
+  const admissionMessage = request?.prompt ? null : await tx.agentMessage.findFirst({ where: { runId: run.id, role: 'user', NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true } })
   const textParts = Array.isArray(admissionMessage?.parts) ? admissionMessage.parts.flatMap(part => {
     const value = record(part)
     return value?.type === 'text' && typeof value.text === 'string' ? [value.text] : []

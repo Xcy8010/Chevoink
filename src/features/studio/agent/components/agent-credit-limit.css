@@ -1,0 +1,12 @@
+.agent-credit-card { container-type: inline-size; }
+.agent-credit-card-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+@container (max-width: 440px) {
+  .agent-credit-card-layout { grid-template-columns: auto minmax(0, 1fr); }
+  .agent-credit-actions { grid-column: 2; }
+}

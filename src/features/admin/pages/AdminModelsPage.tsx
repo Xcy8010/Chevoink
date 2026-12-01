@@ -274,7 +274,7 @@ export default function AdminModelsPage() {
         </div>
         <AdminSectionTabs label="模型详情分区" tabs={sections.map(([id, label]) => ({ id, label }))} value={section} onChange={id => setParams(current => { const next = new URLSearchParams(current); next.set('section', id); return next }, { replace: true })} />
         {checkMessage ? <p role="status" className="rounded-xl bg-[var(--surface-muted)] p-4">{checkMessage}</p> : null}
-        {mutation.isError ? <p role="alert" tabIndex={-1} className="rounded-xl border border-rose-300 p-4 text-rose-600">{mutation.error instanceof Error ? mutation.error.message : '保存失败'}，草稿已保留。</p> : null}
+        {mutation.isError ? <p role="alert" tabIndex={-1} className="rounded-xl border border-[var(--border-subtle)] p-4 text-[var(--text-secondary)]">{mutation.error instanceof Error ? mutation.error.message : '保存失败'}，草稿已保留。</p> : null}
         {!editing.id ? <label className="block">服务类型<select aria-label="服务类型" className="ml-3 min-h-11 rounded-md border border-[var(--border-strong)] bg-[var(--surface-default)] px-3" value={newModelKind} onChange={event => setNewModelKind(event.target.value as AdminModelKind)}>{[['text','文本'],['vision','图片理解'],['image_generation','生图'],['web_search','Search'],['web_fetch','Fetch']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label> : null}
         {editing.archivedAt ? <p role="status">此配置已归档，仅供查阅。恢复后需重新确认配置。</p> : null}
         <AdminCard><h2 className="mb-4 text-base font-semibold">{sections.find(([id]) => id === section)?.[1]}</h2>

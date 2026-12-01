@@ -10,7 +10,7 @@ type OutgoingState = {
   items: OutgoingMessage[]
   requestClocks: RequestClock[]
   observeEvent: (event: AgentStreamEvent) => void
-  add: (scope: string, novelId: string, sessionId: string | null, prompt: string, attachments: AgentAttachmentMeta[], anchor?: Pick<OutgoingAnchor, 'messageId' | 'runId'>, clientRequestId?: string) => string
+  add: (scope: string, novelId: string, sessionId: string | null, prompt: string, attachments: AgentAttachmentMeta[], anchor?: Pick<OutgoingAnchor, 'messageId' | 'runId'>, clientRequestId?: string, targetRunId?: string) => string
   update: (id: string, patch: Partial<Pick<OutgoingMessage, 'sessionId' | 'runId' | 'status' | 'error'>>) => void
   remove: (id: string) => void
   reconcile: (messages: AgentUIMessage[], scope: string, novelId: string, sessionId: string | null) => void
@@ -43,14 +43,14 @@ export const useOutgoingMessages = create<OutgoingState>((set, get) => ({
     })
     return requestClocks.every((clock, index) => clock === state.requestClocks[index]) ? state : { requestClocks }
   }),
-  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = crypto.randomUUID()) => {
+  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = crypto.randomUUID(), targetRunId) => {
     const id = `local-outgoing-${crypto.randomUUID()}`
-    const message: AgentUIMessage = { id, clientRequestId, runId: id, role: 'user', createdAt: new Date().toISOString(), parts: [
+    const message: AgentUIMessage = { id, clientRequestId, runId: targetRunId ?? id, ...(targetRunId ? { liveInput: true as const } : {}), role: 'user', createdAt: new Date().toISOString(), parts: [
       { type: 'text', text: prompt }, ...attachments.map(attachment => ({ type: 'attachment' as const, kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size })),
     ] }
     const previous = [...get().items].reverse().find(item => item.novelId === novelId && (item.scope === scope || Boolean(sessionId && item.sessionId === sessionId)))
     set(state => ({ items: [...state.items, { id, clientRequestId, scope, novelId, sessionId, message, status: 'sending', anchor: { ...anchor, previousOutgoingId: previous?.id, previousClientRequestId: previous?.clientRequestId } }],
-      requestClocks: [...state.requestClocks, { id, clientRequestId, scope, novelId, sessionId, retiredRunIds: [], timing: { elapsedMs: null, activeSince: null, status: 'running', lastSeq: 0 } }] }))
+      requestClocks: targetRunId ? state.requestClocks : [...state.requestClocks, { id, clientRequestId, scope, novelId, sessionId, retiredRunIds: [], timing: { elapsedMs: null, activeSince: null, status: 'running', lastSeq: 0 } }] }))
     return id
   },
   update: (id, patch) => set(state => ({ items: state.items.map(item => item.id === id ? { ...item, ...patch } : item),
@@ -111,7 +111,7 @@ function observeRequestClock(clock: RequestClock, messages: AgentUIMessage[]): R
   return { ...clock, runId, retiredRunIds, timing }
 }
 function matchesOutgoingMessage(message: AgentUIMessage, item: OutgoingMessage) {
-  return message.role === 'user' && (message.clientRequestId === item.clientRequestId || message.id === item.id || Boolean(item.runId && message.runId === item.runId))
+  return message.role === 'user' && (message.clientRequestId === item.clientRequestId || message.id === item.id || Boolean(!message.liveInput && !item.message.liveInput && item.runId && message.runId === item.runId))
 }
 
 export function projectOutgoingMessages(messages: AgentUIMessage[], items: OutgoingMessage[], scope: string, novelId: string, sessionId: string | null, clocks: RequestClock[] = []): AuthorMessage[] {
@@ -132,6 +132,7 @@ export function projectOutgoingMessages(messages: AgentUIMessage[], items: Outgo
   }
   const localClocks = clocks.filter(clock => inScope(clock, scope, novelId, sessionId))
   return projected.map(message => {
+    if (message.liveInput) return message
     const clock = localClocks.find(item => message.role === 'user'
       ? message.id === item.id || message.clientRequestId === item.clientRequestId || message.runId === item.runId
       : message.runId === item.runId || Boolean(item.timing.scopeId && message.runTiming?.scopeId === item.timing.scopeId))

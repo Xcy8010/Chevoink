@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, CalendarClock, Gift } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, CircleAlert, Gift } from 'lucide-react'
 import type { CreditAccountSummary, CreditActivityPayload } from '../../../../shared/contracts/credits'
 import { fetchCreditActivity, fetchCreditUsage } from '@/features/account/credits-api'
-import { formatCreditAmount } from '@/features/account/credit-format'
+import { creditMeterColor, formatCreditAmount } from '@/features/account/credit-format'
 import { ledgerLabel } from '@/features/account/ledger-label'
 import { isNativeApp } from '@/lib/native-app'
 import { useStudioCredits } from '../hooks/useStudioCredits'
@@ -41,10 +41,12 @@ function Balance({ account }: { account: CreditAccountSummary }) {
     </p>}
     <div className="studio-usage-sources">
       <section className="studio-usage-source">
-        <h3><CalendarClock size={16} aria-hidden="true" />{dailyLabel}</h3>
+        <h3> {account.dailyAllowance > 0 && account.dailyRemaining <= 0
+          ? <CircleAlert size={16} aria-hidden="true" className="text-red-500" />
+          : <CalendarClock size={16} aria-hidden="true" />}{dailyLabel}</h3>
         <p className="studio-usage-source-amount">{creditAmount(account.dailyRemaining)} <span>{remainingPercent !== null && <>/ {creditAmount(account.dailyAllowance)} </>}Credits</span></p>
         {remainingPercent !== null && <div className="studio-usage-progress">
-          <meter aria-label={dailyLabel + '剩余'} min={0} max={account.dailyAllowance} value={account.dailyRemaining}
+          <meter style={{ color: creditMeterColor(account.dailyRemaining, account.dailyAllowance) }} aria-label={dailyLabel + '剩余'} min={0} max={account.dailyAllowance} value={account.dailyRemaining}
             aria-valuetext={'剩余 ' + remainingPercent + '%'} />
           <span>剩余 {remainingPercent}%</span>
         </div>}

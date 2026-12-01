@@ -1,4 +1,5 @@
 import { readEffectiveNativeTooling, readNativeToolAdmission } from './native-tool-policy.js'
+import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { incompleteWriteGuidance, writeCutoffCounts, writeFamily } from './write-sections.js'
 import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { DataAccessError } from '../prisma.js'
@@ -147,7 +148,8 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
     let baseline: z.infer<typeof toolRejectionSchema>['baseline']
     let explicitTarget: z.infer<typeof toolRejectionSchema>['target']
     const personal = PERSONALIZATION_WRITE_ACTIONS.includes(call.name)
-    if (!published || !grant || grant.permission === 'deny') code = 'TOOL_NOT_AUTHORIZED'
+    if (!published || !grant || grant.permission === 'deny' || frame.state.liveInputPhase === 'reply'
+      && !liveAttachmentCall(frame.state.liveInputAttachments, call.name, call.arguments)) code = 'TOOL_NOT_AUTHORIZED'
     else if (call.incomplete) code = 'TOOL_ARGUMENTS_INCOMPLETE'
     else {
       let parsed: unknown
@@ -314,6 +316,9 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
     const call = assistant?.role === 'assistant' ? assistant.toolCalls?.find(item => !frame.state.messages.slice(index + 1)
       .some(message => message.role === 'tool' && message.toolCallId === item.id)) : undefined
     if (!call || call.id !== input.callId || call.name !== input.action || call.incomplete) runtimeError('RUNTIME_STATE_CONFLICT', '工具不是当前下一条完整待执行调用。')
+    if (frame.state.liveInputPhase === 'reply' && !liveAttachmentCall(frame.state.liveInputAttachments, call!.name, call!.arguments)) {
+      return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '补充消息答复阶段只能读取本次附件。')
+    }
     const frozenArgs = await readPreparedLiteraryArguments(tx, token, { action: input.action, callId: input.callId,
       rawArguments: call!.arguments, cursor })
     const oldDefinition = current.configuration.tools.find(tool => tool.function.name === input.action)

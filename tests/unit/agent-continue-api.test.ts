@@ -291,6 +291,12 @@ describe('continue API exact target', () => {
     await expect(continueLoopRun('u', 'run19')).rejects.toMatchObject({ code: 'RUN_EVENTS_PENDING', status: 503 })
     expect(mocks.execute).not.toHaveBeenCalled()
   })
+  it('recovers a temporary journal failure in one Continue without running twice', async () => {
+    mocks.prepare.mockRejectedValueOnce(new Error('temporary database failure'))
+    await expect(continueLoopRun('u', 'run19')).resolves.toMatchObject({ runId: 'run19', eventStartSeq: 72 })
+    expect(mocks.prepare).toHaveBeenCalledTimes(2)
+    expect(mocks.execute).toHaveBeenCalledOnce()
+  })
   it('rechecks concurrent work after asynchronous journal recovery', async () => {
     mocks.prepare.mockImplementation(async () => { mocks.active.mockReturnValue(true); return 72 })
     await expect(continueLoopRun('u', 'run19')).rejects.toMatchObject({ code: 'RUN_IN_PROGRESS' })

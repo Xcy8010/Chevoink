@@ -75,6 +75,7 @@ import {
   registerActiveRun,
   deregisterActiveRun,
 } from './active-runs.js'
+import { ownScheduledConnection, stopOwnedConnection, NetworkStop } from './connection-owner.js'
 import { acquireRunLease, releaseRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
 import { databaseNow, runtimeTransaction } from './runtime-common.js'
@@ -171,7 +172,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     || (run.mode === 'act' ? 'build' : run.mode) !== input.mode) throw new DataAccessError(409, 'RUN_INPUT_MISMATCH', '初始化范围与原任务不一致。')
   const goalBinding = await prisma.agentGoalExecution.findUnique({ where: { runId } })
   if (run.runtimeProtocolVersion === 1 && run.taskRootId && await prisma.agentExecutionState.findUnique({ where: { taskRootId: run.taskRootId } })) return loadExecutionState(userId, runId)
-  const original = await prisma.agentMessage.findFirst({ where: { runId, sessionId: run.sessionId,
+  const original = await prisma.agentMessage.findFirst({ where: { runId, sessionId: run.sessionId, NOT: { id: { startsWith: 'live-' } },
     role: goalBinding && goalBinding.trigger !== 'author' ? 'system' : 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
   const parts = [{ type: 'text', text: input.prompt }, ...(input.attachments ?? []).map(item => ({ type: 'attachment', kind: item.kind, name: item.name, url: item.url, size: item.size }))]
   if (!original || runtimeJson(original.parts).hash !== runtimeJson(JSON.parse(JSON.stringify(parts))).hash) throw new DataAccessError(409, 'RUN_INPUT_MISMATCH', '初始化必须使用已保存的完整原始请求。')
@@ -291,7 +292,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
   const controller = new AbortController()
   // Reserve the session synchronously. The account slot is claimed after the
   // DB check classifies this as ordinary execution or receipt-only cleanup.
-  const active = { controller, userId, sessionId: run.sessionId, usesExecutionSlot: false }
+  const active = { controller, userId, sessionId: run.sessionId, usesExecutionSlot: false, connectionStopReady: false }
   registerActiveRun(run.id, active)
   let lease: RunLeaseToken | undefined
   let executionFailed = false
@@ -327,6 +328,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
       await tx.agentRun.update({ where: { id: run.id }, data: { status: 'running', startedAt: current.startedAt ?? await databaseNow(tx), errorMessage: null } })
       if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease!, state.frame.state.pendingOperationId)
     })
+    active.connectionStopReady = true
     const { runReviewedDurableExecution } = await import('./runtime-executor.js')
     controller.signal.throwIfAborted()
     result = await runReviewedDurableExecution(lease, controller.signal, questionCancellation ? { questionCancellation: true } : undefined)
@@ -350,10 +352,11 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
     await (await import('./goal-service.js')).noteGoalResourceFailure(userId, runId, error)
     // Preserve the failed operation/cursor. Only the still-current owner may
     // close its run; an expired worker must never pause a replacement worker.
-    if (lease && !controller.signal.aborted) {
+    if (lease && (!controller.signal.aborted || controller.signal.reason instanceof NetworkStop)) {
       try {
         const { frame } = await withRunLease(lease, tx => readExecutionStateInTransaction(tx, lease!.taskRootId))
-        await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'needs_input')
+        await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
+          controller.signal.reason instanceof NetworkStop ? 'connection_lost' : 'needs_input')
       } catch (pauseError) {
         // A database outage or lost lease cannot be repaired by an unfenced
         // status update. Retain the original failure for the caller/recovery.
@@ -720,6 +723,7 @@ export async function startLoopRunLocked(
   void import('./writing-experiments.js').then(({ recordSevenDayContinuation }) => recordSevenDayContinuation(userId, session.novelId)).catch(() => {})
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
+  ownScheduledConnection(run.id)
   if (initializeFreshDurable) {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, run.id))
       .catch(() => console.error('[agent-loop] 初始化派发未确认', { runId: run.id }))
@@ -974,7 +978,7 @@ export async function resolveLoopRunQuestion(
           ...(admitted?.qualityMode ? { qualityMode: admitted.qualityMode } : {}),
           ...(admitted?.creativeFreedom !== undefined ? { creativeFreedom: admitted.creativeFreedom } : {}),
         }, { humanOrigin: 'http', completedQuestion: identity })
-        const admittedMessage = await prisma.agentMessage.findFirst({ where: { runId: next.runId, sessionId: run.sessionId, role: 'user' },
+        const admittedMessage = await prisma.agentMessage.findFirst({ where: { runId: next.runId, sessionId: run.sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } } },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } })
         return { resolved: true, runId: next.runId, ...(admittedMessage ? { messageId: admittedMessage.id } : {}) }
       }
@@ -1024,6 +1028,12 @@ async function resolveCurrentGoalResponse(userId: string, runId: string, resolve
     await assertGoalFence(tx, goal)
     return resolve()
   })
+}
+
+export async function stopDisconnectedRun(userId: string, runId: string, token: string) {
+  const run = await findOwnedLoopRun(userId, runId)
+  if (!['running', 'queued', 'awaiting_approval'].includes(run.status)) return { status: 'ended' as const }
+  return { status: stopOwnedConnection(userId, runId, token) }
 }
 
 export async function stopLoopRun(userId: string, runId: string): Promise<{ stopped: boolean }> {
@@ -1256,6 +1266,7 @@ async function continueLoopRunLocked(
       // reconnect position, otherwise its old terminal event closes Continue.
       await (await import('./runtime-event-projection.js')).publishDurableEvents(userId, runId)
       const last = await prisma.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
+      ownScheduledConnection(runId)
       void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
         .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
       return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0 }
@@ -1264,11 +1275,12 @@ async function continueLoopRunLocked(
     // provider adapter checks credits before any genuinely new paid request.
     const pause = await prisma.agentExecutionOutbox.findFirst({ where: { taskRootId: run.taskRootId, type: 'run.paused',
       payload: { path: ['runIds'], array_contains: [runId] } }, orderBy: { sequence: 'desc' }, select: { id: true } })
-    if (!pause) throw new DataAccessError(409, 'STALE_RESUME_TARGET', '缺少本次任务的原暂停记录。')
+    if (!pause) throw new DataAccessError(409, 'RESUME_PAUSE_MISSING', '这次暂停的记录不完整，暂时接不上。请在输入框写一下接下来要做什么。')
     const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id, ...(activation ? { activation } : {}) })
     // The original saved frame is the only input. No assembleContext, new user
     // message, model/skill selection, or fresh budget is allowed on this path.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
+      ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {
         console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, code: error instanceof DataAccessError ? error.code : 'RESUME_FAILED' })
       })
@@ -1302,7 +1314,7 @@ async function continueLoopRunLocked(
     if (resolution?.source.id !== run.id) throw new DataAccessError(409, 'STALE_RESUME_TARGET', '当前会话已开始新任务，不能从旧入口续跑。请刷新后继续最新任务。')
     continuationRetirements = resolution.retirements
   }
-  const originalMessage = await prisma.agentMessage.findFirst({ where: { runId: run.id, sessionId: run.sessionId, role: 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true } })
+  const originalMessage = await prisma.agentMessage.findFirst({ where: { runId: run.id, sessionId: run.sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true } })
   const queued = await prisma.agentQueuedRequest.findFirst({ where: { runId: run.id, userId }, select: { payload: true } })
   const savedInput = readAdmittedStart(run)
   const queuedParsed = !savedInput && queued ? persistedStartSchema.safeParse(queued.payload) : null
@@ -1332,20 +1344,21 @@ async function continueLoopRunLocked(
   await assertCreditAccess(userId, nextTier)
   const nextModelRuntime = await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort)
   try {
-    eventStartSeq = await prepareRunEventResume(run.id)
+    // This only flushes the old event journal. A transient read/flush failure
+    // can be retried here before registering an executor or calling a model.
+    eventStartSeq = await prepareRunEventResume(run.id).catch(() => prepareRunEventResume(run.id))
   } catch {
-    throw new DataAccessError(503, 'RUN_EVENTS_PENDING', '任务记录尚未完成同步，请稍后继续；不会重复启动任务。')
+    throw new DataAccessError(503, 'RUN_EVENTS_PENDING', '任务记录暂时没同步好，请稍后再点继续。')
   }
   const attachmentResumeNote = await readLegacyAttachmentResumeNote(run.id, queuedInput?.attachments, run.errorMessage)
-  // Reject a genuinely exhausted execution before admitting another run or
-  // generating a paid summary. Paused gaps come from the flushed event journal.
-  if (run.startedAt) {
+  // A goal's execution budget depends on the journal. Ordinary chat elapsed
+  // time is display history and can use its saved checkpoint.
+  if (activation && run.startedAt) {
     const boundaries = await prisma.agentRunEvent.findMany({ where: { runId: run.id,
       type: { in: ['run.started', 'run.paused', 'run.finished'] } }, orderBy: { seq: 'asc' }, select: { type: true, createdAt: true } })
     const elapsed = recoverRunElapsedMs(run.startedAt.getTime(), Date.now(),
       boundaries.map(event => ({ type: event.type, at: event.createdAt.getTime() })))
     if (elapsed === null) throw new DataAccessError(409, 'RUN_TIME_UNCONFIRMED', '原任务执行时间记录不一致，未启动续跑。')
-
   }
   // B0 still serializes service admissions with withUserRunLock. Include saved
   // queued/recovering work in the limit, not just controllers in this process.
@@ -1368,6 +1381,7 @@ async function continueLoopRunLocked(
     throw new DataAccessError(409, 'RUN_LIMIT', '同时进行的任务数已达上限，请稍后再试。')
   }
 
+  ownScheduledConnection(run.id)
   void executeAgentRun({
     runId: run.id,
     sessionId: run.sessionId,

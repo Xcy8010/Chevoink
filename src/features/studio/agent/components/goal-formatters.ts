@@ -1,7 +1,10 @@
+import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../../../shared/agent-reconnect.js'
+
 const goalReasonLabels: Record<string, string> = {
   AUTHOR_PAUSED: '已暂停',
   AUTHOR_CANCELLED: '已取消',
   GOAL_BUDGET_EXHAUSTED: '预算已用完',
+  GOAL_CONNECTION_LOST: AGENT_RECONNECT_STOP_MESSAGE,
   GOAL_COMPLETION_REVIEW_REQUIRED: '等待你确认完成',
   GOAL_SCOPE_DECISION_REQUIRED: '请明确目标范围',
   GOAL_QUESTION_CANCELLED: '提问已取消，等待你的指示',

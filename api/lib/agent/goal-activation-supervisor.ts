@@ -11,6 +11,7 @@ import { z } from 'zod'
 import { readExecutionFrame } from './runtime-state.js'
 import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
+import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
 
 async function hasDurableCompletionReceipt(tx: GoalTx, rootId: string, runId: string) {
   const event = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: rootId, runId, type: 'execution.completion.decided' }, orderBy: { sequence: 'desc' } })
@@ -78,8 +79,20 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   const allRoots = [...new Set([...runs, ...children].flatMap(run => run.taskRootId ? [run.taskRootId] : []))]
   const latest = runs.at(-1)!
   const authorResume = await tx.agentGoalEvidence.findUnique({ where: { goalId_revision_criterionId: { goalId: goal.id, revision: 1, criterionId: 'activation-resume' } } })
-  const resume = authorResume?.status === 'verified' && authorResume.receipt && typeof authorResume.receipt === 'object' && !Array.isArray(authorResume.receipt)
-    && authorResume.receipt.epoch === String(goal.epoch) && authorResume.receipt.sourceRunId === latest.id
+  const consent = authorResume?.receipt
+  const resume = authorResume?.status === 'verified' && consent && typeof consent === 'object' && !Array.isArray(consent)
+    && consent.epoch === String(goal.epoch) && consent.sourceRunId === latest.id
+  if (goal.status === 'active' && goal.currentRunId === latest.id && latest.status === 'paused') {
+    const boundary = await connectionPauseId(tx, latest, latest.events)
+    if (boundary && !(resume && consent.afterConnectionPauseId === boundary)) {
+      const execution = await tx.agentGoalExecution.findUnique({ where: { runId: latest.id } })
+      const owned = execution ? execution.goalId === goal.id && execution.goalRevision === goal.currentRevision && execution.epoch === goal.epoch
+        : !saved.baselineBound && goal.epoch === 1n && latest.id === saved.activationRunId
+      // An outstanding grant is only valid for the pause the author actually saw.
+      if (owned || resume) await parkDisconnectedGoal(tx, goal, now)
+      return true
+    }
+  }
   const unresolved = allRoots.length ? await tx.agentOperation.findMany({ where: { taskRootId: { in: allRoots }, status: { in: ['prepared', 'dispatched', 'unknown'] } } }) : []
   if (unresolved.length) {
     if (goal.status !== 'active' || !resume || latest.status !== 'paused' || !latest.taskRootId || unresolved.length !== 1) return true

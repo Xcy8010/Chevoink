@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express'
+import { notifyChapterSaved, streamChapterRevision } from '../lib/chapter-revision-stream.js'
 
 import {
   FIXED_NOVEL_COVER_HEIGHT,
@@ -31,6 +32,7 @@ import {
   deleteChapterData,
   deleteVolumeData,
   getChapterData,
+  listActiveChapterRevisions,
   getNovelDetailData,
   getReaderPayloadData,
   getStudioPayloadData,
@@ -561,6 +563,26 @@ router.post('/:novelId/chapters', async (req: Request, res: Response): Promise<v
   }
 })
 
+router.get('/:novelId/chapters/:chapterId/updates', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { novelId, chapterId } = req.params
+    const [chapter] = await listActiveChapterRevisions([chapterId])
+    if (!chapter || chapter.novelId !== novelId || chapter.novel.authorId !== userId) {
+      res.status(404).json(buildError(requestId, 'CHAPTER_NOT_FOUND', '未找到章节。'))
+      return
+    }
+    if (req.method === 'HEAD' || req.accepts(['text/event-stream', 'application/json']) === 'application/json') {
+      res.set('Cache-Control', 'private, no-store').json(buildSuccess(requestId, { chapterId, revision: chapter.revision }))
+      return
+    }
+    streamChapterRevision(res, userId, novelId, chapterId, chapter.revision)
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
 router.get('/:novelId/chapters/:chapterId', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
@@ -593,6 +615,7 @@ router.patch('/:novelId/chapters/:chapterId', async (req: Request, res: Response
       return
     }
 
+    notifyChapterSaved(userId, req.params.novelId, req.params.chapterId, chapter.revision)
     res.status(200).json(buildSuccess(requestId, { chapter }))
   } catch (error) {
     sendRouteError(res, requestId, error)

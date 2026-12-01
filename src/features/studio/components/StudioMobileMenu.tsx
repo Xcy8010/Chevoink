@@ -56,7 +56,7 @@ function ConversationRow({ item, onSelect, onActions, active = false, nested = f
     suppressClick.current = true
     onActions?.({ session: item, trigger })
   }
-  return <div className={cn('flex min-w-0 items-center rounded-lg', active && 'bg-[var(--surface-muted)]')}><button
+  return <div className={cn('flex min-w-0 items-center rounded-lg', active && 'bg-[color-mix(in_srgb,var(--surface-muted)_45%,transparent)]')}><button
     type="button"
     aria-haspopup={onActions ? 'dialog' : undefined}
     aria-current={active ? 'page' : undefined}
@@ -273,7 +273,7 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
         const title = bookTitle(novel), active = novel.id === currentNovel.id, expanded = expandedBooks.has(novel.id), Icon = expanded ? FolderOpen : Folder
         const showAll = allConversationsBooks.has(novel.id)
         return <div key={novel.id}>
-          <div className={cn('flex items-center rounded-lg', active && 'bg-[var(--surface-muted)]')}>
+          <div className={cn('flex items-center rounded-lg', active && 'bg-[color-mix(in_srgb,var(--surface-muted)_45%,transparent)]')}>
             <button type="button" aria-label={`选择作品：${title}`} aria-current={active ? 'page' : undefined} onClick={() => selectBookConversation(novel.id)} className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 py-2 pl-3 pr-1 text-left text-[15px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)]"><Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" /><span className="min-w-0 break-words font-medium">{title}</span></button>
             <button type="button" aria-label={`作品操作：${title}`} aria-haspopup="dialog" onClick={event => setNovelTarget({ novel, trigger: event.currentTarget })} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-tertiary)]"><MoreHorizontal aria-hidden="true" className="h-4 w-4" /></button>
             <button type="button" aria-label={`${expanded ? '收起' : '展开'}作品：${title}`} aria-expanded={expanded} onClick={() => toggleBook(novel.id)} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-tertiary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)]"><ChevronDown aria-hidden="true" className={cn('h-4 w-4 transition-transform motion-reduce:transition-none', !expanded && '-rotate-90')} /></button>

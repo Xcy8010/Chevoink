@@ -77,6 +77,8 @@ export function projectMessages(messages: readonly AgentUIMessage[]) {
         if (part.type === 'tool-call') ops++
         if (part.type === 'text' || part.type === 'context-compaction' || (part.type === 'tool-call' && !part.subagentCallId)) hasAuthorOutput = true
       }
+    } else if (message.liveInput) {
+      runIds.add(message.runId)
     } else if (message.goalContinuation && message.goalId) {
       if (ids.length > 0 && message.goalId !== goalId) flush()
       goalId = message.goalId

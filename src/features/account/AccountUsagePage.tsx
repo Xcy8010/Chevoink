@@ -8,7 +8,7 @@ import AccountLedgerSkeleton from './AccountLedgerSkeleton'
 import { fetchReferral, fetchTaskCreditUsage } from './credits-api'
 import { useCreditUsageWithModelPrices } from './use-model-prices'
 import InviteCreditsDialog from './InviteCreditsDialog'
-import { formatCreditAmount, roundCreditAmount } from './credit-format'
+import { creditMeterColor, formatCreditAmount, roundCreditAmount } from './credit-format'
 import { ledgerLabel } from './ledger-label'
 import AccountLayout from './AccountLayout'
 import type { CreditLedgerItem } from '../../../shared/contracts'
@@ -170,7 +170,7 @@ export default function AccountUsagePage() {
                 {formatCreditAmount(summary.dailyUsed)} <span className="text-sm font-normal text-[var(--text-secondary)]">/ {formatCreditAmount(summary.dailyAllowance)}{summary.publicBetaEnabled ? ` · 已使用 ${summary.usedPercent}%` : ''}</span>
               </p>
               {summary.publicBetaEnabled ? <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#f0f0ee] dark:bg-[var(--border-subtle)]">
-                <div className="h-full rounded-full bg-[#171b24] transition-[width] duration-500 dark:bg-white" style={{ width: `${Math.min(100, Math.max(0, summary.usedPercent))}%` }} />
+                <div className="h-full rounded-full bg-[#171b24] transition-[width] duration-500 dark:bg-white" style={{ width: `${Math.min(100, Math.max(0, summary.usedPercent))}%`, backgroundColor: creditMeterColor(summary.dailyRemaining, summary.dailyAllowance) }} />
               </div> : null}
               {summary.publicBetaEnabled ? <p className="mt-4 inline-flex items-center gap-1.5 text-xs text-[var(--text-tertiary)]"><CalendarDays className="h-3.5 w-3.5" />下次重置 {resetLabel}</p> : null}
             </article>

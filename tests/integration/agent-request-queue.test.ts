@@ -8,6 +8,8 @@ import { prisma } from '../../api/lib/prisma.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
 import { actOnQueuedRequest, dispatchQueuedRequests, enqueueRequest, listQueuedRequests } from '../../api/lib/agent/request-queue.js'
 import { continueLoopRun, startLoopRun } from '../../api/lib/agent/run-service.js'
+import { hasPendingRunInputs, markRunInputsConsumed, readPendingRunInputs } from '../../api/lib/agent/live-run-input.js'
+import { historyClientRequest } from '../../api/lib/agent/message-client-request.js'
 import { env } from '../../api/config/env.js'
 const dbAvailable = await prisma.$queryRaw`SELECT 1`.then(() => true).catch(handleTestDatabaseUnavailable)
 afterAll(async () => { await prisma.$disconnect() })
@@ -28,6 +30,90 @@ describe.skipIf(!dbAvailable)('queue database transactions (isolated test DB)', 
     await enqueueRequest(userId, id, { sessionId, novelId, mode: 'build', prompt, creativeFreedom: 'bold', qualityMode: 'premium', pinnedSkillIds: ['skill-a'] })
     return id
   }
+  it('delivers ordinary author input to one live run in send order across duplicate HTTP retries', async () => {
+    const { runId } = await startLoopRun(userId, { sessionId, novelId, mode: 'build', prompt: '整理开头' })
+    const scope = { runId, sessionId, novelId, userId }
+    const id = randomUUID(), clientRequestId = randomUUID()
+    const first = { sessionId, novelId, mode: 'build' as const, prompt: '开头用第一人称。', clientRequestId }
+    const replies = await Promise.all([enqueueRequest(userId, id, first, 'http', runId), enqueueRequest(userId, id, first, 'http', runId)])
+    expect(replies[0]).toMatchObject({ id, messageId: 'live-' + clientRequestId, targetRunId: runId })
+    expect(replies[0]).toEqual(replies[1])
+    const secondId = randomUUID()
+    await enqueueRequest(userId, secondId, { ...first, clientRequestId: undefined, prompt: '第一段写短些。' }, 'http')
+    expect(await listQueuedRequests(userId, sessionId)).toMatchObject({ items: [], liveInputMessageId: 'live-' + secondId })
+    expect(await prisma.agentRun.count({ where: { sessionId } })).toBe(1)
+    const history = await prisma.agentMessage.findMany({ where: { runId, role: 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
+    expect(history.map(row => row.parts)).toEqual(['整理开头', first.prompt, '第一段写短些。'].map(text => [{ type: 'text', text }]))
+    expect(replies[0].messageCreatedAt).toBe(history[1].createdAt.toISOString())
+    expect(historyClientRequest({ ...history[1], run: { userId, startRequest: null, messages: history } }, userId)).toEqual({ liveInput: true, clientRequestId })
+    await prisma.$transaction(async tx => {
+      expect(await readPendingRunInputs(tx, { ...scope, novelId: randomUUID() })).toEqual([])
+      expect(await hasPendingRunInputs(tx, scope)).toBe(true)
+      const pending = await readPendingRunInputs(tx, scope)
+      expect(pending.map(item => item.id)).toEqual([id, secondId])
+      await markRunInputsConsumed(tx, scope, pending.map(item => item.id))
+      expect(await readPendingRunInputs(tx, scope)).toEqual([])
+    })
+    await prisma.agentRun.update({ where: { id: runId }, data: { status: 'completed' } })
+    expect(await enqueueRequest(userId, id, first, 'http', runId)).toEqual(replies[0])
+    await expect(enqueueRequest(userId, randomUUID(), first, 'http', runId)).rejects.toMatchObject({ code: 'LIVE_RUN_ENDED' })
+    await expect(enqueueRequest(userId, randomUUID(), first, 'http', undefined, true)).rejects.toMatchObject({ code: 'LIVE_RUN_ENDED' })
+    await dispatchQueuedRequests()
+    expect(await prisma.agentRun.count({ where: { sessionId } })).toBe(1)
+  })
+  it('keeps the referenced chapter and selected passage with the input without changing the original task', async () => {
+    const volume = await prisma.volume.create({ data: { novelId, title: '第一卷', orderIndex: 1 } })
+    const chapter = await prisma.chapter.create({ data: { novelId, authorId: userId, title: '测试正文', orderIndex: 1,
+      volumeId: volume.id, orderInVolume: 1, content: '船停在北岸。' } })
+    const { runId } = await startLoopRun(userId, { sessionId, novelId, mode: 'build', prompt: '讨论开头。' })
+    const selection = { text: '北岸', start: 3, end: 5 }
+    const input = { sessionId, novelId, chapterId: chapter.id, selection, mode: 'build' as const, prompt: '我指的是这处地名。' }
+    const id = randomUUID()
+    await enqueueRequest(userId, id, input, 'http', undefined, true)
+    const pending = await prisma.$transaction(tx => readPendingRunInputs(tx, { userId, novelId, sessionId, runId }))
+    expect(pending).toMatchObject([{ id, chapterId: chapter.id, selection }])
+    await expect(enqueueRequest(userId, id, { ...input, selection: { text: '别处' } }, 'http', runId)).rejects.toMatchObject({ code: 'QUEUE_CHANGED' })
+    await expect(enqueueRequest(userId, randomUUID(), { ...input, chapterId: randomUUID() }, 'http', runId)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })
+    expect(run.chapterId).toBeNull()
+    expect(run.startRequest).toMatchObject({ prompt: '讨论开头。' })
+  })
+  it('delivers an explicit steer of a pending request to the active task in place', async () => {
+    const id = await enqueue()
+    const { runId } = await startLoopRun(userId, { sessionId, novelId, mode: 'build', prompt: '补充本章。' })
+    await actOnQueuedRequest(userId, sessionId, id, 'steer', 0)
+    expect(await prisma.agentQueuedRequest.findUnique({ where: { id } })).toMatchObject({ runId: null, status: 'in_run', payload: { targetRunId: runId } })
+    expect(await prisma.agentRun.findUnique({ where: { id: runId } })).toMatchObject({ status: 'queued' })
+  })
+  it('checks the locked run after a concurrent finish wins and never queues the late text', async () => {
+    const { runId } = await startLoopRun(userId, { sessionId, novelId, mode: 'build', prompt: '写一段' })
+    const input = { sessionId, novelId, mode: 'build' as const, prompt: '补充一句。' }
+    const id = randomUUID()
+    let delivery: Promise<PromiseSettledResult<unknown>[]> | undefined
+    await prisma.$transaction(async tx => {
+      const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid FROM agent_runs WHERE id = ${runId} FOR UPDATE`
+      delivery = Promise.allSettled([enqueueRequest(userId, id, input, 'http', runId)])
+      await vi.waitFor(async () => {
+        const [wait] = await tx.$queryRaw<Array<{ blocked: boolean }>>`SELECT EXISTS(
+          SELECT 1 FROM pg_stat_activity WHERE ${backend.pid}::int = ANY(pg_blocking_pids(pid))
+        ) AS blocked`
+        expect(wait.blocked).toBe(true)
+      }, { timeout: 4000, interval: 25 })
+      await tx.agentRun.update({ where: { id: runId }, data: { status: 'completed' } })
+    }, { timeout: 8000 })
+    expect(await delivery).toMatchObject([{ status: 'rejected', reason: { code: 'LIVE_RUN_ENDED' } }])
+    expect(await prisma.agentQueuedRequest.count({ where: { id } })).toBe(0)
+    expect(await prisma.agentMessage.count({ where: { sessionId, id: { startsWith: 'live-' } } })).toBe(0)
+  })
+  it('restores the admitted original prompt when only a later author supplement remains visible', async () => {
+    const prompt = '这是原始作者任务。'
+    const { runId } = await startLoopRun(userId, { sessionId, novelId, mode: 'build', prompt })
+    await prisma.agentMessage.deleteMany({ where: { runId, role: 'user' } })
+    await enqueueRequest(userId, randomUUID(), { sessionId, novelId, mode: 'build', prompt: '补充写作口吻。' }, 'http', runId)
+    await prisma.agentRun.update({ where: { id: runId }, data: { status: 'paused' } })
+    await continueLoopRun(userId, runId)
+    expect(execution).toHaveBeenLastCalledWith(expect.objectContaining({ runId, prompt, resume: true }))
+  })
   it('parallel duplicate admission and dispatch create exactly one run, with atomic linkage', async () => {
     const id = randomUUID(), input = { sessionId, novelId, mode: 'build' as const, prompt: '写第20章' }
     await Promise.all([enqueueRequest(userId, id, input), enqueueRequest(userId, id, input)])

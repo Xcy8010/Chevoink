@@ -24,7 +24,7 @@ export async function previousHistoryTask(userId: string, sessionId: string, run
       SELECT id, created_at FROM earlier WHERE task_id = (SELECT task_id FROM earlier ORDER BY created_at DESC, id DESC LIMIT 1)
     )
     SELECT p.id, (SELECT m.id FROM previous r JOIN agent_messages m ON m.run_id = r.id
-      WHERE m.session_id = ${sessionId} AND m.role = 'user' ORDER BY m.created_at, m.id LIMIT 1) AS "requestId"
+      WHERE m.session_id = ${sessionId} AND m.role = 'user' AND m.id NOT LIKE 'live-%' ORDER BY m.created_at, m.id LIMIT 1) AS "requestId"
     FROM previous p ORDER BY p.created_at, p.id`
   return { runIds: runs.map(run => run.id), requestId: runs[0]?.requestId ?? null }
 }

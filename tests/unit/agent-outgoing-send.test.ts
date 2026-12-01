@@ -33,11 +33,28 @@ function sending(overrides: Record<string, unknown> = {}) {
     chapterId: null, selection: null, queueRetry: { current: null }, queueQuery: { data: { items: [] }, refetch: vi.fn() },
     enqueueAgentRequest: vi.fn().mockResolvedValue({ id: 'queue' }), isRunActive: (phase: string) => ['starting','running','awaiting_approval','awaiting_input'].includes(phase), useAgentStore,
     startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'run-a', runGoalId: null }), connect: vi.fn(), onNewSession: vi.fn(),
-    AgentApiError: class extends Error {}, setQuotaDialogOpen: vi.fn(), refetchCredits: vi.fn(), ...overrides,
+    AgentApiError: class extends Error {}, setAdmissionCreditBlock: vi.fn(), reportExhausted: vi.fn(), refetchCredits: vi.fn(), ...overrides,
   }
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+it('adds a question to the active run without starting a task or a second clock', async () => {
+  useAgentStore.getState().beginRun('current', '写好第一章', 'session-a')
+  const clocks = useOutgoingMessages.getState().requestClocks
+  const enqueue = vi.fn().mockResolvedValue({ id: 'q', targetRunId: 'current', messageId: 'live-q' })
+  const { context, send } = sending({ sessionId: 'session-a', enqueueAgentRequest: enqueue })
+  await send('主角在哪里？')
+  expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ targetRunId: 'current' }))
+  expect(context.startAgentLoopRun).not.toHaveBeenCalled()
+  expect(context.connect).not.toHaveBeenCalled()
+  const live = useAgentStore.getState()
+  expect(live.runId).toBe('current')
+  expect(live.messages.filter(message => message.role === 'user').map(message => message.parts[0])).toEqual([
+    { type: 'text', text: '写好第一章' }, { type: 'text', text: '主角在哪里？' },
+  ])
+  expect(useOutgoingMessages.getState().requestClocks).toEqual(clocks)
+})
+
 it('requests a completion suggestion on every explicit send, including the text from a previous suggestion', async () => {
   const manual = sending()
   await manual.send()

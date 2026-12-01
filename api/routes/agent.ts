@@ -25,6 +25,7 @@ import { requireSessionUserId } from '../lib/auth-session.js'
 import { getStoredExport } from '../lib/export-store.js'
 import { getDurableExport } from '../lib/agent/runtime-export-download.js'
 import { hasActiveRunInSession } from '../lib/agent/active-runs.js'
+import { withConnectionOwner } from '../lib/agent/connection-owner.js'
 import {
   createNovelPlanArtifact,
   listNovelPlanArtifacts,
@@ -45,6 +46,7 @@ import {
   resolveLoopRunQuestion,
   startLoopRun,
   stopLoopRun,
+  stopDisconnectedRun,
   streamLoopRun,
   updateAgentSessionData,
 } from '../lib/agent/run-service.js'
@@ -138,8 +140,9 @@ router.get('/sessions/:sessionId/queue', async (req, res) => {
 router.post('/queue', async (req, res) => {
   const requestId = createRequestId()
   try {
-    const body = parseBody(z.object({ id: z.string().uuid(), input: startAgentLoopRunSchema }), req.body, '待发需求参数无效。')
-    res.json(buildSuccess(requestId, await enqueueRequest(requireSessionUserId(req), body.id, body.input, 'http')))
+    const body = parseBody(z.object({ id: z.string().uuid(), input: startAgentLoopRunSchema, targetRunId: z.string().min(1).max(64).optional(),
+      requireActiveOnly: z.literal(true).optional() }), req.body, '待发需求参数无效。')
+    res.json(buildSuccess(requestId, await enqueueRequest(requireSessionUserId(req), body.id, body.input, 'http', body.targetRunId, body.requireActiveOnly)))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
 router.post('/sessions/:sessionId/queue/:id', async (req, res) => {
@@ -947,7 +950,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
     const userId = requireSessionUserId(req)
     const body = parseBody(startAgentLoopRunSchema, req.body, '请完整填写运行参数。')
 
-    const payload = await startLoopRun(userId, {
+    const payload = await withConnectionOwner(userId, () => startLoopRun(userId, {
       clientRequestId: body.clientRequestId,
       clientTimeZone: body.clientTimeZone,
       sessionId: body.sessionId,
@@ -971,7 +974,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
       modelSelectionExplicit: body.modelSelectionExplicit,
       pinnedSkillIds: body.pinnedSkillIds,
       pinnedSubagentId: body.pinnedSubagentId,
-    }, { humanOrigin: 'http' })
+    }, { humanOrigin: 'http' }))
     wakeConversation(userId, payload.sessionId)
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
@@ -1057,6 +1060,15 @@ router.post('/runs/:runId/questions', async (req: Request, res: Response): Promi
 })
 
 // 新链路：优雅停止（abort + 落库 paused）
+router.post('/runs/:runId/disconnect-stop', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { token } = parseBody(z.object({ token: z.string().uuid() }).strict(), req.body, '任务连接凭据无效。')
+    res.status(200).json(buildSuccess(requestId, await stopDisconnectedRun(userId, req.params.runId, token)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
 router.post('/runs/:runId/stop', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
@@ -1076,7 +1088,7 @@ router.post('/runs/:runId/continue', async (req: Request, res: Response): Promis
   try {
     const userId = requireSessionUserId(req)
     const model = parseBody(continueAgentLoopRunSchema, req.body, '续跑参数无效。')
-    const payload = await continueLoopRun(userId, req.params.runId, model)
+    const payload = await withConnectionOwner(userId, () => continueLoopRun(userId, req.params.runId, model))
     wakeConversation(userId, payload.sessionId)
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {

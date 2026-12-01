@@ -13,6 +13,7 @@ import { reconcileGoalUsage } from './goal-budget.js'
 import { runtimeJson } from './runtime-common.js'
 import { hasAuthorEnded } from './completion-guard.js'
 import { reconcileGoalActivation } from './goal-activation-supervisor.js'
+import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
 import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
 
@@ -49,6 +50,12 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
       revokedRunIds = await revokeGoalExecutions(tx, goal, now)
       await changeGoal(tx, goal, { status: 'cancelled', phase: 'idle', activeSince: null, nextEligibleAt: null,
         epoch: { increment: 1 }, reasonCode: 'AUTHOR_CANCELLED', finishedAt: now }, 'cancelled')
+      return null
+    }
+    if (run?.status === 'paused' && run.userId === userId && run.novelId === goal.novelId && run.sessionId === sessionId
+      && await connectionPauseId(tx, run) && await tx.agentGoalExecution.findFirst({ where: { goalId, runId: run.id,
+        goalRevision: goal.currentRevision, epoch: goal.epoch }, select: { id: true } })) {
+      await parkDisconnectedGoal(tx, goal, now)
       return null
     }
     const budget = await tx.agentGoalBudget.findUniqueOrThrow({ where: { goalId } })

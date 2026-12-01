@@ -19,6 +19,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.query.mockResolvedValue([{ id: 'n' }])
   mocks.transaction.mockImplementation(work => work({ $queryRaw: mocks.query,
+    agentRun: { findFirst: async () => null },
     agentQueuedRequest: { findUnique: mocks.unique, count: mocks.count, create: mocks.create } }))
   mocks.owned.mockResolvedValue({ id: 's', novelId: 'n', userId: 'u', updatedAt: new Date(0) })
   mocks.find.mockResolvedValue(item)
@@ -70,11 +71,11 @@ describe('durable request queue', () => {
     await dispatchQueuedRequests()
     expect(mocks.start).toHaveBeenCalledWith('u', input, { queuedRequest: { id: 'q', revision: 0 } })
   })
-  it('steer persists first, aborts current run and never starts inline', async () => {
+  it('a queued steer between runs keeps dispatch ordering and never stops a controller', async () => {
     mocks.activeId.mockReturnValue('current')
     await actOnQueuedRequest('u', 's', 'q', 'steer', 0)
     expect(mocks.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ priority: 1, status: 'pending' }) }))
-    expect(mocks.stop).toHaveBeenCalledWith('current')
+    expect(mocks.stop).not.toHaveBeenCalled()
     expect(mocks.start).not.toHaveBeenCalled()
   })
   it('stale edit/delete/steer cannot change an already dispatched request', async () => {

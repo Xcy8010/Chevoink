@@ -1,4 +1,5 @@
 import type { RunEventBus } from './events.js'
+import { bindScheduledConnection } from './connection-owner.js'
 
 /**
  * 进行中 Agent run 的进程内登记表（自 loop.ts 模块级拆分而来，行为原样保留）。
@@ -7,6 +8,7 @@ import type { RunEventBus } from './events.js'
 
 export type ActiveRun = {
   controller: AbortController
+  connectionStopReady?: boolean
   /** Protocol-zero runs use an in-memory journal; durable runs stream from DB. */
   bus?: RunEventBus
   sessionId: string
@@ -23,6 +25,7 @@ export type ActiveRun = {
 const activeRuns = new Map<string, ActiveRun>()
 
 export function registerActiveRun(runId: string, run: ActiveRun): void {
+  bindScheduledConnection(runId, run)
   activeRuns.set(runId, run)
 }
 

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
@@ -9,7 +10,10 @@ import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { observedReviewOutcome, projectedReviewAction, type ReviewOutcome } from '../../../shared/review-lifecycle.js'
 import { readSettledQualityReviews, readQualityReviewAdmission } from './quality-review-admission.js'
 import { observeChapterReviewProgress, observeLegacyContentProgress, observeRequiredResult, observeSemanticTransition, observeSemanticReadProgress, observeWritingWorkflowMilestone, nextStagnantBatch } from './semantic-progress.js'
-import { freezeWritingScope, effectiveWritingTaskSpec, readWritingScope, readCompletedWritingDelivery, readRecoveredChapterDelivery, readCompletedWritingPresentation, readSavedChapterWrapUp, requiresCompletedWritingPresentation, completedWritingPresentationText, assertCompletedWritingDelivery, usesBriefStandaloneWritingClosing } from './writing-scope.js'
+import { freezeWritingScope, effectiveWritingTaskSpec, readWritingScope, readCompletedWritingDelivery, readRecoveredChapterDelivery, readCompletedWritingPresentation, readSavedChapterWrapUp, requiresCompletedWritingPresentation, completedWritingPresentationText, assertCompletedWritingDelivery, usesBriefStandaloneWritingClosing, WritingDeliveryChanged } from './writing-scope.js'
+import { cancelPendingRunInputs, readPendingRunInputs, markRunInputsConsumed, hasPendingRunInputs, type LiveRunInput } from './live-run-input.js'
+import { liveAttachmentCall } from './runtime-live-attachments.js'
+import { buildGoalSteeringMessage, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
 import { readPersistedWritingWorkflowMilestones } from './story-compiler.js'
 import { consumeTextRequestRecovery, createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../text-request-trace.js'
 import { readReviewRequestRecovery, readCompletedReviewRequestRecovery } from './review-request-recovery.js'
@@ -51,7 +55,8 @@ import { getModelTierRuntime } from '../credits.js'
 import { readManagedImageDataUrl } from '../agent-attachment-storage.js'
 import { applySessionToolPolicy, getAgentDefinition, getToolsForAgent, governedPolicyKey, type AgentDefinition } from './agents.js'
 import { deregisterActiveRun, registerActiveRun, getActiveRun } from './active-runs.js'
-import { clearRunBaselines, getLastTouchedChapter } from './baseline.js'
+import { NetworkStop } from './connection-owner.js'
+import { clearRunBaselines, getChapterBaseline, getLastTouchedChapter } from './baseline.js'
 import { isBodyWriteAction, resolveChapterWriteTarget, restoreLegacyChapterWrites } from './chapter-write-target.js'
 import { findOwnedPlan, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { routedPlanSaveArgs } from './tools/durable-plan.js'
@@ -84,7 +89,7 @@ import { AttachmentReadStage, attachmentStageFindings, requestsSequentialAttachm
 import { ORCHESTRATION_TOOL_NAMES, assertOrchestrationResumeGuard, buildOrchestrationResumeNote } from './tools/task-orchestration-tools.js'
 import { createVisibleTextStreamer, humanizeAgentVisibleText } from './visible-text.js'
 import { SAVED_PLAN_CLOSING_GUIDANCE } from './task-guidance.js'
-import { incompleteWriteGuidance, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
+import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
 import { toolTurnHistory } from './tool-turn-history.js'
@@ -94,7 +99,7 @@ import { emptyResponseRecoveryOutputTokens, isContinuationRequest, isExplicitAut
 import { chapterAnchorFailureSummary, toolFailureRecovery } from './tool-failure-recovery.js'
 import { frozenWritingToolGuidance, writingPreparationGuidance } from './writing-tool-guidance.js'
 import { findToolRestriction, isHistoricalReviewRestriction, isInputScopedFailure, restoreToolRestriction, toolFailureInputHash, toolRestrictionTarget, type ToolRestriction } from './tool-local-failure.js'
-import { assertLimitedWritingDelivery, type LimitedWritingDelivery } from './writing-delivery-limitations.js'
+import { assertLimitedWritingDelivery, readLimitedWritingDelivery, requiresCompletedReview, type LimitedWritingDelivery } from './writing-delivery-limitations.js'
 import { readAdvisoryChapterReviewReadiness, hasPendingChapterReviewDecision, chapterReviewDecisionGuidance, type ChapterReviewReadiness } from './chapter-review-guard.js'
 import { reviewDispatchKey } from './review-dispatch.js'
 import { deferToolProposal } from './deferred-tool.js'
@@ -211,12 +216,13 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || /abort/i.test(error.message))
 }
 
-async function persistMessage(
+async function upsertTranscriptMessage(
   id: string,
   runId: string,
   sessionId: string,
   role: 'user' | 'assistant',
   parts: AgentMessagePart[],
+  createdAt?: string,
 ) {
   let lastError: unknown
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -225,7 +231,7 @@ async function persistMessage(
       // 覆盖早期不完整快照，避免直播可见但刷新后缺失。
       await prisma.agentMessage.upsert({
         where: { id },
-        create: { id, runId, sessionId, role, parts: parts as unknown as object },
+        create: { id, runId, sessionId, role, parts: parts as unknown as object, ...(createdAt ? { createdAt } : {}) },
         update: { role, parts: parts as unknown as object },
       })
       return
@@ -274,7 +280,7 @@ const TOOL_ARGS_PROGRESS_STEP = 200
 const STATE_SENSITIVE_VALIDATORS = new Set(['continuity_validate', 'quality_analyze'])
 // Verified local persisted reads only. readOnly also covers billed/external
 // operations, so it cannot authorize work while a review request is unknown.
-const PENDING_REVIEW_LOCAL_READS = new Set(['chapter_read', 'chapter_bridge_get', 'quality_report_get', 'plan_read'])
+const PENDING_REVIEW_LOCAL_READS = new Set(['chapter_read', 'chapter_list_summaries', 'chapter_bridge_get', 'quality_report_get', 'plan_read'])
 // Polling/question tools observe external activity; they are intentionally repeatable.
 const REPEATABLE_TOOLS = new Set(['task_wait', 'task_get', 'task_list', 'ask_user'])
 function reviewPreflightArgs(call: ToolCallRequest, tool?: AgentTool): Record<string, unknown> | null {
@@ -303,6 +309,8 @@ type ToolCallOutcome = {
   questionCancelled?: true
   reviewOutcome?: ReviewOutcome
   unresolvedTextRequest?: boolean
+  liveReviewUsageIds?: string[]
+  localReviewResultMissing?: boolean
   reviewCompleted?: boolean
   reviewRequestFinished?: import('../../../shared/contracts/index.js').AgentReviewRequestReceipt
   reviewDecisionFeedback?: import('./chapter-review-guard.js').ReviewDecisionFeedback
@@ -462,6 +470,7 @@ export async function handleToolCall(
   // report data and internal receipt/reconciliation metadata, not tool states.
   const exposeReviewOutcome = call.name !== 'continuity_validate' && call.name !== 'chapter_bridge_commit'
   let reviewSnapshot: { chapterId: string; revision: number; contentHash: string } | undefined
+  let enteredToolExecution = false
   let failureCode: string | undefined
   let invalidFields: string[] | undefined
   const fail = (summary: string, observation: string, status: 'failed' | 'denied', reviewRequestFinished?: ToolCallOutcome['reviewRequestFinished'], reviewOutcome?: ReviewOutcome, display?: ToolCallOutcome['part']['display']): ToolCallOutcome => {
@@ -488,8 +497,11 @@ export async function handleToolCall(
       ...subagentMark,
     })
     return { observation, failureCode, reviewRequestFinished, reviewOutcome,
+      liveReviewUsageIds: STATE_SENSITIVE_VALIDATORS.has(call.name) && requestTrace.records.length
+        ? requestTrace.records.map(record => record.usageId) : undefined,
       unresolvedTextRequest: reviewOutcome === 'provider_unresolved' || requestTrace.records.length > 0 && !textRequestsFinished(requestTrace)
-        || failureCode === 'UNEXPECTED_TOOL_ERROR' && STATE_SENSITIVE_VALIDATORS.has(call.name), part: { ...basePart, args: published ? parsedArgs : null, status, summary, ...(display ? { display } : {}), ...(exposeReviewOutcome && reviewOutcome ? { reviewOutcome } : {}), ...(reviewedChapter ? { reviewedChapter } : {}) },
+        || failureCode === 'UNEXPECTED_TOOL_ERROR' && enteredToolExecution && STATE_SENSITIVE_VALIDATORS.has(call.name) && !requestTrace.records.length,
+      part: { ...basePart, args: published ? parsedArgs : null, status, summary, ...(display ? { display } : {}), ...(exposeReviewOutcome && reviewOutcome ? { reviewOutcome } : {}), ...(reviewedChapter ? { reviewedChapter } : {}) },
 }
   }
 
@@ -657,6 +669,7 @@ export async function handleToolCall(
         if (!recent || recent.alwaysConfirm && !humanApproved)
           throw new DataAccessError(409, 'PERSONALIZATION_PERMISSION_CHANGED', '当前个性化权限没有批准本次操作。')
       }
+      enteredToolExecution = true
       return tool.execute({ ...ctx, resolvedWriteChapterId, inlineChild: Boolean(subagent), personalizationApproved: humanApproved ? true : undefined,
         ...(call.name === 'plan_save' && humanApproved ? { planSaveTargetResolved: true as const, planSaveApprovedCreate: approvedPlanCreate ? true as const : undefined } : {}),
         publishQuestion: questionCall ? () => {
@@ -703,6 +716,7 @@ export async function handleToolCall(
       observation: wrapToolOutput(tool.name, result.output),
       ...(call.name === 'ask_user' && result.failureCode === 'AUTHOR_INPUT_REQUIRED' ? { failureCode: result.failureCode } : {}),
       unresolvedTextRequest: reviewOutcome === 'provider_unresolved' || requestTrace.records.length > 0 && !textRequestsFinished(requestTrace),
+      liveReviewUsageIds: STATE_SENSITIVE_VALIDATORS.has(call.name) ? requestTrace.records.map(record => record.usageId) : undefined,
       reviewOutcome,
       reviewCompleted: result.reviewCompleted,
       reviewRequestFinished,
@@ -802,12 +816,19 @@ export async function handleToolCall(
         `工具 ${call.name} 未完成（${error.code}）：${error.message} ${recovery.guidance} ${frozenWritingToolGuidance(call.name, ctx.writingScope)}`, 'failed'),
       recoveryCode: error.code,
     }
+    if (!(error instanceof DataAccessError) && reviewSnapshot && textRequestsFinished(requestTrace)
+      && requestTrace.records.some(record => record.status === 'terminal')) {
+      return { ...fail('检查结果未能读取', '原模型请求已经结束。请回读本章已保存的报告和正文，继续其余工作；不要重新派发这次检查，也不要把缺失的报告当作通过。', 'failed'),
+        localReviewResultMissing: true }
+    }
     const message = error instanceof DataAccessError ? error.message : '内部执行异常，本次操作未确认完成；请核对已保存状态，不要盲目重复写入'
     return fail('执行失败', `工具 ${call.name} 执行失败：${message}。可以调整参数重试，或换用其他工具。`, 'failed')
   }
 }
 
-type LocalTerminalNoticeKind = 'question_timeout' | 'question_cancelled' | 'novel_setup' | 'attachment_stage' | 'content_refused'
+type LocalTerminalNoticeKind = 'question_timeout' | 'question_cancelled' | 'novel_setup' | 'attachment_stage' | 'content_refused' | 'ordinary_reply'
+
+class LiveInputBeforeCompletion extends Error {}
 
 async function finalizeLegacyRun(
   runId: string,
@@ -823,12 +844,12 @@ async function finalizeLegacyRun(
   writingDelivery?: { messageId: string; subject: { userId: string; novelId: string; runId: string }; expected: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>>; signal: AbortSignal; parts?: AgentMessagePart[]; replaceCandidate?: boolean; displayText?: string; nextPrompt?: string },
   withFailureStatus = false,
   limitedDelivery?: { subject: { userId: string; novelId: string; runId: string }; expected: LimitedWritingDelivery; signal: AbortSignal; messageId: string },
-  pauseReason: 'user_stop' | 'needs_input' | 'review_receipt_pending' = 'user_stop',
+  pauseReason: 'user_stop' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' = 'user_stop',
   terminalFence?: (tx: Prisma.TransactionClient) => Promise<void>,
   responseDelivery?: { subject: { userId: string; novelId: string; sessionId: string; runId: string }; expected: TaskResponse;
     signal: AbortSignal; messageId: string; parts: AgentMessagePart[]; assertObligations: () => void; nextPrompt?: string },
   nextPrompt?: string,
-  terminalNotice?: { kind: LocalTerminalNoticeKind; messageId: string; sessionId: string; text: string; parts: AgentMessagePart[]; signal: AbortSignal },
+  terminalNotice?: { kind: LocalTerminalNoticeKind; messageId: string; sessionId: string; text: string; parts: AgentMessagePart[]; signal: AbortSignal; alreadyPublished?: boolean },
   supplement?: NextPromptOffer,
 ) {
   // 事件协议用 succeeded，DB 枚举用 completed
@@ -844,7 +865,7 @@ async function finalizeLegacyRun(
 
   const suggestion = nextPrompt ?? responseDelivery?.nextPrompt ?? writingDelivery?.nextPrompt
   const offered = status === 'succeeded' && !suggestion && !authorEnded && !limitedDelivery
-    && (!terminalNotice || terminalNotice.kind === 'novel_setup') ? supplement : undefined
+    && (!terminalNotice || terminalNotice.kind === 'novel_setup' || terminalNotice.kind === 'ordinary_reply') ? supplement : undefined
   const terminalBody = status === 'paused'
     ? { type: 'run.paused' as const, reason: pauseReason }
     : { type: 'run.finished' as const, status, usage, artifacts: [], outputSummary, ...(authorEnded ? { authorEnded } : {}), ...(limitedDelivery ? { outcome: limitedDelivery.expected.outcome } : {}),
@@ -909,7 +930,7 @@ async function finalizeLegacyRun(
       },
       select: { userId: true, sessionId: true, novelId: true, taskSpec: true },
     })
-  }, terminalNotice ? [{ type: 'text.final', messageId: terminalNotice.messageId, text: terminalNotice.text, asReasoning: false,
+  }, terminalNotice?.alreadyPublished ? [] : terminalNotice ? [{ type: 'text.final', messageId: terminalNotice.messageId, text: terminalNotice.text, asReasoning: false,
     ...(afterTools ? { afterTools: true as const } : {}) }]
     : responseDelivery ? [{ type: 'text.final', messageId: responseDelivery.messageId, text: responseDelivery.expected.answer, asReasoning: false }] : writingDelivery ? [...(writingDelivery.replaceCandidate ? [] : [{ type: 'message.start' as const, messageId: writingDelivery.messageId, role: 'assistant' as const }]),
     { type: 'text.final', messageId: writingDelivery.messageId, text: writingDisplayText!, asReasoning: false }] : failureStatus ? [failureStatus] : limitedDelivery ? [
@@ -917,6 +938,7 @@ async function finalizeLegacyRun(
     { type: 'text.final', messageId: limitedDelivery.messageId, text: limitedDelivery.expected.text, asReasoning: false },
   ] : [], writingDelivery || limitedDelivery || responseDelivery || terminalNotice ? { timeout: 20_000 } : undefined)
     .catch((error) => {
+      if (error instanceof LiveInputBeforeCompletion) throw error
       if (terminalNotice && isAbortError(error)) throw error
       if ((writingDelivery || limitedDelivery || responseDelivery) && (isAbortError(error) || error instanceof DataAccessError
         && ['WRITING_DELIVERY_STALE', 'TASK_RESPONSE_STALE', 'TASK_RESPONSE_WORK_PENDING', 'TASK_RESPONSE_UNAVAILABLE'].includes(error.code))) throw error
@@ -991,7 +1013,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   const controller = new AbortController()
   const bus = createRunEventBus(runId, params.eventStartSeq ?? 0)
 
-  registerActiveRun(runId, { controller, bus, sessionId: params.sessionId, userId: params.userId, eventStartSeq: params.eventStartSeq ?? 0 })
+  const registration = { controller, bus, sessionId: params.sessionId, userId: params.userId, eventStartSeq: params.eventStartSeq ?? 0, connectionStopReady: false }
+  registerActiveRun(runId, registration)
   const stopOwnExecutor = async () => {
     if (getActiveRun(runId)?.controller === controller) deregisterActiveRun(runId)
     try { if (getRunEventBus(runId) === bus) await disposeRunEventBus(runId, bus); else await bus.close() } catch {
@@ -1003,22 +1026,24 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let turn = 0
 
   // —— plan/18 防护状态（全部 run 级内存滑窗，不跨 run）——
-  // P2 墙钟：总帽防无限烧 credits；空转帽防低速空转。审批/提问等待发生在工具执行内部，
-  // 工具返回即刷新活动钟，天然排除挂起期误杀
+  // Legacy elapsed time is saved for display and history. Goal activation
+  // separately authenticates its execution budget against the journal.
   let runStartedAt = Date.now()
   let executionStartedAt = Date.now()
   let priorExecutionMs = 0
   let inheritedExecutionMs = 0
   const recoverExecution = (record: { startedAt?: Date | null; currentTurn?: number;
-    events?: Array<{ type: string; createdAt: Date }> }, stoppedAt: number) => {
+    events?: Array<{ type: string; createdAt: Date }> }, stoppedAt: number, saved?: RunCheckpointState) => {
+    const fallback = saved?.version === 2 ? Math.max(0, saved.activeExecutionMs - (saved.inheritedExecutionMs ?? 0)) : 0
+    const strict = params.activationResume || params.internalGoalContinuation
     if (!record.startedAt) {
-      if (!record.currentTurn) return 0
+      if (!strict || !record.currentTurn) return fallback
       throw new DataAccessError(409, 'RUN_TIME_UNCONFIRMED', '原任务执行时间记录缺失，未重置预算或启动付费请求。')
     }
     const elapsed = recoverRunElapsedMs(record.startedAt.getTime(), stoppedAt,
       (record.events ?? []).map(event => ({ type: event.type, at: event.createdAt.getTime() })))
-    if (elapsed === null) throw new DataAccessError(409, 'RUN_TIME_UNCONFIRMED', '原任务执行时间记录不一致，未重置预算或启动付费请求。')
-    return elapsed
+    if (elapsed === null && strict) throw new DataAccessError(409, 'RUN_TIME_UNCONFIRMED', '原任务执行时间记录不一致，未重置预算或启动付费请求。')
+    return elapsed ?? fallback
   }
   let lastActivityAt = Date.now()
   // P0 重复签名滑窗：只记成功执行；失败后同签名正当重试不计次
@@ -1031,9 +1056,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let researchReadBootstrap: { sourceId: string; receiptId: string } | null = null
   let researchHandoffChecked = false
   const networkArgumentFailures = new Map<string, number>()
-  const writeCutoffs = { plan: 0, chapter: 0 }
+  let writeCutoffs = { plan: 0, chapter: 0 }
   const historicalReviewAttempts = new Set<string>()
   const pendingReviews = new Map<string, PendingReviewCall>()
+  const pendingLiveReviewUsage = new Map<string, string[]>()
+  let authorRequiresReview = false
   let deniedCommitObservation: string | undefined
   const toolRestrictions: ToolRestriction[] = []
   let inputProtocolRecovery: RunCheckpointState['inputProtocolRecovery']
@@ -1155,12 +1182,15 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let lastInitializationReminder: string | undefined
   let initializationAuthorityBlocked = false
   let pendingSupplement: NextPromptOffer | undefined
+  const inputScope = { userId: params.userId, novelId: params.novelId, sessionId: params.sessionId, runId }
   const finalizeRun = (...args: Parameters<typeof finalizeLegacyRun>) => {
     args[18] = pendingSupplement
     args[8] = checkpointSnapshot()
     const explicitFence = args[14]
     args[14] = async tx => {
       await assertLegacyOwnerReceipt(tx, true)
+      if (args[9] || args[17]?.kind === 'question_cancelled') await cancelPendingRunInputs(tx, inputScope)
+      else if (args[2] === 'succeeded' && !controller.signal.aborted && await hasPendingRunInputs(tx, inputScope)) throw new LiveInputBeforeCompletion()
       if (args[2] === 'succeeded' && initializationCompletionRequired && args[17]?.kind !== 'question_timeout'
         && (await readNovelInitializationCompletion(tx, { userId: params.userId, novelId: params.novelId, runId })).status === 'incomplete') {
         throw new DataAccessError(409, 'NOVEL_SETUP_INCOMPLETE', '本任务的书名、简介与标签尚未实际保存，初始化未完成。')
@@ -1194,7 +1224,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
 
   // 进行中的轮次缓冲：中止/崩溃时当前轮消息还没走到轮末落库点，
   // 不兜底补偿的话作者刷新后会丢掉整个进行中轮次（只看到上一轮为止的进度）
-  let liveTurn: { messageId: string; parts: AgentMessagePart[]; streamedAuthorText: string; streamedReasoning: string; toolPreview?: boolean } | null = null
+  let liveTurn: { messageId: string; startedAt: string; parts: AgentMessagePart[]; streamedAuthorText: string; streamedReasoning: string; toolPreview?: boolean } | null = null
+  const persistMessage = (id: string, ownerRun: string, session: string, role: 'user' | 'assistant', parts: AgentMessagePart[]) =>
+    upsertTranscriptMessage(id, ownerRun, session, role, parts, liveTurn?.messageId === id ? liveTurn.startedAt : undefined)
   const flushLiveTurn = async () => {
     const live = liveTurn
     if (!live) return
@@ -1228,6 +1260,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       title: params.prompt.slice(0, 80), ...(params.authorContinue ? { authorContinue: params.authorContinue } : {}) }
     const storedRun = await startLegacyRuntimeRun(params.userId, runId, Boolean(params.resume), params.activationResume, proposedLegacyStart)
     legacyOwnerReceipt = { seq: proposedLegacyStart.seq, hash: runtimeJson(proposedLegacyStart).hash }
+    registration.connectionStopReady = true
     bus.publishPersistedStart(proposedLegacyStart)
     const continuityStartEvent = proposedLegacyStart
     assertLegacyRuntimeCompatible(storedRun)
@@ -1235,7 +1268,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     if (params.resume) {
       const saved = await restoreSavedUsage(storedRun, runId)
       if (!saved.success) throw new Error('运行预算记录无法核实，已停止续跑；原记录保留，不能重置预算后继续。')
-      priorExecutionMs = recoverExecution(storedRun, executionStartedAt)
+      priorExecutionMs = recoverExecution(storedRun, executionStartedAt, saved.data.checkpoint)
       usage.promptTokens = saved.data.promptTokens
       usage.completionTokens = saved.data.completionTokens
       usage.totalTokens = saved.data.totalTokens
@@ -1312,7 +1345,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // The typed-continue path must recover the same full request as the
       // resume button. Task goals and history summaries are deliberately short.
       const original = await prisma.agentMessage.findFirst({ where: {
-        sessionId: params.sessionId, role: 'user', run: {
+        sessionId: params.sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } }, run: {
           ...MAIN_RUN_FILTER,
           userId: params.userId, novelId: params.novelId,
           taskSpec: { path: ['id'], equals: parsedTaskSpec.data.id },
@@ -1343,7 +1376,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         inheritedTokens += saved.data.totalTokens
         if (saved.data.checkpoint) restoreReviewEvidence(saved.data.checkpoint)
         inheritedTurns += prior.currentTurn
-        const priorElapsed = recoverExecution(prior, executionStartedAt)
+        const priorElapsed = recoverExecution(prior, executionStartedAt, saved.data.checkpoint)
         priorExecutionMs += priorElapsed
         inheritedExecutionMs += priorElapsed
         if (prior.startedAt) runStartedAt = Math.min(runStartedAt, prior.startedAt.getTime())
@@ -1359,14 +1392,15 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         novelId: params.novelId, id: { not: runId }, taskSpec: { path: ['id'], equals: parsedTaskSpec.data.id } },
         select: { id: true, usage: true, startedAt: true, currentTurn: true, events: { where: { type: { in: ['run.started', 'run.paused', 'run.finished'] } },
           orderBy: { seq: 'asc' }, select: { type: true, createdAt: true } } } })
-      const elapsed = preceding.reduce((total, previous) => total + recoverExecution(previous, executionStartedAt), 0)
-      priorExecutionMs += Math.max(0, elapsed - inheritedExecutionMs)
-      inheritedExecutionMs = Math.max(elapsed, inheritedExecutionMs)
+      let elapsed = 0
       let precedingTokens = 0
       for (const previous of preceding) {
         const saved = await restoreSavedUsage(previous, previous.id)
+        elapsed += recoverExecution(previous, executionStartedAt, saved.success ? saved.data.checkpoint : undefined)
         if (saved.success) precedingTokens += saved.data.totalTokens
       }
+      priorExecutionMs += Math.max(0, elapsed - inheritedExecutionMs)
+      inheritedExecutionMs = Math.max(elapsed, inheritedExecutionMs)
       inheritedTokens = Math.max(inheritedTokens, precedingTokens)
     }
     let taskSpec: TaskSpec = parsedTaskSpec.success
@@ -1469,9 +1503,52 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         throw error
       }
     }
-    const pendingReviewPauseReason = () => {
+    authorRequiresReview = taskSpec.goals.some(requiresCompletedReview) || taskSpec.hardConstraints.some(item => requiresCompletedReview(item.text))
+    const pendingReviewPauseReason = (generic = false) => {
       const types = [...new Set([...pendingReviews.values()].map(item => item.toolName === 'quality_analyze' ? '质量' : '连续性'))]
+      if (authorRequiresReview) {
+        return `正文已保留。你要求的${types.join('、') || '章节'}检查未返回。可以等待原结果；重新发起检查可能产生费用，需要你确认。`
+      }
+      if (generic) return '章节检查未完成。正文已保留。'
       return `${types.join('、') || '章节'}检查未完成。正文已保留。`
+    }
+    const deliverSavedWorkWithMissingReview = async () => {
+      if (!pendingReviews.size) return false
+      const subject = { userId: params.userId, novelId: params.novelId, runId }
+      const recheckReturned = async () => {
+        let changed = false
+        for (const [key, item] of pendingReviews) {
+          controller.signal.throwIfAborted()
+          const received = await prisma.$transaction(async tx => {
+            await assertLegacyOwnerReceipt(tx)
+            return readCompletedReviewRequestRecovery(tx, subject, [item], pendingLiveReviewUsage.get(item.callId))
+          }, { timeout: 20_000 })
+          if (received.some(original => original.callId === item.callId)) {
+            pendingReviews.delete(key)
+            pendingLiveReviewUsage.delete(item.callId)
+            changed = true
+          }
+        }
+        if (changed) await persistCheckpoint()
+      }
+      await bus.persist()
+      const readDelivery = () => prisma.$transaction(tx => readLimitedWritingDelivery(tx, subject, [...pendingReviews.values()]), { timeout: 20_000 })
+      const writing = ['write', 'revise'].includes(taskSpec.intent)
+      let delivery = writing ? await readDelivery() : null
+      const before = pendingReviews.size
+      await recheckReturned()
+      if (!pendingReviews.size) return false
+      if (writing && before !== pendingReviews.size) delivery = await readDelivery()
+      if (delivery?.version !== 3) return false
+      controller.signal.throwIfAborted()
+      try {
+        await finalizeRun(runId, bus, 'succeeded', usage, turn, delivery.outcome.summary, undefined, false, undefined, undefined,
+          undefined, false, { subject, expected: delivery, signal: controller.signal, messageId: randomUUID() })
+      } catch (error) {
+        if (error instanceof DataAccessError && error.code === 'WRITING_DELIVERY_STALE') { await recheckReturned(); return false }
+        throw error
+      }
+      return true
     }
     if ((params.resume || previousTask) && pendingReviews.size) {
       const replacements = await prisma.$transaction(tx => readAuthorReviewReplacements(tx,
@@ -1520,11 +1597,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       if (settled.length) await persistCheckpoint()
     }
     if ((params.resume || previousTask) && pendingReviews.size) {
+      if (await deliverSavedWorkWithMissingReview()) return
       const retired = await prisma.$transaction(tx => readCancelledReviewRetirements(tx,
         { userId: params.userId, novelId: params.novelId, runId }, [...pendingReviews.values()]))
       for (const item of retired) {
-        // Only the cancelled execution lock is retired. Usage is
-        // still unknown; no returned response, progress or assessment is signed.
+        if (authorRequiresReview && item.retirement.usageOutcome === 'unknown_preserved') continue
+        // Retiring a cancelled execution never changes usage or certifies a report.
         if (!item.persisted) {
           bus.emit({ type: 'review.reconciled', callId: item.callId, chapterId: item.chapterId,
             revision: item.revision, compilationId: item.compilationId, receipt: item.retirement })
@@ -1544,7 +1622,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       if (reconciled) await persistCheckpoint()
     }
-    if ((params.resume || previousTask) && pendingReviews.size) {
+    if ((params.resume || previousTask) && pendingReviews.size && !authorRequiresReview) {
       const continued = await prisma.$transaction(tx => readContinuedReviewRecovery(tx,
         { userId: params.userId, novelId: params.novelId, runId }, [...pendingReviews.values()]), { timeout: 20_000 })
       let retired = false
@@ -1568,7 +1646,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // before stopping. Record its semantic receipt without buying another
       // turn, retiring the unknown request or changing convergence counters.
       if (await observePersistedReviewProgress()) await persistCheckpoint()
-      throw new DataAccessError(409, 'REVIEW_PROVIDER_OUTCOME_UNCONFIRMED', pendingReviewPauseReason())
+      throw new DataAccessError(409, 'REVIEW_PROVIDER_OUTCOME_UNCONFIRMED', pendingReviewPauseReason(true))
     }
     if (params.resume || previousTask) {
       // Older executions saved prerequisites before those persisted transitions
@@ -1697,7 +1775,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     if (ordinaryResponseAvailable && taskSpec.responseDeliveryProtocol !== 1) messages.push({ role: 'user', content: '[系统] 根据本任务完整原始请求决定实际工作。可以按需使用读取工具核对已有信息，再正常输出完整答复；普通答复无需章节提交、终结工具或额外待办。推测的写作标签不构成创作义务；已经实际准备、修改或检查章节及未完成的真实工作仍须按原证据流程交付。' })
     const attachmentStage = new AttachmentReadStage(params.attachments, params.resume ? params.attachmentResumeNote : undefined)
     const needsWholeAttachment = requestsWholeAttachment(params.prompt)
-    const sequentialResume = params.resume && requestsSequentialAttachment(params.prompt)
+    const sequentialReading = requestsSequentialAttachment(params.prompt)
+    let finishReadingAttachment = false
     if (params.resume && params.attachmentResumeNote) messages.push({ role: 'user', content: params.attachmentResumeNote.note })
     const finishAttachmentStage = async (notice: string, messageId: string, findings = '') => {
       const resultText = findings ? `本阶段根据已读片段整理：\n${findings}` : attachmentStage.excerpts()
@@ -2061,6 +2140,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const deliveryReminder: ChatMessage = { role: 'user', content: '' }
     const preparationReminder: ChatMessage = { role: 'user', content: '' }
     const completedWritingWrapUp: { value: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>> | null } = { value: null }
+    let requireCurrentReviewClearance = false
 
     /** P1 信道重复命中处置：观察模式只记日志零干预；干预模式首次提醒、二次命中强制收尾 */
     const handleRepeatHit = (gram: string | null): void => {
@@ -2097,7 +2177,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         await persistMessage(messageId, runId, params.sessionId, 'assistant', [{ type: 'text', text }])
       } else if (!pendingReceipt) await announceStopReason(reasonText, forceWrapUpLocal ? 'paused' : 'failed')
       await finalizeRun(runId, bus, forceWrapUpLocal || researchPartial ? 'paused' : 'failed', usage, turn, text.slice(0, 300), pendingReceipt ? undefined : reasonText, false,
-        undefined, undefined, undefined, false, undefined, pendingReceipt ? 'review_receipt_pending' : forceWrapUpLocal || researchPartial ? 'needs_input' : 'user_stop')
+        undefined, undefined, undefined, false, undefined, pendingReceipt
+          ? authorRequiresReview ? 'review_retry_decision' : 'review_receipt_pending' : forceWrapUpLocal || researchPartial ? 'needs_input' : 'user_stop')
     }
 
     const previousWriteStop = stalledWriteReason(writeCutoffs)
@@ -2107,30 +2188,29 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         await wrapUpAndFinish(previousWriteStop)
         return
       }
-      writeCutoffs.plan = 0
-      writeCutoffs.chapter = 0
+      writeCutoffs = { plan: 0, chapter: 0 }
       await persistCheckpoint()
     }
     let chapterMemoryWrapUp = false
-    const finishPersistedWritingIfComplete = async (beforeFinish?: () => Promise<void>, candidate?: { messageId: string; text: string; parts: AgentMessagePart[]; expected?: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>>; nextPrompt?: string }) => {
+    const finishPersistedWritingIfComplete = async (beforeFinish?: () => Promise<void>, candidate?: { messageId: string; text: string; parts: AgentMessagePart[]; expected?: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>>; nextPrompt?: string }, allowContextSideEffects = false) => {
       if (!beforeFinish) chapterMemoryWrapUp = false
       const previousDelivery = completedWritingWrapUp.value
       completedWritingWrapUp.value = null
-      if (pendingReviews.size) return false
+      if (pendingReviews.size || needsWholeAttachment && attachmentStage.unfinishedAnswer(true, '')) return false
       const readDelivery = () => prisma.$transaction(async tx => {
         const subject = { userId: params.userId, novelId: params.novelId, runId }
-        const ordinary = await readCompletedWritingDelivery(tx, subject)
+        const ordinary = await readCompletedWritingDelivery(tx, subject, requireCurrentReviewClearance)
         if (ordinary) return ordinary
         if ((previousDelivery?.presentationKind === 'completed_wrap_up' || todoItems.some(item => item.status === 'pending' || item.status === 'in_progress'))
           && requiresManuscriptDelivery(taskSpec) && requiresNextChapterDelivery(taskSpec.goals) && taskSpec.goals.length === 1
           && await (await import('./humanity-quality.js')).hasCommittedTaskChapter(tx, params.userId, params.novelId, runId)) {
-          return readCompletedWritingPresentation(tx, subject)
+          return readCompletedWritingPresentation(tx, subject, requireCurrentReviewClearance)
         }
         // This recovery has no remaining semantic work: the original bounded
         // targets and all delivery checks are reread before local completion.
         const review = currentReviewState.value
         return params.resume && requiresCompletedWritingPresentation(taskSpec) && review?.terminalCommitted
-          && review.terminalReview?.deliveryEligible === true ? readRecoveredChapterDelivery(tx, subject) : null
+          && review.terminalReview?.deliveryEligible === true ? readRecoveredChapterDelivery(tx, subject, true) : null
       }, { timeout: 20_000 })
       let delivery = candidate?.expected ?? await readDelivery()
       if (!delivery) return false
@@ -2159,21 +2239,21 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       await beforeFinish?.()
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const displayText = completedWritingPresentationText(delivery, candidate?.text ?? '')
-          const confirmed = await finalizeRun(runId, bus, 'succeeded', usage, turn, displayText.slice(0, 300), undefined, false, undefined, undefined,
+          const displayText = completedWritingPresentationText(delivery, attempt === 0 ? candidate?.text ?? '' : '')
+          const confirmed = await finalizeRun(runId, bus, 'succeeded', usage, turn, displayText.slice(0, 300), undefined, allowContextSideEffects, undefined, undefined,
             { messageId: candidate?.messageId ?? randomUUID(), subject: { userId: params.userId, novelId: params.novelId, runId }, expected: delivery, signal: controller.signal,
-              ...(candidate ? { parts: candidate.parts, replaceCandidate: true, displayText, nextPrompt: exactProse ? undefined : candidate.nextPrompt } : {}) },
+              ...(candidate ? { parts: candidate.parts, replaceCandidate: true, displayText, nextPrompt: exactProse || attempt > 0 ? undefined : candidate.nextPrompt } : {}) },
             false, undefined, 'user_stop')
           if (!confirmed) return 'stopped_unconfirmed' as const
           lastAssistantText = displayText
           return 'completed' as const
         } catch (error) {
-          if (candidate || !(error instanceof DataAccessError) || error.code !== 'WRITING_DELIVERY_STALE' || attempt !== 0) throw error
-          // A display withdrawal can change the capture while the chapter is
-          // already complete. Re-read once without buying a formatting turn.
-          delivery = await readDelivery()
-          if (!delivery) return false
+          if (!(error instanceof WritingDeliveryChanged) || attempt !== 0) throw error
           controller.signal.throwIfAborted()
+          pendingSupplement = undefined
+          requireCurrentReviewClearance ||= error.requireReviewClearance
+          if (!error.current) return candidate ? 'recheck_source' as const : false
+          delivery = error.current
         }
       }
       return false
@@ -2203,17 +2283,48 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     }
     if (taskSpec.controlPolicy !== 'until_completion') checkpointOrigin = 'unknown_legacy'
     const executionControl = untilCompletionControl(checkpointOrigin)
-    while (executionControl.controlPolicy === 'until_completion') {
+    let liveInputs: LiveRunInput[] = []
+    let awaitingSupplementWork = false
+    const liveAttachmentReads: ToolCallRequest[] = []
+    const liveInputInstruction: ChatMessage = { role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }
+    execution: while (executionControl.controlPolicy === 'until_completion') {
+      try {
       pendingSupplement = undefined
       if (controller.signal.aborted) throw new DOMException('run aborted', 'AbortError')
-      const attachmentPause = attachmentStage.pauseNotice()
+      if (!liveInputs.length) {
+        liveInputs = await readPendingRunInputs(prisma, inputScope)
+        for (const input of liveInputs) {
+          try {
+            messages.push(await buildGoalSteeringMessage({ ...input, ...inputScope, mode: params.mode }, params.userId, Boolean(modelRuntime.visionEnabled)))
+          } catch (error) {
+            if (!(error instanceof DataAccessError) || error.code !== 'GOAL_ATTACHMENT_UNAVAILABLE') throw error
+            messages.push({ role: 'user', content: liveInputReference(input) },
+              { role: 'system', content: '这条补充的图片当前无法读取。请如实说明可见范围，并继续可以完成的工作。' })
+          }
+          for (const item of input.attachments) {
+            if (item.kind === 'image' && modelRuntime.visionEnabled) continue
+            liveAttachmentReads.push({ id: `live-attachment-${randomUUID()}`, name: item.kind === 'image' ? 'view_image' : 'read_file',
+              arguments: JSON.stringify({ url: item.url }) })
+          }
+        }
+        if (liveInputs.length) {
+          completedWritingWrapUp.value = null
+          chapterMemoryWrapUp = false
+          awaitingSupplementWork = true
+          messages.push(liveInputInstruction)
+        }
+      }
+      const repeatedReadNotice = attachmentStage.pauseNotice()
+      const nextAttachmentPage = !liveInputs.length && needsWholeAttachment && (finishReadingAttachment || repeatedReadNotice)
+        ? attachmentStage.nextUnreadPage() : undefined
+      const attachmentPause = nextAttachmentPage || liveInputs.length ? undefined : repeatedReadNotice
       const localAttachmentPause = attachmentStage.tokenLimitNotice(params.tokenBudget, inheritedTokens + usage.totalTokens, 1)
         ?? (attachmentStage.hasNewRange() ? undefined : attachmentPause)
       if (localAttachmentPause) {
         await pauseAttachmentLocally(localAttachmentPause)
         return
       }
-      if (!attachmentPause && await finishPersistedWritingIfComplete()) return
+      if (!liveInputs.length && !awaitingSupplementWork && !attachmentPause && await finishPersistedWritingIfComplete()) return
       const personalizationEnabled = !sessionPolicy?.spawnedFromSessionId
         && (env.appEnv !== 'production' || await (await import('../app-releases.js')).hasAgentPersonalizationCapability(params.userId))
       const rules = await readPersonalizationRules(params.userId)
@@ -2222,6 +2333,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       toolContext.personalizationToolRulesEnabled = true
       toolContext.toolAuthority = snapshotToolAuthority(tools, params.mode)
       let bootstrapCall: ToolCallRequest | undefined
+      while (liveAttachmentReads.length && !bootstrapCall) {
+        const read = liveAttachmentReads.shift()!
+        if (toolContext.toolAuthority?.has(read.name)) bootstrapCall = read
+        else messages.push({ role: 'system', content: `当前任务不能用 ${read.name} 读取这份附件。仅依据已读到的材料回答。` })
+      }
       if (completedWritingWrapUp.value) requireNativeToolCall = todoItems.some(item => item.status === 'pending' || item.status === 'in_progress')
       const configurationChanges = await prisma.agentConfigurationChange.findMany({ where: { runId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
       if (configurationChanges.length) {
@@ -2252,14 +2368,19 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         }
       }
       const textOnlyModel = isTextOnlyModel(modelRuntime)
-      const publicVerification = !attachmentPause && textOnlyModel && Boolean(publicWebQuestion) && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
+      if (nextAttachmentPage && !pendingReviews.size && !forceWrapUpReason && !textOnlyModel && tools.some(tool => tool.name === 'read_file')) {
+        bootstrapCall = { id: `attachment-read-${randomUUID()}`, name: 'read_file', arguments: JSON.stringify(nextAttachmentPage) }
+        attachmentStage.recordAutomaticRead(nextAttachmentPage)
+      }
+      finishReadingAttachment = false
+      const publicVerification = !liveInputs.length && !attachmentPause && textOnlyModel && Boolean(publicWebQuestion) && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
       let publicWebStep: PublicWebStep | undefined
-      if (!attachmentPause && !textOnlyModel && !publicWebQuestion && taskSpec.researchNavigation?.version === 1 && taskSpec.networkAccess !== 'denied' && taskSpec.researchReadAccess !== 'denied') {
+      if (!liveInputs.length && !bootstrapCall && !attachmentPause && !textOnlyModel && !publicWebQuestion && taskSpec.researchNavigation?.version === 1 && taskSpec.networkAccess !== 'denied' && taskSpec.researchReadAccess !== 'denied') {
         const discovery = await (await import('./research-recovery.js')).takeResearchDiscoveryHandoff({ userId: params.userId,
           novelId: params.novelId, sessionId: params.sessionId, runId }, tools.map(tool => tool.name))
         if (discovery) bootstrapCall = { id: `research-discovery-${discovery.receiptId}`, name: discovery.name, arguments: JSON.stringify(discovery.args) }
       }
-      if (!attachmentPause && !textOnlyModel && !publicWebQuestion && !bootstrapCall && (!researchHandoffChecked || researchReadBootstrap) && taskSpec.researchDiscoveryProtocol === 1
+      if (!liveInputs.length && !attachmentPause && !textOnlyModel && !publicWebQuestion && !bootstrapCall && (!researchHandoffChecked || researchReadBootstrap) && taskSpec.researchDiscoveryProtocol === 1
         && taskSpec.networkAccess !== 'denied' && taskSpec.researchReadAccess !== 'denied'
         && tools.some(tool => tool.name === 'web_read')) {
         researchHandoffChecked = true
@@ -2339,9 +2460,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       const budgetStarted = performance.now()
       if (attachmentPause) messages.push({ role: 'system', content: '本轮仅交付阶段性结果。请结合作者目标，简洁写出已返回附件片段里有文字依据的发现，逐项给出对应片段线索。不可推断未读部分、宣称全文已阅或已完成写入。没有依据的项明确列为待核。服务器会附上读取位置并暂停。' })
-      const openAITools = textOnlyModel || attachmentPause ? [] : (personalizationEnabled ? availableDefinitions : stableDefinitions).filter(definition => toolContext.toolAuthority?.has(definition.function.name))
+      const supplementalAttachments = liveInputs.flatMap(input => input.attachments)
+      const openAITools = textOnlyModel || attachmentPause ? [] : (personalizationEnabled ? availableDefinitions : stableDefinitions)
+        .filter(definition => toolContext.toolAuthority?.has(definition.function.name)
+          && (!liveInputs.length || supplementalAttachments.length > 0 && ['view_image', 'read_file'].includes(definition.function.name)))
       const toolDefinitionTokens = estimateToolDefinitionTokens(openAITools)
-      const textOnlyWebQuestionRequired = textOnlyModel && !publicVerification && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
+      const textOnlyWebQuestionRequired = !liveInputs.length && textOnlyModel && !publicVerification && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
       const requestOverheadTokens = toolDefinitionTokens + (textOnlyWebQuestionRequired
         ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
       const personalization = personalizationEnabled && !bootstrapCall ? await loadPersonalizationContext(params.userId, contextPrompt, runId) : undefined
@@ -2382,8 +2506,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         maxOutputTokens: dispatchOutputTokens,
         budgetMs: performance.now() - budgetStarted,
       })
+      const partialAtWindowLimit = !requestBudget.fits && attachmentStage.pauseNotice(true)
       const budgetPause = !bootstrapCall && (attachmentStage.tokenLimitNotice(params.tokenBudget,
-        inheritedTokens + usage.totalTokens, requestBudget.afterTokens + dispatchOutputTokens) ?? (!requestBudget.fits ? attachmentStage.pauseNotice(true) : undefined))
+        inheritedTokens + usage.totalTokens, requestBudget.afterTokens + dispatchOutputTokens)
+        ?? (partialAtWindowLimit ? `${partialAtWindowLimit}\n当前任务上下文已达到所选模型的安全窗口上限。` : undefined))
       if (budgetPause) {
         await pauseAttachmentLocally(budgetPause)
         return
@@ -2394,10 +2520,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
 
-      const messageId = randomUUID()
-      bus.emit({ type: 'message.start', messageId, role: 'assistant' })
+      const messageId = liveInputs.length && !bootstrapCall ? `live-reply-${randomUUID()}` : randomUUID()
+      const started = bus.emit({ type: 'message.start', messageId, role: 'assistant' })
       // 登记本轮缓冲：流式正文/思考与轮末组装的 parts 都记在这里，供中止时补落库
-      liveTurn = { messageId, parts: [], streamedAuthorText: '', streamedReasoning: '' }
+      liveTurn = { messageId, startedAt: started.ts, parts: [], streamedAuthorText: '', streamedReasoning: '' }
 
       // Preview preparation immediately without announcing an admitted execution.
       // Only handleToolCall emits tool.call; previews end when parameter generation ends.
@@ -2417,7 +2543,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         && (writeProgressCount > 0 || params.resume === true) && usesBriefStandaloneWritingClosing(params.prompt)
       const mayHaveSavedChapters = params.mode === 'build' && (writeProgressCount > 0 || params.resume === true)
         && taskSpec.scope.authorEffects?.manuscript === true
-      const holdPartialAttachmentAnswer = Boolean(attachmentStage.pauseNotice(true))
+      const candidateAttachmentPage = needsWholeAttachment && !textOnlyModel && tools.some(tool => tool.name === 'read_file')
+        ? attachmentStage.nextUnreadPage() : undefined
+      const holdPartialAttachmentAnswer = Boolean(needsWholeAttachment
+        ? attachmentStage.unfinishedAnswer(true, '') : attachmentStage.pauseNotice(true))
       let writingTextHeld = Boolean(attachmentPause) || holdPartialAttachmentAnswer || requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters
       let writingTextBuffer = ''
       const releaseWritingToolText = () => {
@@ -2445,18 +2574,18 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const result: ChatCompletionResult | null = bootstrapCall ? { content: '', reasoning: '', toolCalls: [bootstrapCall], finishReason: 'tool_calls' as const,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null } } : await chatWithTools({
         weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
-        onCompletedModelRoute: canSupplement && nextPromptMarker && !attachmentPause ? route => {
+        onCompletedModelRoute: canSupplement && nextPromptMarker && !attachmentPause && !liveInputs.length ? route => {
           completedModelOffer = nextPromptOffer({ ...modelRuntime, modelName: route.model ?? runtimeModelName, provider: route.provider ?? modelRuntime.provider,
             customModelId: params.customModelId, physicalRouteId: route.physicalRouteId, weightedRoute: route.weightedRoute, tokenPrice: route.operationPrice ?? modelRuntime.tokenPrice })
         } : undefined,
         onUsage: observeTurnUsage,
         messages,
         personalization,
-        nextPromptMarker: attachmentPause ? undefined : nextPromptMarker,
+        nextPromptMarker: attachmentPause || liveInputs.length ? undefined : nextPromptMarker,
         tools: openAITools,
         textOnlyModel,
         textOnlyWebQuestionRequired,
-        ...(requireNativeToolCall && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
+        ...(requireNativeToolCall && !liveInputs.length && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
         model: runtimeModelName,
         providerBaseUrl: modelRuntime.baseUrl,
         providerApiKey: modelRuntime.apiKey,
@@ -2481,6 +2610,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
             // Preserve the provider channel, including whitespace between chunks.
             if (chunk.delta) bus.emit({ type: 'reasoning.delta', messageId, delta: chunk.delta, ...(chunk.delta.trim() ? { activity: true as const } : {}) })
           } else if (chunk.type === 'tool-call-start') {
+            if (liveInputs.length) return
             if (!holdPartialAttachmentAnswer || chunk.name !== 'task_respond') releaseWritingToolText()
             lastActivityAt = Date.now()
             if (chunk.id) {
@@ -2491,6 +2621,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
                 toolName: tool.name, title: tool.title, argsChars: 0 })
             }
           } else if (chunk.type === 'tool-call-arguments-delta') {
+            if (liveInputs.length) return
             lastActivityAt = Date.now()
             if (chunk.id) {
               const progress = toolArgsProgress.get(chunk.id) ?? { chars: 0, lastEmitted: 0 }
@@ -2547,6 +2678,31 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       if (!bootstrapCall) observeTurnUsage(result.usage)
       await persistCheckpoint()
+      const readingLiveAttachment = liveInputs.length && (bootstrapCall || result.toolCalls.length > 0 && result.toolCalls.every(call =>
+        openAITools.some(definition => definition.function.name === call.name) && liveAttachmentCall(supplementalAttachments, call.name, call.arguments)))
+      if (liveInputs.length && !readingLiveAttachment) {
+        // Some custom endpoints propose tools even on a text-only request.
+        // Leave that action to the normal authorized turn with the original goal.
+        const answer = !result.toolCalls.length && !containsAgentProtocolInvocation(result.content)
+          ? humanizeAgentVisibleText(stripAgentProtocolArtifacts(modelText.text)).trim() : ''
+        controller.signal.throwIfAborted()
+        await prisma.$transaction(async tx => {
+          await assertLegacyOwnerReceipt(tx)
+          if (answer) await tx.agentMessage.create({ data: { id: messageId, runId, sessionId: params.sessionId, createdAt: started.ts, role: 'assistant', parts: [{ type: 'text', text: answer }] } })
+          await markRunInputsConsumed(tx, inputScope, liveInputs.map(input => input.id))
+          controller.signal.throwIfAborted()
+        })
+        bus.emit({ type: 'text.final', messageId, text: answer, asReasoning: false })
+        bus.emit({ type: 'step.finish', turn, usage: result.usage })
+        const instructionIndex = messages.indexOf(liveInputInstruction)
+        if (instructionIndex >= 0) messages.splice(instructionIndex, 1)
+        if (answer) messages.push({ role: 'assistant', content: answer })
+        messages.push({ role: 'system', content: answer && result.finishReason === 'stop'
+          ? LIVE_INPUT_RESUME_GUIDANCE : '先回答作者刚才尚未答完的问题，再按最新补充继续原任务。已完成的步骤不用重做。' })
+        liveInputs = []
+        liveTurn = null
+        continue
+      }
       if (refusal) {
         controller.signal.throwIfAborted()
         bus.emit({ type: 'step.finish', turn, usage: result.usage })
@@ -2574,13 +2730,19 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         : []
       const effectiveToolCalls = textOnlyModel && !bootstrapCall ? [] : result.toolCalls.length > 0 ? [...result.toolCalls] : recoveredToolCalls
       // An answer proposal cannot settle an explicit full-file request when
-      // the source receipts still contain gaps. Do not buy a regeneration.
-      const earlyAttachmentStop = holdPartialAttachmentAnswer && !pendingReviews.size && !forceWrapUpReason && result.finishReason !== 'length'
+      // the source receipts still contain gaps. Fill an authorized gap locally.
+      const earlyAttachmentStop = !liveInputs.length && holdPartialAttachmentAnswer && !pendingReviews.size && !forceWrapUpReason && result.finishReason !== 'length'
         && (!effectiveToolCalls.length || effectiveToolCalls.length === 1 && effectiveToolCalls[0].name === 'task_respond')
         ? attachmentStage.unfinishedAnswer(needsWholeAttachment, modelText.text + (effectiveToolCalls[0]?.arguments ?? '')) : undefined
       if (earlyAttachmentStop) {
         if (effectiveToolCalls.length) deferToolProposal(effectiveToolCalls[0], earlyAttachmentStop, messageId, bus)
         bus.emit({ type: 'step.finish', turn, usage: result.usage })
+        if (candidateAttachmentPage) {
+          finishReadingAttachment = true
+          bus.emit({ type: 'text.final', messageId, text: '', asReasoning: false })
+          liveTurn = null
+          continue
+        }
         await finishAttachmentStage(earlyAttachmentStop, messageId)
         return
       }
@@ -2642,13 +2804,19 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           false, undefined, 'user_stop', undefined, undefined, nextPrompt, { kind, text, messageId, sessionId: params.sessionId, parts, signal: controller.signal })
       }
       if (completedWritingWrapUp.value && !chapterMemoryBatch && !todoItems.some(item => item.status === 'pending' || item.status === 'in_progress')) {
-        if (await finishPersistedWritingIfComplete(async () => {
+        const finished = await finishPersistedWritingIfComplete(async () => {
           // This known response is the sole ordinary wrap-up turn. Empty or
           // truncated text cannot restart chapter work or buy a summary retry.
           bus.emit({ type: 'step.finish', turn, usage: result.usage })
           liveTurn = null
         }, { messageId, text: authorContent, parts, expected: completedWritingWrapUp.value,
-          nextPrompt: prediction })) return
+          nextPrompt: prediction })
+        if (finished === 'recheck_source') {
+          messages.splice(toolHistoryStart)
+          messages.push({ role: 'user', content: '[系统] 作者在收尾期间更新了正文或检查记录。请回读当前章节，保留作者修改，只完成原任务尚缺的步骤。' })
+          continue
+        }
+        if (finished) return
         // A newer manuscript/report is not the source of this model reply.
         // Do not publish its old summary or purchase another closing turn.
         forceWrapUpLocal = true
@@ -2830,10 +2998,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         }
 
         const savedCandidate = !prematureFinish && !report?.content && (requiredWritingPresentation || savedUnboundWriting) ? await prisma.$transaction(tx => readCompletedWritingPresentation(tx,
-          { userId: params.userId, novelId: params.novelId, runId }), { timeout: 20_000 }) : null
+          { userId: params.userId, novelId: params.novelId, runId }, requireCurrentReviewClearance), { timeout: 20_000 }) : null
         if (!prematureFinish && !report?.content && requiredWritingPresentation && !savedCandidate) {
           await persistMessage(messageId, runId, params.sessionId, 'assistant', parts.filter(part => part.type !== 'text'))
           bus.emit({ type: 'step.finish', turn, usage: result.usage })
+          liveTurn = null
           await finalizeFailedWithNotice('当前目标章节尚无与最新正文一致的保存证据，不能确认完成；已保存内容保留。')
           return
         }
@@ -2856,8 +3025,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           }
           parts.push({ type: 'text', text: delivered })
           lastAssistantText = delivered
-          await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
-          bus.emit({ type: 'text.final', messageId, text: delivered, asReasoning: false })
+          if (targetEvidenceMissing) {
+            await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
+            bus.emit({ type: 'text.final', messageId, text: delivered, asReasoning: false })
+          }
         } else if (savedCandidate) {
           lastAssistantText = completedWritingPresentationText(savedCandidate, authorContent)
         } else {
@@ -2870,23 +3041,38 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
             }
             parts.push({ type: 'text', text: wrapUp })
           }
-          if (deferWritingCompletionText) bus.emit({ type: 'text.final', messageId, text: wrapUp ?? authorContent, asReasoning: false })
-          await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
         }
         const creationIncomplete = !prematureFinish && requiresStandaloneChapterCreation(taskSpec)
           && !await hasCreatedTaskChapter({ userId: params.userId, novelId: params.novelId, sessionId: params.sessionId, runId })
+        if (!targetEvidenceMissing && !savedCandidate && (prematureFinish || creationIncomplete)) {
+          await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
+          if (deferWritingCompletionText && !prematureFinish) bus.emit({ type: 'text.final', messageId, text: lastAssistantText, asReasoning: false })
+        }
         bus.emit({ type: 'step.finish', turn, usage: result.usage })
+        if (savedCandidate && !creationIncomplete && !targetEvidenceMissing) {
+          const finished = await finishPersistedWritingIfComplete(async () => { liveTurn = null }, {
+            messageId, text: authorContent, parts, expected: savedCandidate, nextPrompt: prediction,
+          }, true)
+          if (finished && finished !== 'recheck_source') return
+          messages.splice(toolHistoryStart)
+          messages.push({ role: 'user', content: '[系统] 请回读当前章节和待办，在作者最新正文上完成原任务尚缺的步骤。' })
+          continue
+        }
         await finalizeRun(runId, bus, prematureFinish || targetEvidenceMissing || creationIncomplete ? 'failed' : 'succeeded', usage, turn, lastAssistantText.slice(0, 300), prematureFinish
           ? '连续多轮没有推进剩余工作，已保存进度并安全停止；任务未完成。'
           : targetEvidenceMissing ? researchLimitation : creationIncomplete ? '本任务请求创建章节，但尚无本任务成功创建且仍属于作者的章节；说明已保存，任务未完成。' : undefined,
           true, undefined, undefined, savedCandidate ? { messageId, subject: { userId: params.userId, novelId: params.novelId, runId }, expected: savedCandidate,
             signal: controller.signal, parts, replaceCandidate: true, displayText: lastAssistantText } : undefined,
-          false, undefined, 'user_stop', undefined, undefined, savedCandidate?.titleAndBodyOnly ? undefined : prediction)
+          false, undefined, 'user_stop', undefined, undefined, savedCandidate?.titleAndBodyOnly ? undefined : prediction,
+          prematureFinish || targetEvidenceMissing || creationIncomplete || savedCandidate ? undefined : {
+            kind: 'ordinary_reply', messageId, sessionId: params.sessionId, text: lastAssistantText, parts, signal: controller.signal,
+            alreadyPublished: !deferWritingCompletionText && lastAssistantText === authorContent && Boolean(authorContent),
+          })
         return
       }
 
       let batchProgress = false
-      const truncatedWrites = new Set<WriteFamily>()
+      const truncatedWrites = new Map<WriteFamily, number>()
       const savedWrites = new Set<WriteFamily>()
       const novelSetupOnly = hasNovelDirectionDelivery(taskSpec)
       let questionTimedOut = false
@@ -2894,10 +3080,13 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       let novelSetupSaved: ToolCallRequest | undefined
       const legacyBatchRenames: ToolCallOutcome['part'][] = []
       const decisionFeedback: NonNullable<ToolCallOutcome['reviewDecisionFeedback']>[] = []
+      const localFailureKey = (dispatch: PendingReviewCall) => `local-result-unavailable:${dispatch.toolName}:${dispatch.chapterId}:${dispatch.revision}`
       const admitRegisteredReview = async (dispatch: PendingReviewCall) => {
         const key = `${dispatch.compilationId ?? dispatch.chapterId}:${dispatch.toolName}`
         if ([...pendingReviews.values()].some(item => item.toolName === dispatch.toolName && item.chapterId === dispatch.chapterId))
-          return '此前的检查请求结果或费用尚未确认，未重放付费请求。'
+          return { code: 'REVIEW_PROVIDER_OUTCOME_UNCONFIRMED', reason: '此前的检查请求结果或费用尚未确认，未重放付费请求。' }
+        if (historicalReviewAttempts.has(localFailureKey(dispatch)))
+          return { code: 'REVIEW_LOCAL_RESULT_UNAVAILABLE', reason: '本章当前版本的模型检查已经结束。请读取现有报告或正文，继续其他工作。' }
         historicalReviewAttempts.add(reviewDispatchKey(dispatch, dispatch.toolName))
         pendingReviews.set(key, dispatch)
         try { await persistCheckpoint() } catch (error) { pendingReviews.delete(key); throw error }
@@ -2906,11 +3095,30 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const settleRegisteredReview = async (dispatch: PendingReviewCall | undefined, outcome: ToolCallOutcome) => {
         const proof = outcome.reviewRequestFinished
         const mismatchedProof = proof && (proof.chapterId !== dispatch?.chapterId || proof.revision !== dispatch?.revision || !/^[a-f0-9]{64}$/u.test(proof.contentHash))
-        if (dispatch && !outcome.unresolvedTextRequest && !mismatchedProof) {
+        if (dispatch) {
           await bus.persist()
-          const key = `${dispatch.compilationId ?? dispatch.chapterId}:${dispatch.toolName}`
-          pendingReviews.delete(key)
-          try { await persistCheckpoint() } catch (error) { pendingReviews.set(key, dispatch); throw error }
+          if (controller.signal.aborted && outcome.part.status !== 'success') return
+          let finished = !outcome.unresolvedTextRequest && !mismatchedProof
+          if (!finished && outcome.part.status === 'success' && !controller.signal.aborted) {
+            // A successful live tool can return before its final settlement is
+            // visible. Wait only for its original receipts, outside transactions.
+            const waits = !mismatchedProof && outcome.liveReviewUsageIds?.length ? [0, 250, 750] : [0]
+            for (const waitMs of waits) {
+              if (waitMs) await delay(waitMs, undefined, { signal: controller.signal })
+              controller.signal.throwIfAborted()
+              await prisma.$transaction(tx => assertLegacyOwnerReceipt(tx))
+              const recovered = await prisma.$transaction(tx => readCompletedReviewRequestRecovery(tx,
+                { userId: params.userId, novelId: params.novelId, runId }, [dispatch], outcome.liveReviewUsageIds), { timeout: 20_000 })
+              controller.signal.throwIfAborted()
+              if (recovered.some(item => item.callId === dispatch.callId)) { finished = true; break }
+            }
+          }
+          if (finished) {
+            if (outcome.localReviewResultMissing) historicalReviewAttempts.add(localFailureKey(dispatch))
+            const key = `${dispatch.compilationId ?? dispatch.chapterId}:${dispatch.toolName}`
+            pendingReviews.delete(key)
+            try { await persistCheckpoint() } catch (error) { pendingReviews.set(key, dispatch); throw error }
+          } else if (outcome.liveReviewUsageIds) pendingLiveReviewUsage.set(dispatch.callId, outcome.liveReviewUsageIds)
         }
         return outcome.reviewOutcome ? projectedReviewAction(outcome.reviewOutcome) : undefined
       }
@@ -2932,7 +3140,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
             const dispatch: PendingReviewCall = { compilationId: state.compilationId, chapterId: state.chapterId, revision: state.revision,
               toolName: name, callId: check.id }
             const blocked = await admitRegisteredReview(dispatch)
-            if (blocked) return { outcome: 'failed', failureCode: 'REVIEW_PROVIDER_OUTCOME_UNCONFIRMED', output: blocked }
+            if (blocked) return { outcome: 'failed', failureCode: blocked.code, output: blocked.reason }
             messages.splice(toolHistoryStart, 0, ...toolTurnHistory({ content: '', reasoning: '', toolCalls: [] }, [check], { bootstrap: true }))
             const checked = await handleToolCall(check, tools, { ...context, ...(options?.readOnly ? { sandboxMode: 'read_only' as const } : {}), callId: check.id, messageId }, bus, messageId, runId, undefined, async () => {
               context.signal.throwIfAborted(); await bus.persist()
@@ -2953,7 +3161,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const knownBatchReviewResults = new Map<string, string>()
       for (let callIndex = 0; callIndex < effectiveToolCalls.length; callIndex += 1) {
         let call = effectiveToolCalls[callIndex]
-        if (attachmentStage.pauseNotice()) {
+        if (call.name === 'read_file' && !liveInputs.length && !bootstrapCall && attachmentStage.pauseNotice()) {
           const reason = '附件本段读取已结束，剩余提议未执行。'
           deferToolProposal(call, reason, messageId, bus)
           messages.push({ role: 'tool', toolCallId: call.id, content: reason })
@@ -2965,12 +3173,20 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           messages.push({ role: 'tool', toolCallId: call.id, content: reason })
           continue
         }
-        if (!chapterMemoryBatch && !CHAPTER_MEMORY_TOOLS.includes(call.name) && await finishPersistedWritingIfComplete(async () => {
+        const writingFinished = !awaitingSupplementWork && !chapterMemoryBatch && !CHAPTER_MEMORY_TOOLS.includes(call.name) && await finishPersistedWritingIfComplete(async () => {
           for (let index = parts.length - 1; index >= 0; index--) if (parts[index].type === 'text') parts.splice(index, 1)
           await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
           bus.emit({ type: 'text.final', messageId, text: '', asReasoning: false })
           liveTurn = null
-        }, { messageId, text: authorContent, parts })) return
+        }, { messageId, text: authorContent, parts })
+        if (writingFinished === 'recheck_source') {
+          for (const remaining of effectiveToolCalls.slice(callIndex)) {
+            messages.push({ role: 'tool', toolCallId: remaining.id, content: '正文版本已更新，本次提议未执行。请先回读最新正文。' })
+          }
+          bus.emit({ type: 'step.finish', turn, usage: result.usage })
+          continue execution
+        }
+        if (writingFinished) return
         if (completedWritingWrapUp.value && isCompletedWritingRepeatProposal(call.name)) {
           const reason = completedWritingTodoGuidance(todoItems)
           deferToolProposal(call, reason, messageId, bus)
@@ -2983,7 +3199,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         let coordinatedCommit: AgentTool | undefined
         const preflightTool = tools.find(tool => tool.name === call.name)
         let preflightArgs = reviewPreflightArgs(call, preflightTool)
-        const resumeOffset = sequentialResume && preflightTool?.name === 'read_file' ? attachmentStage.resumeOffset(preflightArgs) : undefined
+        const resumeOffset = sequentialReading && preflightTool?.name === 'read_file' ? attachmentStage.resumeOffset(preflightArgs) : undefined
         if (resumeOffset !== undefined && preflightArgs) {
           preflightArgs = { ...preflightArgs, offset: resumeOffset }
           // Keep the native model proposal in its original history. The tool
@@ -2993,7 +3209,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         if (pendingReviews.size) {
           // An unresolved provider call permits only ordinary local reads.
           // A read-only declaration alone does not make a billed call safe.
-          const safe = Boolean(preflightTool?.readOnly) && PENDING_REVIEW_LOCAL_READS.has(call.name)
+          const target = preflightArgs?.chapterId
+          const independentBody = isBodyWriteAction(call.name) && typeof target === 'string' && !preflightArgs?.targetOrderIndex
+            && getChapterBaseline(runId, target) !== null && [...pendingReviews.values()].every(item => item.chapterId !== target)
+          const safe = independentBody || Boolean(preflightTool?.readOnly) && PENDING_REVIEW_LOCAL_READS.has(call.name)
           if (!safe) {
             const reason = '独立检查仍有未确认的请求；本次只允许普通读取，未派发新检查模型、未执行写入。'
             deferToolProposal(call, reason, messageId, bus)
@@ -3104,10 +3323,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           continue
         }
         if (reviewDispatch) {
-          const reason = await admitRegisteredReview(reviewDispatch)
-          if (reason) {
-            deferToolProposal(call, reason, messageId, bus)
-            messages.push({ role: 'tool', toolCallId: call.id, content: `[系统] ${reason} 当前检查未判定通过，继续其余可执行工作。` })
+          const blocked = await admitRegisteredReview(reviewDispatch)
+          if (blocked) {
+            deferToolProposal(call, blocked.reason, messageId, bus)
+            messages.push({ role: 'tool', toolCallId: call.id, content: `[系统] ${blocked.reason} 当前检查未判定通过，继续其余可执行工作。` })
             blockedRepeat += 1
             continue
           }
@@ -3202,7 +3421,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           forceWrapUpReason = '原工具请求的供应商结果或费用尚未确认，保留原回执，先核对实际结果，未重派请求。'
         }
         pendingSkillPhase = nextSkillPhase(call.name, outcome.part, taskSpec.intent, params.prompt) ?? pendingSkillPhase
-        if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure) truncatedWrites.add(family)
+        if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure)
+          recordWriteCutoff(truncatedWrites, family, call.arguments.length)
         if (family && outcome.part.status === 'success') savedWrites.add(family)
         if (outcome.part.status === 'success') networkArgumentFailures.delete(call.name)
         else if (['web_search', 'web_read'].includes(call.name)
@@ -3352,6 +3572,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         stagnantBatches = nextStagnantBatch(stagnantBatches, batchProgress, false)
         if (authorContinueStagnantBatches !== null) authorContinueStagnantBatches = nextStagnantBatch(authorContinueStagnantBatches, batchProgress, false)
         await persistCheckpoint()
+        if (await deliverSavedWorkWithMissingReview()) return
+        if (!pendingReviews.size) continue
         forceWrapUpLocal = true
         await wrapUpAndFinish(pendingReviewPauseReason())
         return
@@ -3426,8 +3648,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
 
+      } catch (error) {
+        if (!(error instanceof LiveInputBeforeCompletion)) throw error
+        if (liveTurn) bus.emit({ type: 'text.final', messageId: liveTurn.messageId, text: '', asReasoning: false })
+        liveTurn = null
+      }
     }
-
   } catch (error) {
     if (!legacyOwnerReceipt && proposedLegacyStart) {
       // A start commit response may be unknown. Reconcile only this exact
@@ -3474,7 +3700,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     if (isAbortError(error) || controller.signal.aborted) {
       // 先补落库进行中的轮次再收尾：否则刷新后作者会丢掉被停止那一轮的全部内容
       await flushLiveTurn()
-      await finalizeRun(runId, bus, 'paused', usage, turn, '已被用户停止，可随时继续。')
+      const reason = controller.signal.reason
+      if (reason instanceof NetworkStop) {
+        await finalizeRun(runId, bus, 'paused', usage, turn, reason.message, undefined, true, undefined, undefined, undefined, false, undefined, 'connection_lost')
+      } else {
+        await finalizeRun(runId, bus, 'paused', usage, turn, '已被用户停止，可随时继续。')
+      }
       return
     }
 
@@ -3496,8 +3727,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       await flushLiveTurn()
       // Waiting for an original receipt is a pause, not another failed task or
       // assistant notice. This also handles a receipt changing after preflight.
-      await finalizeRun(runId, bus, 'paused', usage, turn, '章节检查未完成。正文已保留。', undefined, false,
-        undefined, undefined, undefined, false, undefined, 'review_receipt_pending')
+      await finalizeRun(runId, bus, 'paused', usage, turn, error.message, undefined, false,
+        undefined, undefined, undefined, false, undefined, authorRequiresReview ? 'review_retry_decision' : 'review_receipt_pending')
       return
     }
     if (error instanceof DataAccessError && error.code === 'AI_PROVIDER_QUOTA_EXCEEDED') {

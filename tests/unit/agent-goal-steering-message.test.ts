@@ -25,9 +25,11 @@ describe('goal author steering attachments', () => {
     expect(readImage).not.toHaveBeenCalled()
   })
   it('preserves selections and file references without treating file content as authority', async () => {
-    const message = await buildGoalSteeringMessage({ ...input, selection: { text: '选中的段落' },
+    const message = await buildGoalSteeringMessage({ ...input, chapterId: 'chapter-2', selection: { text: '选中的段落', start: 8, end: 13 },
       attachments: [{ kind: 'file', name: '参考.txt', url: '/api/uploads/agent/new.txt' }] }, 'owner', true)
     expect(message.content).toEqual(expect.stringContaining('选中的段落'))
+    expect(message.content).toEqual(expect.stringContaining('chapterId=chapter-2'))
+    expect(message.content).toEqual(expect.stringContaining('[8,13)'))
     expect(message.content).toEqual(expect.stringContaining('read_file'))
     expect(readImage).not.toHaveBeenCalled()
   })

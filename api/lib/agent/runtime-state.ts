@@ -57,6 +57,8 @@ const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['pla
 export const executionSnapshotSchema = z.object({ version: z.literal(1), turn: count, nextOperationSequence: count,
   checkpointIndex: count, phase: z.enum(['idle', 'awaiting_operation', 'completed']), pendingOperationId: id.nullable(),
   messages: z.array(message).min(1), successfulToolSignatures: z.array(z.string()),
+  liveInputPhase: z.enum(['reply', 'apply']).optional(),
+  liveInputAttachments: z.array(z.object({ url: z.string().min(1), kind: z.enum(['file', 'image']), attempted: z.literal(true).optional(), observed: z.literal(true).optional() }).strict()).optional(),
   stagnation: z.object({ sourceRevision: count, payloadHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
 }).strict().refine(value => (value.phase === 'awaiting_operation') === (value.pendingOperationId !== null) && value.turn <= value.nextOperationSequence)
 
@@ -207,7 +209,16 @@ function executionStateWrite(token: RunLeaseToken, input: { expectedRevision: nu
     } else if (after.nextOperationSequence !== before.nextOperationSequence || after.turn !== before.turn) runtimeError('RUNTIME_STATE_CONFLICT', '不能没有操作就推进序号或轮次。')
     if (before.pendingOperationId && before.pendingOperationId !== after.pendingOperationId) {
       const operation = await tx.agentOperation.findUnique({ where: { id: before.pendingOperationId }, include: { effectReceipt: true } })
-      if (!operation || !['succeeded', 'failed', 'cancelled'].includes(operation.status)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')
+      if (!operation) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')
+      let deferredReview = false
+      if (operation.status === 'prepared' && ['quality_analyze', 'continuity_validate'].includes(operation.action)) {
+        const { missingReviewNotice, recordedMissingReview } = await import('./runtime-missing-review.js')
+        const last = after.messages.at(-1)
+        deferredReview = last?.role === 'tool' && last.content === missingReviewNotice
+          && runtimeJsonHash({ ...before, phase: 'idle', pendingOperationId: null, messages: [...before.messages, last] }) === snapshot.hash
+          && await recordedMissingReview(tx, operation, expectedHash, last.toolCallId)
+      }
+      if (!deferredReview && !['succeeded', 'failed', 'cancelled'].includes(operation.status)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')
       if (!operation.inputSnapshot || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原操作输入回执损坏。')
       if (operation.kind === 'provider' && operation.status === 'cancelled' && after.phase === 'idle'
         && runtimeJsonHash({ ...before, phase: 'idle', pendingOperationId: null }) === snapshot.hash) {
@@ -215,7 +226,7 @@ function executionStateWrite(token: RunLeaseToken, input: { expectedRevision: nu
       } else if (operation.kind === 'provider') {
         const attempt = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: operation.status, dispatchedAt: { not: null } }, orderBy: { createdAt: 'desc' } })
         if (!attempt?.result || !attempt.resultHash || runtimeJsonHash(attempt.result) !== attempt.resultHash) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原模型结果回执，不能跳过。')
-      } else if (!operation.effectReceipt || runtimeJsonHash(operation.effectReceipt.result) !== operation.effectReceipt.resultHash) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原工具效果回执，不能跳过。')
+      } else if (!deferredReview && (!operation.effectReceipt || runtimeJsonHash(operation.effectReceipt.result) !== operation.effectReceipt.resultHash)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原工具效果回执，不能跳过。')
     }
     await insertFrame(tx, lease, revision + 1, expectedHash, snapshot)
     const updated = await tx.agentExecutionState.updateMany({ where: { taskRootId: lease.taskRootId, revision }, data: { revision: revision + 1 } })

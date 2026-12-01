@@ -23,7 +23,8 @@ function fixture(runs = [run('rewrite', '重写第一章，突出爽文。', 30)
       findMany: vi.fn(async (input: { skip?: number; take?: number }) => [...runs].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(input.skip ?? 0, (input.skip ?? 0) + (input.take ?? runs.length)).map(item => ({ id: item.id }))),
       findFirstOrThrow: vi.fn(async (input: { where: { id?: string; taskSpec?: { equals?: string } } }) => input.where.id ? runs.find(item => item.id === input.where.id)!
         : [...runs].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).find(item => (item.taskSpec as { id?: string } | null)?.id === input.where.taskSpec?.equals)!) },
-    agentMessage: { findMany: vi.fn(async (input: { where: { runId: string } }) => messages.filter(item => item.runId === input.where.runId)) },
+    agentMessage: { findMany: vi.fn(async (input: { where: { runId: string; NOT?: { id: { startsWith: string } } } }) =>
+      messages.filter(item => item.runId === input.where.runId && !(input.where.NOT && item.id.startsWith(input.where.NOT.id.startsWith)))) },
     agentChildExecutionGrant: { findUnique: vi.fn(async () => null) },
     agentSession: { findFirst: vi.fn(async () => ({ spawnedFromRunId: null, spawnedFromSessionId: null })) },
     chapter: { findFirst: vi.fn(async () => ({ id: 'chapter' })) },
@@ -135,6 +136,7 @@ describe('owned author presentation', () => {
     const f = fixture([run('rewrite', '不要重复正文。', 30, { taskRootId: 'root', goalExecution: { trigger: 'steering' }, startRequest: {} })])
     const parts = [{ type: 'text', text: '不要重复正文。' }]
     f.messages[0].parts = parts
+    f.messages.push({ ...f.messages[0], id: 'live-3fe92df6-ae22-421f-b831-963f81d8d96a', parts: [{ type: 'text', text: '你读到哪里了？' }] })
     f.mocks.agentExecutionOutbox.findUnique.mockResolvedValue({ taskRootId: 'root', runId: 'rewrite', type: 'goal.steering.consumed',
       payload: { version: 1, messageId: 'rewrite-message', partsHash: runtimeJson(parts).hash, sourceRevision: 1, sourceHash: 'a'.repeat(64), revision: 2, snapshotHash: 'b'.repeat(64) } })
     const frame = vi.spyOn(state, 'readExecutionFrame').mockResolvedValueOnce({ snapshotHash: 'a'.repeat(64), state: { messages: [{ role: 'system', content: 'system' }] } } as never)

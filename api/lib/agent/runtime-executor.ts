@@ -28,6 +28,7 @@ import { advanceDurableContinuation, advanceDurableCompletionObligations, advanc
 import { pauseDurableTaskForAttention, finalizeDurableTask } from './runtime-lifecycle.js'
 import { collectDurableCompletionEvidence } from './runtime-completion-evidence.js'
 import { advanceDurableWritingDelivery } from './runtime-writing-delivery.js'
+import { advanceMissingReview, missingReviewNotice, pendingReviewBoundary } from './runtime-missing-review.js'
 import { CHAPTER_MEMORY_MARKER, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { advanceDurableMemory } from './runtime-memory.js'
 import { estimateChatMessageTokens, estimateChatMessagesTokens, estimateToolDefinitionTokens, fitAgentOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
@@ -43,6 +44,9 @@ import { loadPersonalizationContext, projectPersonalizedMessages } from './perso
 import { STALE_PERSONALIZATION_REQUEST } from './runtime-personalization.js'
 import { executeDurablePublicWeb, isDurablePublicWebOperation, prepareDurablePublicWeb } from './runtime-public-web.js'
 import { isTextOnlyModel, textOnlyWebQuestionGuidance } from './public-web-verification.js'
+import { markRunInputsConsumed, readPendingRunInputs } from './live-run-input.js'
+import { LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
+import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
 
 const reasoning = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const durableModelTier = creditModelTierSchema
@@ -81,7 +85,7 @@ type DurableSteeringContent = Exclude<ChatMessage, { role: 'system' | 'assistant
  * Vision routes must receive the authorized bytes; a missing source is an error rather
  * than a silent URL-only downgrade. Non-vision routes retain the managed source in the
  * textual attachment marker so the existing view_image flow can inspect it. */
-async function materializeDurableSteering(candidate: DurableSteeringCandidate, userId: string, runId: string) {
+async function materializeDurableSteering(candidate: Pick<DurableSteeringCandidate, 'messageId' | 'parts' | 'model'>, userId: string, runId: string, live = false) {
   const imageParts = candidate.parts.filter((part): part is SteeringImagePart => part.type === 'attachment' && part.kind === 'image')
   let nativeImages: string[] = []
   if (imageParts.length) {
@@ -95,10 +99,12 @@ async function materializeDurableSteering(candidate: DurableSteeringCandidate, u
     if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
     if (runtime.visionEnabled) {
       const resolved = await Promise.all(imageParts.map(async part => readManagedImageDataUrl(part.url, userId)))
-      if (resolved.some((dataUrl): dataUrl is null => dataUrl === null)) {
+      if (!live && resolved.some((dataUrl): dataUrl is null => dataUrl === null)) {
         return runtimeError('RUNTIME_SOURCE_REQUIRED', '视觉模型的作者图片来源无法读取，已保留补充消息等待重试。')
       }
-      nativeImages = resolved as string[]
+      // A live message can fall back to its real attachment tools. Keep all
+      // sources together so a missing image is never mistaken for one sent.
+      if (resolved.every((url): url is string => url !== null)) nativeImages = resolved
     }
   }
   const sourceText = candidate.parts.map(part => part.type === 'text'
@@ -124,7 +130,7 @@ async function consumeDurableSteering(token: RunLeaseToken) {
     if (binding?.trigger !== 'steering') return false
     const run = await tx.agentRun.findUniqueOrThrow({ where: { id: token.runId }, select: { sessionId: true, modelTier: true, customModelId: true, reasoningEffort: true } })
     const messages = await tx.agentMessage.findMany({ where: { runId: token.runId, sessionId: run.sessionId,
-      role: 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, parts: true } })
+      role: 'user', NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, parts: true } })
     if (messages.length !== 1) return runtimeError('RUNTIME_SOURCE_REQUIRED', '目标补充消息缺少唯一作者来源。')
     const message = messages[0]
     const rendered = renderDurableSteering(message.parts)
@@ -163,7 +169,7 @@ async function consumeDurableSteering(token: RunLeaseToken) {
     const binding = await tx.agentGoalExecution.findUnique({ where: { runId: token.runId }, select: { trigger: true } })
     if (binding?.trigger !== 'steering') return false
     const run = await tx.agentRun.findUniqueOrThrow({ where: { id: token.runId }, select: { sessionId: true } })
-    const messages = await tx.agentMessage.findMany({ where: { runId: token.runId, sessionId: run.sessionId, role: 'user' },
+    const messages = await tx.agentMessage.findMany({ where: { runId: token.runId, sessionId: run.sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, parts: true } })
     if (messages.length !== 1 || messages[0].id !== candidate.messageId
       || runtimeJson(renderDurableSteering(messages[0].parts).parts).hash !== candidate.partsHash) return false
@@ -187,6 +193,45 @@ async function consumeDurableSteering(token: RunLeaseToken) {
         contentHash: content.contentHash, sourceRevision: current.frame.revision, sourceHash: current.frame.snapshotHash,
         revision: next.revision, snapshotHash: next.snapshotHash } } })
     return true
+  })
+}
+
+async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
+  const candidate = await withRunLease(token, async tx => {
+    const run = await tx.agentRun.findUniqueOrThrow({ where: { id: token.runId }, select: { novelId: true, sessionId: true,
+      modelTier: true, customModelId: true, reasoningEffort: true } })
+    const scope = { runId: token.runId, userId: token.userId, novelId: run.novelId, sessionId: run.sessionId }
+    const inputs = await readPendingRunInputs(tx, scope)
+    if (!inputs.length) return null
+    const { frame, configuration } = await readExecutionStateInTransaction(tx, token.taskRootId)
+    if (frame.state.phase !== 'idle') return null
+    // Never insert a user message between a native tool call and its last result.
+    const messages = frame.state.messages
+    let index = messages.length - 1
+    while (messages[index]?.role === 'tool') index--
+    const assistant = messages[index]
+    if (assistant?.role === 'assistant' && assistant.toolCalls?.some(call =>
+      !messages.slice(index + 1).some(result => result.role === 'tool' && result.toolCallId === call.id))) return null
+    return { scope, inputs, frame, model: { ...configuration.model, tier: run.modelTier, customModelId: run.customModelId, reasoningEffort: run.reasoningEffort } }
+  })
+  if (!candidate) return null
+  const delivered = await Promise.all(candidate.inputs.map(async input => {
+    const parts = [{ type: 'text' as const, text: liveInputReference(input) }, ...input.attachments.map(({ kind, url, name, size }) =>
+      ({ type: 'attachment' as const, kind, url, name, size }))]
+    const { content } = await materializeDurableSteering({ parts, model: candidate.model, messageId: input.messageId }, token.userId, token.runId, true)
+    return { message: { role: 'user' as const, content, historySourceId: input.messageId },
+      attachments: input.attachments.filter(item => item.kind === 'file' || typeof content === 'string').map(({ url, kind }) => ({ url, kind })) }
+  }))
+  signal.throwIfAborted()
+  return withRunLease(token, async tx => {
+    const { frame } = await readExecutionStateInTransaction(tx, token.taskRootId)
+    if (frame.snapshotHash !== candidate.frame.snapshotHash || frame.revision !== candidate.frame.revision) return null
+    const saved = await saveExecutionStateInTransaction(tx, token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+      snapshot: { ...frame.state, liveInputPhase: 'reply',
+        liveInputAttachments: [...(frame.state.liveInputPhase === 'reply' ? frame.state.liveInputAttachments ?? [] : []), ...delivered.flatMap(item => item.attachments)],
+        messages: [...frame.state.messages, { role: 'system', content: LIVE_INPUT_REPLY_GUIDANCE }, ...delivered.map(item => item.message)] } })
+    await markRunInputsConsumed(tx, candidate.scope, candidate.inputs.map(item => item.id))
+    return saved
   })
 }
 
@@ -265,7 +310,12 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const lease = { ...token }
   signal.throwIfAborted()
   const localCompletion = await validateHistoricalQuestionReceipt(lease)
-  if (localCompletion && (lease.parent || !await consumeDurableSteering(lease))) {
+  const steering = !lease.parent && await consumeDurableSteering(lease)
+  const closing = localCompletion?.state.messages.at(-1)
+  const cancelled = closing?.role === 'assistant' && (closing.localCompletion?.kind === 'question_cancelled' || closing.localCompletion?.kind === 'question_unanswered')
+  const inserted = !cancelled && await consumeLiveRunInputs(lease, signal)
+  if (inserted) return { kind: 'context' as const, frame: inserted }
+  if (localCompletion && !steering) {
     const last = localCompletion.state.messages.at(-1)
     if (last?.role === 'assistant' && last.localCompletion?.kind === 'novel_setup_blocked') {
       return { kind: 'needs_attention' as const, authorInputRequired: true, reason: NOVEL_SETUP_BLOCKED_NOTICE, frame: localCompletion }
@@ -278,7 +328,6 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   // Goal continuations carry the author's real steering message in AgentMessage;
   // append it to the immutable execution frame only once, at an idle boundary.
   if (!lease.parent) {
-    if (!localCompletion) await consumeDurableSteering(lease)
     await consumeDurableGoalConsent(lease)
     await consumeDurableConfigurationConsent(lease)
   }
@@ -288,6 +337,23 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const prepared = await withRunLease(lease, async tx => {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
     const last = state.frame.state.messages.at(-1)
+    if (state.frame.state.phase === 'idle' && last?.role === 'tool'
+      && state.frame.state.messages.some(message => message.role === 'tool' && message.content === missingReviewNotice)) {
+      const messages = state.frame.state.messages
+      const assistant = [...messages].reverse().find(message => message.role !== 'tool')
+      if (assistant?.role === 'assistant') {
+        const next = assistant.toolCalls?.find(call => !messages.some(message => message.role === 'tool' && message.toolCallId === call.id))
+        const boundary = await pendingReviewBoundary(tx, lease, state.frame.revision, next)
+        if (boundary) return { boundary, frame: state.frame }
+      }
+    }
+    if (state.frame.state.phase === 'idle' && state.frame.state.liveInputPhase && last?.role === 'assistant' && !last.toolCalls?.length && !last.localCompletion) {
+      const { liveInputPhase, liveInputAttachments: _handled, ...original } = state.frame.state
+      const refreshed = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: state.frame.revision, expectedHash: state.frame.snapshotHash,
+        snapshot: liveInputPhase === 'reply' ? { ...original, liveInputPhase: 'apply',
+          messages: [...original.messages, { role: 'system', content: LIVE_INPUT_RESUME_GUIDANCE }] } : original })
+      return { refreshed }
+    }
     if (state.frame.state.phase === 'idle' && usesAgentContentPolicy(state.frame.state.messages)
       && last?.role === 'assistant' && !last.toolCalls?.length && isFullContentRefusal(last.content)) {
       throw new DataAccessError(422, 'AGENT_CONTENT_REFUSED', formatFullContentRefusal(last.content))
@@ -323,6 +389,7 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
       request: readPreparedModelRequest(operation.inputSnapshot), admittedContext: usage?.data }
   })
   await wakeDurableChildren(lease)
+  if (prepared && 'boundary' in prepared) return { kind: 'needs_attention' as const, frame: prepared.frame!, ...prepared.boundary! }
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
   if (!prepared) {
@@ -330,7 +397,15 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     if (writingDelivery) return { kind: 'context' as const, frame: writingDelivery }
     const memory = await advanceDurableMemory(lease)
     if (memory) return memory
-    const tool = await executeDurableToolStep(lease, signal)
+    // The tool adapter reads an existing paid response before making any new
+    // request. Only its still-unknown original review can take the local path.
+    const tool = await executeDurableToolStep(lease, signal).catch(async error => {
+      signal.throwIfAborted()
+      if (error instanceof DataAccessError && error.code !== 'RUNTIME_RECONCILIATION_REQUIRED') throw error
+      const recovery = await advanceMissingReview(lease)
+      if (recovery) return recovery
+      throw error
+    })
     if (tool.kind !== 'idle') return tool
     const stalledWrite = await advanceDurableToolStagnation(lease)
     if (stalledWrite) return stalledWrite
@@ -377,7 +452,8 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const inputLimit = prepared ? resolveDurableInputLimit(window, maxOutputTokens) : budget.hardRequestTokens
   const originalSpec = taskSpecSchema.parse(current.state.originalSpec)
   const textOnlyModel = isTextOnlyModel(runtime)
-  if (inputLimit > 0 && !prepared && !lease.parent && textOnlyModel && originalSpec.publicWebQuestion) {
+  const replyingToInput = frame.state.liveInputPhase === 'reply'
+  if (inputLimit > 0 && !prepared && !replyingToInput && !lease.parent && textOnlyModel && originalSpec.publicWebQuestion) {
     const operation = await prepareDurablePublicWeb(lease, frame)
     if (operation) return executeDurablePublicWeb(lease, operation, signal)
   }
@@ -387,8 +463,9 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     || message.role === 'system' && message.content.startsWith(CHAPTER_MEMORY_MARKER))
   const finishingMemory = memoryCheck?.role === 'system'
   const tools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
-    .filter(({ function: { name } }) => !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
-  const textOnlyWebQuestionRequired = !prepared && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
+    .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
+      : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
+  const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
   const requestOverhead = estimateToolDefinitionTokens(tools) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateChatMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization))
@@ -421,6 +498,7 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
   const result = await chatWithTools({ messages: frame.state.messages, tools,
+    toolChoice: !prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
     preparedMainRequest: prepared?.request,
@@ -463,7 +541,10 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
   })
   if (result.kind === 'needs_attention') {
     signal.throwIfAborted()
-    await pauseDurableTaskForAttention(lease, { expectedRevision: result.frame.revision, expectedHash: result.frame.snapshotHash }, 'importBoundary' in result || 'authorInputRequired' in result ? 'needs_input' : 'model_stalled')
+    const review = 'pauseReason' in result ? result.pauseReason : undefined
+    const reason = review === 'review_retry_decision' || review === 'review_receipt_pending' ? review
+      : 'importBoundary' in result || 'authorInputRequired' in result ? 'needs_input' : 'model_stalled'
+    await pauseDurableTaskForAttention(lease, { expectedRevision: result.frame.revision, expectedHash: result.frame.snapshotHash }, reason)
   }
   return result
 }
@@ -560,6 +641,8 @@ export async function runReviewedDurableExecution(token: RunLeaseToken, signal: 
     }
     signal.throwIfAborted()
     // Finalization revokes the lease: it must run after the heartbeat has stopped.
-    return finalizeDurableTask(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+    const terminal = await finalizeDurableTask(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+    if (terminal.kind === 'live_input_pending') continue
+    return terminal
   }
 }

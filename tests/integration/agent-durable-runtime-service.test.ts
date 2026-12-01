@@ -6,6 +6,8 @@ import { z } from 'zod'
 import { env } from '../../api/config/env.js'
 import { AGENT_CONTENT_POLICY } from '../../api/lib/generative-content-policy.js'
 import { countActiveRunsByUser,deregisterActiveRun,getActiveRun,registerActiveRun } from '../../api/lib/agent/active-runs.js'
+import { NetworkStop, ownScheduledConnection, withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
+import { stopDisconnectedRun } from '../../api/lib/agent/run-service.js'
 import * as agentDefinitions from '../../api/lib/agent/agents.js'
 import * as contextAssembler from '../../api/lib/agent/context.js'
 import { executePersistedLoopRun,initializePersistedLoopRun,readSessionPendingQuestion,recoverDurableLoopRuns,stopLoopRun } from '../../api/lib/agent/run-service.js'
@@ -69,6 +71,37 @@ describe.runIf(available)('durable personalization', () => {
   }
   const initial = { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle',
     pendingOperationId: null, successfulToolSignatures: [] }
+
+  it('confirms a disconnected owner stop against its original live lease and persists a single pause', async () => {
+    await fixture(async f => {
+      const setup = await claim(f)
+      await initializeExecutionState(setup, { configuration, snapshot: { ...initial, messages: [{ role: 'user', content: '修改本章' }] } })
+      await releaseRunLease(setup)
+      let running!: () => void
+      const ready = new Promise<void>(resolve => { running = resolve })
+      vi.spyOn(runtimeExecutor, 'runReviewedDurableExecution').mockImplementationOnce(async (_lease, signal) => {
+        running()
+        return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      })
+      let execution!: Promise<unknown>
+      const grant = await withConnectionOwner(f.userId, async () => {
+        ownScheduledConnection(f.runId)
+        execution = executePersistedLoopRun(f.userId, f.runId).catch(error => error)
+        return { runId: f.runId }
+      })
+      await ready
+      expect(await stopDisconnectedRun(f.userId, f.runId, randomUUID())).toEqual({ status: 'changed' })
+      expect(getActiveRun(f.runId)?.controller.signal.aborted).toBe(false)
+      expect(await stopDisconnectedRun(f.userId, f.runId, grant.connectionStopToken!)).toEqual({ status: 'requested' })
+      expect(await execution).toBeInstanceOf(NetworkStop)
+      expect(await stopDisconnectedRun(f.userId, f.runId, grant.connectionStopToken!)).toEqual({ status: 'ended' })
+      expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).toMatchObject({ status: 'paused' })
+      expect(await prisma.agentExecutionOutbox.findMany({ where: { runId: f.runId, type: 'run.paused' } })).toMatchObject([
+        { payload: { reason: 'connection_lost' } },
+      ])
+      expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(0)
+    })
+  })
 
   it('commits and observes a profile update once inside the owned tool receipt', async () => {
     const prompt = '请把交流风格改成直率。'
@@ -744,6 +777,9 @@ describe.runIf(available)('durable question lifecycle', () => {
         question: { questions, runId: f.runId, requestId: step.requestId, state: stopped ? 'stopped' : 'waiting' },
       })
       const cancelled = scenario.endsWith('cancelled')
+      const liveInputId = randomUUID()
+      if (scenario === 'cancelled') await (await import('../../api/lib/agent/request-queue.js')).enqueueRequest(f.userId, liveInputId,
+        { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '请告诉我当前进度。' }, 'http', f.runId)
       const answer = cancelled ? { ...identity, cancelled: true as const } : { ...identity, answers: ['海岛', '第一人称'] }
       const [first, replay] = await Promise.all([resolveDurableQuestion(answer), resolveDurableQuestion(answer)])
       expect(first).toEqual(replay)
@@ -763,6 +799,7 @@ describe.runIf(available)('durable question lifecycle', () => {
         for (const run of busy) registerActiveRun(run.id, { controller: new AbortController(), userId: f.userId, sessionId: run.sessionId })
         try {
           await expect(executePersistedLoopRun(f.userId, f.runId)).resolves.toMatchObject({ kind: 'completed' })
+          expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: liveInputId } })).toMatchObject({ status: 'in_run_cancelled' })
           expect(await prisma.agentEffectReceipt.count({ where: { operationId: original.operationId! } })).toBe(1)
           expect(await providerAttempts()).toBe(originalAttemptCount)
         } finally {

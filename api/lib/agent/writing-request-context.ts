@@ -78,7 +78,7 @@ export async function ownedAuthorAdmission(db: Prisma.TransactionClient, subject
   const legacyPrompt = run.engine === 'legacy' && run.runtimeProtocolVersion === 0 && !saved?.humanAdmission && !run.goalExecution
     && typeof saved?.prompt === 'string' ? saved.prompt : null
   const prompt = admission?.request.prompt ?? legacyPrompt
-  const messages = (await db.agentMessage.findMany({ where: { runId: run.id, sessionId, role: 'user' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 8 }))
+  const messages = (await db.agentMessage.findMany({ where: { runId: run.id, sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 8 }))
     .filter(item => item.runId === run.id && item.sessionId === sessionId && item.role === 'user')
   if (!prompt && run.goalExecution?.trigger === 'steering') {
     const consumed = await consumedSteering(db, run, messages)

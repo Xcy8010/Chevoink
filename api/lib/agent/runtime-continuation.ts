@@ -1,7 +1,7 @@
 import { assertProviderBudget } from './runtime-budget.js'
 import { verifyChildGrant } from './runtime-child.js'
 import { nextStagnantBatch } from './semantic-progress.js'
-import { incompleteWriteGuidance, stalledWriteReason, updateWriteCutoffs, writeCutoffCounts, writeFamily, type WriteFamily } from './write-sections.js'
+import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateWriteCutoffs, writeCutoffCounts, writeFamily, type WriteFamily } from './write-sections.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
@@ -195,13 +195,13 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
     }
     const stagnantBatches = nextStagnantBatch(prior?.stagnantBatches ?? 0, progressSequence !== (prior?.progressSequence ?? '0'), healthyChildWaiting)
     const counts = { plan: 0, chapter: 0, ...(!authorResumedWrite && prior?.writeCutoffs) }
-    const cutoffs = new Set<WriteFamily>(), saved = new Set<WriteFamily>()
+    const cutoffs = new Map<WriteFamily, number>(), saved = new Set<WriteFamily>()
     for (const call of assistant.toolCalls) {
       const family = writeFamily(call.name)
       if (!call.incomplete || !family) continue
       const guidance = incompleteWriteGuidance(call.name, call.arguments.length, previous?.runId === lease.runId && Boolean(counts[family]))!
       if (observed.some(message => message.role === 'tool' && message.toolCallId === call.id &&
-        message.content === formatDurableToolObservation(call.name, guidance))) cutoffs.add(family)
+        message.content === formatDurableToolObservation(call.name, guidance))) recordWriteCutoff(cutoffs, family, call.arguments.length)
     }
     if (counts.plan || counts.chapter || cutoffs.size) for (const effect of effects) {
       const family = writeFamily(effect.action)

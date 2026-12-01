@@ -31,7 +31,7 @@ async function boundLocalRequest(input: LocalRequest) {
 }
 export async function assertLocalModelReady(input: LocalRequest): Promise<void> {
   const key = await boundLocalRequest(input)
-  if (!localModelBroker.online(key)) throw new LocalModelTransportError(false, '本地连接器未在线，模型请求未派发。')
+  if (!localModelBroker.online(key)) throw new LocalModelTransportError(false, '本地连接器未在线，模型请求未派发。', true)
 }
 export async function localModelFetch(input: LocalRequest): Promise<Response> {
   const key = await boundLocalRequest(input)

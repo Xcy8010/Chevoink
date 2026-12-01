@@ -104,6 +104,8 @@ export async function startLegacyRuntimeRun(userId: string, runId: string, resum
           || goal.reasonCode !== 'GOAL_ACTIVATION_RESUME_READY' || grant?.status !== 'verified'
           || !grant.receipt || typeof grant.receipt !== 'object' || Array.isArray(grant.receipt)
           || grant.receipt.epoch !== String(goal.epoch) || grant.receipt.sourceRunId !== runId) return goalError('GOAL_VERSION_CONFLICT', '原任务继续授权已变化。')
+        const boundary = await (await import('./goal-connection-pause.js')).connectionPauseId(tx, run)
+        if (boundary && grant.receipt.afterConnectionPauseId !== boundary) return goalError('GOAL_VERSION_CONFLICT', '原任务已再次断开连接。')
         await tx.agentGoalExecution.update({ where: { runId }, data: { epoch: goal.epoch } })
         await (await import('./goal-fence.js')).assertGoalRevisionFence(tx, { userId, sessionId: goal.sessionId, novelId: goal.novelId, goalId: goal.id, revision: goal.currentRevision, epoch: goal.epoch, runId })
         await tx.agentGoalEvidence.update({ where: { id: grant.id }, data: { status: 'consumed' } })

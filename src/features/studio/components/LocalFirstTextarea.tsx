@@ -1,4 +1,4 @@
-﻿import { forwardRef, useCallback, useEffect, useRef, useState, type ChangeEvent, type CompositionEvent, type FocusEvent, type SyntheticEvent, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useCallback, useEffect, useRef, useState, type ChangeEvent, type CompositionEvent, type FocusEvent, type SyntheticEvent, type TextareaHTMLAttributes } from 'react'
 
 import { cn } from '@/lib/utils'
 import { useLayoutEffect } from 'react'
@@ -6,6 +6,7 @@ import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
 
 import type { EditorSelectionState } from '../types'
+import { chapterBufferSettled, watchChapterBuffer } from '../lib/chapter-input-buffer'
 import { currentChapterCopy } from '../lib/chapter-recovery'
 
 type LocalFirstTextareaProps = {
@@ -85,6 +86,9 @@ const LocalFirstTextarea = forwardRef<HTMLTextAreaElement, LocalFirstTextareaPro
   onCommitRef.current = onCommit
   onSelectionChangeRef.current = onSelectionChange
 
+  useLayoutEffect(() => recoveryKey ? watchChapterBuffer(recoveryKey,
+    () => composingRef.current || localRef.current !== committedRef.current) : undefined, [recoveryKey])
+
   const clearCommitTimer = useCallback(() => {
     if (commitTimerRef.current !== null) {
       window.clearTimeout(commitTimerRef.current)
@@ -103,7 +107,8 @@ const LocalFirstTextarea = forwardRef<HTMLTextAreaElement, LocalFirstTextareaPro
         ? author.commit : onCommitRef.current
       commit(localRef.current)
     }
-  }, [clearCommitTimer])
+    chapterBufferSettled(recoveryKey)
+  }, [clearCommitTimer, recoveryKey])
 
   useEffect(() => {
     if (!recoveryKey) return

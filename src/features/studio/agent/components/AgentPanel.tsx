@@ -47,8 +47,8 @@ import type {
 import { fetchCustomModels, fetchReferral } from '@/features/account/credits-api'
 import { useModelCreditSummary } from '@/features/account/use-model-prices'
 import type { NovelImportModelSelection } from '../../../../../shared/contracts/novel-import.js'
-import { formatCreditAmount } from '@/features/account/credit-format'
-import CreditQuotaDialog from '@/features/account/CreditQuotaDialog'
+import { AgentCreditLimitCard, AgentCreditLimitNotice } from './AgentCreditLimit'
+import { useAgentCreditLimit } from '../hooks/use-agent-credit-limit'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import DangerConfirmDialog from '../../components/DangerConfirmDialog'
@@ -85,7 +85,7 @@ import { unknownRunTiming } from '../../../../../shared/agent-timing.js'
 import { isRunActive, readSessionMessagesCache, restoreActiveRunHistory, failSessionHistoryHydration, useAgentStore, type ComposerReference } from '../agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView, selectAgentPanelPhase } from '../goal-selectors'
 import { buildGoalResumeModel } from '../goal-command'
-import { formatSessionTime, getMessageText, phaseLabel, shouldKeepLiveSessionMessages, skillPhaseLabel } from '../lib/panel-helpers'
+import { formatSessionTime, getMessageText, shouldKeepLiveSessionMessages, skillPhaseLabel } from '../lib/panel-helpers'
 import { useAgentStream } from '../useAgentStream'
 import { useMissingNextPrompt } from '../useMissingNextPrompt'
 import { resolveComposerModelEffort, useAgentModelPreference } from '../useAgentModelPreference'
@@ -101,7 +101,8 @@ import { useConversationDistance } from './use-conversation-distance'
 import { useMessageScroll } from './use-message-scroll'
 import { useComposerInset } from './use-composer-inset'
 import { useRunControls } from './use-run-controls'
-import { AgentRunPauseNotice } from './AgentRunPauseNotice'
+import { AgentInterruptionNotice } from './AgentInterruptionNotice'
+import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
 import { MessageTime, UserMessageActions } from './MessageActions'
 import { AgentComposer } from './AgentComposer'
@@ -191,7 +192,6 @@ type AgentPanelProps = {
   /** “+”菜单可直接选择的目录/计划/章节；章节正文由输入框按需读取。 */
   referenceOptions?: Array<Omit<ComposerReference, 'offset'>>
   /** 桌面端由工作区左下角统一承载额度提醒；手机端没有该侧栏时在输入框上方展示。 */
-  showCreditWarning?: boolean
   showEmptySuggestions?: boolean
   /** 宿主正在异步解析当前任务窗口的会话（切换作品/首载/快照与服务端合并）：
       期间 sessionId 尚未定案，禁止渲染空态欢迎页，避免欢迎页在中间态显示数百毫秒 */
@@ -256,7 +256,6 @@ export function AgentPanel({
   onRenameTask,
   onOpenBranches,
   hideHeader = false,
-  showCreditWarning = false,
   showEmptySuggestions = true,
   sessionResolving = false,
   taskReadNotice,
@@ -275,9 +274,8 @@ export function AgentPanel({
   const runId = useAgentStore((state) => state.runId)
   const runGoalId = useAgentStore((state) => state.runGoalId)
   const phase = useAgentStore((state) => state.phase)
-  const runSummary = useAgentStore((state) => state.outputSummary)
+  const interruptionAt = useAgentStore((state) => state.interruptionAt)
   const authorEnded = useAgentStore((state) => state.authorEnded)
-  const outcome = useAgentStore((state) => state.outcome)
   const completedNextPrompt = useAgentStore((state) => state.nextPrompt)
   const requestMissingNextPrompt = useMissingNextPrompt(sessionId)
   const resumeableRunId = useAgentStore((state) => state.resumeableRunId)
@@ -290,7 +288,7 @@ export function AgentPanel({
   const messages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
   const currentTurn = useAgentStore(state => state.currentTurn)
   const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null, currentTurn)
-  const lastUserRequest = [...messages].reverse().find(message => message.role === 'user')
+  const lastUserRequest = [...messages].reverse().find(message => message.role === 'user' && !message.liveInput)
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
   const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
@@ -382,10 +380,12 @@ export function AgentPanel({
         !isRunActive(current.phase)
       ) return
       current.syncRemoteRunStatuses({ [sessionId]: remote })
+      if (!isRunActive(useAgentStore.getState().phase)) void queryClient.invalidateQueries({ queryKey: ['agent-queue', sessionId], exact: true })
     }).catch(() => {
       // EventSource 会继续按 Last-Event-ID 重连；状态查询失败不能把任务误判为中止。
     })
-  }, [sessionId])
+  }, [queryClient, sessionId])
+  const liveCreditRejection = useRef<() => void>(() => {})
   const configurationHandler = useRef<(event: Extract<AgentStreamEvent, { type: 'run.configuration' }>) => void>(() => {})
   const preferenceRefresh = useRef<() => void>(() => {})
   const lastTerminal = useRef<{ runId: string; seq: number; observedAt: number } | null>(null)
@@ -424,7 +424,9 @@ export function AgentPanel({
     })()
   }, [queryClient])
   const handleStreamEvent = useCallback((event: AgentStreamEvent) => {
+    if (event.type === 'error' && event.code === 'credits_exhausted' && event.runId === useAgentStore.getState().runId) liveCreditRejection.current()
     if (event.type === 'run.started') streamGeneration.current++
+    if (event.type === 'message.start' && event.messageId.startsWith('live-reply-') && sessionId) refreshConversation(sessionId)
     if (event.type === 'run.paused' || event.type === 'run.finished' || (event.type === 'error' && !event.recoverable)) {
       streamGeneration.current++
       lastTerminal.current = { runId: event.runId, seq: event.seq, observedAt: Date.now() }
@@ -435,7 +437,7 @@ export function AgentPanel({
     if (event.type === 'tool.result' && (event.toolName === 'agent_configure' || event.toolName === 'model_assign')) preferenceRefresh.current()
     onStreamEvent?.(event)
   }, [onStreamEvent, refreshConversation, sessionId])
-  const { connect, disconnect } = useAgentStream(handleStreamEvent, reconcileActiveStreamError)
+  const { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus } = useAgentStream(handleStreamEvent, reconcileActiveStreamError)
   const { connect: connectGoal, disconnect: disconnectGoal } = useAgentGoalStream(goalSnapshotHandler, refreshConversation)
   const goalCapabilitiesQuery = useQuery({
     queryKey: ['agent-goal-capabilities'],
@@ -477,6 +479,7 @@ export function AgentPanel({
   }, [connectGoal, disconnectGoal, sessionId, setGoalSnapshot])
 
   const appliedHistory = useRef<string | null>(null)
+  const observedLiveInput = useRef<string | null>(null)
   // Server dispatch works even with no browser open. Discover each new run and
   // hydrate its history before connecting, including runs finished between polls.
   useEffect(() => {
@@ -488,12 +491,13 @@ export function AgentPanel({
     const revision = historyRevisionKey(sessionId, head)
     const sameActive = Boolean(latestId && live.runId === latestId && isRunActive(live.phase))
     const remoteActive = ['running', 'queued', 'awaiting_approval'].includes(head.latestRunStatus ?? '')
-    if (sameActive && (!head.latestRunStatus || remoteActive)) { appliedHistory.current = revision; return }
+    const missingLiveInput = Boolean(head.liveInputMessageId && observedLiveInput.current !== head.liveInputMessageId)
+    if (sameActive && (!head.latestRunStatus || remoteActive) && !missingLiveInput) { appliedHistory.current = revision; return }
     if (!head.historyRevision && (!latestId || live.messages.some(message => message.runId === latestId))) return
     // A pause and same-id resume may both happen between two observer polls.
     const stopped = lastTerminal.current
     const verifyResume = remoteActive && !sameActive && stopped?.runId === latestId && queueQuery.dataUpdatedAt > (stopped?.observedAt ?? 0)
-    if (appliedHistory.current === revision && !verifyResume) return
+    if (appliedHistory.current === revision && !verifyResume && !missingLiveInput) return
     if (!latestId && !live.messages.length) { appliedHistory.current = revision; return }
     let cancelled = false
     // A slow history read survives repeated wakeups. The scoped key prevents old sessions sharing results.
@@ -511,11 +515,15 @@ export function AgentPanel({
     }).then(({ generation, payload }) => {
       if (cancelled || viewSession.current !== sessionId || generation !== streamGeneration.current) return
       if (payload.historyHead && (payload.historyHead.latestRunId !== latestId
-        || head.historyRevision && historyRevisionKey(sessionId, payload.historyHead) !== revision)) return
+        || head.historyRevision && historyRevisionKey(sessionId, payload.historyHead) !== revision && !(missingLiveInput && payload.activeRunId === latestId && sameActive))) return
       if (payload.activeRunId && payload.activeRunId !== latestId) return
       const now = useAgentStore.getState()
       if (now.loadedSessionId !== sessionId || (now.runId !== live.runId && isRunActive(now.phase))) return
-      if (payload.activeRunId && now.runId === payload.activeRunId && isRunActive(now.phase)) return
+      if (payload.activeRunId && now.runId === payload.activeRunId && isRunActive(now.phase)) {
+        now.mergeLiveInputs(sessionId, payload.messages)
+        if (payload.messages.some(message => message.id === head.liveInputMessageId)) observedLiveInput.current = head.liveInputMessageId ?? null
+        return
+      }
       if (shouldKeepLiveSessionMessages(now.runId, now.phase, now.activeSessionId, sessionId)) {
         // Another device can begin a new turn while we were offline for the old turn's final frame.
         const last = payload.messages.at(-1)
@@ -544,7 +552,7 @@ export function AgentPanel({
           && !now.runGoalId && !payload.authorEnded) requestMissingNextPrompt(latestId, payload.nextPrompt?.text)
         now.setAuthorEnded(payload.authorEnded ?? null)
         now.setRunOutcome(payload.outcome ?? null)
-        now.noteResumeableRun(payload.resumeRunId ?? null)
+        now.noteResumeableRun(payload.resumeRunId ?? null, payload.interruption)
         const visibleIds = new Set(history.map(message => message.id))
         const removed = now.messages.filter(message => !visibleIds.has(message.id))
         onRemoteTurnCompleted?.([...removed, ...payload.messages.filter(message => (message.runTiming?.sourceRunId ?? message.runId) === latestId)])
@@ -577,13 +585,15 @@ export function AgentPanel({
   useLayoutEffect(() => { setLoadingOlder(false); setOlderPagination(null) }, [sendScope])
   const [historyReadAttempt, setHistoryReadAttempt] = useState(0)
   const retryHistorySession = useRef<string | null>(null)
+  const refreshHistory = useCallback(() => {
+    if (!sessionId) return
+    retryHistorySession.current = sessionId
+    setHistoryErrorSessionId(null)
+    setHistoryReadAttempt(value => value + 1)
+  }, [sessionId])
   const historyReadNotice = sessionId && historyErrorSessionId === sessionId ? {
     message: '对话记录暂未同步。',
-    retry: () => {
-      retryHistorySession.current = sessionId
-      setHistoryErrorSessionId(null)
-      setHistoryReadAttempt(value => value + 1)
-    },
+    retry: refreshHistory,
   } : null
   const readNotice = historyReadNotice ?? taskReadNotice
   const [conversationSkeleton, setConversationSkeleton] = useState<{ sessionId: string | null; visible: boolean }>({ sessionId: null, visible: false })
@@ -655,7 +665,8 @@ export function AgentPanel({
   const { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion } = useRunControls({
     runId, resumeableRunId, sessionId, authorId: questionOwner, phase, pendingApproval, pendingQuestion, connect, setActionError,
-    refreshPendingQuestion, clearPendingQuestion,
+    refreshPendingQuestion, clearPendingQuestion, refreshHistory,
+    onCreditExhausted: () => { setAdmissionCreditBlock({ scope: sendScope, code: 'credits_exhausted' }); liveCreditRejection.current() },
     selectedModelRef: continueModelRef,
   })
   // 任务「更多」菜单与重命名弹窗（原 StudioCommandBar 任务三点按钮迁入）
@@ -684,11 +695,11 @@ export function AgentPanel({
   }
   /** 用户气泡附件图片的大图预览 */
   const [attachmentPreview, setAttachmentPreview] = useState<{ url: string; name: string } | null>(null)
-  const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
+  const [admissionCreditBlock, setAdmissionCreditBlock] = useState<{scope: string; code: string} | null>(null)
+  useEffect(() => { setAdmissionCreditBlock(null) }, [runId, phase, sendScope])
   const [inviteDialogOpen, setInviteDialogOpen] = useState(false)
   const [inviteCopied, setInviteCopied] = useState(false)
   const autoCopyInviteRef = useRef(false)
-  const [creditWarning, setCreditWarning] = useState<5 | 10 | 20 | null>(null)
 
   // 历史任务对话列表
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -763,6 +774,10 @@ export function AgentPanel({
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
+  const { exhausted, reportExhausted } = useAgentCreditLimit(creditSummaryQuery.data, creditSummaryQuery.dataUpdatedAt)
+  liveCreditRejection.current = () => { reportExhausted(); void creditSummaryQuery.refetch() }
+  const creditBlock = admissionCreditBlock?.scope === sendScope ? admissionCreditBlock.code : errorCode
+  const quotaDialogOpen = exhausted && !creditSummaryQuery.data?.suspended
   const refetchCredits = creditSummaryQuery.refetch
   const previousActiveRef = useRef(active)
   const referralQuery = useQuery({
@@ -1041,40 +1056,14 @@ export function AgentPanel({
 
   useEffect(() => {
     if (errorCode === 'credits_exhausted' || errorCode === 'credits_globally_paused' || errorCode === 'credits_account_suspended') {
-      setQuotaDialogOpen(true)
       void refetchCredits()
     }
   }, [errorCode, refetchCredits])
 
   useEffect(() => {
-    // 管理员全局暂停会直接中止服务端活动 run；即便该 run 没来得及回传额度错误，
-    // 轮询到全局状态后仍要向用户解释停止原因。
-    if (creditSummaryQuery.data?.suspended) setQuotaDialogOpen(true)
-  }, [creditSummaryQuery.data?.suspended])
-
-  useEffect(() => {
     if (previousActiveRef.current && !active) void refetchCredits()
     previousActiveRef.current = active
   }, [active, refetchCredits])
-
-  useEffect(() => {
-    const summary = creditSummaryQuery.data
-    if (!summary || !summary.publicBetaEnabled || summary.dailyAllowance <= 0 || summary.totalRemaining <= 0) return
-    const remainingPercent = (summary.totalRemaining / summary.dailyAllowance) * 100
-    const threshold: 5 | 10 | 20 | null = remainingPercent <= 5 ? 5 : remainingPercent <= 10 ? 10 : remainingPercent <= 20 ? 20 : null
-    if (!threshold) {
-      setCreditWarning(null)
-      return
-    }
-    const key = `chevoink:credit-warning:${summary.resetsAt}:${threshold}`
-    if (window.localStorage.getItem(key) !== 'dismissed') setCreditWarning(threshold)
-  }, [creditSummaryQuery.data])
-
-  const dismissCreditWarning = useCallback(() => {
-    const summary = creditSummaryQuery.data
-    if (summary && creditWarning) window.localStorage.setItem(`chevoink:credit-warning:${summary.resetsAt}:${creditWarning}`, 'dismissed')
-    setCreditWarning(null)
-  }, [creditSummaryQuery.data, creditWarning])
 
   const copyInviteLink = useCallback(async () => {
     const url = referralQuery.data?.inviteUrl
@@ -1085,7 +1074,6 @@ export function AgentPanel({
   }, [referralQuery.data?.inviteUrl])
 
   const openInviteDialog = useCallback(async () => {
-    setQuotaDialogOpen(false)
     setInviteDialogOpen(true)
     autoCopyInviteRef.current = true
     const url = referralQuery.data?.inviteUrl
@@ -1202,7 +1190,7 @@ export function AgentPanel({
           useAgentStore.getState().setAuthorEnded(payload.authorEnded ?? null)
           useAgentStore.getState().setRunOutcome(payload.outcome ?? null)
           // 无活跃 run：若服务端派生出可续跑的 failed/paused run，刷新后仍保留「继续执行」按钮
-          useAgentStore.getState().noteResumeableRun(payload.resumeRunId ?? null)
+          useAgentStore.getState().noteResumeableRun(payload.resumeRunId ?? null, payload.interruption)
         }
       })
       .catch(() => {
@@ -1238,12 +1226,14 @@ export function AgentPanel({
       pinnedToBottomRef.current = true
       const sendingState = useAgentStore.getState()
       const previousRunId = sendingState.runId
+      const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const clientRequestId = crypto.randomUUID()
-      const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId)
+      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion])
+      const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
+      const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
       try {
-        if (!inheritMain && creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier)) throw new Error('原模型已归档，请明确重新选择后发送；输入草稿已保留。')
+        if (!targetRunId && !inheritMain && creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier)) throw new Error('原模型已归档，请明确重新选择后发送；输入草稿已保留。')
         await windowConfiguration.ready()
         if (!ensuredSessionId) {
           ensuredSessionId = await ensureSession()
@@ -1280,19 +1270,25 @@ export function AgentPanel({
             pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
             pinnedSubagentId,
           }
-          const enqueue = async () => {
-            const signature = JSON.stringify(input)
-            if (queueRetry.current?.signature !== signature) queueRetry.current = { signature, id: crypto.randomUUID() }
-            await enqueueAgentRequest({ id: queueRetry.current.id, input })
+          const enqueue = async (requireActiveOnly: boolean) => {
+            queueRetry.current = { signature: retryKey, id: clientRequestId }
+            const receipt = await enqueueAgentRequest({ id: clientRequestId, input, ...(targetRunId ? { targetRunId } : requireActiveOnly ? { requireActiveOnly: true } : {}) })
+            const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
+            if (receipt.targetRunId && receipt.messageId && sent) {
+              useAgentStore.getState().mergeLiveInputs(resolvedSessionId, [{ ...sent.message, id: receipt.messageId, runId: receipt.targetRunId,
+                createdAt: receipt.messageCreatedAt ?? sent.message.createdAt, liveInput: true }])
+            }
             queueRetry.current = null
             await queueQuery.refetch()
             return null
           }
-          if (isRunActive(useAgentStore.getState().phase) || (queueQuery.data?.items.length ?? 0) > 0) return enqueue()
+          const current = useAgentStore.getState()
+          if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(true)
+          if ((queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.
-            if (error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue()
+            if (error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(true)
             throw error
           }
         }
@@ -1320,7 +1316,7 @@ export function AgentPanel({
         if (viewScope.current !== voiceScopeKey && viewSession.current !== ensuredSessionId) return
         useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId)
         const admittedState = useAgentStore.getState()
-        if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId)
+        if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId, 0, result.connectionStopToken)
       } catch (error) {
         const observedState = useAgentStore.getState()
         const observedHistory = ensuredSessionId
@@ -1345,16 +1341,16 @@ export function AgentPanel({
         deliveryErrorRef.current = { clientRequestId, scope: sendScope, sessionId: ensuredSessionId, message: deliveryError }
         setActionError(deliveryError)
         if (error instanceof AgentApiError && ['CREDITS_EXHAUSTED', 'CREDITS_GLOBALLY_PAUSED', 'CREDITS_ACCOUNT_SUSPENDED'].includes(error.code ?? '')) {
-          setQuotaDialogOpen(true)
+          setAdmissionCreditBlock({ scope: sendScope, code: error.code!.toLowerCase() })
+          if (error.code === 'CREDITS_EXHAUSTED') reportExhausted()
+          setActionError(null)
           void refetchCredits()
-        } else if (error instanceof AgentApiError && error.code === 'CREDITS_SETTLEMENT_PENDING') {
-          setQuotaDialogOpen(false)
         }
         // 抛回输入框：发送失败时保留草稿，避免用户输入丢失
         throw error
       }
     },
-    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelSelectionExplicit, modelTier, customModelId, selectedReasoningEffort, refetchCredits, queueQuery, pinnedToBottomRef, windowConfiguration, creditSummaryQuery.data?.archivedModelTiers],
+    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelSelectionExplicit, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, creditSummaryQuery.data?.archivedModelTiers],
   )
 
 
@@ -1363,7 +1359,17 @@ export function AgentPanel({
   const modelCatalog = modelTier === 'custom' ? customModelsQuery : creditSummaryQuery
   const modelReadError = modelPreference.loadError ?? (!modelCatalog.data && modelCatalog.error instanceof Error ? modelCatalog.error.message : null)
   const modelLabelPending = !modelReadError && (sessionResolving || modelPreference.loading || (!modelCatalog.data && modelCatalog.isPending))
-  const combinedError = actionError ?? windowConfiguration.error ?? modelReadError ?? errorMessage
+  const abnormalStop = panelPhase === 'failed' || Boolean(canContinue && errorCode)
+  const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : handleContinue : undefined
+  const retryRunId = runId ?? resumeableRunId
+  const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
+  const personalLimit = creditBlock === 'credits_exhausted'
+  const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
+  const creditAvailableAgain = personalLimit && !exhausted && !creditSummaryQuery.data?.suspended && (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
+  const stoppedMessage = personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
+    : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
+    : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
+    : errorMessage ?? (abnormalStop ? '这次任务没能完成。已经保存的内容还在。' : null)
 
   const handleCopyText = useCallback(async (id: string, text: string) => {
     if (await copyToClipboard(text)) {
@@ -1473,12 +1479,13 @@ export function AgentPanel({
       // 删除/回退后的重拉：不带分页参数走全量，避免已加载的更早轮次被页窗口截掉；
       // 同时清掉分页游标，防止顶部按钮残留过期状态
       const beforeRunId = useAgentStore.getState().runId
-      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId } = await fetchAgentSessionMessages(sessionId)
+      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, interruption } = await fetchAgentSessionMessages(sessionId)
       if (viewSession.current !== sessionId || useAgentStore.getState().runId !== beforeRunId) return
       setOlderPagination(null)
       useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt, undefined, pendingNextPromptRunId)
       useAgentStore.getState().setAuthorEnded(authorEnded ?? null)
       useAgentStore.getState().setRunOutcome(restoredOutcome ?? null)
+      useAgentStore.getState().noteResumeableRun(resumeRunId ?? null, interruption)
     } catch {
       /* 拉取失败保留现有消息 */
     }
@@ -1647,8 +1654,8 @@ export function AgentPanel({
     if (!workConversation.collapsed && node && !pinnedToBottomRef.current) node.scrollTop = lastScrollTopRef.current
   }, [workConversation.collapsed, scrollRef, pinnedToBottomRef, lastScrollTopRef])
   useEffect(() => {
-    if (workConversation.collapsed && (pendingApproval || pendingQuestion || combinedError || quotaDialogOpen)) workConversation.expand()
-  }, [workConversation, pendingApproval, pendingQuestion, combinedError, quotaDialogOpen])
+    if (workConversation.collapsed && (pendingApproval || pendingQuestion || combinedError || stoppedMessage || quotaDialogOpen)) workConversation.expand()
+  }, [workConversation, pendingApproval, pendingQuestion, combinedError, stoppedMessage, quotaDialogOpen])
 
   const floatingFooterRef = useComposerInset(scrollRef, pinnedToBottomRef, lastScrollTopRef, workConversation.collapsed)
 
@@ -1697,22 +1704,6 @@ export function AgentPanel({
             <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{taskTitle?.trim() || '新任务'}</p>
           </div>
         )}
-        {panelPhase !== 'idle' || outcome ? (
-          <span
-            className={cn(
-              'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
-              mobileIntegratedHeader && 'hidden',
-              active
-                ? 'bg-[var(--surface-muted)] text-[var(--text-primary)]'
-                : panelPhase === 'failed'
-                  ? 'bg-rose-50 text-rose-600'
-                  : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]',
-            )}
-          >
-            {replySettling && panelPhase === 'succeeded' ? '回复中'
-              : outcome?.kind === 'delivered_with_limitations' && !active ? '未完成' : phaseLabel[panelPhase] ?? panelPhase}
-          </span>
-        ) : null}
         {mobileIntegratedHeader ? <button
           type="button" onClick={openAgentOperations} aria-label="打开 Agent 操作中心" title="Agent 操作中心"
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] motion-reduce:transition-none"
@@ -1900,7 +1891,7 @@ export function AgentPanel({
                 // continuation context into another author request.
                 if (!shouldRenderAuthorMessage(message)) return null
                 const block = blockByAuthorId.get(message.id)
-                const preparing = !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
+                const preparing = !message.liveInput && !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
                   && (message.delivery?.status === 'sending' || message.requestTiming?.status === 'running' || working && message.runId === runId)
                 const headerActive = preparing || Boolean(active && runId && block?.runIds?.includes(runId))
                 const blockTiming = block ? blockTimings.get(block.firstId) : undefined
@@ -1959,7 +1950,8 @@ export function AgentPanel({
               const showSummary = timing && (blockRunActive || timing.elapsedMs !== null || hasProcess)
               const settling = settlingBlocks.has(block?.firstId)
               const processOpen = !hasProcess || blockRunActive || settling || isBlockExpanded(block, message.runId)
-              const wholeMessageIsProcess = hasProcess && !showSummary && !finalText && !receipt
+              const liveReply = message.id.startsWith('live-reply-')
+              const wholeMessageIsProcess = hasProcess && !showSummary && !finalText && !receipt && !liveReply
               const messageKey = JSON.stringify([novelId, sessionId, voiceScopeKey ?? null, message.id])
               const revealText = textRevealTargets[message.id]
               const authorParts = <AuthorActivityParts
@@ -1975,7 +1967,7 @@ export function AgentPanel({
                 activityMotion={presentation.motion} onVisibleTextSettled={presentation.onVisibleTextSettled}
                 runActive={messageRunActive}
                 processOpen={hasProcess && !wholeMessageIsProcess ? processOpen : undefined}
-                collapseText={hasProcess && !isBlockLast && !wholeMessageIsProcess}
+                collapseText={hasProcess && !isBlockLast && !wholeMessageIsProcess && !liveReply}
                 activityChapters={activityChapters}
                 awaitingApprovalCallId={pendingApproval?.callId}
                 reportVisibility={reportVisibility}
@@ -2060,6 +2052,10 @@ export function AgentPanel({
             showSuggestions={showEmptySuggestions}
           />
         )}
+        {active && runId && runId === reconnectingRunId && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
+        {stoppedMessage && <AgentInterruptionNotice code={errorCode} message={stoppedMessage} at={interruptionAt}
+          identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
+        <AgentCreditLimitNotice open={quotaDialogOpen && personalLimit} summary={creditSummaryQuery.data} />
       </div>
       </div>
 
@@ -2086,25 +2082,10 @@ export function AgentPanel({
         </div>
       ) : null}
 
-      <AgentRunPauseNotice phase={phase} summary={runSummary} />
-
-      {/* 错误提示 */}
       {combinedError ? (
-        <div className="mx-4 mb-2 flex items-start gap-2 rounded-[14px] border border-rose-200 bg-rose-50 px-3 py-2">
-          <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
-          <p className="min-w-0 flex-1 text-xs leading-5 text-rose-600">{combinedError}</p>
-          {modelReadError && combinedError === modelReadError ? <button type="button" onClick={() => { void modelPreference.retryLoad() }} className="shrink-0 text-xs text-rose-600 underline">重试读取</button> : null}
-          <button
-            type="button"
-            onClick={() => {
-              setActionError(null)
-              useAgentStore.getState().clearError()
-            }}
-            className="shrink-0 text-rose-400 transition-colors hover:text-rose-600"
-            aria-label="关闭提示"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+        <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
+          <CircleAlert className="h-4 w-4 shrink-0" /><span className="flex-1">{combinedError}</span>
+          {modelReadError && combinedError === modelReadError ? <button type="button" onClick={() => void modelPreference.retryLoad()}>重试读取</button> : null}
         </div>
       ) : null}
 
@@ -2133,25 +2114,10 @@ export function AgentPanel({
           </span>
         </div>
       ) : null}
-      {showCreditWarning && creditWarning ? (
-        <div className="mx-4 mb-2 border-l-2 border-amber-500 bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--text-secondary)]">
-          <div className="flex items-start gap-3">
-            <p className="min-w-0 flex-1 leading-5">本期 Credits 约剩 {creditWarning}%{creditSummaryQuery.data ? `（${formatCreditAmount(creditSummaryQuery.data.totalRemaining)}）` : ''}，长任务开始前建议先查看用量。</p>
-            <button type="button" onClick={dismissCreditWarning} className="text-[var(--text-tertiary)] hover:text-[var(--text-primary)]" aria-label="关闭额度提醒"><X className="h-3.5 w-3.5" /></button>
-          </div>
-          <button type="button" onClick={() => window.open('/account/usage', '_blank', 'noopener,noreferrer')} className="mt-1 font-medium text-[var(--text-primary)] hover:underline">了解更多</button>
-        </div>
-      ) : null}
-      <CreditQuotaDialog
-        open={quotaDialogOpen}
-        resetsAt={creditSummaryQuery.data?.resetsAt}
-        publicBetaEnabled={creditSummaryQuery.data?.publicBetaEnabled}
-        globallyPaused={errorCode === 'credits_globally_paused' || Boolean(creditSummaryQuery.data?.globallyPaused && creditSummaryQuery.data?.suspended)}
-        onInvite={() => void openInviteDialog()}
-        onClose={() => setQuotaDialogOpen(false)}
-      />
       {workConversation.collapsed ? <WorkConversationRestore onExpand={workConversation.expand} recentMessage={recentConversationText} /> : null}
       <div data-agent-composer className="px-4 pb-[var(--agent-composer-gap,16px)]">
+      <AgentCreditLimitCard open={quotaDialogOpen} summary={creditSummaryQuery.data} referral={referralQuery.data}
+        onInvite={() => void openInviteDialog()} onUnavailable={() => toast.info('套餐计划暂未开放，敬请期待！')} />
       {sessionId ? <AgentQueueTray key={sessionId} items={queueQuery.data?.items ?? []} onAction={async (item, action, prompt) => {
         const result = await actOnAgentQueue(sessionId, item.id, action, item.revision, prompt)
         await queueQuery.refetch()
@@ -2182,7 +2148,7 @@ export function AgentPanel({
           voiceDisabled={voiceDisabled || sessionResolving}
           running={active}
           nextPrompt={nextPrompt?.text}
-          onContinue={canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : handleContinue : undefined}
+          onContinue={abnormalStop ? undefined : retryRun}
           disabled={composerScopePending || modelPreference.loading || Boolean(modelPreference.loadError)}
           draftReadOnly={composerScopePending || (modelPreference.loading && (!voiceScopeKey || sessionResolving))}
           modelLoading={modelLabelPending}
@@ -2315,7 +2281,7 @@ function RollbackImpactPreviewBody({ state }: { state: RollbackPreviewState }) {
   }
   if (state.status === 'error' || !state.preview) {
     return (
-      <p className="mt-4 rounded-[14px] border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs leading-5 text-rose-600">
+      <p className="mt-4 rounded-[14px] border border-[var(--border-subtle)] px-3 py-2.5 text-xs leading-5 text-[var(--text-secondary)]">
         {state.error ?? '影响预览加载失败，回退仍会保护已发布章节。'}
       </p>
     )

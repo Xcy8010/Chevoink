@@ -754,8 +754,8 @@ export async function assertQuestionWritingScope(tx: Prisma.TransactionClient, s
 
 /** Completion is a read of the authorized persisted artifact at its current
  * revision, never a model summary, generated todo, or an unrelated old bridge. */
-export async function readCompletedWritingDelivery(tx: Prisma.TransactionClient, subject: Subject) {
-  return readChapterDelivery(tx, subject, 'auto')
+export async function readCompletedWritingDelivery(tx: Prisma.TransactionClient, subject: Subject, requireReviewClearance = false) {
+  return readChapterDelivery(tx, subject, 'auto', { requireReviewClearance })
 }
 
 /** Presentation only, called AFTER the ordinary completion gate has passed.
@@ -766,14 +766,14 @@ export async function readSavedWritingPresentation(tx: Prisma.TransactionClient,
 
 /** Ordinary completion has already been decided by the loop. Its presentation
  * still needs the current persisted commit, even for a short model summary. */
-export async function readCompletedWritingPresentation(tx: Prisma.TransactionClient, subject: Subject) {
-  return readChapterDelivery(tx, subject, 'completed_wrap_up')
+export async function readCompletedWritingPresentation(tx: Prisma.TransactionClient, subject: Subject, requireReviewClearance = false) {
+  return readChapterDelivery(tx, subject, 'completed_wrap_up', { requireReviewClearance })
 }
 
 /** Local recovery must prove the original request contains only chapter
  * artifacts. The final transaction rechecks this same delivery kind. */
-export async function readRecoveredChapterDelivery(tx: Prisma.TransactionClient, subject: Subject) {
-  return readChapterDelivery(tx, subject, 'recovered_chapter_only')
+export async function readRecoveredChapterDelivery(tx: Prisma.TransactionClient, subject: Subject, requireReviewClearance = false) {
+  return readChapterDelivery(tx, subject, 'recovered_chapter_only', { requireReviewClearance })
 }
 
 export function requiresCompletedWritingPresentation(spec: TaskSpec): boolean {
@@ -1109,7 +1109,7 @@ export function savedChapterPresentationProof(subject: Subject, delivery: NonNul
     chapters: delivery.chapters.map(({ id, title, revision, contentHash }) => ({ id, title, revision, contentHash })), text: delivery.text })
 }
 
-async function readChapterDelivery(tx: Prisma.TransactionClient, subject: Subject, presentationKind: 'auto' | 'completed_saved_only' | 'completed_wrap_up' | 'recovered_chapter_only') {
+async function readChapterDelivery(tx: Prisma.TransactionClient, subject: Subject, presentationKind: 'auto' | 'completed_saved_only' | 'completed_wrap_up' | 'recovered_chapter_only', options?: { eligibleCommits?: Set<string>; requireReviewClearance?: boolean }) {
   await lockNovelActiveScope(tx, subject.novelId)
   const scope = await readWritingScope(tx, subject)
   const originalSpec = taskSpecSchema.safeParse(scope.spec)
@@ -1160,6 +1160,8 @@ async function readChapterDelivery(tx: Prisma.TransactionClient, subject: Subjec
     catch (error) {
       if (!(error instanceof DataAccessError && error.code === 'PLAN_CONTEXT_STALE')) throw error
     }
+    if (committed && readiness?.terminalCommitted && readiness.terminalReview?.deliveryEligible) options?.eligibleCommits?.add(chapter.id)
+    else if (options?.requireReviewClearance) return null
     if (length && (chapter.content.trim().length < Number(length[1]) || chapter.content.trim().length > Number(length[2]))) return null
     // Database finding order has no editorial meaning. Keep every reviewed
     // value while making this completion capture stable across row ordering.
@@ -1181,6 +1183,15 @@ async function readChapterDelivery(tx: Prisma.TransactionClient, subject: Subjec
       : `已保存${chapters.map(chapter => `《${chapter.title}》`).join('、')}。` }
 }
 
+export class WritingDeliveryChanged extends DataAccessError {
+  #current: Awaited<ReturnType<typeof readCompletedWritingDelivery>>
+  constructor(current: Awaited<ReturnType<typeof readCompletedWritingDelivery>>, readonly requireReviewClearance = false) {
+    super(409, 'WRITING_DELIVERY_STALE', '正文在交付前已变化，保留最新正文重新核对。')
+    this.#current = current
+  }
+  get current() { return this.#current }
+}
+
 /** Final persistence must revalidate the exact capture while holding the same
  * manuscript/canonical/current ownership locks, rather than trusting an earlier
  * read that the author may have changed or cancelled. */
@@ -1190,6 +1201,14 @@ export async function assertCompletedWritingDelivery(tx: Prisma.TransactionClien
   const scope = await readWritingScope(tx, subject)
   if (scope.parentRunId && !await tx.agentRun.findFirst({ where: { id: scope.parentRunId, userId: subject.userId, novelId: subject.novelId, status: { in: ['running', 'queued', 'awaiting_approval'] } }, select: { id: true } })) throw new DataAccessError(409, 'WRITING_DELIVERY_STALE', '父任务已停止，子任务不再交付。')
   if (!await tx.agentRun.findFirst({ where: { id: subject.runId, userId: subject.userId, novelId: subject.novelId, status: { in: ['running', 'queued', 'awaiting_approval'] } }, select: { id: true } })) throw new DataAccessError(409, 'WRITING_DELIVERY_STALE', '任务或当前章节交付已变化。')
-  const current = await readChapterDelivery(tx, subject, expected.presentationKind)
-  if (!current || runtimeJson(current).hash !== runtimeJson(expected).hash) throw new DataAccessError(409, 'WRITING_DELIVERY_STALE', '正文在交付前已变化，保留最新正文重新核对。')
+  const eligibleCommits = new Set<string>()
+  const current = await readChapterDelivery(tx, subject, expected.presentationKind, { eligibleCommits })
+  if (!current) throw new WritingDeliveryChanged(null)
+  if (runtimeJson(current).hash !== runtimeJson(expected).hash) {
+    const sameChapters = runtimeJson(current.chapters).hash === runtimeJson(expected.chapters).hash
+    const verifiedAgain = current.chapters.length === expected.chapters.length && current.chapters.every((chapter, index) =>
+      chapter.id === expected.chapters[index].id && eligibleCommits.has(chapter.id))
+    if (!sameChapters && !verifiedAgain) throw new WritingDeliveryChanged(null, true)
+    throw new WritingDeliveryChanged(current)
+  }
 }

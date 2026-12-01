@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Gift } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { formatCreditAmount, formatCreditResetLabel } from '@/features/account/credit-format'
+import { creditMeterColor, formatCreditAmount, formatCreditResetLabel } from '@/features/account/credit-format'
 import { fetchCreditSummary, fetchReferral } from '@/features/account/credits-api'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import Avatar from '@/features/community/components/Avatar'
@@ -65,7 +65,7 @@ export default function StudioMobileAccountCard() {
         ><Gift className="h-4 w-4" />邀请</button>
       </div>
       {betaEnabled ? <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[var(--border-subtle)]">
-        <div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${remainingPercent}%` }} />
+        <div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${remainingPercent}%`, backgroundColor: creditMeterColor(summary?.totalRemaining, summary?.dailyAllowance) }} />
       </div> : null}
       <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-tertiary)]">
         <span className="truncate">{betaEnabled ? '每日' : '基础额度'} {summary ? formatCreditAmount(summary.dailyAllowance) : '—'} Credits{betaEnabled ? ` · ${formatCreditResetLabel(summary?.resetsAt)}` : ''}</span>

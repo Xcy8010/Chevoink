@@ -108,7 +108,8 @@ vi.mock('../../api/lib/agent/continued-review-recovery.js', async importOriginal
   readContinuedReviewDispatchWitness: mocks.continuedDispatch, readContinuedReviewRepairHandoff: mocks.continuedRepair,
 }))
 vi.mock('../../api/lib/agent/quality-format-recovery.js', () => ({ readQualityFormatRecovery: mocks.qualityRecovery }))
-vi.mock('../../api/lib/agent/writing-delivery-limitations.js', () => ({
+vi.mock('../../api/lib/agent/writing-delivery-limitations.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../api/lib/agent/writing-delivery-limitations.js')>()),
   readLimitedWritingDelivery: mocks.limitedDelivery, assertLimitedWritingDelivery: mocks.assertLimitedDelivery,
   limitedReviewDependency: (content: string) => content === '连续性检查',
 }))
@@ -217,6 +218,7 @@ vi.mock('../../api/lib/prisma.js', () => {
   agentSession: { update: vi.fn(async () => ({})), findUnique: vi.fn(async () => null),
     findFirst: vi.fn(async (input: Query) => matches({ id: 'session', userId: 'user', novelId: 'novel' }, input.where) ? { spawnedFromRunId: null, spawnedFromSessionId: null } : null) },
   agentMessage: { upsert: mocks.persist, create: mocks.persist, findUnique: vi.fn(async () => null), findFirst: mocks.original, findMany: vi.fn(async () => []) },
+  agentQueuedRequest: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
   agentRunEvent: {
     findMany: vi.fn(async (input: Query) => {
       const order = input.orderBy as Record<string, 'asc' | 'desc'> | undefined
@@ -609,6 +611,88 @@ it.each(['run', 'other-run'])('keeps a resumed read silent regardless of prior t
   ])
   expect(read.execute).toHaveBeenCalledOnce()
   expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+})
+
+it.each(['during-tool', 'during-closing'])('answers an intervening author question in the original run and continues the saved task: %s', async timing => {
+  const { prisma } = await import('../../api/lib/prisma.js')
+  const { LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE } = await import('../../api/lib/agent/goal-steering-message.js')
+  const queue = vi.mocked(prisma.agentQueuedRequest)
+  const question = '主角在哪里？'
+  const input = { id: 'queued', payload: { sessionId: 'session', novelId: 'novel', mode: 'build', prompt: question } }
+  const announceInput = () => { queue.findMany.mockResolvedValueOnce([input] as never) }
+  const read = tool('chapter_read', async () => {
+    if (timing === 'during-tool') announceInput()
+    return { output: '主角在渡口。' }
+  })
+  const save = tool('plan_save', async () => ({ output: '计划已保存', display: { kind: 'planFile', artifactId: 'one', title: '大纲', content: '下一场过河。' } }), false)
+  mocks.tools = [read, save]
+  const sequence: string[] = []
+  mocks.chat.mockImplementation(async (request: Parameters<typeof chatType>[0]) => {
+    if (sequence.length > 5) return fixtureBudgetExhausted()
+    if (request.messages.some(message => message.content === LIVE_INPUT_REPLY_GUIDANCE)) {
+      expect(JSON.stringify(request.messages)).toContain(question)
+      expect(request.tools).toEqual([])
+      sequence.push('answer')
+      return response('主角在渡口。')
+    }
+    if (request.messages.some(message => message.content === LIVE_INPUT_RESUME_GUIDANCE) && !sequence.includes('save')) {
+      sequence.push('save')
+      return response('', [call('save', save.name, '{}')])
+    }
+    if (!sequence.length) {
+      sequence.push('read')
+      return response('', [call('read', read.name, '{}')])
+    }
+    if (timing === 'during-closing' && !sequence.includes('closing')) {
+      sequence.push('closing')
+      announceInput()
+      queue.findFirst.mockResolvedValueOnce({ id: 'queued' } as never)
+    }
+    return response('下一场安排在河对岸。')
+  })
+  await run('读取这一章，然后整理情节。')
+  expect(sequence).toEqual(timing === 'during-tool' ? ['read', 'answer', 'save'] : ['read', 'closing', 'answer', 'save'])
+  expect(save.execute).toHaveBeenCalledOnce()
+  expect(read.execute).toHaveBeenCalledOnce()
+  expect(events().filter(event => event.type === 'run.started')).toHaveLength(1)
+  expect(events().filter(event => event.type === 'run.finished' || event.type === 'run.paused' || event.type === 'error'))
+    .toEqual([expect.objectContaining({ type: 'run.finished', status: 'succeeded' })])
+  expect(queue.updateMany).toHaveBeenCalledOnce()
+})
+
+it('handles consecutive live questions and ignores an unoffered edit proposed during a reply', async () => {
+  vi.mocked(assembleContext).mockImplementationOnce(async input => ({ messages: [{ role: 'user', content: input.prompt }] }) as Awaited<ReturnType<typeof assembleContext>>)
+  const { prisma } = await import('../../api/lib/prisma.js')
+  const { LIVE_INPUT_REPLY_GUIDANCE } = await import('../../api/lib/agent/goal-steering-message.js')
+  const queue = vi.mocked(prisma.agentQueuedRequest)
+  const inject = (id: string, prompt: string) => queue.findMany.mockResolvedValueOnce([{ id, payload: {
+    sessionId: 'session', novelId: 'novel', mode: 'build', prompt,
+  } }] as never)
+  const read = tool('chapter_read', async () => { inject('one', '角色叫什么？'); return { output: '主角叫小叶。' } })
+  const edit = tool('chapter_edit', async () => ({ output: '不应执行这次修改' }), false)
+  mocks.tools = [read, edit]
+  mocks.chat.mockImplementationOnce(async () => response('', [call('read', read.name, '{}')]))
+    .mockImplementationOnce(async request => {
+      expect(request.tools).toEqual([])
+      inject('two', '她在哪里？')
+      return response('', [call('unoffered-edit', edit.name, '{}')])
+    })
+    .mockImplementationOnce(async request => {
+      expect(request.messages.some((item: { content: unknown }) => item.content === LIVE_INPUT_REPLY_GUIDANCE)).toBe(true)
+      expect(JSON.stringify(request.messages)).toContain('她在哪里？')
+      return response('小叶在码头。')
+    })
+    .mockImplementationOnce(async request => {
+      expect(JSON.stringify(request.messages)).toContain('核对开场')
+      expect(JSON.stringify(request.messages)).toContain('角色叫什么')
+      return response('已核对开场，主角小叶在码头等船。')
+    })
+  await run('核对开场。')
+  expect(read.execute).toHaveBeenCalledOnce()
+  expect(edit.execute).not.toHaveBeenCalled()
+  expect(events().filter(event => event.type === 'run.started')).toHaveLength(1)
+  expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  expect(queue.updateMany).toHaveBeenCalledTimes(2)
 })
 
 it('retains real prose received after a preview when the provider stream is cancelled', async () => {
@@ -1771,6 +1855,21 @@ describe('server assessment fallback in the real execution loop', () => {
     expect(commitEffect(commit)).not.toHaveBeenCalled()
     expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.result', callId: 'invalid-commit', ok: false, summary: '参数校验失败' }))
   })
+  it('continues a legacy chat with a broken clock record and preserves the saved usage', async () => {
+    const prompt = '说明人物动机与读者能知道的信息。'
+    admitCurrentOriginal(prompt)
+    const checkpoint = { version: 2, controlPolicy: 'until_completion', origin: 'system_default', runStartedAt: Date.now() - 1000,
+      activeExecutionMs: 3100, stagnantBatches: 0, resumeCount: 0, compactionCount: 0, maxTurns: 1, tokenBudget: 500,
+      writeProgress: 0, writeBaseline: 0, readProgress: 0, readBaseline: 0, progressSignatures: [] }
+    mocks.update.mockResolvedValueOnce({ taskSpec: mocks.currentOriginal!.taskSpec, startedAt: new Date(Date.now() + 60_000), currentTurn: 2,
+      usage: { promptTokens: 80, completionTokens: 20, totalTokens: 100, checkpoint } })
+    queue(response('这一段先交代人物动机。'))
+    await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c', mode: 'build', prompt, resume: true })
+    expect(mocks.chat, JSON.stringify(events().filter(event => ['error', 'run.finished'].includes(event.type)))).toHaveBeenCalledOnce()
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    expect(mocks.runs.get('run')?.usage).toMatchObject({ promptTokens: 90, completionTokens: 20, totalTokens: 110 })
+    expect(mocks.runs.get('run')?.usage?.checkpoint?.activeExecutionMs).toBeGreaterThanOrEqual(3100)
+  })
   it.each(['quality_analyze', 'continuity_validate'] as const)('persists %s before dispatch and refuses unknown replay after a fresh resume', async name => {
     mocks.reviewReadiness.mockResolvedValue(readiness(name === 'continuity_validate' ? 'stale' : 'complete', 'missing'))
     const critic = tool(name, async () => {
@@ -1892,7 +1991,7 @@ describe('server assessment fallback in the real execution loop', () => {
     expect(mocks.runs.get('run')?.usage).toMatchObject({ checkpoint: { reviewAttempts: expect.arrayContaining(['comp:c:3:quality_analyze', 'comp:c:4:quality_analyze']) } })
     expect((mocks.runs.get('run')?.usage as { checkpoint: unknown }).checkpoint).not.toHaveProperty('pendingReviews')
   })
-  it.each((['cancelled_review_billing_exempt', 'cancelled_review'] as const).flatMap(status =>
+  it.each((['cancelled_review_billing_exempt', 'cancelled_review', 'cancelled_review_usage_recorded'] as const).flatMap(status =>
     (['persisted', 'unavailable', 'already-persisted'] as const).map(journal => ({ status, journal }))))('retires $status with $journal audit without resetting the task budget', async ({ status, journal }) => {
     mocks.reviewReadiness.mockResolvedValue(readiness('missing', 'complete'))
     const critic = tool('continuity_validate', async () => { throw new Error('old aborted check') })
@@ -1902,9 +2001,11 @@ describe('server assessment fallback in the real execution loop', () => {
     const stopped = structuredClone(mocks.runs.get('run')!)
     const original = (stopped.usage as { checkpoint: { tokenBudget: number; maxTurns: number; writeProgress: number; readProgress: number } }).checkpoint
     mocks.update.mockResolvedValueOnce(stopped as never)
+    const known = status === 'cancelled_review_usage_recorded'
     const receipt = { status, sourceRunId: 'run', sourceResultId: 'cancelled-result',
-      sourceReportId: null, sourceStopEventId: 'user-stop', sourceCallId: 'cancelled-check', usageOutcome: 'unknown_preserved' as const,
-      usageIds: ['unknown-exempt-usage'], admissionId: 'author-continue:stop', currentRevision: 3, currentContentHash: 'b'.repeat(64) }
+      sourceReportId: null, sourceStopEventId: 'user-stop', sourceCallId: 'cancelled-check',
+      usageOutcome: known ? 'known_preserved' : 'unknown_preserved',
+      usageIds: [known ? 'recorded-usage' : 'unknown-exempt-usage'], admissionId: 'author-continue:stop', currentRevision: 3, currentContentHash: 'b'.repeat(64) }
     mocks.cancelledReviews.mockResolvedValue([{ callId: 'cancelled-check', compilationId: 'comp', chapterId: 'c', revision: 3,
       toolName: 'continuity_validate', retirement: receipt, persisted: journal === 'already-persisted' }])
     mocks.chat.mockReset().mockResolvedValue(response('检查尚未完成，正文保留。'))
@@ -3704,6 +3805,25 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(events().filter(e => e.type === 'tool.result' && e.failureCode === 'TOOL_ARGUMENTS_INCOMPLETE')).toHaveLength(3)
     expect(events().at(-1)).toMatchObject({ type: 'run.paused' })
   })
+  it.each(['plan_save', 'chapter_append'])('automatically finishes %s when shorter sections still hit the output limit three times', async name => {
+    const paragraphs = ['原先已保存的一段。']
+    const append = tool(name, async (_ctx, value) => {
+      paragraphs.push((value as { content: string }).content)
+      return { output: '本段已保存' }
+    }, false)
+    mocks.tools = [append]
+    const cutoff = (id: string, chars: number) => response('', [
+      { ...call(id, name, '{"content":"' + '段'.repeat(chars)), incomplete: true },
+    ])
+    const section = (id: string, content: string) => response('', [call(id, name, JSON.stringify(
+      name === 'plan_save' ? { planId: 'p', mode: 'append', content } : { chapterId: 'c', content }))])
+    queue(cutoff('long', 2000), cutoff('shorter', 1200), cutoff('shortest', 700),
+      section('one', '第一段。'), section('two', '第二段。'), response('两段已保存。'))
+    await run('追加这两个段落。')
+    expect(paragraphs).toEqual(['原先已保存的一段。', '第一段。', '第二段。'])
+    expect(events().some(event => event.type === 'run.paused')).toBe(false)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
   it.each([false, true])('re-enters an exhausted saved write window only with a verified author Continue: %s', async author => {
     const checkpoint = { version: 2, controlPolicy: 'until_completion', origin: 'system_default', runStartedAt: Date.now() - 1000,
       activeExecutionMs: 100, stagnantBatches: 3, resumeCount: 0, compactionCount: 0, maxTurns: 50, tokenBudget: 16000,
@@ -4684,7 +4804,7 @@ describe('ordinary chapter summary presentation', () => {
       savedChapters.mockResolvedValue([])
     }
   })
-  it.each(['current', 'stale-summary', 'revision-race', 'report-race', 'missing-commit', 'recovered-current', 'recovered-revision-race', 'recovered-report-race'] as const)('binds summary and replay to current committed proof: %s', async scenario => {
+  it.each(['current', 'stale-summary', 'revision-race', 'report-race', 'missing-commit', 'recovered-current', 'recovered-revision-race', 'recovered-report-race', 'recovered-withdrawn'] as const)('binds summary and replay to current committed proof: %s', async scenario => {
     const recovering = scenario.startsWith('recovered-')
     const caseKind = scenario.replace(/^recovered-/u, '')
     mocks.realWritingCompletion = true
@@ -4713,13 +4833,14 @@ describe('ordinary chapter summary presentation', () => {
     let changed = false
     query.mockImplementation(async (...args) => {
       const sql = (args[0] as TemplateStringsArray).join('?')
-      if (['revision-race', 'report-race'].includes(caseKind) && !changed && mocks.chat.mock.calls.length
+      if (['revision-race', 'report-race', 'withdrawn'].includes(caseKind) && !changed && mocks.chat.mock.calls.length
         && mocks.terminalCommitting && sql.includes('FROM agent_runs') && sql.includes('FOR UPDATE')) {
         changed = true
         if (caseKind === 'revision-race') {
           chapter.revision += 1
           chapter.content += '作者在交付时补了一句。'
-        } else mocks.reviewReadiness.mockResolvedValue({ ...readiness('complete', 'complete', chapter.revision), qualityReportId: 'replacement-report' })
+        } else mocks.reviewReadiness.mockResolvedValue({ ...readiness('complete', 'complete', chapter.revision), qualityReportId: 'replacement-report',
+          terminalCommitted: true, terminalReview: { state: 'unverified', currentResultVerified: true, deliveryEligible: caseKind !== 'withdrawn', unresolved: [] } })
       }
       return previousQuery!(...args)
     })
@@ -4744,6 +4865,7 @@ describe('ordinary chapter summary presentation', () => {
       input.onChunk?.({ type: 'text-delta', delta: summary.slice(12) })
       return response(summary)
     })
+    if (caseKind === 'withdrawn') mocks.chat.mockResolvedValueOnce(response('上一版检查完成了。'))
     try {
       const capture = await prisma.$transaction(tx => readCompletedWritingPresentation(tx, { userId: 'user', novelId: 'novel', runId: 'run' }))
       const displayed = capture ? completedWritingPresentationText(capture, summary) : null
@@ -4752,7 +4874,22 @@ describe('ordinary chapter summary presentation', () => {
       expect(await prisma.$transaction(tx => readWritingPresentation(tx, { userId: 'user', novelId: 'novel', runId: 'run' }, [{ chapterId: 'c', orderIndex: 1 }]))).toMatchObject({ mode: 'saved_only' })
       const { readWritingScope } = await import('../../api/lib/agent/writing-scope.js')
       expect(await prisma.$transaction(tx => readWritingScope(tx, { userId: 'user', novelId: 'novel', runId: 'run' }))).toMatchObject({ writing: { kind: 'bounded', targets: [{ chapterId: 'c', orderIndex: 1 }] } })
-      if (['revision-race', 'report-race', 'missing-commit'].includes(caseKind)) {
+      if (caseKind === 'report-race') {
+        expect(changed).toBe(true)
+        expect(mocks.chat).toHaveBeenCalledOnce()
+        expect(events().filter(event => ['error', 'run.paused', 'run.finished'].includes(event.type)))
+          .toEqual([expect.objectContaining({ type: 'run.finished', status: 'succeeded' })])
+        expect(events().filter(event => event.type === 'text.final')).toEqual([
+          expect.objectContaining({ text: '已完成第1章《十五块的碗》。' }),
+        ])
+        return
+      }
+      if (['revision-race', 'missing-commit', 'withdrawn'].includes(caseKind)) {
+        if (caseKind === 'revision-race') {
+          expect(mocks.chat.mock.calls.length).toBeGreaterThan(1)
+          expect(chapter.content).toContain('作者在交付时补了一句。')
+          expect(events()).not.toContainEqual(expect.objectContaining({ type: 'run.paused' }))
+        }
         expect(changed).toBe(caseKind !== 'missing-commit')
         expect(events()).not.toContainEqual(expect.objectContaining({ type: 'run.finished', status: 'succeeded' }))
         expect(mocks.runs.get('run')?.status).not.toBe('completed')
@@ -5702,6 +5839,172 @@ describe('P0 rejected edits and unchanged chapter rereads', () => {
 
 
 describe('confirmed review request failures', () => {
+  it.each(['missing', 'late-writing', 'late-review-only'] as const)('rechecks the required original after an independent count: %s', async scenario => {
+    const prompt = scenario === 'late-review-only' ? '必须复查本章质量，再说明检查结果。' : '请续写渡口的情节。必须复查后才交付。'
+    const spec = buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt })
+    mocks.currentOriginal = { prompt, taskSpec: { ...spec, intent: scenario === 'late-review-only' ? 'review' : 'write' } }
+    const pending = { callId: 'required', toolName: 'quality_analyze', chapterId: 'c', revision: 3, compilationId: 'comp' }
+    mocks.chapters[0].revision = 3
+    mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'missing'))
+    const critic = tool('quality_analyze', async () => {
+      Object.assign(beginTextRequest('required-critic').record, { status: 'unknown', billingKnown: false })
+      return { output: '原检查已登记。' }
+    })
+    const count = tool('chapter_list_summaries', async () => {
+      if (scenario !== 'missing') {
+        mocks.completedRequests.mockResolvedValue([pending])
+        mocks.committedChapter.mockResolvedValue(true)
+      }
+      return { output: '《渡口》已保存 316 字。' }
+    })
+    mocks.tools = [critic, count]
+    queue(response('', [call('required', critic.name, '{"chapterId":"c"}'), call('count', count.name, '{}')]), response('原检查已返回。'))
+    await run(prompt)
+    expect(critic.execute).toHaveBeenCalledOnce()
+    expect(count.execute).toHaveBeenCalledOnce()
+    expect(mocks.completedRequests).toHaveBeenLastCalledWith(expect.anything(), { userId: 'user', novelId: 'novel', runId: 'run' }, [pending], ['required-critic'])
+    if (scenario !== 'missing') {
+      expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews).toBeUndefined()
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+      expect(events().some(event => event.type === 'run.paused')).toBe(false)
+      return
+    }
+    expect(mocks.chat).toHaveBeenCalledOnce()
+    expect(events().at(-1)).toMatchObject({ type: 'run.paused', reason: 'review_retry_decision' })
+    expect(mocks.runs.get('run')?.outputSummary).toContain('重新发起检查可能产生费用')
+    expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews).toMatchObject([{ callId: 'required' }])
+  })
+  it.each(['missing', 'returned-at-finalization'] as const)('delivers the saved chapter after an independent word count: %s', async scenario => {
+    const prompt = '请读一下开场，再续写两人在渡口相遇的情节'
+    const pending = { compilationId: 'comp', chapterId: 'c', revision: 3, toolName: 'quality_analyze', callId: 'critic' }
+    const text = '已保存《渡口》。\n\n质量检查未返回。'
+    const proof = { version: 3, targetRunId: 'run', sourceRunId: 'run', taskId: 'task', calls: [{ ...pending, sourceId: 'event-2' }],
+      chapters: [{ id: 'c', title: '渡口', revision: 3, contentHash: 'a'.repeat(64) }], text,
+      outcome: { kind: 'delivered_with_limitations', summary: '质量检查未返回。' } }
+    mocks.limitedDelivery.mockResolvedValue(proof)
+    if (scenario === 'returned-at-finalization') mocks.assertLimitedDelivery.mockImplementationOnce(async () => {
+      mocks.completedRequests.mockResolvedValue([pending])
+      mocks.committedChapter.mockResolvedValue(true)
+      throw new DataAccessError(409, 'WRITING_DELIVERY_STALE', '原检查结果已返回')
+    })
+    mocks.chapters[0].revision = 3
+    mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'missing'))
+    const critic = tool('quality_analyze', async () => {
+      Object.assign(beginTextRequest('uncertain-fee').record, { status: 'unknown', billingKnown: false })
+      throw new Error('synthetic missing result')
+    })
+    const count = tool('chapter_list_summaries', async () => ({ output: '《渡口》已保存 316 字。' }))
+    mocks.tools = [critic, count]
+    queue(response('', [call('critic', critic.name, '{"chapterId":"c"}'), call('count', count.name, '{}')]), response('已保存。'))
+    await run(prompt)
+    expect(critic.execute).toHaveBeenCalledOnce()
+    expect(count.execute).toHaveBeenCalledOnce()
+    expect(mocks.assertLimitedDelivery).toHaveBeenCalledWith(expect.anything(), expect.anything(), proof)
+    if (scenario === 'returned-at-finalization') {
+      expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews).toBeUndefined()
+      expect(events()).not.toContainEqual(expect.objectContaining({ type: 'text.final', text }))
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+      expect(events().at(-1)).not.toHaveProperty('outcome')
+      return
+    }
+    expect(mocks.chat).toHaveBeenCalledOnce()
+    expect(events()).toContainEqual(expect.objectContaining({ type: 'text.final', text }))
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded', outcome: proof.outcome })
+    expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews).toEqual([pending])
+  })
+  it('preserves the interrupted review identity when the author stops after billing and before report save', async () => {
+    mocks.chapters[0].revision = 3
+    mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'missing'))
+    const critic = tool('quality_analyze', async () => {
+      Object.assign(beginTextRequest('paid-before-stop').record, { status: 'terminal', billingKnown: true })
+      const active = (await import('../../api/lib/agent/active-runs.js')).getActiveRun('run')!
+      active.controller.abort()
+      active.controller.signal.throwIfAborted()
+      return { output: '未保存' }
+    })
+    mocks.tools = [critic]
+    queue(response('', [call('stopped-before-report', critic.name, '{"chapterId":"c","compilationId":"comp"}')]))
+    await run('回读本章末段')
+    expect(critic.execute).toHaveBeenCalledOnce()
+    expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews).toMatchObject([{ callId: 'stopped-before-report' }])
+    expect(events().at(-1)).toMatchObject({ type: 'run.paused', reason: 'user_stop' })
+  })
+
+  it.each(['ready', 'late', 'missing', 'stop', 'owner-replaced'] as const)('checks a live successful report against its committed receipt before pausing: %s', async scenario => {
+    mocks.chapters[0].revision = 3
+    mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'complete'))
+    const pending = { callId: 'late', toolName: 'quality_analyze' as const, chapterId: 'c', revision: 3, compilationId: 'comp' }
+    const available = scenario === 'ready' || scenario === 'late'
+    mocks.completedRequests.mockResolvedValue(available ? [pending] : [])
+    if (scenario === 'late') mocks.completedRequests.mockResolvedValueOnce([])
+    if (scenario === 'owner-replaced') mocks.completedRequests.mockImplementationOnce(async () => {
+      const owner = mocks.runEvents.find(event => event.type === 'run.started')!
+      mocks.runEvents.push({ ...owner, seq: 100, payload: { ...owner.payload, seq: 100 } })
+      return []
+    })
+    if (scenario === 'stop') mocks.completedRequests.mockImplementationOnce(async () => {
+      const active = (await import('../../api/lib/agent/active-runs.js')).getActiveRun('run')!
+      setTimeout(() => active.controller.abort(), 10)
+      return []
+    })
+    const critic = tool('quality_analyze', async () => {
+      Object.assign(beginTextRequest('late-usage').record, { status: 'unknown', billingKnown: false })
+      return { output: '报告已另行保存。' }
+    })
+    const reader = tool('chapter_read', async () => ({ output: '已回读正文。' }))
+    mocks.tools = [critic, reader]
+    queue(response('', [call('late', critic.name, '{"chapterId":"c","compilationId":"comp"}')]),
+      response('', [call('next', reader.name, '{"chapterId":"c"}')]), response('已回读本章末段。'))
+    await run('回读本章末段')
+    expect(mocks.completedRequests).toHaveBeenCalledWith(expect.anything(), { userId: 'user', novelId: 'novel', runId: 'run' }, [pending], ['late-usage'])
+    expect(mocks.completedRequests).toHaveBeenCalledTimes(scenario === 'late' ? 2 : scenario === 'missing' ? 4 : 1)
+    expect(critic.execute).toHaveBeenCalledOnce()
+    expect(reader.execute).toHaveBeenCalledTimes(available ? 1 : 0)
+    if (scenario === 'owner-replaced') {
+      expect(mocks.runs.get('run')).toMatchObject({ status: 'running' })
+      expect(events().some(event => event.type === 'run.paused' || event.type === 'run.finished')).toBe(false)
+      return
+    }
+    expect(events().at(-1)).toMatchObject(available ? { type: 'run.finished', status: 'succeeded' } : { type: 'run.paused', reason: scenario === 'stop' ? 'user_stop' : 'review_receipt_pending' })
+  })
+
+  it('does not wait for a reviewer receipt after a local exception before the reviewer starts', async () => {
+    const critic = tool('quality_analyze', async () => ({ output: '未执行' }))
+    const outcome = await handleToolCall(call('review-preflight', critic.name), [critic], context(), { emit: mocks.emit }, 'message', 'run',
+      undefined, async () => { throw new Error('local preflight failed') })
+    expect(critic.execute).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ failureCode: 'UNEXPECTED_TOOL_ERROR', unresolvedTextRequest: false, part: { status: 'failed' } })
+  })
+
+  it.each(['terminal', 'unknown', 'untraced'] as const)('continues a live task after a local critic exception only when the request has finished: %s', async state => {
+    mocks.chapters[0].revision = 3
+    mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'missing'))
+    const critic = tool('quality_analyze', async () => {
+      if (state !== 'untraced') Object.assign(beginTextRequest('critic-usage').record, { status: state, billingKnown: state === 'terminal' })
+      throw new Error('synthetic local report processing failure')
+    })
+    const reader = tool('chapter_read', async () => ({ output: '已回读本章末段。' }))
+    mocks.tools = [critic, reader]
+    queue(response('', [call('critic', critic.name, '{"chapterId":"c","compilationId":"comp"}')]),
+      response('', [call('retry-same-critic', critic.name, '{"chapterId":"c"}'), call('read-next', reader.name, '{"chapterId":"c"}')]),
+      response('已回读本章末段，末句照应了开头。'))
+    await run('回读当前章节末段，说明它与开头的呼应')
+    expect(critic.execute).toHaveBeenCalledOnce()
+    const result = events().find(event => event.type === 'tool.result' && event.callId === 'critic')
+    expect(result).toMatchObject({ ok: false, failureCode: 'UNEXPECTED_TOOL_ERROR' })
+    if (state === 'terminal') {
+      expect(result).toMatchObject({ reviewRequestFinished: { chapterId: 'c', revision: 3, usageIds: ['critic-usage'] } })
+      expect(reader.execute).toHaveBeenCalledOnce()
+      expect(mocks.runs.get('run')?.usage.checkpoint.reviewAttempts).toContain('local-result-unavailable:quality_analyze:c:3')
+      expect(events().some(event => event.type === 'tool.call' && event.callId === 'retry-same-critic')).toBe(false)
+      expect(events().some(event => event.type === 'run.paused' || event.type === 'error')).toBe(false)
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    } else {
+      expect(reader.execute).not.toHaveBeenCalled()
+      expect(events().at(-1)).toMatchObject({ type: 'run.paused', reason: 'review_receipt_pending' })
+    }
+  })
+
   it('keeps a known failed automatic continuity repair local and executes the authorized writer in the same batch', async () => {
     mocks.chapters[0].revision = 3
     mocks.reviewReadiness.mockResolvedValue(readiness('complete', 'complete'))
@@ -6736,6 +7039,9 @@ it.each(['paid', 'cache', 'cache-unknown'] as const)('feeds a real successful ha
   const pending = { callId: scenario === 'paid' ? 'paid-source' : 'cache-check', toolName: 'quality_analyze' as const, chapterId: 'c', compilationId: 'comp', revision: 3 }
   try {
     expect(await actualReader.readCompletedReviewRequestRecovery(db as never, context(), [pending])).toEqual(scenario === 'cache-unknown' ? [] : [pending])
+    const observed = scenario === 'paid' ? ['actual-quality-usage'] : []
+    expect(await actualReader.readCompletedReviewRequestRecovery(db as never, context(), [pending], observed)).toEqual(scenario === 'cache-unknown' ? [] : [pending])
+    expect(await actualReader.readCompletedReviewRequestRecovery(db as never, context(), [pending], [...observed, 'unmatched-nested-request'])).toEqual([])
   } finally { spies.forEach(spy => spy.mockRestore()) }
 })
 it('does not add a length reminder or compact when normal requests exceed the old warning level', async () => {
