@@ -17,8 +17,8 @@ export function fetchCreditUsage({ signal }: { signal?: AbortSignal } = {}): Pro
   return requestJson<CreditUsagePayload>('/api/credits/usage?take=150', { signal })
 }
 
-export function fetchCreditActivity(): Promise<CreditActivityPayload> {
-  return requestJson<CreditActivityPayload>('/api/credits/activity')
+export function fetchCreditActivity({ signal }: { signal?: AbortSignal } = {}): Promise<CreditActivityPayload> {
+  return requestJson<CreditActivityPayload>('/api/credits/activity', { signal })
 }
 
 export function fetchTaskCreditUsage(runId: string, cursor?: string): Promise<TaskCreditUsagePayload> {

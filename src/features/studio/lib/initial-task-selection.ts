@@ -13,6 +13,7 @@ export function consumeSessionDeepLink(params: URLSearchParams, requestedId: str
   if (!requestedId || params.get('session') !== requestedId) return params
   const next = new URLSearchParams(params)
   next.delete('session')
+  next.delete('guestDraft')
   return next
 }
 

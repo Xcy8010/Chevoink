@@ -1,35 +1,23 @@
-import { useState, useEffect } from 'react';
+import { useSyncExternalStore } from 'react'
+import { useShellStore } from '@/store/useShellStore'
 
-type Theme = 'light' | 'dark';
+const systemQuery = '(prefers-color-scheme: dark)'
+const systemIsDark = () => Boolean(window.matchMedia?.(systemQuery).matches)
+const light = () => false
+const noSubscription = () => () => {}
+
+function watchSystemTheme(update: () => void) {
+  const media = window.matchMedia?.(systemQuery)
+  media?.addEventListener?.('change', update)
+  return () => media?.removeEventListener?.('change', update)
+}
 
 export function useTheme() {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const savedTheme = localStorage.getItem('theme') as Theme;
-    if (savedTheme) {
-      return savedTheme;
-    }
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  });
-
-  useEffect(() => {
-    document.documentElement.classList.remove('light', 'dark');
-    document.documentElement.classList.add(theme);
-    localStorage.setItem('theme', theme);
-    // 同步浏览器状态栏/地址栏颜色为当前主题背景色，避免顶部露出深色系统条
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      const appBg = getComputedStyle(document.documentElement).getPropertyValue('--app-bg').trim();
-      if (appBg) meta.setAttribute('content', appBg);
-    }
-  }, [theme]);
-
-  const toggleTheme = () => {
-    setTheme(prevTheme => prevTheme === 'light' ? 'dark' : 'light');
-  };
-
-  return {
-    theme,
-    toggleTheme,
-    isDark: theme === 'dark'
-  };
-} 
+  const preference = useShellStore(state => state.theme)
+  const systemDark = useSyncExternalStore(
+    preference === 'system' ? watchSystemTheme : noSubscription,
+    preference === 'system' ? systemIsDark : light,
+    light,
+  )
+  return preference === 'system' ? (systemDark ? 'dark' : 'light') : preference
+}

@@ -1,7 +1,9 @@
 import { z } from 'zod'
+import { tokenPriceSchema } from '../billing/token-price.js'
 import { COMPATIBILITY_TOKEN_LIMIT, untilCompletionControl } from './execution-control.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
+import { SEMANTIC_ACTION } from './runtime-semantic-cursor.js'
 
 const integer = z.number().int().nonnegative().max(2147483647)
 const policyFields = {
@@ -30,6 +32,19 @@ export function createTaskBudgetPolicy(tokenBudget?: number) {
   return { ...runtimeJson({ version: 3, controlPolicy: 'until_completion', compatibilityTokenLimit: COMPATIBILITY_TOKEN_LIMIT }), initialTokens: COMPATIBILITY_TOKEN_LIMIT }
 }
 
+/** Keep the original unknown receipt. Only a zero-Credits, uncapped owner
+ * request can continue independently of its optional, read-only summary. */
+async function isIndependentSummary(tx: RuntimeTx, operationId: string) {
+  const op = await tx.agentOperation.findUniqueOrThrow({ where: { id: operationId } })
+  if (!op.inputSnapshot || runtimeJson(op.inputSnapshot).hash !== op.inputHash || op.parentOperationId || op.kind !== 'provider') return false
+  const frozen = z.object({ input: z.object({ billing: tokenPriceSchema }) }).safeParse(op.inputSnapshot)
+  if (!frozen.success || frozen.data.input.billing.modelTier !== 'custom' || frozen.data.input.billing.multiplierBps !== 0) return false
+  const owner = await tx.agentRun.findUnique({ where: { id: op.originRunId }, select: { modelTier: true, startRequest: true } })
+  const request = owner?.startRequest
+  if (owner?.modelTier !== 'custom' || !request || typeof request !== 'object' || Array.isArray(request) || request.tokenBudget !== undefined) return false
+  return !await tx.agentGoalExecution.findUnique({ where: { runId: op.originRunId }, select: { id: true } })
+}
+
 /** Caller holds the task-root lock. Sums each attempt's latest observation once across all runs. */
 export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: string) {
   const budget = await tx.agentTaskBudget.findUnique({ where: { taskRootId }, include: { taskRoot: { select: { createdAt: true, novelId: true } } } })
@@ -56,12 +71,13 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
     runtimeError('RUNTIME_BUDGET_INVALID', '预算状态与原合同不一致，不能按新预算继续。')
   }
   const totals = { used: 0n, unresolved: 0n, attempts: 0n }
+  const pendingOptionalSummaries: Array<{ attemptId: string; operationId: string }> = []
   let cursor: string | undefined
   for (;;) {
     const rows = await tx.agentProviderAttempt.findMany({
       where: { operation: { taskRootId }, dispatchedAt: { not: null } }, orderBy: { id: 'asc' }, take: 500,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      select: { id: true, status: true, usageReceipt: true },
+      select: { id: true, status: true, usageReceipt: true, operation: { select: { id: true, action: true } } },
     })
     for (const row of rows) {
       totals.attempts += 1n
@@ -73,7 +89,13 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
         totals.used += BigInt(usage.promptTokens ?? 0) + BigInt(usage.completionTokens ?? 0)
       }
       if (!usage || usage.source !== 'reported' || usage.promptTokens === null || usage.completionTokens === null
-        || !['succeeded', 'failed', 'cancelled'].includes(row.status)) totals.unresolved += 1n
+        || !['succeeded', 'failed', 'cancelled'].includes(row.status)) {
+        totals.unresolved += 1n
+        if (policy.version === 3 && row.operation.action === SEMANTIC_ACTION && ['failed', 'unknown', 'succeeded'].includes(row.status)
+          && await isIndependentSummary(tx, row.operation.id)) {
+          pendingOptionalSummaries.push({ attemptId: row.id, operationId: row.operation.id })
+        }
+      }
     }
     if (rows.length < 500) break
     cursor = rows[rows.length - 1].id
@@ -101,7 +123,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
     if (await tx.agentProviderAttempt.count({ where: { operation: { taskRootId: childRootId }, status: 'unknown' } })) totals.unresolved += 1n
     if (!['queued', 'running'].includes(grant.childRun.status) && !released && child.unresolvedAttempts > 0n) totals.unresolved += child.unresolvedAttempts
   }
-  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, attempts: totals.attempts,
+  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, pendingOptionalSummaries, attempts: totals.attempts,
     control: untilCompletionControl(policy.version === 3 ? 'system_default' : 'unknown_legacy'), deadlineExceeded: false }
 }
 
@@ -117,5 +139,5 @@ export async function assertProviderBudget(tx: RuntimeTx, taskRootId: string): P
     const aggregate = await readTaskBudgetInTransaction(tx, incoming.parentRootId)
     if (aggregate.unresolvedAttempts > 0n) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '父子任务仍有未确认的调用或用量，不能继续派发。')
   }
-  if (state.unresolvedAttempts > 0n) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
+  if (state.unresolvedAttempts > BigInt(incoming ? 0 : state.pendingOptionalSummaries.length)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
 }

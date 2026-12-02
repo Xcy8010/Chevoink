@@ -43,11 +43,14 @@ const legacyReviewRuntime: NonNullable<ToolContext['modelRuntime']> = { tier: 's
   reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null }
 
 describe.runIf(available)('durable continuity actual tool chain', () => {
-  it.each(['terminal-contract4', 'terminal-contract4-repair', 'terminal-chain-reassessment', 'terminal-reassessment', 'source-authority-reassessment', 'relocated', 'old5-relocated', 'old6-relocated', 'old7-relocated', 'wrapped-report', 'full-report', 'success', 'chapter-only', 'repair', 'warnings', 'fused-repair', 'format', 'truncated', 'format-retry', 'unknown', 'stale-chapter', 'stale-compiler', 'rollback-resume', 'late-resume', 'protected', 'missing', 'long', 'repair-stale', 'stale-source', 'source-text', 'approval-denied', 'history-over-three', 'single-quotes', 'single-quotes-stale', 'single-quotes-source', 'single-quotes-swapped', 'unavailable-write-recheck'] as const)('%s preserves paid results and atomic business effects', async scenario => {
+  it.each(['terminal-contract4', 'terminal-contract4-repair', 'terminal-chain-reassessment', 'terminal-reassessment', 'source-authority-reassessment', 'relocated', 'old5-relocated', 'old6-relocated', 'old7-relocated', 'wrapped-report', 'full-report', 'success', 'chapter-only', 'repair', 'warnings', 'fused-repair', 'format', 'truncated', 'format-retry', 'unknown', 'stale-chapter', 'stale-compiler', 'rollback-resume', 'late-resume', 'late-while-resuming', 'protected', 'missing', 'long', 'repair-stale', 'stale-source', 'source-text', 'approval-denied', 'history-over-three', 'single-quotes', 'single-quotes-stale', 'single-quotes-source', 'single-quotes-swapped', 'unavailable-write-recheck'] as const)('%s preserves paid results and atomic business effects', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await fixture(async f => {
       let lease = await claim(f)
       await prisma.agentRun.update({ where: { id: f.runId }, data: { status: 'running' } })
+      const lateResume = scenario === 'late-while-resuming'
+      const enteredTransport = Promise.withResolvers<void>()
+      const releaseTransport = Promise.withResolvers<void>()
       const relocated = ['relocated', 'old5-relocated', 'old6-relocated', 'old7-relocated'].includes(scenario)
       const repairing = ['repair', 'warnings', 'fused-repair', 'format-retry', 'rollback-resume', 'repair-stale'].includes(scenario)
       const correcting = ['source-authority-reassessment', 'terminal-reassessment', 'terminal-chain-reassessment', 'terminal-contract4-repair'].includes(scenario)
@@ -69,7 +72,7 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
       if (scenario === 'history-over-three') await prisma.storyCompilation.update({ where: { id: compilationId }, data: { validation: { checkRounds: 9 } } })
       const history = relocated ? await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'continuityReview', title: '冻结旧定位记录',
         content: JSON.stringify({ parser: scenario, segmentId: 'c5', quote: '唯一引用。' }), metadata: { parser: scenario } } }) : null
-      const tools = [chapterBridgeGetTool, continuityValidateTool, ...(scenario === 'unavailable-write-recheck' ? [chapterReadTool, chapterWriteTool] : [])]
+      const tools = [chapterBridgeGetTool, continuityValidateTool, ...(scenario === 'unavailable-write-recheck' || lateResume ? [chapterReadTool, chapterWriteTool] : [])]
       const checkArgs = scenario === 'chapter-only' ? { chapterId: f.chapterId } : { compilationId }
       const calls = [{ id: 'bridge', name: 'chapter_bridge_get', arguments: JSON.stringify({ compilationId }) },
         { id: 'check', name: 'continuity_validate', arguments: JSON.stringify(checkArgs) }]
@@ -79,6 +82,9 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
         { id: 'write-current', name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '新文，门已经锁好。' }) },
         { id: 'bridge-current', name: 'chapter_bridge_get', arguments: JSON.stringify({ compilationId }) },
         { id: 'check-current', name: 'continuity_validate', arguments: JSON.stringify(checkArgs) })
+      if (lateResume) calls.push(
+        { id: 'read-after-retry', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+        { id: 'write-after-retry', name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '续跑写入并保存的正文。' }) })
       if (scenario === 'missing') calls.shift()
       const configuration = { version: 1 as const, mode: 'build' as const, agentType: 'orchestrator' as const,
         creativeFreedom: repairing || scenario === 'protected' ? 'balanced' as const : 'stable' as const, qualityMode: 'premium' as const,
@@ -113,10 +119,10 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
         const repair = system.includes('只替换列出的本章原文片段'), correction = system.startsWith('只为原意见'), format = system.includes('只纠正这份原回复')
         if (!repair && !correction && !format) {
           const input = JSON.parse(body.messages[1].content)
-          expect(input).toMatchObject({ currentChapter: f.chapterId, sources: expect.arrayContaining([expect.objectContaining({ source: 'current', content: requests > 2 ? '新文，门已经锁好。' : before })]) })
+          const sourceText = (rows: Array<[string, string]>) => rows.map(([, text]) => text).join('')
+          expect(sourceText(input.本章)).toBe(requests > 2 ? '新文，门已经锁好。' : before)
           expect(input).not.toHaveProperty('terminalCandidate')
-          if (previous) expect(input.sources).toContainEqual(expect.objectContaining({ source: 'previous', chapterId: previous.id, content: '前文' }))
-          if (scenario === 'long') expect(input.sources[0].content).toBe(before)
+          if (previous) expect(input.前文.map(sourceText)).toContain('前文')
         }
         if (scenario === 'unknown') throw new Error('fixture unknown critic')
         if (scenario === 'stale-chapter' || scenario === 'repair-stale' && repair)
@@ -124,6 +130,11 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
         if (scenario === 'stale-source') await prisma.chapter.update({ where: { id: previous!.id }, data: { content: '新的前文', revision: { increment: 1 } } })
         if (scenario === 'stale-compiler') await prisma.storyCompilation.update({ where: { id: compilationId }, data: { preparedContext: { changed: true } } })
         if (scenario === 'late-resume' && requests === 1) await pauseDurableTask(f.userId, lease.runId)
+        if (lateResume && requests === 1) {
+          enteredTransport.resolve()
+          await releaseTransport.promise
+          expect(init.signal?.aborted).toBe(false)
+        }
         let content: string
         if (repair) content = scenario === 'format-retry' ? 'broken repair JSON' : JSON.stringify({ patches: [{ findingId: '0', replacement: '新文，门已经锁好。' }], retainedFindings: [] })
         else if (correction) { corrections++; content = JSON.stringify({ corrections: correcting ? [{ index: 0, evidence: [{ sourceId: currentId }] }] : [] }) }
@@ -167,6 +178,35 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
         lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'continuity-resume')
         runtime.mockRejectedValue(new Error('Must replay without resolving current model configuration'))
       }
+      if (lateResume) {
+        const owner = new AbortController()
+        const stop = new Error('fixture author stopped')
+        try {
+          const first = expect(executeDurableToolStep(lease, owner.signal)).rejects.toBe(stop)
+          await enteredTransport.promise
+          await pauseDurableTask(f.userId, lease.runId)
+          owner.abort(stop)
+          await first
+          const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'run.paused' } })
+          const admission = { userId: f.userId, runId: lease.runId, pauseEventId: pause.id }
+          const resumed = await resumeDurableTask(admission)
+          expect((await resumeDurableTask(admission)).run.id).toBe(resumed.run.id)
+          lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'late-receipt-owner')
+          const next = step()
+          releaseTransport.resolve()
+          expect(await next).toMatchObject({ kind: 'tool', result: { reviewCompleted: true } })
+          expect(await step()).toMatchObject({ kind: 'tool' })
+          expect(await step()).toMatchObject({ kind: 'tool', result: { display: { kind: 'chapterDiff', revision: 2 } } })
+          expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ revision: 2, content: '续跑写入并保存的正文。' })
+          const attemptWhere = { operation: { taskRootId: f.rootId, action: 'continuity_critic' } }
+          expect(await prisma.agentProviderAttempt.findMany({ where: attemptWhere, include: { usageReceipt: true } }))
+            .toMatchObject([{ runId: f.runId, status: 'succeeded', usageReceipt: { settlementStatus: 'settled' } }])
+          expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(1)
+          expect(await prisma.agentEffectReceipt.count({ where: { operation: { taskRootId: f.rootId, action: 'chapter_write' } } })).toBe(1)
+          expect(fetchMock).toHaveBeenCalledOnce()
+        } finally { releaseTransport.resolve() }
+        return
+      }
       if (scenario === 'unknown') {
         await expect(step()).rejects.toThrow('fixture unknown critic')
         await expect(step()).rejects.toMatchObject({ code: 'AI_PROVIDER_BILLING_UNCONFIRMED' })
@@ -189,7 +229,7 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
       const result = await step(), failed = ['format', 'truncated', 'format-retry', 'stale-chapter', 'repair-stale', 'stale-source', 'single-quotes-stale', 'single-quotes-swapped'].includes(scenario)
       expect(result).toMatchObject({ kind: 'tool', result: failed ? { outcome: 'failed' } : { summary: expect.stringContaining('连续性') } })
       if (cachedCalls) expect(await step()).toMatchObject({ kind: 'tool', result: { reviewCompleted: true, output: expect.stringContaining('复用已保存报告') } })
-      const expectedRequests = repairing && scenario !== 'repair-stale' || ['repair-stale', 'format', 'truncated', 'single-quotes-stale', 'single-quotes-swapped'].includes(scenario) || correcting ? 2 : 1
+      const expectedRequests = repairing && scenario !== 'repair-stale' || ['repair-stale', 'format', 'single-quotes-stale', 'single-quotes-swapped'].includes(scenario) || correcting ? 2 : 1
       expect(fetchMock).toHaveBeenCalledTimes(expectedRequests)
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(expectedRequests)
       expect(corrections).toBe(correcting || scenario === 'single-quotes-stale' || scenario === 'single-quotes-swapped' ? 1 : 0)
@@ -718,8 +758,7 @@ async function nativeContinuityRecoveryFixture(f: NativeContinuityFixture) {
       expect(payload.writingContext.split(JSON.stringify(before))).toHaveLength(2)
       expect(payload).toMatchObject({ findings: [{ findingId: '0', original: before }] })
     }
-    else expect(JSON.parse(body.messages[1].content)).toMatchObject({ currentChapter: chapter.id,
-      sources: [expect.objectContaining({ chapterId: chapter.id, revision: chapter.revision, content: before })] })
+    else expect(JSON.parse(body.messages[1].content)).toMatchObject({ 本章: [[sourceId, before]], 前文: [] })
     await duringHttp?.(repair)
     return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: repair ? repairRaw : criticRaw }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 12, completion_tokens: 8 } })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })

@@ -364,11 +364,13 @@ export function toUser(user: UserRecord, options: { publicProfile?: boolean } = 
     email: options.publicProfile ? null : user.email ?? null,
     phone: options.publicProfile ? null : user.phone ?? null,
     passwordConfigured: !options.publicProfile && passwordConfigured,
+    ...(!options.publicProfile ? {
+      phoneVerified: Boolean(user.phoneVerifiedAt),
+      studioPhoneVerificationRequired: requiresStudioPhoneVerification(user),
+    } : {}),
     ...(!options.publicProfile && accountEmailAuthEnabled() ? {
       emailAuthEnabled: true,
       emailVerified: Boolean(user.emailVerifiedAt),
-      phoneVerified: Boolean(user.phoneVerifiedAt),
-      studioPhoneVerificationRequired: requiresStudioPhoneVerification(user, true),
       hasPassword: passwordConfigured,
       accountSetupStep: accountSetupStep === 1 || accountSetupStep === 2 || accountSetupStep === 3 ? accountSetupStep : null,
     } : {}),

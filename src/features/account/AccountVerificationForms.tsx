@@ -15,11 +15,11 @@ type FormCallbacks = {
   disabled?: boolean
 }
 
-export function IdentityVerificationForm({ kind, submitLabel, initialValue = '', onSaved, onSaving, disabled, notifySuccess = true }: FormCallbacks & {
+export function IdentityVerificationForm({ kind, submitLabel, initialValue = '', onSaved, onSaving, disabled, showToast = true }: FormCallbacks & {
   kind: 'email' | 'phone'
   submitLabel: string
   initialValue?: string
-  notifySuccess?: boolean
+  showToast?: boolean
 }) {
   const [value, setValue] = useState(initialValue)
   const [code, setCode] = useState('')
@@ -29,7 +29,8 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
   const updateSession = useUpdateAccountSession()
   const toast = useToast()
   const isEmail = kind === 'email'
-  const target = isEmail ? emailAddress(value) : mainlandPhone(value)
+  const previewPhone = !isEmail && import.meta.env.MODE === 'account-preview'
+  const target = previewPhone ? value.trim() : isEmail ? emailAddress(value) : mainlandPhone(value)
   const label = isEmail ? '邮箱' : '手机号'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -38,7 +39,7 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
     if (!target) {
       const message = `请输入有效的${label}。`
       setError(message)
-      toast.error(message)
+      if (showToast) toast.error(message)
       return
     }
     setError('')
@@ -48,13 +49,13 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
       const payload = isEmail ? { email: target, code } : { phone: target, code }
       const result = await postAuth<{ user: User }>(`/account/${kind}`, payload)
       if (updateSession(result.user)) {
-        if (notifySuccess) toast.success(`${label}已验证。`)
+        if (showToast) toast.success(`${label}已验证。`)
         onSaved()
       }
     } catch (error) {
       const message = authError(error, '暂时无法完成验证，请稍后重试。')
       setError(message)
-      toast.error(message)
+      if (showToast) toast.error(message)
     } finally {
       setSaving(false)
       onSaving?.(false)
@@ -70,7 +71,7 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
           id={inputId}
           type={isEmail ? 'email' : 'tel'}
           autoComplete={isEmail ? 'email' : 'tel'}
-          placeholder={isEmail ? 'name@example.com' : '请输入您的手机号'}
+          placeholder={previewPhone ? '任意输入一个模拟手机号' : isEmail ? 'name@example.com' : '请输入您的手机号'}
           leading={isEmail ? <Mail aria-hidden="true" className="size-4 shrink-0" /> : <Smartphone aria-hidden="true" className="size-4 shrink-0" />}
           value={value}
           onChange={event => { setValue(event.target.value); setCode(''); setError('') }}
@@ -79,7 +80,9 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
           required
         />
       </div>
-      <VerificationCodeField
+      {previewPhone ? <label className="block text-sm">模拟验证码
+        <TextInput value={code} onChange={event => setCode(event.target.value)} placeholder="任意输入模拟验证码" required disabled={saving || disabled} />
+      </label> : <VerificationCodeField
         key={target}
         value={code}
         onChange={setCode}
@@ -88,7 +91,7 @@ export function IdentityVerificationForm({ kind, submitLabel, initialValue = '',
         onSend={captcha => isEmail
           ? postAuth('/email/send-code', { email: target, purpose: 'bind', ...captcha })
           : postAuth('/account/phone/send-code', { phone: target, ...captcha })}
-      />
+      />}
       {error && <p role="alert" className="text-sm leading-6 text-[var(--color-danger,#dc2626)]">{error}</p>}
       <Button type="submit" variant="primary" className="w-full" disabled={saving || disabled}>{saving ? '验证中…' : submitLabel}</Button>
     </form>
@@ -99,7 +102,6 @@ export function SetupPasswordForm({ disabled, onSave }: { disabled: boolean; onS
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [error, setError] = useState('')
-  const toast = useToast()
   const passwordId = useId()
   const confirmationId = useId()
 
@@ -108,13 +110,11 @@ export function SetupPasswordForm({ disabled, onSave }: { disabled: boolean; onS
     if (disabled) return
     if (password !== confirmation) {
       setError('两次输入的密码不一致。')
-      toast.error('两次输入的密码不一致。')
       return
     }
     const normalizedPassword = password.trim()
     if (normalizedPassword.length < 6 || normalizedPassword.length > 128) {
       setError('请输入 6 至 128 个字符的登录密码。')
-      toast.error('请输入 6 至 128 个字符的登录密码。')
       return
     }
     setError('')

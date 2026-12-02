@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events'
 import { resolveWeightedModelRuntime } from '../model-weighted-routing.js'
 import { z } from 'zod'
 import { weightedRouteSelectionSchema, type WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
@@ -10,6 +11,7 @@ import { getModelTierRuntime } from '../credits.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withManuscriptRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { beginDurableChat } from './runtime-provider.js'
+import { reviewReasoningForRoute, reviewReasoningSchema } from '../review-reasoning-capability.js'
 import type { AuxiliaryModelStep } from './runtime-auxiliary-model.js'
 import type { DurableTokenPrice } from './runtime-settlement.js'
 import type { ToolContext } from './tools/types.js'
@@ -26,6 +28,7 @@ export const auxiliaryRouteSchema = z.object({
   customModelId: z.string().min(1).nullable().optional(),
   reasoningEffort: reasoningEffortSchema.optional(),
   honorReasoningEffort: z.literal(true).optional(),
+  reviewReasoning: reviewReasoningSchema.optional(),
   /** Absent on old routes: never retrofit their original request contract. */
   responseFormat: z.literal('json_object').optional(),
   provider: z.string(), model: z.string(), baseUrl: z.string(), maxOutputTokens: z.number().int().positive(),
@@ -82,7 +85,9 @@ export async function resolveDurableAuxiliaryRuntime(input: ReviewRuntimeInput) 
 }
 
 export function auxiliaryRouteForRuntime(runtime: NonNullable<ToolContext['modelRuntime']> & { honorAssignedReasoning?: true }, selection: DurableAuxiliaryModelSelection, maxOutputTokens: number) {
+  const reviewReasoning = reviewReasoningForRoute(runtime)
   return auxiliaryRouteSchema.parse({
+    ...(reviewReasoning ? { reviewReasoning } : {}),
     ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}),
     ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: selection.tier,
     customModelId: selection.tier === 'custom' ? selection.customModelId : null,
@@ -94,6 +99,24 @@ export function auxiliaryRouteForRuntime(runtime: NonNullable<ToolContext['model
     ...(supportsReviewJsonObject(runtime.baseUrl ?? env.aiTextBaseUrl, runtime.modelName ?? env.aiTextModel) ? { responseFormat: 'json_object' as const } : {}),
     maxOutputTokens,
   })
+}
+
+const receivingReviewReceipts = new Map<string, Promise<ChatCompletionResult>>()
+
+async function waitForReviewReceipt<T>(receipt: Promise<T>, signal: AbortSignal) {
+  signal.throwIfAborted()
+  let listener: ReturnType<typeof addAbortListener> | undefined
+  const stop = new Promise<never>((_, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason))
+  })
+  try { return await Promise.race([receipt, stop]) }
+  finally { listener?.[Symbol.dispose]() }
+}
+
+export async function waitForDurableReviewReceipt(lease: RunLeaseToken, operationKey: string, signal: AbortSignal) {
+  const receiving = receivingReviewReceipts.get(`${lease.taskRootId}:${operationKey}`)
+  // Read the saved outcome with today's lease even if the old heartbeat rejected.
+  if (receiving) await waitForReviewReceipt(receiving.catch(() => undefined), signal)
 }
 
 /** Replay original paid results without resolving today's credentials. Only new
@@ -108,6 +131,8 @@ export async function callDurableAuxiliary(input: {
   const lease = { ...input.lease }, { step, system, content, temperature } = input
   input.signal.throwIfAborted()
   const key = `aux:${input.parentOperationId}:${step}`
+  const receiptKey = `${lease.taskRootId}:${key}`
+  const retainReceipt = !lease.parent && (step === 'continuity_critic' || step === 'quality_critic')
   const existing = await withRunLease(lease, async tx => {
     const op = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: key } } })
     if (!op) return null
@@ -118,6 +143,7 @@ export async function callDurableAuxiliary(input: {
   const execution = { lease, operationKey: key, parentOperationId: input.parentOperationId, auxiliaryStep: step, attemptKey: '1', price: input.price }
   if (existing && existing.status !== 'prepared') {
     const saved = z.object({ input: z.object({ request: z.record(z.string(), z.unknown()) }) }).parse(existing.inputSnapshot)
+    if (retainReceipt) await waitForDurableReviewReceipt(lease, key, input.signal)
     const replay = await beginDurableChat({ execution, userId: lease.userId, agentRunId: lease.runId, action: step, provider: input.route.provider, model: input.route.model,
       request: runtimeJson(saved.input.request).value, price: input.price, admit: async () => runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原请求不得再次派发。') })
     if (!replay.replay) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原请求尚无完整结果。')
@@ -139,11 +165,21 @@ export async function callDurableAuxiliary(input: {
   if (!inputLimit || estimateChatMessagesTokens([{ role: 'system', content: system }, { role: 'user', content }]) > inputLimit) {
     return runtimeError('RUNTIME_CONTEXT_LIMIT', '独立复核输入超过模型窗口，未派发请求；不能截掉正文后声称完成全文检查。')
   }
-  return chatWithTools({ weightedRoute: runtime.weightedRoute, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
+  input.signal.throwIfAborted()
+  if (retainReceipt && receivingReviewReceipts.has(receiptKey)) {
+    await waitForDurableReviewReceipt(lease, key, input.signal)
+    return callDurableAuxiliary(input)
+  }
+  const response = chatWithTools({ weightedRoute: runtime.weightedRoute, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
     providerBaseUrl: input.route.baseUrl, providerApiKey: runtime.apiKey, reasoningEffort: runtime.reasoningEffort, temperature, maxOutputTokens: input.route.maxOutputTokens, signal: input.signal,
     boundedReview: !input.route.honorReasoningEffort, thinkingEnabled: runtime.thinkingEnabled, reasoningParameterMode: runtime.reasoningParameterMode,
     reasoningEfforts: [...runtime.reasoningEfforts],
-    responseFormat: input.route.responseFormat,
+    responseFormat: input.route.responseFormat, reviewReasoning: input.route.reviewReasoning,
     outputTokenParameter: resolveTextOutputTokenParameter(runtime.outputTokenParameter, { provider: input.route.provider, providerBaseUrl: input.route.baseUrl, model: input.route.model }, true),
-    preparedAuxiliaryRequest: preparedRequest, durableExecution: execution, usageLog: { userId: lease.userId, agentRunId: lease.runId, action: step, modelTier: routeTier, multiplierBps: input.price.multiplierBps } })
+    preparedAuxiliaryRequest: preparedRequest, durableExecution: execution, retainReviewReceipt: retainReceipt ? true : undefined,
+    usageLog: { userId: lease.userId, agentRunId: lease.runId, action: step, modelTier: routeTier, multiplierBps: input.price.multiplierBps } })
+  if (!retainReceipt) return response
+  const receipt = response.finally(() => receivingReviewReceipts.delete(receiptKey))
+  receivingReviewReceipts.set(receiptKey, receipt)
+  return waitForReviewReceipt(receipt, input.signal)
 }

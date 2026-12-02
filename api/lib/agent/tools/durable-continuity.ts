@@ -11,7 +11,8 @@ import { prepareToolCursorOperation, rejectToolCursorCall } from '../runtime-too
 import { readAdmittedReviewWork } from '../runtime-writing-service.js'
 import { commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } from '../runtime-reducer.js'
-import { auxiliaryRouteSchema, auxiliaryRouteForRuntime, resolveDurableAuxiliaryRuntime, callDurableAuxiliary } from '../runtime-auxiliary-call.js'
+import { auxiliaryRouteSchema, auxiliaryRouteForRuntime, resolveDurableAuxiliaryRuntime, callDurableAuxiliary, waitForDurableReviewReceipt } from '../runtime-auxiliary-call.js'
+import { settleProviderOperation } from '../runtime-settlement.js'
 import type { AuxiliaryModelStep } from '../runtime-auxiliary-model.js'
 import { REVIEW_MAX_OUTPUT_TOKENS } from '../review-completion.js'
 import { buildContinuitySnapshot, enrichContinuitySnapshot, continuityReviewRequest, reviewContinuity, bindContinuityReport, readContinuityRequestBilling,
@@ -97,6 +98,13 @@ export async function executePreparedContinuityWork(ctx: ToolContext, lease: Run
   }
   ctx = { ...ctx, continuityNativeLease: { ...lease }, inlineChild: !!lease.parent }
   const frozen = work.data
+  const criticKey = `aux:${operation.id}:continuity_critic`
+  await waitForDurableReviewReceipt(lease, criticKey, ctx.signal)
+  const unsettled = await withRunLease(lease, tx => tx.agentProviderAttempt.findFirst({ where: {
+    operation: { taskRootId: lease.taskRootId, parentOperationId: operation.id, operationKey: criticKey, status: 'succeeded' },
+    attemptKey: '1', status: 'succeeded', usageReceipt: { source: 'reported', settlementStatus: 'pending' },
+  }, select: { id: true, requestHash: true } }))
+  if (unsettled) await settleProviderOperation({ userId: lease.userId, lease, attemptId: unsettled.id, requestHash: unsettled.requestHash })
   const assertCurrent = async (tx = prisma as import('@prisma/client').Prisma.TransactionClient) => {
     ctx.signal.throwIfAborted()
     const current = await buildContinuitySnapshot(ctx, args, tx)
@@ -160,7 +168,8 @@ export async function executePreparedContinuityWork(ctx: ToolContext, lease: Run
     if (typeof id !== 'string') throw error
     const requests = await import('../original-request.js'), original = await requests.readOriginalTaskRequest(prisma, ctx)
     const runIds = await requests.originalTaskRunIds(prisma, ctx, original)
-    if (!(await readContinuityRequestBilling(prisma, ctx, { runIds, chapter: { id } })).known)
+    const revision = typeof frozen.revision === 'number' ? frozen.revision : undefined
+    if (!(await readContinuityRequestBilling(prisma, ctx, { runIds, chapter: { id, revision } })).known)
       return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原检查的用量或费用尚未确认，未关闭或重复请求。')
     return recordToolFailure(lease, { operationId, inputHash: operation.inputHash, code: error.code,
       output: `${error.message}原报告、响应与费用已保留，正文未应用。`, summary: '本次连续性检查未完成' })

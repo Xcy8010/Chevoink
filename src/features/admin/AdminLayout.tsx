@@ -1,3 +1,4 @@
+import { normalizeTheme, themeOptions } from '@/types/app'
 import { Suspense, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { AdminLoading, AdminRouteLoading } from './AdminLoading'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -41,7 +42,7 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
   const mainRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const theme = useShellStore(state => state.theme)
-  const toggleTheme = useShellStore(state => state.toggleTheme)
+  const setTheme = useShellStore(state => state.setTheme)
   useEffect(() => {
     if (denied || (!isLoading && !admin)) {
       clearAdminModelHistoryDrafts(); draftSessionOwner = null
@@ -131,7 +132,7 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
           </div>
           <Link to="/admin#attention" className="hidden min-h-11 shrink-0 items-center whitespace-nowrap px-3 text-sm sm:flex">待办</Link>
           <AnnouncementBell placement="admin" viewerId={admin.id} />
-          <details className="relative shrink-0"><summary aria-label="管理员账号菜单" className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 text-sm"><span className="max-w-24 truncate">{admin.nickname || '管理员'}</span><ChevronDown size={14} /></summary><div className="absolute right-0 z-50 mt-2 w-44 rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg"><button type="button" className="admin-menu-item" onClick={toggleTheme}>{theme === 'light' ? '切换深色主题' : '切换浅色主题'}</button><Link to="/" className="admin-menu-item">返回主站</Link><button type="button" className="admin-menu-item" disabled={isLoggingOut} onClick={() => void logout()}>{isLoggingOut ? '正在退出…' : '退出登录'}</button></div></details>
+          <details className="relative shrink-0"><summary aria-label="管理员账号菜单" className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 text-sm"><span className="max-w-24 truncate">{admin.nickname || '管理员'}</span><ChevronDown size={14} /></summary><div className="absolute right-0 z-50 mt-2 w-44 rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg"><label className="admin-menu-item">主题<select aria-label="主题模式" value={theme} className="ml-auto bg-transparent" onChange={event => setTheme(normalizeTheme(event.target.value))}>{themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><Link to="/" className="admin-menu-item">返回主站</Link><button type="button" className="admin-menu-item" disabled={isLoggingOut} onClick={() => void logout()}>{isLoggingOut ? '正在退出…' : '退出登录'}</button></div></details>
         </div>
       </header>
       <main id="admin-main" ref={mainRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><div ref={contentRef} className="mx-auto w-full max-w-[1680px] px-4 pb-[calc(96px+var(--bottom-bar-inset))] pt-6 md:px-8 md:pb-10 md:pt-8"><Suspense fallback={<AdminRouteLoading/>}>{children ?? <Outlet />}</Suspense></div></main>

@@ -1,0 +1,41 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import WelcomeStories from '../../src/features/account/WelcomeStories'
+import { fetchPublicCreditPolicy } from '../../src/features/account/credits-api'
+
+vi.mock('../../src/features/account/credits-api', () => ({ fetchPublicCreditPolicy: vi.fn() }))
+
+function openTour(agent: string) {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  render(<MemoryRouter><QueryClientProvider client={client}><WelcomeStories /></QueryClientProvider></MemoryRouter>)
+}
+
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+it.each([
+  ['Windows NT', true, '公测版', '下载 Windows 版', '#windows'],
+  ['Android', false, '免费版', '下载 Android 版', '#android'],
+] as const)('shows the current public plan and the matching %s download', async (agent, beta, label, action, section) => {
+  vi.mocked(fetchPublicCreditPolicy).mockResolvedValue({ plan: beta ? 'public_beta' : 'free', planLabel: label, publicBetaRevision: 1, publicBetaEnabled: beta })
+  openTour(agent)
+  const plans = within(screen.getByRole('region', { name: '开始使用' }))
+  expect(await plans.findByRole('heading', { name: label })).toBeTruthy()
+  expect(plans.getByRole('link', { name: '查看套餐' }).getAttribute('href')).toBe('/account/plan')
+  expect(plans.getByRole('link', { name: '查看我的用量' }).getAttribute('href')).toBe('/login?redirect=%2Faccount%2Fusage')
+  const closing = within(screen.getByRole('region', { name: '用启创墨域，写下你的故事' }))
+  expect(closing.getByRole('link', { name: action }).getAttribute('href')).toBe('/account/download' + section)
+})
+
+it('keeps plan details accessible when the public price cannot be loaded', async () => {
+  vi.mocked(fetchPublicCreditPolicy).mockRejectedValue(new Error('offline'))
+  openTour('iPhone')
+  expect(await screen.findByRole('heading', { name: '创作套餐' })).toBeTruthy()
+  expect(screen.queryByText('¥0')).toBeNull()
+  expect(screen.getByRole('link', { name: '查看套餐' }).getAttribute('href')).toBe('/account/plan')
+  expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
+})

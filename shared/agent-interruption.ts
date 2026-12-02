@@ -10,7 +10,6 @@ export function pauseExplanation(reason?: string) {
     case 'connection_lost': return AGENT_RECONNECT_STOP_MESSAGE
     case 'model_stalled': return '模型连续几次没有写出新内容，任务停在了上一步。'
     case 'review_retry_decision': return REVIEW_RETRY_DECISION
-    case 'review_receipt_pending': return '上一次检查还没有收到确定的结果。已经写好的内容会保留。'
     case 'needs_input': return '任务停在了上一步。你可以补充要求，或稍后重试。'
     default: return null
   }

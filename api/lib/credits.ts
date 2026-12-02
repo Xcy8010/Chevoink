@@ -24,6 +24,7 @@ import type {
 } from '../../shared/contracts/index.js'
 import { lockCreditPolicy, creditTransaction } from './credit-policy.js'
 import { DataAccessError, prisma } from './prisma.js'
+import { reviewReasoningSchema, verifiedReviewRoutesSchema, type ReviewReasoning } from './review-reasoning-capability.js'
 import { resolveRetainedModelConfig, resolveSystemModelConfig, type RetainedModelContext } from './model-lifecycle.js'
 import { decryptSecret } from './secret-box.js'
 import { readWeightedRoutes } from './model-weighted-config.js'
@@ -76,6 +77,7 @@ export function getCreditActivityModelLabel(providerType: 'text' | 'image', mode
 }
 
 export type ModelCapabilities = {
+  reviewReasoning?: ReviewReasoning
   thinkingEnabled?: boolean
   maxOutputTokens?: number
   outputTokenParameter?: 'max_tokens' | 'max_completion_tokens'
@@ -102,11 +104,13 @@ export function readStoredModelCapabilities(metadata: Prisma.JsonValue | null | 
     ? record.defaultReasoningEffort as ModelReasoningEffort
     : 'high'
   const maxOutputTokens = record.max_output_tokens ?? record.maxOutputTokens
+  const reviewReasoning = reviewReasoningSchema.safeParse(record.reviewReasoning)
   const validation = record.capabilityValidation && typeof record.capabilityValidation === 'object'
     ? record.capabilityValidation as Record<string, unknown> : {}
   return {
     ...(typeof maxOutputTokens === 'number' && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0
       ? { maxOutputTokens } : {}),
+    ...(reviewReasoning.success ? { reviewReasoning: reviewReasoning.data } : {}),
     ...(typeof record.thinkingEnabled === 'boolean' ? { thinkingEnabled: record.thinkingEnabled } : {}),
     ...(record.outputTokenParameter === 'max_tokens' || record.outputTokenParameter === 'max_completion_tokens'
       ? { outputTokenParameter: record.outputTokenParameter } : {}),
@@ -721,6 +725,8 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
   weightedRoutes?: WeightedRoutesStored
   weightedRoute?: WeightedRouteSelection
   physicalRouteId?: string
+  reviewReasoning?: ReviewReasoning
+  reviewReasoningRoutes?: Record<string, ReviewReasoning>
   thinkingEnabled?: boolean
   maxOutputTokens?: number
   outputTokenParameter?: 'max_tokens' | 'max_completion_tokens'
@@ -790,6 +796,10 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
     throw new DataAccessError(409, 'MODEL_TIER_UNAVAILABLE', '该模型档位尚未完成服务配置。')
   }
   const capabilities = parseModelCapabilities(config.metadata, config.provider)
+  const verifiedReview = verifiedReviewRoutesSchema.safeParse(
+    config.metadata && typeof config.metadata === 'object' && 'reviewReasoningRoutes' in config.metadata
+      ? config.metadata.reviewReasoningRoutes : null,
+  )
   const reasoningEffort = requestedReasoningEffort ?? capabilities.defaultReasoningEffort
   if (!capabilities.reasoningEfforts.includes(reasoningEffort)) throw new DataAccessError(400, 'REASONING_EFFORT_UNSUPPORTED', '该模型不支持所选推理强度。')
   const admittedAt = Date.now()
@@ -808,6 +818,7 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
     apiKey: config.apiKeyCiphertext ? decryptSecret(config.apiKeyCiphertext) : null,
     reasoningEffort,
     ...capabilities,
+    ...(verifiedReview.success && verifiedReview.data.revision === config.revision ? { reviewReasoningRoutes: verifiedReview.data.settings } : {}),
   }
 }
 

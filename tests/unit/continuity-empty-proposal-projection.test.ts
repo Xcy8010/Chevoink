@@ -276,8 +276,8 @@ describe('versioned empty optional proposal table projection', () => {
     const result = reviewContinuity(f.ctx, { compilationId: f.compilation.id }, { dispatch, allowRepair: false })
     if (scenario === 'incomplete-provider') {
       expect(await result).toMatchObject({ outcome: 'failed', failureCode: 'CONTINUITY_REPORT_INCOMPLETE', reviewCompleted: false })
-      expect(physical).toHaveBeenCalledTimes(2)
-      expect(f.report()).toMatchObject({ complete: false, incompleteResponses: [0, 1], rawResponses: ['{"findings":[]}', '{"findings":[]}'] })
+      expect(physical).toHaveBeenCalledTimes(1)
+      expect(f.report()).toMatchObject({ complete: false, incompleteResponses: [0], rawResponses: ['{"findings":[]}'] })
     } else {
       await expect(result).rejects.toThrow()
       expect(physical).not.toHaveBeenCalled()

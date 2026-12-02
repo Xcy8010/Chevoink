@@ -63,7 +63,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 const hash = (value: unknown) => runtimeJson(JSON.parse(JSON.stringify(value))).hash
 const runtimeFingerprint = (runtime: Awaited<ReturnType<typeof getModelTierRuntime>>) => {
-  const { weightedRoutes: _catalog, ...selected } = runtime
+  const { weightedRoutes: _catalog, reviewReasoning: _review, reviewReasoningRoutes: _reviewRoutes, ...selected } = runtime
   return hash({ ...selected, modelName: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl, apiKey: runtime.apiKey ?? env.aiTextApiKey })
 }
 const authorizationEventWhere = (runId: string, authorizationId: string): Prisma.AgentRunEventWhereInput => ({ runId,
@@ -258,7 +258,7 @@ async function executeClaim(claim: Claim, expectedRuntimeHash: string) {
     await withTextRequestTrace(trace, () => generateTextCompletion(claim.system, claim.content, {
       userId: claim.userId, novelId: claim.novelId, agentRunId: claim.runId, chapterId: claim.chapterId,
       action: claim.action, targetType: claim.targetType, targetId: claim.newCallId, modelRuntime: runtime,
-      explicitModelSelection: true, maxOutputTokens: claim.maxOutputTokens, signal: AbortSignal.timeout(env.aiTextTimeoutMs), temperature: 0.15,
+      explicitModelSelection: true, maxOutputTokens: claim.maxOutputTokens, temperature: 0.15,
       authorizedRequest: { price: claim.price, inputTokenCeiling: claim.conservativeInputTokenCeiling, maxCreditMilli: claim.maxCreditMilli,
         beforeDispatch: () => withUserRunLock(claim.userId, () => prisma.$transaction(async tx => {
           await stoppedRun(tx, claim.userId, claim.runId, true)

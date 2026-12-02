@@ -15,15 +15,20 @@ function knownFailure(code = 'AI_PROVIDER_OUTPUT_LIMIT') {
   return error
 }
 describe('bounded review completion recovery', () => {
-  it.each(['agent3HumanityCritic', 'agent3ContinuityCritic'] as const)('paid %s output recovery retains the same selected runtime and explicit family selection', async action => {
+  it.each(['agent3HumanityCritic', 'agent3ContinuityCritic'] as const)('paid %s keeps the selected runtime and explicit family selection at the output limit', async action => {
     const modelRuntime = { tier: 'builtin_1234567890abcdef' as const, provider: 'Xiaomi', modelName: 'mimo-v2.6-flash', baseUrl: 'https://api.xiaomimimo.com/v1', apiKey: 'fixture-only',
       multiplierBps: 15000, reasoningEffort: 'high' as const, reasoningEfforts: ['none', 'high'] as Array<'none' | 'high'>, visionEnabled: false, contextWindowTokens: 128000 }
     const selected = { ...options, action, modelRuntime, explicitModelSelection: true }
     const failure = new DataAccessError(502, 'AI_PROVIDER_OUTPUT_LIMIT', 'known ceiling')
     recordTextRequestFailure(failure, { usageId: 'settled-original', status: 'terminal', billingKnown: true }, 's', 'c', selected)
     complete.mockRejectedValueOnce(failure).mockResolvedValueOnce('{"findings":[]}')
-    await generateReviewCompletion('s', 'c', selected)
-    expect(complete.mock.calls.map(call => call[2].action)).toEqual([action, action + 'OutputRecovery'])
+    if (action === 'agent3ContinuityCritic') {
+      await expect(generateReviewCompletion('s', 'c', selected)).rejects.toBe(failure)
+      expect(complete.mock.calls.map(call => call[2].action)).toEqual([action])
+    } else {
+      await generateReviewCompletion('s', 'c', selected)
+      expect(complete.mock.calls.map(call => call[2].action)).toEqual([action, action + 'OutputRecovery'])
+    }
     for (const call of complete.mock.calls) {
       expect(call[2].modelRuntime).toBe(modelRuntime)
       expect(call[2]).toMatchObject({ explicitModelSelection: true, boundedReview: true, responseFormat: 'json_object' })

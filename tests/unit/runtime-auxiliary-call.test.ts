@@ -150,7 +150,7 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
         } }), { status: phase === 'json-error' ? 502 : 200, headers: { 'content-type': phase === 'sse' ? 'text/event-stream' : 'application/json' } }))
       })
       vi.stubGlobal('fetch', fetcher)
-      const request = { ...input(), signal: author.signal }
+      const request = { ...input('quality_format_recovery'), signal: author.signal }
       const saved = { endpoint: request.route.baseUrl + '/chat/completions', body: { model: request.route.model,
         stream: true, thinking: { type: 'enabled' }, messages: [{ role: 'user', content: 'Original prepared review' }] } }
       if (state === 'prepared') {
@@ -170,6 +170,71 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
       if (state === 'prepared') expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual(saved.body)
       expect(vi.getTimerCount()).toBe(0)
     } finally { vi.useRealTimers() }
+  })
+
+  it.each(['continuity_critic', 'quality_critic'] as const)('uses the original %s receipt after a stop and one retry', async step => {
+    const owner = new AbortController()
+    const stopped = new Error('author stopped')
+    const receiving = Promise.withResolvers<void>()
+    const wire = Promise.withResolvers<Response>()
+    const charges = new Set<string>()
+    let saved: ChatCompletionResult | undefined
+    let signal: AbortSignal | null | undefined
+    const observe = vi.fn(async () => {})
+    const fetcher = vi.fn((_url: unknown, init?: RequestInit) => {
+      signal = init?.signal
+      receiving.resolve()
+      return wire.promise
+    })
+    vi.stubGlobal('fetch', fetcher)
+    mocks.begin.mockImplementation(async request => {
+      if (saved) {
+        expect(request.request).toEqual(mocks.begin.mock.calls[0][0].request)
+        expect(request.execution.attemptKey).toBe('1')
+        return { replay: saved, observe, finish: vi.fn(), interrupted: vi.fn(), rejected: vi.fn() }
+      }
+      await request.admit()
+      const inputSnapshot = { input: { request: request.request } }
+      mocks.existing = { status: 'dispatched', inputSnapshot, inputHash: runtimeJson(inputSnapshot).hash }
+      return { replay: undefined, observe, interrupted: vi.fn(), rejected: vi.fn(), finish: async response => {
+        charges.add(request.execution.operationKey)
+        saved = { ...response, billing: { status: 'settled', amountMilli: 1, chargedMilli: 1, shortfallMilli: 0,
+          remainingMilli: 99, exhausted: false } }
+        mocks.existing!.status = 'succeeded'
+        return saved
+      } }
+    })
+
+    const request = input(step)
+    const stoppedRun = expect(callDurableAuxiliary({ ...request, signal: owner.signal })).rejects.toBe(stopped)
+    await receiving.promise
+    owner.abort(stopped)
+    await stoppedRun
+    expect(signal?.aborted).toBe(false)
+
+    const resumed = callDurableAuxiliary({ ...request, lease: { ...lease, runId: 'resumed', epoch: 2n } })
+    wire.resolve(new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: result.content }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 1 } })}\n\ndata: [DONE]\n\n`))
+    expect(await resumed).toMatchObject({ content: result.content, billing: { status: 'settled', chargedMilli: 1 } })
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ source: 'reported', promptTokens: 10, completionTokens: 1 }))
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(charges.size).toBe(1)
+  })
+
+  it.each([
+    { setting: { kind: 'off', parameter: 'thinking' }, expected: { thinking: { type: 'disabled' } } },
+    { setting: { kind: 'off', parameter: 'effort' }, expected: { reasoning_effort: 'none' } },
+    { setting: { kind: 'effort', effort: 'medium' }, expected: { reasoning_effort: 'medium' } },
+    { setting: { kind: 'effort', effort: 'max' }, expected: { reasoning_effort: 'max' } },
+  ] as const)('uses only the verified review setting $setting on the selected custom model', async ({ setting, expected }) => {
+    const request = input('continuity_critic')
+    const route = auxiliaryRouteForRuntime({ ...runtime, reviewReasoning: setting }, selection, 1024)
+    expect(route.reviewReasoning).toEqual(setting)
+    await callDurableAuxiliary({ ...request, route })
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))
+    expect(body).toMatchObject({ model: runtime.modelName, ...expected })
+    expect(body).not.toHaveProperty('tools')
+    expect(fetch).toHaveBeenCalledOnce()
   })
 
   it('lets active durable reviews finish after both former aggregate deadlines', async () => {

@@ -21,19 +21,30 @@ import * as providerOperations from '../../api/lib/agent/runtime-operations.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 import { callDurableContextSummary } from '../../api/lib/agent/runtime-semantic-call.js'
 import { summaryOperationKey, SEMANTIC_ACTION } from '../../api/lib/agent/runtime-semantic-cursor.js'
+import { advanceDurableContext } from '../../api/lib/agent/runtime-checkpoint-step.js'
+import { AGENT_TOOL_EXECUTION_POLICY } from '../../api/lib/agent/tool-execution-guidance.js'
+import { assertProviderBudget, readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
+import { withRunLease } from '../../api/lib/agent/runtime-lease.js'
 
 describe.runIf(available)('model tool model durable execution chain', () => {
-  it.each(['known', 'unknown'] as const)('binds the %s independent summary result to one paid attempt on its original frame', async outcome => {
+  it.each(['known', 'unknown', 'byok-unknown', 'byok-capped'] as const)('binds the %s independent summary result to one paid attempt on its original frame', async outcome => {
     await fixture(async f => {
       const window = getCreditWindow()
       await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 1000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
       const lease = await claim(f)
       const baseUrl = 'https://provider.invalid/v1'
       const route = { provider: 'fixture', model: 'fixture', endpoint: baseUrl + '/chat/completions', reasoningEffort: 'high' as const }
-      const price = { version: 'credits-v1-exact' as const, modelTier: 'speed' as const, multiplierBps: 10000 }
+      const byok = outcome.startsWith('byok')
+      const tier = byok ? 'custom' : 'speed'
+      const price = { version: 'credits-v1-exact' as const, modelTier: tier as 'custom' | 'speed', multiplierBps: byok ? 0 : 10000 }
+      const custom = byok ? await prisma.aiModelConfig.create({ data: { key: randomUUID(), ownerUserId: f.userId, tier,
+        provider: route.provider, modelName: route.model, baseUrl, displayName: '本机合成模型', enabled: true } }) : null
+      if (byok) await prisma.agentRun.update({ where: { id: f.runId }, data: { modelTier: tier,
+        startRequest: { prompt: '保留初稿', ...(outcome === 'byok-capped' ? { tokenBudget: 8000 } : {}) } } })
       const state = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
-        creativeFreedom: 'balanced', qualityMode: 'premium', model: { tier: 'speed', provider: route.provider, modelName: route.model,
-          tokenPrice: price, customModelId: null, reasoningEffort: route.reasoningEffort, routeRevision: modelRouteRevision(route) },
+        creativeFreedom: 'balanced', qualityMode: 'premium', model: { tier, provider: route.provider, modelName: route.model,
+          tokenPrice: price, customModelId: custom?.id ?? null, ...(custom ? { customModelRevision: custom.revision } : {}),
+          reasoningEffort: route.reasoningEffort, routeRevision: modelRouteRevision(route) },
         tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: {
         version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
         messages: [{ role: 'user', content: '保留初稿' }], successfulToolSignatures: [] } })
@@ -41,12 +52,12 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       const source = { revision: state.frame.revision, snapshotHash: state.frame.snapshotHash, configurationHash: state.head.configurationHash,
         planHash: runtimeJson({ system, content }).hash }
       const call = (boundSource = source) => callDurableContextSummary({ lease, source: boundSource, system, content, signal: AbortSignal.timeout(20_000),
-        window: 258000, maxOutputTokens: 8192, model: state.configuration.model, runtime: { tier: 'speed', provider: route.provider,
+        window: 258000, maxOutputTokens: 8192, model: state.configuration.model, runtime: { tier, provider: route.provider,
           modelName: route.model, baseUrl, apiKey: 'fixture-only', reasoningEffort: 'high', reasoningEfforts: ['low', 'high'],
-          multiplierBps: 10000, contextWindowTokens: 258000, visionEnabled: false } })
+          multiplierBps: price.multiplierBps, ...(custom ? { customModelRevision: custom.revision } : {}), contextWindowTokens: 258000, visionEnabled: false } })
       const summary = '{"notes":[{"source":1,"quote":"甲方案"}]}'
       const fetchMock = vi.fn(async () => {
-        if (outcome === 'unknown') throw new TypeError('transport interrupted')
+        if (outcome !== 'known') throw new TypeError('transport interrupted')
         const body = { choices: [{ delta: { content: summary }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 10 } }
         return new Response(`data: ${JSON.stringify(body)}\n\ndata: [DONE]\n\n`)
       })
@@ -54,9 +65,15 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       await expect(call({ ...source, configurationHash: 'e'.repeat(64) })).rejects.toMatchObject({ code: 'RUNTIME_STATE_CONFLICT' })
       await expect(call({ ...source, planHash: '0'.repeat(64) })).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
       expect(fetchMock).not.toHaveBeenCalled()
-      if (outcome === 'unknown') {
+      if (outcome === 'byok-unknown') {
+        expect(await call()).toBeNull()
+        expect(await call()).toBeNull()
+        expect((await readTaskBudget(lease)).unresolvedAttempts).toBe(1n)
+        await expect(withRunLease(lease, tx => assertProviderBudget(tx, lease.taskRootId))).resolves.toBeUndefined()
+      } else if (outcome !== 'known') {
         await expect(call()).rejects.toThrow()
         await expect(call()).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
+        await expect(withRunLease(lease, tx => assertProviderBudget(tx, lease.taskRootId))).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
       } else {
         expect(await call()).toBe(summary)
         expect(await call()).toBe(summary)
@@ -68,8 +85,44 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       expect(await prisma.agentProviderAttempt.count({ where: { operationId: operation.id } })).toBe(1)
       expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: `operation:${operation.id}` } })).toBe(outcome === 'known' ? 1 : 0)
       expect((await loadExecutionState(f.userId, f.runId)).frame.snapshotHash).toBe(state.frame.snapshotHash)
+      if (outcome === 'byok-unknown') {
+        // A late terminal result with a bad hash is a broken receipt, even for a zero-Credits summary.
+        const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operationId: operation.id } })
+        await prisma.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'succeeded', resultHash: 'e'.repeat(64) } })
+        await expect(call()).rejects.toMatchObject({ code: 'RUNTIME_RECEIPT_INVALID' })
+        expect(fetchMock).toHaveBeenCalledOnce()
+      }
     })
   })
+
+  it.each([true, false])('applies the latest session checkpoint below window pressure with history reader %s', canRead => fixture(async f => {
+    const lease = await claim(f)
+    const retained = { role: 'user' as const, content: '仍按第一人称写第六章。' }
+    const covered = { role: 'assistant' as const, content: '已回读旧章。'.repeat(2_000), historySourceId: 'old-turn:text' }
+    const recent = { role: 'assistant' as const, content: '已保存的第五章需要保留。', historySourceId: 'recent-turn:text' }
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
+      creativeFreedom: 'balanced', qualityMode: 'premium', model: { tier: 'speed', provider: 'fixture', modelName: 'fixture',
+        routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' }),
+        customModelId: null, reasoningEffort: 'high' },
+      tools: canRead ? [{ type: 'function', function: { name: 'session_message_read', description: '读取历史消息', parameters: { type: 'object' } } }] : [],
+      toolAuthority: canRead ? [{ name: 'session_message_read', permission: 'allow', alwaysConfirm: false, dangerous: false }] : [],
+      protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: {
+      version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+      messages: [{ role: 'system', content: AGENT_TOOL_EXECUTION_POLICY }, retained, covered, recent], successfulToolSignatures: [] } })
+    await prisma.contextCheckpoint.create({ data: { sessionId: f.sessionId, runId: f.runId, sourceMessageCount: 1, sourceMessageIds: ['old-turn'],
+      sourceStartedAt: new Date(), sourceEndedAt: new Date(), sourceTokens: 20_000, summaryTokens: 17, model: 'deterministic-v2', version: 1,
+      sourceHash: 'a'.repeat(64), summary: { goals: [], constraints: [], decisions: [], pending: [],
+        completed: ['第五章已保存至修订三。'], toolReceipts: [], directiveIds: [] }, validation: { valid: true } } })
+    const next = await advanceDurableContext(lease, 'guidance')
+    expect(next?.state.sessionCheckpointVersion).toBe(1)
+    expect(next?.state.messages).toContainEqual(retained)
+    expect(next?.state.messages).toContainEqual(recent)
+    expect(next?.state.messages).not.toContainEqual(covered)
+    expect(JSON.stringify(next?.state.messages)).toContain('第五章已保存至修订三。')
+    expect(JSON.stringify(next?.state.messages).includes('session_message_read')).toBe(canRead)
+    expect(JSON.stringify(next?.state.messages).includes('old-turn')).toBe(canRead)
+    expect(await advanceDurableContext(lease, 'guidance')).toBeNull()
+  }))
   it.each(['wrapped', 'default-target', 'syntax-repair', 'mismatch', 'incomplete', 'frozen-denied', 'stale', 'append', 'edit', 'approved', 'approval-denied', 'approval-expired', 'approval-scope', 'approval-stopped'] as const)('%s', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await fixture(async f => {

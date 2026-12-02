@@ -57,7 +57,9 @@ it('admits a new run in an old session as create-only, while the original reques
 })
 it('the real tool adds the three named empty volumes in order and repeated requests reuse the same objects', async () => {
   await admitted()
-  const first = await volumeCreateTool.execute(ctx, { title: '渡桥' })
+  const first = await volumeCreateTool.execute(ctx, { title: '渡桥', position: Number.MAX_SAFE_INTEGER, boundary: {
+    quote: '无关的模型填充文字。', completedObjective: '旧卷收尾', nextConflict: '进入下一关',
+  } })
   const replay = await volumeCreateTool.execute(ctx, { title: '第二卷 渡桥' })
   expect(replay.observedState?.id).toBe(first.observedState?.id)
   expect(replay.output).toContain('已存在，复用')
@@ -67,13 +69,24 @@ it('the real tool adds the three named empty volumes in order and repeated reque
   expect(mocks.structure).not.toHaveBeenCalled()
   expect(mocks.fence).toHaveBeenCalledTimes(4)
 })
-it.each(['unknown-title', 'insert', 'skip-order', 'occupied-order', 'edited-source', 'foreign-source', 'changed-request', 'child'] as const)('the real create tool rejects %s without creating a volume', async scenario => {
+it('routes an explicit ordinary volume creation through the ordinary tool despite incidental tail fields', async () => {
+  const prompt = '给当前作品新增一卷，命名为渡河。'
+  const spec = buildTaskSpec({ ...subject, prompt, mode: 'build', authorWritingProtocol: 2, volumeCreationProtocol: 1 })
+  mocks.original.mockResolvedValue({ prompt, sourceRunId: subject.runId, taskId: 'task', parentRunId: null, spec })
+  const args = volumeCreateTool.parameters.parse({ title: '渡河', position: 46, boundary: {
+    quote: '我选择了这条道路，因为那里有希望和自由。', completedObjective: '找到方向', nextConflict: '面对困难',
+  } })
+  await expect(volumeCreateTool.execute(ctx, args)).resolves.toMatchObject({ observedState: { kind: 'volume', id: 'v2' } })
+  expect(mocks.structure).toHaveBeenCalledOnce()
+  expect(volumes[1]).toMatchObject({ orderIndex: 2, title: '渡河' })
+})
+it.each(['unknown-title', 'skip-order', 'occupied-order', 'edited-source', 'foreign-source', 'changed-request', 'child'] as const)('the real create tool rejects %s without creating a volume', async scenario => {
   const task = await admitted()
   if (scenario === 'occupied-order') volumes.push({ id: 'someone-elses', title: '其他卷', orderIndex: 2, revision: 1 })
   if (scenario === 'edited-source') mocks.db.agentMessage.findFirst.mockResolvedValue({ ...source, parts: [{ type: 'text', text: proposal + ' 改变了来源' }] })
   if (scenario === 'foreign-source') mocks.db.agentMessage.findFirst.mockResolvedValue(null)
   if (scenario === 'changed-request' || scenario === 'child') mocks.original.mockResolvedValue({ prompt: scenario === 'changed-request' ? '只讨论' : subject.prompt, sourceRunId: subject.runId, spec: task, parentRunId: scenario === 'child' ? 'parent' : null })
-  await expect(volumeCreateTool.execute(ctx, { title: scenario === 'unknown-title' ? '无关新卷' : scenario === 'skip-order' ? '灯塔' : '渡桥', ...(scenario === 'insert' ? { position: 1 } : {}) })).rejects.toMatchObject({ code: 'AUTHOR_CHAPTER_SCOPE' })
+  await expect(volumeCreateTool.execute(ctx, { title: scenario === 'unknown-title' ? '无关新卷' : scenario === 'skip-order' ? '灯塔' : '渡桥' })).rejects.toMatchObject({ code: 'AUTHOR_CHAPTER_SCOPE' })
   expect(mocks.create).not.toHaveBeenCalled()
 })
 it.each(['只讨论', '你觉得能加吗？', '可以加吗？', '不要帮我加', '重新试一下', '继续', '帮我加一个新卷'])('never borrows conversation authority for %s', async prompt => {

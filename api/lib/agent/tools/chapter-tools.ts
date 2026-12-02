@@ -28,7 +28,7 @@ import { chapterEditReadback, composeChapterEdit } from './chapter-patches.js'
 import { composeChapterBody } from './chapter-body.js'
 import { plainChapterTitle } from '../../../../shared/structure/chapter-title.js'
 import { writingNewVolumeSchema } from '../../../../shared/contracts/writing-volume-contracts.js'
-import { createWritingTailVolume } from '../writing-volume.js'
+import { createWritingTailVolume, readTailVolumeBinding } from '../writing-volume.js'
 import { projectChapterBodyResult, projectConfirmedToolFailure } from './contract.js'
 import { readReviewBoundEditPlan } from '../review-bound-edit.js'
 import { chapterAnchorFailureSummary } from '../tool-failure-recovery.js'
@@ -240,7 +240,7 @@ export const chapterCreateTool = defineTool({
   name: 'chapter_create',
   title: '新建章节',
   description:
-    '建立只有标题与位置的空章节，取得真实 chapterId，再用 chapter_write 写正文。连续写多章时，默认建好并写完一章再建下一章，按回执的真实位置继续；查前章只补充上下文。默认title只写实际章名，不重复章号或书名号；作者明确命名照其要求。全书第 N 章只传 position=N；第 M 卷第 N 章传 volumeOrder=M（或 volumeId）与 positionInVolume=N。沿用现有卷时不要传newVolume；新卷先用volume_create取得真实volumeId；newVolume保留旧请求兼容。多章已有任务目标时省略位置会选择下一个未建目标；无章节范围时接在全书最后一章。已有章节先核对身份并复用，建空章不表示正文写完。',
+    '创建空章节。任务已确定章节时只传 title，默认使用实际章名。未确定时，position 是全书章序；卷内章序用 volumeId 或 volumeOrder 和 positionInVolume。省略位置时接着写下一个未建目标；没有指定范围时追加到末尾。新卷用 volume_create。用返回的 chapterId 调用 chapter_write 保存正文，写完这一章再建下一章。',
   coerceArgs(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const args = { ...raw } as Record<string, unknown>
@@ -274,7 +274,7 @@ export const chapterCreateTool = defineTool({
     if (args.positionInVolume !== undefined && !hasExplicitVolume) {
       refinement.addIssue({ code: 'custom', path: ['positionInVolume'], message: '卷内位置必须同时指定 volumeId 或 volumeOrder' })
     }
-    if (args.position !== undefined && (hasExplicitVolume || args.positionInVolume !== undefined)) {
+    if (args.position !== undefined && args.positionInVolume !== undefined) {
       refinement.addIssue({ code: 'custom', path: ['position'], message: '全书位置不得与卷内位置混用；第 M 卷第 N 章请只传 volumeOrder/volumeId + positionInVolume' })
     }
   }),
@@ -300,8 +300,7 @@ export const chapterCreateTool = defineTool({
     const create = async (tx: Prisma.TransactionClient) => {
       ctx.signal.throwIfAborted()
       await assertAgentManuscriptCurrent(tx, ctx)
-      const { slot, volumeId: requestedVolumeId, chapters } = await resolveWritingCreateTarget(tx, ctx, args, alreadyCreatedId)
-      const frozen = await readWritingScope(tx, ctx)
+      const { slot, volumeId: requestedVolumeId, positionInVolume, chapters, scope: frozen } = await resolveWritingCreateTarget(tx, ctx, args, alreadyCreatedId)
       {
         const boundId = slot?.chapterId ?? frozen.bindings?.targets.find(item => item.orderIndex === slot?.orderIndex)?.chapterId ?? alreadyCreatedId
         if (boundId) {
@@ -310,6 +309,12 @@ export const chapterCreateTool = defineTool({
           ctx.signal.throwIfAborted()
           return { ...existing, scopeReused: true }
         }
+      }
+      const tailVolumeId = slot && !args.newVolume
+        ? (await readTailVolumeBinding(tx, ctx, slot.orderIndex, frozen)).binding?.volumeId
+        : undefined
+      if (tailVolumeId && requestedVolumeId && tailVolumeId !== requestedVolumeId) {
+        throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '章节位置与本任务已创建的真实尾卷不一致。')
       }
       const beforeHash = await readSemanticStructureHash(tx, ctx.novelId)
       if (args.newVolume && (ctx.inlineChild || ctx.sandboxMode === 'read_only' || ctx.protectedChapterIds?.size)) {
@@ -329,11 +334,11 @@ export const chapterCreateTool = defineTool({
         tx,
         ctx.novelId,
         resolveAgentChapterVolumeId({
-          requestedVolumeId: newVolume?.id ?? slot?.volumeId ?? requestedVolumeId,
+          requestedVolumeId: newVolume?.id ?? tailVolumeId ?? slot?.volumeId ?? requestedVolumeId,
           globalTargetVolumeId: globalTarget?.volumeId,
           lastExistingVolumeId: lastExisting?.volumeId,
         }),
-        slot?.positionInVolume ?? args.positionInVolume ?? globalTarget?.orderInVolume,
+        slot?.positionInVolume ?? positionInVolume ?? globalTarget?.orderInVolume,
       )
       // The placement API clamps positions. Frozen slots must match the actual
       // insertion, never the unclamped request that happened to name a slot.

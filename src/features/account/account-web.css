@@ -1,0 +1,144 @@
+.welcome-page, .account-web, .account-native {
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+}
+.welcome-page::-webkit-scrollbar, .account-web::-webkit-scrollbar, .account-native::-webkit-scrollbar {
+  display: none;
+}
+.aw-web-only { display: none; }
+.account-web {
+  display: flex; flex-direction: column;
+  --aw-paper: #fff; --aw-ink: #202020; --aw-muted: #656565; --aw-line: #dededc; --aw-wash: #f5f5f3;
+  --aw-accent: #474970; --aw-gutter: clamp(18px, 5vw, 64px);
+  background: var(--aw-paper); color: var(--aw-ink);
+  font-family: "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+.dark .account-web {
+  --aw-paper: #1a1a1a; --aw-ink: #f0f0ef; --aw-muted: #bababa; --aw-line: #404040;
+  --aw-wash: #252525; --aw-accent: #cccae9;
+}
+.account-web .aw-web-only { display: block; }
+.account-web > main { flex: 1 0 auto; }
+.account-web > :is(.aw-account-bar,.web-footer) { flex-shrink: 0; }
+.account-web :where(a,button,summary,input,textarea):focus-visible { outline: 2px solid var(--aw-accent); outline-offset: 3px; }
+.aw-account-bar { border-bottom: 1px solid var(--aw-line); }
+.aw-account-bar-inner,.aw-main { width: min(calc(100% - 2 * var(--aw-gutter)), 980px); margin-inline: auto; }
+.aw-account-bar-inner { display: flex; align-items: center; justify-content: space-between; min-height: 57px; gap: 24px; }
+.aw-nav { display: flex; align-self: stretch; gap: clamp(16px,3vw,38px); align-items: stretch; }
+.aw-nav a { display: inline-flex; align-items: center; color: var(--aw-muted); font-size: .85rem; border-bottom: 2px solid transparent; padding: 10px 0; }
+.aw-nav a:hover { color: var(--aw-ink); }
+.aw-nav a[aria-current] { color: var(--aw-ink); border-bottom-color: var(--aw-ink); font-weight: 600; }
+.aw-menu { position: relative; min-width: 0; }
+.aw-menu summary { display: flex; cursor: pointer; align-items: center; justify-content: flex-end; gap: 8px; font-size: .82rem; }
+.aw-menu summary > div { width: 24px; height: 24px; }
+.aw-menu summary > span { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-menu summary::-webkit-details-marker,.aw-plan-questions summary::-webkit-details-marker { display: none; }
+.aw-menu-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 35; display: grid; min-width: 180px; max-width: 84vw; padding: 6px; background: var(--aw-paper); border: 1px solid var(--aw-line); border-radius: 9px; box-shadow: 0 8px 24px #0001; }
+.aw-menu-panel > * { padding: 8px; text-align: left; font-size: .85rem; overflow-wrap: anywhere; }
+.aw-menu-panel p { color: var(--aw-muted); border-bottom: 1px solid var(--aw-line); }
+.aw-menu-panel :is(a,button):hover { background: var(--aw-wash); }
+.aw-main { min-height: 63vh; }
+.account-web .aw-page { padding: clamp(38px,5vw,72px) 0 clamp(48px,7vw,104px); }
+.account-web .aw-page-head { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; justify-content: space-between; }
+.account-web :is(.aw-page,.aw-plan) h1 { font-size: clamp(30px,3.3vw,48px); line-height: 1.17; letter-spacing: -.05em; font-weight: 600; margin: 0; }
+.aw-page-head > span,.aw-page-head > p { color: var(--aw-muted); font-size: .86rem; }
+.aw-outline-action,.aw-fill-action { min-height: 37px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 999px; font-size: .84rem; line-height: 1.35; padding: 9px 16px; white-space: nowrap; }
+.aw-outline-action { border: 1px solid var(--aw-line); background: var(--aw-paper); color: var(--aw-ink); }
+.aw-outline-action:hover { background: var(--aw-wash); }
+.aw-fill-action { background: var(--aw-ink); color: var(--aw-paper); }
+.aw-fill-action:disabled { opacity: .45; }
+/* Personal information reads as a single column, with settings grouped by spacing. */
+.account-web[data-page="profile"] :is(.ink-mast,.aw-account-bar) { border-color: transparent; }
+.account-web .aw-profile { width: min(100%,580px); margin-inline: auto; padding: clamp(36px,5vw,70px) 0 clamp(60px,6vw,90px); }
+.aw-identity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; column-gap: clamp(18px,3vw,30px); }
+.aw-avatar,.aw-avatar > :is(div,span) { width: clamp(65px,7vw,82px); height: clamp(65px,7vw,82px); border-radius: 50%; }
+.aw-avatar > span { display: grid; place-items: center; color: var(--aw-ink); background: var(--aw-wash); font-family: "Songti SC","STSong","SimSun",serif; font-size: clamp(32px,4vw,40px); }
+.aw-author-copy,.aw-contact-email p { overflow-wrap: anywhere; }
+.account-web .aw-author-copy h1 { font-size: clamp(29px,3.2vw,42px); }
+.aw-author-copy p { margin-top: 8px; font-size: .97rem; line-height: 1.6; }
+.aw-author-copy small,.aw-contact-email small,.aw-preference small { display: block; color: var(--aw-muted); font-size: .8rem; }
+.aw-author-copy small { margin-top: 8px; }
+.aw-author-copy small span { margin-inline: 4px; }
+.aw-text-action { color: var(--aw-ink); padding: 3px 0; font-size: .82rem; text-underline-offset: 4px; }
+.aw-text-action:hover,.aw-text-action:focus-visible { text-decoration: underline; }
+.aw-edit label { display: grid; gap: 6px; margin-bottom: 12px; color: var(--aw-muted); font-size: .82rem; }
+.aw-edit :is(input,textarea) { border: 1px solid var(--aw-line); color: var(--aw-ink); background: var(--aw-paper); padding: 9px 12px; border-radius: 7px; }
+.aw-edit > div { display: flex; align-items: center; gap: 16px; }
+.aw-settings-section { margin-top: clamp(36px,5vw,58px); }
+.aw-settings-section h2,.aw-months h2,.aw-plan h2 { font-size: 1.2rem; font-weight: 600; }
+.aw-settings-section h2 { margin-bottom: 17px; letter-spacing: -.025em; }
+.aw-contact-email,.aw-preference { display: flex; gap: 13px; align-items: center; }
+.aw-contact-email { margin-bottom: 19px; }
+.aw-contact-email > div { min-width: 0; }
+.aw-contact-email p,.aw-preference p { font-size: .93rem; }
+.aw-contact-email > button { padding: 8px; }
+.aw-preference { justify-content: space-between; }
+.aw-preference small,.aw-contact-email p { margin-top: 3px; }
+.aw-switch { display: inline-flex; align-items: center; width: 39px; height: 24px; padding: 3px; border-radius: 999px; background: #767676; color: white; }
+.aw-switch[aria-checked=true] { background: var(--aw-ink); color: var(--aw-paper); }
+.aw-switch > span { height: 18px; width: 18px; border-radius: 50%; background: currentColor; }
+.aw-switch[aria-checked=true] > span { margin-left: auto; }
+.aw-switch:disabled { opacity: .6; }
+.account-web .aw-row { border: 0; display: grid; grid-template-columns: minmax(0,1fr); padding: 0; gap: 3px; margin-top: 16px; }
+.account-web .aw-row > span { width: auto; color: var(--aw-ink); font-size: .93rem; }
+.account-web .aw-row > div { justify-content: start; min-width: 0; }
+.account-web .aw-row > div > span { color: var(--aw-muted); font-size: .83rem; }
+.account-web .aw-row button,.account-web .aw-row a { font-size: .82rem; }
+.account-web .aw-advanced > button { margin-top: 37px; font-size: .9rem; font-weight: 500; color: var(--aw-muted); }
+.account-web .aw-advanced > section { background: transparent; border: 0; border-radius: 0; }
+.aw-balance,.aw-statement { display: grid; grid-template-columns: 1fr minmax(0,1fr); align-items: center; gap: 30px; padding: clamp(28px,4vw,54px) 0; border-bottom: 1px solid var(--aw-line); }
+.aw-balance > div > p,.aw-statement > div p,.aw-balance dt,.aw-statement dt { font-size: .84rem; color: var(--aw-muted); }
+.aw-balance strong { font-size: clamp(44px,6vw,78px); font-weight: 550; letter-spacing: -.06em; font-variant-numeric: tabular-nums; line-height: 1.32; }
+.aw-balance small,.aw-statement small { color: var(--aw-muted); font-size: .88rem; }
+.aw-balance dl { display: grid; gap: 11px; }
+.aw-balance dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.aw-balance dd { text-align: right; font-size: .9rem; }
+.aw-statement h2 { font-size: clamp(23px,3vw,36px); letter-spacing: -.05em; font-weight: 550; margin-top: 3px; }
+.aw-statement dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px; }
+.aw-statement dd { margin-top: 4px; font-size: clamp(22px,3vw,34px); font-weight: 500; font-variant-numeric: tabular-nums; }
+.aw-bill-summary { margin-top: 26px; color: var(--aw-muted); font-size: .8rem; }
+.account-web .aw-invite-strip { background: var(--aw-wash); border: 0; border-radius: 10px; margin-top: 32px; }
+.account-web .aw-rates,.account-web .aw-panel { background: transparent; border: 0; border-block: 1px solid var(--aw-line); border-radius: 0; }
+.account-web .aw-rates { padding: 20px 0; margin-top: 34px; }
+.aw-fee-note { margin-top: 9px; color: var(--aw-muted); font-size: .82rem; }
+.aw-fee-note > summary { cursor: pointer; }
+.account-web .aw-panel li { padding-inline: 0; }
+.account-web .aw-months article { margin: 0; border: 0; border-radius: 0; background: transparent; border-bottom: 1px solid var(--aw-line); }
+.account-web .aw-months article > button { padding-inline: 0; }
+.aw-months h2 { margin-bottom: 12px; }
+.account-web .aw-post-tabs { display: flex; width: 100%; gap: 24px; margin-top: 34px; border-radius: 0; border-bottom: 1px solid var(--aw-line); padding: 0; background: transparent; }
+.account-web .aw-post-tabs button { display: flex; gap: 6px; align-items: center; font-size: .87rem; height: 40px; padding: 0 0 6px; background: transparent; box-shadow: none; border-radius: 0; border-bottom: 2px solid transparent; }
+.account-web .aw-post-tabs button[aria-pressed=true] { color: var(--aw-ink); border-bottom-color: var(--aw-ink); }
+.aw-post-tabs span { color: var(--aw-muted); font-size: .75rem; }
+.account-web .aw-posts :is(ul > li > a,ul > li.rounded-\[16px\],div.mt-6.py-16) { background: transparent; border: 0; border-radius: 0; border-bottom: 1px solid var(--aw-line); padding-inline: 0; }
+.account-web .aw-posts li h2 { font-size: 1.12rem; }
+.aw-plan { width: min(calc(100% - 2 * var(--aw-gutter)), 880px); margin-inline: auto; padding: clamp(42px,6vw,88px) 0; }
+.aw-plan-intro { text-align: center; margin-bottom: clamp(42px,5vw,68px); }
+.aw-plan-summary { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 16px 32px; align-items: center; padding: 28px 0; border-block: 1px solid var(--aw-line); }
+.aw-plan-summary h2 { font-size: 1.5rem; }
+.aw-plan-summary div p { color: var(--aw-muted); font-size: .87rem; margin-top: 4px; }
+.aw-price { font-size: 2.25rem; font-weight: 600; letter-spacing: -.06em; }
+.aw-price small { font-size: .88rem; font-weight: 400; color: var(--aw-muted); }
+.aw-plan-features,.aw-plan-questions { display: grid; grid-template-columns: minmax(0,.72fr) minmax(0,1.28fr); gap: 20px; padding-top: clamp(32px,4vw,56px); }
+.aw-plan-features dl > div,.aw-plan-questions details { border-bottom: 1px solid var(--aw-line); }
+.aw-plan-features dl > div { padding: 13px 0; display: grid; grid-template-columns: 92px minmax(0,1fr); gap: 8px; font-size: .89rem; }
+.aw-plan-features dl > div:first-child { padding-top: 2px; }
+.aw-plan-features dd,.aw-plan-questions details p { color: var(--aw-muted); line-height: 1.7; }
+.aw-plan-questions summary { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; cursor: pointer; padding: 12px 0; font-size: .9rem; }
+.aw-plan-questions details:first-child summary { padding-top: 1px; }
+.aw-plan-questions summary::after { content: '+'; color: var(--aw-muted); }
+.aw-plan-questions details[open] summary::after { content: '−'; }
+.aw-plan-questions details p { padding: 0 18px 15px 0; font-size: .85rem; }
+.aw-plan-questions a,.aw-plan-status button { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 680px) {
+  .aw-account-bar-inner { gap: 12px; min-height: 47px; }
+  .aw-nav { flex: 1; gap: clamp(10px,3vw,20px); }
+  .aw-nav a { white-space: nowrap; font-size: .79rem; }
+  .aw-menu summary > span,.aw-menu summary > svg { display: none; }
+  .aw-plan-features,.aw-plan-questions,.aw-statement,.aw-balance { grid-template-columns: 1fr; gap: 15px; }
+  .aw-balance dl { margin-top: 10px; }
+  .aw-statement dl { justify-content: start; gap: 34px; }
+  .aw-plan-summary { grid-template-columns: minmax(0,1fr) auto; }
+  .aw-plan-summary > a { grid-column: 1/-1; justify-self: start; }
+  .aw-plan-features dl > div { grid-template-columns: 78px minmax(0,1fr); }
+}

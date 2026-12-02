@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { runtimeJson, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import { readExecutionFrame, saveExecutionStateInTransaction } from '../../api/lib/agent/runtime-state.js'
-import { deferReviewWriteInTransaction, deferWritingTodoProposalInTransaction, projectReviewWriteDeferral } from '../../api/lib/agent/runtime-review-deferral.js'
+import { deferReviewProposalInTransaction, deferWritingTodoProposalInTransaction, projectReviewWriteDeferral } from '../../api/lib/agent/runtime-review-deferral.js'
 import { isCompletedWritingRepeatProposal } from '../../api/lib/agent/runtime-writing-todo.js'
 
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({ readExecutionFrame: vi.fn(), saveExecutionStateInTransaction: vi.fn() }))
@@ -28,7 +28,7 @@ it.each(['chapter_write', 'quality_analyze', 'chapter_bridge_commit'] as const)(
   let witness: unknown
   const tx = { agentExecutionOutbox: { create: vi.fn(async ({ data }: { data: unknown }) => { witness = data; return data }), findUnique: vi.fn(async () => witness) } } as unknown as RuntimeTx
   const lease = { taskRootId: 'root', runId: 'run' } as RunLeaseToken
-  const defer = action === 'chapter_write' ? deferReviewWriteInTransaction : deferWritingTodoProposalInTransaction
+  const defer = action === 'chapter_write' ? deferReviewProposalInTransaction : deferWritingTodoProposalInTransaction
   await defer(tx, lease, previous, call, 'Synchronize the existing todo id using current saved facts.')
   expect(previous).toEqual(before)
   expect(next?.state.nextOperationSequence).toBe(7)

@@ -43,6 +43,7 @@ describe('严谨创作落实连续性警告', () => {
     compilationId: 'comp', chapterId: 'c', revision: 1, continuity: 'complete', quality: 'complete', continuityErrorCount: 0,
     qualityErrorCount: 0, qualityReportId: 'q', requiredTools: [], decisionPending: false, decisionDetails: [], decisionEntries: [], retainedDecisions: [] })
   function fixture(cached: boolean) {
+    vi.spyOn(prisma.agentPersonalization, 'findUnique').mockResolvedValue(null)
     const createReadScope = readiness.createChapterReviewReadScope
     const readScopes = vi.spyOn(readiness, 'createChapterReviewReadScope').mockImplementation(createReadScope)
     vi.spyOn(originalRequest, 'readOriginalTaskRequest').mockResolvedValue({ prompt: '写本章，人物寻找线索。', spec: null,
@@ -250,8 +251,8 @@ describe('严谨创作落实连续性警告', () => {
     Object.assign(f.compilation.bridge, { fromChapterId: 'source', sourceRevision: 2 })
     f.sourceQuery.mockResolvedValue([{ id: 'source', title: '前章', orderIndex: 0, revision: 2, content: '合成前章：营火只为制造声势。他随后走向河边。' }] as never)
     await continuityValidateTool.execute(f.ctx, { compilationId: 'comp' })
-    expect(f.critic.mock.calls[0][1]).toContain('"source":"previous"')
-    expect(f.critic.mock.calls[0][1]).toContain('合成前章：营火只为制造声势。他随后走向河边。')
+    const input = JSON.parse(f.critic.mock.calls[0][1])
+    expect(input.前文[0].map(([, text]: [string, string]) => text).join('')).toBe('合成前章：营火只为制造声势。他随后走向河边。')
     expect(f.critic.mock.calls[0][1]).not.toContain('terminalCandidate')
     expect(f.write).not.toHaveBeenCalled()
   })
@@ -330,7 +331,7 @@ describe('严谨创作落实连续性警告', () => {
     expect(f.cachedReport.complete).toBe(true)
     expect(f.write).not.toHaveBeenCalled()
   })
-  it('allows bounded output recovery after reserving a check without mistaking bookkeeping for a body edit', async () => {
+  it('retains a settled output failure without redispatching or changing the body', async () => {
     const f = fixture(false)
     f.ctx.creativeFreedom = 'stable'
     // Real DB reads return independent snapshots, including our reservation write.
@@ -343,11 +344,10 @@ describe('严谨创作落实连续性警告', () => {
       const error = new DataAccessError(502, 'AI_PROVIDER_OUTPUT_LIMIT', 'output ceiling')
       recordTextRequestFailure(error, { usageId: 'original-paid-check', status: 'terminal', billingKnown: true }, system, input, options)
       throw error
-    }).mockImplementationOnce(async () => { f.observe(); return '{"findings":[]}' })
-    await continuityValidateTool.execute(f.ctx, { compilationId: 'comp' })
-    expect(f.repair).toHaveBeenCalledTimes(2)
-    expect(f.repair.mock.calls[1][2]).toMatchObject({ action: 'agent3ContinuityCriticOutputRecovery', boundedReview: true, maxOutputTokens: 32768 })
-    expect([...f.artifacts.values()].some(artifact => JSON.stringify(artifact.metadata).includes('"complete":true'))).toBe(true)
+    })
+    await expect(continuityValidateTool.execute(f.ctx, { compilationId: 'comp' })).rejects.toMatchObject({ code: 'AI_PROVIDER_OUTPUT_LIMIT' })
+    expect(f.repair).toHaveBeenCalledOnce()
+    expect([...f.artifacts.values()].some(artifact => JSON.stringify(artifact.metadata).includes('"AI_PROVIDER_OUTPUT_LIMIT"'))).toBe(true)
     expect(f.chapter.revision).toBe(1)
     expect(f.write).not.toHaveBeenCalled()
   })

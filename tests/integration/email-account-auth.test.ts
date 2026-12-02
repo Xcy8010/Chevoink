@@ -149,20 +149,35 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     })
   })
 
-  it('keeps phone-skipped email signups out of Studio and private attachments after preview ends', async () => {
+  it('keeps Agent tools and private attachments gated after the email preview ends', async () => {
     const emailOnly = await prisma.user.create({ data: {
       email: recipient(), emailVerifiedAt: new Date(), accountSetupFinishedAt: new Date(),
       accountSetupSkippedSteps: [1, 2, 3], nickname: 'Email preview fixture', passwordHash: 'unset:fixture',
     } })
     const ordinary = await prisma.user.create({ data: {
-      phone: `+86138${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`, nickname: 'Ordinary stable fixture', passwordHash: 'unset:fixture',
+      phone: `+86138${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`, phoneVerifiedAt: new Date(), nickname: 'Ordinary stable fixture', passwordHash: 'unset:fixture',
     } })
     const previouslyEnabled = env.accountEmailAuthEnabled
     env.accountEmailAuthEnabled = false
     try {
       const token = buildSessionTokens(emailOnly.id, emailOnly.tokenVersion).accessToken
       expect((await api().get(auth + '/options').set('Cookie', cookie(token))).body.data.emailAuthEnabled).toBe(false)
-      for (const url of ['/api/novels/fixture/studio', `/api/uploads/agent-attachments/${emailOnly.id}/sample.txt`]) {
+      const session = cookie(token)
+      const novel = await api().post('/api/novels').set('Cookie', session)
+        .send({ title: '未验证作者的草稿', summary: '本地权限验证', visibility: 'private' })
+      expect(novel.status).toBe(201)
+      const novelId = novel.body.data.novel.id as string
+      expect((await api().get('/api/novels/' + novelId + '/studio').set('Cookie', session)).status).toBe(200)
+      const me = await api().get('/api/users/me').set('Cookie', session)
+      expect(me.body.data.authoredNovels).toEqual(expect.arrayContaining([expect.objectContaining({ id: novelId })]))
+      expect(me.body.data.user.studioPhoneVerificationRequired).toBe(true)
+      const otherSession = cookie(buildSessionTokens(ordinary.id, ordinary.tokenVersion).accessToken)
+      expect((await api().get('/api/novels/' + novelId + '/detail').set('Cookie', otherSession)).status).toBe(404)
+      const otherList = await api().get('/api/novels?authorId=' + emailOnly.id).set('Cookie', otherSession)
+      expect(otherList.status).toBe(200)
+      expect(JSON.stringify(otherList.body.data)).not.toContain(novelId)
+      expect((await api().post('/api/agent/runs').set('Cookie', session).send({})).body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
+      for (const url of ['/api/agent/novels/fixture/memory-graph', `/api/uploads/agent-attachments/${emailOnly.id}/sample.txt`]) {
         const response = await api().get(url).set('Cookie', cookie(token))
         expect(response.status).toBe(403)
         expect(response.body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
@@ -449,7 +464,7 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({
       accountSetupSkippedSteps: [1, 3], accountSetupFinishedAt: expect.any(Date),
     })
-    for (const url of ['/api/agent/sessions', '/api/novels/example/studio', '/api/uploads/agent-attachments/sample.txt']) {
+    for (const url of ['/api/agent/novels/example/memory-graph', '/api/agent/sessions/example/context-detail', '/api/uploads/agent-attachments/sample.txt']) {
       expect((await api().get(url).set('Cookie', cookie(fresh))).body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
     }
     expect((await api().get('/api/novels/example/reader/sample').set('Cookie', cookie(fresh))).status).toBe(404)
@@ -541,7 +556,7 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     for (const path of ['/api/home', '/api/conversations', '/api/users/me/favorite-novels', '/api/admin/users']) {
       expect((await api().get(path).set('Cookie', cookie(access))).status).toBe(200)
     }
-    for (const path of ['/api/novels/fixture/studio', `/api/uploads/agent-attachments/${admin.id}/sample.txt`]) {
+    for (const path of ['/api/agent/novels/fixture/memory-graph', `/api/uploads/agent-attachments/${admin.id}/sample.txt`]) {
       const blocked = await api().get(path).set('Cookie', cookie(access))
       expect(blocked.status).toBe(403)
       expect(blocked.body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
@@ -572,7 +587,9 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     expect((await api().get(`/api/novels/${id}/studio`).set('Cookie', session)).status).toBe(200)
     expect((await api().get(`/api/novels/${id}/detail`).set('Cookie', session)).status).toBe(200)
     expect((await api().get(`/api/novels/${id}/detail`).set('Cookie', cookieFor(otherOwner))).status).toBe(404)
-    await expect(assertStudioAccountAccess(superAdmin.id)).resolves.toBeUndefined()
+    await expect(assertStudioAccountAccess(superAdmin.id)).rejects.toMatchObject({ code: 'AUTH_PHONE_VERIFICATION_REQUIRED' })
+    const run = await api().post('/api/agent/runs').set('Cookie', session).send({})
+    expect(run.body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
     const me = await api().get('/api/users/me').set('Cookie', session)
     expect(me.body.data.user).toMatchObject({ phone: null, phoneVerified: false, studioPhoneVerificationRequired: false })
     expect(me.body.data.authoredNovels).toEqual(expect.arrayContaining([expect.objectContaining({ id })]))

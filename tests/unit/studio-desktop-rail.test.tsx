@@ -37,7 +37,7 @@ function fixture(ide?: ComponentProps<typeof StudioDesktopRail>['ide']) {
 it('shows the actual available balance on hover and focus, with a daily ring independent of bonuses', () => {
   const { open, usage, profile } = fixture()
   expect(usage.nextElementSibling).toBe(profile)
-  expect(usage.querySelector('.studio-ring-value')?.getAttribute('stroke-dasharray')).toBe('84 100')
+  expect(Number(usage.querySelector('.studio-ring-value')?.getAttribute('stroke-dashoffset'))).toBeCloseTo(17)
   fireEvent.mouseOver(usage)
   expect(screen.getByRole('tooltip').textContent).toBe('每日剩余 84%可用 780 Credits')
   fireEvent.mouseOut(usage)
@@ -60,7 +60,8 @@ it('draws a continuous closed stroke at full allowance', () => {
   const { usage } = fixture()
   const circle = usage.querySelector('.studio-ring-value')
   expect(circle).toBeTruthy()
-  expect(circle!.hasAttribute('stroke-dasharray')).toBe(false)
+  expect(Number(circle?.getAttribute('stroke-dasharray')?.split(' ')[0])).toBeGreaterThan(100)
+  expect(circle?.getAttribute('stroke-dashoffset')).toBe('0')
   fireEvent.focus(usage)
   expect(screen.getByRole('tooltip').textContent).toContain('100%')
 })
@@ -69,7 +70,9 @@ it('reserves the 100% label for a genuinely full ring', () => {
   const { usage } = fixture()
   fireEvent.focus(usage)
   expect(screen.getByRole('tooltip').textContent).toContain('99%')
-  expect(usage.querySelector('.studio-ring-value')?.hasAttribute('stroke-dasharray')).toBe(true)
+  const circle = usage.querySelector('.studio-ring-value')
+  const dash = Number(circle?.getAttribute('stroke-dasharray')?.split(' ')[0])
+  expect(dash - Number(circle?.getAttribute('stroke-dashoffset'))).toBeCloseTo(99.9)
 })
 it('keeps free accounts with bonus-only credits meaningful without a fabricated usage percentage', () => {
   Object.assign(credits.data!, { publicBetaEnabled: false, planLabel: '免费版', totalRemaining: 125, dailyRemaining: 0, dailyAllowance: 0, bonusRemaining: 125 })
@@ -95,7 +98,11 @@ it('restores focus on Escape, switches cards and sends account actions to their 
   for (const [name, section] of [['个人资料', 'profile'], ['创作区设置', 'general'], ['个性化', 'personalization']]) {
     fireEvent.click(profile)
     expect(screen.getByText('公测版')).toBeTruthy()
-    expect(screen.getByRole('link', { name: '帮助文档' }).getAttribute('href')).toBe('/account/docs')
+    const account = screen.getByRole('link', { name: '创作账号' })
+    expect(account.getAttribute('href')).toBe('/account/profile')
+    expect(account.getAttribute('target')).toBe('_blank')
+    fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+    expect(screen.getByRole('link', { name: '用户指南' }).getAttribute('href')).toBe('/account/docs')
     fireEvent.click(screen.getByRole('button', { name }))
     expect(open).toHaveBeenLastCalledWith(section, profile)
   }

@@ -36,7 +36,7 @@ async function fixture(work: (subject: { userId: string; novelId: string; sessio
   const userId = randomUUID(), novelId = randomUUID(), sessionId = randomUUID(), volumeId = randomUUID(), chapterId = randomUUID()
   try {
     execution.mockClear()
-    await prisma.user.create({ data: { id: userId, nickname: 'selection-admission', passwordHash: 'test-only' } })
+    await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: 'selection-admission', passwordHash: 'test-only' } })
     await prisma.novel.create({ data: { id: novelId, authorId: userId, title: '选区准入测试', slug: randomUUID(), summary: '' } })
     await prisma.volume.create({ data: { id: volumeId, novelId, title: '第一卷', orderIndex: 1 } })
     await prisma.chapter.create({ data: { id: chapterId, novelId, authorId: userId, volumeId, title: '第一章', content: '前😀段。选区原文。后段。', revision: 3, orderIndex: 1, orderInVolume: 1 } })

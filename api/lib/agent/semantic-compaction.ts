@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ChatMessage } from '../ai-service.js'
+import { estimateChatMessageTokens } from './context-budget.js'
 
 const sourceId = z.string().max(100).regex(/^[\w-]+:(text|receipt)$/)
 const note = z.object({ source: z.number().int().min(1), quote: z.string().trim().min(1).max(6000) }).strict()
@@ -20,6 +21,20 @@ function historySource(message: ChatMessage): Source | null {
 
 function hashSources(sources: Source[]) {
   return createHash('sha256').update(JSON.stringify(sources)).digest('hex')
+}
+
+/** Fold only server-marked historical observations covered by the saved session
+ * checkpoint. Author inputs, pending native calls and their results keep their order. */
+export function releaseCheckpointSources(messages: ChatMessage[], ids: Set<string>, canReadHistory: boolean) {
+  const covered = new Set<string>()
+  return messages.flatMap(message => {
+    const source = historySource(message)
+    const id = source?.id.split(':')[0]
+    if (!id || !ids.has(id)) return [message]
+    if (!canReadHistory || covered.has(id)) return []
+    covered.add(id)
+    return [{ role: 'user', content: `[历史记录已压缩，按需用 session_message_read 核对消息 ${id}。]` } satisfies ChatMessage]
+  })
 }
 
 // A substring can invert a decision by dropping a negation. Only complete
@@ -75,19 +90,32 @@ export function restoreSemanticHistory(messages: ChatMessage[], raw: unknown): C
 
 /** When an optional summary is unavailable, keep already admissible requests
  * intact. An oversized staged frame may still run using exact history pointers. */
-export function fitArchivedHistoryForDispatch(messages: ChatMessage[], hardLimit: number, estimate: (items: ChatMessage[]) => number) {
-  if (estimate(messages) <= hardLimit) return null
-  const ids = new Set<string>()
-  const retained = messages.filter(message => {
+export function fitArchivedHistoryForDispatch(messages: ChatMessage[], hardLimit: number, estimate: (items: ChatMessage[]) => number,
+  target = hardLimit) {
+  const before = estimate(messages)
+  if (before <= hardLimit) return null
+  const sources = messages.flatMap(message => {
     const source = historySource(message)
-    if (!source) return true
-    ids.add(source.id.split(':')[0])
-    return false
+    return source ? [{ message, id: source.id.split(':')[0] }] : []
   })
-  if (!ids.size) return null
-  const at = messages.findIndex(message => historySource(message) !== null)
-  retained.splice(at, 0, { role: 'user', content: '[已归档的助手发言及工具回执；按需使用 session_message_read 核对原文。消息 ID]\n' + [...ids].join('、') })
-  return estimate(retained) <= hardLimit ? retained : null
+  if (!sources.length) return null
+  function retainFrom(index: number) {
+    const archived = sources.slice(0, index)
+    const removed = new Set(archived.map(item => item.message))
+    const ids = new Set(archived.map(item => item.id))
+    const pointer: ChatMessage = { role: 'user', content: '[已归档的助手发言及工具回执；按需使用 session_message_read 核对原文。消息 ID]\n' + [...ids].join('、') }
+    return messages.flatMap(message => message === sources[0].message ? [pointer] : removed.has(message) ? [] : [message])
+  }
+  // Start with the actual final request, including overhead added after the
+  // session loader. Retire the oldest eligible prefix, keeping newer work.
+  let remaining = before
+  let count = 0
+  while (count < sources.length && remaining > target) remaining -= estimateChatMessageTokens(sources[count++].message)
+  const candidate = retainFrom(count)
+  if (estimate(candidate) <= hardLimit) return candidate
+  if (count === sources.length) return null
+  const pointers = retainFrom(sources.length)
+  return estimate(pointers) <= hardLimit ? pointers : null
 }
 
 export function planSemanticCompaction(messages: ChatMessage[], targetTokens: number, estimate: (items: ChatMessage[]) => number) {

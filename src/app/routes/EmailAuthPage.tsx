@@ -45,7 +45,8 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
   const email = emailAddress(identifier)
   const phone = isRegister ? '' : mainlandPhone(identifier)
   const showPhoneIcon = !isRegister && /^\+?[\d -]+$/.test(identifier.trim())
-  const target = email || phone
+  const previewLogin = import.meta.env.MODE === 'account-preview' && mode === 'login' && method === 'password'
+  const target = previewLogin ? identifier.trim() : email || phone
   const policyQuery = useRegistrationPolicies()
   const policy = policyQuery.data?.legal
   const consentKey = policy?.terms && policy.privacy ? policy.terms.id + ':' + policy.privacy.id : ''
@@ -102,8 +103,8 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
       else if (!usesCode) result = await postAuth('/login', { identifier: target, password })
       else if (email) result = await postAuth('/email/login', { email, code })
       else result = await postAuth('/sms/login', { phone, code })
-      completeInteractiveSignIn(queryClient, result)
-      toast.success(authSuccessMessage(isRegister))
+      await completeInteractiveSignIn(queryClient, result, redirectPath)
+      if (!result.user.accountSetupStep) toast.success(authSuccessMessage(isRegister))
     } catch (error) {
       const message = authError(error, '暂时无法完成，请稍后重试。')
       setError(message)
@@ -130,13 +131,13 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
       </div>}
       <form className="space-y-4" onSubmit={event => void submit(event)}>
         <div className="space-y-1.5">
-          <label className="block text-sm font-medium" htmlFor={identityId}>{isRegister ? '邮箱' : '邮箱或手机号'}</label>
+          <label className="block text-sm font-medium" htmlFor={identityId}>{previewLogin ? '模拟账号' : isRegister ? '邮箱' : '邮箱或手机号'}</label>
           <TextInput
             wrapperAs="span"
             id={identityId}
             type={isRegister ? 'email' : 'text'}
             autoComplete={isRegister ? 'email' : 'username'}
-            placeholder={isRegister ? 'name@example.com' : '请输入您的邮箱或手机号'}
+            placeholder={previewLogin ? '任意输入一个模拟账号' : isRegister ? 'name@example.com' : '请输入您的邮箱或手机号'}
             leading={
               <span aria-hidden="true" className={cn(
                 'relative block size-4 shrink-0',
@@ -162,7 +163,7 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
             type={passwordVisible ? 'text' : 'password'}
             autoComplete={isRecovery ? 'new-password' : 'current-password'}
             aria-describedby={isRecovery ? `${passwordId}-hint` : undefined}
-            placeholder={isRecovery ? '请输入新密码' : '请输入您的密码'}
+            placeholder={previewLogin ? '任意输入一个模拟密码' : isRecovery ? '请输入新密码' : '请输入您的密码'}
             leading={<Lock aria-hidden="true" className="h-4 w-4 shrink-0" />}
             trailing={<button type="button" aria-label={passwordVisible ? '隐藏密码' : '显示密码'} onClick={() => setPasswordVisible(value => !value)} className="rounded p-1 focus-visible:outline focus-visible:outline-2">
               {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

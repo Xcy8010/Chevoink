@@ -20,7 +20,6 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
   const allowedSection = (section === 'email' && !user.emailVerified) || (section === 'phone' && !user.phoneVerified) || section === 'password'
   const dialog = allowedSection && !requiresLegacyEmailBinding(user) ? section : null
   const hasPassword = user.hasPassword ?? user.passwordConfigured
-  const phoneExempt = user.role === 'admin' && user.studioPhoneVerificationRequired === false && !user.phoneVerified
   const savedEmail = user.email?.trim()
   const reservedAdminEmail = user.role === 'admin' && !user.emailVerified && savedEmail?.toLowerCase() === 'admin@chevoink.local'
   const initialEmail = reservedAdminEmail ? undefined : savedEmail
@@ -35,7 +34,7 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
   }
 
   const title = dialog === 'email' ? (initialEmail ? '验证邮箱' : '绑定邮箱')
-    : dialog === 'phone' ? (phoneExempt ? '绑定手机号' : '验证手机号')
+    : dialog === 'phone' ? '验证手机号'
       : hasPassword ? '修改登录密码' : '设置登录密码'
 
   return (
@@ -47,8 +46,8 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
           value={user.emailVerified ? '已验证' : initialEmail ? '待验证' : '待绑定'}
           chevron={user.emailVerified ? 'none' : 'right'} onClick={user.emailVerified ? undefined : () => open('email')} />
         <SettingsRow icon={<Smartphone className="h-[18px] w-[18px]" />} title="手机号"
-          caption={user.phone ? maskPhoneNumber(user.phone) : phoneExempt ? '超级管理员可选绑定' : '创作区需要已验证的手机号'}
-          value={user.phoneVerified ? '已验证' : phoneExempt ? '免验证' : '未验证'}
+          caption={user.phone ? maskPhoneNumber(user.phone) : '验证后可使用小墨的创作功能'}
+          value={user.phoneVerified ? '已验证' : '未验证'}
           chevron={user.phoneVerified ? 'none' : 'right'} onClick={user.phoneVerified ? undefined : () => open('phone')} />
         <SettingsRow icon={<KeyRound className="h-[18px] w-[18px]" />} title="登录密码"
           searchKeywords="修改密码 设置密码 更改密码"

@@ -1,9 +1,11 @@
+import { isWebClient } from '@/lib/web-client'
 import LedgerActivityPrice from './LedgerActivityPrice'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { CalendarDays, Gift, LoaderCircle, RefreshCcw, UserPlus } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
+import AccountLoading from './AccountLoading'
 import AccountLedgerSkeleton from './AccountLedgerSkeleton'
 import { fetchReferral, fetchTaskCreditUsage } from './credits-api'
 import { useCreditUsageWithModelPrices } from './use-model-prices'
@@ -11,6 +13,7 @@ import InviteCreditsDialog from './InviteCreditsDialog'
 import { creditMeterColor, formatCreditAmount, roundCreditAmount } from './credit-format'
 import { ledgerLabel } from './ledger-label'
 import AccountLayout from './AccountLayout'
+import AccountFeeNote from './AccountFeeNote'
 import type { CreditLedgerItem } from '../../../shared/contracts'
 
 function formatDateTime(value: string): string {
@@ -121,7 +124,7 @@ export default function AccountUsagePage() {
   }, [copyInviteLink, inviteOpen, referralQuery.data?.inviteUrl])
 
   if (usageQuery.isPending || (usageQuery.isError && usageQuery.isFetching)) {
-    return <AccountLayout active="usage"><AccountLedgerSkeleton label="额度用量加载中" /></AccountLayout>
+    return <AccountLayout active="usage">{isWebClient() ? <AccountLoading page="usage" placement="content" /> : <AccountLedgerSkeleton label="额度用量加载中" />}</AccountLayout>
   }
   if (!summary || !usage || usageQuery.isError) {
     return (
@@ -135,29 +138,53 @@ export default function AccountUsagePage() {
   }
 
   const dailyRemaining = Math.max(0, summary.dailyAllowance - summary.dailyUsed)
+  const web = isWebClient()
+  const rates = summary.models.some(model => model.pricing) && <section className="aw-rates mt-6 rounded-[16px] border border-[var(--border-subtle)] p-5" aria-label="当前分项费率">
+    <h2 className="text-sm font-semibold">当前分项费率</h2>
+    <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">单位为 Credits / 百万 Token，已含档位倍率。按非缓存输入、缓存输入和输出分别计算，每次调用合计后向上取整至 0.001 Credit；历史调用按原费率结算。</p>
+    {summary.models.some(model => model.pricing?.v1CeilingMultiplier !== undefined) && <AccountFeeNote title="查看预留与异常结算规则">缓存输入按普通输入的25%计价，单次不超过冻结的原V1价格。调用前临时预留，实际结算后释放余量；单笔预留不超过25 Credits及余额的25%，最长30分钟。缺少最终用量但已收到输出时，按已发送输入与已收到输出估算并标注：ASCII字符约4个/Token，其他字符约1个/Token，向上取整；不计未收到的内部思考，未知缓存按优惠价。没有执行证据的记录保留待核，不按预留全额扣费。联网搜索每次2 Credits，缓存复用不重复收费。</AccountFeeNote>}
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full text-left text-xs tabular-nums">
+        <thead><tr>{['档位', '输入', '缓存输入', '输出'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead>
+        <tbody>{summary.models.filter(model => model.pricing).map(model => <tr key={model.tier} className="border-t border-[var(--border-subtle)]">
+          <td className="px-2 py-2">{model.label}</td><td className="px-2 py-2">{model.pricing!.inputPerMillion}</td><td className="px-2 py-2">{model.pricing!.cachePerMillion}</td><td className="px-2 py-2">{model.pricing!.outputPerMillion}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </section>
+  const invite = <section className="aw-invite-strip mt-5 flex flex-col justify-between gap-5 rounded-[16px] border border-[#e9e9e6] bg-white p-5 sm:flex-row sm:items-center sm:p-6 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+            <div className="flex items-start gap-3">
+              <Gift className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <h2 className="text-base font-semibold">邀请好友获得额外额度</h2>
+                <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">好友通过邀请注册、验证手机并首次获得平台模型的有效回复后，你可获得{referralQuery.data ? ' ' + formatCreditAmount(referralQuery.data.inviterReward) + ' Credits' : '奖励额度'}。</p>
+              </div>
+            </div>
+            <Button variant="primary" onClick={() => void openInvite()} className="sm:shrink-0"><UserPlus className="h-4 w-4" />邀请好友</Button>
+          </section>
   return (
     <AccountLayout active="usage">
-      <div className="px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
+      <div className="aw-page aw-usage px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
         <div className="max-w-[1040px]">
-          <header>
+          {web ? <>
+            <header className="aw-page-head"><h1>用量明细</h1><span>{summary.planLabel}</span></header>
+            <section className="aw-balance" aria-label="可用额度">
+              <div><p>当前可用</p><strong>{formatCreditAmount(summary.totalRemaining)}</strong> <small>Credits</small>
+                {(summary.reserved ?? 0) > 0 && <p>余额 {formatCreditAmount(summary.balance ?? summary.totalRemaining)} · 待结算预留 {formatCreditAmount(summary.reserved ?? 0)} Credits</p>}
+              </div>
+              <dl><div><dt>{summary.publicBetaEnabled ? '每日公测额度' : '基础额度'}</dt><dd>剩余 {formatCreditAmount(dailyRemaining)} / {formatCreditAmount(summary.dailyAllowance)}</dd></div>
+                <div><dt>已使用</dt><dd>{formatCreditAmount(summary.dailyUsed)}{summary.publicBetaEnabled && '（' + summary.usedPercent + '%）'}</dd></div>
+                {summary.publicBetaEnabled && <div><dt>下次重置</dt><dd>{resetLabel}（UTC+8）</dd></div>}
+                <div><dt>长期奖励额度</dt><dd>{formatCreditAmount(summary.bonusRemaining)} Credits</dd></div>
+              </dl>
+            </section>
+          </> : <><header className="aw-page-head">
             <p className="text-xs text-[var(--text-tertiary)]">{summary.planLabel}</p>
             <h1 className="mt-2 text-3xl font-semibold tracking-[-.03em]">用量明细</h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">{summary.publicBetaEnabled ? '每日额度在 UTC+8 15:00 重置；邀请奖励独立累计，不随每日重置清零。' : '邀请奖励独立累计，长期有效。'}</p>
           </header>
-          {summary.models.some(model => model.pricing) && <section className="mt-6 rounded-[16px] border border-[var(--border-subtle)] p-5" aria-label="当前分项费率">
-            <h2 className="text-sm font-semibold">当前分项费率</h2>
-            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">单位为 Credits / 百万 Token，已含档位倍率。按非缓存输入、缓存输入和输出分别计算，每次调用合计后向上取整至 0.001 Credit；历史调用按原费率结算。</p>
-            {summary.models.some(model => model.pricing?.v1CeilingMultiplier !== undefined) && <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">缓存输入按普通输入的25%计价，单次不超过冻结的原V1价格。调用前临时预留，实际结算后释放余量；单笔预留不超过25 Credits及余额的25%，最长30分钟。缺少最终用量但已收到输出时，按已发送输入与已收到输出估算并标注：ASCII字符约4个/Token，其他字符约1个/Token，向上取整；不计未收到的内部思考，未知缓存按优惠价。没有执行证据的记录保留待核，不按预留全额扣费。联网搜索每次2 Credits，缓存复用不重复收费。</p>}
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs tabular-nums">
-                <thead><tr>{['档位', '输入', '缓存输入', '输出'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead>
-                <tbody>{summary.models.filter(model => model.pricing).map(model => <tr key={model.tier} className="border-t border-[var(--border-subtle)]">
-                  <td className="px-2 py-2">{model.label}</td><td className="px-2 py-2">{model.pricing!.inputPerMillion}</td><td className="px-2 py-2">{model.pricing!.cachePerMillion}</td><td className="px-2 py-2">{model.pricing!.outputPerMillion}</td>
-                </tr>)}</tbody>
-              </table>
-            </div>
-          </section>}
-          <section className="mt-8 grid gap-4 xl:grid-cols-2">
+          {!web && rates}
+          <section className="aw-metrics mt-8 grid gap-4 xl:grid-cols-2">
             <article className="rounded-[16px] border border-[#e9e9e6] bg-white p-5 sm:p-6 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
               <div className="flex items-start justify-between gap-4">
                 <div>
@@ -170,7 +197,7 @@ export default function AccountUsagePage() {
                 {formatCreditAmount(summary.dailyUsed)} <span className="text-sm font-normal text-[var(--text-secondary)]">/ {formatCreditAmount(summary.dailyAllowance)}{summary.publicBetaEnabled ? ` · 已使用 ${summary.usedPercent}%` : ''}</span>
               </p>
               {summary.publicBetaEnabled ? <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#f0f0ee] dark:bg-[var(--border-subtle)]">
-                <div className="h-full rounded-full bg-[#171b24] transition-[width] duration-500 dark:bg-white" style={{ width: `${Math.min(100, Math.max(0, summary.usedPercent))}%`, backgroundColor: creditMeterColor(summary.dailyRemaining, summary.dailyAllowance) }} />
+                <div className="h-full w-full rounded-full bg-[#171b24] origin-left transition-transform duration-500 ease-out motion-reduce:transition-none dark:bg-white" style={{ transform: `scaleX(${Math.min(100, Math.max(0, summary.usedPercent)) / 100})`, backgroundColor: creditMeterColor(summary.dailyRemaining, summary.dailyAllowance) }} />
               </div> : null}
               {summary.publicBetaEnabled ? <p className="mt-4 inline-flex items-center gap-1.5 text-xs text-[var(--text-tertiary)]"><CalendarDays className="h-3.5 w-3.5" />下次重置 {resetLabel}</p> : null}
             </article>
@@ -184,22 +211,14 @@ export default function AccountUsagePage() {
               </div>
               <p className="mt-7 text-xl font-semibold tabular-nums">当前总可用 {formatCreditAmount(summary.totalRemaining)} Credits</p>
               {(summary.reserved ?? 0) > 0 && <p className="mt-2 text-xs text-[var(--text-secondary)]">余额 {formatCreditAmount(summary.balance ?? summary.totalRemaining)} · 待结算预留 {formatCreditAmount(summary.reserved ?? 0)} Credits（非最终扣费）</p>}
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#f0f0ee] dark:bg-[var(--border-subtle)]">
+              <div className="aw-unscaled-meter mt-3 h-1.5 overflow-hidden rounded-full bg-[#f0f0ee] dark:bg-[var(--border-subtle)]">
                 <div className="h-full w-full rounded-full bg-emerald-500/75" />
               </div>
               <p className="mt-4 text-xs text-[var(--text-tertiary)]">{summary.publicBetaEnabled ? '奖励额度会在每日额度用完后继续抵扣。' : '奖励额度长期有效。'}</p>
             </article>
           </section>
-          <section className="mt-5 flex flex-col justify-between gap-5 rounded-[16px] border border-[#e9e9e6] bg-white p-5 sm:flex-row sm:items-center sm:p-6 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
-            <div className="flex items-start gap-3">
-              <Gift className="mt-0.5 h-5 w-5 shrink-0" />
-              <div>
-                <h2 className="text-base font-semibold">邀请好友获得额外额度</h2>
-                <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">每位成功注册的新好友为你增加 300 Credits，不受每日重置影响。</p>
-              </div>
-            </div>
-            <Button variant="primary" onClick={() => void openInvite()} className="sm:shrink-0"><UserPlus className="h-4 w-4" />邀请好友</Button>
-          </section>
+          </>}
+          {!web && invite}
           <section className="mt-10">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
@@ -207,11 +226,11 @@ export default function AccountUsagePage() {
                 <p className="mt-1 text-xs text-[var(--text-tertiary)]">已显示 {visibleLedger.length} / 最近 {filteredLedger.length} 条记录</p>
               </div>
               <div className="inline-flex rounded-[9px] bg-[#ececea] p-1 dark:bg-[var(--surface-muted)]">
-                <button type="button" onClick={() => setLedgerFilter('used')} className={`h-8 rounded-[7px] px-3 text-xs transition-colors ${ledgerFilter === 'used' ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}>已使用</button>
-                <button type="button" onClick={() => setLedgerFilter('earned')} className={`h-8 rounded-[7px] px-3 text-xs transition-colors ${ledgerFilter === 'earned' ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}>已获得</button>
+                <button type="button" aria-pressed={ledgerFilter === 'used'} onClick={() => setLedgerFilter('used')} className={`h-8 rounded-[7px] px-3 text-xs transition-colors ${ledgerFilter === 'used' ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}>已使用</button>
+                <button type="button" aria-pressed={ledgerFilter === 'earned'} onClick={() => setLedgerFilter('earned')} className={`h-8 rounded-[7px] px-3 text-xs transition-colors ${ledgerFilter === 'earned' ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}>已获得</button>
               </div>
             </div>
-            <div className="mt-4 overflow-hidden rounded-[16px] border border-[#e9e9e6] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+            <div className="aw-panel mt-4 overflow-hidden rounded-[16px] border border-[#e9e9e6] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
               {filteredLedger.length > 0 ? (
                 <>
                   <ul>{visibleLedger.map((item) => <LedgerRow key={item.id} item={item} onTask={setTaskRunId} />)}</ul>
@@ -233,6 +252,7 @@ export default function AccountUsagePage() {
             </div>
           </section>
           {taskRunId && <TaskUsage key={taskRunId} runId={taskRunId} onClose={() => setTaskRunId(null)} />}
+          {web && <>{rates}{invite}</>}
         </div>
       </div>
       <InviteCreditsDialog open={inviteOpen} referral={referralQuery.data ?? null} copied={copied} onCopy={() => void copyInviteLink()} onClose={() => { autoCopyInviteRef.current = false; setInviteOpen(false) }} />

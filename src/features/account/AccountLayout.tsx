@@ -1,7 +1,12 @@
+import WebPageLink from './WebPageLink'
+import { isWebClient } from '@/lib/web-client'
+import WebMasthead from './WebMasthead'
+import WebFooter from './WebFooter'
+import './account-web.css'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, CircleGauge, LogOut, Newspaper, PanelLeftClose, PanelLeftOpen, PenLine, ReceiptText, Settings2, UserRound } from 'lucide-react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import { requestJson } from '@/app/api-client'
@@ -11,7 +16,9 @@ import { useToast } from '@/components/ui/toast-context'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { cn } from '@/lib/utils'
 import { useShellStore } from '@/store/useShellStore'
-import { FEEDBACK_QQ_GROUP_URL, type FeedbackKind } from '../../../shared/contracts'
+import type { FeedbackKind } from '../../../shared/contracts'
+import { effectiveSiteSettings } from '@/features/site-content/defaults'
+import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { fetchReferral, fetchPublicCreditPolicy } from './credits-api'
 import InviteCreditsDialog from './InviteCreditsDialog'
 
@@ -21,13 +28,14 @@ type Props = {
   active?: AccountNavId
   /** 价格/文档等独立页面不挂账户侧栏 */
   withSidebar?: boolean
+  welcomeRef?: RefObject<HTMLDivElement>
   children: ReactNode
 }
 
 /** 悬停卡片条目：站内路由 / 外链 / 邀请弹窗 / 反馈弹窗四种落点 */
 type NavCardItem = { title: string; desc: string } & (
   | { to: string }
-  | { external: string }
+  | { action: 'support' }
   | { action: 'invite' }
   | { action: 'feedback'; kind: FeedbackKind }
 )
@@ -49,7 +57,7 @@ const NAV_CARDS: { id: string; label: string; items: NavCardItem[] }[] = [
     label: '合作',
     items: [
       { title: '邀请计划', desc: '好友验证手机号并使用平台模型完成首次创作后，双方获得奖励', action: 'invite' },
-      { title: '商业合作', desc: '内容授权、品牌联动等商务洽谈入口', external: FEEDBACK_QQ_GROUP_URL },
+      { title: '商业合作', desc: '内容授权、品牌联动等商务洽谈入口', action: 'support' },
       { title: '反馈与建议', desc: '把使用感受与产品建议直接告诉我们', action: 'feedback', kind: 'suggestion' },
     ],
   },
@@ -85,20 +93,23 @@ const SIDEBAR_COLLAPSE_KEY = 'chevoink:account-sidebar-collapsed'
 const menuItemClass =
   'flex items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]'
 
-export default function AccountLayout({ active, withSidebar = true, children }: Props) {
+export default function AccountLayout({ active, withSidebar = true, welcomeRef, children }: Props) {
   const toast = useToast()
+  const siteContent = usePublicSiteContent()
+  const supportUrl = effectiveSiteSettings(siteContent.data?.settings).contact.url
   const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000, refetchInterval: 60_000 })
   const planLabel = policy.data?.planLabel ?? '—'
   const navCards = NAV_CARDS.map(card => card.id === 'pricing' ? { ...card, items: card.items.map((item, index) => index === 0 ? { ...item, title: `${planLabel} · ¥0 / 月`, desc: policy.data?.publicBetaEnabled ? '注册即开通，含每日额度与完整 Agent 能力' : '完整 Agent 能力' } : item) } : card)
   const user = useShellStore((state) => state.sessionUser)
   const setGuest = useShellStore((state) => state.setGuest)
   const navigate = useNavigate()
+  const web = isWebClient()
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1')
   const [inviteOpen, setInviteOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
-  const referralQuery = useQuery({ queryKey: ['credits', 'referral'], queryFn: fetchReferral, staleTime: 60_000 })
+  const referralQuery = useQuery({ queryKey: ['credits', 'referral'], queryFn: fetchReferral, enabled: !!user?.id, staleTime: 60_000 })
 
   useEffect(() => { if (!inviteOpen) setCopied(false) }, [inviteOpen])
   const copyInviteLink = useCallback(async () => {
@@ -127,7 +138,7 @@ export default function AccountLayout({ active, withSidebar = true, children }: 
       toast.error('暂时无法确认退出登录，请稍后重试。')
       return
     }
-    setGuest()
+    setGuest('logout')
     navigate('/login', { replace: true })
   }
 
@@ -140,9 +151,9 @@ export default function AccountLayout({ active, withSidebar = true, children }: 
     )
     const itemClass = 'block w-full rounded-[10px] px-3 py-2.5 text-left transition-colors hover:bg-[#f4f4f2] dark:hover:bg-[var(--surface-muted)]'
     if ('to' in item) return <Link key={item.title} to={item.to} className={itemClass}>{body}</Link>
-    if ('external' in item) {
-      return (
-        <a key={item.title} href={item.external} target="_blank" rel="noopener,noreferrer" className={itemClass}>
+    if (item.action === 'support') {
+      return supportUrl && (
+        <a key={item.title} href={supportUrl} target="_blank" rel="noopener noreferrer" className={itemClass}>
           {body}
         </a>
       )
@@ -153,8 +164,57 @@ export default function AccountLayout({ active, withSidebar = true, children }: 
     return <button key={item.title} type="button" onClick={() => setFeedbackKind(item.kind)} className={itemClass}>{body}</button>
   }
 
+  const dialogs = <>
+      <InviteCreditsDialog
+        open={inviteOpen}
+        referral={referralQuery.data ?? null}
+        copied={copied}
+        onCopy={() => void copyInviteLink()}
+        onClose={() => setInviteOpen(false)}
+      />
+      <FeedbackDialog open={feedbackKind !== null} kind={feedbackKind ?? 'suggestion'} source="account" onClose={() => setFeedbackKind(null)} />
+  </>
+
+  if (web) {
+    const accountMenu = user && <details className="aw-menu">
+      <summary aria-label="账户菜单"><Avatar name={user.nickname} src={user.avatarUrl} size="sm" />
+        <span>{user.nickname}</span><ChevronDown size={13} aria-hidden="true" /></summary>
+      <div className="aw-menu-panel">
+        <p>{user.email ?? user.phone ?? user.nickname}</p>
+        <WebPageLink to="/account/profile">个人设置</WebPageLink>
+        <WebPageLink to="/account/plan">{policy.data ? policy.data.planLabel + '权益' : '套餐定价'}</WebPageLink>
+        <WebPageLink to="/">返回首页</WebPageLink>
+        <button type="button" onClick={() => void handleLogout()}>退出登录</button>
+      </div>
+    </details>
+
+    const footerLogin = welcomeRef ? '/login?redirect=%2Fwelcome%23footer' : undefined
+    return <div ref={welcomeRef} data-page={active} className={welcomeRef ? 'welcome-page' : 'account-web h-full min-h-0 overflow-y-auto overscroll-contain'}>
+      <WebMasthead hero={Boolean(welcomeRef)} />
+      {withSidebar && <div className="aw-account-bar">
+        <div className="aw-account-bar-inner">
+          <nav className="aw-nav" aria-label="账号页面">
+            {SIDEBAR_NAV.map(({ id, label, href }) => <WebPageLink key={id} to={href}
+              aria-current={active === id ? 'page' : undefined}>{label}</WebPageLink>)}
+          </nav>
+          {accountMenu}
+        </div>
+      </div>}
+      <main className={withSidebar ? 'aw-main' : undefined}>{children}</main>
+      <WebFooter accountMenu={!withSidebar && accountMenu}>
+        {user ? <button type="button" onClick={openInvite}>邀请好友</button> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fusage'}>登录后邀请好友</WebPageLink>}
+        {supportUrl && <a href={supportUrl} target="_blank" rel="noopener noreferrer">商业合作</a>}
+        {user ? <>
+          <button type="button" onClick={() => setFeedbackKind('suggestion')}>反馈建议</button>
+          <button type="button" onClick={() => setFeedbackKind('bug')}>报告问题</button>
+        </> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fprofile'}>登录后反馈</WebPageLink>}
+      </WebFooter>
+      {dialogs}
+    </div>
+  }
+
   return (
-    <div className="h-full min-h-0 overflow-y-auto overscroll-contain bg-[#f6f6f4] text-[var(--text-primary)] [scrollbar-gutter:stable] dark:bg-[var(--app-bg)]">
+    <div className="account-native h-full min-h-0 overflow-y-auto overscroll-contain bg-[#f6f6f4] text-[var(--text-primary)] dark:bg-[var(--app-bg)]">
       {/* 注意：Tailwind v3 不支持 var() 颜色加 alpha 修饰符（类不生成），深色顶栏必须用实底变量 */}
       <header className="sticky top-0 z-40 border-b border-[#e8e8e5] bg-[#f6f6f4]/95 backdrop-blur-xl dark:border-[var(--border-subtle)] dark:bg-[var(--app-bg)]">
         <div className="flex h-16 items-center gap-1 px-4 sm:px-6">
@@ -315,14 +375,7 @@ export default function AccountLayout({ active, withSidebar = true, children }: 
           {children}
         </main>
       </div>
-      <InviteCreditsDialog
-        open={inviteOpen}
-        referral={referralQuery.data ?? null}
-        copied={copied}
-        onCopy={() => void copyInviteLink()}
-        onClose={() => setInviteOpen(false)}
-      />
-      <FeedbackDialog open={feedbackKind !== null} kind={feedbackKind ?? 'suggestion'} source="account" onClose={() => setFeedbackKind(null)} />
+      {dialogs}
     </div>
   )
 }

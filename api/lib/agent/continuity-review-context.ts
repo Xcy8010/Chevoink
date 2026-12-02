@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto'
 import { continuityFindingInputSchema } from '../../../shared/contracts/story-compiler-contracts.js'
+import type { QualityEvidenceSources } from './quality-evidence.js'
 import type { TerminalEvidenceContext } from './terminal-evidence-context.js'
+
+// Keep all the manuscript in one ordered address table, including line breaks
+// between nonempty fragments. Older review wire formats keep their own tables.
+export function continuityIndexedEvidence(table: QualityEvidenceSources) {
+  return table.entries.map(({ id, text }) => [id.slice(0, 13), text] as const)
+}
 
 export type ContinuityBodies = { previous: string | null; current: string; terminalEvidence?: TerminalEvidenceContext }
 

@@ -77,7 +77,8 @@ html[data-desktop-frame="studio"] .desktop-caption {
 .desktop-commands button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
 .studio-rail-button > .studio-credit-ring { width: 28px; height: 28px; stroke-width: 2.5; }
 .studio-ring-track { stroke: var(--border-strong); }
-.studio-ring-value { stroke: var(--text-primary); }
+.studio-ring-value { stroke: var(--text-primary); transition: stroke-dashoffset 480ms cubic-bezier(.2,.7,.2,1), stroke 280ms ease; }
+@media (prefers-reduced-motion: reduce) { .studio-ring-value { transition: none; } }
 .studio-rail-tip, .studio-rail-card {
   position: fixed;
   z-index: 1;

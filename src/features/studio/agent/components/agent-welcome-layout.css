@@ -1,0 +1,107 @@
+/* The footer remains mounted while moving between the start screen and the transcript. */
+.agent-conversation-body[data-desktop] > .agent-floating-footer {
+  position: relative;
+  bottom: 0;
+  transition: bottom 450ms cubic-bezier(.22,.75,.2,1), transform 450ms cubic-bezier(.22,.75,.2,1);
+}
+.agent-conversation-body[data-centered-welcome] > .agent-floating-footer {
+  bottom: 54%;
+  transform: translateY(50%);
+  transition: none;
+}
+[data-centered-welcome] [data-agent-composer] { position: relative; padding-bottom: 0; }
+.agent-welcome-title {
+  margin: 0;
+  text-align: center;
+  font-size: clamp(1.2rem, 1.6vw, 1.85rem);
+  font-weight: 550;
+  line-height: 1.4;
+  letter-spacing: -.035em;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+[data-centered-welcome] .agent-welcome-title {
+  position: absolute;
+  inset-inline: 16px;
+  bottom: calc(100% + clamp(12px, 3vh, 28px));
+}
+.agent-welcome-suggestions { display: grid; gap: 2px; }
+[data-centered-welcome] .agent-welcome-suggestions {
+  position: absolute;
+  inset-inline: 16px;
+  top: calc(100% + 16px);
+}
+.agent-welcome-suggestions button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  text-align: start;
+  font-size: .875rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  transition: background-color .18s, color .18s;
+}
+.agent-welcome-suggestions button:is(:hover,:focus-visible) { color: var(--text-primary); background: var(--surface-muted); }
+.agent-welcome-suggestions svg { flex: none; width: 17px; height: 17px; }
+.agent-welcome-stack { width: 100%; max-width: 440px; margin: auto; padding-block: 24px; }
+.agent-welcome-stack .agent-welcome-suggestions { margin-top: 1.25rem; }
+[data-centered-welcome] .agent-composer-halo { container-type: inline-size; }
+.agent-inline-ruler {
+  position: absolute;
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: 100%;
+  /* Match the inline editor, shell padding and the two column gaps. */
+  padding-inline: calc(9px + 6px + 4px);
+  height: 0;
+  visibility: hidden;
+  overflow: hidden;
+  white-space: pre;
+  font-size: .875rem;
+}
+.agent-composer-glass [data-agent-composer-editor] {
+  scrollbar-width: none;
+}
+.agent-composer-glass [data-agent-composer-editor]::-webkit-scrollbar { display: none; }
+.agent-composer-glass[data-composer-expanded] [data-agent-composer-editor] {
+  min-height: min(30dvh, 18rem);
+  max-height: min(40dvh, 24rem);
+}
+.agent-composer-expand { position: absolute; inset-block-start: 0; inset-inline-end: 0; z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; color: var(--text-secondary); }
+[data-composer-field]:has(.agent-composer-expand) [data-agent-composer-editor] { padding-inline-end: 36px; }
+.agent-composer-expand:is(:hover,:focus-visible) { background: var(--surface-muted); color: var(--text-primary); }
+.agent-composer-expand svg { width: 15px; height: 15px; }
+@container (min-width: 35rem) {
+  [data-centered-welcome] [data-composer-toolbar] > :first-child { flex: 0 1 auto; }
+  [data-centered-welcome] .agent-composer-glass {
+    transition: border-radius 200ms, background-color .2s;
+  }
+  .agent-composer-glass[data-composer-inline] {
+    height: 60px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 32px;
+  }
+  [data-composer-inline] [data-composer-field] { grid-area: 1 / 2; min-height: 34px; }
+  [data-composer-inline] [data-agent-composer-editor] { min-height: 34px; }
+  [data-composer-inline] [data-composer-field] > span { inset-inline-end: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  [data-composer-inline] [data-composer-toolbar] { display: contents; }
+  [data-composer-inline] [data-composer-toolbar] > :first-child { grid-area: 1 / 1; }
+  [data-composer-inline] [data-composer-toolbar] > :last-child { grid-area: 1 / 3; }
+}
+@media (max-height: 520px) {
+  [data-centered-welcome] .agent-welcome-suggestions { max-height: 19vh; overflow-y: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-conversation-body[data-desktop] > .agent-floating-footer,
+  [data-centered-welcome] .agent-composer-glass,
+  .agent-composer-glass [data-agent-composer-editor], .agent-welcome-suggestions button { transition: none; }
+}

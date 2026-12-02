@@ -9,6 +9,7 @@ import {
   planInRunCompaction,
   hasProactiveCompactionGain,
   estimateChatMessagesTokens,
+  estimateProviderMessagesTokens,
   estimateTextTokens,
   estimateToolDefinitionTokens,
   fitAgentOutputTokens,
@@ -17,6 +18,54 @@ import {
   resolveSessionContextWindow,
   releaseCompletedReasoning,
 } from '../../api/lib/agent/context-budget.js'
+
+it('fits a final oversized chapter read without losing its native call, revision, range or author instructions', () => {
+  const budget = resolveAgentContextBudget(16_384, 1_024)
+  const author: ChatMessage = { role: 'user', content: '保留第一人称。继续下一章。' }
+  const call: ChatMessage = { role: 'assistant', content: null, reasoning: '核对原文', toolCalls: [
+    { id: 'read', name: 'chapter_read', arguments: '{"chapterId":"c45","limit":10500}' }] }
+  const output: ChatMessage = { role: 'tool', toolCallId: 'read', content: '墨'.repeat(10_500) }
+  const system: ChatMessage = { role: 'system', content: '约'.repeat(1_400) }
+  const messages = [system, author, call, output]
+  const pointer = JSON.stringify({ tool: 'chapter_read', status: 'success', source: { chapterId: 'c45', revision: 4, range: [0, 10_500] } })
+  const sources = new WeakMap<ChatMessage, string>([[output, pointer]])
+  const estimate = (items: ChatMessage[]) => estimateProviderMessagesTokens(items) + 70
+  const before = estimate(messages)
+  expect(before).toBeGreaterThan(budget.hardRequestTokens)
+  const plan = planInRunCompaction(messages, before, budget, 8, estimate, sources)!
+  expect(plan.messages).toEqual([system, author, call, { ...output, content: pointer }])
+  expect(plan.afterTokens).toBe(estimate(plan.messages))
+  expect(plan.afterTokens).toBeLessThan(budget.compactAtTokens)
+  expect(planInRunCompaction(plan.messages, plan.afterTokens, budget, 8, estimate, sources)).toBeNull()
+  expect(output.content.length).toBe(10_500)
+  const openCall = { ...call, toolCalls: [...call.toolCalls!, { id: 'pending', name: 'chapter_read', arguments: '{}' }] }
+  const open = [system, author, openCall, output]
+  expect(planInRunCompaction(open, estimate(open), budget, 8, estimate, sources)).toBeNull()
+  const archive = { revision: 12, hash: 'a'.repeat(64) }
+  const fits = (items: ChatMessage[]) => estimate(items) <= budget.hardRequestTokens
+  const durable = archiveEarlyToolRounds(messages, archive, 1, undefined, fits)
+  expect(durable.messages.slice(0, 3)).toEqual([system, author, call])
+  expect(durable.messages[3]).toEqual({ role: 'tool', toolCallId: 'read',
+    content: expect.stringContaining(JSON.stringify({ ...archive, messageIndex: 3 })) })
+  expect(fits(durable.messages)).toBe(true)
+  expect(archiveEarlyToolRounds(open, archive, 1, undefined, fits).messages).toEqual(open)
+})
+
+it('measures encoded orphan observations and charges image pixels independently of their data URL size', () => {
+  const orphan: ChatMessage = { role: 'tool', toolCallId: 'old-call', content: '收到' }
+  expect(estimateProviderMessagesTokens([orphan])).toBeGreaterThan(estimateChatMessagesTokens([orphan]) + 50)
+  const image = (url: string): ChatMessage => ({ role: 'user', content: [{ type: 'image_url', image_url: { url } }] })
+  expect(estimateProviderMessagesTokens([image('data:image/png;base64,' + 'a'.repeat(100_000))]))
+    .toBe(estimateProviderMessagesTokens([image('image')]))
+})
+
+it('reserves opaque context on native tool continuations even for an implicitly selected Responses route', () => {
+  const pair: ChatMessage[] = [{ role: 'assistant', content: null, toolCalls: [{ id: 'read', name: 'chapter_read', arguments: '{}' }],
+    responsesContinuation: { binding: 'a'.repeat(64), items: [{ type: 'reasoning', id: 'rs', summary: [], encrypted_content: 'x'.repeat(8_000) }] } },
+    { role: 'tool', toolCallId: 'read', content: '第三章' }]
+  expect(estimateProviderMessagesTokens(pair)).toBeGreaterThan(estimateProviderMessagesTokens(pair, true) + 1_000)
+  expect(estimateProviderMessagesTokens(pair.slice(0, 1))).toBeLessThan(500)
+})
 
 it('admits a follow-up by releasing only reconstructed material under actual tool and personalization overhead', () => {
   const content = '[会话已核对的章节节选] ' + '章'.repeat(80)

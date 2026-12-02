@@ -433,8 +433,9 @@ export async function startLoopRunLocked(
       const contract = writingResume ? taskSpecSchema.safeParse(prior?.spec).data : null
       if (!writingResume || contract && ['write', 'revise'].includes(contract.intent) && contract.scope.authorEffects?.manuscript !== false
         && prior?.writing?.kind === 'bounded' && contract.scope.localEditBoundary?.kind !== 'needs_input') {
-        return continueLoopRunLocked(userId, previous.id, input.modelSelectionExplicit
+        const resumed = await continueLoopRunLocked(userId, previous.id, input.modelSelectionExplicit
           ? { modelTier: input.modelTier, customModelId: input.customModelId, reasoningEffort: input.reasoningEffort } : undefined)
+        return { ...resumed, resumed: true }
       }
     }
   }

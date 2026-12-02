@@ -11,6 +11,9 @@ import { buildProviderReasoningPayload, parseCoverImageResponse, resolveTextOutp
 import { parseModelCapabilities } from './credits.js'
 import { prisma } from './prisma.js'
 import { parsePublicHttpUrl, readBoundedPublicBody, requestPublicProviderJson } from './public-http.js'
+import { readModelRoutes } from './model-route-config.js'
+import { readWeightedRoutes } from './model-weighted-config.js'
+import { discoverReviewReasoning, verifiedReviewRoutesSchema } from './review-reasoning-capability.js'
 import { decryptSecret } from './secret-box.js'
 import { bochaResponseSchema, deepseekSearchSchema } from './web-search-service.js'
 import { resolveWebToolProtocol, webToolEndpoint } from './web-tool-provider.js'
@@ -158,6 +161,32 @@ export const prepareAdminModelConnection: PrepareDiagnosticConnection = async (m
           && (responses ? payload.status === 'completed' : payload?.choices?.[0]?.finish_reason !== 'length')
         const tokens: unknown = responses ? payload?.usage?.output_tokens : payload?.usage?.completion_tokens
         if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0) outputTokens = tokens
+      }
+      if (valid && kind === 'text') {
+        // Reuse the explicit connection test. Metadata discovery sends no
+        // additional generation request, even for alternate routes.
+        const routes = [
+          { id: model.id, modelName: model.modelName, baseUrl: base.href, apiKey },
+          ...readModelRoutes(metadata).filter(route => route.enabled).map(route => ({
+            id: route.id, modelName: route.modelName, baseUrl: route.baseUrl, apiKey: decryptSecret(route.apiKeyCiphertext),
+          })),
+          ...readWeightedRoutes(metadata)?.candidates.filter(route => route.enabled !== false && route.weight > 0).map(route => ({
+            id: route.id, modelName: route.modelName, baseUrl: route.baseUrl, apiKey: decryptSecret(route.apiKeyCiphertext),
+          })) ?? [],
+        ]
+        const discovered = (await Promise.all(routes.map(async route => {
+          const setting = await discoverReviewReasoning({ ...route, signal })
+          return setting ? [[route.id, setting] as const] : []
+        }))).flat()
+        if (discovered.length) {
+          signal.throwIfAborted()
+          const previous = verifiedReviewRoutesSchema.safeParse(metadata.reviewReasoningRoutes)
+          const revision = Number(model.revision)
+          const settings = { ...(previous.success && previous.data.revision === revision ? previous.data.settings : {}),
+            ...Object.fromEntries(discovered) }
+          await prisma.aiModelConfig.updateMany({ where: { id: model.id, revision, ownerUserId: null, archivedAt: null },
+            data: { metadata: { ...metadata, reviewReasoningRoutes: { revision, settings } } } })
+        }
       }
       return { valid, outputTokens, generationDurationMs: null, fee: { status: 'unknown', amountMicros: null } }
     } finally { await request.close() }

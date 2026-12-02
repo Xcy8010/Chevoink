@@ -67,6 +67,25 @@ describe('successful journal results retire only their authenticated pending req
     expect(f.db.storyCompilation.findFirst).not.toHaveBeenCalled()
     expect(f.readiness).not.toHaveBeenCalled()
   })
+  it.each(['complete', 'different-body', 'unsettled'] as const)('recovers the original standalone continuity artifact after a lost tool receipt: %s', async scenario => {
+    const f = fixture('continuity_validate')
+    f.item.compilationId = null
+    Object.assign(f.history[0].payload, { args: { chapterId: f.chapter.id } })
+    f.history.pop()
+    const result = { id: 'original-report', version: 1, taskId: 'task', chapterId: f.chapter.id,
+      revision: f.chapter.revision, contextHash: 'c'.repeat(64), complete: true, billingKnown: true, usageIds: ['usage'],
+      contentHash: createHash('sha256').update(scenario === 'different-body' ? 'old body' : f.chapter.content).digest('hex') }
+    vi.mocked(f.db.agentArtifact.findMany).mockResolvedValue([{ id: result.id, metadata: {
+      callId: f.item.callId, requestClosed: true, contextHash: result.contextHash, continuityReport: result,
+    } }] as never)
+    const continuity = await import('../../api/lib/agent/continuity-review.js')
+    const usage = vi.spyOn(continuity, 'readContinuityRequestBilling').mockResolvedValue({
+      known: scenario !== 'unsettled', usageIds: ['usage'], nativeReceiptIds: [], hasRequest: true,
+    })
+    expect(await readCompletedReviewRequestRecovery(f.db, f.subject, [f.item])).toEqual(scenario === 'complete' ? [f.item] : [])
+    expect(f.db.storyCompilation.findFirst).not.toHaveBeenCalled()
+    if (scenario === 'different-body') expect(usage).not.toHaveBeenCalled()
+  })
   it.each(['continuity_validate', 'quality_analyze'] as const)('retires %s despite another missing check and ordinary opinions, with no new fee or write', async toolName => {
     const f = fixture(toolName), before = JSON.stringify({ history: f.history, frames: f.frames, usage: f.usage })
     expect(await readCompletedReviewRequestRecovery(f.db, f.subject, [f.item])).toEqual([f.item])

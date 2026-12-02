@@ -225,6 +225,22 @@ function StudioComposerSkeleton({ region }: { region: string }) {
   </div>
 }
 
+function StudioWelcomeSkeleton({ mobile = false }: { mobile?: boolean }) {
+  return <div data-studio-region="new-task-welcome" aria-hidden="true" className={cn(
+    'w-full', mobile ? 'mx-auto max-w-[440px] py-6' : 'absolute inset-x-0 top-[46%] -translate-y-1/2 px-4',
+  )}>
+    <div className={mobile ? 'mb-5 flex justify-center' : 'absolute inset-x-4 bottom-full mb-6 flex justify-center'}>
+      <Skeleton className="h-6 w-3/5 max-w-96" />
+    </div>
+    {!mobile && <div data-studio-region="welcome-composer" className="flex h-[60px] items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--studio-composer-bg,var(--surface-default))] px-3">
+      <Skeleton className="size-6 rounded-full" /><Skeleton className="h-3 w-1/3" /><Skeleton className="ml-auto h-4 w-16" /><Skeleton className="size-8 rounded-full" />
+    </div>}
+    <div className={cn('grid gap-1', !mobile && 'absolute inset-x-4 top-full mt-4')}>
+      {['w-2/5', 'w-3/5', 'w-1/2'].map(width => <div key={width} className="flex h-9 items-center gap-3 px-3"><Skeleton className="size-4" /><Skeleton className={cn('h-3', width)} /></div>)}
+    </div>
+  </div>
+}
+
 export function StudioTaskStatusSkeleton() {
   return <div role="status" aria-label="正在载入任务状态" className="studio-popover-glass rounded-[20px] p-3">
     <div aria-hidden="true">
@@ -249,6 +265,10 @@ const studioSkeletonInspectorTabs = ['work', 'context', 'changes', 'memory', 'sk
 export function StudioSkeleton() {
   const mobileSystemSurfaceRef = useNativeSystemSurface<HTMLDivElement>()
   const perspective = resolveStudioPerspective()
+  const welcome = typeof window !== 'undefined' && !new URLSearchParams(window.location.search).has('session') && (
+    window.history?.state?.usr?.workspaceVisit?.blankTask === true ||
+    (window.location.pathname === '/studio' && !window.localStorage.getItem('studio-last-novel-id'))
+  )
   return (
     <div
       className="studio-workspace flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--app-bg)]"
@@ -277,6 +297,7 @@ export function StudioSkeleton() {
         </div>
 
         <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden pb-[calc(16px_+_var(--bottom-bar-inset,0px))] pl-[calc(16px_+_var(--safe-left,0px))] pr-[calc(16px_+_var(--safe-right,0px))] pt-4" data-studio-region="mobile-conversation">
+          {welcome ? <div className="flex-1 overflow-hidden"><StudioWelcomeSkeleton mobile /></div> : <>
           <div className="min-h-0 flex-1 space-y-5 overflow-hidden py-2">
             <StudioMessageLines compact />
             <div className="ml-auto w-2/3 rounded-[22px] bg-[var(--surface-muted)] p-4">
@@ -289,7 +310,7 @@ export function StudioSkeleton() {
             </div>
           </div>
 
-          <StudioActivitySkeleton region="mobile-activity" />
+          <StudioActivitySkeleton region="mobile-activity" /></>}
           <StudioComposerSkeleton region="mobile-composer" />
         </div>
 
@@ -370,12 +391,13 @@ export function StudioSkeleton() {
                 <Skeleton className="h-3.5 w-28" />
                 <Skeleton className="ml-auto h-3 w-8" />
               </div>
+              {welcome ? <div className="relative min-h-0 flex-1"><StudioWelcomeSkeleton /></div> : <>
               <div className="min-h-0 flex-1 space-y-3 overflow-hidden py-3">
                 <Skeleton className="h-3.5 w-4/5" />
                 <Skeleton className="h-3.5 w-3/5" />
                 <Skeleton className="ml-auto h-3.5 w-2/5" />
               </div>
-              <StudioComposerSkeleton region="ide-composer" />
+              <StudioComposerSkeleton region="ide-composer" /></>}
             </div>
           </div>
         ) : (
@@ -394,7 +416,8 @@ export function StudioSkeleton() {
             </header>
             <div className="relative flex min-h-0 flex-1">
               <main className="work-agent-frame ml-[44px] flex min-w-0 flex-1 justify-center overflow-hidden pb-2" data-studio-region="desktop-conversation">
-                <div className="agent-conversation-width flex h-full min-h-0 flex-col px-4">
+                <div className="agent-conversation-width relative flex h-full min-h-0 flex-col px-4">
+                  {welcome ? <StudioWelcomeSkeleton /> : <>
                   <div className="min-h-0 flex-1 space-y-8 overflow-hidden py-8">
                     <StudioMessageLines />
                     <div className="ml-auto w-2/5 rounded-[22px] bg-[var(--surface-muted)] p-5">
@@ -405,7 +428,7 @@ export function StudioSkeleton() {
                     <StudioMessageLines />
                   </div>
                   <StudioActivitySkeleton region="desktop-activity" />
-                  <StudioComposerSkeleton region="desktop-composer" />
+                  <StudioComposerSkeleton region="desktop-composer" /></>}
                 </div>
               </main>
               <aside data-studio-region="desktop-activity-dock" aria-hidden="true" className="studio-skeleton-activity-dock absolute inset-y-0 right-3 hidden w-[296px] overflow-hidden px-3 pt-2"><StudioTaskStatusSkeleton /></aside>

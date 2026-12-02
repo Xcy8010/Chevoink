@@ -91,6 +91,7 @@ export async function resolveChapterWriteTarget(tx: Prisma.TransactionClient, su
     chapterId: target.chapterId ?? scope.bindings?.targets.find(binding => binding.orderIndex === target.orderIndex)?.chapterId,
   })) : undefined
 
+  if (requestedId && targets?.length === 1 && targets[0].chapterId === requestedId) return requestedId
   if (typeof args.targetOrderIndex === 'number') {
     if (targets) return targets.find(target => target.orderIndex === args.targetOrderIndex)?.chapterId ?? null
     const chapter = await tx.chapter.findFirst({

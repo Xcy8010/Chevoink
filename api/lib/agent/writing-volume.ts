@@ -6,6 +6,7 @@ import { DataAccessError } from '../prisma.js'
 import { activeChapterScope, activeVolumeWhere } from '../data/internal.js'
 import { assertWritingTarget, readWritingScope } from './writing-scope.js'
 import { runtimeJson } from './runtime-common.js'
+import { lexAuthorWritingRequest } from './author-writing-request.js'
 import { writingNewVolumeSchema, type WritingNewVolume } from '../../../shared/contracts/writing-volume-contracts.js'
 
 type Subject = { userId: string; novelId: string; runId: string }
@@ -36,8 +37,26 @@ export async function readWritingVolumeContext(tx: Prisma.TransactionClient, sub
     planStatus, plans: plans.map(plan => ({ ...plan, content: plan.content.slice(0, 3600) })) }
 }
 
-export async function assertWritingVolumeBoundary(tx: Prisma.TransactionClient, subject: Subject, targetOrderIndex: number, input: WritingNewVolume) {
-  const proposed = writingNewVolumeSchema.parse(input)
+/** A directly named new volume is an author decision, not an editorial inference. */
+export function explicitTailVolumeTitle(prompt: string | null) {
+  if (!prompt) return undefined
+  const { clauses, quoted, masked } = lexAuthorWritingRequest(prompt)
+  const titles = quoted.flatMap(title => {
+    if (!title.closed || title.kind !== 'title') return []
+    const clause = clauses.find(item => title.start >= item.start && title.end <= item.end)
+    if (!clause || clauses.some(item => item.sentence === clause.sentence && item !== clause)) return []
+    const end = masked.slice(clause.end).match(/^[，,。.！？!?；;\r\n]+/u)?.[0]
+    if (end && /[？?]/u.test(end)) return []
+    const directive = masked.slice(clause.start, title.start).trim()
+    if (!directive || !/^(?:(?:请|先|再|直接|然后)\s*)*(?:(?:新建|新增|创建|另开|开启)\s*(?:一|一个|新|新尾|下一)?卷|(?:由|从)(?:旧卷|当前卷|这一卷)(?:转入|进入|换到)新卷)$/u.test(directive)
+      || masked.slice(title.end, clause.end).trim()) return []
+    const name = prompt.slice(title.contentStart, title.contentEnd).trim()
+    return name && name.length <= 128 ? [name] : []
+  })
+  return titles.length === 1 ? titles[0] : undefined
+}
+
+async function assertTailVolumePredecessor(tx: Prisma.TransactionClient, subject: Subject, targetOrderIndex: number, evidence?: WritingNewVolume['boundary']) {
   const scope = await assertWritingTarget(tx, subject, { orderIndex: targetOrderIndex })
   const capability = scope.writing?.tailVolume
   const target = scope.writing?.targets.find(item => item.orderIndex === targetOrderIndex)
@@ -46,12 +65,19 @@ export async function assertWritingVolumeBoundary(tx: Prisma.TransactionClient, 
     throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '原冻结任务没有为此未创建末尾章授权新尾卷；继续原卷，已绑定章不得移动。')
   }
   const previous = await tx.chapter.findFirst({ where: { authorId: subject.userId, ...activeChapterScope(subject.novelId) }, orderBy: { orderIndex: 'desc' } })
-  const evidence = proposed.boundary
   if (!previous || previous.orderIndex + 1 !== targetOrderIndex || previous.id !== capability.previousChapterId
-    || previous.revision !== capability.previousRevision || evidence.previousChapterId !== previous.id || evidence.previousRevision !== previous.revision
-    || !previous.content.includes(evidence.quote) || evidence.completedObjective === evidence.nextConflict) {
+    || previous.revision !== capability.previousRevision) {
+    throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '新卷位置对应的上一章已变化，请按当前目录继续。')
+  }
+  if (evidence && (evidence.previousChapterId !== previous.id || evidence.previousRevision !== previous.revision
+    || !previous.content.includes(evidence.quote) || evidence.completedObjective === evidence.nextConflict)) {
     throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '新卷收束依据不匹配真实末章当前版本或精确原文，请重新审视卷目标；缺证据继续原卷。')
   }
+}
+
+export async function assertWritingVolumeBoundary(tx: Prisma.TransactionClient, subject: Subject, targetOrderIndex: number, input: WritingNewVolume) {
+  const proposed = writingNewVolumeSchema.parse(input)
+  await assertTailVolumePredecessor(tx, subject, targetOrderIndex, proposed.boundary)
   return proposed
 }
 
@@ -76,20 +102,33 @@ export async function readTailVolumeBinding(tx: Prisma.TransactionClient, subjec
   return { binding, compilations }
 }
 
-export async function createWritingTailVolume(tx: Prisma.TransactionClient, subject: Subject, targetOrderIndex: number, input: WritingNewVolume) {
+export async function createWritingTailVolume(tx: Prisma.TransactionClient, subject: Subject, requestedOrder: number | undefined,
+  input: { title: string; summary?: string; boundary?: Partial<WritingNewVolume['boundary']> }) {
   await lockNovelActiveScope(tx, subject.novelId)
-  const proposed = writingNewVolumeSchema.parse(input), proposalHash = runtimeJson(proposed).hash
   const scope = await readWritingScope(tx, subject)
+  const tail = scope.writing?.tailVolume
+  if (!tail || requestedOrder !== undefined && requestedOrder !== tail.targetOrderIndex) {
+    throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '原冻结任务没有为此未创建末尾章授权新尾卷；继续原卷，已绑定章不得移动。')
+  }
+  const targetOrderIndex = tail.targetOrderIndex
+  const authorTitle = explicitTailVolumeTitle(scope.prompt)
+  const proposal = authorTitle ? null : writingNewVolumeSchema.safeParse({ title: input.title, summary: input.summary, boundary: { ...input.boundary,
+    previousChapterId: input.boundary?.previousChapterId ?? tail.previousChapterId,
+    previousRevision: input.boundary?.previousRevision ?? tail.previousRevision } })
+  if (proposal && !proposal.success) throw new DataAccessError(400, 'INVALID_ARGUMENTS', '请补全新卷简介和前卷收束说明。')
+  const proposed = proposal?.data
+  const title = authorTitle ?? proposed!.title
+  const proposalHash = runtimeJson(authorTitle ? { title: authorTitle } : proposed).hash
   const { binding, compilations } = await readTailVolumeBinding(tx, subject, targetOrderIndex, scope)
-  if (binding && binding.proposalHash !== proposalHash) throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '本任务已有不同的新卷创建决定，未再创建卷。')
   const existing = binding ? await tx.volume.findFirst({ where: { id: binding.volumeId, novelId: subject.novelId, ...activeVolumeWhere } }) : null
   if (binding && !existing) throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '原新卷已归档或不存在，未创建替代卷。')
-  if (!binding) await assertWritingVolumeBoundary(tx, subject, targetOrderIndex, proposed)
-  const volume = existing ?? await createVolumeData(subject.userId, subject.novelId, { title: proposed.title, summary: proposed.summary }, tx)
+  if (binding && (authorTitle ? existing!.title !== title : binding.proposalHash !== proposalHash)) throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '本任务已有不同的新卷创建决定，未再创建卷。')
+  if (!binding) await assertTailVolumePredecessor(tx, subject, targetOrderIndex, proposed?.boundary)
+  const volume = existing ?? await createVolumeData(subject.userId, subject.novelId, { title, summary: proposed?.summary ?? input.summary }, tx)
   if (!scope.bindings?.tailVolumes?.some(item => item.targetOrderIndex === targetOrderIndex)) {
     await tx.agentRun.update({ where: { id: scope.sourceRunId }, data: { writingBindings: runtimeJson({ ...scope.bindings,
       version: 1, taskId: scope.taskId, targets: scope.bindings?.targets ?? [],
-      tailVolumes: [...(scope.bindings?.tailVolumes ?? []), { targetOrderIndex, proposalHash, volumeId: volume.id }] }).value } })
+      tailVolumes: [...(scope.bindings?.tailVolumes ?? []), { targetOrderIndex, proposalHash: binding?.proposalHash ?? proposalHash, volumeId: volume.id }] }).value } })
   }
   // Preserve the old cache for historical readers; it is optional bookkeeping.
   const active = compilations.find(item => item.status === 'active')

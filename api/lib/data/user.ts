@@ -8,6 +8,7 @@ import type { LegalConsent } from '../../../shared/contracts/site-content.js'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { requiresStudioPhoneVerification } from '../account-email-auth-scope.js'
+import { hasStudioPhoneVerificationCapability } from '../app-releases.js'
 import { recordAccountPasswordFailure } from '../account-security-observation.js'
 import { lockAccountKey, prepareAccountEmailCode } from '../email-verification.js'
 import type { CommentTargetType, FollowUserItem, InteractionBadges, InteractionItem, Post, PrivacyLevel, PrivacySettings, ProfileVisibility, ReceivedLikeItem, User, UserMePayload, UserReplyItem } from '../../../shared/contracts/index.js'
@@ -31,7 +32,7 @@ export async function getMePayloadData(userId: string, { emailBindingRequired = 
     return { user: { ...toUser(user), privacy: toPrivacySettings(user) }, shelf: [], drafts: [], activities: [], notifications: [] }
   }
 
-  const includeStudio = !requiresStudioPhoneVerification(user)
+  const includeStudio = !requiresStudioPhoneVerification(user) || await hasStudioPhoneVerificationCapability(userId)
   const [draftChapters, recentPosts, recentComments, recentConversations, recentCoverAssets, authoredNovels] = await Promise.all([
       includeStudio ? prisma.chapter.findMany({
         where: {

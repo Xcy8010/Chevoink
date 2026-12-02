@@ -701,6 +701,8 @@ export interface StartAgentLoopRunResponse {
   streamUrl: string
   /** Persisted journal cursor immediately before this continuation was admitted. */
   eventStartSeq?: number
+  /** This submission resumed an existing task without appending a user message. */
+  resumed?: true
 }
 
 export interface ResolveAgentApprovalRequest {

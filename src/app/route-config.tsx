@@ -4,6 +4,8 @@ import { Navigate } from 'react-router-dom'
 
 import NotFoundPage from '@/app/routes/NotFoundPage'
 import RequireAuthRoute from '@/app/routes/RequireAuthRoute'
+import AccountLoading, { type AccountLoadingPage } from '@/features/account/AccountLoading'
+import { isWebClient } from '@/lib/web-client'
 import AdminLayout from '@/features/admin/AdminLayout'
 import {
   AuthorSkeleton,
@@ -17,6 +19,7 @@ import {
 import SettingsSkeleton from '@/app/routes/settings/settings-skeleton'
 import Home from '@/pages/Home'
 import StudioPage from '@/pages/StudioPage'
+import GuestStudio from '@/features/studio/GuestStudio'
 import { CommunityPageSkeleton } from '@/features/community/components/CommunityPageLayout'
 import { MessageDetailRouteSkeleton, MessagesRouteSkeleton } from '@/features/messages/components/MessagesLoading'
 import { loadFollowListPage, loadLikesListPage } from '@/features/messages/load-detail-pages'
@@ -25,13 +28,21 @@ import { ProfileRouteSkeleton } from '@/features/profile/components/ProfileLoadi
 
 // 首页/登录/404 保持同步导入保障首屏，其余页面按路由拆包懒加载
 const SettingsPage = lazyPage(() => import('@/app/routes/SettingsPage'))
+function accountFallback(page: AccountLoadingPage) {
+  return isWebClient() ? <AccountLoading page={page} /> : undefined
+}
+
 const AccountUsagePage = lazyPage(() => import('@/features/account/AccountUsagePage'))
 const ReturnRewardPage = lazyPage(() => import('@/features/account/ReturnRewardPage'))
 const AccountProfilePage = lazyPage(() => import('@/features/account/AccountProfilePage'))
 const AccountPostsPage = lazyPage(() => import('@/features/account/AccountPostsPage'))
 const AccountBillingPage = lazyPage(() => import('@/features/account/AccountBillingPage'))
 const AccountPlanPage = lazyPage(() => import('@/features/account/AccountPlanPage'))
+const AccountDownloadPage = lazyPage(() => import('@/features/account/AccountDownloadPage'))
 const AccountDocsPage = lazyPage(() => import('@/features/account/AccountDocsPage'))
+const FeaturesPage = lazyPage(() => import('@/features/account/FeaturesPage'))
+const AgentIntroPage = lazyPage(() => import('@/features/account/AgentIntroPage'))
+const WelcomePage = lazyPage(() => import('@/features/account/WelcomePage'))
 const AuthorPage = lazyPage(() => import('@/pages/AuthorPage'))
 const CommunityPage = lazyPage(() => import('@/pages/CommunityPage'))
 const DiscoverPage = lazyPage(() => import('@/pages/DiscoverPage'))
@@ -90,6 +101,11 @@ export type AppRouteDefinition = {
 }
 
 export const appRoutes: AppRouteDefinition[] = [
+  { path: '/features', title: '功能介绍', description: '从细纲构思、作品记忆到逐段改稿，了解启创墨域的创作与阅读功能。', element: isWebClient() ? <FeaturesPage /> : <Navigate to="/studio" replace />, useShell: false },
+  { path: '/agent', title: 'Chevoink Agent', description: '了解小墨如何协助构思、写作和修订。', element: isWebClient() ? <AgentIntroPage /> : <Navigate to="/studio" replace />, useShell: false },
+  { path: '/welcome', title: '欢迎来到启创墨域', description: '与小墨一起创作、阅读和交流。', element: isWebClient() ? <WelcomePage /> : <Navigate to="/" replace />, useShell: false },
+  { path: '/account/welcome', title: '欢迎来到启创墨域', description: '', element: <Navigate to="/welcome" replace />, useShell: false },
+  { path: '/account/download', fallback: accountFallback('download'), title: '下载启创墨域', description: '获取 Windows 桌面版与安卓客户端。', element: isWebClient() ? <AccountDownloadPage /> : <Navigate to="/settings" replace />, useShell: false },
   {path:'/report',title:'举报与投诉',description:'提交举报和查询进度。',element:<PublicReports/>,useShell:false},
   {path:'/appeal',title:'提交申诉',description:'核验身份、提交申诉或查看复核结果。',element:<AppealsPage/>,useShell:false},
   {path:'/admin/governance/:section?',title:'内容治理',description:'处理举报、限制与申诉。',element:<AdminLayout><AdminGovernance/></AdminLayout>,useShell:false},
@@ -147,7 +163,7 @@ export const appRoutes: AppRouteDefinition[] = [
     element: (
       <RequireAuthRoute
         checkingFallback={<StudioSkeleton />}
-        title="登录后即可进入创作中心"
+        guestFallback={<GuestStudio />}
         centered
         description="登录后，你就可以继续整理灵感、编辑章节并管理自己的作品。"
       >
@@ -163,7 +179,7 @@ export const appRoutes: AppRouteDefinition[] = [
     element: (
       <RequireAuthRoute
         checkingFallback={<StudioSkeleton />}
-        title="登录后即可继续这部作品的创作"
+        guestFallback={<GuestStudio />}
         centered
         description="登录后，你可以回到当前作品，继续编辑章节、整理内容并准备发布。"
       >
@@ -280,10 +296,11 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/profile',
+    fallback: accountFallback('profile'),
     title: '管理 ChevoInk 账户资料',
     description: '查看个人资料、账户安全状态与创作入口。',
     element: (
-      <RequireAuthRoute title="登录后管理账户" description="登录后即可查看个人资料与账户状态。">
+      <RequireAuthRoute checkingFallback={accountFallback('profile')} title="登录后管理账户" description="登录后即可查看个人资料与账户状态。">
         <AccountProfilePage />
       </RequireAuthRoute>
     ),
@@ -291,10 +308,11 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/usage',
+    fallback: accountFallback('usage'),
     title: '查看 ChevoInk Credits 用量与记录',
     description: '查看公测额度、每日重置时间、邀请奖励和 Credits 消耗记录。',
     element: (
-      <RequireAuthRoute title="登录后查看额度" description="登录后即可查看公测 Credits 用量、记录和邀请奖励。">
+      <RequireAuthRoute checkingFallback={accountFallback('usage')} title="登录后查看额度" description="登录后即可查看公测 Credits 用量、记录和邀请奖励。">
         <AccountUsagePage />
       </RequireAuthRoute>
     ),
@@ -302,10 +320,11 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/posts',
+    fallback: accountFallback('posts'),
     title: '管理你在社区发布的讨论',
     description: '集中查看你发布的全部讨论与审核状态。',
     element: (
-      <RequireAuthRoute title="登录后查看我的发布" description="登录后即可查看你在社区发布的全部讨论。">
+      <RequireAuthRoute checkingFallback={accountFallback('posts')} title="登录后查看我的发布" description="登录后即可查看你在社区发布的全部讨论。">
         <AccountPostsPage />
       </RequireAuthRoute>
     ),
@@ -313,10 +332,11 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/billing',
+    fallback: accountFallback('billing'),
     title: '查看 ChevoInk Credits 月度账单',
     description: '按自然月汇总 Credits 消耗与获得，展开可查看逐条明细。',
     element: (
-      <RequireAuthRoute title="登录后查看账单" description="登录后即可查看你的 Credits 月度账单。">
+      <RequireAuthRoute checkingFallback={accountFallback('billing')} title="登录后查看账单" description="登录后即可查看你的 Credits 月度账单。">
         <AccountBillingPage />
       </RequireAuthRoute>
     ),
@@ -324,9 +344,10 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/plan',
+    fallback: accountFallback('plan'),
     title: 'ChevoInk 套餐与价格',
     description: '查看公测版套餐权益与后续套餐规划。',
-    element: (
+    element: isWebClient() ? <AccountPlanPage /> : (
       <RequireAuthRoute title="登录后查看套餐" description="登录后即可查看当前套餐权益与规划。">
         <AccountPlanPage />
       </RequireAuthRoute>
@@ -335,9 +356,10 @@ export const appRoutes: AppRouteDefinition[] = [
   },
   {
     path: '/account/docs',
+    fallback: accountFallback('docs'),
     title: 'ChevoInk 产品文档',
     description: '产品概述、创作中心、阅读社区与账户额度的完整使用文档。',
-    element: (
+    element: isWebClient() ? <AccountDocsPage /> : (
       <RequireAuthRoute title="登录后查看文档" description="登录后即可浏览启创墨域的完整产品文档。">
         <AccountDocsPage />
       </RequireAuthRoute>

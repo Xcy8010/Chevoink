@@ -1,3 +1,4 @@
+import { themeOptions } from '@/types/app'
 import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -257,7 +258,7 @@ export default function SettingsPage() {
   }
 
   function finishLocalLogout() {
-    setGuest()
+    setGuest('logout')
     navigate('/login', { replace: true })
   }
 
@@ -526,15 +527,12 @@ export default function SettingsPage() {
       <SectionTitle>显示</SectionTitle>
       <SettingsGroup>
         <SettingsRow
-          icon={theme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}
+          icon={theme === 'system' ? <MonitorSmartphone size={18} /> : theme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}
           title="主题模式"
           caption="保存在本机"
           actions={
             <span role="group" aria-label="主题模式" className="flex rounded-[var(--radius-pill)] bg-[var(--surface-muted)] p-1">
-              {([
-                { value: 'light', label: '浅色', icon: Sun },
-                { value: 'dark', label: '深色', icon: Moon },
-              ] as const).map((option) => (
+              {themeOptions.map(option => (
                 <button
                   key={option.value}
                   type="button"
@@ -547,7 +545,6 @@ export default function SettingsPage() {
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                   )}
                 >
-                  <option.icon aria-hidden="true" className="h-3.5 w-3.5" />
                   {option.label}
                 </button>
               ))}

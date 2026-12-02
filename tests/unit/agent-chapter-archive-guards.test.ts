@@ -5,7 +5,7 @@ const m = vi.hoisted(() => ({
   db: { chapter: { findFirst: vi.fn(), updateMany: vi.fn() }, agentOperation: { findUnique: vi.fn() }, $transaction: vi.fn() },
   tx: {
     $queryRaw: vi.fn(),
-    agentRun: { findFirst: vi.fn(), findFirstOrThrow: vi.fn(), update: vi.fn() },
+    agentRun: { findFirst: vi.fn(), findFirstOrThrow: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     agentSession: { findFirst: vi.fn() }, agentChildExecutionGrant: { findUnique: vi.fn() },
     // Legacy runs have no AgentGoalExecution; keep the new goal fence on its
     // ordinary no-goal branch while preserving all manuscript assertions.
@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     volume: { findFirst: vi.fn(), findMany: vi.fn() }, agentTaskRoot: { findUniqueOrThrow: vi.fn() },
   },
   reviewGuard: vi.fn(), stats: vi.fn(), memory: vi.fn(), compiler: vi.fn(), compilerScope: vi.fn(), flags: vi.fn(), craft: vi.fn(), placement: vi.fn(), place: vi.fn(),
+  createVolume: vi.fn(),
   prepare: vi.fn(), prepareCursor: vi.fn(), rejectCursor: vi.fn(), commit: vi.fn(), failure: vi.fn(), reduce: vi.fn(),
 }))
 vi.mock('../../api/lib/prisma.js', () => ({
@@ -25,7 +26,10 @@ vi.mock('../../api/lib/prisma.js', () => ({
 vi.mock('../../api/lib/data/internal.js', async original => ({
   ...await original<typeof import('../../api/lib/data/internal.js')>(), recalculateNovelStats: m.stats,
 }))
-vi.mock('../../api/lib/data/volume.js', () => ({ resolveChapterPlacement: m.placement, placeCreatedChapter: m.place }))
+vi.mock('../../api/lib/data/volume.js', async original => ({
+  ...await original<typeof import('../../api/lib/data/volume.js')>(),
+  createVolumeData: m.createVolume, resolveChapterPlacement: m.placement, placeCreatedChapter: m.place,
+}))
 vi.mock('../../api/lib/agent/story-memory.js', () => ({ enqueueChapterMemoryExtraction: m.memory }))
 vi.mock('../../api/lib/agent/story-compiler.js', () => ({ recordStoryCompilerWrite: m.compiler, compilationRunScope: m.compilerScope }))
 vi.mock('../../api/lib/agent/chapter-review-guard.js', () => ({
@@ -43,11 +47,13 @@ vi.mock('../../api/lib/agent/tools/durable-create.js', () => ({ executeDurableCr
 import { activeChapterScope } from '../../api/lib/data/internal.js'
 import { clearRunBaselines, getChapterBaseline, getCreatedChapter, recordChapterBaseline, recordCreatedChapter } from '../../api/lib/agent/baseline.js'
 import { chapterAppendTool, chapterCreateTool, chapterEditRangeTool, chapterRenameTool, chapterWriteTool } from '../../api/lib/agent/tools/chapter-tools.js'
+import { volumeCreateTool } from '../../api/lib/agent/tools/structure-tools.js'
 import { executeDurableChapter, executeDurableChapterRename } from '../../api/lib/agent/tools/durable-chapter.js'
 import type { AgentTool, ToolContext, ToolResult } from '../../api/lib/agent/tools/types.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { novelPlanHash } from '../../api/lib/agent/novel-plan-contract.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
+import { explicitTailVolumeTitle } from '../../api/lib/agent/writing-volume.js'
 
 const tx = m.tx as unknown as Prisma.TransactionClient
 const row = { id: 'c', novelId: 'n', authorId: 'u', volumeId: 'v', volume: { title: 'Volume', orderIndex: 1 }, title: 'Title', content: 'Before', revision: 4, wordCount: 6, orderIndex: 1, orderInVolume: 1, status: 'published', visibility: 'public', publishedContent: 'Snapshot', publishedRevision: 2, archivedAt: null }
@@ -94,6 +100,7 @@ beforeEach(() => {
     throw new Error(`Unexpected fixture lock: ${sql}`)
   })
   authorScope()
+  m.tx.agentRun.findMany.mockResolvedValue([])
   m.compilerScope.mockResolvedValue({ runId: 'r' })
   m.tx.storyCompilation.findFirst.mockResolvedValue(null)
   m.tx.storyCompilation.findMany.mockResolvedValue([])
@@ -116,6 +123,97 @@ beforeEach(() => {
   m.prepareCursor.mockResolvedValue({ operation, pending: { revision: 2, snapshotHash: 'pending' } })
   m.commit.mockImplementation(async (_lease, _id, _hash, work) => ({ result: await work(tx) }))
   m.failure.mockImplementation(async (_lease, input) => ({ result: { outcome: 'failed', effectApplied: false, code: input.code, toolResult: { output: input.output, summary: input.summary } } }))
+})
+
+it.each([undefined, 45, 9007199254740991, 'historical-cache', 'author-title', 'asked-title'] as const)('uses the authorized tail volume and saves chapter 46 with %s', async targetOrderIndex => {
+  const previousEnding = '守门人终于放下武器，交出了旧城的钥匙。'
+  const oldVolume = { id: 'v', orderIndex: 1, title: '旧卷', revision: 1 }
+  const newVolume = { id: 'v2', orderIndex: 2, title: '远行', revision: 1 }
+  const chapters = Array.from({ length: 45 }, (_, index) => ({
+    ...row, id: 'c' + (index + 1), orderIndex: index + 1, orderInVolume: index + 1, volume: oldVolume,
+    content: previousEnding, wordCount: previousEnding.length,
+  }))
+  const volumes = [oldVolume]
+  authorScope(46)
+  const spec = ownedRun.taskSpec as ReturnType<typeof buildTaskSpec>
+  if (targetOrderIndex === 'author-title' || targetOrderIndex === 'asked-title') {
+    const prompt = targetOrderIndex === 'author-title' ? '写第46章，创建该目标章节。由旧卷转入新卷《远行》。' : '写第46章。新建卷《远行》？'
+    ownedRun.startRequest = { prompt }
+    spec.goals = [prompt]
+  }
+  spec.scope.writing!.tailVolume = { version: 1, creationProtocol: 2, targetOrderIndex: 46, previousChapterId: 'c45', previousRevision: 4 }
+  m.tx.chapter.findMany.mockImplementation(async () => chapters)
+  m.tx.chapter.findFirst.mockImplementation(async ({ where }) => where.id
+    ? chapters.find(chapter => chapter.id === where.id && (!where.revision || chapter.revision === where.revision))
+    : where.orderIndex ? chapters.find(chapter => chapter.orderIndex === where.orderIndex) : chapters.at(-1))
+  m.tx.chapter.findFirstOrThrow.mockImplementation(async ({ where }) => chapters.find(chapter => chapter.id === where.id))
+  m.tx.chapter.count.mockImplementation(async () => chapters.length)
+  m.tx.volume.findMany.mockImplementation(async () => volumes)
+  m.tx.volume.findFirst.mockImplementation(async ({ where }) => volumes.find(volume => where.id ? volume.id === where.id : volume.orderIndex === where.orderIndex))
+  m.createVolume.mockImplementation(async () => { volumes.push(newVolume); return newVolume })
+  m.placement.mockImplementation(async (_tx, _novel, volumeId) =>
+    ({ volume: volumes.find(volume => volume.id === volumeId), count: volumeId === newVolume.id ? 0 : 45, position: volumeId === newVolume.id ? 0 : 45 }))
+  m.tx.chapter.create.mockImplementation(async ({ data }) => {
+    const chapter = { ...row, ...data, id: 'c46', revision: 1, volume: volumes.find(volume => volume.id === data.volumeId) }
+    chapters.push(chapter)
+    return chapter
+  })
+  m.place.mockImplementation(async (_tx, _novel, created, _volumeId, position) => Object.assign(created, { orderIndex: 46, orderInVolume: position + 1 }))
+  m.tx.chapter.updateMany.mockImplementation(async ({ where, data }) => {
+    const index = chapters.findIndex(item => item.id === where.id && item.revision === where.revision)
+    if (index < 0) return { count: 0 }
+    chapters[index] = { ...chapters[index], ...data, revision: chapters[index].revision + 1 }
+    return { count: 1 }
+  })
+  const context = ctx({ chapterId: 'c45', transaction: tx })
+  if (targetOrderIndex === 'asked-title') {
+    for (const callId of ['first', 'retry']) {
+      await expect(volumeCreateTool.execute({ ...context, callId }, { title: '远行' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+    }
+    expect(m.createVolume).not.toHaveBeenCalled()
+    expect(ownedRun.writingBindings).toBeNull()
+    return
+  }
+  if (targetOrderIndex === 'historical-cache') {
+    volumes.push(newVolume)
+    m.tx.storyCompilation.findMany.mockResolvedValue([{
+      preparedContext: { createdTailVolume: { id: newVolume.id, targetOrderIndex: 46, proposalHash: 'a'.repeat(64) } },
+    }])
+  } else if (targetOrderIndex === 'author-title') {
+    await expect(volumeCreateTool.execute(context, { title: '《远行》' })).resolves.toMatchObject({ observedState: { id: newVolume.id } })
+    await expect(volumeCreateTool.execute(context, { title: '模型重复给了卷名', position: 1,
+      boundary: { quote: '多余字段', completedObjective: '原目标', nextConflict: '新目标' } })).resolves.toMatchObject({ observedState: { id: newVolume.id } })
+    expect(m.createVolume).toHaveBeenCalledExactlyOnceWith('u', 'n', { title: '远行', summary: undefined }, tx)
+  } else {
+    const args = volumeCreateTool.parameters.parse({ title: newVolume.title, summary: '进入下一困局', targetOrderIndex,
+      ...(targetOrderIndex === 9007199254740991 ? { position: 9007199254740991 } : {}), boundary: {
+      previousChapterId: 'c45', previousRevision: 4, quote: previousEnding,
+      completedObjective: '获得进入旧城的钥匙', nextConflict: '穿过旧城寻找失踪者',
+    } })
+    const volume = await volumeCreateTool.execute(context, args)
+    expect(volume.observedState).toEqual({ kind: 'volume', id: newVolume.id, revision: 1 })
+    const compact = volumeCreateTool.parameters.parse({ title: args.title, summary: args.summary, boundary: {
+      quote: previousEnding, completedObjective: '获得进入旧城的钥匙', nextConflict: '穿过旧城寻找失踪者',
+    } })
+    expect(await volumeCreateTool.execute({ ...context, callId: 'retry' }, compact)).toMatchObject({ summary: '复用卷《远行》' })
+    expect(m.createVolume).toHaveBeenCalledOnce()
+    expect(m.tx.chapter.create).not.toHaveBeenCalled()
+  }
+  const create = targetOrderIndex === 45 ? { title: '入城', position: 46, volumeId: newVolume.id }
+    : targetOrderIndex === 9007199254740991 ? { title: '入城', positionInVolume: 46, volumeId: oldVolume.id } : { title: '入城' }
+  const chapter = await chapterCreateTool.execute(context, chapterCreateTool.parameters.parse(create))
+  expect(chapter.observedState).toEqual({ kind: 'chapter', id: 'c46', revision: 1 })
+  const body = '林舟将钥匙插进锁孔，听见门后传来脚步声。'
+  const write = await chapterWriteTool.execute(context, { chapterId: 'c46', content: body,
+    ...(targetOrderIndex === 45 ? { targetOrderIndex: 1 } : {}) })
+  expect(write.display).toMatchObject({ kind: 'chapterDiff', chapterId: 'c46', after: body, revision: 2 })
+  expect(chapters[45]).toMatchObject({ volumeId: newVolume.id, orderIndex: 46, orderInVolume: 1, content: body, revision: 2 })
+  expect(chapters[44]).toMatchObject({ volumeId: oldVolume.id, orderIndex: 45, content: previousEnding, revision: 4 })
+  if (targetOrderIndex === 'historical-cache') expect(m.createVolume).not.toHaveBeenCalled()
+})
+
+it.each(['新建卷《远行》？', '新建卷《远行》，如果合适。', '如果合适，另开新卷《远行》。', '不要新建卷《远行》。', '原文写着“新建卷《远行》”。', '新建卷《远行》。新建卷《回港》。'])('does not treat a question, contingent, negated, quoted or ambiguous title as an authored tail volume: %s', prompt => {
+  expect(explicitTailVolumeTitle(prompt)).toBeUndefined()
 })
 
 function expectNoEffects() {

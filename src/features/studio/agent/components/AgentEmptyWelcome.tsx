@@ -1,7 +1,6 @@
-import { BookPlus, Compass, Layers3, Sparkles, UsersRound } from 'lucide-react'
+import { BookPlus, Compass, UsersRound } from 'lucide-react'
 import { useMemo } from 'react'
-import ChevoinkMascot from '@/components/ui/ChevoinkMascot'
-import { cn } from '@/lib/utils'
+import { useShellStore } from '@/store/useShellStore'
 
 import { useAgentStore } from '../agentStore'
 
@@ -37,7 +36,7 @@ const BUILD_PROMPTS = [
   '为主要角色补充独特声口和行为习惯',
 ]
 
-const CARD_ICONS = [BookPlus, Compass, UsersRound, Layers3] as const
+const CARD_ICONS = [BookPlus, Compass, UsersRound] as const
 
 function hashSeed(value: string) {
   let hash = 2166136261
@@ -59,43 +58,38 @@ function seededShuffle(values: string[], seed: string) {
   return result
 }
 
-export default function AgentEmptyWelcome({ novelName, initializingNovel = false, seed, showSuggestions = true, mobile = false }: Props) {
-  const setComposerDraft = useAgentStore((state) => state.setComposerDraft)
+export function AgentWelcomeTitle({ novelName, initializingNovel }: Pick<Props, 'novelName' | 'initializingNovel'>) {
+  const nickname = useShellStore(state => state.sessionUser?.nickname)
+  return <h2 className="agent-welcome-title">
+    {nickname ? `${nickname}，` : ''}
+    {initializingNovel ? '你有什么想法需要我帮你实现？' : `你想让我们在《${novelName}》构建什么？`}
+  </h2>
+}
+
+export function AgentWelcomeSuggestions({ seed, initializingNovel }: Pick<Props, 'seed' | 'initializingNovel'>) {
+  const setComposerDraft = useAgentStore(state => state.setComposerDraft)
   const suggestions = useMemo(() => {
     if (initializingNovel) {
       const genre = NOVEL_GENRES[hashSeed(`${seed}:genre`) % NOVEL_GENRES.length]
-      return [`帮我创建一部${genre}类型的小说`, ...seededShuffle(CREATE_PROMPTS, `${seed}:create`).slice(0, 3)]
+      return [`帮我创建一部${genre}类型的小说`, ...seededShuffle(CREATE_PROMPTS, `${seed}:create`).slice(0, 2)]
     }
-    return seededShuffle(BUILD_PROMPTS, `${seed}:build`).slice(0, 4)
+    return seededShuffle(BUILD_PROMPTS, `${seed}:build`).slice(0, 3)
   }, [initializingNovel, seed])
 
-  return (
-    <div data-agent-welcome={mobile ? 'mobile' : 'desktop'} className={cn('mx-auto flex w-full flex-col items-center px-1 text-center', mobile ? 'max-w-[440px] shrink-0 py-5' : 'h-full max-w-[760px] justify-center py-6 sm:px-4')}>
-      <ChevoinkMascot pose="writing" className={mobile ? 'size-20' : 'size-24'} />
-      <h2 className={cn('text-balance font-semibold tracking-[-0.02em] text-[var(--text-primary)]', mobile ? 'mt-4 text-lg' : 'mt-5 text-lg sm:text-[22px]')}>
-        {initializingNovel
-          ? '你可以让 Chevoink Agent 帮你做些什么？'
-          : `你想让我们在《${novelName}》构建什么？`}
-      </h2>
-      <p className="mt-2 max-w-[560px] text-xs leading-5 text-[var(--text-secondary)] sm:text-sm">
-        {showSuggestions ? '选择一项填入输入框，编辑后再发送。' : '在下方输入你的任务。'}
-      </p>
-      {showSuggestions ? <div className={cn('grid w-full', mobile ? 'mt-5 grid-cols-1 gap-2.5' : 'mt-6 grid-cols-1 gap-2.5 sm:grid-cols-2')}>
-        {(mobile ? suggestions.slice(0, 3) : suggestions).map((suggestion, index) => {
-          const Icon = CARD_ICONS[index] ?? Sparkles
-          return (
-            <button
-              key={suggestion}
-              type="button"
-              onClick={() => setComposerDraft(suggestion)}
-              className={cn('group flex items-start rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-default)] text-left transition-[border-color,background-color,transform] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)] motion-reduce:transition-none', mobile ? 'min-h-14 min-w-0 items-center gap-3 rounded-[24px] px-4 py-3 active:scale-[0.99]' : 'min-h-[74px] gap-3 px-4 py-3 hover:-translate-y-px')}
-            >
-              <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-tertiary)] transition-colors group-hover:text-[var(--text-primary)]" />
-              <span className={cn('break-words text-xs font-medium text-[var(--text-primary)]', mobile ? 'leading-[1.65]' : 'leading-5 sm:text-[13px]')}>{suggestion}</span>
-            </button>
-          )
-        })}
-      </div> : null}
-    </div>
-  )
+  return <div className="agent-welcome-suggestions">
+    {suggestions.map((suggestion, index) => {
+      const Icon = CARD_ICONS[index]
+      return <button type="button" key={suggestion} onClick={() => setComposerDraft(suggestion)}>
+        <Icon aria-hidden="true" />
+        <span>{suggestion}</span>
+      </button>
+    })}
+  </div>
+}
+
+export default function AgentEmptyWelcome({ novelName, initializingNovel, seed, showSuggestions = true, mobile = false }: Props) {
+  return <div data-agent-welcome={mobile ? 'mobile' : 'desktop'} className="agent-welcome-stack">
+    <AgentWelcomeTitle novelName={novelName} initializingNovel={initializingNovel} />
+    {showSuggestions && <AgentWelcomeSuggestions seed={seed} initializingNovel={initializingNovel} />}
+  </div>
 }

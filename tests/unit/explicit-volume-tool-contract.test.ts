@@ -1,8 +1,11 @@
 import { expect, it } from 'vitest'
+import { z } from 'zod'
+import { writingVolumeBoundarySchema } from '../../shared/contracts/writing-volume-contracts.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { restrictToolsToTask } from '../../api/lib/agent/tool-authority.js'
 import { freezeTaskCapabilities } from '../../api/lib/agent/task-capabilities.js'
-import { toOpenAIToolPresentation, originalToolParameterSchemas } from '../../api/lib/agent/tool-schema.js'
+import { toOpenAIParameters, toOpenAIToolPresentation, originalToolParameterSchemas } from '../../api/lib/agent/tool-schema.js'
+import { projectNativeToolViews } from '../../api/lib/agent/runtime-tool-view.js'
 import { volumeCreateTool, volumeMoveTool, volumeListTool } from '../../api/lib/agent/tools/structure-tools.js'
 import { chapterCreateTool } from '../../api/lib/agent/tools/chapter-tools.js'
 
@@ -37,6 +40,21 @@ it('preserves old frozen implicit-newVolume presentation and the original volume
     title: expect.any(Object), summary: expect.any(Object), position: expect.any(Object),
   } }))
   expect(restrictToolsToTask([volumeCreateTool], spec)).toEqual([volumeCreateTool])
+})
+
+it('shows only editorial closure fields and projects historical schemas for subsequent requests', () => {
+  const spec = fresh('写下一章。')
+  const historical = toOpenAIParameters(z.object({
+    title: z.string().min(1).max(128), summary: z.string().optional(), position: z.number().int().positive().optional(),
+    targetOrderIndex: z.number().int().positive().optional(), boundary: writingVolumeBoundarySchema.optional(),
+  }))
+  const frozen = [{ type: 'function' as const, function: { name: 'volume_create', description: '旧工具定义', parameters: historical } }]
+  const present = toOpenAIToolPresentation(volumeCreateTool, spec.scope)
+  expect(present.parameters.properties).not.toHaveProperty('targetOrderIndex')
+  expect(present.parameters.properties).toHaveProperty('boundary.required', ['quote', 'completedObjective', 'nextConflict'])
+  expect(originalToolParameterSchemas(volumeCreateTool, spec.scope)).toContainEqual(historical)
+  expect(projectNativeToolViews(frozen, [volumeCreateTool], spec.scope)[0].function).toMatchObject(present)
+  expect(frozen[0].function.parameters).toEqual(historical)
 })
 
 it('only fresh explicit directory creation receives planning authority, without chapter or move grants', () => {

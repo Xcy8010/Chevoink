@@ -173,9 +173,9 @@ export async function prepareAuxiliaryModelOperation(token: RunLeaseToken, input
     let frozenFormatClaim = false
     if (captured.step === 'quality_format_recovery') {
       const work = z.object({ input: z.object({ work: z.object({ kind: z.literal('check'), version: z.union([z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14)]), parserVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-        deadlineAt: z.number().int().positive(), formatRecovery: qualityFormatRecoverySchema.nullable(), sources: qualityEvidenceSourcesSchema,
+        formatRecovery: qualityFormatRecoverySchema.nullable(), sources: qualityEvidenceSourcesSchema,
         chapter: z.object({ id: z.string(), revision: z.number(), content: z.string() }) }) }) }).safeParse(parent.inputSnapshot)
-      if (!work.success || work.data.input.work.parserVersion !== (work.data.input.work.version >= 8 ? 3 : work.data.input.work.version >= 6 ? 2 : 1) || Date.now() >= work.data.input.work.deadlineAt) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原冻结质量协议不允许追加格式恢复或已达原等待上限。')
+      if (!work.success || work.data.input.work.parserVersion !== (work.data.input.work.version >= 8 ? 3 : work.data.input.work.version >= 6 ? 2 : 1)) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原冻结质量协议不允许追加格式恢复。')
       const frozen = work.data.input.work
       const owner = await tx.agentRun.findUniqueOrThrow({ where: { id: lease.runId } })
       const ownerSubject = { userId: lease.userId, novelId: owner.novelId, runId: lease.runId }

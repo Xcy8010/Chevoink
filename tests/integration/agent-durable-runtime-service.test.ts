@@ -655,8 +655,14 @@ describe.runIf(available)('durable context archive', () => {
   it.each(['read', 'wrong-hash', 'future', 'no-reader', 'stopped', 'model-window', 'soft-window'] as const)('%s preserves source frames and task budget', async scenario => {
     await fixture(async f => {
       const lease = await claim(f), tool = executionContextReadTool
+      const archivedAssistant = { role: 'assistant', content: '归档后仍需回读这段公开说明。',
+        reasoning: 'ARCHIVED_PRIVATE_CHAT_REASONING',
+        toolCalls: [{ id: 'archive-0', name: 'chapter_read', arguments: '{}' }],
+        responsesContinuation: { binding: 'c'.repeat(64), items: [{ type: 'reasoning', id: 'rs-archive',
+          summary: [{ type: 'summary_text', text: 'ARCHIVED_PRIVATE_RESPONSE_SUMMARY' }], encrypted_content: 'ARCHIVED_PRIVATE_ENCRYPTED_ITEM' }] } }
       const messages = [{ role: 'system', content: AGENT_TOOL_EXECUTION_POLICY }, { role: 'user', content: '只写第19章，不能继续旧任务。' }, ...Array.from({ length: 12 }, (_, index) => [
-        { role: 'assistant', content: `第${index}次说明必须保留`, toolCalls: [{ id: `archive-${index}`, name: 'chapter_read', arguments: '{}' }] },
+        scenario === 'read' && index === 0 ? archivedAssistant
+          : { role: 'assistant', content: `第${index}次说明必须保留`, toolCalls: [{ id: `archive-${index}`, name: 'chapter_read', arguments: '{}' }] },
         { role: 'tool', toolCallId: `archive-${index}`, content: '历史原文，必须可以完整回读。'.repeat(scenario.endsWith('window') ? 100 : 1600) },
       ]).flat()]
       const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
@@ -724,6 +730,20 @@ describe.runIf(available)('durable context archive', () => {
         if (scenario === 'future' || scenario === 'wrong-hash') expect(result.result.outcome).toBe('failed')
         else expect(JSON.parse(result.result.output)).toMatchObject({ offset: 7, nextOffset: 3007,
           content: JSON.stringify(messages[3]).slice(7, 3007), totalChars: JSON.stringify(messages[3]).length })
+      }
+      if (scenario === 'read') {
+        const { frame } = await loadExecutionState(f.userId, f.runId)
+        const assistantArgs = { revision: initial.frame.revision, hash: initial.frame.snapshotHash, messageIndex: 2, offset: 0, limit: 3000 }
+        await saveExecutionState(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+          snapshot: { ...frame.state, messages: [...frame.state.messages, { role: 'assistant', content: null,
+            toolCalls: [{ id: 'read-archived-assistant', name: tool.name, arguments: JSON.stringify(assistantArgs) }] }] } })
+        const result = await executeDurableToolStep(lease, new AbortController().signal)
+        if (result.kind !== 'tool') throw new Error('Expected archive read observation')
+        const visible = JSON.stringify({ role: archivedAssistant.role, content: archivedAssistant.content, toolCalls: archivedAssistant.toolCalls })
+        expect(JSON.parse(result.result.output)).toMatchObject({ revision: assistantArgs.revision, hash: assistantArgs.hash, messageIndex: 2,
+          offset: 0, nextOffset: null, totalChars: visible.length, content: visible })
+        const persisted = await prisma.agentExecutionFrame.findUniqueOrThrow({ where: { taskRootId_revision: { taskRootId: f.rootId, revision: initial.frame.revision } } })
+        expect(persisted.snapshot).toEqual(initial.frame.snapshot)
       }
     })
   }, 15_000)

@@ -4,6 +4,7 @@ import { verificationQualityAdviceRequiresDecision, readReviewCycle, qualityRevi
 import { prepareReviewCycleTransition } from './review-cycle-store.js'
 import { readOriginalTaskRequest } from './original-request.js'
 import { readChapterWritingBackground } from './writing-request-context.js'
+import type { readCurrentSavedTaskChapters } from './saved-chapter-work.js'
 import { createHash } from 'node:crypto'
 
 import type {
@@ -256,8 +257,9 @@ export async function qualityCompilationScope(db: Prisma.TransactionClient, user
 }
 
 /** Server-side next-chapter delivery evidence, including resumed task lineage. */
-export async function hasCommittedTaskChapter(db: Prisma.TransactionClient, userId: string, novelId: string, runId: string): Promise<boolean> {
-  const saved = await (await import('./saved-chapter-work.js')).readCurrentSavedTaskChapters(db, { userId, novelId, runId })
+export async function hasCommittedTaskChapter(db: Prisma.TransactionClient, userId: string, novelId: string, runId: string,
+  observedSaved?: Awaited<ReturnType<typeof readCurrentSavedTaskChapters>>): Promise<boolean> {
+  const saved = observedSaved ?? await (await import('./saved-chapter-work.js')).readCurrentSavedTaskChapters(db, { userId, novelId, runId })
   if (saved.length) {
     const { readWritingScope } = await import('./writing-scope.js')
     const scope = await readWritingScope(db, { userId, novelId, runId })

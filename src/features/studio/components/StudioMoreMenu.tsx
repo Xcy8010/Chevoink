@@ -98,7 +98,7 @@ export default function StudioMoreMenu(props: Props) {
             </div>
             {betaEnabled ? <span className="text-[10px] text-[var(--text-tertiary)]">{remainingPercent}%</span> : null}
           </div>
-          {betaEnabled ? <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${remainingPercent}%`, backgroundColor: creditMeterColor(summary?.totalRemaining, summary?.dailyAllowance) }} /></div> : null}
+          {betaEnabled ? <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]"><div className="h-full w-full rounded-full bg-emerald-500 origin-left transition-transform duration-500 ease-out motion-reduce:transition-none" style={{ transform: `scaleX(${remainingPercent / 100})`, backgroundColor: creditMeterColor(summary?.totalRemaining, summary?.dailyAllowance) }} /></div> : null}
           <div className="mt-2 flex justify-between text-[10px] text-[var(--text-tertiary)]">
             <span>{betaEnabled ? '每日' : '基础额度'} {summary ? formatCreditAmount(summary.dailyAllowance) : '—'} Credits</span>
             {betaEnabled ? <span>{formatCreditResetLabel(summary?.resetsAt)}</span> : null}

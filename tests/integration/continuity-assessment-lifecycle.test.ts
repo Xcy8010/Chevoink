@@ -57,8 +57,7 @@ async function stored(compilationId: string) {
 }
 function idFromRequest(init: RequestInit) {
   const request = JSON.parse(String(init.body)), payload = JSON.parse(request.messages[1].content)
-  const current = payload.sources.find((source: { source: string }) => source.source === 'current')
-  return /^q[a-f0-9]{12}/m.exec(current.evidence)![0]
+  return payload.本章[0][0] as string
 }
 const opinion = (sourceId: string) => ({ signal: 'object', severity: 'error', explanation: '这条门状态意见需要核对事件先后。',
   suggestion: '保留先锁门后开门的实际顺序。', evidence: [{ sourceId }] })

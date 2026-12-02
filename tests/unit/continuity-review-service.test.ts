@@ -19,7 +19,7 @@ import * as retirements from '../../api/lib/agent/cancelled-review-recovery.js'
 import * as reviewCompletion from '../../api/lib/agent/review-completion.js'
 import * as auxiliaryRuntime from '../../api/lib/agent/runtime-auxiliary-call.js'
 import * as ai from '../../api/lib/ai-service.js'
-import { beginTextRequest } from '../../api/lib/text-request-trace.js'
+import { beginTextRequest, recordTextRequestFailure } from '../../api/lib/text-request-trace.js'
 import { env } from '../../api/config/env.js'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 
@@ -52,7 +52,7 @@ describe('one ordinary continuity report', () => {
     expect(request.content).not.toContain(table().entries[0].id)
     expect(continuityReportResponseSchema.safeParse({ findings: [opinion()] }).success).toBe(true)
     expect(continuityReportResponseSchema.safeParse({ findings: [{ ...opinion(), evidence: [{ sourceId: 'q123', quote: body }] }] }).success).toBe(false)
-    expect(request.system).toContain('章节号、段落序号和描述不能替代它')
+    expect(request.system).toContain('选一个直接相关的 q 编号')
     expect(request.system).not.toContain('terminalCandidate')
   })
   it('does not bind a foreign chapter or revision source ID', () => {
@@ -139,6 +139,24 @@ describe('continuity accounting stays native when legacy usage is empty', () => 
   it.each(['succeeded', 'failed'] as const)('recognizes a fully settled %s receipt without new settlement', async status => {
     const value = await readContinuityRequestBilling(db(nativeFee(status)), { userId: 'u', novelId: 'n', runId: 'r' }, { runIds: ['r'], chapter: { id: 'c' } })
     expect(value).toEqual({ known: true, hasRequest: true, usageIds: [], nativeReceiptIds: ['attempt'] })
+  })
+  it('keeps the old chapter or revision receipt pending without blocking a separately frozen check', async () => {
+    const operation = nativeFee('unknown')
+    const parentOperationId = 'check-45'
+    const parentInput = { kind: 'tool', action: 'continuity_validate', parentOperationId: null,
+      input: { novelId: 'n', work: { kind: 'continuityReview', chapterId: 'c45', revision: 4, contextHash: 'c'.repeat(64) } } }
+    const inputSnapshot = { ...operation.inputSnapshot, parentOperationId }
+    const parent = { id: parentOperationId, kind: 'tool', action: 'continuity_validate', inputSnapshot: parentInput, inputHash: runtimeJson(parentInput).hash }
+    Object.assign(operation, { action: 'continuity_critic', operationKey: `aux:${parentOperationId}:continuity_critic`,
+      parentOperationId, parent, inputSnapshot, inputHash: runtimeJson(inputSnapshot).hash })
+    const store = db(operation, null)
+    const ctx = { userId: 'u', novelId: 'n', runId: 'r' }
+    const billing = (id: string, revision: number) => readContinuityRequestBilling(store, ctx, { runIds: ['r'], chapter: { id, revision } })
+    expect(await billing('c45', 4)).toMatchObject({ known: false, hasRequest: true })
+    expect(await billing('c46', 1)).toEqual({ known: true, hasRequest: false, usageIds: [], nativeReceiptIds: [] })
+    expect(await billing('c45', 5)).toEqual({ known: true, hasRequest: false, usageIds: [], nativeReceiptIds: [] })
+    parent.inputHash = 'a'.repeat(64)
+    expect(await billing('c46', 1)).toMatchObject({ known: false, hasRequest: true })
   })
   it('does not infer zero charge from no AiUsageLog when native transport remains unknown', async () => {
     expect(await readContinuityRequestBilling(db(nativeFee('unknown'), null), { userId: 'u', novelId: 'n', runId: 'r' }, { runIds: ['r'], chapter: { id: 'c' } })).toMatchObject({ known: false, hasRequest: true })
@@ -248,6 +266,65 @@ function repairFixture() {
   return { ...f, sources, opinions }
 }
 
+describe('chapter 45 compact-provider replay', () => {
+  it('keeps the complete manuscript once, binds the real issue, and sends only one full check per revision', async () => {
+    const f = runnerFixture()
+    f.compilationRead.mockResolvedValue(null)
+    f.chapter.orderIndex = 45
+    f.chapter.content = body + '\n\n' + '封面下的旧信还没寄出。'.repeat(130)
+    const previous = [44, 43, 42].map(orderIndex => ({
+      id: 'p' + orderIndex, title: '前章' + orderIndex, revision: 2, orderIndex, content: '渡口灯号从未更改' + orderIndex + '。\n\n',
+    }))
+    f.previousRead.mockResolvedValue(previous as never)
+    const runtime = { tier: 'custom' as const, multiplierBps: 0, provider: 'glm', modelName: 'GLM-5.3-Flash',
+      baseUrl: 'https://fixture.invalid', apiKey: 'fixture-only', reasoningEffort: 'max' as const,
+      reasoningEfforts: ['low', 'max'] as Array<'low' | 'max'>, reasoningParameterMode: 'native' as const,
+      thinkingEnabled: true, visionEnabled: false, contextWindowTokens: 128000 }
+    vi.spyOn(auxiliaryRuntime, 'resolveReviewModelRuntime').mockResolvedValue(runtime)
+    const requests: Array<{ action: string; tokens: number | undefined; duplicate: boolean; elapsedMs: number }> = []
+    vi.spyOn(ai, 'generateTextCompletion').mockImplementation(async (system, content, options) => {
+      const prompt = JSON.parse(content)
+      const duplicated = prompt.sources?.some((entry: { content?: string; evidence: string }) =>
+        entry.content && entry.evidence.includes('。')) ?? false
+      if (!duplicated) {
+        const groups: Array<Array<[string, string]>> = [prompt.本章, ...prompt.前文]
+        expect(groups.map(rows => rows.map(([, text]) => text).join(''))).toEqual([
+          f.chapter.content, ...previous.map(row => row.content),
+        ])
+      }
+      const fee = { id: 'replay-' + requests.length, usageSource: 'reported', billingStatus: 'settled', requestTokens: content.length,
+        responseTokens: duplicated ? options.maxOutputTokens : 80, reservedCreditMilli: 0 }
+      f.fees.push(fee)
+      requests.push({ action: options.action, tokens: options.maxOutputTokens, duplicate: duplicated,
+        elapsedMs: duplicated ? options.maxOutputTokens === 16384 ? 420_000 : 530_000 : 44_000 })
+      expect(options.modelRuntime).toBe(runtime)
+      if (duplicated) {
+        const error = new DataAccessError(502, 'AI_PROVIDER_OUTPUT_LIMIT', '合成供应商达到输出上限')
+        recordTextRequestFailure(error, { usageId: fee.id, status: 'terminal', billingKnown: true }, system, content, options)
+        throw error
+      }
+      const trace = beginTextRequest(fee.id).record
+      trace.status = 'terminal'; trace.billingKnown = true
+      const anchors = buildQualityEvidenceSources({ ...identity, chapterRevision: f.chapter.revision }, f.chapter.content)
+      return JSON.stringify({ findings: f.chapter.revision === 4 ? [opinion(anchors.entries[0].id.slice(0, 13))] : [] })
+    })
+    try {
+      await expect(reviewContinuity(f.ctx, {}, { allowRepair: false })).resolves.toMatchObject({ reviewCompleted: true })
+      expect(f.report()).toMatchObject({ complete: true, revision: 4, findings: [{
+        severity: 'error', references: [{ chapterId: 'c', revision: 4, quote: table().entries[0].text }],
+      }], usageIds: ['replay-0'] })
+      f.chapter.content = f.chapter.content.replace('三千四百', '三万四千')
+      f.chapter.revision++
+      await expect(reviewContinuity({ ...f.ctx, callId: 'recheck' }, {}, { allowRepair: false })).resolves.toMatchObject({ reviewCompleted: true })
+      expect(f.report()).toMatchObject({ complete: true, revision: 5, findings: [], usageIds: ['replay-1'], baseline: { revision: 4 } })
+      expect(f.fees).toHaveLength(2)
+    } finally {
+      console.info('Synthetic provider schedule (scripted elapsedMs, not observed wire latency):', JSON.stringify(requests))
+    }
+    expect(requests).toHaveLength(2)
+  })
+})
+
 describe('known failure recovery preserves report and paid evidence', () => {
   it('retains all review evidence while distinguishing standalone cautions from required decisions', async () => {
     const f = runnerFixture()
@@ -340,7 +417,10 @@ describe('known failure recovery preserves report and paid evidence', () => {
     expect(f.report()).toMatchObject({ revision: 4, findings: [{ severity: 'error' }], baseline: { reportId: baseline.id, revision: 4 }, reassessment: [{ classification: 'missed' }] })
     const prior = JSON.parse(input).priorReview
     expect(prior.sourceSnapshots[1]).toMatchObject({ revision: 2, content: '钥匙在甲手中。' })
-    expect(JSON.parse(input).sources[1]).toMatchObject({ revision: 3, content: '钥匙在乙手中。' })
+    expect(prior.sourceSnapshots[0]).toMatchObject({ revision: 4, sameContentAs: 0 })
+    expect(f.report().baseline?.sourceSnapshots?.[0].content).toBe(body)
+    expect(JSON.parse(input).前文[0]).toEqual([[expect.any(String), '钥匙在乙手中。']])
+    expect(f.report().sourceSnapshots?.[1]).toMatchObject({ revision: 3, content: '钥匙在乙手中。' })
     expect(result).toMatchObject({ reviewCompleted: true, reviewOutcome: 'decision_required' })
   })
   it('keeps before and after revisions honest when a standalone check follows an actual body edit', async () => {
@@ -354,7 +434,7 @@ describe('known failure recovery preserves report and paid evidence', () => {
     await reviewContinuity(f.ctx, { chapterId: 'c' }, { allowRepair: false, dispatch: async request => { input = request.content; return base(request) } })
     expect(f.report()).toMatchObject({ revision: 5, baseline: { revision: 4, reportId: baseline.id }, reassessment: [{ classification: 'resolved' }] })
     expect(JSON.parse(input).priorReview.sourceSnapshots[0].content).toBe(body)
-    expect(JSON.parse(input).sources[0].content).toBe(f.chapter.content)
+    expect(JSON.parse(input).本章.map((entry: [string, string]) => entry[1]).join('')).toBe(f.chapter.content)
     expect((f.artifacts.get(baseline.id)?.metadata as { continuityReport: ContinuityReport }).continuityReport.revision).toBe(4)
   })
   it('does not mark an old frozen request as a new full-review protocol', async () => {
@@ -451,9 +531,9 @@ describe('known failure recovery preserves report and paid evidence', () => {
       expect(options).toMatchObject({ explicitModelSelection: true, userId: 'u', agentRunId: 'r', action: 'agent3ContinuityCritic',
         modelRuntime: { tier: 'speed', provider: 'fixture', modelName: 'fixture', reasoningEffort: 'high', thinkingEnabled: true } })
       const request = JSON.parse(content)
-      expect(request).toMatchObject({ authorRequest: '检查并修复本章', currentChapter: 'c',
-        sources: [{ chapterId: 'c', revision: 4, orderIndex: 1, source: 'current', content: body }] })
-      for (const entry of table().entries) expect(request.sources[0].evidence).toContain(entry.id.slice(0, 13))
+      expect(request).toMatchObject({ 前文: [] })
+      expect(request).not.toHaveProperty('authorRequest')
+      expect(request.本章).toEqual(table().entries.map(entry => [entry.id.slice(0, 13), entry.text]))
       f.fees.push({ id: 'legacy-fee', usageSource: 'reported', billingStatus: 'settled', requestTokens: 12, responseTokens: 8, reservedCreditMilli: 0 })
       const trace = beginTextRequest('legacy-fee').record; trace.status = 'terminal'; trace.billingKnown = true
       return '{"findings":[]}'
@@ -784,8 +864,8 @@ describe('known failure recovery preserves report and paid evidence', () => {
     const result = await reviewContinuity(f.ctx, { compilationId: 'comp' }, { allowRepair: false,
       dispatch: async (...args) => ({ ...await base(...args), providerComplete: false }) })
     expect(result).toMatchObject({ outcome: 'failed', reviewCompleted: false })
-    expect(f.report()).toMatchObject({ complete: false, opinions: [opinion()], incompleteResponses: [0, 1], billingKnown: true })
-    expect(f.requests).toEqual(['agent3ContinuityCritic', 'agent3ContinuityFormatRecovery'])
+    expect(f.report()).toMatchObject({ complete: false, opinions: [opinion()], incompleteResponses: [0], billingKnown: true })
+    expect(f.requests).toEqual(['agent3ContinuityCritic'])
   })
   it.each(['malformed', 'empty', 'same-text', 'cas-conflict'] as const)('returns an actual failed repair receipt for %s while keeping the complete report and raw', async kind => {
     const f = runnerFixture(); f.ctx.creativeFreedom = 'balanced'

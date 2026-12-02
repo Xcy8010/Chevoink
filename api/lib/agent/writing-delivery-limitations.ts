@@ -65,11 +65,24 @@ export function currentChapterWritingRequest(prompt: string | null) {
   })
 }
 
+export function precedingNumberedRead(prompt: string) {
+  const request = parseAuthorWritingRequest(prompt)
+  const operations = request.evidence.operations
+  const firstWrite = operations.find(op => op.accepted && op.kind === 'write')
+  if (request.range?.kind !== 'range' || request.range.count !== 1 || !firstWrite) return null
+  const read = operations.find(op => op.polarity === 'affirmative' && op.kind === 'read' && op.span.start < firstWrite.span.start)
+  const target = read && request.evidence.targets[read.targetIndices[0]]
+  if (target?.range?.kind !== 'range' || target.range.count !== 1 || target.range.volume || target.range.start === request.range.start) return null
+  if (!read || request.evidence.clauses.some(clause => clause.start < firstWrite.clauseSpan.start && clause.start !== read.clauseSpan.start)) return null
+  return { orderIndex: target.range.start, writePrompt: prompt.slice(firstWrite.span.start).replace(/并保存正文(?=[。！!\s]*$)/u, '') }
+}
+
 /** Original author requirements cannot be waived by a tool, a model's todo or
  * a default premium policy. Unknown requirements keep the ordinary gate. */
 export function allowsLimitedWritingDelivery(prompt: string | null): boolean {
   const chapterOnly = allowsChapterOnlyCompletion(prompt, false)
     || currentChapterWritingRequest(prompt)
+    || Boolean(prompt && allowsChapterOnlyCompletion(precedingNumberedRead(prompt)?.writePrompt ?? null, false))
     || /^(?:请)?(?:修改|润色|修订|改写)(?:当前|本)(?:章节|章)(?:的)?(?:正文)?[。.!！]?$/iu.test(prompt?.trim() ?? '')
   return chapterOnly && !requiresCompletedReview(prompt ?? '')
 }
@@ -102,10 +115,13 @@ export async function permitsLimitedWritingContract(tx: Prisma.TransactionClient
 
 export function missingReviewDeliveryProof(subject: Subject, original: { taskId: string; sourceRunId: string },
   delivery: { text: string; chapters: { id: string; title: string; revision: number; contentHash: string }[] },
-  calls: z.infer<typeof missingReviewCallSchema>[]) {
-  if (!calls.length || !calls.every(call => delivery.chapters.some(chapter => chapter.id === call.chapterId && chapter.revision === call.revision))) return null
+  calls: z.infer<typeof missingReviewCallSchema>[], receivedResponse = false) {
+  // A standalone review can belong to a source chapter, while the task saves the next chapter.
+  // The caller verifies the original review journal separately from the saved draft.
+  if (!calls.length || !calls.every(call => call.compilationId === null
+    || delivery.chapters.some(chapter => chapter.id === call.chapterId && chapter.revision === call.revision))) return null
   const names = [...new Set(calls.map(call => call.toolName === 'quality_analyze' ? '质量' : '连续性'))]
-  const summary = `${names.join('、')}检查未返回。`
+  const summary = `${names.join('、')}检查${receivedResponse ? '未完成' : '未返回'}。`
   return limitedWritingDeliveryV3Schema.parse({ version: 3, targetRunId: subject.runId, sourceRunId: original.sourceRunId, taskId: original.taskId,
     chapters: delivery.chapters.map(({ id, title, revision, contentHash }) => ({ id, title, revision, contentHash })), calls,
     text: `${delivery.text}\n\n${summary}`, outcome: { kind: 'delivered_with_limitations', summary } })
@@ -140,10 +156,17 @@ export async function readLimitedWritingDelivery(tx: Prisma.TransactionClient, s
     const parts = results.map(row => z.object({ toolName: z.string(), display: z.object({ chapterId: z.string(), revision: z.number().int(),
       kind: z.string(), range: z.object({ start: z.number(), end: z.number() }).optional(), after: z.string().optional() }) }).safeParse(row.payload))
     const chapter = delivery.chapters[0]
+    const readOrder = original.prompt ? precedingNumberedRead(original.prompt)?.orderIndex : undefined
+    const source = readOrder === undefined ? null : await tx.chapter.findFirst({
+      where: { novelId: subject.novelId, authorId: subject.userId, orderIndex: readOrder, status: { not: 'archived' } },
+      select: { id: true, revision: true },
+    })
+    if (readOrder !== undefined && !source) return null
     const firstWrite = parts.findIndex(part => part.success && ['chapter_write', 'chapter_edit_range', 'chapter_append', 'chapter_create'].includes(part.data.toolName)
       && part.data.display.kind === 'chapterDiff' && part.data.display.chapterId === chapter.id)
     if (firstWrite < 0 || !parts.slice(0, firstWrite).some(part => part.success && part.data.toolName === 'chapter_read'
-      && part.data.display.kind === 'chapterRef' && part.data.display.chapterId === chapter.id && part.data.display.revision < chapter.revision
+      && part.data.display.kind === 'chapterRef' && (source ? part.data.display.chapterId === source.id && part.data.display.revision === source.revision
+        : part.data.display.chapterId === chapter.id && part.data.display.revision < chapter.revision)
       && part.data.display.range?.start === 0 && part.data.display.range.end > 0)) return null
   }
   const history = await tx.agentRunEvent.findMany({ where: { runId: { in: runIds }, type: { in: ['tool.call', 'tool.result'] },

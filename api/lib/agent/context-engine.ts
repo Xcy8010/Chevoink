@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { AGENT_CONTEXT_TARGET_TOKENS, AGENT_CONTEXT_USABLE_TOKENS } from '../../../shared/agent-context-window.js'
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 
 import type {
   AgentMessagePart,
+  AgentStreamEventBody,
   ContextCheckpoint,
   ContextCheckpointSummary,
   ContextDetail,
@@ -35,6 +36,92 @@ export function isAfterCheckpointBoundary(record: { id: string; createdAt: Date 
   const timestampDelta = record.createdAt.getTime() - boundary.createdAt.getTime()
   if (timestampDelta !== 0) return timestampDelta > 0
   return boundary.messageId ? record.id > boundary.messageId : false
+}
+
+/** Recover the bounded transcript plus the task's own author inputs. Large
+ * display reasoning, rollback copies and manuscript write arguments stay in
+ * storage. A saved plan's content still supplies its exact version hash. */
+export async function readResumedHistoryWindow(sessionId: string, runId: string, authorRunIds: readonly string[], after: ContextCheckpointBoundary | null) {
+  type Row = { id: string; runId: string; role: string; createdAt: Date; parts: Prisma.JsonValue; hasEarlier: boolean }
+  const boundary = after ? Prisma.sql`AND (run_id = ${runId} OR created_at > ${after.createdAt}
+    OR (created_at = ${after.createdAt} AND id > ${after.messageId}))` : Prisma.empty
+  const rows = await prisma.$queryRaw<Row[]>`
+    WITH recent AS (
+      SELECT id, created_at FROM agent_messages WHERE session_id = ${sessionId} AND role IN ('user', 'assistant') ${boundary}
+      ORDER BY created_at DESC, id DESC LIMIT 501
+    ), task_tools AS (
+      SELECT m.id, m.created_at, p->>'status' AS status, p->>'subagentCallId' AS parent, chapter->>'chapterId' AS chapter_id, chapter->'revision' AS revision
+      FROM agent_messages m CROSS JOIN LATERAL jsonb_array_elements(m.parts) AS part(p)
+      CROSS JOIN LATERAL (SELECT CASE WHEN p->>'status' = 'success' AND p->>'subagentCallId' IS NULL THEN
+        CASE WHEN p #>> '{display,kind}' = 'chapterRef' OR (p #>> '{display,kind}' = 'chapterDiff' AND p #> '{display,appliedDirectly}' = 'true')
+          THEN p->'display' ELSE p->'reviewedChapter' END END AS chapter) AS source
+      WHERE EXISTS(SELECT 1 FROM recent OFFSET 500) AND m.session_id = ${sessionId} AND m.run_id IN (${Prisma.join(authorRunIds)})
+        AND m.role = 'assistant' AND p->>'type' = 'tool-call'
+    ), versions AS (
+      SELECT DISTINCT ON (chapter_id) id FROM task_tools WHERE chapter_id IS NOT NULL AND jsonb_typeof(revision) = 'number'
+      ORDER BY chapter_id, revision DESC, created_at DESC, id DESC
+    ), latest_failure AS (
+      SELECT id FROM task_tools WHERE parent IS NULL AND status IN ('failed', 'denied') ORDER BY created_at DESC, id DESC LIMIT 1
+    ), chosen AS (
+      (SELECT id FROM recent ORDER BY created_at DESC, id DESC LIMIT 500)
+      UNION SELECT id FROM agent_messages WHERE session_id = ${sessionId} AND role = 'user' AND run_id IN (${Prisma.join(authorRunIds)})
+      UNION SELECT id FROM task_tools WHERE status = 'running'
+      UNION SELECT id FROM versions
+      UNION SELECT id FROM latest_failure
+    )
+    SELECT m.id, m.run_id AS "runId", m.role, m.created_at AS "createdAt", EXISTS(SELECT 1 FROM recent OFFSET 500) AS "hasEarlier",
+      COALESCE((SELECT jsonb_agg(CASE WHEN p->>'type' <> 'tool-call' THEN p ELSE
+        (p - 'args' - 'snapshot' - 'display' - 'subagentProgress')
+        || CASE WHEN p->>'toolName' = 'read_file' THEN jsonb_build_object('args', jsonb_build_object('url', p #> '{args,url}')) ELSE '{}' END
+        || CASE WHEN p #>> '{display,kind}' IN ('chapterDiff', 'chapterRef', 'coverImages', 'planDiff', 'planFile', 'readSources')
+          THEN jsonb_build_object('display', CASE p #>> '{display,kind}' WHEN 'chapterDiff' THEN (p->'display') - 'before' - 'after'
+            WHEN 'planDiff' THEN (p->'display') - 'before' ELSE p->'display' END) ELSE '{}' END
+        END ORDER BY ord) FROM jsonb_array_elements(m.parts) WITH ORDINALITY AS parts(p, ord)
+        WHERE p->>'type' IN ('text', 'attachment', 'activity-title', 'tool-call', 'context-compaction')), '[]') AS parts
+    FROM chosen JOIN agent_messages m ON m.id = chosen.id ORDER BY m.created_at DESC, m.id DESC
+  `
+  return { rows, hasEarlier: rows[0]?.hasEarlier ?? false }
+}
+
+/** A transcript row may be inserted late with its original turn-start time. Only
+ * rows actually included in one of the selected checkpoint's sources were folded. */
+export async function coveredHistoryMessageIds(sessionId: string, version: number, oldest: Date): Promise<Set<string>> {
+  const snapshots = await prisma.contextCheckpoint.findMany({
+    where: { sessionId, version: { lte: version }, sourceEndedAt: { gte: oldest } },
+    select: { sourceMessageIds: true },
+  })
+  const covered = new Set<string>()
+  for (const snapshot of snapshots) {
+    if (Array.isArray(snapshot.sourceMessageIds)) {
+      for (const id of snapshot.sourceMessageIds) if (typeof id === 'string') covered.add(id)
+    }
+  }
+  return covered
+}
+
+/** A tool result may update an already covered message without changing the
+ * message's creation time. RunEventBus timestamps the event before its async
+ * journal flush. Older entries without that timestamp use their insertion time. */
+export async function lateCheckpointToolResults(sessionId: string, runId: string, version: number) {
+  return prisma.$queryRaw<Array<{ createdAt: Date; payload: Extract<AgentStreamEventBody, { type: 'tool.result' }> }>>`
+    SELECT arrival AS "createdAt", e.payload
+    FROM agent_run_events e JOIN agent_messages m ON m.id = e.payload->>'messageId' AND m.run_id = e.run_id
+    CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(e.payload->>'ts', '')::timestamptz AT TIME ZONE 'UTC', e.created_at) AS arrival) AS event_time
+    WHERE e.run_id = ${runId} AND m.session_id = ${sessionId} AND e.type = 'tool.result'
+      AND EXISTS (
+        SELECT 1 FROM context_checkpoints c WHERE c.session_id = m.session_id AND c.version <= ${version}
+          AND c.source_message_ids @> jsonb_build_array(m.id)
+          AND CASE WHEN c.validation ? 'settledToolResults' THEN NOT ((c.validation->'settledToolResults') @>
+            jsonb_build_array(jsonb_build_object('messageId', m.id, 'callId', e.payload->>'callId',
+              'parent', e.payload->>'subagentCallId', 'ok', e.payload->'ok')))
+          ELSE arrival > c.created_at OR NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(m.parts) AS source(p) WHERE p->>'type' = 'tool-call'
+              AND p->>'callId' = e.payload->>'callId' AND (p->>'subagentCallId') IS NOT DISTINCT FROM (e.payload->>'subagentCallId')
+              AND p->>'status' IN ('success', 'failed', 'denied')
+          ) END
+      )
+    ORDER BY arrival, e.seq
+  `
 }
 
 function checkpointBoundary(record: { sourceEndedAt: Date; sourceMessageIds: unknown } | null | undefined): ContextCheckpointBoundary | null {
@@ -164,8 +251,8 @@ export function renderDirectiveDigest(directives: UserDirective[]): string | nul
 }
 
 // Session summaries may carry book rules, but never another session's task directives.
-async function sessionDirectives(userId: string, novelId: string, sessionId: string) {
-  const rows = await prisma.userDirective.findMany({ where: { userId, novelId, status: 'active',
+export async function sessionDirectives(userId: string, novelId: string, sessionId: string, db: Pick<Prisma.TransactionClient, 'userDirective'> = prisma) {
+  const rows = await db.userDirective.findMany({ where: { userId, novelId, status: 'active',
     OR: [{ scope: { not: 'task' } }, { sessionId, scope: 'task' }] }, orderBy: [{ scope: 'asc' }, { createdAt: 'asc' }] })
   return rows.map(directiveRecord)
 }
@@ -190,48 +277,73 @@ function checkpointRecord(record: {
   id: string; sessionId: string; runId: string | null; sourceMessageCount: number; sourceTokens: number
   summaryTokens: number; model: string; version: number; sourceHash: string; summary: unknown; validation: unknown; createdAt: Date
 }): ContextCheckpoint {
+  const validation = record.validation as ContextCheckpoint['validation']
   return {
     id: record.id, sessionId: record.sessionId, runId: record.runId, sourceMessageCount: record.sourceMessageCount,
     sourceTokens: record.sourceTokens, summaryTokens: record.summaryTokens, model: record.model, version: record.version,
     sourceHash: record.sourceHash, summary: record.summary as ContextCheckpointSummary,
-    validation: record.validation as ContextCheckpoint['validation'], createdAt: record.createdAt.toISOString(),
+    validation: validation && { hardConstraintRetention: validation.hardConstraintRetention, missingDirectiveIds: validation.missingDirectiveIds,
+      valid: validation.valid }, createdAt: record.createdAt.toISOString(),
   }
 }
 
-export function renderCheckpointDigest(checkpoint: ContextCheckpoint, current?: { runId: string; directives: UserDirective[] }): string {
+export function renderCheckpointDigest(checkpoint: Pick<ContextCheckpoint, 'id' | 'summary'>, current?: { runId: string; directives: UserDirective[] }): string {
   const s = current ? { ...checkpoint.summary,
     // A session checkpoint can span prior tasks. Keep their completed work and
     // receipts as history, but never carry their pending objectives forward.
-    goals: checkpoint.runId === current.runId ? checkpoint.summary.goals : [],
-    pending: checkpoint.runId === current.runId ? checkpoint.summary.pending : [],
+    goals: [], pending: [],
     constraints: current.directives.filter(item => item.kind === 'must' || item.kind === 'must_not').map(item => item.text),
     decisions: current.directives.filter(item => item.kind === 'decision').map(item => item.text),
   } : checkpoint.summary
   return `[系统] 已验证的历史上下文检查点（checkpointId=${checkpoint.id}）：\n目标：${s.goals.join('；') || '无'}\n约束：${s.constraints.join('；') || '无'}\n决策：${s.decisions.join('；') || '无'}\n已完成：${s.completed.join('；') || '无'}\n待处理：${s.pending.join('；') || '无'}\n工具凭据：${s.toolReceipts.map((item) => `${item.toolName}:${item.summary}${item.artifactId ? `(${item.artifactId})` : ''}`).join('；') || '无'}。如需原文细节请重新调用读取工具，禁止凭摘要补写事实。`
 }
 
-async function compactSessionContextInternal(userId: string, sessionId: string, target: true | number): Promise<ContextCheckpoint | null> {
+async function compactSessionContextInternal(userId: string, sessionId: string, target: true | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
   const session = await prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true, novelId: true } })
   if (!session) throw new DataAccessError(404, 'AGENT_SESSION_NOT_FOUND', 'Agent 会话不存在。')
   const previous = await prisma.contextCheckpoint.findFirst({ where: { sessionId }, orderBy: [{ version: 'desc' }, { createdAt: 'desc' }] })
-  const window = windowMessagesWhere(sessionId, checkpointBoundary(previous))
+  const boundary = checkpointBoundary(previous)
+  const after = boundary ? Prisma.sql`AND (m.created_at > ${boundary.createdAt} OR (m.created_at = ${boundary.createdAt} AND m.id > ${boundary.messageId}))` : Prisma.empty
   const [directives, records] = await Promise.all([
     sessionDirectives(userId, session.novelId, sessionId),
-    prisma.agentMessage.findMany({
-      where: { ...window, run: MAIN_RUN_FILTER },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, runId: true, role: true, parts: true, createdAt: true, run: { select: { status: true, outputSummary: true } } },
-    }),
+    prisma.$queryRaw<Array<{ id: string; runId: string; role: string; createdAt: Date; parts: AgentMessagePart[]; run: { status: string; outputSummary: string | null } }>>`
+      SELECT m.id, m.run_id AS "runId", m.role, m.created_at AS "createdAt", jsonb_build_object('status', r.status, 'outputSummary', r.output_summary) AS run,
+        COALESCE((SELECT jsonb_agg(CASE p->>'type' WHEN 'text' THEN jsonb_build_object('type', 'text', 'text', p->'text')
+          WHEN 'attachment' THEN jsonb_build_object('type', 'attachment', 'name', p->'name') ELSE
+          jsonb_build_object('type', 'tool-call', 'toolName', p->'toolName', 'status', p->'status', 'summary', p->'summary',
+            'callId', p->'callId', 'subagentCallId', p->'subagentCallId')
+          || CASE WHEN p->>'toolName' = 'read_file' THEN jsonb_build_object('args', jsonb_build_object('url', p #> '{args,url}')) ELSE '{}' END
+          END ORDER BY ord) FROM jsonb_array_elements(m.parts) WITH ORDINALITY AS source(p, ord)
+          WHERE p->>'type' IN ('text', 'attachment', 'tool-call')), '[]') AS parts
+      FROM agent_messages m JOIN agent_runs r ON r.id = m.run_id WHERE m.session_id = ${sessionId} ${after}
+        AND NOT EXISTS (SELECT 1 FROM agent_child_execution_grants g WHERE g.child_run_id = r.id AND g.kind = 'inline')
+      ORDER BY m.created_at, m.id
+    `,
   ])
-  // Keep live work on the readable side of a chronological boundary.
-  // Paused turns have persisted history; resuming reconstructs that run by ID.
-  const firstActive = records.findIndex(item => ['queued', 'running', 'awaiting_approval'].includes(item.run.status))
+  const active = (status: string) => ['queued', 'running', 'awaiting_approval'].includes(status)
+  // Display rows are upserted with the turn's start time. A finished step and
+  // its matching transcript identify a sealed prefix of this one live owner.
+  // Leave that latest turn, any pending call, and every other live owner raw.
+  let sealedUntil = -1
+  if (activeRunId && records.some(item => item.runId === activeRunId && active(item.run.status))) {
+    const finish = await prisma.agentRunEvent.findFirst({ where: { runId: activeRunId, type: 'step.finish' },
+      orderBy: { seq: 'desc' }, select: { seq: true } })
+    const start = finish && await prisma.agentRunEvent.findFirst({
+      where: { runId: activeRunId, type: 'message.start', seq: { lt: finish.seq } },
+      orderBy: { seq: 'desc' }, select: { payload: true },
+    })
+    const payload = start?.payload
+    const id = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.messageId : undefined
+    sealedUntil = records.findIndex(item => item.runId === activeRunId && item.id === id && item.role === 'assistant')
+  }
+  const firstActive = records.findIndex((item, index) => active(item.run.status) && (item.runId !== activeRunId
+    || index >= sealedUntil || Array.isArray(item.parts) && (item.parts as unknown as AgentMessagePart[]).some(part => part.type === 'tool-call' && part.status === 'running')))
   const afterPrevious = firstActive < 0 ? records : records.slice(0, firstActive)
   const sizes = afterPrevious.map(item => estimateTextTokens(messageText(item.parts)))
   const beforeTokens = sizes.reduce((sum, count) => sum + count, previous?.summaryTokens ?? 0)
   const tailBudget = target === true ? AGENT_CONTEXT_TARGET_TOKENS : target
   let sourceCount = Math.max(0, afterPrevious.length - RECENT_TAIL_MESSAGES)
-  if (target !== true || beforeTokens > tailBudget) {
+  if (target !== true && !activeRunId || beforeTokens > tailBudget) {
     // Keep the newest complete conversation tail and make room for the summary.
     let retained = previous?.summaryTokens ?? 0
     sourceCount = afterPrevious.length
@@ -273,6 +385,11 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
     hardConstraintRetention: hardIds.length === 0 ? 1 : (hardIds.length - missingDirectiveIds.length) / hardIds.length,
     missingDirectiveIds,
     valid: missingDirectiveIds.length === 0,
+    // Record what the extracted transcript actually contained: receipt events
+    // and the message they eventually update can commit in either order.
+    settledToolResults: source.flatMap(row => row.parts.flatMap(part => part.type === 'tool-call' && part.callId
+      && ['success', 'failed', 'denied'].includes(part.status) ? [{ messageId: row.id, callId: part.callId,
+        parent: part.subagentCallId ?? null, ok: part.status === 'success' }] : [])),
   }
   if (!validation.valid) throw new DataAccessError(409, 'CONTEXT_COMPACTION_VALIDATION_FAILED', '上下文压缩未完整保留硬约束，已拒绝生成检查点。')
   const sourceText = source.map((item) => `${item.id}:${item.role}:${messageText(item.parts)}`).join('\n')
@@ -298,11 +415,11 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
 }
 
 /** 同一进程内按会话单飞，避免自动压缩与手动压缩同时生成重复版本。 */
-export async function compactSessionContext(userId: string, sessionId: string, target: true | number): Promise<ContextCheckpoint | null> {
+export async function compactSessionContext(userId: string, sessionId: string, target: true | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
   const key = `${userId}:${sessionId}`
   const active = compactionJobs.get(key)
   if (active) return active
-  const job = compactSessionContextInternal(userId, sessionId, target).finally(() => {
+  const job = compactSessionContextInternal(userId, sessionId, target, activeRunId).finally(() => {
     if (compactionJobs.get(key) === job) compactionJobs.delete(key)
   })
   compactionJobs.set(key, job)

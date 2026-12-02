@@ -59,7 +59,7 @@ it('places the email immediately below the nickname in both studio account contr
     emailAuthEnabled: true,
     emailVerified: true,
   } as User })
-  const view = render(<><Fixture /><StudioMobileAccountCard /></>)
+  const view = render(<><Fixture /><MemoryRouter><StudioMobileAccountCard /></MemoryRouter></>)
   fireEvent.click(screen.getByRole('button', {name:'个人菜单，合成作者'}))
   const desktop = screen.getByRole('region', {name:'个人菜单'})
   const mobile = view.container.querySelector('details > summary')!

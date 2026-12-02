@@ -1,3 +1,4 @@
+import { notifyCreditResetCommitted } from './live-configuration.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
 import { assertImageActivityConfiguration } from './billing/image-price.js'
@@ -106,7 +107,7 @@ async function executeCreditReset(adminId: string, requestKey: string, scope: st
           }
           const runIds = z.array(z.string().min(1).max(64)).safeParse(detail.runIds)
           if (!runIds.success) throw new DataAccessError(409, 'CREDIT_RESET_RECEIPT_INVALID', '原重置的任务快照无效，未重新推测停止范围。')
-          return { users: detail.users, runIds: runIds.data }
+          return { users: detail.users, runIds: runIds.data, committed: false }
         }
         const runs = await tx.agentRun.findMany({ where: { status: { in: ['queued', 'running', 'awaiting_approval'] },
           ...(scope === 'all' ? {} : { userId: { in: scope } }) }, select: { id: true } })
@@ -114,8 +115,9 @@ async function executeCreditReset(adminId: string, requestKey: string, scope: st
         const users = await work(tx)
         await tx.adminAuditLog.create({ data: { id, adminId, action: 'credits.reset_receipt', targetType: 'creditSystem',
           detail: { requestHash, users, runIds } } })
-        return { users, runIds }
+        return { users, runIds, committed: true }
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+      if (result.committed) notifyCreditResetCommitted(scope)
       const stopId = createHash('sha256').update(`${id}:stop`).digest('hex')
       if (await prisma.adminAuditLog.findUnique({ where: { id: stopId } })) return { users: result.users, stoppedRuns: 0 }
       const stoppedRuns = await stopCreditRuns(undefined, result.runIds)

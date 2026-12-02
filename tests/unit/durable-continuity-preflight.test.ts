@@ -39,6 +39,7 @@ async function fixture(args: Record<string, string | boolean> = { chapterId: 'mi
       update: vi.fn(async ({ data }) => { Object.assign(operation!, data); return operation }),
     },
     agentEffectReceipt: { findUnique: vi.fn(async () => receipt), create: vi.fn(async ({ data }) => { receipt = { ...data }; return receipt }) },
+    agentProviderAttempt: { findFirst: vi.fn(async () => null) },
     agentExecutionOutbox: { create: vi.fn(async ({ data }) => data) },
   }
   mocks.tx = db as unknown as RuntimeTx

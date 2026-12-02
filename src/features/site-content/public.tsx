@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { StudioAccountDialogContext } from '@/features/account/studio-phone-access'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Megaphone, X } from 'lucide-react'
 import type { PublicSiteContent } from '../../../shared/contracts/site-content'
@@ -45,6 +46,7 @@ function AnnouncementDialog({item,index,total,onClose,onDismiss,onPrevious,onNex
   </dialog>,document.fullscreenElement??document.body)
 }
 export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'studio'; ready?: boolean }) {
+  const accountDialog = useContext(StudioAccountDialogContext)
   const query=usePublicSiteContent()
   const { query: inbox, read, viewerId } = useAnnouncementInbox(scope === 'studio')
   const [dismissed,setDismissed]=useState<Record<string,number>>({})
@@ -103,6 +105,7 @@ export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'st
     }
   }
   if (scope === 'studio') {
+    if (accountDialog) return null
     const item = active ?? first
     if (historyOpen) return history
     if (!item || (!active && (!ready || (viewerId && inbox.isPending)))) return null

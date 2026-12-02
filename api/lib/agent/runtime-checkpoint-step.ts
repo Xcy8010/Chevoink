@@ -10,8 +10,10 @@ import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-exe
 import { isAgent2FeatureEnabled } from '../agent2-feature-flags.js'
 import { COLLABORATION_MARKER, readWritingCollaborationDigest } from './writing-collaboration.js'
 import type { ChatMessage } from '../ai-service.js'
-import { fitArchivedHistoryForDispatch, planSemanticCompaction, type SemanticHistoryDigest } from './semantic-compaction.js'
+import { fitArchivedHistoryForDispatch, planSemanticCompaction, releaseCheckpointSources, type SemanticHistoryDigest } from './semantic-compaction.js'
 import { assertSummarySource, type SummarySource } from './runtime-semantic-cursor.js'
+import { renderCheckpointDigest, sessionDirectives } from './context-engine.js'
+import { contextCheckpointSummarySchema } from '../../../shared/contracts/context-compaction-contracts.js'
 
 type RequestContextBudget = {
   contextWindowTokens: number
@@ -31,7 +33,7 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
   if (inputLimit !== undefined && (!Number.isSafeInteger(inputLimit) || inputLimit < 1)) return runtimeError('RUNTIME_INPUT_INVALID', '上下文输入预算无效。')
   const lease = { ...token }
   const candidate = await withRunLease(lease, async tx => {
-    const { frame, configuration, head } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const { frame, configuration, head, root } = await readExecutionStateInTransaction(tx, lease.taskRootId)
     if (frame.state.phase !== 'idle') return null
     // Only a new model boundary can receive current guidance. Never alter a
     // paid assistant call awaiting execution, or an already prepared request.
@@ -60,7 +62,40 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
       if (runtimeJson(messages).hash !== runtimeJson(frame.state.messages).hash) return saveExecutionStateInTransaction(tx, lease,
         { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, snapshot: { ...frame.state, messages } })
     }
-    if (budget === 'guidance') return null
+    const tool = configuration.tools.find(item => item.function.name === executionContextReadTool.name)
+    const grant = configuration.toolAuthority.find(item => item.name === executionContextReadTool.name)
+    const readerAvailable = tool && grant?.permission === 'allow' && !grant.alwaysConfirm
+      && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(executionContextReadTool.parameters))
+    if (budget === 'guidance') {
+      if (lease.parent) return null
+      const checkpoints = await tx.contextCheckpoint.findMany({ where: { sessionId: root.sessionId,
+        version: { gt: frame.state.sessionCheckpointVersion ?? 0 }, createdAt: { gte: root.createdAt },
+        validation: { path: ['valid'], equals: true } }, orderBy: { version: 'asc' },
+        select: { id: true, version: true, sourceMessageIds: true, summary: true } })
+      const latest = checkpoints.at(-1)
+      if (!latest) return null
+      const ids = new Set(checkpoints.flatMap(cp => Array.isArray(cp.sourceMessageIds)
+        ? cp.sourceMessageIds.filter((id): id is string => typeof id === 'string') : []))
+      // Native archive pointers address indexes in the original, hash-verified frame.
+      const archived = readerAvailable
+        ? archiveEarlyToolRounds(frame.state.messages, { revision: frame.revision, hash: frame.snapshotHash }, 1).messages : [...frame.state.messages]
+      releaseCompletedReasoning(archived)
+      const canReadHistory = configuration.tools.some(item => item.function.name === 'session_message_read')
+        && configuration.toolAuthority.some(item => item.name === 'session_message_read' && item.permission !== 'deny')
+      const candidate = releaseCheckpointSources(archived, ids, canReadHistory).filter(message => message.role !== 'user'
+        || !message.sessionReadingMaterial && message.historySourceId !== 'checkpoint:summary')
+      const summary = contextCheckpointSummarySchema.safeParse(latest.summary)
+      if (summary.success) {
+        const directives = await sessionDirectives(lease.userId, root.novelId, root.sessionId, tx)
+        const digest = renderCheckpointDigest({ id: latest.id, summary: summary.data }, { runId: lease.runId, directives })
+        const firstMessage = candidate.findIndex(message => message.role !== 'system')
+        candidate.splice(firstMessage < 0 ? candidate.length : firstMessage, 0, { role: 'user', content: digest, historySourceId: 'checkpoint:summary' })
+      }
+      const messages = summary.success && estimateChatMessagesTokens(candidate) < estimateChatMessagesTokens(frame.state.messages)
+        ? candidate : frame.state.messages
+      return saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+        snapshot: { ...frame.state, sessionCheckpointVersion: latest.version, messages } })
+    }
     const estimate = admission?.estimate ?? ((messages: ChatMessage[]) => estimateChatMessagesTokens(messages) + estimateToolDefinitionTokens(configuration.tools))
     const beforeTokens = inputLimit === undefined ? 0 : estimate(frame.state.messages)
     const modelPressure = admission ? beforeTokens >= admission.compactAtTokens : inputLimit !== undefined && beforeTokens > inputLimit
@@ -70,10 +105,6 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
     if (!modelPressure && (beforeBytes < 256 * 1024 || frame.state.messages.at(-1)?.role !== 'tool')) return null
     // Keep the latest complete tool round: replacing it with an assistant
     // archive note would be mistaken for a final answer by the executor.
-    const tool = configuration.tools.find(item => item.function.name === executionContextReadTool.name)
-    const grant = configuration.toolAuthority.find(item => item.name === executionContextReadTool.name)
-    const readerAvailable = tool && grant?.permission === 'allow' && !grant.alwaysConfirm
-      && runtimeJson(tool.function.parameters).hash === runtimeJson(toOpenAIParameters(executionContextReadTool.parameters)).hash
     const remainingTokens = retained ? estimate(retained) : beforeTokens
     const target = admission ? targetContextTokens(admission.compactAtTokens) : 0
     let archived = { messages: retained ?? frame.state.messages, archivedRounds: 0 }
@@ -81,7 +112,8 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
     if ((!admission || admission.canReadArchive && readerAvailable) && (!retained || remainingTokens > target)) {
       const candidate = archiveEarlyToolRounds(frame.state.messages, { revision: frame.revision, hash: frame.snapshotHash },
         admission ? toolOutputsToKeep(frame.state.messages, remainingTokens - target, 1) : modelPressure ? 1 : 8,
-        retained ? new Set(retained) : undefined)
+        retained ? new Set(retained) : undefined, admission && remainingTokens > admission.hardLimit
+          ? items => estimate(items) <= admission.hardLimit : undefined)
       const released = modelPressure ? releaseCompletedReasoning(candidate.messages) : 0
       if (!retained || estimate(candidate.messages) < remainingTokens) {
         archived = candidate
@@ -100,7 +132,7 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
     const summarize = admission?.summarize
     const plan = summarize && (mechanical ? afterTokens! : beforeTokens) > target ? planSemanticCompaction(base, target, estimate) : null
     const fallback = () => (admission && (mechanical ? afterTokens! : beforeTokens) > admission.hardLimit
-      ? fitArchivedHistoryForDispatch(base, admission.hardLimit, estimate) : null) ?? (mechanical ? base : null)
+      ? fitArchivedHistoryForDispatch(base, admission.hardLimit, estimate, target) : null) ?? (mechanical ? base : null)
     async function save(write: RuntimeTx, messages: ChatMessage[], historyDigest?: SemanticHistoryDigest) {
       const next = await saveExecutionStateInTransaction(write, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
         snapshot: { ...frame.state, messages } })

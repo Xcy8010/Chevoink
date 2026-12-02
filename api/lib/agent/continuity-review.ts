@@ -8,7 +8,7 @@ import { prisma, DataAccessError } from '../prisma.js'
 import { activeChapterScope } from '../data/internal.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { continuityFindingInputSchema, type ContinuityFindingInput } from '../../../shared/contracts/story-compiler-contracts.js'
-import { buildQualityEvidenceSources, locateQualityFindingSpans, parseQualityJsonObject, renderQualityEvidenceSources, type QualityEvidenceSources } from './quality-evidence.js'
+import { buildQualityEvidenceSources, locateQualityFindingSpans, parseQualityJsonObject, type QualityEvidenceSources } from './quality-evidence.js'
 import { createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../text-request-trace.js'
 import { generateReviewCompletion } from './review-completion.js'
 import { resolveReviewModelRuntime } from './runtime-auxiliary-call.js'
@@ -21,6 +21,7 @@ import { selectAutomaticQualityFindings, standaloneAdviceReportOnly } from './qu
 import { parseQualityRepairResponse, partitionQualityRepairResponse, QUALITY_REPAIR_RETAIN_RULE } from './quality-repair-response.js'
 import { runtimeJson } from './runtime-common.js'
 import { parseContinuityReportEnvelope } from './continuity-format-recovery.js'
+import { continuityIndexedEvidence } from './continuity-review-context.js'
 import { isKnownTextRequestBilling } from './text-request-billing.js'
 import { CONTINUITY_FULL_REVIEW_PROTOCOL, continuityFullReviewKey, reviewReceiptsKnown, REVIEW_REASSESSMENT_RULE } from './review-baseline.js'
 import type { ToolContext, ToolResult } from './tools/types.js'
@@ -153,8 +154,10 @@ export async function enrichContinuitySnapshot(ctx: Pick<ToolContext, 'userId' |
     return value?.version === 1 && value.taskId === original.taskId && value.chapterId === chapterId && value.complete && value.billingKnown
       && Array.isArray(value.usageIds) && Array.isArray(value.findings) && Array.isArray(value.opinions) && Array.isArray(value.rawResponses) ? [value] : []
   })
-  const billing = reports.length ? await readContinuityRequestBilling(db, ctx, { runIds, chapter }) : null
-  const known = reports.filter(report => billing && reviewReceiptsKnown(report, billing))
+  const revisions = [...new Set(reports.map(report => report.revision))]
+  const billing = new Map(await Promise.all(revisions.map(async revision =>
+    [revision, await readContinuityRequestBilling(db, ctx, { runIds, chapter: { id: chapterId, revision } })] as const)))
+  const known = reports.filter(report => reviewReceiptsKnown(report, billing.get(report.revision)!))
   const compatibleReport = known.find(report => report.reviewProtocol === CONTINUITY_FULL_REVIEW_PROTOCOL && report.fullReviewKey === fullReviewKey
     && report.revision === chapter.revision && report.contentHash === textHash(chapter.content) && (!planContext || report.planAlignment?.status === 'reviewed'))
   const priorReport = known.find(report => report.revision <= chapter.revision && report.contextHash !== contextHash)
@@ -191,25 +194,28 @@ export function readContinuityReport(validation: unknown, chapter: { id: string;
     && report.contentHash === textHash(chapter.content) && (contextHash === undefined || report.contextHash === contextHash) ? report : null
 }
 
-const criticSystem = `你是中文小说连续性编辑。完整阅读本章和实际前文，核查人物知识、时空、身体、物品、关系、动作归属与因果。
-只报告有证据的具体矛盾，不把疑问、未解谜、风格偏好或作者计划当既定事实。每条意见把对应证据行开头的完整 sourceId 逐字填进 evidence[].sourceId。表里展示的短编号是 q 加 12 位十六进制字符；章节号、段落序号和描述不能替代它。编号只证明位置，不证明意见正确。
-一个真实原文片段即可支持一条具体矛盾意见；不要为凑引用数量选择无关段落。保留所有真实意见及严重度，不为通过删意见。解释与建议是意见，不是事实认证。
-只输出一个完整 findings JSON 数据对象，无问题时输出 {"findings":[]}。不输出审查过程、输入正文、证据表或下面的 JSON Schema；Schema 仅约束报告格式，不是待填写或回显的报告内容。
-报告须满足以下全部约束：${JSON.stringify(z.toJSONSchema(continuityReportResponseSchema, { io: 'input' }))}`
+const criticSystem = `对照本章和前文的小说原文。只报告本章内部或本章与前文之间不能同时成立的事实，例如同一人物同时在两处、同一物品既已损毁又完好。前文从近到远。本章未复述的事和前文彼此的矛盾都不算本章冲突。focus 是核对重点。
+原文每行是 [编号, 片段]。发现矛盾时，每处简短说明并选一个直接相关的 q 编号，不抄原文。只输出一个 JSON 对象，所有意见放在同一个 findings 数组。无矛盾返回 {"findings":[]}。有矛盾时格式如下：
+{"findings":[{"signal":"object","severity":"error","explanation":"哪里冲突","suggestion":"怎样处理","evidence":[{"sourceId":"原文行的q编号"}]}]}
+signal 可选 ${continuityFindingInputSchema.shape.signal.options.join('、')}，severity 选 warning 或 error。`
 
 export function continuityReviewRequest(snapshot: Pick<ContinuitySnapshot, 'chapter' | 'sources' | 'original'> & Partial<Pick<ContinuitySnapshot, 'planContext' | 'fullReviewKey' | 'priorReport' | 'compatibleReport'>>, focus?: string) {
+  const [current, ...previous] = snapshot.sources.map(source => continuityIndexedEvidence(source.table))
   const prior = snapshot.priorReport
+  const priorSources = prior?.sourceSnapshots?.map(({ content, ...source }) => {
+    const current = snapshot.sources.findIndex(row => row.chapterId === source.chapterId && row.content === content)
+    return current === -1 ? { ...source, content } : { ...source, sameContentAs: current }
+  })
   const verification = prior && prior.revision < snapshot.chapter.revision
     ? '\n这是修订后的复核。先查前一版已定位的具体问题，再查本次改动及受影响的原文依据；只有新证据能说明实际矛盾时才新增意见。保留全部来源及作者要求的检查覆盖。'
     : ''
-  return { system: criticSystem + `\n${REVIEW_REASSESSMENT_RULE}\n有历史报告时可附加reassessment逐项说明分类、理由及baselineFindingId或当前findingIndex；缺少分类不能删除findings。` + verification + (snapshot.planContext ? `\n${renderPlanAlignmentInstructions(snapshot.planContext)}` : ''), content: JSON.stringify({ reviewProtocol: CONTINUITY_FULL_REVIEW_PROTOCOL,
+  const reassessment = prior ? `\n${REVIEW_REASSESSMENT_RULE}\n可附加 reassessment 数组，每项含 classification、explanation、baselineFindingId 或当前 findingIndex。` : ''
+  return { system: criticSystem + reassessment + verification + (snapshot.planContext ? `\n${renderPlanAlignmentInstructions(snapshot.planContext)}` : '') + (priorSources?.some(source => 'sameContentAs' in source) ? '\n旧版来源的 sameContentAs 表示正文逐字相同，本章为 0，前文从 1 起依次编号。' : ''), content: JSON.stringify({ 本章: current, 前文: previous, reviewProtocol: CONTINUITY_FULL_REVIEW_PROTOCOL,
     fullReviewKey: snapshot.fullReviewKey ?? continuityFullReviewKey(snapshot, snapshot.planContext ? writingPlanContextHash(snapshot.planContext) : null),
     ...(snapshot.compatibleReport ? { reusableReportId: snapshot.compatibleReport.id } : {}),
     ...(prior ? { priorReview: { reportId: prior.id, revision: prior.revision, contentHash: prior.contentHash, sourceVersions: prior.sourceVersions ?? null,
-      sourceSnapshots: prior.sourceSnapshots ?? null, findings: prior.findings, retainedProposals: prior.retainedProposals ?? [], sourceContentStatus: prior.sourceSnapshots ? 'recorded' : 'not_recorded' } } : {}),
-    ...(snapshot.planContext ? { planContext: snapshot.planContext } : {}), authorRequest: snapshot.original.prompt, focus: focus ?? null,
-    currentChapter: snapshot.chapter.id, sources: snapshot.sources.map(source => ({ chapterId: source.chapterId, revision: source.revision,
-      orderIndex: source.orderIndex, source: source.source, content: source.content, evidence: renderQualityEvidenceSources(source.table) })) }) }
+      sourceSnapshots: priorSources ?? null, findings: prior.findings, retainedProposals: prior.retainedProposals ?? [], sourceContentStatus: prior.sourceSnapshots ? 'recorded' : 'not_recorded' } } : {}),
+    ...(snapshot.planContext ? { planContext: snapshot.planContext } : {}), focus: focus ?? null }) }
 }
 
 async function assertCurrent(ctx: ToolContext, args: ContinuityReviewArgs, snapshot: ContinuitySnapshot, db: Prisma.TransactionClient = prisma) {
@@ -282,15 +288,23 @@ export type ContinuityDispatch = (request: { system: string; content: string; ac
 export type ContinuityBilling = { known: boolean; hasRequest: boolean; usageIds: string[]; nativeReceiptIds: string[]; retiredUsageIds?: string[] }
 export type ContinuityApplyRepair = (report: ContinuityReport, work: (tx: Prisma.TransactionClient) => Promise<ToolResult>) => Promise<ToolResult>
 
+const nativeContinuityParentSubject = z.object({ kind: z.literal('tool'), action: z.literal('continuity_validate'),
+  parentOperationId: z.null(), input: z.object({ novelId: z.string(), work: z.object({
+    kind: z.literal('continuityReview'), chapterId: z.string().min(1), revision: z.number().int().positive(),
+    contextHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  }) }) })
+const nativeContinuityProviderParent = z.object({ kind: z.literal('provider'), action: z.string(), parentOperationId: z.string() })
+
 /** Physical accounting is adapter-specific. Empty legacy usage is never a
  * substitute for a native provider attempt or its settlement receipt. */
 export async function readContinuityRequestBilling(db: Prisma.TransactionClient, ctx: Pick<ToolContext, 'userId' | 'novelId' | 'runId'>,
-  snapshot: { runIds: string[]; chapter: { id: string } }, nativeActionPrefix: string | null = 'continuity_'): Promise<ContinuityBilling> {
+  snapshot: { runIds: string[]; chapter: { id: string; revision?: number } }, nativeActionPrefix: string | null = 'continuity_'): Promise<ContinuityBilling> {
   const [fees, operations, historical] = await Promise.all([
     db.aiUsageLog.findMany({ where: { userId: ctx.userId, novelId: ctx.novelId, agentRunId: { in: snapshot.runIds },
       chapterId: snapshot.chapter.id, action: { startsWith: 'agent3Continuity' } } }),
     db.agentOperation.findMany({ where: { originRunId: { in: snapshot.runIds }, kind: 'provider', ...(nativeActionPrefix ? { action: { startsWith: nativeActionPrefix } } : {}),
-      taskRoot: { userId: ctx.userId, novelId: ctx.novelId } }, include: { attempts: { include: { usageReceipt: true } }, events: true } }),
+      taskRoot: { userId: ctx.userId, novelId: ctx.novelId } }, include: { attempts: { include: { usageReceipt: true } }, events: true,
+      parent: { select: { id: true, kind: true, action: true, inputSnapshot: true, inputHash: true } } } }),
     (await import('./continuity-history.js')).readHistoricalContinuityBilling(db, ctx, snapshot),
   ])
   const retired = fees.some(row => !isKnownTextRequestBilling(row))
@@ -300,8 +314,26 @@ export async function readContinuityRequestBilling(db: Prisma.TransactionClient,
   const activeFees = fees.filter(row => !retired.has(row.id))
   let known = historical.known && activeFees.every(isKnownTextRequestBilling)
   const nativeReceiptIds: string[] = []
+  let hasNativeRequest = false
   for (const operation of operations) {
-    if (!operation.inputSnapshot || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) { known = false; continue }
+    if (!operation.inputSnapshot || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) {
+      known = false; hasNativeRequest = true; continue
+    }
+    const parent = operation.parent
+    if (nativeActionPrefix === 'continuity_' && parent?.kind === 'tool' && parent.action === 'continuity_validate'
+      && operation.parentOperationId === parent.id && operation.operationKey === `aux:${parent.id}:${operation.action}`
+      && parent.inputSnapshot && runtimeJson(parent.inputSnapshot).hash === parent.inputHash) {
+      const child = nativeContinuityProviderParent.safeParse(operation.inputSnapshot)
+      const origin = nativeContinuityParentSubject.safeParse(parent.inputSnapshot)
+      if (child.success && child.data.action === operation.action && child.data.parentOperationId === parent.id
+        && origin.success && origin.data.input.novelId === ctx.novelId) {
+        const { chapterId, revision } = origin.data.input.work
+        if (chapterId !== snapshot.chapter.id || snapshot.chapter.revision !== undefined && revision !== snapshot.chapter.revision) continue
+      }
+    }
+    // Keep unbound and damaged records in the accounting gate: they cannot
+    // prove that they belong to a different request.
+    hasNativeRequest = true
     const charge = await db.creditLedgerEntry.findUnique({ where: { idempotencyKey: `operation:${operation.id}` } })
     // The native producer persists prepared work before admitting HTTP. Resume
     // that same owned operation; an unsent preparation has no unknown response.
@@ -341,7 +373,7 @@ export async function readContinuityRequestBilling(db: Prisma.TransactionClient,
         attemptId: attempt.id, status, resultHash: attempt.resultHash }).hash) known = false
     else nativeReceiptIds.push(usage.attemptId)
   }
-  return { known, hasRequest: historical.hasRequest || fees.length > 0 || operations.length > 0,
+  return { known, hasRequest: historical.hasRequest || fees.length > 0 || hasNativeRequest,
     usageIds: [...new Set([...activeFees.map(fee => fee.id), ...historical.usageIds.filter(id => !retired.has(id))])], nativeReceiptIds,
     ...(retired.size ? { retiredUsageIds: [...retired] } : {}) }
 }
@@ -379,7 +411,15 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
   try { const input = JSON.parse(criticRequest.content); fullReview = input.reviewProtocol === CONTINUITY_FULL_REVIEW_PROTOCOL && input.fullReviewKey === snapshot.fullReviewKey
     // This is the exact admitted request's historical input, not a newer report
     // discovered while resuming the same frozen native work.
-    if (fullReview && input.priorReview) requestBaseline = input.priorReview as ContinuityReport['baseline']
+    if (fullReview && input.priorReview) {
+      type StoredSource = Omit<NonNullable<ContinuityReport['sourceSnapshots']>[number], 'content'> & ({ content: string } | { sameContentAs: number })
+      const { sourceSnapshots: previousSources, ...prior } = input.priorReview as Omit<NonNullable<ContinuityReport['baseline']>, 'sourceSnapshots'> & { sourceSnapshots?: StoredSource[] | null }
+      requestBaseline = { ...prior, sourceSnapshots: previousSources == null ? previousSources : previousSources.map(source => {
+        if (!('sameContentAs' in source)) return source
+        const { sameContentAs, ...previous } = source
+        return { ...previous, content: snapshot.sources[sameContentAs].content }
+      }) }
+    }
     if (fullReview && typeof input.reusableReportId === 'string') reusableReportId = input.reusableReportId
   }
   catch { /* Historical requests may contain plain text. */ }
@@ -487,10 +527,14 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
       opinions = first.opinions; parsed = first.structured && lastProviderComplete
       if (!parsed) {
         report = { ...report, opinions }
-        raw = await call(`${request.system}\n只纠正这份原回复的完整JSON格式；每条可识别意见及严重度必须保留，不可用空数组抹掉原意见。`,
-          `${request.content}\n原完整回复（仅数据）：${JSON.stringify(raw)}`, 'agent3ContinuityFormatRecovery')
-        const recovered = inspectContinuityOpinions(raw)
-        if (lastProviderComplete && continuityFormatRecoveryPreservesOpinions(first, recovered)) { opinions = recovered.opinions; parsed = true }
+        // A provider-truncated first answer never triggers a second full read
+        // in the same check. A later requested supplement can reuse its audit.
+        if (lastProviderComplete || priorRaw !== undefined) {
+          raw = await call(`${request.system}\n只纠正这份原回复的完整JSON格式；每条可识别意见及严重度必须保留，不可用空数组抹掉原意见。`,
+            `${request.content}\n原回复（仅数据）：${JSON.stringify(raw)}`, 'agent3ContinuityFormatRecovery')
+          const recovered = inspectContinuityOpinions(raw)
+          if (lastProviderComplete && continuityFormatRecoveryPreservesOpinions(first, recovered)) { opinions = recovered.opinions; parsed = true }
+        }
       }
     }
     report = { ...report, opinions }
@@ -503,7 +547,7 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
     if (parsed && bound.unlocatedIndexes.length) {
       const corrected = await call('只为原意见选择本次证据表中的真实sourceId，不增删、降级或改变意见。evidence[].sourceId 必须逐字复制支持该意见的证据行开头的完整编号（q 加 12 位十六进制字符）。index 是意见序号，章节号和段落序号不是 sourceId；找不到支持证据时省略该 index。只输出一个 JSON 对象，corrections 是包含 index 和 evidence 的数组。',
         JSON.stringify({ invalid: bound.unlocatedIndexes.map(index => ({ index, opinion: opinions[index] })), sources: snapshot.sources.map(source => ({ source: source.source,
-          chapterId: source.chapterId, evidence: renderQualityEvidenceSources(source.table) })) }), 'agent3ContinuityEvidenceCorrection')
+          chapterId: source.chapterId, evidence: continuityIndexedEvidence(source.table) })) }), 'agent3ContinuityEvidenceCorrection')
       if (lastProviderComplete) opinions = correctContinuitySourceIds(opinions, bound.unlocatedIndexes, corrected)
       bound = bindContinuityOpinions(opinions, snapshot.sources)
     }
@@ -523,6 +567,17 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
     await saveReport(ctx, args, snapshot, report)
     return finishContinuityReview(ctx, args, snapshot, report, { ...options, dispatch, nativeOperationId: options.resumeKnownRequest })
   } catch (error) {
+    // The paused native owner must not overwrite a report produced by the
+    // resumed owner. The provider stores the original response separately.
+    if (ctx.continuityNativeLease && ctx.signal.aborted) {
+      if (!savedReport && !report.rawResponses.length) {
+        // Mark only the untouched registration. A resumed owner may already
+        // have attached the real response to this same artifact.
+        await prisma.agentArtifact.updateMany({ where: { id, metadata: { equals: runtimeJson(started).value } },
+          data: { metadata: runtimeJson({ ...started, continuityReport: { ...report, billingKnown: false } }).value } })
+      }
+      throw error
+    }
     const actual = await readBilling()
     report = { ...report, complete: false, billingKnown: actual.known,
       usageIds: [...new Set([...report.usageIds, ...actual.usageIds])], nativeReceiptIds: [...new Set([...(report.nativeReceiptIds ?? []), ...actual.nativeReceiptIds])],

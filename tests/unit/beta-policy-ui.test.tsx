@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,18 +45,20 @@ it('mobile balance freezes allowance wording and hides daily percentage/reset pr
 })
 it('usage card and header preserve the frozen quota and omit daily reset/percentage promises', () => {
   mount(<AccountUsagePage />)
-  expect(screen.getByRole('heading', { name: '基础额度' })).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: '可用额度' })).getByText('基础额度', { selector: 'dt' })).toBeTruthy()
   expect(screen.queryByText(/15:00 重置|下次重置|已使用 .*%/)).toBeNull()
-  expect(screen.getByText('当前总可用 448 Credits')).toBeTruthy()
+  expect(screen.getByRole('region', { name: '可用额度' }).textContent).toContain('当前可用448 Credits')
+  expect(screen.getByText('剩余 448 / 450')).toBeTruthy()
 })
 it('stopped exhausted accounts distinguish the 450 base allowance from zero current availability', () => {
   mount(<><StudioMoreMenu /><StudioMobileAccountCard /><AccountUsagePage /></>, false, 0)
   fireEvent.click(screen.getByRole('button', { name: '更多' }))
   fireEvent.click(screen.getByRole('button', { name: '剩余用量' }))
   expect(screen.getByText('额度已耗尽，邀请好友领取 300 Credits！')).toBeTruthy()
-  expect(screen.getByText('当前总可用 0 Credits')).toBeTruthy()
+  expect(screen.getByRole('region', { name: '可用额度' }).textContent).toContain('当前可用0 Credits')
+  expect(screen.getByText('剩余 0 / 450')).toBeTruthy()
   expect(screen.getAllByText('基础额度 450 Credits')).toHaveLength(2)
-  expect(screen.getByRole('heading', { name: '基础额度' })).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: '可用额度' })).getByText('基础额度', { selector: 'dt' })).toBeTruthy()
   expect(screen.queryByText(/可用额度 450/)).toBeNull()
 })
 it('anonymous plan is free while stopped and only advertises daily allowance after policy confirms beta', async () => {
@@ -64,7 +66,9 @@ it('anonymous plan is free while stopped and only advertises daily allowance aft
   expect(screen.getByRole('heading', { name: '免费版' })).toBeTruthy()
   expect(screen.queryByText('每日公测 Credits 额度，UTC+8 15:00 自动重置')).toBeNull()
   expect(screen.queryByText(/公测结束后/)).toBeNull()
-  expect(screen.getByText(/后续计划推出/)).toBeTruthy()
+  fireEvent.click(screen.getByText('还有其他套餐吗？'))
+  expect(screen.getByText(/当前开放的是免费版。后续套餐规划/)).toBeTruthy()
+  expect(screen.getByRole('link', { name: '方案说明' }).getAttribute('href')).toBe('/account/docs?doc=plan')
   await act(async () => { client.setQueryData(['credits', 'public-policy'], { publicBetaEnabled: true, publicBetaRevision: 2, planLabel: '公测版' }) })
   await waitFor(() => expect(screen.getByRole('heading', { name: '公测版' })).toBeTruthy())
   expect(screen.getByText('每日公测 Credits 额度，UTC+8 15:00 自动重置')).toBeTruthy()

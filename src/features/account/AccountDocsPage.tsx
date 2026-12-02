@@ -1,27 +1,35 @@
+import WebPageLink from './WebPageLink'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
-import { useEffect, useMemo, useState } from 'react'
-import { Search } from 'lucide-react'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 
+import { isNativeApp } from '@/lib/native-app'
+import { isWindowsDesktopApp } from '@/lib/desktop-app'
+import './account-docs.css'
 import { cn } from '@/lib/utils'
 import AccountLayout from './AccountLayout'
-import { getAccountDocs, DOC_GROUPS } from './docs-content'
+import { getAccountDocs, DOC_GROUPS, type DocEntry } from './docs-content'
 
 export default function AccountDocsPage() {
   const content = usePublicSiteContent()
   const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000, refetchInterval: 60_000 })
   const docs = useMemo(() => getAccountDocs(policy.data?.publicBetaEnabled, content.data?.help), [policy.data?.publicBetaEnabled, content.data?.help])
   const [searchParams, setSearchParams] = useSearchParams()
-  const { hash } = useLocation()
+  const { hash, key: locationKey } = useLocation()
   const [keyword, setKeyword] = useState('')
-  const activeDoc = docs.find((doc) => doc.key === searchParams.get('doc')) ?? docs[0]
+  const requestedDoc = docs.find((doc) => doc.key === searchParams.get('doc'))
+  const activeDoc = requestedDoc ?? docs[0]
   const activeSectionId = activeDoc.sections.find(section => hash === `#doc-${section.id}`)?.id
 
   useEffect(() => {
-    if (activeSectionId) document.getElementById(`doc-${activeSectionId}`)?.scrollIntoView({ block: 'start' })
-  }, [activeDoc.key, activeSectionId])
+    if (!activeSectionId) return
+    const heading = document.getElementById(`doc-${activeSectionId}`)
+    heading?.scrollIntoView?.({ block: 'start' })
+    if (heading?.tabIndex === -1 && heading.hasAttribute('tabindex')) heading.focus({ preventScroll: true })
+  }, [activeDoc.key, activeSectionId, locationKey])
 
   const filteredDocs = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
@@ -40,6 +48,12 @@ export default function AccountDocsPage() {
 
   function jumpTo(sectionId: string) {
     document.getElementById(`doc-${sectionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  if (!isNativeApp() && !isWindowsDesktopApp()) {
+    return <AccountLayout withSidebar={false}>
+      <WebDocs docs={docs} active={requestedDoc} sectionId={activeSectionId} selectDoc={selectDoc} loadingPolicy={policy.isLoading} />
+    </AccountLayout>
   }
 
   return (
@@ -148,4 +162,120 @@ export default function AccountDocsPage() {
       </div>
     </AccountLayout>
   )
+}
+
+
+const entryLinks: Partial<Record<string, { to: string; label: string }>> = {
+  'what-is': { to: '/studio', label: '进入创作中心' },
+  'quick-start': { to: '/studio', label: '进入创作中心' },
+  reader: { to: '/discover', label: '去发现作品' },
+  community: { to: '/community', label: '打开社区' },
+  discover: { to: '/search', label: '搜索作品' },
+  credits: { to: '/account/usage', label: '查看用量明细' },
+  plan: { to: '/account/plan', label: '查看当前套餐' },
+  settings: { to: '/settings', label: '打开设置' },
+  privacy: { to: '/settings', label: '打开设置' },
+  faq: { to: '/settings', label: '打开设置' },
+  changelog: { to: '/version', label: '查看当前版本' },
+}
+
+function docHref(key: string, section?: string) {
+  return `/account/docs?doc=${encodeURIComponent(key)}${section ? '#doc-' + section : ''}`
+}
+
+const featuredGuides = [
+  { key: 'quick-start', section: 'first-novel', image: 'writing' },
+  { key: 'reader', section: 'tts', image: 'reading' },
+  { key: 'faq', section: 'security', image: 'privacy' },
+]
+
+function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy }: {
+  docs: DocEntry[]; active?: DocEntry; sectionId?: string; selectDoc: (key: string) => void; loadingPolicy: boolean
+}) {
+  const pageTop = useRef<HTMLDivElement>(null)
+  const position = [active?.key, sectionId].join('/')
+  const previousPosition = useRef(position)
+  useEffect(() => {
+    if (previousPosition.current !== position && !sectionId) pageTop.current?.scrollIntoView?.({ block: 'start' })
+    previousPosition.current = position
+  }, [position, sectionId])
+  const entry = active && entryLinks[active.key]
+  return <div className="account-help" ref={pageTop}>
+    {active ? <>
+      <nav className="help-reading-nav" aria-label="指南导航">
+        <WebPageLink to="/account/docs"><ArrowLeft size={16} aria-hidden="true" />返回使用指南</WebPageLink>
+        <select value={active.key} aria-label="选择文档" onChange={event => selectDoc(event.target.value)}>
+          {DOC_GROUPS.map(group => <optgroup key={group} label={group}>{docs.filter(doc => doc.group === group).map(doc =>
+            <option key={doc.key} value={doc.key}>{doc.title}</option>)}</optgroup>)}
+        </select>
+      </nav>
+      <div className="help-reader">
+        <article className="help-article">
+          <header><p className="help-group">{active.group}</p><h1>{active.title}</h1><p className="help-summary">{active.summary}</p></header>
+          {active.sections.length ? <nav aria-label="本页目录" className="help-sections">
+            <p>本页目录</p>{active.sections.map(section => <Link key={section.id} to={docHref(active.key, section.id)}
+              aria-current={sectionId === section.id ? 'location' : undefined}>{section.heading}</Link>)}
+          </nav> : <p role="status">{loadingPolicy ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}</p>}
+          {active.sections.map(section => <section key={section.id}>
+            <h2 id={`doc-${section.id}`} tabIndex={-1}>{section.heading}</h2>
+            {section.paragraphs?.map((p, i) => <p key={i}>{p}</p>)}
+            {section.bullets?.length ? <ul>{section.bullets.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
+          </section>)}
+          {entry && <footer><WebPageLink to={entry.to}>{entry.label}<ArrowUpRight size={16} aria-hidden="true" /></WebPageLink></footer>}
+        </article>
+      </div>
+    </> : <GuideIndex docs={docs} />}
+  </div>
+}
+
+function GuideIndex({ docs }: { docs: DocEntry[] }) {
+  const [params, setParams] = useSearchParams()
+  const search = params.get('q') ?? ''
+  const topic = DOC_GROUPS.find(group => group === params.get('topic')) ?? ''
+  const query = search.trim().toLowerCase()
+  function filter(key: 'q' | 'topic', value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
+  const results = docs.filter(doc => !topic || doc.group === topic).flatMap(doc => {
+    const section = query ? doc.sections.find(item => [item.heading, ...(item.paragraphs ?? []), ...(item.bullets ?? [])]
+      .some(text => text.toLowerCase().includes(query))) : undefined
+    return !query || section || (doc.title + doc.summary).toLowerCase().includes(query) ? [{ doc, section }] : []
+  })
+  return <>
+    <header className="help-hero">
+      <h1>使用指南</h1>
+      <label className="help-search"><Search size={20} aria-hidden="true" />
+        <input type="search" aria-label="搜索帮助文档" placeholder="搜索创作、阅读与账号问题" value={search}
+          onChange={event => filter('q', event.target.value)} onKeyDown={event => { if (event.key === 'Escape') filter('q', '') }} />
+      </label>
+    </header>
+    {!query && <section className="help-featured" aria-label="常用指南">
+      {featuredGuides.map(({ key, section, image }) => {
+        const doc = docs.find(item => item.key === key)
+        if (!doc) return null
+        const target = doc.sections.find(item => item.id === section)
+        return <WebPageLink key={key} to={docHref(key, target?.id)}>
+          <div className={`help-illustration help-illustration-${image}`}><img src={`/chevoink-agent-${image}.webp`} alt="" /></div>
+          <span className="help-feature-label">{doc.group}</span>
+          <strong>{target?.heading ?? doc.title}<ArrowUpRight size={19} aria-hidden="true" /></strong>
+        </WebPageLink>
+      })}
+    </section>}
+    <section className="help-catalog" aria-label={query ? '文档搜索结果' : '文档目录'}>
+      <h2>{query ? '搜索结果' : '全部指南'}</h2>
+      <div className="help-topics" role="group" aria-label="按主题筛选">
+        {['', ...DOC_GROUPS].map(group => <button key={group} type="button" aria-pressed={topic === group}
+          onClick={() => filter('topic', group)}>{group || '全部'}</button>)}
+      </div>
+      {query && <p role="status">{results.length ? `找到 ${results.length} 篇相关文档` : '没有找到匹配的文档，试试更短的关键词。'}</p>}
+      <div className="help-guide-list">{results.map(({doc, section}) =>
+        <WebPageLink key={doc.key} to={docHref(doc.key, section?.id)}>
+          <span><small>{doc.group}</small><strong>{doc.title}{section && ` · ${section.heading}`}</strong>
+            <span className="help-description">{doc.summary}</span></span><ArrowRight size={17} aria-hidden="true" />
+        </WebPageLink>)}</div>
+    </section>
+  </>
 }

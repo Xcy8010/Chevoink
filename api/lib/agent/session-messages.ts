@@ -138,7 +138,7 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
     if (!body || Array.isArray(body) || typeof body !== 'object') continue
     const at = typeof body.ts === 'string' && Number.isFinite(Date.parse(body.ts)) ? body.ts : event.createdAt.toISOString()
     if (event.type === 'run.paused') {
-      if (body.reason === 'user_stop' && !run.errorMessage) return undefined
+      if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
       const message = pauseExplanation(String(body.reason))
       if (message) pause = { code: String(body.reason), message, at }
     } else if (typeof body.code === 'string' && typeof body.message === 'string' && (body.recoverable !== true || body.code === 'run_paused')) {

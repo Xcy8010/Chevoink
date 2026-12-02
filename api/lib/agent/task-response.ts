@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { DataAccessError } from '../prisma.js'
+import { savedRunUsageSchema } from './checkpoint.js'
 import { readOriginalTaskRequest, originalTaskRunIds } from './original-request.js'
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { runtimeJson } from './runtime-common.js'
@@ -74,6 +75,15 @@ export async function assertTaskResponseEligible(tx: Prisma.TransactionClient,
     ...(parsed.data.responseDeliveryProtocol !== 1 && authorContinue ? { authorContinue: { ...authorContinue } } : {}) }
   if (expected && (expected.taskId !== proof.taskId || expected.requestHash !== proof.requestHash)) {
     throw new DataAccessError(409, 'TASK_RESPONSE_STALE', '原任务在答复交付前已变化，答复未交付。')
+  }
+  if (parsed.data.responseDeliveryProtocol !== 1) {
+    const savedUsage = savedRunUsageSchema.safeParse(run.usage)
+    if (savedUsage.success && savedUsage.data.checkpoint?.writeProgress
+      && (await import('./writing-scope.js')).requiresCompletedWritingPresentation(parsed.data)) {
+      // The checkpoint preserves prior writing progress across compaction. The
+      // manuscript flow still verifies which targets have actually been saved.
+      throw new DataAccessError(409, 'TASK_RESPONSE_WORK_PENDING', '原任务已有写入进度，请按原目标核对实际保存结果后交付。')
+    }
   }
   const runIds = await originalTaskRunIds(tx, subject, original)
   const runs = await tx.agentRun.findMany({ where: { id: { in: runIds }, userId: subject.userId, novelId: subject.novelId },

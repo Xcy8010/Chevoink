@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   contextCheckpoint: { findFirst: vi.fn(async () => null), create: vi.fn() },
   userDirective: { findMany: vi.fn(async () => []) },
   agentMessage: { findMany: vi.fn() },
+  agentRunEvent: { findFirst: vi.fn() },
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }))
@@ -14,6 +15,7 @@ vi.mock('../../api/lib/prisma.js', () => ({ prisma: db }))
 beforeEach(() => {
   vi.clearAllMocks()
   db.$transaction.mockImplementation(work => work(db))
+  db.$queryRaw.mockImplementation(query => String(query).includes('FROM agent_messages m JOIN agent_runs') ? db.agentMessage.findMany() : [])
   db.agentMessage.findMany.mockResolvedValue(Array.from({ length: 42 }, (_, i) => ({
     id: `m-${i}`, runId: `r-${i}`, role: 'assistant', createdAt: new Date(i * 1000),
     parts: [{ type: 'text', text: '段'.repeat(6500) }],
@@ -42,4 +44,35 @@ it('reuses the published version if a concurrent worker already compacted a diff
   db.contextCheckpoint.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(winner as never)
   expect(await compactSessionContext('user', 'session', true)).toMatchObject({ id: winner.id, version: 1 })
   expect(db.contextCheckpoint.create).not.toHaveBeenCalled()
+})
+
+it('checkpoints only a sealed prefix of the continuing owner, keeping open calls and newer messages available', async () => {
+  const rows = Array.from({ length: 45 }, (_, index) => ({
+    id: 'msg-' + index, runId: 'active', role: 'assistant', createdAt: new Date(index), run: { status: 'running', outputSummary: null },
+    parts: index === 33 ? [{ type: 'tool-call', toolName: 'chapter_read', status: 'running' }] : [{ type: 'text', text: '已核对。'.repeat(100) }],
+  }))
+  db.agentMessage.findMany.mockResolvedValue(rows)
+  db.agentRunEvent.findFirst.mockResolvedValueOnce({ seq: 1003 }).mockResolvedValueOnce({ payload: { messageId: 'msg-39' } })
+  const checkpoint = await compactSessionContext('user', 'session', 0, 'active')
+  expect(checkpoint).toMatchObject({ version: 1, runId: 'active' })
+  expect(db.agentRunEvent.findFirst.mock.calls[1][0].where).toEqual({ runId: 'active', type: 'message.start', seq: { lt: 1003 } })
+  const source = db.contextCheckpoint.create.mock.calls[0][0].data.sourceMessageIds
+  expect(source).toEqual(rows.slice(0, 31).map(item => item.id))
+  expect(source).not.toContain('msg-33')
+  expect(source).not.toContain('msg-39')
+})
+
+it('keeps a live transcript raw without its own durable finished-step anchor and never crosses a second owner', async () => {
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    id: 'm-' + index, runId: index === 12 ? 'other' : 'active', role: 'assistant', createdAt: new Date(index),
+    run: { status: 'running', outputSummary: null }, parts: [{ type: 'text', text: '已核对。'.repeat(100) }],
+  }))
+  db.agentMessage.findMany.mockResolvedValue(rows)
+  db.agentRunEvent.findFirst.mockResolvedValueOnce(null)
+  expect(await compactSessionContext('user', 'session', 0, 'active')).toBeNull()
+  expect(db.contextCheckpoint.create).not.toHaveBeenCalled()
+  db.agentRunEvent.findFirst.mockResolvedValueOnce({ seq: 50 }).mockResolvedValueOnce({ payload: { messageId: 'm-38' } })
+  const checkpoint = await compactSessionContext('user', 'session', 0, 'active')
+  expect(checkpoint?.sourceMessageCount).toBe(10)
+  expect(db.contextCheckpoint.create.mock.calls[0][0].data.sourceMessageIds).toEqual(rows.slice(0, 10).map(item => item.id))
 })

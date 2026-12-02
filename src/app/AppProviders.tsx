@@ -2,7 +2,7 @@ import { PropsWithChildren, useEffect, useLayoutEffect } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 
 import { ACCOUNT_REQUIREMENT_EVENT, ApiClientError, requestJson } from '@/app/api-client'
-import { useLiveConfiguration } from './live-configuration'
+import { useCreditResetRefresh, useLiveConfiguration } from './live-configuration'
 import { requestSessionSignIn } from './session-activity'
 import { getSessionQueryScope, meQueryKey } from './session-query-cache'
 import { DEVICE_SELECTION_KEY, readDeviceSelection, selectedDevice } from '@/lib/auth-token'
@@ -12,16 +12,18 @@ import UpdateBanner from '@/components/ui/UpdateBanner'
 import { hydrateReadingSync } from '@/features/home/reading-sync'
 import { captionLogoFinished, captionWaitingForLogo } from '@/lib/desktop-caption'
 import { restoreNativeSystemBarsToTheme } from '@/lib/native-app'
+import { useTheme } from '@/hooks/useTheme'
 import { useShellStore } from '@/store/useShellStore'
 import type { UserMePayload } from '../../shared/contracts'
 
 export default function AppProviders({ children }: PropsWithChildren) {
-  const theme = useShellStore((state) => state.theme)
+  const theme = useTheme()
   const studioAppearance = useShellStore((state) => state.studioAppearance)
   const authStatus = useShellStore((state) => state.authStatus)
   const viewerId = useShellStore((state) => state.sessionUser?.id ?? null)
   const { client: queryClient, generation } = useShellStore(getSessionQueryScope)
   useLiveConfiguration(queryClient, authStatus, viewerId)
+  useCreditResetRefresh(queryClient, authStatus === 'authenticated' ? viewerId : null)
   const setSessionChecking = useShellStore((state) => state.setSessionChecking)
   const setSessionUnavailable = useShellStore((state) => state.setSessionUnavailable)
   const setGuest = useShellStore((state) => state.setGuest)
@@ -95,7 +97,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
     return () => observer.disconnect()
   }, [authStatus, studioAppearance.reducedMotion])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.remove('light', 'dark')
     document.documentElement.classList.add(theme)
     // 读取当前页面实际配色，同步 APP 系统栏与浏览器 theme-color。

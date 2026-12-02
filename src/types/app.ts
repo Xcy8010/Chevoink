@@ -1,4 +1,13 @@
-export type ThemeMode = 'light' | 'dark'
+export const themeOptions = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+] as const
+export type ThemeMode = typeof themeOptions[number]['value']
+
+export function normalizeTheme(value: unknown): ThemeMode {
+  return value === 'light' || value === 'dark' ? value : 'system'
+}
 
 export type NavItem = {
   label: string

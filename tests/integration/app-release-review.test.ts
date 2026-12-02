@@ -12,6 +12,7 @@ import { prisma } from '../../api/lib/prisma.js'
 import { buildSessionTokens, createSession } from '../../api/lib/auth-session.js'
 import type { AppReleaseCapability } from '../../shared/contracts/app-release.js'
 import { executeAppRelease, previewAppRelease, reconcileAppRelease } from '../../api/lib/app-releases.js'
+import { assertStudioAccountAccess } from '../../api/lib/account-access.js'
 import { getAdminModelLifecyclePreview } from '../../api/lib/admin-model-lifecycle.js'
 import { sealAppArtifact } from '../../scripts/app-release-artifact.mjs'
 import { verifyTestDatabase } from '../support/database-preflight.js'
@@ -46,7 +47,7 @@ beforeAll(async()=>{
  const response={append:()=>response} as unknown as Response
  token=(await createSession(adminId,response)).accessToken
  await integrationLegalConsent()
- await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance'])
+ await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification'])
  await prisma.appReleaseChannel.create({data:{channel:'stable',releaseId:ids[0],revision:1,enabled:true}})
 })
 afterAll(async()=>{
@@ -65,6 +66,32 @@ afterAll(async()=>{
  await rm(root,{recursive:true,force:true});await prisma.$disconnect()
 })
 describe('actual release and admin routers on isolated PostgreSQL',()=>{
+ it('requires a phone for the test assignment and keeps the same stable account on its original policy',async()=>{
+  const profile={nickname:'Synthetic phone scope',passwordHash:'unusable'}
+  const stable=await prisma.user.create({data:profile})
+  const tester=await prisma.user.create({data:{...profile,email:randomUUID()+'@synthetic.invalid',emailVerifiedAt:new Date(),accountSetupFinishedAt:new Date()}})
+  const privateDraft=await prisma.novel.create({data:{authorId:tester.id,title:'Synthetic phone policy draft',summary:'',slug:randomUUID(),visibility:'private'}})
+  const list=()=>request(app).get('/api/novels').query({authorId:tester.id})
+    .set('Authorization','Bearer '+buildSessionTokens(tester.id,tester.tokenVersion).accessToken)
+  try {
+   await prisma.appReleaseChannel.create({data:{channel:'test',releaseId:ids[1],revision:1,enabled:true}})
+   await expect(assertStudioAccountAccess(stable.id,false)).resolves.toBeUndefined()
+   const stableList=await list()
+   expect(stableList.status).toBe(200)
+   expect(JSON.stringify(stableList.body.data)).not.toContain(privateDraft.id)
+   await prisma.testerEntitlement.create({data:{userId:tester.id,enabled:true,reason:'Synthetic tester',grantedById:adminId}})
+   await expect(assertStudioAccountAccess(tester.id,false)).rejects.toMatchObject({code:'AUTH_PHONE_VERIFICATION_REQUIRED'})
+   const testList=await list()
+   expect(testList.status).toBe(200)
+   expect(JSON.stringify(testList.body.data)).toContain(privateDraft.id)
+   await prisma.user.update({where:{id:tester.id},data:{phoneVerifiedAt:new Date()}})
+   await expect(assertStudioAccountAccess(tester.id,false)).resolves.toBeUndefined()
+  } finally {
+   await prisma.appReleaseChannel.deleteMany({where:{channel:'test',releaseId:ids[1]}})
+   await prisma.novel.delete({where:{id:privateDraft.id}})
+   await prisma.user.deleteMany({where:{id:{in:[stable.id,tester.id]}}})
+  }
+ })
  it('dispatches verified governance mail only after public rollout and preserves historical delivery scopes',async()=>{
   const originalChannel=await prisma.appReleaseChannel.findUniqueOrThrow({where:{channel:'stable'}})
   const accounts=Array.from({length:4},()=>({id:randomUUID(),email:randomUUID()+'@synthetic.invalid'}))

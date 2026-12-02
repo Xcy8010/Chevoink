@@ -1,0 +1,17 @@
+.aw-loading--route { min-height: 100dvh; background: var(--app-bg); color: var(--text-primary); }
+.aw-loading-mast, .aw-loading-rows > div, .aw-loading-summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.aw-loading-mast { height: 68px; padding-inline: clamp(16px, 3.2vw, 64px); border-bottom: 1px solid var(--border-subtle); }
+.aw-loading-nav, .aw-loading--route .aw-loading-inner { width: min(calc(100% - 2 * clamp(18px, 4vw, 52px)), 980px); margin-inline: auto; }
+.aw-loading-nav { height: 57px; display: flex; align-items: center; }
+.aw-loading-inner { padding-block: clamp(38px, 5vw, 72px); }
+.aw-loading-inner h1 { margin: 0 0 30px; font-size: clamp(30px, 3.3vw, 48px); font-weight: 600; line-height: 1.17; letter-spacing: -.05em; }
+.aw-loading:is([data-view="download"],[data-view="plan"],[data-view="docs"]) h1 { text-align: center; }
+.aw-loading-guides, .aw-loading-download { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 24px; }
+.aw-loading-download { grid-template-columns: 1fr 1.4fr; align-items: center; padding-top: 32px; }
+@media (max-width: 640px) { .aw-loading-guides, .aw-loading-download { grid-template-columns: 1fr; } }
+.aw-loading-profile { display: flex; align-items: center; gap: 18px; margin-bottom: 28px; }
+.aw-loading-summary { padding-block: 18px 32px; justify-content: start; gap: clamp(58px, 15vw, 220px); }
+.aw-loading-summary > div { display: grid; gap: 12px; }
+.aw-loading-rows > div { min-height: 52px; border-top: 1px solid var(--border-subtle); }
+.aw-loading--list .aw-loading-inner { padding-top: 12px; }
+@media (max-width: 920px) { .aw-loading-mast { height: 60px; } }

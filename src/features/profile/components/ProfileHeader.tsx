@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { isWebClient } from '@/lib/web-client'
 import { Camera, Settings } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
@@ -65,7 +67,8 @@ export default function ProfileHeader({
           size="lg"
           className="relative z-10 -mt-9 h-[76px] w-[76px] border-4 border-[var(--app-bg)] bg-[var(--surface-muted)] sm:-mt-12 sm:h-24 sm:w-24"
         />
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          {isWebClient() && <Link to="/account/profile" className="inline-flex min-h-9 items-center px-2 text-sm font-medium text-[var(--text-primary)] hover:underline">我的账户</Link>}
           <button
             type="button"
             onClick={onGoSettings}

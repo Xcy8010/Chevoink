@@ -2,7 +2,6 @@ import { chapterReviewWorkflowEnabled } from '../chapter-review-rollout.js'
 import { observedReviewOutcome } from '../../../../shared/review-lifecycle.js'
 import { z } from 'zod'
 import { REVIEW_MAX_OUTPUT_TOKENS } from '../review-completion.js'
-import { env } from '../../../config/env.js'
 import { canStartFreshQualityCheck, readQualityFormatRecovery, claimDurableQualityFormatRecovery, qualityFormatRecoverySchema } from '../quality-format-recovery.js'
 import { DataAccessError } from '../../prisma.js'
 import { resolveDurableTokenPrice } from '../../billing/resolve-token-price.js'
@@ -17,7 +16,7 @@ import { prepareToolCursorOperation, rejectToolCursorCall } from '../runtime-too
 import { readAdmittedReviewWork } from '../runtime-writing-service.js'
 import { commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } from '../runtime-reducer.js'
-import { auxiliaryRouteSchema, auxiliaryRouteForRuntime, callDurableAuxiliary, resolveDurableAuxiliaryRuntime } from '../runtime-auxiliary-call.js'
+import { auxiliaryRouteSchema, auxiliaryRouteForRuntime, callDurableAuxiliary, resolveDurableAuxiliaryRuntime, waitForDurableReviewReceipt } from '../runtime-auxiliary-call.js'
 import type { AuxiliaryModelStep } from '../runtime-auxiliary-model.js'
 import { analyzeDeterministicQuality, applyQualityRepair, buildHumanityQualityContext, calibrateCriticFindings, HUMANITY_PROMPT_PROTOCOL,
   getLatestQualityReport, getQualityReport, HUMANITY_CRITIC_VERSION, FROZEN_V5_HUMANITY_CRITIC_VERSION, FROZEN_V4_HUMANITY_CRITIC_VERSION, PREVIOUS_HUMANITY_CRITIC_VERSION, LEGACY_HUMANITY_CRITIC_VERSION, persistHumanityQualityReport,
@@ -133,25 +132,24 @@ export async function executePreparedQualityWork(ctx: ToolContext, lease: RunLea
     if (frozen.version >= 9 && frozen.repairContext === undefined) return runtimeError('RUNTIME_RECEIPT_INVALID', '质量修订缺少冻结参考上下文。')
     if (frozen.version >= 4 && frozen.sources?.protocol !== (frozen.version >= 11 ? 7 : frozen.version >= 7 ? 6 : 5)) return runtimeError('RUNTIME_RECEIPT_INVALID', '冻结质量协议与原文证据表不一致。')
     if (frozen.version < 6 && ((frozen.parserVersion ?? 1) >= 2 || frozen.repairSourceReferences)) return runtimeError('RUNTIME_RECEIPT_INVALID', '旧冻结质量协议不能升级解析器或引用恢复阶段。')
-    if (frozen.version >= 5 && (!frozen.deadlineAt || frozen.parserVersion !== (frozen.version >= 8 ? 3 : frozen.version >= 6 ? 2 : 1) || frozen.formatRecovery === undefined)) return runtimeError('RUNTIME_RECEIPT_INVALID', '新质量协议缺少原格式恢复合同或等待上限。')
+    if (frozen.version >= 5 && (frozen.parserVersion !== (frozen.version >= 8 ? 3 : frozen.version >= 6 ? 2 : 1) || frozen.formatRecovery === undefined)) return runtimeError('RUNTIME_RECEIPT_INVALID', '新质量协议缺少原格式恢复合同。')
     if (frozen.formatRecovery && !await withRunLease(lease, tx => claimDurableQualityFormatRecovery(tx, ctx, frozen.formatRecovery!, operation.id))) {
       return fail('QUALITY_REPORT_INCOMPLETE', '原格式恢复身份已变化或被其他操作使用，未派发重复请求。')
     }
-    const deadlineSignal = frozen.version >= 5 ? AbortSignal.timeout(Math.max(0, frozen.deadlineAt! - Date.now())) : null
-    const signal = deadlineSignal ? AbortSignal.any([ctx.signal, deadlineSignal]) : ctx.signal
+    await waitForDurableReviewReceipt(lease, `aux:${operation.id}:quality_critic`, ctx.signal)
     let transportComplete = !!frozen.cached, rawPresent = !!frozen.cached, providerFailed = false
     const call = async (step: AuxiliaryModelStep, system: string, content: string, temperature: number) => {
       if (!frozen.route || !frozen.price) return runtimeError('RUNTIME_RECEIPT_INVALID', '原质量路由或价格缺失。')
-      let replaySignal = signal
-      if (frozen.version >= 5 && Date.now() >= frozen.deadlineAt!) {
-        const saved = await withRunLease(lease, tx => tx.agentOperation.findUnique({ where: { taskRootId_operationKey: {
-          taskRootId: lease.taskRootId, operationKey: `aux:${operation.id}:${step}` } } }))
-        if (saved?.status !== 'succeeded') throw new DataAccessError(504, 'AI_PROVIDER_TIMEOUT', '质量检查已达原冻结等待上限，未追加付费请求。')
-        // Confirmed results remain recoverable after their deadline; this only
-        // reads the old priced response and cannot admit a new dispatch.
-        replaySignal = ctx.signal
+      // A historical admission deadline still bounds new spending on that
+      // snapshot. It never cancels an already dispatched request or its replay.
+      if (frozen.deadlineAt !== undefined && Date.now() >= frozen.deadlineAt) {
+        const saved = await withRunLease(lease, tx => tx.agentProviderAttempt.findFirst({
+          where: { operation: { taskRootId: lease.taskRootId, operationKey: `aux:${operation.id}:${step}` }, dispatchedAt: { not: null } },
+          select: { id: true },
+        }))
+        if (!saved) throw new DataAccessError(504, 'AI_PROVIDER_TIMEOUT', '原检查的派发时限已过，未追加付费请求。')
       }
-      const response = await callDurableAuxiliary({ lease, parentOperationId: operation.id, step, route: frozen.route, price: frozen.price, system, content, temperature, signal: replaySignal, assertCurrent: tx => assertCurrent(tx, frozen) })
+      const response = await callDurableAuxiliary({ lease, parentOperationId: operation.id, step, route: frozen.route, price: frozen.price, system, content, temperature, signal: ctx.signal, assertCurrent: tx => assertCurrent(tx, frozen) })
       const known = await withRunLease(lease, async tx => {
         const child = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: `aux:${operation.id}:${step}` } } })
         const attempt = child && await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: { operationId: child.id, attemptKey: '1' } }, include: { usageReceipt: true } })
@@ -401,7 +399,7 @@ export async function prepareQualityWork(ctx: ToolContext, lease: import('../run
     if (bundle.compilation && !compilerHash) return reject('QUALITY_COMPILATION_SCOPE_INVALID', '当前编译不属于本任务，不调用模型。')
     const compiler = bundle.compilation && compilerHash ? { id: bundle.compilation.id, hash: compilerHash } : null
     const standaloneJudgment = !cached && !bundle.compilation ? await readStandalonePriorQualityJudgment(tx, ctx, bundle.chapter) : null
-    return { kind: 'check' as const, version: 14 as const, parserVersion: 3 as const, repairSourceReferences: true as const, formatRecovery, deadlineAt: Date.now() + env.aiTextTimeoutMs, sources, compiler,
+    return { kind: 'check' as const, version: 14 as const, parserVersion: 3 as const, repairSourceReferences: true as const, formatRecovery, sources, compiler,
       chapter: { id: chapterId, title: bundle.chapter.title, revision: bundle.chapter.revision, content: bundle.chapter.content }, contextHash: jsonHash(bundle),
       recentContents: bundle.recentChapters.map(item => item.content), feedback: bundle.feedback,
       ...(bundle.compilation || !standaloneAdviceReportOnly(ctx.writingScope, bundle.originalRequest) ? {} : { adviceOnly: true as const }),

@@ -292,7 +292,7 @@ vi.mock('../../api/lib/agent/baseline.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/agent/baseline.js')>(),
   getLastTouchedChapter: () => undefined,
 }))
-vi.mock('../../api/lib/agent/context.js', async importOriginal => ({ AGENT_BEHAVIOR_CORE: (await importOriginal<typeof import('../../api/lib/agent/context.js')>()).AGENT_BEHAVIOR_CORE,
+vi.mock('../../api/lib/agent/context.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/agent/context.js')>(),
   assembleContext: vi.fn(async () => ({ messages: [] })), insertSubagentCatalog: vi.fn() }))
 vi.mock('../../api/lib/agent/skills/receipts.js', () => ({ recordSkillLoads: mocks.skillLoads }))
 vi.mock('../../api/lib/agent/skills/service.js', async () => {
@@ -5146,14 +5146,24 @@ describe('author-directed task ending in the real execution loop', () => {
           !(tools as AgentTool[]).some(tool => tool.name === 'task_respond'))).toBe(true)
       } finally { compilations.mockImplementation(oldCompilations); messages.mockImplementation(oldMessages); operationCount.mockResolvedValue(0); subtaskCount.mockResolvedValue(0); inspect.mockRestore() }
     })
-  it.each(['fresh', 'fresh-plan', 'fresh-json', 'continued-read', 'continued-existing-evidence', 'continued-unresolved-metadata'] as const)(
+  it.each(['fresh', 'fresh-plan', 'fresh-json', 'continued-read', 'continued-existing-evidence', 'continued-unresolved-metadata', 'continued-inferred-writing'] as const)(
     'delivers a normal complete answer after necessary tools without a terminal tool: %s', async scenario => {
       const fresh = scenario.startsWith('fresh')
       const prompt = scenario === 'fresh-plan' ? '这个大纲第一卷要写多少章？' : '第一卷要写多少章？'
-      const spec = scenario === 'continued-unresolved-metadata'
+      const inferredWriting = scenario === 'continued-inferred-writing'
+      const spec = scenario === 'continued-unresolved-metadata' || inferredWriting
         ? buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt }) : await responseTask(prompt, fresh)
       if (scenario === 'continued-unresolved-metadata') {
         spec.scope.writing = { version: 1, kind: 'needs_input', targets: [], titleAndBodyOnly: false, repairAuthorized: false }
+        mocks.currentOriginal = { prompt, taskSpec: spec }
+      }
+      if (inferredWriting) {
+        spec.intent = 'write'
+        delete spec.writingPacing
+        const requestHash = (await import('node:crypto')).createHash('sha256').update(prompt).digest('hex')
+        spec.scope.authorEffects = { version: 1, manuscript: true, artifact: false, structure: false, requestHash }
+        spec.scope.writing = { version: 1, kind: 'bounded', targets: [{ chapterId: 'c', orderIndex: 1 }], titleAndBodyOnly: false, repairAuthorized: true }
+        expect((await import('../../api/lib/agent/writing-scope.js')).requiresCompletedWritingPresentation(spec)).toBe(true)
         mocks.currentOriginal = { prompt, taskSpec: spec }
       }
       const originalSpec = structuredClone(spec)
@@ -5197,6 +5207,7 @@ describe('author-directed task ending in the real execution loop', () => {
         await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c', mode: scenario === 'fresh-plan' ? 'plan' : 'build', prompt, ...(vision ? { attachments: [attachment] } : {}),
           ...(!fresh ? { resume: true, authorContinue: { eventId: 'synthetic-original-failure', afterSeq: 1 } } : {}) })
         expect(mocks.chat).toHaveBeenCalledTimes(reread ? 2 : 1)
+        if (!fresh) expect(JSON.stringify(mocks.chat.mock.calls[0][0].messages)).not.toContain('[系统·本任务保存进度]')
         if (vision) {
           const input = mocks.chat.mock.calls[0][0] as Parameters<typeof chatType>[0]
           const original = input.messages.find(message => message.role === 'user' && Array.isArray(message.content))
@@ -5348,6 +5359,124 @@ describe('author-directed task ending in the real execution loop', () => {
     expect(mocks.chat).toHaveBeenCalledTimes(4)
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
     expect(mocks.runs.get('run')?.usage.checkpoint).not.toHaveProperty('authorInputRequired')
+  })
+  it.each([false, true])('continues a bounded resumed task after an unsupported save claim (author retry %s)', async authorRetry => {
+    const prompt = '请写第6章《渡口》和第7章《归航》的正文并保存。'
+    const taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', prompt })
+    const chapters = mocks.chapters.slice(5, 7)
+    for (const chapter of chapters) chapter.content = ''
+    taskSpec.intent = 'write'
+    const requestHash = (await import('node:crypto')).createHash('sha256').update(prompt).digest('hex')
+    taskSpec.scope.authorEffects = { version: 1, manuscript: true, artifact: false, structure: false, requestHash }
+    taskSpec.scope.writing = { version: 1, kind: 'bounded', targets: chapters.map(c => ({ chapterId: c.id, orderIndex: c.orderIndex })),
+      titleAndBodyOnly: false, repairAuthorized: false }
+    mocks.currentOriginal = { prompt, taskSpec }
+    mocks.sourcePrompt = prompt
+    const at = new Date()
+    mocks.runEvents.push({ id: 'paused-405', runId: 'run', seq: 1, type: 'run.paused',
+      payload: { type: 'run.paused', runId: 'run', seq: 1, ts: at.toISOString(), reason: 'user_stop' }, createdAt: at })
+    const checkpoint = { version: 2, controlPolicy: 'until_completion', origin: 'system_default', runStartedAt: at.getTime() - 1000,
+      activeExecutionMs: 100, stagnantBatches: 0, resumeCount: 0, compactionCount: 0, maxTurns: 50, tokenBudget: 16000,
+      writeProgress: 5, writeBaseline: 4, readProgress: 48, readBaseline: 0, progressSignatures: [] }
+    mocks.update.mockResolvedValueOnce({ taskSpec, currentTurn: 405, startedAt: new Date(checkpoint.runStartedAt),
+      usage: { promptTokens: 10, completionTokens: 0, totalTokens: 10, checkpoint } })
+    const saved = new Set<string>()
+    const write = tool('chapter_write', async (_ctx, args) => {
+      const { chapterId, content } = args as { chapterId: string; content: string }
+      const chapter = chapters.find(c => c.id === chapterId)!
+      const before = chapter.content
+      chapter.content = content
+      chapter.revision++
+      saved.add(chapterId)
+      mocks.committedChapter.mockResolvedValue(saved.size === chapters.length)
+      return { output: '本章已保存', display: { kind: 'chapterDiff', chapterId, chapterTitle: chapter.title,
+        before, after: content, revision: chapter.revision, appliedDirectly: true } }
+    }, false)
+    const read = tool('chapter_read', async () => ({ output: '先前章节已经保存。' }))
+    mocks.tools = [read, write]
+    const unsupported = '我先写第6章《渡口》的内容。正文已保存，接下来继续写第7章。'
+    queue(response('', [call('read-before-writing', 'chapter_read')]), response(unsupported), ...chapters.map(c => response('', [call('write-' + c.id, 'chapter_write',
+      JSON.stringify({ chapterId: c.id, content: '第' + c.orderIndex + '章的合成正文。' }))])), response('两章正文已保存。'))
+    await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', mode: 'build', prompt: '继续', resume: true,
+      ...(authorRetry ? { authorContinue: { eventId: 'paused-405', afterSeq: 1 } } : {}) })
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(write.execute, JSON.stringify(events().slice(-7))).toHaveBeenCalledTimes(2)
+    expect([...saved]).toEqual(chapters.map(c => c.id))
+    expect(events().filter(e => e.type === 'text.final' && e.text === unsupported)).toEqual([])
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+  it('keeps verified chapter progress and native receipts through repeated false closings on Continue', async () => {
+    const prompt = '请写第6章和第7章的正文。每轮只保存一章，都保存后回复一句交付说明。'
+    const taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', prompt })
+    const [six, seven] = mocks.chapters.slice(5, 7)
+    six.content = '渡口收到约定的信物。'
+    six.revision = 2
+    seven.content = ''
+    const requestHash = (await import('node:crypto')).createHash('sha256').update(prompt).digest('hex')
+    taskSpec.scope.authorEffects = { version: 1, manuscript: true, artifact: false, structure: false, requestHash }
+    taskSpec.scope.writing = { version: 1, kind: 'bounded', targets: [six, seven].map(c => ({ chapterId: c.id, orderIndex: c.orderIndex })),
+      titleAndBodyOnly: false, repairAuthorized: false }
+    mocks.currentOriginal = { prompt, taskSpec }
+    mocks.sourcePrompt = prompt
+    const at = new Date()
+    const checkpoint = { version: 2, controlPolicy: 'until_completion', origin: 'system_default', runStartedAt: at.getTime() - 1000,
+      activeExecutionMs: 100, stagnantBatches: 0, resumeCount: 0, compactionCount: 0, maxTurns: 50, tokenBudget: 16000,
+      writeProgress: 5, writeBaseline: 4, readProgress: 48, readBaseline: 0, progressSignatures: [] }
+    mocks.update.mockResolvedValueOnce({ taskSpec, currentTurn: 405, startedAt: new Date(checkpoint.runStartedAt),
+      usage: { promptTokens: 10, completionTokens: 0, totalTokens: 10, checkpoint } })
+    mocks.runEvents.push({ id: 'paused-with-six-saved', runId: 'run', seq: 1, type: 'run.paused',
+      payload: { type: 'run.paused', runId: 'run', seq: 1, ts: at.toISOString(), reason: 'user_stop' }, createdAt: at })
+    const previousWrite = call('original-save-six', 'chapter_write', JSON.stringify({ chapterId: six.id, content: six.content }))
+    const previousReceipt = '第6章原始保存回执，r2。'
+    vi.mocked(assembleContext).mockResolvedValueOnce({ messages: [
+      { role: 'user', content: prompt }, { role: 'assistant', content: null, toolCalls: [previousWrite] },
+      { role: 'tool', toolCallId: previousWrite.id, content: previousReceipt },
+    ] } as Awaited<ReturnType<typeof assembleContext>>)
+    const { readCurrentSavedTaskChapters } = await import('../../api/lib/agent/saved-chapter-work.js')
+    const saved = vi.mocked(readCurrentSavedTaskChapters), previousReader = saved.getMockImplementation()!
+    saved.mockImplementation(async () => [six, seven].filter(chapter => chapter.revision === 2).map(chapter => ({
+      ...chapter, contentHash: 'a'.repeat(64), sourceHash: 'b'.repeat(64),
+    })))
+    const write = tool('chapter_write', async (_ctx, args) => {
+      const { chapterId, content } = args as { chapterId: string; content: string }
+      if (chapterId === six.id) return { output: '第6章正文未变化。' }
+      const before = seven.content
+      seven.content = content
+      seven.revision++
+      mocks.committedChapter.mockResolvedValue(true)
+      return { output: '第7章正文已保存。', display: { kind: 'chapterDiff', chapterId: seven.id, chapterTitle: seven.title,
+        before, after: content, revision: seven.revision, appliedDirectly: true } }
+    }, false)
+    mocks.tools = [write]
+    const firstClaim = '渡口已保存，接着我会把归航内容写进去。'
+    const secondClaim = '我已经在作品里保存了归航正文，可以交付。'
+    const sevenBody = '我攥着信物随船返乡。'
+    queue(response('', [call('repeat-six', 'chapter_write', previousWrite.arguments)]), response(firstClaim), response(secondClaim),
+      response('', [call('save-seven', 'chapter_write', JSON.stringify({ chapterId: seven.id, content: sevenBody }))]), response('两章正文都已保存。'))
+    try {
+      await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', mode: 'build', prompt: '继续', resume: true,
+        authorContinue: { eventId: 'paused-with-six-saved', afterSeq: 1 } })
+      expect(mocks.chat).toHaveBeenCalledTimes(5)
+      const request = (index: number) => (mocks.chat.mock.calls[index][0] as Parameters<typeof chatType>[0]).messages
+      const progress = (index: number) => request(index).filter(message => message.role === 'user'
+        && typeof message.content === 'string' && message.content.startsWith('[系统·本任务保存进度]'))
+      for (const index of [0, 2, 3]) {
+        expect(progress(index)).toEqual([{ role: 'user', content: expect.stringMatching(
+          /已核实保存：第6章（chapterId=chapter-6）。[^。]+。尚未核实本任务保存：第7章（chapterId=chapter-7）/u) }])
+      }
+      expect(progress(1)).toEqual([])
+      expect(progress(4)).toEqual([])
+      expect(request(3)).toEqual(expect.arrayContaining([
+        { role: 'user', content: prompt },
+        expect.objectContaining({ role: 'assistant', toolCalls: [previousWrite] }),
+        expect.objectContaining({ role: 'tool', toolCallId: previousWrite.id, content: previousReceipt }),
+        expect.objectContaining({ role: 'tool', toolCallId: 'repeat-six', content: expect.stringContaining('正文未变化') }),
+      ]))
+      for (const claim of [firstClaim, secondClaim]) expect(JSON.stringify(request(3))).not.toContain(claim)
+      expect(six.revision).toBe(2)
+      expect(seven).toMatchObject({ content: sevenBody, revision: 2 })
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    } finally { saved.mockImplementation(previousReader) }
   })
   it.each(['解释一下限知视角，然后继续下一章。', 'explain limited viewpoint, then write chapter 3.', '请问如何开场？请写第3章。'])(
     'preserves the frozen writing phase when a mixed request resumes: %s', async prompt => {
@@ -6253,6 +6382,44 @@ describe('independent persisted review phases with unresolved usage', () => {
       state: (phases: Array<'continuity' | 'quality' | 'decision' | 'terminal'>): ChapterReviewReadiness => ({ ...readiness('complete', 'complete', 4), continuityErrorCount: 4,
         progressEvidence: { taskId: taskSpec.id, userId: 'user', novelId: 'novel', chapterId: 'c', orderIndex: 1, contentHash, phases } }) }
   }
+  it.each(['retry', 'manual-stop', 'report-returned'] as const)('resumes the standalone continuity timeout and saves the next chapter: %s', async scenario => {
+    const incidentPrompt = '回读第45章，然后写第46章并保存正文。'
+    const pending = { compilationId: null, chapterId: 'c', revision: 4, toolName: 'continuity_validate' as const, callId: 'old-standalone-check' }
+    const f = saved(0)
+    const taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt: incidentPrompt })
+    mocks.currentOriginal = { prompt: incidentPrompt, taskSpec }
+    const usage = { ...f.usage, checkpoint: { ...f.checkpoint, pendingReviews: [pending] } }
+    mocks.update.mockResolvedValueOnce({ taskSpec, currentTurn: 4, startedAt: new Date(f.checkpoint.runStartedAt), usage })
+    if (scenario === 'report-returned') mocks.completedRequests.mockResolvedValue([pending])
+    let savedBody = false
+    const writer = tool('chapter_write', async () => {
+      savedBody = true
+      mocks.committedChapter.mockResolvedValue(true)
+      return { output: '第46章正文已保存。' }
+    }, false)
+    const read = tool('chapter_read', async () => ({ output: '第45章 r4 已读。' }))
+    const critic = tool('continuity_validate', async () => { throw Error('原检查不得重发') })
+    mocks.tools = [read, writer, critic]
+    const proof = {
+      version: 3, targetRunId: 'run', sourceRunId: 'run', taskId: taskSpec.id,
+      calls: [{ ...pending, sourceId: 'old-event' }],
+      chapters: [{ id: 'next', title: '第46章', revision: 1, contentHash: f.contentHash }],
+      text: '第46章正文已保存。第45章衔接检查未返回。',
+      outcome: { kind: 'delivered_with_limitations', summary: '第45章衔接检查未返回。' },
+    }
+    mocks.limitedDelivery.mockImplementation(async () => savedBody ? proof : null)
+    queue(response('', [call('read45', read.name, '{"chapterId":"c"}')]),
+      response('', [call('write46', writer.name, '{"chapterId":"next","content":"纸灯照见了归来的船。"}')]),
+      response('第46章正文已保存。'))
+    await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c',
+      mode: 'build', prompt: incidentPrompt, resume: true })
+    expect({ written: savedBody, modelTurns: mocks.chat.mock.calls.length, end: events().at(-1)?.type })
+      .toMatchObject({ written: true, end: 'run.finished' })
+    expect(writer.execute).toHaveBeenCalledOnce()
+    expect(critic.execute).not.toHaveBeenCalled()
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    expect(mocks.runs.get('run')?.usage.checkpoint.pendingReviews ?? []).toEqual(scenario === 'report-returned' ? [] : [pending])
+  })
   it('continues ordinary decisions and commit when the paid revision is unavailable after report recovery', async () => {
     const f = saved(0)
     f.taskSpec.scope.continuityReportProtocol = 5
@@ -7231,6 +7398,62 @@ describe('legacy semantic context compaction', () => {
     expect(mainMessages).toContainEqual(expect.objectContaining({ role: 'user', content: expect.stringContaining('消息 ID]\nolder-message') }))
     expect(mainMessages.some(message => message.content === history)).toBe(false)
     expect(digests()).toEqual([])
+  })
+
+  it('continues ordinary BYOK work with the original pending summary receipt and the tool result received meanwhile', async () => {
+    const runtime = await seedCompactionRuntime()
+    const customModelId = 'owned-custom'
+    mocks.modelRuntime.mockResolvedValue({ ...runtime, tier: 'custom', modelConfigId: undefined, modelConfigRevision: undefined,
+      customModelRevision: 4, multiplierBps: 0 })
+    mocks.customModel = { id: customModelId, revision: 4, enabled: true, ownerUserId: request.userId }
+    seedAdmission(original, request.chapterId)
+    Object.assign(mocks.runs.get('run')!, { modelTier: 'custom', customModelId,
+      startRequest: { prompt: original, customModelAdmission: { id: customModelId, revision: 4 } } })
+    seedCompactionContext()
+    mocks.chat.mockImplementation(async options => {
+      if (!options.semanticCompaction) return response('收到。')
+      await prepared(options, 'pending_usage', null)
+      const { getRunEventBus } = await import('../../api/lib/agent/events.js')
+      getRunEventBus('run')!.emit({ type: 'tool.result', callId: 'late-read', messageId: 'previous-turn', toolName: 'chapter_read',
+        ok: true, summary: '晚到的第五章回执', durationMs: 500 })
+      throw new TypeError('synthetic interrupted summary')
+    })
+    await executeRealAgentRun({ ...request, modelTier: 'custom', customModelId })
+    expect(mocks.chat).toHaveBeenCalledTimes(2)
+    const main = mocks.chat.mock.calls[1][0]
+    expect(main).not.toHaveProperty('semanticCompaction')
+    expect(main.messages.filter(message => JSON.stringify(message.content).includes('晚到的第五章回执'))).toHaveLength(1)
+    expect(mocks.contextCompactionReceipts).toMatchObject([{ id: 'semantic-receipt', billingStatus: 'pending_usage' }])
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+
+  it('collects arrivals before ordinary dispatch even when an optional summary leaves the final size unchanged', async () => {
+    const { prisma } = await import('../../api/lib/prisma.js')
+    const { getRunEventBus } = await import('../../api/lib/agent/events.js')
+    const runtime = await seedCompactionRuntime()
+    mocks.modelRuntime.mockResolvedValue({ ...runtime, contextWindowTokens: 200_000, maxOutputTokens: 4096 })
+    vi.mocked(assembleContext).mockResolvedValueOnce({ messages: [
+      { role: 'assistant', content: quote + '旧'.repeat(180_000), historySourceId: 'older-message:text' },
+      { role: 'user', content: original },
+    ], skillRoute: null, availableSkillVersions: [], timings: {} })
+    const ordinary: string[] = []
+    mocks.chat.mockImplementation(async options => {
+      if (!options.semanticCompaction) {
+        ordinary.push(JSON.stringify(options.messages))
+        return response('收到。')
+      }
+      await prepared(options)
+      vi.mocked(prisma.agentQueuedRequest.findMany).mockResolvedValueOnce([{ id: 'arrived', payload: {
+        sessionId: 'session', novelId: 'novel', mode: 'build', prompt: '请沿用银色怀表。' } }] as never)
+      getRunEventBus('run')!.emit({ type: 'tool.result', callId: 'arrived-receipt', messageId: 'owned-turn',
+        toolName: 'chapter_read', ok: true, summary: '迟到的渡口原稿', durationMs: 50 })
+      return response('invalid optional summary')
+    })
+    await run(original)
+    expect(ordinary[0]).toContain('请沿用银色怀表。')
+    expect(ordinary[0]?.match(/迟到的渡口原稿/g)).toHaveLength(1)
+    expect(mocks.chat.mock.calls.filter(([options]) => options.semanticCompaction)).toHaveLength(1)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
 
   it('keeps partial usage through an unknown result, waits on Continue, and never resends the original summary', async () => {

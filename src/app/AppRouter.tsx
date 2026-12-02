@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { BrowserRouter, Route, Routes, useLocation, useNavigate, useNavigationType, type Location } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType, type Location } from 'react-router-dom'
 
 import { AppNavigationTypeContext } from '@/app/navigation-type'
 import { appRoutes } from '@/app/route-config'
@@ -8,10 +8,13 @@ import AccountAccessGate from '@/app/routes/AccountAccessGate'
 import AuthPage from '@/app/routes/AuthPage'
 import AppShell from '@/components/layout/AppShell'
 import DesktopWindowFrame from '@/components/layout/DesktopWindowFrame'
-import { isWindowsDesktopApp } from '@/lib/desktop-app'
+import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
+import { isWebClient } from '@/lib/web-client'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Skeleton, SkeletonText } from '@/components/ui/Skeleton'
+import { authRedirectPath } from '@/features/account/auth-api'
 import { requiresLegacyEmailBinding } from '@/features/account/account-access'
+import { studioPhoneRequired as requiresStudioPhone } from '@/features/account/studio-phone-access'
 import { useShellStore } from '@/store/useShellStore'
 import { listenForSessionActivity, REAUTHENTICATION_REQUIRED } from './session-activity'
 import { readDeviceSelection } from '@/lib/auth-token'
@@ -60,31 +63,53 @@ export function AppRoutes() {
   }, [client, location, navigate])
   const path = location.pathname.toLowerCase().replace(/\/+$/, '')
   const authMode = path === '/login' ? 'login' : path === '/register' ? 'register' : undefined
+  const webClient = isWebClient()
   const checkingSession = useShellStore(state => state.authStatus === 'checking')
+  const signedOut = useShellStore(state => state.explicitlySignedOut)
+  const guest = useShellStore(state => state.authStatus === 'guest')
+  const [entryKey] = useState(() => {
+    const load = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+    const enteringSite = !path && !location.search && !location.hash && navigationType === 'POP'
+    return (webClient || isWindowsDesktopApp()) && enteringSite && load?.type !== 'reload' && load?.type !== 'back_forward' ? location.key : null
+  })
+  const webEntry = entryKey !== null && entryKey === location.key
   const needsVerifiedPhone = useShellStore(state => state.authStatus === 'authenticated'
-    && (state.sessionUser?.studioPhoneVerificationRequired
-      ?? (state.sessionUser?.emailAuthEnabled === true && !state.sessionUser.phoneVerified)))
+    && requiresStudioPhone(state.sessionUser))
   const needsEmailBinding = useShellStore(state => state.authStatus === 'authenticated' && requiresLegacyEmailBinding(state.sessionUser))
   const studio = path === '/studio' || path.startsWith('/studio/')
   const studioPhoneRequired = studio && needsVerifiedPhone
-  const studioBlocked = studio && (needsVerifiedPhone || needsEmailBinding)
+  const studioBlocked = studio && needsEmailBinding
   const hasOverlay = Boolean(authMode || studioBlocked)
   useLayoutEffect(() => {
     if (!hasOverlay && path !== '/create' && !/^\/admin(?:\/|$)/.test(path)) previousPage.current = location
   }, [hasOverlay, location, path])
   const previous = previousPage.current
   const canShowPrevious = previous && !(studioBlocked && /^\/studio(?:\/|$)/i.test(previous.pathname))
-  const background = hasOverlay ? (canShowPrevious ? previous : '/') : location
+  // The session cache rotates after sign-in, taking previousPage with it. Keep
+  // Studio underneath the closing dialog until the router commits the redirect.
+  const redirectParams = authMode && viewer ? new URLSearchParams(location.search) : null
+  const returnPath = redirectParams && redirectParams.get('recovery') !== '1' ? authRedirectPath(redirectParams.get('redirect')) : ''
+  const returningToStudio = /^\/studio(?:[/?#]|$)/i.test(returnPath) && !needsEmailBinding
+    && (location.state?.resumeOwner === undefined || location.state.resumeOwner === viewer)
+  const background = hasOverlay ? (canShowPrevious ? previous : returningToStudio ? returnPath : '/') : location
   const closeOverlay = () => navigate(background, { replace: true })
 
+  if (webEntry) {
+    if (checkingSession) return null
+    if (viewer && !isMobileClientPlatform()) return <Navigate to="/studio" replace />
+    if (guest && webClient && !signedOut) return <Navigate to="/welcome" replace />
+  }
+
   return (
-    <AccountAccessGate studioPhoneRequired={studioPhoneRequired} closeStudioGate={closeOverlay}>
+    <AccountAccessGate studioPhoneRequired={studioPhoneRequired}>
       {/* Routes supplies a fixed location to preserve the page under an auth overlay, which masks the router action. */}
       <AppNavigationTypeContext.Provider value={hasOverlay ? null : navigationType}>
         <Routes location={background}>
           {appRoutes.map((route) => {
+            // Reuse the revealed boundary while a web page loads its first chunk.
+            const webPage = webClient && (route.path.startsWith('/account/') || ['/welcome', '/features', '/agent'].includes(route.path))
             const content = (
-              <Suspense key={route.path} fallback={<><span hidden data-route-loading />{route.fallback ?? defaultRouteFallback}</>}>
+              <Suspense key={webPage ? 'account-web' : route.path} fallback={<><span hidden data-route-loading />{route.fallback ?? defaultRouteFallback}</>}>
                 {route.element}
               </Suspense>
             )
@@ -107,7 +132,7 @@ export function AppRoutes() {
           })}
         </Routes>
       </AppNavigationTypeContext.Provider>
-      {authMode && !checkingSession && <AuthPage mode={authMode} onClose={closeOverlay} />}
+      {authMode && !checkingSession && <AuthPage mode={authMode} onClose={closeOverlay} hasPageBehind={Boolean(canShowPrevious)} />}
     </AccountAccessGate>
   )
 }

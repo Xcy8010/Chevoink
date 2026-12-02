@@ -38,6 +38,21 @@ function sending(overrides: Record<string, unknown> = {}) {
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+it('attaches a typed Continue receipt at the server cursor without duplicating the author turn', async () => {
+  const store = useAgentStore.getState()
+  store.beginRun('current', '写好第46章', 'session-a')
+  store.applyEvent({ type: 'run.paused', runId: 'current', seq: 9, ts: '2026-12-01T12:00:00Z', reason: 'review_receipt_pending' })
+  const { context, send } = sending({
+    sessionId: 'session-a', viewSession: { current: 'session-a' },
+    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'current', runGoalId: null, resumed: true, eventStartSeq: 9, connectionStopToken: 'owner' }),
+  })
+  await send('继续任务')
+  expect(context.connect).toHaveBeenCalledExactlyOnceWith('current', 9, 'owner')
+  expect(useAgentStore.getState().messages.filter(message => message.role === 'user').map(message => message.parts[0]))
+    .toEqual([{ type: 'text', text: '写好第46章' }])
+  expect(useOutgoingMessages.getState().items).toEqual([])
+})
+
 it('adds a question to the active run without starting a task or a second clock', async () => {
   useAgentStore.getState().beginRun('current', '写好第一章', 'session-a')
   const clocks = useOutgoingMessages.getState().requestClocks

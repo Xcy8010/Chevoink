@@ -1,6 +1,6 @@
 import type { ChatMessage, OpenAIToolDefinition } from '../ai-service.js'
 import { PERSONALIZATION_TOOL_NAMES } from './personalization-operations.js'
-import { scheduledToolHistoryIds } from './tool-turn-history.js'
+import { scheduledToolHistoryIds, toProviderMessages } from './tool-turn-history.js'
 import { AGENT_CONTEXT_TARGET_TOKENS, AGENT_CONTEXT_USABLE_TOKENS, AGENT_CONTEXT_WINDOW_TOKENS } from '../../../shared/agent-context-window.js'
 
 const IMAGE_INPUT_ESTIMATE_TOKENS = 1_024
@@ -46,6 +46,20 @@ export function estimateChatMessageTokens(message: ChatMessage): number {
 
 export function estimateChatMessagesTokens(messages: ChatMessage[]): number {
   return messages.reduce((sum, message) => sum + estimateChatMessageTokens(message), 0)
+}
+
+/** Measure the same native tool frames or readonly projections the transport sends.
+ * Image pixels use the existing estimate; a data URL is not model text. */
+export function estimateProviderMessagesTokens(messages: ChatMessage[], textOnly = false): number {
+  let mediaTokens = 0
+  // The transport may infer Responses from the selected route after admission.
+  // Budget for continuations on complete native calls; dispatch still binds them to the exact route.
+  const encoded = JSON.stringify(toProviderMessages(messages, true, textOnly), (key, value: unknown) => {
+    if (key !== 'image_url') return value
+    mediaTokens += IMAGE_INPUT_ESTIMATE_TOKENS
+    return ''
+  })
+  return estimateTextTokens(encoded) + mediaTokens
 }
 
 export function estimateToolDefinitionTokens(tools: OpenAIToolDefinition[]): number {
@@ -289,7 +303,8 @@ export function releaseSessionReadingMaterial<T extends ChatMessage>(messages: T
 /** Plan a useful reduction before replacing any live messages. */
 export function planInRunCompaction(messages: ChatMessage[], beforeTokens: number,
   budget: Pick<AgentContextBudget, 'compactAtTokens' | 'hardRequestTokens'>,
-  keepRecentToolOutputs: number, estimate: (candidate: ChatMessage[]) => number) {
+  keepRecentToolOutputs: number, estimate: (candidate: ChatMessage[]) => number,
+  readbacks?: WeakMap<ChatMessage, string>) {
   const triggerTokens = Math.min(budget.compactAtTokens, budget.hardRequestTokens)
   if (beforeTokens < triggerTokens) return null
 
@@ -322,13 +337,38 @@ export function planInRunCompaction(messages: ChatMessage[], beforeTokens: numbe
       collapsedToolRounds += secondStage.collapsedToolRounds
     }
   }
+  // A single just-completed chapter/plan read can exceed the remaining window.
+  // Keep its native call and reply paired; only substitute a verified reread pointer.
+  if (readbacks && afterTokens >= triggerTokens) {
+    const completed = new Set([
+      ...completedToolRounds(chosen, 0).flatMap(round => round.outputs),
+      ...historicalToolObservations(chosen, 0).map(item => item.output),
+    ])
+    let shortened = 0
+    const candidate = chosen.map(message => {
+      if (message.role !== 'tool' || !completed.has(message)) return message
+      const receipt = readbacks.get(message)
+      if (!receipt || receipt.length >= message.content.length) return message
+      shortened++
+      return { ...message, content: receipt }
+    })
+    if (shortened) {
+      const tokens = estimate(candidate)
+      if (tokens < afterTokens && (beforeTokens > budget.hardRequestTokens || hasProactiveCompactionGain(beforeTokens, tokens, triggerTokens))) {
+        chosen = candidate
+        afterTokens = tokens
+        compactedToolOutputs += shortened
+      }
+    }
+  }
   return chosen === messages ? null : { messages: chosen, triggerTokens, afterTokens, compactedToolOutputs, collapsedToolRounds }
 }
 
 /** Durable variant: the source frame is immutable and remains readable through
  * execution_context_read. Never substitute excerpts for original observations.
  * User/system text and assistant prose are preserved, including task decisions. */
-export function archiveEarlyToolRounds(messages: ChatMessage[], source: { revision: number; hash: string }, keepRecentToolOutputs = 8, retained?: ReadonlySet<ChatMessage>) {
+export function archiveEarlyToolRounds(messages: ChatMessage[], source: { revision: number; hash: string }, keepRecentToolOutputs = 8,
+  retained?: ReadonlySet<ChatMessage>, fits?: (items: ChatMessage[]) => boolean) {
   if (!Number.isSafeInteger(source.revision) || source.revision < 0 || !/^[a-f0-9]{64}$/.test(source.hash)) throw new Error('Invalid context archive source')
   const archived = structuredClone(messages)
   const removed = new Set<ChatMessage>()
@@ -355,5 +395,21 @@ export function archiveEarlyToolRounds(messages: ChatMessage[], source: { revisi
     archivedRounds++
   }
   // Calculate all archive pointers against the immutable source before omitting optional excerpts.
-  return { messages: archived.filter((message, index) => !removed.has(message) && (!retained || retained.has(messages[index]))), archivedRounds }
+  const kept = archived.filter((message, index) => !removed.has(message) && (!retained || retained.has(messages[index])))
+  if (fits && !fits(kept)) {
+    // Keep the last native round as a round. A large read can be paged from
+    // the immutable frame even when it alone prevents the next dispatch.
+    for (const { assistant, outputs } of completedToolRounds(kept, 0)) {
+      for (const output of outputs) {
+        const name = assistant.toolCalls!.find(call => call.id === output.toolCallId)!.name
+        if (name !== 'chapter_read' && name !== 'plan_read') continue
+        const position = { ...source, messageIndex: archived.indexOf(output) }
+        const reference = '结果已保存。按需用 execution_context_read 分页核对该回执。\n' + JSON.stringify(position)
+        if (reference.length >= output.content.length) continue
+        output.content = reference
+        archivedRounds++
+      }
+    }
+  }
+  return { messages: kept, archivedRounds }
 }

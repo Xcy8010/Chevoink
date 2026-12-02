@@ -310,8 +310,29 @@ export async function readCompletedReviewRequestRecovery(tx: Prisma.TransactionC
   for (const item of pending) {
     const calls = history.filter(row => row.type === 'tool.call' && object(row.payload).callId === item.callId)
     const results = history.filter(row => row.type === 'tool.result' && object(row.payload).callId === item.callId)
-    if (calls.length !== 1 || results.length !== 1 || !item.compilationId && item.toolName !== 'quality_analyze') continue
-    const call = calls[0], result = results[0], payload = object(result.payload), args = object(object(call.payload).args)
+    if (calls.length !== 1) continue
+    const call = calls[0], args = object(object(call.payload).args)
+    if (item.compilationId === null && item.toolName === 'continuity_validate') {
+      // This review can refer to the preceding chapter, outside the write target.
+      // Its owned original request and persisted revision bind the outcome.
+      if (object(call.payload).toolName !== item.toolName || args.chapterId !== item.chapterId || args.compilationId != null) continue
+      const chapter = await tx.chapter.findFirst({ where: { id: item.chapterId, authorId: subject.userId, ...activeChapterScope(subject.novelId) } })
+      if (!chapter || chapter.revision !== item.revision) continue
+      const rows = await tx.agentArtifact.findMany({ where: { runId: call.runId, artifactType: 'continuityReview',
+        metadata: { path: ['callId'], equals: item.callId }, createdAt: { gte: call.createdAt } }, take: 2 })
+      if (rows.length !== 1) continue
+      const row = rows[0], metadata = object(row.metadata)
+      if (metadata.requestClosed !== true || typeof metadata.contextHash !== 'string') continue
+      const { readContinuityReport, readContinuityRequestBilling } = await import('./continuity-review.js')
+      const report = readContinuityReport(metadata, chapter, metadata.contextHash)
+      if (!report?.complete || report.id !== row.id || report.taskId !== original.taskId) continue
+      const billing = await readContinuityRequestBilling(tx, subject, { runIds: ids, chapter })
+      const { reviewReceiptsKnown } = await import('./review-baseline.js')
+      if (reviewReceiptsKnown(report, billing) && matchesLiveUsage(report.usageIds.map(id => ({ id })))) completed.push(item)
+      continue
+    }
+    if (results.length !== 1) continue
+    const result = results[0], payload = object(result.payload)
     if (call.runId !== result.runId || result.seq <= call.seq || result.createdAt < call.createdAt || payload.ok !== true
       || payload.toolName !== item.toolName || object(call.payload).toolName !== item.toolName
       || args.compilationId !== undefined && args.compilationId !== item.compilationId

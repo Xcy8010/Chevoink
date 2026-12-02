@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
 import { estimateChatMessagesTokens } from '../../api/lib/agent/context-budget.js'
-import { planSemanticCompaction, restoreSemanticHistory } from '../../api/lib/agent/semantic-compaction.js'
+import { fitArchivedHistoryForDispatch, planSemanticCompaction, restoreSemanticHistory } from '../../api/lib/agent/semantic-compaction.js'
 
 const author: ChatMessage = { role: 'user', content: '六处都改，第六处只能改日期。' }
 const quote = '只改日期，动机保持原样。'
@@ -9,6 +9,19 @@ const archived: ChatMessage = { role: 'assistant', historySourceId: 'old:text', 
 const latest: ChatMessage = { role: 'assistant', content: '最新的细纲必须逐项核对。' }
 const messages = [author, archived, latest]
 const estimate = (items: ChatMessage[]) => estimateChatMessagesTokens(items) + 60_000
+
+it('allocates history after actual late overhead, preserving newer receipts that still fit', () => {
+  const older: ChatMessage = { role: 'assistant', content: '旧'.repeat(9200), historySourceId: 'first:text' }
+  const newer: ChatMessage = { role: 'user', content: '核对第45章第4版。', historySourceId: 'second:receipt' }
+  const frame = [author, older, newer, latest]
+  const final = (items: ChatMessage[]) => estimateChatMessagesTokens(items) + 6282
+  expect(estimateChatMessagesTokens(frame)).toBeLessThan(10_000)
+  expect(final(frame)).toBeGreaterThan(10_000)
+  const fit = fitArchivedHistoryForDispatch(frame, 10_000, final, 7_000)!
+  expect(fit).toEqual([author, expect.objectContaining({ content: expect.stringContaining('first') }), newer, latest])
+  expect(final(fit)).toBeLessThan(7_000)
+  expect(fitArchivedHistoryForDispatch(fit, 10_000, final)).toBeNull()
+})
 
 it('restores the vetted summary of immutable history and keeps author and latest data verbatim', () => {
   const plan = planSemanticCompaction(messages, 57_000, estimate)!

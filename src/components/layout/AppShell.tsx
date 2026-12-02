@@ -1,3 +1,4 @@
+import { isWebClient } from '@/lib/web-client'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
@@ -8,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, ChevronUp, Compass, FileText, Home, LoaderCircle, LogOut, MessageSquareMore, MoonStar, PenSquare, Settings, SunMedium, UserRound, Users, WifiOff } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ChevronUp, Compass, FileText, Home, LoaderCircle, LogOut, MessageSquareMore, MonitorSmartphone, MoonStar, PenSquare, Settings, SunMedium, UserRound, Users, WifiOff } from 'lucide-react'
 
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
@@ -29,7 +30,7 @@ import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useRevealHeader } from '@/hooks/useRevealHeader'
 import { preloadProfilePage } from '@/features/profile/load-profile-page'
 import { useShellStore } from '@/store/useShellStore'
-import { mobileNavItems, workspaceLinks } from '@/types/app'
+import { mobileNavItems, workspaceLinks, normalizeTheme, themeOptions } from '@/types/app'
 
 type AppShellProps = {
   title: string
@@ -58,11 +59,9 @@ export default function AppShell({ title, description, children }: AppShellProps
   const headerNavItems = effectiveSettings.navigation.map(item => ({href:item.url,label:item.label}))
   const quickCreateOpen = useShellStore((state) => state.quickCreateOpen)
   const closeQuickCreate = useShellStore((state) => state.closeQuickCreate)
-  const toggleTheme = useShellStore((state) => state.toggleTheme)
+  const setTheme = useShellStore((state) => state.setTheme)
   const theme = useShellStore((state) => state.theme)
   const fullscreenEnabled = useShellStore((state) => state.fullscreenEnabled)
-  const fullscreenPromptSeen = useShellStore((state) => state.fullscreenPromptSeen)
-  const chooseFullscreen = useShellStore((state) => state.chooseFullscreen)
   const authStatus = useShellStore((state) => state.authStatus)
   const sessionUser = useShellStore((state) => state.sessionUser)
   const setGuest = useShellStore((state) => state.setGuest)
@@ -272,7 +271,7 @@ export default function AppShell({ title, description, children }: AppShellProps
       return
     }
     setDesktopAccountMenuOpen(false)
-    setGuest()
+    setGuest('logout')
     navigate('/login', { replace: true })
   }
 
@@ -291,6 +290,12 @@ export default function AppShell({ title, description, children }: AppShellProps
     navigate(path)
   }
 
+  function webAccountLink(className: string) {
+    return isWebClient() && <Link to="/account/profile" className={className} onClick={closeAccountMenu}>
+      <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />我的账户
+    </Link>
+  }
+
   function renderAccountMenuActions(layout: 'popover' | 'inline') {
     const containerClass =
       layout === 'popover'
@@ -304,6 +309,7 @@ export default function AppShell({ title, description, children }: AppShellProps
 
     return (
       <div className={containerClass}>
+        {webAccountLink(actionButtonClass)}
         <button type="button" className={actionButtonClass} onClick={() => openAccountRoute('/me')}>
           <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
           个人中心
@@ -524,9 +530,13 @@ export default function AppShell({ title, description, children }: AppShellProps
         <GlobalSearchBox onOpenChange={setHeaderSearchOpen} className="site-header-search min-w-0 flex-1" />
         <div className="site-header-actions flex shrink-0 items-center gap-0.5">
           {!isStudioRoute && !isReaderRoute && <AnnouncementBell placement="site" />}
-          <Button onClick={toggleTheme} variant="ghost" className="hidden h-11 w-11 px-0 md:inline-flex" aria-label="切换主题">
-            {theme === 'light' ? <MoonStar className="h-5 w-5" /> : <SunMedium className="h-5 w-5" />}
-          </Button>
+          <label title="切换主题" className="relative hidden size-11 items-center justify-center rounded-full hover:bg-[var(--surface-muted)] focus-within:ring-2 focus-within:ring-[var(--color-brand)] md:inline-flex">
+            {theme === 'system' ? <MonitorSmartphone size={20} /> : theme === 'dark' ? <MoonStar size={20} /> : <SunMedium size={20} />}
+            <select aria-label="切换主题" className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              value={theme} onChange={event => setTheme(normalizeTheme(event.target.value))}>
+              {themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
           <NavLink to="/messages" aria-label="消息" className="hidden h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] md:flex">
             <span className="relative inline-flex">
               <MessageSquareMore className="h-5 w-5" />
@@ -660,6 +670,7 @@ export default function AppShell({ title, description, children }: AppShellProps
                           </span>
                         </div>
                         <div className="my-1 border-t border-[var(--border-subtle)]" />
+                        {webAccountLink(accountActionClass)}
                         <button type="button" className={accountActionClass} onClick={() => navigate('/me')}>
                           <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
                           个人中心
@@ -860,39 +871,6 @@ export default function AppShell({ title, description, children }: AppShellProps
 
       <QuickCreateSheet open={quickCreateOpen} onClose={closeQuickCreate} />
 
-      {/* 首次进入网站的全屏选择弹窗：默认不开启全屏，由用户自己选；选择后不再弹出，
-          「开启」按钮点击本身就是用户手势，可直接进入全屏；APP 壳内天生全屏，不弹 */}
-      {!fullscreenPromptSeen && !isNativeApp() && !isWindowsDesktopApp() ? (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-[380px] rounded-[24px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-6 shadow-xl">
-            <h3 className="text-lg font-semibold text-[var(--text-primary)]">选择浏览方式</h3>
-            <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
-              开启全屏模式可获得更沉浸的阅读体验；之后随时可在设置中更改。
-            </p>
-            <div className="mt-5 flex gap-3">
-              <Button
-                type="button"
-                variant="primary"
-                className="flex-1"
-                onClick={() => {
-                  chooseFullscreen(true)
-                  enterImmersiveFullscreen()
-                }}
-              >
-                喜欢全屏
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="flex-1"
-                onClick={() => chooseFullscreen(false)}
-              >
-                不要全屏
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }

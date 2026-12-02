@@ -54,13 +54,13 @@ export async function readVolumeCreateIntent(db: Prisma.TransactionClient, subje
 }
 
 /** Current owner/manuscript fencing and novel lock are held by the caller. */
-export async function readConfirmedVolumeTarget(db: Prisma.TransactionClient, ctx: ToolContext, args: { title: string; summary?: string; position?: number; boundary?: unknown; targetOrderIndex?: number }) {
-  const original = await readOriginalTaskRequest(db, ctx)
+export async function readConfirmedVolumeTarget(db: Prisma.TransactionClient, ctx: ToolContext, args: { title: string }, originalRequest?: Awaited<ReturnType<typeof readOriginalTaskRequest>>) {
+  const original = originalRequest ?? await readOriginalTaskRequest(db, ctx)
   const spec = taskSpecSchema.safeParse(original.spec).data, intent = spec?.scope.volumeCreateIntent
   if (!intent) return null
   const fail = () => { throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '本次只获准添加已确认的空卷；来源、卷名或原卷序不匹配，未新建、迁移或覆盖内容。') }
   if (ctx.sandboxMode === 'read_only' || ctx.inlineChild || original.parentRunId || spec?.scope.volumeCreationProtocol !== 1 || !original.prompt || !isElidedVolumeAddition(original.prompt)
-    || requestHash(original.prompt) !== intent.requestHash || args.position !== undefined || args.boundary || args.targetOrderIndex !== undefined) fail()
+    || requestHash(original.prompt) !== intent.requestHash) fail()
   const sourceRun = await db.agentRun.findFirst({ where: { id: original.sourceRunId, userId: ctx.userId, novelId: ctx.novelId }, select: { sessionId: true } })
   if (!sourceRun) return fail()
   const message = await db.agentMessage.findFirst({ where: { id: intent.sourceMessageId, sessionId: sourceRun.sessionId, role: 'assistant',
@@ -77,8 +77,8 @@ export async function readConfirmedVolumeTarget(db: Prisma.TransactionClient, ct
   return { current: null }
 }
 
-export async function createConfirmedVolume(db: Prisma.TransactionClient, ctx: ToolContext, args: { title: string; summary?: string; position?: number; boundary?: unknown; targetOrderIndex?: number }) {
-  const confirmed = await readConfirmedVolumeTarget(db, ctx, args)
+export async function createConfirmedVolume(db: Prisma.TransactionClient, ctx: ToolContext, args: { title: string; summary?: string }, originalRequest?: Awaited<ReturnType<typeof readOriginalTaskRequest>>) {
+  const confirmed = await readConfirmedVolumeTarget(db, ctx, args, originalRequest)
   if (!confirmed) return null
   return confirmed.current ?? createVolumeData(ctx.userId, ctx.novelId, { title: args.title, summary: args.summary }, db)
 }

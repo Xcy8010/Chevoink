@@ -1,3 +1,4 @@
+import { notifyAccountRequirement } from '@/app/api-client'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
 import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest, EnqueueAgentResult } from '../../../../shared/contracts/agent-queue.js'
@@ -88,6 +89,7 @@ async function requestData<T>(path: string, options?: RequestInit): Promise<T> {
           ? '服务暂时不可用，请稍后再试。'
           : '请求失败，请稍后再试。'
     const code = result && typeof result === 'object' && 'error' in result ? result.error.code : null
+    if (options?.method && options.method !== 'GET') notifyAccountRequirement(response.status, code ?? undefined)
     throw new AgentApiError(message, response.status, code)
   }
 

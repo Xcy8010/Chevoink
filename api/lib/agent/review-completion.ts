@@ -26,6 +26,9 @@ export async function generateReviewCompletion(
   } catch (error) {
     options.signal?.throwIfAborted()
     if (!(error instanceof DataAccessError) || !['AI_PROVIDER_OUTPUT_LIMIT', 'AI_PROVIDER_EMPTY_RESPONSE'].includes(error.code)) throw error
+    // Do not issue a second full continuity assessment just because the
+    // initial response exhausted its output. Its ended request remains recorded.
+    if (error.code === 'AI_PROVIDER_OUTPUT_LIMIT' && options.action === 'agent3ContinuityCritic') throw error
     if (!consumeTextRequestRecovery(error, system, content, options)) throw error
     await beforeRecovery?.()
     options.signal?.throwIfAborted()

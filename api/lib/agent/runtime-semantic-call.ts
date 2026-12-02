@@ -7,7 +7,7 @@ import { DataAccessError } from '../prisma.js'
 import { estimateChatMessagesTokens, resolveDurableInputLimit } from './context-budget.js'
 import { runtimeError, runtimeJson, runtimeJsonHash } from './runtime-common.js'
 import { modelRouteRevision } from './runtime-model-cursor.js'
-import { assertProviderBudget } from './runtime-budget.js'
+import { assertProviderBudget, readTaskBudgetInTransaction } from './runtime-budget.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { beginDurableChat } from './runtime-provider.js'
 import { assertSummarySource, SEMANTIC_ACTION, summaryOperationKey, type SummarySource } from './runtime-semantic-cursor.js'
@@ -78,9 +78,20 @@ export async function callDurableContextSummary(input: {
     return result.finishReason === 'stop' && !result.toolCalls.length ? result.content : null
   } catch (error) {
     signal.throwIfAborted()
-    // A known provider failure can lose this optional optimization. Never
-    // swallow unknown dispatch, accounting, lease, scope or receipt failures.
-    if (!(error instanceof DataAccessError) || !['AI_PROVIDER_ERROR', 'AI_PROVIDER_TIMEOUT'].includes(error.code)) throw error
+    const code = error instanceof DataAccessError ? error.code : null
+    const providerFailure = code === 'AI_PROVIDER_ERROR' || code === 'AI_PROVIDER_TIMEOUT' || code === 'AI_PROVIDER_INCOMPLETE'
+    if (code && !providerFailure && code !== 'RUNTIME_RECONCILIATION_REQUIRED') throw error
+    if (!lease.parent && price.modelTier === 'custom' && price.multiplierBps === 0) {
+      const independent = await withRunLease(lease, async tx => {
+        const op = await tx.agentOperation.findUnique({ where, select: { id: true, status: true } })
+        // A transport may throw a native error. Only the original dispatch can have recorded that interruption.
+        if (!op || !code && (replayOnly || op.status !== 'unknown')) return false
+        const budget = await readTaskBudgetInTransaction(tx, lease.taskRootId)
+        return budget.pendingOptionalSummaries.some(item => item.operationId === op.id)
+      })
+      if (independent) return null
+    }
+    if (!providerFailure) throw error
     await withRunLease(lease, async tx => {
       const op = await tx.agentOperation.findUnique({ where })
       if (!op || op.status !== 'failed') throw error

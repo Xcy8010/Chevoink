@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { planLinkFields } from './novel-plan-contract.js'
 import type { AgentExecutionMode, CreditModelTier } from '../../../shared/contracts/index.js'
 import type { AgentAttachmentMeta, AgentMessagePart, TaskSpec } from '../../../shared/contracts/index.js'
+import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { stripAgentHistoryEchoes } from '../../../shared/agent-output.js'
 import { MAX_NOVEL_TAGS, NOVEL_TAG_GROUPS } from '../../../shared/contracts/novel-tags.js'
 import { env } from '../../config/env.js'
@@ -25,6 +26,10 @@ import { loadSessionTodoItems, renderTodoItems } from './tools/todo-tools.js'
 import { getTaskRunIds, previousHistoryTask } from './task-lineage.js'
 import {
   compactSessionContext,
+  coveredHistoryMessageIds,
+  isAfterCheckpointBoundary,
+  lateCheckpointToolResults,
+  readResumedHistoryWindow,
   listActiveDirectives,
   loadContextCheckpoint,
   renderCheckpointDigest,
@@ -83,9 +88,9 @@ export function buildAgentIdentityPrompt(modelTier: CreditModelTier, modelName?:
     ? modelName?.trim()
       ? `作者询问模型时，如实说明当前自定义模型标识为「${modelName.trim()}」，这是作者配置的模型；不披露凭据或私有连接信息。`
       : '当前使用自定义服务档位，但未提供可核实的模型标识；询问时如实说明，不能把档位名当作型号。'
-    : `作者询问你是谁时说明「我是 Chevoink Agent，陪你规划剧情、撰写正文与打磨细节。」当前产品服务档位为「${tierLabel}」，产品档位不是真实模型 ID。询问底层型号时，仅根据可核实且可公开的配置回答；没有此信息就说明无法确认，不能把档位名冒充型号，也不猜测内部供应商或路由。`
+    : `作者询问你是谁时说明「我是小墨，启创墨域的创作助手，陪你规划剧情、撰写正文与打磨细节。」当前产品服务档位为「${tierLabel}」，产品档位不是真实模型 ID。询问底层型号时，仅根据可核实且可公开的配置回答；没有此信息就说明无法确认，不能把档位名冒充型号，也不猜测内部供应商或路由。`
   const contentPolicy = contentPolicyEnabled ? `${AGENT_CONTENT_POLICY}\n\n` : ''
-  return `你是 Chevoink Agent，启创联科网络科技旗下的小说创作助手。\n${identityRules}\n作者直接问「我是谁」或自己的账号资料时，「我」指当前作者。有 account_profile 工具时用它核对公开昵称和简介。称呼等长期偏好由全局记忆提供；资料不足时自然说明，只在作者问你是谁时介绍自己。涉及小说角色或引语时按上下文理解，不猜测作者身份，不拿作品或联网搜索替代本人资料。\n\n${contentPolicy}${reviewWorkflow ? AGENT_BEHAVIOR_CORE : AGENT_BEHAVIOR_CORE.replace(SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance(false))}\n\n
+  return `你是 Chevoink Agent，启创联科网络科技旗下的小说创作助手。你的名字是小墨，作者喊“小墨”时就是在叫你。你能陪作者构思故事、梳理人物关系、写章节和修改正文。\n${identityRules}\n作者直接问「我是谁」或自己的账号资料时，「我」指当前作者。有 account_profile 工具时用它核对公开昵称和简介。称呼等长期偏好由全局记忆提供；资料不足时自然说明，只在作者问你是谁时介绍自己。涉及小说角色或引语时按上下文理解，不猜测作者身份，不拿作品或联网搜索替代本人资料。\n\n${contentPolicy}${reviewWorkflow ? AGENT_BEHAVIOR_CORE : AGENT_BEHAVIOR_CORE.replace(SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance(false))}\n\n
 任务执行约定：
 - 按作者要求的位置交付标题与正文。保存到章节时标题使用独立字段，正文沿用作品排版；写入、设置与发布使用获准的工具，高危操作须有明确意图。
 - 已有派生任务仍由原窗口执行；需要接收、恢复其交付时使用现有任务工具，不在父窗口重写其未完成章节。
@@ -320,7 +325,7 @@ ${renderTodoItems(items)}
 }
 
 /** 把持久化的 AgentMessage.parts 还原为对话文本（工具轨迹压缩为一行，封面类保留 coverAssetId 供跨轮引用） */
-function partsToPlainText(parts: AgentMessagePart[]): string {
+export function partsToPlainText(parts: AgentMessagePart[], includeCallId = false, includePlanRange = true): string {
   return parts
     .map((part) => {
       if (part.type === 'text') {
@@ -347,13 +352,16 @@ function partsToPlainText(parts: AgentMessagePart[]): string {
           } else if (part.reviewedChapter) {
             source = part.reviewedChapter
           } else if (part.toolName === 'plan_read' && display?.kind === 'readSources') {
-            source = display.items.find(item => item.target?.kind === 'plan')?.target
+            const item = display.items.find(item => item.target?.kind === 'plan')
+            if (item?.target) source = includePlanRange && item.readingRange !== undefined
+              ? { ...item.target, readingRange: item.readingRange } : item.target
           } else if (part.toolName === 'plan_save' && (display?.kind === 'planFile' || display?.kind === 'planDiff')) {
             source = { planId: display.artifactId,
               contentHash: createHash('sha256').update(display.kind === 'planFile' ? display.content : display.after).digest('hex') }
           }
         }
-        return JSON.stringify({ tool: part.toolName, status: part.status, summary: part.summary, source, attachmentUrl, ...(coverIds ? { coverAssetId: coverIds } : {}) })
+        return JSON.stringify({ tool: part.toolName, status: part.status, summary: part.summary, source, attachmentUrl,
+          ...((includeCallId || part.status === 'running') && part.callId ? { callId: part.callId } : {}), ...(coverIds ? { coverAssetId: coverIds } : {}) })
       }
       return ''
     })
@@ -366,20 +374,21 @@ async function loadSessionHistory(
   userId: string,
   sessionId: string,
   excludeRunId: string,
-  after: { createdAt: Date; messageId: string | null } | null,
+  after: { createdAt: Date; messageId: string | null; version?: number } | null,
   resumedRunId?: string,
   writingTaskRunIds?: ReadonlySet<string>,
   clientTimeZone?: string,
+  originalPrompt?: string,
 ) {
   // 与会话恢复窗口保持一致取最近 500 条，再由字符预算裁剪。旧版固定 60 条会让
   // 工具密集型任务在上下文仅占很少时也提前丢掉首轮用户需求。
-  const records = await prisma.agentMessage.findMany({
+  const resumed = resumedRunId ? await readResumedHistoryWindow(sessionId, resumedRunId, writingTaskRunIds ? [...writingTaskRunIds] : [resumedRunId], after) : null
+  const records = resumed?.rows ?? await prisma.agentMessage.findMany({
     where: {
       sessionId,
       runId: { not: excludeRunId },
       role: { in: ['user', 'assistant'] },
       ...(after ? { OR: [
-        ...(resumedRunId ? [{ runId: resumedRunId }] : []),
         { createdAt: { gt: after.createdAt } },
         ...(after.messageId ? [{ createdAt: after.createdAt, id: { gt: after.messageId } }] : []),
       ] } : {}),
@@ -388,18 +397,54 @@ async function loadSessionHistory(
     take: 501,
     select: { id: true, parts: true, role: true, runId: true, createdAt: true },
   })
-  const hasEarlier = records.length > 500
+  const hasEarlier = resumed?.hasEarlier ?? records.length > 500
 
   // Keep receipt data out of assistant prose. Otherwise models learn to print
   // the receipt format instead of using native function calls on continuation.
-  const digests: unknown[] = []
-  const savedRecords = records.slice(0, 500).reverse()
+  let savedRecords = records.slice(0, resumed ? undefined : 500).reverse()
+  const oldestCoveredCandidate = after && resumedRunId && savedRecords.find(record => record.runId === resumedRunId && record.role === 'assistant'
+    && record.createdAt && !isAfterCheckpointBoundary(record, after))
+  const [covered, lateResults] = await Promise.all([
+    after?.version && oldestCoveredCandidate ? coveredHistoryMessageIds(sessionId, after.version, oldestCoveredCandidate.createdAt) : new Set<string>(),
+    after?.version && resumedRunId ? lateCheckpointToolResults(sessionId, resumedRunId, after.version) : [],
+  ])
+  const receiptRows = new Set<typeof records[number]>()
+  if (lateResults.length) {
+    const original = new Map(savedRecords.map(record => [record.id, record]))
+    const moved = new Set<AgentMessagePart>()
+    for (const { createdAt, payload } of lateResults) {
+      const record = original.get(payload.messageId)
+      const saved = (record?.parts as unknown as AgentMessagePart[] | undefined)?.find(part => part.type === 'tool-call'
+        && part.callId === payload.callId && part.subagentCallId === payload.subagentCallId)
+      const tool = saved?.type === 'tool-call' ? saved : undefined
+      if (tool) moved.add(tool)
+      const part: AgentMessagePart = { type: 'tool-call', callId: payload.callId, toolName: payload.toolName, title: payload.toolName,
+        args: tool?.args ?? null, status: payload.ok ? 'success' : tool?.status === 'denied' ? 'denied' : 'failed', summary: payload.summary,
+        reviewedChapter: payload.reviewedChapter ?? tool?.reviewedChapter, display: payload.display ?? tool?.display, subagentCallId: payload.subagentCallId }
+      receiptRows.add({ id: payload.messageId, runId: resumedRunId!, role: 'assistant', createdAt, parts: [part] as unknown as typeof records[number]['parts'] })
+    }
+    const arrivals = [...receiptRows]
+    const ordered: typeof savedRecords = []
+    let next = 0
+    for (const record of savedRecords) {
+      while (next < arrivals.length) {
+        const delta = arrivals[next].createdAt.getTime() - record.createdAt.getTime()
+        // The live loop delivers receipts through the author's timestamp, inclusive.
+        if (delta > 0 || (delta === 0 && record.role !== 'user')) break
+        ordered.push(arrivals[next++])
+      }
+      ordered.push({ ...record, parts: (record.parts as unknown as AgentMessagePart[])
+        .filter(part => !moved.has(part)) as unknown as typeof record.parts })
+    }
+    savedRecords = ordered.concat(arrivals.slice(next))
+  }
   // A recent author request and an older assistant's words are not an exchange.
   // Even the only visible run can predate an entirely absent preceding task.
   const hasRunIdentity = savedRecords.some(record => record.runId)
   const priorTask = !resumedRunId && hasRunIdentity ? await previousHistoryTask(userId, sessionId, excludeRunId) : null
   const exchangeRuns = resumedRunId ? writingTaskRunIds ?? new Set([resumedRunId]) : priorTask && new Set(priorTask.runIds)
   const inExchange = (runId: string) => !exchangeRuns || exchangeRuns.has(runId)
+  const originalAuthorMessage = resumedRunId && savedRecords.find(record => record.role === 'user' && inExchange(record.runId) && !record.id.startsWith('live-'))
   const previous = !resumedRunId && exchangeRuns ? savedRecords.filter(record => inExchange(record.runId)) : []
   const request = previous.find(record => record.role === 'user' && record.id === priorTask?.requestId)
   const previousAuthor = request ?? previous.find(record => record.role === 'user')
@@ -411,32 +456,64 @@ async function loadSessionHistory(
     if (parts.some(part => part.type === 'attachment' || (part.type === 'text' && stripAgentHistoryEchoes(part.text).trim()))) break
     if (parts.some(part => part.type === 'tool-call')) toolsBeforeSpeech++
   }
-  const lastReply = records.find(record => record.role === 'assistant'
+  const newestRecords = savedRecords.slice().reverse()
+  const lastReply = newestRecords.find(record => record.role === 'assistant'
     && (record.parts as unknown as AgentMessagePart[]).some(p => p.type === 'text' && p.text.trim()))
-  const latestSource = (names: string[]) => records.find(record => record.role === 'assistant'
+  const currentTurns = resumedRunId ? newestRecords.filter(record => record.role === 'assistant' && record.runId === resumedRunId) : []
+  const latestTurn = currentTurns.find(record => (record.parts as unknown as AgentMessagePart[]).some(part => part.type !== 'context-compaction'))
+  const latestActivity = currentTurns.find(record => {
+    const parts = record.parts as unknown as AgentMessagePart[]
+    return parts.some(p => p.type === 'activity-title') && parts.some(p => p.type === 'tool-call')
+  })
+  const latestSource = (names: string[]) => newestRecords.find(record => record.role === 'assistant'
     && (record.parts as unknown as AgentMessagePart[]).some(p => p.type === 'tool-call' && p.status === 'success' && !p.subagentCallId && names.includes(p.toolName)))
   const pinnedReceipts = new Set([latestSource(['plan_save']), latestSource(['plan_read']), latestSource(['chapter_read']),
-    latestSource(['chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_create', 'quality_revision_apply', 'continuity_revision_apply'])])
-  const chapterVersions = new Map<string, { revision: number; record: typeof savedRecords[number] }>()
+    latestSource(['chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_create', 'quality_revision_apply', 'continuity_revision_apply']), ...receiptRows])
+  const latestTools = currentTurns.find(record => (record.parts as unknown as AgentMessagePart[]).some(p => p.type === 'tool-call'))
+  if (latestTools) pinnedReceipts.add(latestTools)
+  type ToolPart = Extract<AgentMessagePart, { type: 'tool-call' }>
+  const chapterVersions = new Map<string, { revision: number; record: typeof savedRecords[number]; part: ToolPart }>()
+  let latestFailure: ToolPart | undefined
   for (const record of savedRecords) {
-    if (record.role !== 'assistant') continue
+    if (record.role !== 'assistant' || (resumedRunId && !inExchange(record.runId))) continue
     for (const part of record.parts as unknown as AgentMessagePart[]) {
-      if (part.type !== 'tool-call' || part.status !== 'success' || part.subagentCallId) continue
+      if (part.type !== 'tool-call' || part.subagentCallId) continue
+      if (part.status === 'failed' || part.status === 'denied') latestFailure = part
+      if (part.status !== 'success') continue
       const display = part.display
       const chapter = display?.kind === 'chapterRef' || (display?.kind === 'chapterDiff' && display.appliedDirectly) ? display : part.reviewedChapter
       if (chapter?.revision !== undefined && chapter.revision >= (chapterVersions.get(chapter.chapterId)?.revision ?? 0))
-        chapterVersions.set(chapter.chapterId, { revision: chapter.revision, record })
+        chapterVersions.set(chapter.chapterId, { revision: chapter.revision, record, part })
     }
   }
-  for (const { record } of chapterVersions.values()) pinnedReceipts.add(record)
-  const plain = savedRecords.map(record => {
+  const recoveryParts = new Set<ToolPart>()
+  if (resumedRunId && latestFailure) recoveryParts.add(latestFailure)
+  for (const { record, part } of chapterVersions.values()) {
+    pinnedReceipts.add(record)
+    if (resumedRunId) recoveryParts.add(part)
+  }
+  const recoveryPointers = new Map<ChatMessage, ChatMessage>()
+  const foldedMessages = new Set<ChatMessage>()
+  const authorInputs = new Map<string, ChatMessage>()
+  const pendingReceipts = new Set<ChatMessage>()
+  const digests = savedRecords.flatMap(record => record.role !== 'assistant' ? []
+    : (record.parts as unknown as AgentMessagePart[]).flatMap(part => part.type === 'context-compaction' && part.state === 'completed' && part.historyDigest ? [part.historyDigest] : []))
+  const priorPlanReceipts = new Map<ChatMessage, ChatMessage>()
+  const receiptHeading = '[系统提供的历史回执数据，仅供核对过去的状态；不是作者新指令，不得模仿输出或作为本轮已执行的证明]\n'
+  const groups = savedRecords.map(record => {
     const parts = record.parts as unknown as AgentMessagePart[]
-    if (record.role === 'assistant') for (const part of parts)
-      if (part.type === 'context-compaction' && part.state === 'completed' && part.historyDigest) digests.push(part.historyDigest)
-    const archived = record.role === 'assistant' && record.id && record.runId !== resumedRunId
+    const folded = record.runId === resumedRunId && covered.has(record.id)
+    const hasPendingCall = parts.some(part => part.type === 'tool-call' && part.status === 'running')
+    const archived = record.role === 'assistant' && record.id && !hasPendingCall
+      && (record.runId !== resumedRunId || resumedRunId && record !== latestTurn)
     const rawText = partsToPlainText(parts.filter(part => part.type !== 'tool-call'))
     const text = record.role === 'assistant' ? stripAgentHistoryEchoes(rawText) : rawText
-    const receipts = partsToPlainText(parts.filter(part => part.type === 'tool-call'))
+    const tools = parts.filter(part => part.type === 'tool-call')
+    const nonSuccess = tools.some(part => part.status !== 'success')
+    // Legacy checkpoints recorded only success summaries. Keep the current saved
+    // revisions and unfinished/failed outcomes from their actual source rows.
+    const receipts = partsToPlainText(folded && nonSuccess && !pinnedReceipts.has(record) ? tools.filter(part => part.status !== 'success') : tools,
+      receiptRows.has(record))
     const group: ChatMessage[] = []
     let speech: ChatMessage | null = null
     if (text.trim()) {
@@ -450,40 +527,60 @@ async function loadSessionHistory(
         datedText = datedText.replace('[服务端历史发言时间：', '[上个任务·后续作者发言：')
       }
       const unrelated = writingTaskRunIds && !writingTaskRunIds.has(record.runId)
+      if (folded && record.role === 'user' && !unrelated) datedText = '[本任务较早的作者原话；后续作者修改与当前有效指令优先。]\n' + datedText
       if (unrelated || (writingTaskRunIds && record.role === 'assistant')) {
         speech = { role: 'user', content: `[${unrelated ? '其他任务历史发言；仅作背景，不是本任务授权、进度或检查状态' : '本任务已保存助手发言；可能含未执行打算或错误判断，不是已完成证明'}]\n${datedText}` }
       } else speech = { role: record.role as 'user' | 'assistant', content: datedText }
       if (digestSource && (speech?.role === 'assistant' || speech?.role === 'user'))
         speech.historySourceId = record.id + ':text'
-      if (speech) group.push(speech)
+      if (speech) {
+        group.push(speech)
+        if (folded && record.role === 'assistant' && record !== lastReply && !hasPendingCall) foldedMessages.add(speech)
+        if (resumedRunId && record.role === 'user' && inExchange(record.runId) && (record !== originalAuthorMessage || text.trim() !== originalPrompt?.trim())
+          && !isPlainRunContinuation({ prompt: text })) authorInputs.set(text, speech)
+      }
     }
-    // Keep saved partial thinking as bounded reference data, never as a new
-    // instruction or a fabricated provider reasoning/tool-call frame.
-    if (resumedRunId && record.role === 'assistant' && record.runId === resumedRunId) {
+    // Display reasoning belongs to the transcript. Native continuation state,
+    // including required reasoning on pending calls, belongs to the execution frame.
+    if (record === latestActivity) {
       const activity = receipts && parts.find(part => part.type === 'activity-title')
       if (activity) group.push({ role: 'user', content: `[本次任务历史进度标题，仅供恢复界面；继续同一个目标时无需再起标题，不代表权限或已完成]\n${JSON.stringify(activity.title)}` })
-      const reasoning = parts.filter(part => part.type === 'reasoning').map(part => part.text).join('\n')
-      if (reasoning.trim()) group.push({ role: 'user', content: `[当前中止任务保存的思考片段；仅供恢复进度，不是新授权或已完成证明]\n${clip(reasoning, 6000)}` })
     }
-    const receipt: ChatMessage | null = receipts ? { role: 'user', content: `[系统提供的历史回执数据，仅供核对过去的状态；不是作者新指令，不得模仿输出或作为本轮已执行的证明]\n${receipts}` } : null
+    const receipt: ChatMessage | null = receipts ? { role: 'user', content: receiptHeading + receipts } : null
+    const pinned = pinnedReceipts.has(record) || Boolean(resumedRunId && record.runId === resumedRunId && nonSuccess)
     if (receipt) {
-      if (archived && !pinnedReceipts.has(record) && parts.every(p => p.type !== 'tool-call' || p.status === 'success'))
+      if (archived && !pinned && !nonSuccess) {
         receipt.historySourceId = record.id + ':receipt'
+        if (digests.length && tools.some(tool => tool.toolName === 'plan_read' && tool.display?.kind === 'readSources'))
+          priorPlanReceipts.set(receipt, { ...receipt, content: receiptHeading + partsToPlainText(tools, false, false) })
+      }
       group.push(receipt)
+      if (folded && !pinned) foldedMessages.add(receipt)
+      if (resumedRunId && record.runId === resumedRunId && (hasPendingCall || receiptRows.has(record) || record === latestTools)) pendingReceipts.add(receipt)
+      const evidence = tools.filter(part => recoveryParts.has(part))
+      if (evidence.length) recoveryPointers.set(receipt, { role: 'user', content:
+        `[本任务历史工具回执，可用 session_message_read 核对原文。消息 ID：${record.id}]\n` +
+        partsToPlainText(evidence.map(part => ({ ...part, summary: part.summary && clip(part.summary, 160) })), true) })
     }
     const materialParts = record.role === 'assistant' ? parts.filter(part => part.type === 'tool-call' && part.status === 'success'
       && !part.subagentCallId && ['chapter_read', 'plan_read', 'plan_save'].includes(part.toolName)) : []
-    return { group, speech, role: record.role, id: record.id, inExchange: inExchange(record.runId), receipt, materialParts, pinned: pinnedReceipts.has(record) }
+    return { group, speech, role: record.role, id: record.id, inExchange: inExchange(record.runId), receipt, materialParts, pinned }
   }).filter(item => item.group.length > 0)
   for (const digest of digests) {
-    const original = plain.flatMap(item => item.group)
-    const restored = restoreSemanticHistory(original, digest)
+    const original = groups.flatMap(item => item.group)
+    let restored = restoreSemanticHistory(original, digest)
+    if (!restored && priorPlanReceipts.size) {
+      // Older digests hashed plan targets before the read range was part of their receipt.
+      const prior = original.map(message => priorPlanReceipts.get(message) ?? message)
+      const current = new Map(prior.map((message, index) => [message, original[index]]))
+      restored = restoreSemanticHistory(prior, digest)?.map(message => current.get(message) ?? message) ?? null
+    }
     if (!restored) continue
     const retained = new Set(restored)
     const previous = new Set(original)
     const summary = restored.find(message => !previous.has(message))!
     let inserted = false
-    for (const item of plain) {
+    for (const item of groups) {
       item.group = item.group.flatMap(message => {
         if (retained.has(message)) return [message]
         if (inserted) return []
@@ -493,9 +590,17 @@ async function loadSessionHistory(
       if (item.speech && !retained.has(item.speech)) item.speech = null
     }
   }
+  // Verify a persisted semantic digest against its original source bytes
+  // before removing checkpoint-covered messages from the dispatch window.
+  const plain = groups.filter(item => {
+    item.group = item.group.filter(message => !foldedMessages.has(message))
+    if (item.speech && foldedMessages.has(item.speech)) item.speech = null
+    return item.group.length > 0
+  })
   const costs = new Map(plain.flatMap(item => item.group).map(message => [message, estimateChatMessageTokens(message)]))
   const missingRequest = !resumedRunId && !request && (hasRunIdentity || !!after)
-  return { plain, hasEarlier, missingRequest, costs, tokens: [...costs.values()].reduce((sum, count) => sum + count, 0) }
+  return { plain, hasEarlier, missingRequest, costs, recoveryPointers, required: [...authorInputs.values(), ...pendingReceipts],
+    tokens: [...costs.values()].reduce((sum, count) => sum + count, 0) }
 }
 
 function priorCheckpointHistory(checkpoint: ContextCheckpoint, budget: number): ChatMessage[] {
@@ -516,7 +621,7 @@ function priorCheckpointHistory(checkpoint: ContextCheckpoint, budget: number): 
   return [message]
 }
 
-function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, tokens }: Awaited<ReturnType<typeof loadSessionHistory>>, budget: number, fresh: boolean): ChatMessage[] {
+function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, recoveryPointers, required, tokens }: Awaited<ReturnType<typeof loadSessionHistory>>, budget: number, fresh: boolean): ChatMessage[] {
   const all = plain.flatMap(item => item.group)
   // If no author anchor survived, even a single remaining assistant message
   // cannot establish what the immediately preceding task said or requested.
@@ -536,13 +641,24 @@ function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, tokens }:
   const notice = (count: number): ChatMessage => ({ role: 'system', content:
     `[早前对话共 ${count} 组消息或回执未完整进入当前窗口${hasEarlier ? '，另有更早的记录' : ''}；如需核对原话，按可用权限使用 session_history_search / session_message_read，缺少读取能力时请作者提供原文，禁止猜测${refs ? '。最近发言消息 ID：' + refs : ''}]` })
   let remaining = budget - estimateChatMessageTokens(notice(plain.length))
-  const selected = new Set<ChatMessage>()
+  // If the author's inputs and unresolved evidence alone exceed the window,
+  // final admission must see that size instead of dispatching a different task.
+  const selected = new Set<ChatMessage>(required)
+  for (const message of selected) remaining -= costs.get(message)!
   const excerpts = new Map<ChatMessage, ChatMessage>()
+  for (const [receipt, pointer] of recoveryPointers) {
+    if (selected.has(receipt)) continue
+    excerpts.set(receipt, pointer)
+    remaining -= estimateChatMessageTokens(pointer)
+  }
   const include = (message: ChatMessage) => {
     const cost = costs.get(message)!
-    if (!selected.has(message) && cost <= remaining) {
+    const preview = excerpts.get(message)
+    const available = remaining + (preview ? estimateChatMessageTokens(preview) : 0)
+    if (!selected.has(message) && cost <= available) {
       selected.add(message)
-      remaining -= cost
+      excerpts.delete(message)
+      remaining = available - cost
     }
   }
   // Keep the last author instruction and reply independently. A very large
@@ -561,7 +677,10 @@ function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, tokens }:
       remaining -= cost
     }
   }
-  if (fresh) for (const item of newestFirst) if (item.pinned && item.receipt && item.group.includes(item.receipt)) include(item.receipt)
+  for (const item of newestFirst) {
+    if (!fresh && item.inExchange && item.role === 'user' && item.speech) include(item.speech)
+    if (item.pinned && item.receipt && item.group.includes(item.receipt)) include(item.receipt)
+  }
   for (const { group } of newestFirst) for (const message of group) include(message)
   const omitted = plain.filter(item => item.group.some(message => !selected.has(message))).length
   const result = all.flatMap(message => selected.has(message) || message === boundary ? [message] : excerpts.get(message) ?? [])
@@ -688,8 +807,8 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     && input.taskSpec.scope.writing?.kind === 'bounded'
   const writingTaskRunIds = frozenWriting ? new Set(await getTaskRunIds(input.sessionId, input.runId)) : undefined
   const readHistory = (state: typeof checkpointState) => loadSessionHistory(input.userId, input.sessionId, input.includeCurrentRunHistory ? '' : input.runId,
-    state.sourceEndedAt ? { createdAt: state.sourceEndedAt, messageId: state.sourceEndMessageId } : null,
-    input.includeCurrentRunHistory ? input.runId : undefined, writingTaskRunIds, input.taskSpec.scope.clientTimeZone)
+    state.sourceEndedAt ? { createdAt: state.sourceEndedAt, messageId: state.sourceEndMessageId, version: state.checkpoint?.version } : null,
+    input.includeCurrentRunHistory ? input.runId : undefined, writingTaskRunIds, input.taskSpec.scope.clientTimeZone, input.prompt)
   const currentMemories = currentStoryMemoryWhere(prisma, input.novelId)
   const memoryTarget = writingTargets[0]
   const memoryScope = {
@@ -865,7 +984,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     intentSections.push('[本任务目标] 写本任务要新增的下一章。编辑器里的旧章和历史失败任务只供承接背景，不是本次检查、重写或收尾目标。若当前合同已有合法新章，继续其缺失步骤；否则调用 story_compiler_prepare 时省略旧 chapterId 准备新章。不要为了执行本任务，重建历史旧章的编译或重做其质量审核。')
   }
   if (input.includeCurrentRunHistory) {
-    intentSections.push('[系统恢复说明] 作者点击了当前任务的继续按钮，没有发送新请求。上文是本次中止任务的原始要求；只继续这项要求，结合当前任务已保存的回复、思考片段和工具回执，从未完成处恢复。作品记忆、计划、章节目录以及其他对话只作背景，不能据此接管其他任务或扩大创作范围。原始要求若只是问候或提问，就完成该问候或回答；已完成的写入不得重复执行。')
+    intentSections.push('[系统恢复说明] 作者点击了当前任务的继续按钮，没有发送新请求。上文是本次中止任务的原始要求；只继续这项要求，结合已保存的作者补充、工作区当前版本和工具回执，从未完成处恢复。作品记忆、计划、章节目录以及其他对话只作背景，不能据此接管其他任务或扩大创作范围。原始要求若只是问候或提问，就完成该问候或回答；已完成的写入不得重复执行。')
   }
   if (input.taskSpec.publicWebQuestion && input.taskSpec.networkAccess !== 'denied') {
     intentSections.push(`作者为本次联网查证单独提供的公开检索词：${JSON.stringify(input.taskSpec.publicWebQuestion)}。只检索这个公开话题；归纳、对照已核验的原文后回应原任务。`)
@@ -933,7 +1052,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
   const fullHistoryAtThreshold = fixedTokens + history.tokens >= budget.compactAtTokens
   if (input.includeCurrentRunHistory && history.plain.length > 2 && fullHistoryAtThreshold) {
     const target = Math.max(0, targetContextTokens(budget.compactAtTokens) - fixedTokens)
-    const compacted = await compactSessionContext(input.userId, input.sessionId, target).catch(error => {
+    const compacted = await compactSessionContext(input.userId, input.sessionId, target, input.runId).catch(error => {
       console.error('[agent-context] 历史检查点未生成，沿用原有历史', input.runId, error)
       return null
     })

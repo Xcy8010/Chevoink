@@ -117,7 +117,8 @@ import { AgentProcessRegion } from './AgentProcessRegion'
 import { useMessageBlockExpansion } from './use-message-block-expansion'
 import { AgentPermissionCard } from './AgentPermissionCard'
 import { AgentQuestionCard } from './AgentQuestionCard'
-import AgentEmptyWelcome from './AgentEmptyWelcome'
+import AgentEmptyWelcome, { AgentWelcomeSuggestions, AgentWelcomeTitle } from './AgentEmptyWelcome'
+import './agent-welcome-layout.css'
 import ChevoinkAgentMark from './ChevoinkAgentMark'
 
 function historyRevisionKey(sessionId: string, head: Pick<import('../../../../../shared/contracts/agent-queue.js').AgentQueueSnapshot, 'latestRunId' | 'latestRunStatus' | 'historyRevision'>) {
@@ -1345,6 +1346,17 @@ export function AgentPanel({
           }
         }
         if (!result) { useOutgoingMessages.getState().remove(outgoingId); return }
+        if (result.resumed) {
+          useOutgoingMessages.getState().remove(outgoingId)
+          const observed = useAgentStore.getState()
+          if (viewSession.current === ensuredSessionId && (observed.runId === previousRunId || observed.runId === result.runId)) {
+            if (observed.runId !== result.runId || !isRunActive(observed.phase)) {
+              observed.resumeRun(result.runId, ensuredSessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
+            }
+            connect(result.runId, Math.max(result.eventStartSeq ?? 0, useAgentStore.getState().lastSeq), result.connectionStopToken)
+          }
+          return
+        }
         useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId, runId: result.runId, status: 'sent' })
         if (viewSession.current !== sessionId && viewSession.current !== ensuredSessionId) return
         if (viewScope.current !== voiceScopeKey && viewSession.current !== ensuredSessionId) return
@@ -1699,6 +1711,10 @@ export function AgentPanel({
   })
   const showReturnOrb = away && !workConversation.collapsed && Boolean(sessionId && storeLoadedSessionId === sessionId && active && runId)
 
+  const emptyTask = !conversationReady && !conversationLoading && !readNotice && !workConversation.collapsed && !active && !stoppedMessage
+  const centeredWelcome = emptyTask && !mobileIntegratedHeader
+  const welcomeSeed = emptyStateSeed ?? sessionId ?? novelId
+
   function openAgentOperations() {
     setTaskMenuOpen(false)
     setHistoryOpen(false)
@@ -1894,7 +1910,7 @@ export function AgentPanel({
       </div> : null}
 
       {/* 消息流 */}
-      <div data-agent-body className={cn('agent-conversation-body relative', mobileIntegratedHeader && '[--agent-composer-gap:calc(16px+var(--bottom-bar-inset))]')}>
+      <div data-agent-body data-desktop={!mobileIntegratedHeader || undefined} data-centered-welcome={centeredWelcome || undefined} className={cn('agent-conversation-body relative', mobileIntegratedHeader && '[--agent-composer-gap:calc(16px+var(--bottom-bar-inset))]')}>
       {readNotice && <div role="status" className="absolute inset-x-0 top-2 z-10 mx-auto flex w-fit max-w-full items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--app-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
         <span>{readNotice.message}</span>
         <button type="button" onClick={readNotice.retry} className="shrink-0 underline underline-offset-2">重试</button>
@@ -2082,12 +2098,12 @@ export function AgentPanel({
               <AgentPermissionCard approval={pendingApproval} onResolve={handleResolveApproval} />
             ) : null}
           </div>
-        ) : historyReadNotice ? null : (
+        ) : !emptyTask || !mobileIntegratedHeader ? null : (
           <AgentEmptyWelcome
             mobile={mobileIntegratedHeader}
             novelName={novelName}
             initializingNovel={initializingNovel}
-            seed={emptyStateSeed ?? sessionId ?? novelId}
+            seed={welcomeSeed}
             showSuggestions={showEmptySuggestions}
           />
         )}
@@ -2155,6 +2171,7 @@ export function AgentPanel({
       ) : null}
       {workConversation.collapsed ? <WorkConversationRestore onExpand={workConversation.expand} recentMessage={recentConversationText} /> : null}
       <div data-agent-composer className="px-4 pb-[var(--agent-composer-gap,16px)]">
+      {centeredWelcome && <AgentWelcomeTitle novelName={novelName} initializingNovel={initializingNovel} />}
       <AgentCreditLimitCard open={quotaDialogOpen} summary={creditSummaryQuery.data} referral={referralQuery.data}
         onInvite={() => void openInviteDialog()} onUnavailable={() => toast.info('套餐计划暂未开放，敬请期待！')} />
       {sessionId ? <AgentQueueTray key={sessionId} items={queueQuery.data?.items ?? []} onAction={async (item, action, prompt) => {
@@ -2182,6 +2199,8 @@ export function AgentPanel({
             onAnswer={handleResolveQuestion} />
         ) : null}
         <AgentComposer
+          welcome={emptyTask}
+          centered={centeredWelcome}
           novelId={novelId}
           voiceScopeKey={voiceScopeKey}
           voiceDisabled={voiceDisabled || sessionResolving}
@@ -2226,6 +2245,7 @@ export function AgentPanel({
           onGoalSubmit={handleGoalSubmit}
           onGoalCommand={handleGoalCommand}
         />
+        {centeredWelcome && showEmptySuggestions && <AgentWelcomeSuggestions seed={welcomeSeed} initializingNovel={initializingNovel} />}
       </div>
       </div>
       </div>

@@ -8,6 +8,8 @@ import type { Prisma } from '@prisma/client'
 import { readSemanticStructureHash } from '../semantic-progress.js'
 import type { ToolContext } from './types.js'
 import { z } from 'zod'
+import { taskSpecSchema } from '../../../../shared/contracts/index.js'
+import { readOriginalTaskRequest } from '../original-request.js'
 
 import { activeChapterScope } from '../../data/internal.js'
 import { DataAccessError } from '../../prisma.js'
@@ -79,13 +81,13 @@ export const volumeListTool = defineTool({
 export const volumeCreateTool = defineTool({
   name: 'volume_create',
   title: '新建卷',
-  description: '为当前作品新建一卷，title为卷名，summary可选；position可指定插入位置，省略时添加到末尾。返回真实volumeId，可在后续章节工具中使用。根据作者请求和已读目录决定卷名、位置及内容，不需要先完成正文编译或检查报告。',
+  description: '新建一卷。作者已明确指定新卷时只需 title。默认追加到末尾，明确要求插入时才传 position。由你判断何时分卷时提供 summary 和 boundary。返回 volumeId。',
   parameters: z.object({
     title: z.string().min(1).max(128),
     summary: z.string().optional(),
     position: z.number().int().positive().optional(),
     targetOrderIndex: z.number().int().positive().optional(),
-    boundary: writingVolumeBoundarySchema.optional(),
+    boundary: writingVolumeBoundarySchema.extend({ quote: z.string() }).partial({ previousChapterId: true, previousRevision: true }).optional(),
   }),
   permission: { ...STRUCTURE_PERMISSION, plan: 'allow' },
   readOnly: false,
@@ -99,26 +101,26 @@ export const volumeCreateTool = defineTool({
       const effective = volumeCreateTool.parameters.parse(normalize(args))
       return executeDurableCreate(captured, effective, normalize, tx => volumeCreateTool.execute({ ...captured, durableCreate: undefined, transaction: tx }, effective), 'volume_create')
     }
-    const tailCreate = async (tx: Prisma.TransactionClient) => {
-      await assertAgentManuscriptCurrent(tx, ctx)
-      const beforeHash = await readSemanticStructureHash(tx, ctx.novelId)
-      if (args.position !== undefined || !args.summary?.trim() || !args.boundary || args.targetOrderIndex === undefined) throw new DataAccessError(400, 'INVALID_ARGUMENTS', '新尾卷需要原目标章节序号、简介及已准备的收束证据，不能指定其他插入位置。')
-      const value = await createWritingTailVolume(tx, ctx, args.targetOrderIndex, { title: args.title, summary: args.summary, boundary: args.boundary })
-      return { value, semanticTransition: { targetId: ctx.novelId, beforeHash, afterHash: await readSemanticStructureHash(tx, ctx.novelId) } }
-    }
-    const ordinaryCreate = async (tx: Prisma.TransactionClient) => {
+    const create = async (tx: Prisma.TransactionClient) => {
       ctx.signal.throwIfAborted()
       await assertAgentManuscriptCurrent(tx, ctx)
       const beforeHash = await readSemanticStructureHash(tx, ctx.novelId)
-      const confirmed = await createConfirmedVolume(tx, ctx, args)
-      if (!confirmed) await assertWritingStructureAuthority(tx, ctx)
-      const value = confirmed ?? await createVolumeData(ctx.userId, ctx.novelId, args, tx)
+      const original = await readOriginalTaskRequest(tx, ctx)
+      const spec = taskSpecSchema.safeParse(original.spec).data
+      const asksForTail = Boolean(spec?.scope.writing?.tailVolume) || args.boundary !== undefined || args.targetOrderIndex !== undefined
+      const ordinary = spec?.scope.volumeCreateIntent || spec?.intent === 'structure' && spec.scope.authorEffects?.structure && !spec.scope.writing?.tailVolume
+      let value
+      if (asksForTail && !ordinary) {
+        value = await createWritingTailVolume(tx, ctx, undefined, args)
+      } else {
+        const confirmed = await createConfirmedVolume(tx, ctx, args, original)
+        if (!confirmed) await assertWritingStructureAuthority(tx, ctx)
+        value = confirmed ?? await createVolumeData(ctx.userId, ctx.novelId, args, tx)
+      }
       ctx.signal.throwIfAborted()
       return { value, semanticTransition: { targetId: ctx.novelId, beforeHash, afterHash: await readSemanticStructureHash(tx, ctx.novelId) } }
     }
-    const { value: volume, semanticTransition } = args.boundary || args.targetOrderIndex !== undefined
-      ? ctx.transaction ? await tailCreate(ctx.transaction) : await prisma.$transaction(tailCreate)
-      : ctx.transaction ? await ordinaryCreate(ctx.transaction) : await prisma.$transaction(ordinaryCreate)
+    const { value: volume, semanticTransition } = ctx.transaction ? await create(ctx.transaction) : await prisma.$transaction(create)
     return {
       output: `${semanticTransition.beforeHash === semanticTransition.afterHash ? '已存在，复用' : '已创建'}第 ${volume.orderIndex} 卷《${volume.title}》，volumeId=${volume.id}。`,
       summary: `${semanticTransition.beforeHash === semanticTransition.afterHash ? '复用' : '新建'}卷《${volume.title}》`,

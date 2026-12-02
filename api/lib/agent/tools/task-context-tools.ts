@@ -89,7 +89,10 @@ export const executionContextReadTool = defineTool({
       if (message.role === 'assistant' && message.toolCalls?.some(call => PERSONALIZATION_TOOL_NAMES.has(call.name)) && !await canReadPersonalization())
         return { output: '当前版本未开放个性化记录。', outcome: 'failed' }
       const visibleMessage = { ...message }
-      if (visibleMessage.role === 'assistant') delete visibleMessage.responsesContinuation
+      if (visibleMessage.role === 'assistant') {
+        delete visibleMessage.reasoning
+        delete visibleMessage.responsesContinuation
+      }
       const raw = JSON.stringify(visibleMessage)
       if (args.offset > raw.length) return { output: '读取位置超过原文长度。', outcome: 'failed' }
       const end = Math.min(raw.length, args.offset + args.limit)

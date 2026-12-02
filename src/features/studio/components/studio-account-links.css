@@ -1,0 +1,20 @@
+.studio-account-links :is(button,a) { display:flex; align-items:center; gap:10px; width:100%; min-height:31px; padding:5px 9px; border-radius:7px; font-size:13px; text-align:left; color:var(--text-primary); }
+.studio-account-links :is(a,button):is(:hover,:focus-visible),.studio-account-links button[aria-expanded=true] { background:var(--surface-hover,var(--surface-muted)); }
+.studio-account-links svg { width:15px; height:15px; flex:none; stroke-width:1.65; }
+.studio-account-links svg:last-child:not(:first-child) { margin-left:auto; width:13px; color:var(--text-secondary); }
+.studio-help-group { position:relative; }
+.studio-help-panel[hidden] { display:none; }
+.studio-help-panel { padding:2px 0 3px 16px; }
+.studio-help-items a:first-child { margin-bottom:4px; }
+.studio-mobile-account-panel .studio-account-links { border-top:1px solid var(--border-subtle); padding-top:5px; margin-top:6px; }
+.studio-mobile-account-panel .studio-account-links :is(a,button) { min-height:44px; }
+@media (min-width:640px) and (min-height:420px) {
+  .studio-desktop-rail:has(.studio-help-group > [aria-expanded=true]) { z-index:85; }
+  .studio-rail-card.studio-profile-card { overflow:visible; }
+  .studio-profile-card .studio-help-panel { position:absolute; z-index:2; left:100%; bottom:-5px; width:206px; padding:0 0 0 8px; }
+  .studio-profile-card .studio-help-items { padding:5px; background:var(--surface-elevated,var(--surface-default)); border:1px solid var(--border-subtle); border-radius:13px; box-shadow:0 8px 28px #0003; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has(.studio-workspace)::view-transition-group(root), html:has(.studio-workspace)::view-transition-old(root), html:has(.studio-workspace)::view-transition-new(root) { animation-duration: 0s; }
+}

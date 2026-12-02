@@ -4,14 +4,17 @@ import { prepareAdminModelConnection, diagnosticEnvironmentRoute } from '../../a
 import type { DiagnosticModelSnapshot } from '../../api/lib/admin-model-diagnostics.js'
 import { env } from '../../api/config/env.js'
 
-const mocks = vi.hoisted(() => ({ find: vi.fn(), request: vi.fn(), close: vi.fn(), decrypt: vi.fn() }))
+const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), discover: vi.fn(), request: vi.fn(), close: vi.fn(), decrypt: vi.fn() }))
 vi.mock('../../api/lib/prisma.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/prisma.js')>(),
-  prisma: { aiModelConfig: { findFirst: mocks.find } },
+  prisma: { aiModelConfig: { findFirst: mocks.find, updateMany: mocks.update } },
 }))
 vi.mock('../../api/lib/public-http.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/public-http.js')>(),
   requestPublicProviderJson: mocks.request,
+}))
+vi.mock('../../api/lib/review-reasoning-capability.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/lib/review-reasoning-capability.js')>(), discoverReviewReasoning: mocks.discover,
 }))
 vi.mock('../../api/lib/secret-box.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/secret-box.js')>(), decryptSecret: mocks.decrypt,
@@ -25,6 +28,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.find.mockResolvedValue({ apiKeyCiphertext: 'encrypted-fixture' })
   mocks.decrypt.mockReturnValue('synthetic-secret')
+  mocks.discover.mockResolvedValue(undefined)
 })
 
 it.each([
@@ -52,6 +56,29 @@ it.each([
   expect(mocks.request).toHaveBeenCalledExactlyOnceWith(origin + row.endpoint, 'synthetic-secret', expect.objectContaining(row.body), signal)
   expect(emit).toHaveBeenCalledWith({ type: 'headers', status: 200 })
   expect(mocks.close).toHaveBeenCalledOnce()
+})
+
+it('stores distinct review settings for the primary, weighted and fallback lines at the tested revision', async () => {
+  const fallbackId = 'c9e33874-b6f5-43ab-9be4-8b52d84bf631'
+  const candidateId = 'c9e33874-b6f5-43ab-9be4-8b52d84bf632'
+  const fallback = { id: fallbackId, label: 'backup', baseUrl: 'https://backup.example.com/v1', modelName: 'backup', provider: 'fixture',
+    enabled: true, apiKeyCiphertext: 'backup-key' }
+  const candidate = { ...fallback, id: candidateId, label: 'weighted', baseUrl: 'https://weighted.example.com/v1', modelName: 'weighted',
+    weight: 50, apiKeyCiphertext: 'weighted-key' }
+  const metadata = { routes: [fallback], weightedRoutes: { primaryWeight: 50, candidates: [candidate] } }
+  mocks.discover.mockImplementation(async ({ modelName }: { modelName: string }) => modelName === 'fixture'
+    ? { kind: 'off', parameter: 'effort' }
+    : modelName === 'backup' ? { kind: 'effort', effort: 'low' } : { kind: 'effort', effort: 'high' })
+  mocks.request.mockResolvedValue({ response: new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] })), close: mocks.close })
+  expect(await (await prepareAdminModelConnection({ ...base, metadata }, 128))(signal, vi.fn())).toMatchObject({ valid: true })
+  expect(mocks.request).toHaveBeenCalledOnce()
+  expect(mocks.discover).toHaveBeenCalledTimes(3)
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+    where: { id: base.id, revision: 3, ownerUserId: null, archivedAt: null },
+    data: { metadata: { ...metadata, reviewReasoningRoutes: { revision: 3,
+      settings: { [base.id]: { kind: 'off', parameter: 'effort' }, [fallbackId]: { kind: 'effort', effort: 'low' },
+        [candidateId]: { kind: 'effort', effort: 'high' } } } } },
+  })
 })
 
 it('reports upstream authorization without retry and rejects expired revisions before requesting', async () => {

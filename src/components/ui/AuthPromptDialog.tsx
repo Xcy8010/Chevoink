@@ -8,6 +8,7 @@ import ChevoinkMascot from '@/components/ui/ChevoinkMascot'
 
 type AuthPromptDialogProps = {
   open: boolean
+  studioLabels?: boolean
   /** 弹窗标题，默认「登录后继续」 */
   title?: string
   /** 说明文案，告诉用户登录后能做什么 */
@@ -19,6 +20,7 @@ type AuthPromptDialogProps = {
 
 export default function AuthPromptDialog({
   open,
+  studioLabels = false,
   title = '登录后继续',
   description = '登录或注册后，就可以发布内容、收藏作品并和大家互动。',
   redirectPath,
@@ -79,7 +81,7 @@ export default function AuthPromptDialog({
               navigate(`/login?redirect=${redirect}`)
             }}
           >
-            去登录
+            {studioLabels ? '登录' : '去登录'}
           </Button>
           <Button
             variant="secondary"
@@ -89,7 +91,7 @@ export default function AuthPromptDialog({
               navigate(`/register?redirect=${redirect}`)
             }}
           >
-            创建新账户
+            {studioLabels ? '免费注册' : '创建新账户'}
           </Button>
         </div>
       </div>

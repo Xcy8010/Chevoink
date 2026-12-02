@@ -34,7 +34,7 @@ async function listen(): Promise<Server> {
 
 async function createScope(label: string): Promise<Scope> {
   const userId = randomUUID(), novelId = randomUUID(), sessionId = randomUUID(), secondSessionId = randomUUID()
-  await prisma.user.create({ data: { id: userId, nickname: `goal-route-${label}-${randomUUID()}`, passwordHash: 'fixture-only' } })
+  await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: `goal-route-${label}-${randomUUID()}`, passwordHash: 'fixture-only' } })
   await prisma.novel.create({ data: { id: novelId, authorId: userId, title: `目标路由${label}`, slug: randomUUID(), summary: '' } })
   await prisma.agentSession.createMany({ data: [
     { id: sessionId, userId, novelId, title: `目标路由${label} A` },

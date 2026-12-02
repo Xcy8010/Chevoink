@@ -31,7 +31,7 @@ import { isNativeApp } from '@/lib/native-app'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { cn } from '@/lib/utils'
 import { useShellStore } from '@/store/useShellStore'
-import type { ThemeMode } from '@/types/app'
+import { themeOptions, normalizeTheme } from '@/types/app'
 import type { CreditActivityDay, Novel, UpdateMyProfileRequest, User } from '../../../../shared/contracts/index.js'
 import type {
   StudioBodyFont,
@@ -474,9 +474,8 @@ function AppearancePanel() {
       <SettingsGroup title="主题">
         <div className="studio-settings-row">
           <label htmlFor="studio-settings-theme">颜色模式</label>
-          <select id="studio-settings-theme" value={theme} onChange={event => setTheme(event.target.value as ThemeMode)}>
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
+          <select id="studio-settings-theme" value={theme} onChange={event => setTheme(normalizeTheme(event.target.value))}>
+            {themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </div>
       </SettingsGroup>

@@ -10,11 +10,15 @@ import {
   compactSessionContext,
   getContextState,
   listActiveDirectives,
+  lateCheckpointToolResults,
+  readResumedHistoryWindow,
   renderCheckpointDigest,
   renderDirectiveDigest,
   supersedeDirective,
 } from '../../api/lib/agent/context-engine.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
+import { assembleContext } from '../../api/lib/agent/context.js'
+import { getAgentDefinition } from '../../api/lib/agent/agents.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
 
@@ -101,8 +105,9 @@ describe.skipIf(!dbAvailable)('Agent 2.0 P3 上下文引擎（需 DB）', () => 
     expect(nextDigest).not.toContain('旧任务临时约束')
     expect(nextDigest).toContain('之前已保存正文')
     const sameDigest = renderCheckpointDigest(historical, { runId: 'prior-run', directives: [] })
-    expect(sameDigest).toContain('旧任务写13章')
-    expect(sameDigest).toContain('旧任务打开三个窗口')
+    expect(sameDigest).not.toContain('旧任务写13章')
+    expect(sameDigest).not.toContain('旧任务打开三个窗口')
+    expect(renderCheckpointDigest(historical)).toContain('旧任务写13章')
     expect(historical.summary.constraints).toEqual(['旧任务临时约束'])
 
     // 没有新的可压缩来源时不得把旧检查点冒充新版本返回。
@@ -124,6 +129,108 @@ describe.skipIf(!dbAvailable)('Agent 2.0 P3 上下文引擎（需 DB）', () => 
     expect(response.status).toBe(200)
     expect(response.body.data.checkpoint.version).toBe(2)
     expect(response.body.data.activeDirectiveCount).toBe(2)
+  })
+
+  it('orders covered receipts around intervening author input and retains the task’s evidence beyond 500 turns', async () => {
+    const session = await prisma.agentSession.create({ data: { userId, novelId, title: '合成迟到回执' } })
+    const runId = randomUUID()
+    const otherRun = randomUUID()
+    const at = (millis: number) => new Date(Date.UTC(2026, 0, 1) + millis)
+    const messageId = randomUUID()
+    const settledId = randomUUID()
+    const outstandingId = randomUUID()
+    const oldRevisionId = randomUUID()
+    const supersededFailureId = randomUUID()
+    const latestFailureId = randomUUID()
+    const boundary = randomUUID()
+    const prompt = '只核对原有章节，不另开新章。'
+    await prisma.agentRun.createMany({ data: [runId, otherRun].map(id => ({ id, userId, novelId, sessionId: session.id,
+      mode: 'act' as const, action: 'continueChapter' as const, agentType: 'writingOrchestrator' as const, engine: 'loop', status: 'paused' as const })) })
+    await prisma.agentMessage.createMany({ data: [
+      { id: messageId, role: 'assistant', createdAt: at(0), parts: [
+        { type: 'reasoning', text: '合成旧思考不进入模型输入。' },
+        { type: 'tool-call', callId: 'call-1', toolName: 'memory_save', title: '保存记忆', args: {}, status: 'running', summary: '尚未收到结果。' },
+        { type: 'tool-call', callId: 'before-author', toolName: 'memory_save', status: 'running', summary: '等待早期实际回执。' },
+      ] },
+      { id: boundary, role: 'assistant', createdAt: at(10), parts: [{ type: 'text', text: '检查点边界。' }] },
+      { id: settledId, role: 'assistant', createdAt: at(8), parts: [{ type: 'tool-call', toolName: 'memory_save', callId: 'already-settled', status: 'success', summary: '已收入检查点的回执。' }] },
+      { id: outstandingId, role: 'assistant', createdAt: at(12), parts: [{ type: 'tool-call', toolName: 'session_history_search', callId: 'old-open', status: 'running', summary: '原调用仍未结束。' }] },
+      { id: oldRevisionId, role: 'assistant', createdAt: at(14), parts: [{ type: 'tool-call', toolName: 'chapter_write', callId: 'chapter-saved', status: 'success',
+        display: { kind: 'chapterDiff', chapterId: 'early-target', revision: 19, appliedDirectly: true, before: '', after: '已保存的正文。' } }] },
+      { id: supersededFailureId, role: 'assistant', createdAt: at(15), parts: [{ type: 'tool-call', toolName: 'plan_save', callId: 'older-denial', status: 'denied', summary: '更早的旧拒绝。' }] },
+      { id: latestFailureId, role: 'assistant', createdAt: at(16), parts: [{ type: 'tool-call', toolName: 'chapter_read', callId: 'latest-failure', status: 'failed', summary: '最近一次读取失败。' }] },
+      { id: randomUUID(), role: 'user', createdAt: at(30), parts: [{ type: 'text', text: '作者补充保留旧标题。' }] },
+    ].map(row => ({ ...row, runId, sessionId: session.id })) })
+    await prisma.contextCheckpoint.create({ data: { sessionId: session.id, runId, sourceMessageCount: 3, sourceMessageIds: [messageId, settledId, boundary],
+      sourceStartedAt: at(0), sourceEndedAt: at(10), createdAt: at(100), sourceTokens: 100, summaryTokens: 20, model: 'deterministic-v2', version: 1,
+      sourceHash: 'a'.repeat(64), summary: { goals: ['另一任务要求扩写第十二卷。'], constraints: [], decisions: [], completed: [], pending: ['另一任务尚待发布。'], toolReceipts: [], directiveIds: [] },
+      validation: { hardConstraintRetention: 1, missingDirectiveIds: [], valid: true } } })
+    await prisma.agentRunEvent.createMany({ data: [runId, otherRun].map(id => ({ runId: id, seq: 3, type: 'tool.result', createdAt: at(50),
+      payload: { type: 'tool.result', messageId, callId: 'call-1', toolName: 'memory_save', ok: true, durationMs: 8,
+        summary: id === runId ? '旧调用的真实成功回执。' : '其他运行的回执不得混用。' } })) })
+    await prisma.agentRunEvent.create({ data: { runId, seq: 1, type: 'tool.result', createdAt: at(20), payload: {
+      type: 'tool.result', messageId: settledId, callId: 'already-settled', toolName: 'memory_save', ok: true, summary: '已收入检查点的回执。' } } })
+    await prisma.agentRunEvent.create({ data: { runId, seq: 2, type: 'tool.result', createdAt: at(85), payload: {
+      type: 'tool.result', messageId, callId: 'before-author', toolName: 'memory_save', ok: true, ts: at(25).toISOString(), summary: '作者发言前已经收到回执。' } } })
+    const late = await lateCheckpointToolResults(session.id, runId, 1)
+    expect.soft(late.map(item => [item.payload.callId, item.createdAt])).toEqual([['before-author', at(25)], ['call-1', at(50)]])
+    await prisma.agentMessage.createMany({ data: Array.from({ length: 501 }, (_, i) => ({
+      id: randomUUID(), runId, sessionId: session.id, role: 'assistant', createdAt: at(1000 + i),
+      parts: [{ type: 'reasoning', text: '旧的展示推理。' }, { type: 'tool-call', toolName: 'chapter_write', callId: 'saved-' + i,
+        status: 'success', summary: '已保存。', args: { body: '完整旧写入参数。' },
+        display: { kind: 'chapterDiff', chapterId: 'synthetic-chapter', revision: i, appliedDirectly: true, before: '旧稿副本。', after: '新稿副本。' } }],
+    })) })
+    const window = await readResumedHistoryWindow(session.id, runId, [runId], { createdAt: at(10), messageId: boundary })
+    expect(window.hasEarlier).toBe(true)
+    for (const id of [outstandingId, oldRevisionId, latestFailureId]) expect(window.rows.some(row => row.id === id)).toBe(true)
+    expect(window.rows.some(row => row.id === supersededFailureId)).toBe(false)
+    const projected = JSON.stringify(window.rows)
+    expect(projected).toContain('作者补充保留旧标题。')
+    expect(projected).toContain('"revision":500')
+    expect(projected).not.toMatch(/旧的展示推理|完整旧写入参数|旧稿副本|新稿副本/)
+    const result = await assembleContext({ userId, novelId, sessionId: session.id, runId, chapterId: null,
+      agent: getAgentDefinition('orchestrator'), mode: 'build', prompt, taskSpec: buildTaskSpec({ runId, novelId, chapterId: null, prompt }),
+      modelTier: 'speed', includeCurrentRunHistory: true })
+    const contents = result.messages.map(message => String(message.content)).join('\n')
+    expect(contents).toContain(prompt)
+    expect(contents).toContain('作者补充保留旧标题。')
+    expect(contents.match(/旧调用的真实成功回执。/g)).toHaveLength(1)
+    expect(contents.match(/作者发言前已经收到回执。/g)).toHaveLength(1)
+    expect.soft(contents.includes('最近一次读取失败。')).toBe(true)
+    expect(contents).not.toContain('更早的旧拒绝。')
+    expect.soft(contents.indexOf('作者发言前已经收到回执。')).toBeLessThan(contents.indexOf('作者补充保留旧标题。'))
+    expect(contents.indexOf('旧调用的真实成功回执。')).toBeGreaterThan(contents.indexOf('作者补充保留旧标题。'))
+    expect(contents).toContain('"status":"success"')
+    expect(contents).toContain('"callId":"call-1"')
+    expect(contents).toContain('"callId":"old-open"')
+    expect(contents).toContain('"chapterId":"early-target","revision":19')
+    expect(contents).not.toMatch(/另一任务要求扩写第十二卷|另一任务尚待发布/)
+    expect(contents).not.toMatch(/其他运行的回执不得混用|尚未收到结果|合成旧思考/)
+    expect((await prisma.agentMessage.findUniqueOrThrow({ where: { id: messageId } })).parts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'call-1', status: 'running' }),
+    ]))
+  })
+
+  it('uses the saved checkpoint result identities when the transcript projection and event journal settle in different orders', async () => {
+    const session = await prisma.agentSession.create({ data: { userId, novelId, title: '合成检查点收据' } })
+    const runId = randomUUID()
+    await prisma.agentRun.create({ data: { id: runId, userId, novelId, sessionId: session.id, mode: 'act', action: 'continueChapter',
+      agentType: 'writingOrchestrator', engine: 'loop', status: 'paused' } })
+    const messageId = randomUUID()
+    const end = { type: 'tool-call', toolName: 'memory_save', callId: 'recorded', status: 'success', summary: '源内已经完成。' }
+    const pending = { ...end, callId: 'pending', status: 'running', summary: '源内尚未结束。' }
+    await prisma.agentMessage.create({ data: { id: messageId, runId, sessionId: session.id, role: 'assistant',
+      createdAt: new Date(0), parts: [end, pending, { type: 'reasoning', text: '大型旧推理。'.repeat(2000) }] } })
+    await prisma.agentMessage.createMany({ data: Array.from({ length: 5 }, (_, index) => ({ runId, sessionId: session.id, role: 'assistant',
+      createdAt: new Date(index + 1), parts: [{ type: 'text', text: '合成摘要材料。'.repeat(200) }] })) })
+    const checkpoint = await compactSessionContext(userId, session.id, 0)
+    expect(checkpoint).not.toBeNull()
+    expect(checkpoint!.validation).toEqual({ valid: true, missingDirectiveIds: [], hardConstraintRetention: 1 })
+    await prisma.agentMessage.update({ where: { id: messageId }, data: { parts: [end, { ...pending, status: 'success', summary: '迟到的终态。' }] } })
+    await prisma.agentRunEvent.createMany({ data: [end, pending].map((part, i) => ({ runId, seq: i + 1, type: 'tool.result',
+      payload: { type: 'tool.result', messageId, callId: part.callId, toolName: part.toolName, ok: true, summary: i ? '迟到的终态。' : end.summary } })) })
+    const recovered = await lateCheckpointToolResults(session.id, runId, checkpoint!.version)
+    expect(recovered.map(item => item.payload.callId)).toEqual(['pending'])
   })
 
   it('服务端拒绝对运行中的会话手动压缩，不能只依赖前端按钮禁用', async () => {

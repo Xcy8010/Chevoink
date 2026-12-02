@@ -1,8 +1,11 @@
+import WebPageLink from './WebPageLink'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
-import { Check, Megaphone, Sparkles } from 'lucide-react'
+import { ArrowUpRight, Check, Megaphone, Sparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
+import { isWebClient } from '@/lib/web-client'
+import { useShellStore } from '@/store/useShellStore'
 import AccountLayout from './AccountLayout'
 
 const PLAN_FEATURES = [
@@ -16,8 +19,47 @@ const PLAN_FEATURES = [
 
 export default function AccountPlanPage() {
   const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000, refetchInterval: 60_000 })
+  const user = useShellStore(state => state.sessionUser)
   const betaEnabled = policy.data?.publicBetaEnabled === true
   const planLabel = policy.data?.planLabel ?? '—'
+  if (isWebClient()) return <AccountLayout withSidebar={false}>
+    <div className="aw-plan">
+      <header className="aw-plan-intro"><h1>套餐定价</h1>
+
+      </header>
+      {policy.data ? <>
+        <section className="aw-plan-summary" aria-label="当前开放方案">
+          <div><h2>{policy.data.planLabel}</h2><p>注册即可使用，无需绑定银行卡。</p></div>
+          <p className="aw-price">¥0 <small>/ 月</small></p>
+          <WebPageLink to={user ? '/account/usage' : '/login?redirect=%2Fstudio'} className="aw-fill-action">
+            {user ? '查看我的用量' : '登录后开始创作'}<ArrowUpRight size={15} aria-hidden="true"/>
+          </WebPageLink>
+        </section>
+        <section className="aw-plan-features"><h2>包含权益</h2>
+          <dl>
+            <div><dt>写作</dt><dd>内置文本模型、写作 Agent、多窗口协作</dd></div>
+            <div><dt>创作工具</dt><dd>生成作品封面、联网搜索资料</dd></div>
+            <div><dt>阅读与交流</dt><dd>书架、笔记、听书、社区与私聊</dd></div>
+            {betaEnabled && <div><dt>每日额度</dt><dd>每日公测 Credits 额度，UTC+8 15:00 自动重置</dd></div>}
+          </dl>
+        </section>
+        <section className="aw-plan-questions" aria-labelledby="aw-plan-questions-title">
+          <h2 id="aw-plan-questions-title">关于额度与方案</h2>
+          <div>
+            <details><summary>Credits 可以用在哪里？</summary>
+              <p>内置模型和收费的 Agent 工具会消耗 Credits。每次调用的扣费可在<WebPageLink to="/account/usage">用量明细</WebPageLink>查看。</p></details>
+            <details><summary>邀请奖励如何领取？</summary>
+              <p>好友通过邀请链接注册、完成手机验证，并使用平台模型获得一次有效的 Agent 回复后，双方获得长期有效的奖励额度。</p></details>
+            <details><summary>还有其他套餐吗？</summary>
+              <p>当前开放的是{policy.data.planLabel}。后续套餐规划可在<WebPageLink to="/account/docs?doc=plan">方案说明</WebPageLink>查看。</p></details>
+          </div>
+        </section>
+      </> : policy.isError ? <div className="aw-plan-status" role="alert"><p>暂时无法读取当前方案。</p>
+        <button type="button" onClick={() => void policy.refetch()}>重新加载</button></div>
+        : <p className="aw-plan-status" role="status">正在读取当前方案…</p>}
+    </div>
+  </AccountLayout>
+
   return (
     <AccountLayout withSidebar={false}>
       <div className="px-5 py-12 sm:px-8 lg:px-14 lg:py-16">

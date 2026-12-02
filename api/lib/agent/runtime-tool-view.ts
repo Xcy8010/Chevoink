@@ -52,7 +52,7 @@ export function projectNativeToolViews(frozen: readonly NativeToolView[], curren
       const { parameters } = toOpenAIToolPresentation(tool, scope)
       return { ...definition, function: { ...definition.function, parameters } }
     }
-    if (tool && (tool.name === 'memory_save' || tool.name === 'memory_search' || tool.name === 'plan_save') && definition.function.strict === false
+    if (tool && (tool.name === 'memory_save' || tool.name === 'memory_search' || tool.name === 'plan_save' || tool.name === 'volume_create') && definition.function.strict === false
       && originalToolParameterSchemas(tool, scope).slice(1).some(schema => runtimeJson(schema).hash === runtimeJson(definition.function.parameters).hash)) {
       // New requests on a built-in legacy contract can use current optional fields. History still uses the exact definition from its own request.
       return { ...definition, function: { ...definition.function, ...toOpenAIToolPresentation(tool, scope) } }

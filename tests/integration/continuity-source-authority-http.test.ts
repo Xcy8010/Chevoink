@@ -49,7 +49,7 @@ describe.skipIf(!available)('HTTP admission and actual PostgreSQL current-source
     'preserves source, hard-pass, fees and ownership: %s', async scenario => {
       const userId = randomUUID(), novelId = randomUUID(), sessionId = randomUUID()
       try {
-        await prisma.user.create({ data: { id: userId, nickname: 'synthetic-source-authority', passwordHash: 'test-only' } })
+        await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: 'synthetic-source-authority', passwordHash: 'test-only' } })
         await prisma.novel.create({ data: { id: novelId, authorId: userId, title: '合成来源边界', slug: randomUUID(), summary: '' } })
         const volume = await prisma.volume.create({ data: { novelId, title: '合成卷', orderIndex: 1 } })
         const chapters = []
@@ -94,13 +94,14 @@ describe.skipIf(!available)('HTTP admission and actual PostgreSQL current-source
         vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
           sends++
           const wire = JSON.parse(String(init.body))
-          expect(wire.messages[0].content).toContain(sends === 1 ? '连续性编辑' : 'sourceId')
+          expect(wire.messages[0].content).toContain(sends === 1 ? '对照本章和前文的小说原文' : 'sourceId')
           const input = JSON.parse(wire.messages[1].content)
           if (sends === 1) {
-            expect(input).toMatchObject({ authorRequest: prompt, currentChapter: chapters[2].id,
-              sources: expect.arrayContaining([expect.objectContaining({ chapterId: chapters[2].id, revision: 4, source: 'current', content: chapters[2].content }),
-                expect.objectContaining({ chapterId: chapters[0].id, revision: 4, source: 'previous', content: chapters[0].content })]) })
-            expect(input.sources[0].evidence).toContain(ids.current)
+            const body = (rows: Array<[string, string]>) => rows.map(([, text]) => text).join('')
+            expect(body(input.本章)).toBe(chapters[2].content)
+            expect(input.前文.map(body)).toContain(chapters[0].content)
+            expect(input.本章[0][0]).toBe(ids.current)
+            expect(input.前文.flat().map(([id]: [string, string]) => id)).toContain(ids.previous)
           } else expect(input).toMatchObject({ invalid: [{ index: 0, opinion: { severity: 'error' } }] })
           if (scenario === 'changed-during-provider') await prisma.chapter.update({ where: { id: chapters[2].id },
             data: { content: safeBody + '后来收到消息。', revision: { increment: 1 } } })

@@ -1,9 +1,10 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
+import { StudioAccountDialogContext, STUDIO_PHONE_REQUEST } from '@/features/account/studio-phone-access'
+import { ACCOUNT_REQUIREMENT_EVENT } from '@/app/api-client'
 import Button from '@/components/ui/Button'
-import { useToast } from '@/components/ui/toast-context'
 import { requiresLegacyEmailBinding } from '@/features/account/account-access'
 import { IdentityVerificationForm, SetupPasswordForm } from '@/features/account/AccountVerificationForms'
 import ProfileSetupForm from '@/features/account/ProfileSetupForm'
@@ -29,7 +30,7 @@ function LegacyEmailBindingDialog() {
     setError('')
     try {
       await postAuth('/logout', {})
-      useShellStore.getState().setGuest()
+      useShellStore.getState().setGuest('logout')
       queryClient.clear()
       navigate('/login', { replace: true })
     } catch (error) {
@@ -74,7 +75,6 @@ function AccountSetupStep({ user, step }: { user: User; step: 1 | 2 | 3 }) {
   const [formSaving, setFormSaving] = useState(false)
   const [error, setError] = useState('')
   const updateSession = useUpdateAccountSession()
-  const toast = useToast()
   const isPhone = step === 1
   const isPassword = step === 2
   const fulfilled = isPhone ? user.phoneVerified : isPassword ? user.hasPassword ?? user.passwordConfigured : false
@@ -88,21 +88,16 @@ function AccountSetupStep({ user, step }: { user: User; step: 1 | 2 | 3 }) {
     try {
       if (savingPassword) {
         const result = await postAuth<AuthSessionPayload>('/account/setup/password', request)
-        if (updateSession(result.user, result.tokens)) toast.success('登录密码已设置。')
+        updateSession(result.user, result.tokens)
       } else {
         const result = request === 'back'
           ? await postAuth<{ user: User }>('/account/setup/back', { step })
           : await postAuth<{ user: User }>('/account/setup', { step, skip: request === 'skip' })
-        if (updateSession(result.user)) {
-          if (request === 'back') toast.success('已返回上一步。')
-          else if (request === 'skip') toast.success(isPhone ? '已跳过手机号验证。' : isPassword ? '已跳过密码设置。' : '已跳过个人资料设置。')
-          else toast.success(isPhone ? '手机号已验证。' : isPassword ? '登录密码已设置。' : '个人资料设置已完成。')
-        }
+        updateSession(result.user)
       }
     } catch (error) {
       const message = authError(error, savingPassword ? '暂时无法保存密码，请稍后重试。' : '暂时无法切换步骤，请稍后重试。')
       setError(message)
-      toast.error(message)
     } finally {
       requestPending.current = false
       setPending(false)
@@ -117,7 +112,7 @@ function AccountSetupStep({ user, step }: { user: User; step: 1 | 2 | 3 }) {
           {isPassword && <p className="text-sm text-[var(--text-secondary)]">已设置登录密码</p>}
           <Button variant="primary" className="w-full" disabled={pending} onClick={onSaved}>{pending ? '提交中…' : '继续'}</Button>
         </div>
-          : isPhone ? <IdentityVerificationForm kind="phone" submitLabel="验证并继续" disabled={pending} notifySuccess={false} onSaving={setFormSaving} onSaved={onSaved} />
+          : isPhone ? <IdentityVerificationForm kind="phone" submitLabel="验证并继续" disabled={pending} showToast={false} onSaving={setFormSaving} onSaved={onSaved} />
             : isPassword ? <SetupPasswordForm disabled={pending} onSave={password => { void finish({ password }) }} />
               : <ProfileSetupForm user={user} disabled={pending} onSaving={setFormSaving} onSaved={onSaved} />}
         {error && <p role="alert" className="mt-3 text-sm text-[var(--color-danger,#dc2626)]">{error}</p>}
@@ -142,38 +137,66 @@ function AccountSetupStep({ user, step }: { user: User; step: 1 | 2 | 3 }) {
   )
 }
 
-export default function AccountAccessGate({ children, studioPhoneRequired, closeStudioGate }: {
+export default function AccountAccessGate({ children, studioPhoneRequired }: {
   children: ReactNode
   studioPhoneRequired: boolean
-  closeStudioGate: () => void
 }) {
   const { pathname } = useLocation()
   const user = useShellStore(state => state.sessionUser)
   const authenticated = useShellStore(state => state.authStatus === 'authenticated')
-  const studioPhoneExempt = user?.studioPhoneVerificationRequired === false && !user.phoneVerified
+  const [notice, setNotice] = useState<'welcome' | 'required' | 'verify' | 'closed'>('welcome')
+  const [suppress, setSuppress] = useState(false)
+  const preferenceKey = 'studio-phone-reminder:' + user?.id
+  useEffect(() => {
+    setNotice('welcome')
+    setSuppress(false)
+    if (!studioPhoneRequired) return
+    const prompt = () => setNotice('required')
+    window.addEventListener(STUDIO_PHONE_REQUEST, prompt)
+    window.addEventListener(ACCOUNT_REQUIREMENT_EVENT, prompt)
+    return () => {
+      window.removeEventListener(STUDIO_PHONE_REQUEST, prompt)
+      window.removeEventListener(ACCOUNT_REQUIREMENT_EVENT, prompt)
+    }
+  }, [studioPhoneRequired, preferenceKey])
+  const closeNotice = () => {
+    if (suppress) localStorage.setItem(preferenceKey, 'hidden')
+    setNotice('closed')
+  }
   const skipAccountDialogs = /^\/admin(?:\/|$)/i.test(pathname) || /^\/(?:login|register|account\/docs|legal|report|appeal)\/?$/i.test(pathname)
-  const skipSetup = skipAccountDialogs || (studioPhoneExempt && /^\/studio(?:\/|$)/i.test(pathname))
   let dialog: ReactNode = null
   if (authenticated && user) {
     if (!skipAccountDialogs && requiresLegacyEmailBinding(user)) {
       dialog = <LegacyEmailBindingDialog key={user.id} />
-    } else if (user.emailAuthEnabled && user.accountSetupStep && !skipSetup) {
+    } else if (user.emailAuthEnabled && user.accountSetupStep && !skipAccountDialogs) {
       const step = user.accountSetupStep
       const title = step === 1 ? '验证手机号' : step === 2 ? '设置登录密码' : '完善个人资料'
-      const description = step === 1 ? (studioPhoneExempt ? undefined : '创作区需要已验证的手机号。')
+      const description = step === 1 ? '验证后即可使用小墨对话、创作记忆和关系网。'
         : step === 2 ? '设置后可使用密码登录。' : '添加昵称、头像和封面，也可稍后在设置中完善。'
       dialog = (
         <AccountDialog key={user.id} title={title} step={step} description={description}>
           <AccountSetupStep user={user} step={step} />
         </AccountDialog>
       )
-    } else if (studioPhoneRequired) {
-      dialog = (
-        <AccountDialog title="验证手机号" description="验证后会继续打开创作区。" onClose={closeStudioGate}>
-          <IdentityVerificationForm key={user.id} kind="phone" submitLabel="验证并进入" onSaved={() => {}} />
-        </AccountDialog>
-      )
+    } else if (studioPhoneRequired && notice === 'verify') {
+      dialog = <AccountDialog title="验证手机号" description="验证完成后，就可以和小墨一起写作了。" onClose={closeNotice}>
+        <IdentityVerificationForm key={user.id} kind="phone" submitLabel="完成验证" onSaved={closeNotice} />
+      </AccountDialog>
+    } else if (studioPhoneRequired && (notice === 'required' || (notice === 'welcome' && localStorage.getItem(preferenceKey) !== 'hidden'))) {
+      const welcome = notice === 'welcome'
+      dialog = <AccountDialog title={welcome ? '欢迎来到创作区' : '验证手机号后即可使用小墨'}
+        description={welcome ? '你可以先整理作品、编辑章节。验证手机号后，就能和小墨聊剧情、查看创作记忆和人物关系网。' : '这项功能需要先验证手机号。验证好后，回来就能接着创作。'}
+        onClose={closeNotice}>
+        <footer className="flex flex-wrap items-center justify-end gap-2">
+          {welcome && <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-2 whitespace-nowrap text-sm text-[var(--text-secondary)]">
+            <input type="checkbox" className="size-4 accent-[var(--surface-contrast)]" checked={suppress} onChange={event => setSuppress(event.target.checked)} />
+            不再提醒
+          </label>}
+          <Button variant="ghost" onClick={closeNotice}>稍后再说</Button>
+          <Button variant="primary" onClick={() => setNotice('verify')}>验证手机号</Button>
+        </footer>
+      </AccountDialog>
     }
   }
-  return <>{children}{dialog}</>
+  return <StudioAccountDialogContext.Provider value={Boolean(dialog)}>{children}{dialog}</StudioAccountDialogContext.Provider>
 }

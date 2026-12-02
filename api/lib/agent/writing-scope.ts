@@ -659,9 +659,14 @@ export async function assertWritingTarget(tx: Prisma.TransactionClient, subject:
 /** Resolve explicit placement before any create or replay. An unmatched volume
  * position is never equivalent to omitting the requested target. */
 export async function resolveWritingCreateTarget(tx: Prisma.TransactionClient, subject: Subject,
-  args: { position?: number; volumeId?: string; volumeOrder?: number; positionInVolume?: number }, existingChapterId?: string) {
+  requested: { position?: number; volumeId?: string; volumeOrder?: number; positionInVolume?: number }, existingChapterId?: string) {
   await lockWritingRunLineage(tx, subject)
   const scope = await readWritingScope(tx, subject)
+  const bounded = scope.writing?.kind === 'bounded' ? scope.writing : null
+  const target = bounded?.targets.length === 1 && !bounded.targets[0].chapterId ? bounded.targets[0] : undefined
+  const boundVolume = target?.volumeId ?? scope.bindings?.tailVolumes?.find(item => item.targetOrderIndex === target?.orderIndex)?.volumeId
+  const args: typeof requested = target && boundVolume
+    ? { position: target.orderIndex, volumeId: boundVolume, positionInVolume: target.positionInVolume } : requested
   const explicitVolume = args.volumeId !== undefined || args.volumeOrder !== undefined
   const volume = explicitVolume ? await tx.volume.findFirst({ where: { novelId: subject.novelId, ...activeVolumeWhere,
     ...(args.volumeId !== undefined ? { id: args.volumeId } : { orderIndex: args.volumeOrder }) } }) : null
@@ -674,7 +679,9 @@ export async function resolveWritingCreateTarget(tx: Prisma.TransactionClient, s
     && (!volume || chapter.volumeId === volume.id)
     && (args.positionInVolume === undefined || args.positionInVolume === chapter.orderInVolume)
   if (existing && !matchesPlacement(existing)) throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '显式创建位置与已绑定章节不一致，本次未创建或复用其他章节。')
-  const bounded = scope.writing?.kind === 'bounded' ? scope.writing : null
+  if (!bounded && volume && args.position !== undefined) {
+    throw new DataAccessError(400, 'INVALID_ARGUMENTS', '请使用全书章序，或指定卷和卷内章序。')
+  }
   const matchingTargets = bounded?.targets.filter(target => {
     const boundId = target.chapterId ?? scope.bindings?.targets.find(binding => binding.orderIndex === target.orderIndex)?.chapterId
     if (existingChapterId && boundId !== existingChapterId) return false
@@ -698,7 +705,7 @@ export async function resolveWritingCreateTarget(tx: Prisma.TransactionClient, s
   if (bounded && !slot) throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE', '显式创建目标不匹配原始请求的冻结章节范围，本次未创建或复用其他章节。')
   await assertWritingTarget(tx, subject, existing ? { chapterId: existing.id, effect: 'create' }
     : { orderIndex: slot?.orderIndex ?? args.position, effect: 'create' })
-  return { slot, volumeId: volume?.id, chapters }
+  return { slot, volumeId: volume?.id, positionInVolume: args.positionInVolume, chapters, scope }
 }
 
 /** Novel lock serializes all parent/child create attempts; the claim commits

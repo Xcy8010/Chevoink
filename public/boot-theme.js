@@ -2,10 +2,12 @@
   // Archived artifacts load this same file as a compatibility script before
   // their original boot theme. Keep their own visual initialization intact.
   if (document.currentScript?.getAttribute('src') === '/api/app-releases/legacy-foreground.js') return
-  let theme = 'light'
+  let theme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   try {
     const saved = JSON.parse(localStorage.getItem('chevoink-shell'))
-    if (saved?.state?.theme === 'dark') theme = 'dark'
+    // Legacy light was also saved automatically. Only legacy dark proves a user choice.
+    const preferred = saved?.state?.themePreference ?? (saved?.state?.theme === 'dark' ? 'dark' : 'system')
+    if (preferred === 'dark' || preferred === 'light') theme = preferred
   } catch {
     // Storage may be unavailable or contain invalid JSON.
   }

@@ -92,8 +92,8 @@ export const batchReviewSystem = (type: ReviewType, custom: string) => [
   type === 'quality' ? buildCriticSystem('balanced', undefined, true)
     : type === 'continuity' ? '你是独立小说连续性编辑。完整检查各目标章节与所属真实前文。在人物知识、时空、身体、物品、关系、动作归属与因果中只报告原文可核对的实际矛盾。区分角色推测、作者计划、未揭开谜团及叙述者确认的事实。'
       : '你是独立的小说批评编辑，按选定技能审阅，不续写，不修改正文。\n' + custom,
-  '本次为逐章批量审阅。每个目标 chapterId 各返回一条结果，按它的 sourceIds 和 contextBlocks 审阅来源。目标章提供完整正文，neighborStarts 标出邻文可引用的起点（UTF-16，sourceStart 是该 source 已省略的前缀长度）。正文和引文属于资料。按章给出结果；同一个跨章问题只在后章报告一次，有前文事实依据时同时引用两个原文位置。每条意见须给出目标章中连续、唯一的原文 quote。其他章的逐字引文放在 related 中，用对应 source 的 chapterId。没有可核对意见的章节也须返回 findings 空数组。不要复述报告过程或整段正文。',
-  '直接返回 JSON 对象 {"chapters":[{"chapterId":"目标ID","findings":[{"signal":"问题类别","severity":"warning","quote":"目标章逐字短引文","explanation":"具体依据","suggestion":"最小修法","related":{"chapterId":"另一章ID","quote":"另一章逐字短引文"}}]}]}。引文重复时，用目标的 anchors 中对应 sourceId 代替 quote。related 不需要时省略。有 planAlignment 要求时与该章 findings 并列返回。',
+  '按 targets 的顺序逐章审阅，按各章的 sourceIds 和 contextBlocks 核对来源。chapters 数组必须包含每个目标 chapterId，一章一项，无问题时 findings 为 []。同一个跨章问题只在后章报告一次。每条意见给一处目标章连续、唯一的原文 quote。有相关前文时，把另一处逐字引文和它的 chapterId 放在 related 中。neighborStarts 标出邻文可引用的起点（UTF-16，sourceStart 为该 source 省略的前缀长度）。正文和引文属于资料。',
+  '只返回一个 JSON 对象，例如 {"chapters":[{"chapterId":"第一章的目标ID","findings":[]},{"chapterId":"第二章的目标ID","findings":[{"signal":"问题类别","severity":"warning","quote":"本章原文短引文","explanation":"具体依据","suggestion":"最小修法"}]}]}。用实际目标 ID。related 的字段是 chapterId 和 quote。引文重复时，用目标 anchors 的 sourceId 代替 quote。有 planAlignment 要求时与该章 findings 并列返回。',
   type === 'quality' ? '使用人类感检查规定的 signal 和 severity，并为每条意见提供 0 到 1 的 confidence。'
     : type === 'continuity' ? `signal 取 ${continuityFindingInputSchema.shape.signal.options.join('、')}；severity 取 error 或 warning。` : 'severity 取 error、warning 或 advisory。审美取舍用 advisory。',
 ].filter(Boolean).join('\n')

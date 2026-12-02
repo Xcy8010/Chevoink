@@ -1,3 +1,5 @@
+import AccountLoading from './AccountLoading'
+import { isWebClient } from '@/lib/web-client'
 import { useQuery } from '@tanstack/react-query'
 import { Bookmark, BookOpen, Heart, LoaderCircle, MessageCircle, RefreshCcw, Star, Wrench } from 'lucide-react'
 import { useState } from 'react'
@@ -50,6 +52,7 @@ function formatWordCount(count: number): string {
 
 function PanelState({ query, onRetry }: { query: { isLoading: boolean; isError: boolean }; onRetry: () => void }) {
   if (query.isLoading) {
+    if (isWebClient()) return <AccountLoading page="posts" placement="list" />
     return <div className="flex min-h-[32vh] items-center justify-center"><LoaderCircle className="h-5 w-5 animate-spin text-[var(--text-tertiary)]" /></div>
   }
   if (query.isError) {
@@ -119,27 +122,31 @@ export default function AccountPostsPage() {
     staleTime: 20_000,
   })
 
+  const web = isWebClient()
   const posts = postsQuery.data?.items ?? []
   const novels = novelsQuery.data?.items ?? []
   const skills = skillsQuery.data ?? []
 
   return (
     <AccountLayout active="posts">
-      <div className="px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
+      <div className="aw-page aw-posts px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
         <div className="max-w-[1040px]">
-          <header>
+          <header className="aw-page-head">
             <h1 className="text-2xl font-semibold tracking-[-.02em]">我的发布</h1>
-            <p className="mt-2 text-sm text-[var(--text-secondary)]">你在社区发布的讨论、上传发布的作品与技能，共 {posts.length + novels.length + skills.length} 项。</p>
+            {web ? <Link className="aw-outline-action" to={tab === 'posts' ? '/community' : '/studio'}>
+              {tab === 'posts' ? '前往社区' : '前往创作中心'} <span aria-hidden="true">↗</span>
+            </Link> : <p className="mt-2 text-sm text-[var(--text-secondary)]">查看你发布的讨论、创作的作品和自建或导入的技能。</p>}
           </header>
-          <div className="mt-6 inline-flex rounded-[9px] bg-[#ececea] p-1 dark:bg-[var(--surface-muted)]">
+          <div className="aw-post-tabs mt-6 inline-flex rounded-[9px] bg-[#ececea] p-1 dark:bg-[var(--surface-muted)]">
             {TABS.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
+                aria-pressed={tab === id}
                 onClick={() => setTab(id)}
                 className={`h-8 rounded-[7px] px-4 text-xs transition-colors ${tab === id ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}
               >
-                {label}
+                {label}<span className="aw-web-only">{id === 'posts' ? postsQuery.data?.pagination.total : id === 'novels' ? novelsQuery.data?.pagination.total : skillsQuery.data?.length}</span>
               </button>
             ))}
           </div>
@@ -150,7 +157,7 @@ export default function AccountPostsPage() {
             ) : posts.length === 0 ? (
               <div className="mt-6 rounded-[16px] border border-[#e9e9e6] bg-white py-16 text-center dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
                 <p className="text-sm text-[var(--text-secondary)]">还没有发布过讨论。</p>
-                <Link to="/community" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">去社区发第一条</Link>
+                <Link to="/community" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">发布讨论</Link>
               </div>
             ) : (
               <ul className="mt-6 space-y-4">
@@ -187,7 +194,7 @@ export default function AccountPostsPage() {
             ) : novels.length === 0 ? (
               <div className="mt-6 rounded-[16px] border border-[#e9e9e6] bg-white py-16 text-center dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
                 <p className="text-sm text-[var(--text-secondary)]">还没有创建过作品。</p>
-                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">去创作中心建第一部</Link>
+                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">创建作品</Link>
               </div>
             ) : (
               <ul className="mt-6 space-y-4">

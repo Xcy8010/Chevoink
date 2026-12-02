@@ -27,7 +27,7 @@ import { readObservedBaseline } from './runtime-observed-baseline.js'
 import { isBodyWriteAction, resolveDurableChapterTarget } from './chapter-write-target.js'
 import { chapterReadTool, planReadTool, novelGetContextTool, chapterListSummariesTool, memorySearchTool } from './tools/read-tools.js'
 import { chapterWriteTool, chapterAppendTool, chapterEditRangeTool, chapterCreateTool, chapterRenameTool, preflightChapterReviewWrite } from './tools/chapter-tools.js'
-import { deferReviewWriteInTransaction, deferWritingTodoProposalInTransaction } from './runtime-review-deferral.js'
+import { deferReviewProposalInTransaction, deferWritingTodoProposalInTransaction } from './runtime-review-deferral.js'
 import { executeDurableChapterRename } from './tools/durable-chapter.js'
 import { coordinatedWriterParameters } from './coordinated-writing-input.js'
 import { executeDurableCoordinatedWriter } from './tools/durable-coordinated-writer.js'
@@ -397,7 +397,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     // original receipt path. Only a genuinely unreserved proposal can defer.
     if (current.frame.state.phase === 'idle' && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(call.name)) {
       const admission = await preflightChapterReviewWrite({ ...ctx, transaction: tx }, call.name, args)
-      if (admission?.kind === 'decision_required') return { deferred: await deferReviewWriteInTransaction(tx, lease, frame, call, admission.guidance) }
+      if (admission?.kind === 'decision_required') return { deferred: await deferReviewProposalInTransaction(tx, lease, frame, call, admission.guidance) }
     }
     let serviceConfirmation = false
     if (call.name === 'chapter_bridge_commit' && current.frame.state.phase === 'idle') {

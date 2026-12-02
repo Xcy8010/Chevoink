@@ -9,6 +9,23 @@ export type VersionManifest = {
   mandatory?: boolean
 }
 
+async function readAndroidManifest(signal?: AbortSignal): Promise<VersionManifest> {
+  const response = await fetch('/download/version.json', { cache: 'no-store', ...(signal && { signal }) })
+  if (!response.ok) throw new Error(`version.json ${response.status}`)
+  return response.json()
+}
+
+/** Only label an APK with a version when the official versioned URL agrees. */
+export async function getAndroidDownload(signal?: AbortSignal): Promise<{ version: string; url: string }> {
+  const manifest = await readAndroidManifest(signal)
+  const version = manifest?.latestVersionName
+  if (typeof version !== 'string' || !/^\d+(?:\.\d+){2,3}$/.test(version)
+    || manifest.url !== `https://chevoink.chevolink.com/download/chevoink-v${version}.apk`) {
+    throw new Error('安卓版本与安装包地址不匹配')
+  }
+  return { version, url: manifest.url }
+}
+
 // 比较形如 1.0.0 的版本号：a>b 返回正数，a<b 返回负数，相等返回 0
 export function compareVersion(a: string, b: string): number {
   const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
@@ -37,9 +54,7 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
   const installed = getNativeAppVersion()
   if (!installed) return { status: 'not-app' }
 
-  const res = await fetch('/download/version.json', { cache: 'no-store' })
-  if (!res.ok) throw new Error(`version.json ${res.status}`)
-  const manifest = (await res.json()) as VersionManifest
+  const manifest = await readAndroidManifest()
   if (!manifest.latestVersionName || !manifest.url || compareVersion(manifest.latestVersionName, installed) <= 0) {
     return { status: 'latest', installed }
   }

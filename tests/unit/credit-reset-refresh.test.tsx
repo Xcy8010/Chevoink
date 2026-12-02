@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useCreditResetRefresh, useLiveConfiguration } from '../../src/app/live-configuration'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+it('refreshes enrolled credit views at the server reset boundary and on a committed reset event', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-03T07:00:00Z'))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const source = new EventTarget()
+  vi.stubGlobal('EventSource', vi.fn(function () { return Object.assign(source, { close: vi.fn() }) }))
+  const server = Date.parse('2026-12-03T06:59:00Z')
+  const before = { publicBetaEnabled: true, dailyRemaining: 35, resetsAt: new Date(server + 1000).toISOString(), modelPricesAsOf: new Date(server).toISOString() }
+  const renewed = { ...before, dailyRemaining: 450, resetsAt: new Date(server + 86_401_000).toISOString(), modelPricesAsOf: before.resetsAt }
+  const summary = vi.fn(async () => renewed)
+  const usage = vi.fn(async () => ({ account: renewed }))
+  const summaryKey = ['credits', 'summary']
+  const usageKey = ['credits', 'usage']
+  client.setQueryData(summaryKey, before)
+  client.setQueryData(usageKey, { account: before })
+  const observers = [new QueryObserver(client, { queryKey: summaryKey, queryFn: summary, staleTime: 20_000 }),
+    new QueryObserver(client, { queryKey: usageKey, queryFn: usage, staleTime: 20_000 })]
+  const dispose = observers.map(observer => observer.subscribe(() => {}))
+  const { unmount } = renderHook(() => {
+    useCreditResetRefresh(client, 'author')
+    useLiveConfiguration(client, 'authenticated', 'author')
+  })
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+    expect(summary).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(summary).toHaveBeenCalledTimes(1)
+    expect(usage).toHaveBeenCalledTimes(1)
+    expect(client.getQueryData(summaryKey)).toMatchObject({ dailyRemaining: 450 })
+
+    summary.mockResolvedValueOnce({ ...renewed, dailyRemaining: 360 })
+    await act(async () => {
+      source.dispatchEvent(new Event('credit-reset'))
+      source.dispatchEvent(new Event('credit-reset'))
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(summary).toHaveBeenCalledTimes(2)
+    expect(usage).toHaveBeenCalledTimes(2)
+    expect(client.getQueryData(summaryKey)).toMatchObject({ dailyRemaining: 360 })
+  } finally {
+    unmount()
+    dispose.forEach(stop => stop())
+    client.clear()
+    visible.mockRestore()
+  }
+})

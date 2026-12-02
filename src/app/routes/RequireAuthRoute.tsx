@@ -10,6 +10,7 @@ type RequireAuthRouteProps = {
   title?: string
   description?: string
   centered?: boolean
+  guestFallback?: ReactNode
   checkingFallback?: ReactNode
 }
 
@@ -18,6 +19,7 @@ export default function RequireAuthRoute({
   title = '登录后继续',
   description,
   centered = false,
+  guestFallback,
   checkingFallback,
 }: RequireAuthRouteProps) {
   const location = useLocation()
@@ -52,6 +54,7 @@ export default function RequireAuthRoute({
   }
 
   if (!isAuthenticated) {
+    if (guestFallback) return guestFallback
     const redirect = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`)
 
     return renderState(

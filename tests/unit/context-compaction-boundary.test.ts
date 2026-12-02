@@ -64,9 +64,9 @@ describe('上下文检查点边界', () => {
     }))
     vi.spyOn(prisma.agentSession, 'findFirst').mockResolvedValue({ novelId: 'book' } as never)
     vi.spyOn(prisma.userDirective, 'findMany').mockResolvedValue([])
-    vi.spyOn(prisma, '$queryRaw').mockResolvedValue([])
+    vi.spyOn(prisma, '$queryRaw').mockResolvedValueOnce(rows).mockResolvedValue([])
     vi.spyOn(prisma, '$transaction').mockImplementation(async work => (work as (tx: typeof prisma) => Promise<unknown>)(prisma))
-    const fetch = vi.spyOn(prisma.agentMessage, 'findMany').mockResolvedValueOnce(rows as never)
+    const fetch = vi.spyOn(prisma.agentMessage, 'findMany')
     const read = vi.spyOn(prisma.contextCheckpoint, 'findFirst').mockResolvedValue(null)
     const write = vi.spyOn(prisma.contextCheckpoint, 'create').mockImplementation(async ({ data }) =>
       ({ ...data, id: 'checkpoint', createdAt: new Date() }) as never)

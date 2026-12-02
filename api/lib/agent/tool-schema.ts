@@ -3,6 +3,7 @@ import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { z } from 'zod'
 import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters } from './memory-tool-parameters.js'
 import { storyCharterInputSchema } from '../../../shared/contracts/story-compiler-contracts.js'
+import { writingVolumeBoundarySchema } from '../../../shared/contracts/writing-volume-contracts.js'
 import type { TaskSpec } from '../../../shared/contracts/index.js'
 import type { AgentTool } from './tools/types.js'
 import { coordinatedWriterActions, coordinatedWriterParameters } from './coordinated-writing-input.js'
@@ -77,6 +78,13 @@ function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parame
       properties: Object.fromEntries(Object.entries(properties).filter(([key]) => key !== 'content')),
       required: (parameters.required as string[] ?? []).filter(key => key !== 'content') } }
   }
+  if (tool.name === 'volume_create') {
+    const { targetOrderIndex: _targetOrderIndex, ...properties } = parameters.properties as Record<string, unknown>
+    const boundary = writingVolumeBoundarySchema.omit({ previousChapterId: true, previousRevision: true }).extend({ quote: z.string() })
+    const { properties: modelFields } = toOpenAIParameters(z.object({ boundary })) as { properties: Record<string, unknown> }
+    return { description: tool.description, parameters: { ...parameters, properties: { ...properties,
+      boundary: modelFields.boundary } } }
+  }
   if (tool.name === 'novel_update_meta' && scope?.novelInitializationProtocol && scope.novelInitializationTarget === 'empty') {
     return { description: `${tool.description} 完整初始化时一次提供title、summary与tags；缺字段不会保存任何内容。单项修改任务仍可只传所需字段。`, parameters }
   }
@@ -113,6 +121,13 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     return hasChapterPosition ? withPreBatchWriteSchemas([...original, ...original.map(schema => previousChapterBody(tool.name, schema))]) : original
   }
   const current = toOpenAIParameters(tool.parameters)
+  if (tool.name === 'volume_create') {
+    const properties = current.properties as Record<string, unknown>
+    const { properties: oldFields } = toOpenAIParameters(z.object({ boundary: writingVolumeBoundarySchema })) as { properties: Record<string, unknown> }
+    const historical = { ...current, properties: { ...properties, boundary: oldFields.boundary } }
+    const { boundary: _boundary, targetOrderIndex: _targetOrderIndex, ...ordinary } = properties
+    return [current, toolPresentation(tool, current, scope).parameters, historical, { ...current, properties: ordinary }]
+  }
   if (tool.name === 'novel_create' || tool.name === 'novel_update_meta') {
     const historical = tool.name === 'novel_update_meta' ? [{ ...current, properties: Object.fromEntries(
       Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'title')) }] : []
@@ -166,8 +181,7 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     ? { ...current, properties: Object.fromEntries(Object.entries(properties).filter(([key]) => key !== 'terminalPatch')) } : null
   const oldTerminal = previousTerminal && previousPatch ? { ...previousTerminal,
     properties: Object.fromEntries(Object.entries(previousTerminal.properties).filter(([key]) => key !== 'terminalPatch')) } : null
-  const previousVolumeCreate = tool.name === 'volume_create' ? { ...current, properties: Object.fromEntries(Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'boundary' && key !== 'targetOrderIndex')) } : null
-  return [current, toolPresentation(tool, current, scope).parameters, ...(previousVolumeCreate ? [previousVolumeCreate] : []), ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
+  return [current, toolPresentation(tool, current, scope).parameters, ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
     ...(previousPatch ? [previousPatch, withoutTopLevelProofs(previousPatch), ...(oldTerminal ? [oldTerminal, withoutTopLevelProofs(oldTerminal)] : [])] : []),
     ...(previousProofSelection.length ? previousProofSelection : previousTerminal ? [previousTerminal] : []), ...(previousResearch ? [previousResearch] : [])]
 }

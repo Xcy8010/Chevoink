@@ -50,7 +50,7 @@ export function accountAuthRoutes(consumeSmsIpQuota: (ip: string) => boolean, co
     router.post(path, async (req, res) => {
       const requestId = createRequestId()
       try {
-        if (!accountEmailAuthEnabled()) throw new DataAccessError(404, 'AUTH_FEATURE_DISABLED', '此认证方式暂未启用。')
+        if (!accountEmailAuthEnabled() && !path.startsWith('/account/phone')) throw new DataAccessError(404, 'AUTH_FEATURE_DISABLED', '此认证方式暂未启用。')
         const body = parseBody(schema, req.body, '请检查填写的信息和验证码。')
         res.status(status).json(buildSuccess(requestId, await handler(body, req, res)))
       } catch (error) {

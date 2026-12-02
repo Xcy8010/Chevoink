@@ -126,10 +126,18 @@ describe('Agent voice draft integration', () => {
     expect(container.querySelector('.agent-tool-progress')).toBeNull()
     expect(screen.getByText('已完成')).toBeTruthy()
   })
-  it.each(['', '\n', '   \n\u00a0', '\u200B\uFEFF'])('shows the placeholder for semantic blank %j', (draft) => {
+  it.each(['', '   \u00a0', '\u200B\uFEFF'])('shows the placeholder for a single blank line %j', (draft) => {
     useAgentStore.setState({ composerDraft: draft })
     render(<AgentComposer {...props()} />)
     expect(screen.getByText('告诉我要做什么，我会自主完成…')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it.each(['\n', '   \n\u00a0'])('keeps explicit blank lines editable without offering to send %j', (draft) => {
+    useAgentStore.setState({ composerDraft: draft })
+    render(<AgentComposer {...props()} />)
+    expect(screen.getByRole('textbox', { name: 'Agent 提示词' }).textContent).toBe(draft)
+    expect(screen.queryByText('告诉我要做什么，我会自主完成…')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开输入框' })).toBeTruthy()
     expect((screen.getByRole('button', { name: '发送' }) as HTMLButtonElement).disabled).toBe(true)
   })
   it('allows queued sending while running; failed enqueue preserves draft and duplicate clicks do not resubmit', async () => {

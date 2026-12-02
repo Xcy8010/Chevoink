@@ -50,6 +50,20 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); window.getSelection()?.removeAllRanges(); vi.restoreAllMocks() })
 
+it('offers expansion only while the draft occupies multiple lines', () => {
+  render(<AgentComposer {...props()} />)
+  const expand = () => screen.queryByRole('button', { name: '展开输入框' })
+  expect(expand()).toBeNull()
+  typeDraft('第一幕')
+  expect(expand()).toBeNull()
+  typeDraft('第一幕\n第二幕')
+  fireEvent.click(expand()!)
+  typeDraft('第一幕')
+  expect(screen.queryByRole('button', { name: '收起输入框' })).toBeNull()
+  expect(editor().textContent).toBe('第一幕')
+  expect(expand()).toBeNull()
+})
+
 it('replaces only the model label while waiting and keeps the editor and its draft mounted', () => {
   const input = props()
   const view = render(<AgentComposer {...input} />)

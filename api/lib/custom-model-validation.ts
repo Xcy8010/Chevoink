@@ -10,6 +10,7 @@ import type { OpenAIToolDefinition } from './ai-service.js'
 import { requiresResponsesToolProtocol, resolveResponsesEndpoint } from './ai-responses-route.js'
 import { buildResponsesToolRequest, responsesUsageToChat } from './ai-responses-tools.js'
 import { isProviderQuotaError } from './provider-quota-error.js'
+import { discoverReviewReasoning, lowestReviewReasoningEffort, type ReviewReasoning } from './review-reasoning-capability.js'
 
 type CheckStatus = 'verified' | 'unsupported' | 'unconfirmed'
 export type CustomModelCapabilityValidation = {
@@ -20,6 +21,7 @@ export type CustomModelCapabilityValidation = {
   outputTokenParameter: 'max_tokens' | 'max_completion_tokens' | null
   thinkingEnabled: boolean
   toolCallingProtocol: 'responses' | null
+  reviewReasoning?: ReviewReasoning
   capabilityValidation: {
     version: 1
     checkedAt: string
@@ -75,7 +77,7 @@ function responsesProbeEvidence(payload: JsonObject): JsonObject {
   }
   try {
     return { choices: [{ message: { content: text.join(''), tool_calls: tools }, finish_reason: truncated ? 'length' : 'stop' }],
-      usage: responsesUsageToChat(payload.usage) }
+      usage: responsesUsageToChat(payload.usage), effective_reasoning_effort: payload.effective_reasoning_effort }
   } catch { throw invalidResponse() }
 }
 
@@ -204,12 +206,22 @@ export async function validateCustomModelCapabilities(input: {
   }
   try {
     const reasoningEfforts: ModelReasoningEffort[] = []
+    const effectiveEfforts: ModelReasoningEffort[] = []
+    let verifiedOff = false
+    let reportedPositiveReasoning = false
+    let visibleReasoning = false
     let textVerified = false
     for (const effort of ['high', 'medium', 'low', 'max'] as const) {
       const result = await probe({ messages, reasoning_effort: effort })
       const nonceVerified = verifyText(result.payload)
       if (result.status >= 200 && result.status < 300 && (nonceVerified || acceptedTruncatedThinking(result.payload))) {
         reasoningEfforts.push(effort)
+        if (result.payload.effective_reasoning_effort === effort) effectiveEfforts.push(effort)
+        const reasoningTokens = object(object(result.payload.usage).completion_tokens_details).reasoning_tokens
+        if (typeof reasoningTokens === 'number' && reasoningTokens > 0) reportedPositiveReasoning = true
+        const message = messageOf(result.payload).message
+        const reasoning = message.reasoning_content ?? message.reasoning
+        if (typeof reasoning === 'string' && reasoning.trim()) visibleReasoning = true
         textVerified ||= nonceVerified
       }
       else if (![400, 422].includes(result.status) || !explicitlyUnsupported(result.payload, reasoningField)) throw invalidResponse()
@@ -221,10 +233,11 @@ export async function validateCustomModelCapabilities(input: {
       const message = messageOf(result.payload).message
       const details = object(object(result.payload.usage).completion_tokens_details)
       if (result.status >= 200 && result.status < 300 && verifyText(result.payload)
-        && !message.reasoning_content && !message.reasoning && !(typeof details.reasoning_tokens === 'number' && details.reasoning_tokens > 0)) reasoningEfforts.push('none')
-      else if (![400, 422].includes(result.status) || !explicitlyUnsupported(result.payload, reasoningField)) {
-        // An observed reasoning response cannot certify non-thinking; existing
-        // accepted strengths remain usable, without granting reviewer proof.
+        && !message.reasoning_content && !message.reasoning && !(typeof details.reasoning_tokens === 'number' && details.reasoning_tokens > 0)) {
+        textVerified = true
+        reasoningEfforts.push('none')
+        verifiedOff = result.payload.effective_reasoning_effort === 'none'
+          || reportedPositiveReasoning && details.reasoning_tokens === 0 || visibleReasoning
       }
     }
     const reasoningParameterMode = reasoningEfforts.length ? 'native' : 'omit'
@@ -238,7 +251,7 @@ export async function validateCustomModelCapabilities(input: {
     const effortOrder: ModelReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
     reasoningEfforts.sort((a, b) => effortOrder.indexOf(a) - effortOrder.indexOf(b))
     // Use the cheapest confirmed setting for optional capability probes.
-    const probeEffort = reasoningEfforts.includes('low') ? 'low' : defaultReasoningEffort
+    const probeEffort = verifiedOff ? 'none' : reasoningEfforts.includes('low') ? 'low' : defaultReasoningEffort
     const reasoning = reasoningParameterMode === 'native' ? { reasoning_effort: probeEffort } : {}
     let vision: CheckStatus = 'unconfirmed'
     let tools: CheckStatus = 'unconfirmed'
@@ -299,10 +312,17 @@ export async function validateCustomModelCapabilities(input: {
       if (call.name !== 'capability_probe' || typeof call.arguments !== 'string') return false
       try { return object(JSON.parse(call.arguments)).token === token } catch { return false }
     })
+    const discovered = !local && requests < 7 && !signal.aborted
+      ? await discoverReviewReasoning({ ...input, signal }, dispatcher).catch(() => undefined) : undefined
     if (input.signal?.aborted) throw cancellation()
+    const observedReasoning = verifiedOff ? { kind: 'off', parameter: 'effort' } as const
+      : lowestReviewReasoningEffort(effectiveEfforts)
+    const reviewReasoning = discovered ?? (observedReasoning && useResponses
+      ? { ...observedReasoning, protocol: 'responses' as const } : observedReasoning)
     return { reasoningEfforts, defaultReasoningEffort, visionEnabled: vision === 'verified', reasoningParameterMode,
       outputTokenParameter: useResponses ? null : outputTokenParameter, thinkingEnabled,
       toolCallingProtocol: verifiedResponsesTools ? 'responses' : null,
+      ...(reviewReasoning ? { reviewReasoning } : {}),
       capabilityValidation: { version: 1, checkedAt: new Date().toISOString(), text: 'verified',
         reasoning: reasoningParameterMode === 'native' ? 'parameter_accepted' : 'parameter_unsupported', vision, tools, requests,
         ...(verifiedResponsesTools ? { protocol: 'responses' as const } : {}) } }

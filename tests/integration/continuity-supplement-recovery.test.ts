@@ -328,8 +328,7 @@ function currentProvider(kind: 'complete' | 'unknown' | 'conflict' | 'invalid' |
     const request = JSON.parse(String(init?.body))
     expect(request.model).toBe(runtime.modelName)
     const payload = JSON.parse(request.messages[1].content)
-    const actual = payload.sources.find((source: { source: string }) => source.source === 'current')
-    const sourceId = /^q[a-f0-9]{12}/m.exec(actual.evidence)![0]
+    const sourceId = payload.本章[0][0]
     expect(sourceId).toHaveLength(13)
     if (kind === 'dispatch-unknown') throw Error('Synthetic response lost after dispatch')
     await during?.()

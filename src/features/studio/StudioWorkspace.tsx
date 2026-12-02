@@ -1,10 +1,11 @@
+import { takeGuestDraft } from './guest-composer-draft'
 import { useStudioPresence } from './components/use-studio-presence'
 import { appReleaseSupports } from '@/features/app-releases/bootstrap'
 import { StudioPresence } from './components/StudioPresence'
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
-import { hasComposerDraft, promoteComposerDraft } from './agent/composer-drafts'
+import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './agent/composer-drafts'
 import { workspaceBodyChanges } from './agent/workspace-body-changes'
 import { observePlanFolderWrites } from './lib/plan-folder-writes'
 import { shouldRetainAgentTaskWindow } from './lib/agent-session'
@@ -55,6 +56,7 @@ import PublishNovelDialog from './components/PublishNovelDialog'
 import StudioCommandBar from './components/StudioCommandBar'
 import StudioDesktopRail from './components/StudioDesktopRail'
 import StudioDesktopContent from './components/StudioDesktopContent'
+import { requestStudioPhoneVerification, studioPhoneRequired } from '@/features/account/studio-phone-access'
 import { SiteAnnouncements } from '@/features/site-content/public'
 import StudioDesktopInvite from './components/StudioDesktopInvite'
 import StudioMobileAccountCard from './components/StudioMobileAccountCard'
@@ -139,6 +141,7 @@ export default function StudioWorkspace() {
   if (workspaceOwnerRef.current.novelId !== activeNovelId) workspaceOwnerRef.current = { novelId: activeNovelId, epoch: workspaceOwnerRef.current.epoch + 1 }
   const [volumeSettings, setVolumeSettings] = useState<{ novelId: string; volumeId: string; epoch: number } | null>(null)
   useEffect(() => () => { workspaceOwnerRef.current = { ...workspaceOwnerRef.current, epoch: workspaceOwnerRef.current.epoch + 1 } }, [])
+  const phoneRequired = useShellStore(state => studioPhoneRequired(state.sessionUser))
   const taskUiUserId = useShellStore(state => state.sessionUser?.id)
   const queryClient = useQueryClient()
   const taskScopeOwner = taskUiUserId ?? queryClient.getQueryData<UserMePayload>(['community', 'me'])?.user?.id ?? 'current'
@@ -255,11 +258,13 @@ export default function StudioWorkspace() {
   const {
     workspacePerspective, setWorkspacePerspective,
     workspaceSidebarOpen, setWorkspaceSidebarOpen, setWorkspaceSidebarWidth,
-    workRightOpen, setWorkRightOpen, workInspectorTab, setWorkInspectorTab,
+    workRightOpen, setWorkRightOpen, workInspectorTab: savedWorkTab, setWorkInspectorTab,
     workViewer, setWorkViewer, ideTreeOpen, setIdeTreeOpen,
-    ideSidebarTab, setIdeSidebarTab, ideAgentOpen, setIdeAgentOpen,
+    ideSidebarTab: savedIdeTab, setIdeSidebarTab, ideAgentOpen, setIdeAgentOpen,
     panelWidths, beginPanelResize,
   } = useWorkspaceLayout(activeNovelId)
+  const workInspectorTab = phoneRequired && (savedWorkTab === 'context' || savedWorkTab === 'memory') ? 'work' : savedWorkTab
+  const ideSidebarTab = phoneRequired && (savedIdeTab === 'context' || savedIdeTab === 'memory') ? 'work' : savedIdeTab
   const settingsTrigger = useRef<HTMLButtonElement | null>(null)
   const featureFlags = studioQuery.data?.featureFlags ?? DEFAULT_AGENT2_FEATURE_FLAGS
   useEffect(() => {
@@ -920,9 +925,16 @@ export default function StudioWorkspace() {
     const storedTasks = initialTaskWindows(snapshot?.tasks ?? [], requestedSessionId, createLocalAgentTaskWindow)
     const restoreBlankId = !deepLink && historyVisit?.blankTask && !storedTasks.some(task =>
       task.id === requestedSessionId || task.sessionId === requestedSessionId) ? requestedSessionId : null
-    const freshTaskWindow = requestNewTask ? createLocalAgentTaskWindow() : restoreBlankId
+    const transfer = requestNewTask ? searchParams.get('guestDraft') : null
+    // A refresh during resolution must reopen the very same local composer.
+    const transferredId = transfer ? `local-agent-task-guest-${transfer}` : null
+    const freshTaskWindow = requestNewTask ? createLocalAgentTaskWindow(transferredId ? { id: transferredId } : undefined) : restoreBlankId
       ? createLocalAgentTaskWindow({ id: restoreBlankId }) : null
-    const snapshotTasks = freshTaskWindow ? [freshTaskWindow, ...storedTasks] : storedTasks
+    if (transfer && freshTaskWindow && taskUiUserId) {
+      const text = takeGuestDraft(taskUiUserId, transfer)
+      if (text !== null) updateComposerDraft(`${taskUiUserId}:${activeNovelId}:${freshTaskWindow.id}`, draft => ({ ...draft, composerDraft: text }))
+    }
+    const snapshotTasks = freshTaskWindow ? [freshTaskWindow, ...storedTasks.filter(task => task.id !== freshTaskWindow.id)] : storedTasks
     setAgentTaskWindows(snapshotTasks)
     setCatalogDocument(snapshot?.catalogDocument ?? null)
 
@@ -964,6 +976,7 @@ export default function StudioWorkspace() {
         if (sessions.length === 0) {
           if (deepLink && !requestNewTask && !selectInitialTask(aliveSnapshotTasks, null, deepLink)) throw new Error('目标任务暂不可用，请重试。不会自动创建新任务。')
           if (aliveSnapshotTasks.length === snapshotTasks.length && initialTaskWindow) {
+            if (deepLink && requestNewTask) setSearchParams(current => consumeSessionDeepLink(current, deepLink), { replace: true })
             return
           }
           const fallbackTasks = aliveSnapshotTasks.length > 0 ? aliveSnapshotTasks : [createLocalAgentTaskWindow()]
@@ -2057,7 +2070,7 @@ export default function StudioWorkspace() {
   // 记忆沉淀卡点击：把记忆面板切到可见位置，由当前可见的记忆中心实例开覆层闪卡
   useEffect(() => {
     if (!memorySpotlight) return
-    if (Date.now() - memorySpotlight.nonce > 8000) return
+    if (Date.now() - memorySpotlight.nonce > 8000 || requestStudioPhoneVerification()) return
     if (window.innerWidth < 1024) {
       setMobileView('context')
       return
@@ -3857,7 +3870,12 @@ export default function StudioWorkspace() {
     openStudioSurface({ kind: 'settings', section, depth: (studioSettings?.depth ?? 0) + 1 })
   }
 
+  function allowInspectorTab(tab: string) {
+    return (tab !== 'memory' && tab !== 'context') || !requestStudioPhoneVerification()
+  }
+
   function openContextDetails() {
+    if (requestStudioPhoneVerification()) return
     if (agentSessionId) openStudioSurface({ kind: 'context', sessionId: agentSessionId })
   }
 
@@ -4355,8 +4373,8 @@ export default function StudioWorkspace() {
         formatDateTime={formatDateTime}
         onChange={setCoverForm}
         onUploadFile={handleOpenCoverCropDialog}
-        onGeneratePrompt={() => coverPromptMutation.mutate()}
-        onGenerateImages={() => coverImageMutation.mutate()}
+        onGeneratePrompt={() => { if (!requestStudioPhoneVerification()) coverPromptMutation.mutate() }}
+        onGenerateImages={() => { if (!requestStudioPhoneVerification()) coverImageMutation.mutate() }}
         onSelectAsset={setSelectedCoverId}
         onApplyCover={() => selectedCover && coverSelectMutation.mutate(selectedCover)}
         onApplyAsset={(asset) => coverSelectMutation.mutate(asset)}
@@ -4548,13 +4566,13 @@ export default function StudioWorkspace() {
               {renderWritingAgent(undefined, false, true)}
             </div>
 
-            {mobileView === 'memory' && featureFlags.memory2 ? (
+            {mobileView === 'memory' && !phoneRequired && featureFlags.memory2 ? (
               <div className="min-h-0 flex-1 overflow-hidden border-t border-[var(--border-subtle)]">
                 <MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} />
               </div>
             ) : null}
 
-            {mobileView === 'context' ? (
+            {mobileView === 'context' && !phoneRequired ? (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-[var(--border-subtle)]">
                 <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} scrollable={false} onOpenDetail={openContextDetails} />
               </div>
@@ -4647,9 +4665,9 @@ export default function StudioWorkspace() {
                   { key: 'meta', sectionLabel: '本作品', label: novelTitleMissing ? '去命名作品' : '作品设置', icon: Settings2, action: () => setMobileView('meta') },
                   { key: 'cover', label: '封面工坊', icon: ImagePlus, action: () => setMobileView('cover') },
                   ...(featureFlags.memory2
-                    ? [{ key: 'memory', label: '关系网', icon: Network, action: () => setMobileView('memory') }]
+                    ? [{ key: 'memory', label: '关系网', icon: Network, action: () => { if (allowInspectorTab('memory')) setMobileView('memory') } }]
                     : []),
-                  { key: 'context', label: '记忆', icon: Brain, action: () => setMobileView('context') },
+                  { key: 'context', label: '记忆', icon: Brain, action: () => { if (allowInspectorTab('context')) setMobileView('context') } },
                   { key: 'skills', label: '作品技能', icon: Wrench, action: () => setMobileView('skills') },
                   { key: 'publish', label: novelForm?.status === 'published' ? '更新发布' : '发布作品', icon: Upload, action: () => handlePublishNovel() },
                   ...(novelForm?.status && novelForm.status !== 'archived' ? [{ key: 'completion', label: novelForm.status === 'completed' ? '继续连载' : '完结作品', icon: Flag, action: () => handleToggleNovelCompletion() }] : []),
@@ -4725,7 +4743,7 @@ export default function StudioWorkspace() {
               ide={workspacePerspective === 'ide' ? {
                 tab: ideSidebarTab, open: ideTreeOpen,
                 onToggle: () => setIdeTreeOpen(value => !value),
-                onSelect: tab => { setIdeSidebarTab(tab); setIdeTreeOpen(true) },
+                onSelect: tab => { if (!allowInspectorTab(tab)) return; setIdeSidebarTab(tab); setIdeTreeOpen(true) },
               } : undefined}
             />
             <StudioDesktopContent inactive={Boolean(studioSettingsOpen)}>
@@ -4788,7 +4806,7 @@ export default function StudioWorkspace() {
                 /></div></div> : undefined}
                 inspector={<WorkInspector
                   tab={workInspectorTab}
-                  onTabChange={setWorkInspectorTab}
+                  onTabChange={tab => { if (allowInspectorTab(tab)) setWorkInspectorTab(tab) }}
                   workTree={<ChapterSidebar
                   taskScope={taskUiScope}
                     embedded chapters={chapters} volumes={volumes} savedPlans={savedPlanFiles}
@@ -4820,9 +4838,9 @@ export default function StudioWorkspace() {
                   projectNotes={projectNotes}
                   activeTaskTitle={activeAgentTaskWindow?.title ?? null}
                   taskCount={agentTaskSidebarItems.length}
-                  memoryGraph={featureFlags.memory2 ? <MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} /> : null}
+                  memoryGraph={!phoneRequired && featureFlags.memory2 ? <MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} /> : null}
                   skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
-                  contextPanel={<AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
+                  contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                 />}
                 viewer={workViewerMode ? <StudioChapterViewer
                   positionScope={taskUiScope}
@@ -4850,7 +4868,7 @@ export default function StudioWorkspace() {
                 viewerWidth={panelWidths.workViewer}
                 onToggleRight={() => setWorkRightOpen(value => !value)}
                 inspectorTab={workInspectorTab}
-                onSelectInspectorTab={setWorkInspectorTab}
+                onSelectInspectorTab={tab => { if (allowInspectorTab(tab)) setWorkInspectorTab(tab) }}
               />
             ) : (
             <IdePerspective
@@ -4890,12 +4908,12 @@ export default function StudioWorkspace() {
                     onRenamePlanTitle={handleRenamePlan}
                     onMoveChapter={handleMoveChapterInTree}
                     onMovePlan={handleMovePlanInTree}
-                  /> : ideSidebarTab === 'memory' && featureFlags.memory2 ? <MemoryGraph
+                  /> : ideSidebarTab === 'memory' && !phoneRequired && featureFlags.memory2 ? <MemoryGraph
                     novelId={currentNovel.id}
                     active={agentRunState.active}
                   /> : <WorkInspector
                     tab={ideSidebarTab}
-                    onTabChange={setIdeSidebarTab}
+                    onTabChange={tab => { if (allowInspectorTab(tab)) setIdeSidebarTab(tab) }}
                     showNavigation={false}
                     workTree={null}
                     novelTitle={novelTitle}
@@ -4914,7 +4932,7 @@ export default function StudioWorkspace() {
                     activeTaskTitle={activeAgentTaskWindow?.title ?? null}
                     taskCount={agentTaskSidebarItems.length}
                     skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
-                    contextPanel={<AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
+                    contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                   />}
                 </div>
                 {ideTreeOpen ? <PanelResizeHandle
@@ -5187,7 +5205,7 @@ export default function StudioWorkspace() {
       /> : null}
       {/* 手机端「更多」面板的反馈入口（桌面端由侧栏账户菜单与 IDE 顶栏「…」菜单各自持有） */}
       <FeedbackDialog open={feedbackKind !== null} kind={feedbackKind ?? 'bug'} source="studio-mobile" onClose={() => setFeedbackKind(null)} />
-      {studioSurface?.kind === 'context' && studioSurface.sessionId === agentSessionId ? <ContextDetailDialog sessionId={agentSessionId} onClose={closeStudioSurface} /> : null}
+      {!phoneRequired && studioSurface?.kind === 'context' && studioSurface.sessionId === agentSessionId ? <ContextDetailDialog sessionId={agentSessionId} onClose={closeStudioSurface} /> : null}
     </>
   )
 }

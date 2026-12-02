@@ -85,15 +85,13 @@ describe.runIf(available)('ordinary native continuity review on an existing task
       const system = request.messages.find(message => message.role === 'system')!.content
       const text = request.messages.find(message => message.role === 'user')!.content
       let result: unknown = { findings: [] }
-      if (system.includes('你是中文小说连续性编辑')) {
-        const current = JSON.parse(text) as { sources: Array<{ source: string; content: string; evidence: string }> }
-        const body = current.sources.find(source => source.source === 'current')!
-        if (body.content.includes(broken)) {
-          const rows = body.evidence.split('\n').flatMap(row => { const match = row.match(/^(q[a-f0-9]{12}) (.+)$/); return match ? [{ id: match[1], text: JSON.parse(match[2]) as string }] : [] })
-          const source = rows.find(row => row.text.includes(broken))!
+      if (system.startsWith('对照本章和前文的小说原文')) {
+        const current = JSON.parse(text).本章 as Array<[string, string]>
+        if (current.map(([, fragment]) => fragment).join('').includes(broken)) {
+          const source = current.find(([, fragment]) => fragment.includes(broken))
           expect(source).toBeDefined()
           result = { findings: [{ signal: 'object', severity: 'error', explanation: '三十四万元的一成应为三万四千元，原句算术不一致。',
-            suggestion: '只纠正该处一成的金额。', evidence: [{ sourceId: source.id }] }] }
+            suggestion: '只纠正该处一成的金额。', evidence: [{ sourceId: source![0] }] }] }
         }
         const child = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, kind: 'provider', action: 'continuity_critic' }, orderBy: { createdAt: 'desc' } })
         const frozen = child.inputSnapshot as { input: { request: Prisma.InputJsonValue; billing: DurableTokenPrice } }

@@ -1,15 +1,17 @@
 import { useEffect } from 'react'
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
+import type { CreditAccountSummary } from '../../shared/contracts'
 import { buildApiUrl } from './api-base'
 
 const announcementKeys = [['site-content', 'announcement-inbox'], ['site-content', 'public']] as const
-const modelKeys = [['credits', 'summary'], ['credits', 'usage'], ['ai', 'public-config'], ['admin', 'models']] as const
-type ConfigurationTopic = 'announcements' | 'models' | 'all'
+const creditKeys = [['credits', 'summary'], ['credits', 'usage'], ['credits', 'activity']] as const
+const modelKeys = [...creditKeys, ['ai', 'public-config'], ['admin', 'models']] as const
+type ConfigurationTopic = 'announcements' | 'models' | 'credits' | 'all'
 const pendingRefresh = new WeakMap<QueryClient, { keys: Set<QueryKey>; done: Promise<void> }>()
 
 /** A single save can arrive by server event, browser broadcast and mutation response. */
 export function refreshConfigurationQueries(client: QueryClient, topic: ConfigurationTopic) {
-  const keys = topic === 'announcements' ? announcementKeys : topic === 'models' ? modelKeys : [...announcementKeys, ...modelKeys]
+  const keys = topic === 'announcements' ? announcementKeys : topic === 'models' ? modelKeys : topic === 'credits' ? creditKeys : [...announcementKeys, ...modelKeys]
   const pending = pendingRefresh.get(client)
   if (pending) {
     keys.forEach(key => pending.keys.add(key))
@@ -46,6 +48,7 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
         source = new EventSource(buildApiUrl('/api/site-content/updates'), { withCredentials: true })
         source.addEventListener('announcements', () => refresh('announcements'))
         source.addEventListener('models', () => refresh('models'))
+        if (viewerId) source.addEventListener('credit-reset', () => refresh('credits'))
         source.onopen = () => {
           if (retryNeeded) refresh('all')
           retryNeeded = true
@@ -61,6 +64,58 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
       document.removeEventListener('visibilitychange', updateConnection)
     }
   }, [authStatus, client, viewerId])
+}
+
+/** One timer for all visible credit views, scheduled from the server's reset window. */
+export function useCreditResetRefresh(client: QueryClient, viewerId: string | null) {
+  useEffect(() => {
+    if (!viewerId) return
+    const cache = client.getQueryCache()
+    let timer: number | undefined
+    let scheduledAt = Infinity
+    let handledReset = 0
+
+    function schedule() {
+      let next = Infinity
+      let reset = 0
+      if (document.visibilityState !== 'hidden') {
+        for (const queryKey of creditKeys) {
+          const query = cache.find({ queryKey, exact: true })
+          if (!query?.isActive()) continue
+          const data = query.state.data as CreditAccountSummary | { account: CreditAccountSummary } | undefined
+          const account = data && 'account' in data ? data.account : data
+          if (!account?.publicBetaEnabled) continue
+          const boundary = Date.parse(account.resetsAt)
+          if (!Number.isFinite(boundary) || boundary <= handledReset) continue
+          const serverTime = Date.parse(account.modelPricesAsOf ?? '')
+          const due = Number.isFinite(serverTime) ? query.state.dataUpdatedAt + boundary - serverTime : boundary
+          if (due < next) { next = due; reset = boundary }
+        }
+      }
+      if (next === scheduledAt) return
+      window.clearTimeout(timer)
+      scheduledAt = next
+      if (!Number.isFinite(next)) return
+      timer = window.setTimeout(() => {
+        scheduledAt = Infinity
+        if (document.visibilityState === 'hidden') return
+        if (Date.now() + 50 < next) { schedule(); return }
+        handledReset = reset
+        void refreshConfigurationQueries(client, 'credits')
+      }, Math.min(Math.max(0, next - Date.now()) + 50, 2_147_483_647))
+    }
+
+    const unsubscribe = cache.subscribe(event => {
+      if (event.query.queryKey[0] === 'credits') schedule()
+    })
+    document.addEventListener('visibilitychange', schedule)
+    schedule()
+    return () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', schedule)
+    }
+  }, [client, viewerId])
 }
 
 type ModelPriceSchedule = {

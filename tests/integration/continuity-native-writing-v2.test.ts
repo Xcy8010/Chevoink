@@ -110,15 +110,15 @@ describe.runIf(available)('current native writing and historical configuration a
       expect(credits.getModelTierRuntime).toHaveBeenCalledWith('speed', f.userId, null, 'high', expect.objectContaining({ userId: f.userId, runId: f.runId, provider: 'fixture', modelName: 'fixture' }))
       const system = String(body.messages[0].content), material = String(body.messages[1].content)
       let report: unknown = { findings: [] }
-      if (system.includes('你是中文小说连续性编辑')) {
-        const input = JSON.parse(material), current = input.sources.find((source: { source: string }) => source.source === 'current')
-        expect(current.content).toContain(changed && current.content.includes('完全松开') ? '锁扣此刻完全松开。' : '锁扣一直扣紧。')
-        const entries = String(current.evidence).split('\n').flatMap(line => { const match = line.match(/^(q[a-f0-9]{12}) (.+)$/u); return match ? [{ sourceId: match[1], text: JSON.parse(match[2]) as string }] : [] })
-        expect(entries.map(entry => entry.text).join('')).toBe(current.content)
+      if (system.startsWith('对照本章和前文的小说原文')) {
+        const rows = JSON.parse(material).本章 as Array<[string, string]>
+        const entries = rows.map(([sourceId, text]) => ({ sourceId, text }))
+        const current = entries.map(entry => entry.text).join('')
+        expect(current).toContain(changed && current.includes('完全松开') ? '锁扣此刻完全松开。' : '锁扣一直扣紧。')
         const conflict = entries.find(entry => entry.text === '锁扣此刻完全松开。'), baseline = entries.find(entry => entry.text === '锁扣一直扣紧。')
-        if (changed && current.content.includes('完全松开')) { expect(conflict).toBeDefined(); expect(baseline).toBeDefined() }
-        if (scenario === 'normalized-cross-chunk') { expect(current.content.indexOf(baseContent)).toBe(290); expect(entries.length).toBeGreaterThan(1) }
-        report = { findings: changed && current.content.includes('完全松开') ? [{ signal: 'object', severity: 'error',
+        if (changed && current.includes('完全松开')) { expect(conflict).toBeDefined(); expect(baseline).toBeDefined() }
+        if (scenario === 'normalized-cross-chunk') { expect(current.indexOf(baseContent)).toBe(290); expect(entries.length).toBeGreaterThan(1) }
+        report = { findings: changed && current.includes('完全松开') ? [{ signal: 'object', severity: 'error',
           explanation: '同一时刻锁扣被描述为扣紧和完全松开。', suggestion: '保留扣紧的已有动作，把箱子推到灯下核对。', evidence: [{ sourceId: conflict!.sourceId }, { sourceId: baseline!.sourceId }] }] : [] }
       } else if (system.includes('"patches"') && material.startsWith('{')) {
         const input = JSON.parse(material)

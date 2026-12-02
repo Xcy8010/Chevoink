@@ -8,6 +8,7 @@ import AuthPage from '../../src/app/routes/AuthPage'
 import AppRouter, { AppRoutes } from '../../src/app/AppRouter'
 import { requestSessionSignIn } from '../../src/app/session-activity'
 import { ApiClientError } from '../../src/app/api-client'
+import { requestStudioPhoneVerification } from '../../src/features/account/studio-phone-access'
 import AuthPromptDialog from '../../src/components/ui/AuthPromptDialog'
 import { useShellStore } from '../../src/store/useShellStore'
 import type { AuthSessionPayload, User } from '../../shared/contracts'
@@ -251,9 +252,9 @@ it('returns a restored session to its full destination and still requires studio
   expect(mocks.requestJson).not.toHaveBeenCalled()
   expect(screen.queryByRole('dialog')).toBeNull()
   act(() => useShellStore.getState().syncSessionUser({ user: { ...legacyUser, emailVerified: true, studioPhoneVerificationRequired: true } }))
-  expect(await screen.findByRole('dialog', { name: '验证手机号' })).toBeTruthy()
+  expect(await screen.findByRole('dialog', { name: '欢迎来到创作区' })).toBeTruthy()
   expect(window.location.pathname + window.location.search + window.location.hash).toBe(target)
-  expect(screen.queryByText('创作内容')).toBeNull()
+  expect(screen.getByText('创作内容')).toBeTruthy()
   expect(mocks.toastSuccess).not.toHaveBeenCalled()
 })
 
@@ -510,8 +511,8 @@ it('requires the studio phone step after required email binding when phone proof
   expect(screen.queryByText('创作内容')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '前往绑定' }))
   submitEmailBinding(screen.getByRole('dialog', { name: '绑定邮箱' }), email)
-  expect(await screen.findByRole('dialog', { name: '验证手机号' })).toBeTruthy()
-  expect(screen.queryByText('创作内容')).toBeNull()
+  expect(await screen.findByRole('dialog', { name: '欢迎来到创作区' })).toBeTruthy()
+  expect(screen.getByText('创作内容')).toBeTruthy()
 })
 
 it('allows signing out from mandatory email binding', async () => {
@@ -583,16 +584,16 @@ it('verifies a stored email on request from account settings', async () => {
   expect(screen.getByRole('heading', { name: '账号安全' })).toBe(background)
 })
 
-it('shows phone verification as optional for an exempt administrator and distinguishes the reserved email', () => {
+it('explains Studio verification to an administrator and distinguishes the reserved email', () => {
   mountApp('/settings', {
     ...legacyUser, role: 'admin', email: 'admin@chevoink.local', phone: null,
     studioPhoneVerificationRequired: false,
   })
-  const phone = screen.getByRole('button', { name: /手机号.*免验证/ })
-  expect(phone.textContent).toContain('超级管理员可选绑定')
+  const phone = screen.getByRole('button', { name: /手机号.*未验证/ })
+  expect(phone.textContent).toContain('验证后可使用小墨的创作功能')
   expect(screen.queryByText('创作区需要已验证的手机号')).toBeNull()
   fireEvent.click(phone)
-  const binding = screen.getByRole('dialog', { name: '绑定手机号' })
+  const binding = screen.getByRole('dialog', { name: '验证手机号' })
   fireEvent.click(within(binding).getByRole('button', { name: '关闭' }))
 
   const email = screen.getByRole('button', { name: /邮箱.*系统预留地址.*待绑定/ })
@@ -604,17 +605,13 @@ it('shows phone verification as optional for an exempt administrator and disting
   expect(mocks.requestJson).not.toHaveBeenCalled()
 })
 
-it('opens studio for a server-exempt administrator without changing their phone status or onboarding', () => {
+it('keeps the three-step onboarding for an administrator entering Studio', () => {
   mountApp('/studio/novel/n1', { ...legacyUser, role: 'admin', accountSetupStep: 1, studioPhoneVerificationRequired: false })
   expect(screen.getByText('创作内容')).toBeTruthy()
-  expect(screen.queryByRole('dialog')).toBeNull()
-  expect(useShellStore.getState().sessionUser?.phoneVerified).toBe(false)
-  expect(mocks.requestJson).not.toHaveBeenCalled()
-
-  fireEvent.click(screen.getByRole('link', { name: '返回个人中心' }))
-  expect(screen.getByText('个人中心内容')).toBeTruthy()
   const setup = screen.getByRole('dialog', { name: '验证手机号' })
   expect(within(setup).getByRole('button', { name: '跳过此步' })).toBeTruthy()
+  expect(useShellStore.getState().sessionUser?.phoneVerified).toBe(false)
+  expect(mocks.requestJson).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -623,8 +620,8 @@ it.each([
   { account: 'a user with email auth disabled', role: 'user', emailAuthEnabled: false },
 ] as const)('keeps the server-required studio phone check for $account', ({ role, emailAuthEnabled }) => {
   mountApp('/studio/novel/n1', { ...legacyUser, role, emailAuthEnabled, studioPhoneVerificationRequired: true })
-  expect(screen.getByRole('dialog', { name: '验证手机号' })).toBeTruthy()
-  expect(screen.queryByText('创作内容')).toBeNull()
+  expect(screen.getByRole('dialog', { name: '欢迎来到创作区' })).toBeTruthy()
+  expect(screen.getByText('创作内容')).toBeTruthy()
 })
 
 it('sets the onboarding password with a matching pair and advances with the returned session', async () => {
@@ -724,19 +721,28 @@ it('allows each setup skip and uses the legacy phone check when the server flag 
   }
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))
-  const phoneGate = await screen.findByRole('dialog', { name: '验证手机号' })
-  expect(screen.getByText('个人中心内容')).toBeTruthy()
-  expect(screen.queryByText('创作内容')).toBeNull()
-  fireEvent.click(within(phoneGate).getByRole('button', { name: '关闭' }))
-  expect(window.location.pathname).toBe('/me')
-  expect(screen.queryByRole('dialog')).toBeNull()
+  const firstReminder = await screen.findByRole('dialog', { name: '欢迎来到创作区' })
+  fireEvent.click(within(firstReminder).getByRole('button', { name: '稍后再说' }))
+  fireEvent.click(screen.getByRole('link', { name: '返回个人中心' }))
   fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))
+  const phoneGate = await screen.findByRole('dialog', { name: '欢迎来到创作区' })
+  expect(screen.getByText('创作内容')).toBeTruthy()
+  fireEvent.click(within(phoneGate).getByRole('checkbox', { name: '不再提醒' }))
+  fireEvent.click(within(phoneGate).getByRole('button', { name: '稍后再说' }))
+  expect(window.location.pathname).toBe('/studio/novel/n1')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: '返回个人中心' }))
+  fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  act(() => { expect(requestStudioPhoneVerification()).toBe(true) })
+  const blocked = await screen.findByRole('dialog', { name: '验证手机号后即可使用小墨' })
+  fireEvent.click(within(blocked).getByRole('button', { name: '验证手机号' }))
   const verification = await screen.findByRole('dialog', { name: '验证手机号' })
   fireEvent.change(within(verification).getByRole('textbox', { name: '手机号' }), { target: { value: '13800000000' } })
   fireEvent.change(within(verification).getByRole('textbox', { name: '验证码' }), { target: { value: '123456' } })
-  fireEvent.click(within(verification).getByRole('button', { name: '验证并进入' }))
-  expect(await screen.findByText('创作内容')).toBeTruthy()
-  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(within(verification).getByRole('button', { name: '完成验证' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByText('创作内容')).toBeTruthy()
   expect(mocks.requestJson).toHaveBeenCalledWith('/api/auth/account/phone', {
     method: 'POST', body: JSON.stringify({ phone: '+8613800000000', code: '123456' }),
   })

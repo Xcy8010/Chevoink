@@ -56,6 +56,7 @@ const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['pla
 
 export const executionSnapshotSchema = z.object({ version: z.literal(1), turn: count, nextOperationSequence: count,
   checkpointIndex: count, phase: z.enum(['idle', 'awaiting_operation', 'completed']), pendingOperationId: id.nullable(),
+  sessionCheckpointVersion: count.optional(),
   messages: z.array(message).min(1), successfulToolSignatures: z.array(z.string()),
   liveInputPhase: z.enum(['reply', 'apply']).optional(),
   liveInputAttachments: z.array(z.object({ url: z.string().min(1), kind: z.enum(['file', 'image']), attempted: z.literal(true).optional(), observed: z.literal(true).optional() }).strict()).optional(),

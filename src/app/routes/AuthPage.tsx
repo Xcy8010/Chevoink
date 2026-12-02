@@ -76,7 +76,7 @@ function buildPhoneSubmitValue(input: string): string {
   return normalizedPhone ? `${DEFAULT_CN_PHONE_PREFIX}${normalizedPhone}` : ''
 }
 
-export default function AuthPage({ mode, onClose }: AuthPageProps) {
+export default function AuthPage({ mode, onClose, hasPageBehind }: AuthPageProps & { hasPageBehind?: boolean }) {
   const [params] = useSearchParams()
   const { state } = useLocation()
   const viewer = useShellStore(shell => shell.sessionUser?.id)
@@ -92,7 +92,7 @@ export default function AuthPage({ mode, onClose }: AuthPageProps) {
   })
   const destination = state?.resumeOwner !== undefined && state.resumeOwner !== viewer ? '/' : redirectPath
   if (isAuthenticated && !isRecovery) return <Navigate to={destination} replace />
-  if (options.isPending) return <LoadingMark className="boot-splash" />
+  if (options.isPending) return hasPageBehind ? null : <LoadingMark className="boot-splash" />
   if (options.isError && !(options.error instanceof ApiClientError && options.error.status === 404)) {
     return <AccountDialog title="暂时无法读取登录方式" onClose={onClose}>
       <Button className="w-full" onClick={() => { void options.refetch() }}>重试</Button>
@@ -280,8 +280,8 @@ function LegacyAuthPage({ mode, onClose, redirectPath }: AuthPageProps & { redir
               } satisfies SmsLoginRequest),
             })
 
-      completeInteractiveSignIn(queryClient, payload)
-      toast.success(authSuccessMessage(isSmsFlow && shouldCollectProfile))
+      await completeInteractiveSignIn(queryClient, payload, redirectPath)
+      if (!payload.user.accountSetupStep) toast.success(authSuccessMessage(isSmsFlow && shouldCollectProfile))
     } catch (error) {
       const message = error instanceof ApiClientError ? error.message : '暂时无法完成提交，请稍后再试。'
       setErrorMessage(message)

@@ -20,6 +20,19 @@ describe('StudioSkeleton responsive layout', () => {
   const markup = renderToStaticMarkup(createElement(StudioSkeleton))
   const { document } = parseHTML(markup)
 
+  it('centers the desktop new-task placeholder and keeps the mobile input docked', () => {
+    const location = { pathname: '/studio', search: '' }
+    vi.stubGlobal('window', { innerWidth: 1440, location, localStorage: { getItem: () => null } })
+    try {
+      const render = () => parseHTML(renderToStaticMarkup(createElement(StudioSkeleton))).document
+      const empty = render()
+      expect(empty.querySelector('[data-studio-region="desktop-conversation"] [data-studio-region="welcome-composer"]')).toBeTruthy()
+      expect(empty.querySelector('[data-studio-region="mobile-conversation"]')?.lastElementChild?.getAttribute('data-studio-region')).toBe('mobile-composer')
+      location.search = '?session=existing'
+      expect(render().querySelector('[data-studio-region="new-task-welcome"]')).toBeNull()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('reserves the remembered sidebar and Editor column widths before data arrives', () => {
     const preferences = new Map([['studio-last-novel-id', 'book'], ['chevoink:studio-sidebar-width', '338']])
     vi.stubGlobal('window', { innerWidth: 1600, location: { pathname: '/studio' }, localStorage: { getItem: (key: string) => preferences.get(key) ?? null } })

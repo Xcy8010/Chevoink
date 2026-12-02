@@ -60,7 +60,9 @@ it('renders published identity and safe configured desktop links before search w
   expect(screen.getAllByRole('link').some(link => link.getAttribute('href') === '/messages')).toBe(true)
   expect(screen.queryByText('管理员')).toBeNull()
   const bell = screen.getByRole('button', {name: '通知中心'})
-  expect(bell.nextElementSibling).toBe(screen.getByRole('button', {name: '切换主题'}))
+  const theme = screen.getByRole('combobox', {name: '切换主题'})
+  expect(bell.nextElementSibling?.contains(theme)).toBe(true)
+  expect(Array.from((theme as HTMLSelectElement).options, option => option.text)).toEqual(['跟随系统', '浅色', '深色'])
 })
 
 it('keeps the mobile search wide on focus and still responds to scroll direction', async () => {

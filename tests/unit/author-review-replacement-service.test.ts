@@ -283,6 +283,25 @@ describe('authenticated author review quote and sole sender', () => {
     expect(replay.state).toBe('complete'); expect(mocks.claim).toHaveBeenCalledOnce(); expect(mocks.generate).toHaveBeenCalledOnce()
     expect(JSON.stringify(mocks.usage)).toBe(originalUsage); expect(JSON.stringify(mocks.run)).toBe(originalRun)
   })
+  it('uses the same author authorization when the provider finishes beyond the old total deadline', async () => {
+    const expired = new AbortController()
+    expired.abort(new DataAccessError(504, 'AI_PROVIDER_TIMEOUT', 'old total limit'))
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(expired.signal)
+    const generate = mocks.generate.getMockImplementation()!
+    mocks.generate.mockImplementation(async (...args: unknown[]) => {
+      const options = args[2] as { signal?: AbortSignal }
+      options.signal?.throwIfAborted()
+      return generate(...args)
+    })
+    const quote = await quoteAuthorReviewReplacement('owner', 'run')
+    await submitAuthorReviewReplacement('owner', 'run', quote.quoteToken)
+    expect(await settled(quote.authorizationId)).toMatchObject({ state: 'complete', reportId: 'report' })
+    expect(mocks.complete).toHaveBeenCalledOnce()
+    expect(mocks.providerRequest).toHaveBeenCalledOnce()
+    expect(mocks.claim).toHaveBeenCalledOnce()
+    expect(mocks.fail).not.toHaveBeenCalled()
+  })
+
   it('preserves a stop payload followed by transport failure without creating a completion or another sender', async () => {
     const quote = await quoteAuthorReviewReplacement('owner', 'run'), before = snapshot()
     mocks.generate.mockImplementation(async (_system: string, _content: string, options: Parameters<typeof import('../../api/lib/ai-service.js').generateTextCompletion>[2]) => {

@@ -1,0 +1,49 @@
+.web-footer {
+  display: block; width: 100%; background: #212121; color: #f7f7f7;
+  font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  scroll-margin-top: 68px;
+}
+.web-footer-inner { width: min(calc(100% - clamp(36px, 8vw, 152px)), 1536px); margin-inline: auto; }
+.web-footer-top {
+  display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); column-gap: 24px;
+  align-items: start; padding: 40px 16px 38px;
+}
+.web-footer-brand { display: inline-grid; place-items: center; justify-self: start; width: 42px; height: 42px; }
+.web-footer-brand img { display: block; width: 38px; height: 38px; object-fit: contain; filter: invert(1) grayscale(1); }
+.web-footer-group { display: flex; align-items: flex-start; flex-direction: column; min-width: 0; }
+.web-footer-group h2 { margin: 0 0 12px; font-size: 14px; line-height: 24px; font-weight: 500; color: #aaa; }
+.web-footer-group > :is(a,button) { display: inline-flex; align-items: center; min-height: 35px; padding: 3px 0; font-size: 14px; line-height: 1.55; font-weight: 500; text-align: start; }
+.footer-contact { grid-column: 5; grid-row: 1; }
+@media (min-width: 768px) {
+  .web-footer-top.has-contact .footer-product { grid-column: 3; }
+  .web-footer-top.has-contact .footer-policies { grid-column: 4; }
+}
+.footer-product { grid-column: 4; grid-row: 1; }
+.footer-policies { grid-column: 5; grid-row: 1; }
+.web-footer-bottom { display: flex; justify-content: space-between; align-items: center; gap: 16px 30px; padding: 12px 16px 14px; border-top: 1px solid #363636; }
+.footer-imprint,.footer-utilities,.footer-locale { display: flex; flex-wrap: wrap; align-items: center; }
+.footer-imprint { gap: 4px 12px; font-size: 14px; line-height: 1.65; }
+.footer-imprint a { text-decoration: underline; text-underline-offset: 3px; }
+.footer-utilities { gap: 4px 13px; }
+.footer-utilities > a { display: grid; place-items: center; width: 36px; height: 36px; }
+.footer-locale { gap: 8px; margin-left: 6px; font-size: 14px; }
+.footer-locale svg { color: #c8c8c8; }
+.web-footer :is(a,button):hover { text-decoration: underline; text-underline-offset: 4px; }
+.web-footer :is(a,button,summary):focus-visible { outline: 2px solid #b8c5ff; outline-offset: 3px; }
+.web-footer .aw-menu { margin-left: 8px; }
+.welcome-page .web-footer { --aw-paper: #292929; --aw-ink: #fafafa; --aw-muted: #c7c7c7; --aw-line: #474747; --aw-wash: #373737; }
+.web-footer .aw-menu-panel { top: auto; bottom: calc(100% + 8px); color: var(--aw-ink); }
+@media (max-width: 767px) {
+  .web-footer-inner { width: calc(100% - 40px); }
+  .web-footer-top { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 28px 20px; padding: 32px 0 24px; }
+  .web-footer-brand { grid-column: 1/-1; }
+  .footer-product { grid-column: 1; grid-row: 2; }
+  .footer-policies { grid-column: 2; grid-row: 2; }
+  .footer-contact { grid-column: 1/-1; grid-row: 3; display: flex; flex-flow: row wrap; gap: 0 18px; }
+  .footer-contact h2 { flex-basis: 100%; margin-bottom: 4px; }
+  .web-footer-group > :is(a,button) { min-height: 42px; }
+  .web-footer-bottom { flex-direction: column; align-items: flex-start; gap: 8px; padding: 15px 0 max(16px,env(safe-area-inset-bottom)); }
+  .footer-utilities { gap: 4px 10px; }
+  .footer-utilities > a { width: 42px; height: 42px; }
+  .web-footer .aw-menu-panel { left: auto; right: 0; }
+}

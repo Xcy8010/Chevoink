@@ -29,9 +29,10 @@ import { pauseDurableTaskForAttention, finalizeDurableTask } from './runtime-lif
 import { collectDurableCompletionEvidence } from './runtime-completion-evidence.js'
 import { advanceDurableWritingDelivery } from './runtime-writing-delivery.js'
 import { advanceMissingReview, missingReviewNotice, pendingReviewBoundary } from './runtime-missing-review.js'
+import { deferReviewProposalInTransaction } from './runtime-review-deferral.js'
 import { CHAPTER_MEMORY_MARKER, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { advanceDurableMemory } from './runtime-memory.js'
-import { estimateChatMessageTokens, estimateChatMessagesTokens, estimateToolDefinitionTokens, fitAgentOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
+import { estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitAgentOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
 import { readDurableImportBoundary, waitForDurableImport } from './runtime-import.js'
 import { modelRouteRevision, recordRequestContext } from './runtime-model-cursor.js'
 import { consumeDurableGoalConsent } from './goal-consent.js'
@@ -340,14 +341,17 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const prepared = await withRunLease(lease, async tx => {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
     const last = state.frame.state.messages.at(-1)
-    if (state.frame.state.phase === 'idle' && last?.role === 'tool'
+    if (state.frame.state.phase === 'idle' && (last?.role === 'tool' || last?.role === 'assistant')
       && state.frame.state.messages.some(message => message.role === 'tool' && message.content === missingReviewNotice)) {
       const messages = state.frame.state.messages
       const assistant = [...messages].reverse().find(message => message.role !== 'tool')
       if (assistant?.role === 'assistant') {
         const next = assistant.toolCalls?.find(call => !messages.some(message => message.role === 'tool' && message.toolCallId === call.id))
         const boundary = await pendingReviewBoundary(tx, lease, state.frame.revision, next)
-        if (boundary) return { boundary, frame: state.frame }
+        if (boundary?.deferProposal && next) {
+          return { refreshed: await deferReviewProposalInTransaction(tx, lease, state.frame, next, boundary.deferProposal) }
+        }
+        if (boundary && 'pauseReason' in boundary) return { boundary, frame: state.frame }
       }
     }
     if (state.frame.state.phase === 'idle' && state.frame.state.liveInputPhase && last?.role === 'assistant' && !last.toolCalls?.length && !last.localCompletion) {
@@ -404,7 +408,7 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     // request. Only its still-unknown original review can take the local path.
     const tool = await executeDurableToolStep(lease, signal).catch(async error => {
       signal.throwIfAborted()
-      if (error instanceof DataAccessError && error.code !== 'RUNTIME_RECONCILIATION_REQUIRED') throw error
+      if (error instanceof DataAccessError && !['RUNTIME_RECONCILIATION_REQUIRED', 'AI_PROVIDER_BILLING_UNCONFIRMED'].includes(error.code)) throw error
       const recovery = await advanceMissingReview(lease)
       if (recovery) return recovery
       throw error
@@ -479,7 +483,8 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
   const requestOverhead = estimateToolDefinitionTokens(tools) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
-  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateChatMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization))
+  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization),
+    textOnlyModel)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
   if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens && (!briefAuthorReply || estimatedTokens > inputLimit)) {
     const compacted = await advanceDurableContext(lease, { contextWindowTokens: window, hardLimit: inputLimit, compactAtTokens, estimate,

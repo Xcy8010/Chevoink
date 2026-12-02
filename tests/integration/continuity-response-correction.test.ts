@@ -90,7 +90,7 @@ describe.runIf(available)('continuity evidence correction actual PostgreSQL effe
         expect(request.model).toBe('fixture')
         if (sends === 1) {
           const payload = JSON.parse(request.messages[1].content)
-          currentSourceId = /^q[a-f0-9]{12}/m.exec(payload.sources.find((source: { source: string }) => source.source === 'current').evidence)![0]
+          currentSourceId = payload.本章[0][0]
         } else {
           expect(request.messages[0].content).toContain('真实sourceId')
           expect(request.messages[1].content).toContain(currentSourceId)

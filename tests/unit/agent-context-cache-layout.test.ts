@@ -18,6 +18,7 @@ vi.mock('../../api/lib/prisma.js', async importOriginal => ({ ...await importOri
     novel: { findUnique: vi.fn(), findFirst: vi.fn() },
     projectMemoryEntry: { findMany: vi.fn() },
     agentMessage: { findMany: vi.fn() },
+    contextCheckpoint: { findMany: vi.fn(async () => []) },
     agentArtifact: { findMany: vi.fn(), findFirst: vi.fn() },
     coverAsset: { findMany: vi.fn() },
     chapter: { findFirst: vi.fn(), findMany: vi.fn() },
@@ -44,6 +45,10 @@ vi.mock('../../api/lib/agent/context-engine.js', async (importOriginal) => {
   return {
     ...actual,
     compactSessionContext: vi.fn(async () => null),
+    readResumedHistoryWindow: vi.fn(async (sessionId: string) => {
+      const rows = await prisma.agentMessage.findMany({ where: { sessionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 501 })
+      return { rows: rows.slice(0, 500), hasEarlier: rows.length > 500 }
+    }),
     loadContextCheckpoint: vi.fn(async () => ({ checkpoint: null, sourceEndedAt: null, sourceEndMessageId: null })),
     listActiveDirectives: vi.fn(async () => [
       { id: 'directive-1', kind: 'writing', scope: 'global', text: '每天至少更新一章', status: 'active', createdAt: new Date('2026-09-01T00:00:00.000Z') },
@@ -70,7 +75,7 @@ vi.mock('../../api/lib/agent/tools/todo-tools.js', async (importOriginal) => {
 
 const { prisma } = await import('../../api/lib/prisma.js')
 const { searchStoryMemory } = await import('../../api/lib/agent/story-memory.js')
-const { assembleContext, insertSubagentCatalog } = await import('../../api/lib/agent/context.js')
+const { assembleContext, insertSubagentCatalog, partsToPlainText } = await import('../../api/lib/agent/context.js')
 const { estimateChatMessagesTokens, resolveAgentContextBudget } = await import('../../api/lib/agent/context-budget.js')
 const { compactSessionContext, loadContextCheckpoint } = await import('../../api/lib/agent/context-engine.js')
 const { getLearnedStyleDigest } = await import('../../api/lib/agent/style-learning.js')
@@ -977,7 +982,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(intent).toContain('章节编号、编译编号和派生窗口编号不能互换')
   })
 
-  it('restores only the interrupted run thinking and keeps a greeting as the final task intent', async () => {
+  it('keeps the interrupted greeting as the final task intent without replaying display reasoning as author input', async () => {
     vi.mocked(prisma.agentMessage.findMany).mockResolvedValue([
       { id: 'partial', runId: 'run-1', role: 'assistant', parts: [{ type: 'reasoning', text: '正在准备回答这次问候' }] },
       { id: 'greeting', runId: 'run-1', role: 'user', parts: [{ type: 'text', text: '你好' }] },
@@ -985,11 +990,173 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     ] as never)
     const { messages } = await assembleContext({ ...buildInput(), prompt: '你好', includeCurrentRunHistory: true })
     expect(prisma.agentMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ sessionId: 'session-1' }) }))
-    expect(messages.some(message => String(message.content).includes('正在准备回答这次问候'))).toBe(true)
+    expect(messages.some(message => String(message.content).includes('正在准备回答这次问候'))).toBe(false)
     expect(messages.some(message => String(message.content).includes('旧任务写第三章'))).toBe(false)
     expect(messages.at(-1)?.content).toContain('你好')
     expect(messages.at(-1)?.content).toContain('只继续这项要求')
     expect(messages.at(-1)?.content).toContain('原始要求若只是问候或提问')
+  })
+
+  it('rebuilds a resumed task from the checkpoint and chronological uncovered rows while preserving true author and tool evidence', async () => {
+    const row = (id: string, time: number, role: 'user' | 'assistant', parts: unknown[]) => ({
+      id, runId: 'run-1', createdAt: new Date(time), role, parts,
+    })
+    const text = (value: string) => ({ type: 'text', text: value })
+    const receipt = (name: string, summary: string, status = 'success') => ({ type: 'tool-call', toolName: name, status, summary })
+    const rows = [
+      row('author', 1, 'user', [text('原任务补充：保留章末的名字。')]),
+      row('old', 2, 'assistant', [text('已在旧检查点里的常规交接。'), { type: 'reasoning', text: '已完成步骤里的旧推理。' },
+        receipt('memory_save', '旧的普通回执。'), { ...receipt('plan_read', '检查点时仍在执行。', 'running'), callId: 'late-call' }]),
+      row('write', 3, 'assistant', [{ ...receipt('chapter_write', '章节已保存。'),
+        display: { kind: 'chapterDiff', appliedDirectly: true, chapterId: 'chapter-1', revision: 9 } }]),
+      row('failed', 4, 'assistant', [receipt('plan_save', '旧保存失败，结果未经确认。', 'failed')]),
+      row('delayed', 5, 'assistant', [text('晚落库的同毫秒发言。')]),
+      row('end', 5, 'assistant', [receipt('memory_save', '已折叠的边界回执。')]),
+      row('next', 5, 'assistant', [text('检查点后的发言。'), receipt('memory_save', '检查点后的真实回执。')]),
+      row('latest', 6, 'assistant', [text('最近的实际进展。')]),
+      row('steer', 7, 'user', [text('随后补充：在第八卷收尾。')]),
+      row('pending', 8, 'assistant', [{ ...receipt('chapter_read', '实际仍在处理。', 'running'), callId: 'pending-call' }]),
+    ]
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue(rows.slice().reverse() as never)
+    vi.mocked(prisma.contextCheckpoint.findMany).mockResolvedValueOnce([
+      { sourceMessageIds: ['author', 'old'] }, { sourceMessageIds: ['write', 'failed', 'end'] },
+    ] as never)
+    vi.mocked(prisma.$queryRaw).mockImplementation(async query => String(query).includes('FROM agent_run_events e JOIN agent_messages m') ? [{
+      createdAt: new Date(7), payload: { messageId: 'old', callId: 'late-call', toolName: 'plan_read', ok: true, summary: '原调用刚收到的成功结果。' },
+    }] : [])
+    vi.mocked(loadContextCheckpoint).mockResolvedValueOnce({
+      checkpoint: { id: 'checkpoint-two', version: 2, runId: 'run-1', summary: {
+        goals: [], pending: [], completed: [], constraints: [], decisions: [], toolReceipts: [],
+      } } as never, sourceEndedAt: new Date(5), sourceEndMessageId: 'end',
+    })
+    const { messages } = await assembleContext({ ...buildInput(), prompt: '只按原计划写到第八卷。', includeCurrentRunHistory: true })
+    const rendered = messages.map(message => String(message.content)).join('\n')
+    expect(rendered).toContain('checkpoint-two')
+    for (const marker of ['旧检查点里的常规交接', '已完成步骤里的旧推理', '旧的普通回执', '已折叠的边界回执', '检查点时仍在执行']) expect(rendered).not.toContain(marker)
+    expect(rendered).toContain('"chapterId":"chapter-1","revision":9')
+    expect(rendered).toContain('"status":"failed"')
+    expect(rendered).toContain('"callId":"pending-call"')
+    expect(rendered.match(/"callId":"late-call"/g)).toHaveLength(1)
+    const chronological = ['原任务补充：', '旧保存失败', '晚落库的同毫秒发言', '检查点后的发言', '检查点后的真实回执', '最近的实际进展', '原调用刚收到的成功结果', '随后补充：', '实际仍在处理']
+    const positions = chronological.map(marker => rendered.indexOf(marker))
+    expect(positions.every(position => position >= 0)).toBe(true)
+    expect(positions).toEqual([...positions].sort((a, b) => a - b))
+    expect(messages.flatMap(message => 'historySourceId' in message && message.historySourceId ? [message.historySourceId] : []))
+      .toEqual(['delayed:text', 'next:text', 'next:receipt'])
+    expect(String(messages.at(-1)?.content)).toContain('只按原计划写到第八卷。')
+  })
+
+  it('revalidates a same-run semantic digest across a newer session checkpoint without unfolding the source text', async () => {
+    const { planSemanticCompaction } = await import('../../api/lib/agent/semantic-compaction.js')
+    const quote = '保留这一章已经确定的版本。'
+    const row = (id: string, time: number, parts: unknown[]) => ({ id, runId: 'run-1', createdAt: new Date(time), role: 'assistant', parts })
+    const source = row('prose', 1, [{ type: 'text', text: '合成的早期讨论。'.repeat(2000) + quote }])
+    const last = row('recent', 3, [{ type: 'text', text: '尚有一处需要作者核对。' }])
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([last, source] as never)
+    const input = { ...buildInput(), includeCurrentRunHistory: true }
+    const uncompressed = await assembleContext(input)
+    const plan = planSemanticCompaction(uncompressed.messages, 6_000, estimateChatMessagesTokens)!
+    const applied = plan.apply(JSON.stringify({ notes: [{ source: 1, quote }] }))!
+    const marker = row('saved-digest', 4, [{ type: 'context-compaction', state: 'completed', historyDigest: plan.receipt(applied) }])
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([marker, last, source] as never)
+    vi.mocked(prisma.contextCheckpoint.findMany).mockResolvedValueOnce([{ sourceMessageIds: ['prose'] }] as never)
+    vi.mocked(loadContextCheckpoint).mockResolvedValueOnce({ checkpoint: { id: 'checkpoint', version: 1, runId: 'run-1',
+      summary: { goals: [], pending: [], completed: [], constraints: [], decisions: [], toolReceipts: [] } } as never,
+      sourceEndedAt: source.createdAt, sourceEndMessageId: source.id })
+    const restored = (await assembleContext(input)).messages.map(message => String(message.content)).join('\n')
+    expect(restored).toContain('[prose] ' + quote)
+    expect(restored).toContain('尚有一处需要作者核对。')
+    expect(restored).not.toContain('合成的早期讨论。')
+  })
+
+  it('lets final admission measure irreducible same-task author requirements and pending evidence without paying for duplicate instructions', async () => {
+    const prompt = '仅按原要求核对章节。'
+    const supplement = '必须逐项保留。'.repeat(10000) + '结尾仍用原名。'
+    const row = (id: string, role: string, parts: unknown[]) => ({ id, runId: 'run-1', role, parts, createdAt: new Date(Number(id)) })
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([
+      row('6', 'assistant', [{ type: 'tool-call', toolName: 'plan_save', callId: 'waiting-token', status: 'running', summary: '待确认保存。' }]),
+      row('5', 'user', [{ type: 'text', text: '请继续' }]),
+      row('4', 'user', [{ type: 'text', text: supplement }]),
+      row('3', 'assistant', [{ type: 'text', text: '来自早期助手的可回读材料。' }]),
+      row('2', 'user', [{ type: 'text', text: supplement }]),
+      row('1', 'user', [{ type: 'text', text: prompt }]),
+    ] as never)
+    const input = { ...buildInput(), prompt, includeCurrentRunHistory: true, contextWindowTokens: 64_000, maxOutputTokens: 8192 }
+    const { messages } = await assembleContext(input)
+    const text = messages.map(message => String(message.content)).join('\n')
+    expect(text.split(supplement)).toHaveLength(2)
+    expect(text.split(prompt)).toHaveLength(2)
+    expect(text).toContain('"callId":"waiting-token"')
+    expect(text).not.toContain('来自早期助手的可回读材料。')
+    expect(messages.some(message => String(message.content).endsWith('\n请继续'))).toBe(false)
+    expect(estimateChatMessagesTokens(messages)).toBeGreaterThan(resolveAgentContextBudget(64_000, 8192).hardRequestTokens)
+  })
+
+  it('retains the author’s later exact restatement of the original instruction after intervening steering', async () => {
+    const prompt = '按第一版保留名字。'
+    const changed = '请改用第二版。' + '范围说明。'.repeat(16_000)
+    const row = (id: string, time: number, text: string) => ({ id, runId: 'run-1', role: 'user', createdAt: new Date(time), parts: [{ type: 'text', text }] })
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([row('restated', 3, prompt), row('changed', 2, changed), row('original', 1, prompt)] as never)
+    const input = { ...buildInput(), prompt, includeCurrentRunHistory: true, contextWindowTokens: 64_000, maxOutputTokens: 8192 }
+    const { messages } = await assembleContext(input)
+    const history = messages.slice(1, -1).map(message => String(message.content))
+    expect(history.findIndex(message => message.includes(changed))).toBeGreaterThanOrEqual(0)
+    expect(history.findIndex(message => message.endsWith('\n' + prompt))).toBeGreaterThan(history.findIndex(message => message.includes(changed)))
+  })
+
+  it('keeps compact source pointers for the current task’s last failure and saved chapter revision under a tight budget', async () => {
+    const row = (id: string, time: number, role: string, parts: unknown[]) => ({ id, runId: 'run-1', role, parts, createdAt: new Date(time) })
+    const tool = (toolName: string, callId: string, status: string, summary: string) => ({ type: 'tool-call', toolName, callId, status, summary })
+    const longDetail = '可按需回读的大段工具详情。'.repeat(2000)
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([
+      row('newer-work', 6, 'assistant', [tool('memory_save', 'recorded', 'success', '已记录。')]),
+      row('author', 5, 'user', [{ type: 'text', text: '继续保留这个限制。'.repeat(14_000) }]),
+      row('read-failure', 4, 'assistant', [tool('plan_read', 'refused-read', 'denied', '读取被拒绝。' + longDetail)]),
+      row('saved-chapter', 3, 'assistant', [{ ...tool('chapter_write', 'saved-revision', 'success', longDetail),
+        display: { kind: 'chapterDiff', chapterId: 'canonical-chapter', revision: 12, appliedDirectly: true } }]),
+      row('old-failure', 2, 'assistant', [tool('plan_read', 'early-read', 'failed', '过时的读取失败。')]),
+    ] as never)
+    const input = { ...buildInput(), includeCurrentRunHistory: true, contextWindowTokens: 64_000, maxOutputTokens: 8192 }
+    const output = (await assembleContext(input)).messages.map(message => String(message.content)).join('\n')
+    for (const expected of ['saved-chapter', '"chapterId":"canonical-chapter","revision":12', 'read-failure', '"status":"denied"', '读取被拒绝。'])
+      expect.soft(output.includes(expected), expected).toBe(true)
+    expect(output).not.toContain(longDetail)
+    expect(output).not.toContain('过时的读取失败。')
+  })
+
+  it('preserves the actual plan read range and content hash on the read-back pointer', async () => {
+    const { plan, input } = await previousReadingFixture()
+    const scope = { novelId: input.novelId, userId: input.userId, runId: input.runId, transaction: prisma } as unknown as Parameters<typeof planReadTool.execute>[0]
+    const result = await planReadTool.execute(scope, { planId: plan.id, offset: 12, limit: 500 })
+    if (result.display?.kind !== 'readSources') throw new Error('Expected real plan read sources')
+    const item = result.display.items[0]
+    expect(item.readingRange).toMatchObject({ start: 12, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    const receipt = JSON.parse(partsToPlainText([{ type: 'tool-call', callId: 'read', toolName: 'plan_read', title: '读取计划', args: {},
+      status: 'success', summary: result.summary, display: result.display }]))
+    expect(receipt.source).toEqual({ ...item.target, readingRange: item.readingRange })
+  })
+
+  it('validates a saved plan-receipt digest produced before read ranges were included in the source bytes', async () => {
+    const { planSemanticCompaction } = await import('../../api/lib/agent/semantic-compaction.js')
+    const quote = '那份计划仍需核对。'
+    const record = (id: string, summary: string) => ({ id, runId: 'run-1', role: 'assistant', parts: [{ type: 'tool-call',
+      toolName: 'plan_read', status: 'success', summary, display: { kind: 'readSources', items: [
+        { target: { kind: 'plan', id: 'plan' }, readingRange: { start: 0, end: 50, contentHash: 'a'.repeat(64) } },
+      ] } }] })
+    const rows = [record('recent', '最近计划已读。'), record('older', '过去的议题。'.repeat(2200) + quote)]
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce(rows as never)
+    const input = { ...buildInput(), includeCurrentRunHistory: true }
+    const current = (await assembleContext(input)).messages
+    const old = current.map(message => 'historySourceId' in message && message.historySourceId === 'older:receipt' ? {
+      ...message, content: String(message.content).replace(/,"readingRange":\{"start":0,"end":50,"contentHash":"a+"\}/, ''),
+    } : message)
+    const plan = planSemanticCompaction(old, 6_000, estimateChatMessagesTokens)!
+    const applied = plan.apply(JSON.stringify({ notes: [{ source: 1, quote }] }))!
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([{ id: 'digest', runId: 'run-1', role: 'assistant',
+      parts: [{ type: 'context-compaction', state: 'completed', historyDigest: plan.receipt(applied) }] }, ...rows] as never)
+    const restored = (await assembleContext(input)).messages.map(message => String(message.content)).join('\n')
+    expect(restored.includes('[older] ' + quote)).toBe(true)
+    expect(restored.includes('过去的议题。')).toBe(false)
   })
 
   it('restores the interrupted task activity title as read-only context without importing another task’s title', async () => {

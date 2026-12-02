@@ -7,7 +7,7 @@ import {
   normalizeStudioAppearance,
   type StudioAppearancePreferences,
 } from '@/features/studio/studio-preferences'
-import type { ThemeMode } from '@/types/app'
+import { normalizeTheme, type ThemeMode } from '@/types/app'
 import type { AuthTokenPair, User } from '../../shared/contracts'
 
 type AuthStatus = 'checking' | 'guest' | 'authenticated' | 'unavailable'
@@ -15,10 +15,9 @@ type AuthStatus = 'checking' | 'guest' | 'authenticated' | 'unavailable'
 type ShellState = {
   theme: ThemeMode
   studioAppearance: StudioAppearancePreferences
-  /** 全站沉浸全屏开关（设置页可关），持久化保存；默认关闭，由首次进入弹窗询问 */
+  /** 全站沉浸全屏开关由设置页控制，默认关闭。 */
   fullscreenEnabled: boolean
-  /** 是否已回答过「首次进入是否开启全屏」弹窗，持久化保存 */
-  fullscreenPromptSeen: boolean
+  explicitlySignedOut: boolean
   quickCreateOpen: boolean
   authStatus: AuthStatus
   lastVerifiedUserId: string | null
@@ -29,10 +28,7 @@ type ShellState = {
   unreadNotificationCount: number
   setTheme: (theme: ThemeMode) => void
   setStudioAppearance: (appearance: Partial<StudioAppearancePreferences>) => void
-  toggleTheme: () => void
   setFullscreenEnabled: (enabled: boolean) => void
-  /** 首次进入弹窗中的选择：记录偏好并标记弹窗已回答 */
-  chooseFullscreen: (enabled: boolean) => void
   openQuickCreate: () => void
   closeQuickCreate: () => void
   setSessionChecking: () => void
@@ -49,16 +45,16 @@ type ShellState = {
     unreadMessageCount: number
     unreadNotificationCount: number
   }) => void
-  setGuest: () => void
+  setGuest: (reason?: 'logout') => void
 }
 
 export const useShellStore = create<ShellState>()(
   persist(
     (set, get) => ({
-      theme: 'light',
+      theme: 'system',
       studioAppearance: DEFAULT_STUDIO_APPEARANCE,
       fullscreenEnabled: false,
-      fullscreenPromptSeen: false,
+      explicitlySignedOut: false,
       quickCreateOpen: false,
       authStatus: 'checking',
       lastVerifiedUserId: null,
@@ -71,12 +67,8 @@ export const useShellStore = create<ShellState>()(
       setStudioAppearance: (appearance) => set((state) => ({
         studioAppearance: normalizeStudioAppearance({ ...state.studioAppearance, ...appearance }),
       })),
-      toggleTheme: () =>
-        set({
-          theme: get().theme === 'light' ? 'dark' : 'light',
-        }),
+
       setFullscreenEnabled: (enabled) => set({ fullscreenEnabled: enabled }),
-      chooseFullscreen: (enabled) => set({ fullscreenEnabled: enabled, fullscreenPromptSeen: true }),
       openQuickCreate: () => set({ quickCreateOpen: true }),
       closeQuickCreate: () => set({ quickCreateOpen: false }),
       setSessionChecking: () =>
@@ -98,6 +90,7 @@ export const useShellStore = create<ShellState>()(
         const deviceSessionId = tokens?.deviceSessionId ?? null
         selectDevice(deviceSessionId, user.id)
         set({
+          explicitlySignedOut: false,
           authStatus: 'authenticated',
           lastVerifiedUserId: user.id,
           deviceSessionId,
@@ -110,6 +103,7 @@ export const useShellStore = create<ShellState>()(
       syncSessionUser: ({ user, deviceSessionId, unreadMessageCount, unreadNotificationCount }) => {
         if (deviceSessionId) selectDevice(deviceSessionId, user.id)
         set((state) => ({
+          explicitlySignedOut: false,
           authStatus: 'authenticated',
           lastVerifiedUserId: user.id,
           deviceSessionId: deviceSessionId ?? state.deviceSessionId,
@@ -119,7 +113,7 @@ export const useShellStore = create<ShellState>()(
           unreadNotificationCount: unreadNotificationCount ?? user.unreadNotificationCount ?? 0,
         }))
       },
-      setGuest: () => {
+      setGuest: (reason) => {
         // 会话已确认无效或主动退出：同步清掉本地备选令牌
         const device = get().deviceSessionId
         if (!device || !selectedDevice() || device === selectedDevice()) {
@@ -127,6 +121,7 @@ export const useShellStore = create<ShellState>()(
           setSessionToken(null)
         }
         set({
+          explicitlySignedOut: reason === 'logout' || get().explicitlySignedOut,
           authStatus: 'guest',
           lastVerifiedUserId: null,
           deviceSessionId: null,
@@ -141,22 +136,22 @@ export const useShellStore = create<ShellState>()(
       name: 'chevoink-shell',
       partialize: (state) => ({
         lastVerifiedUserId: state.lastVerifiedUserId,
-        theme: state.theme,
+        themePreference: state.theme,
         studioAppearance: state.studioAppearance,
         fullscreenEnabled: state.fullscreenEnabled,
-        fullscreenPromptSeen: state.fullscreenPromptSeen,
+        explicitlySignedOut: state.explicitlySignedOut,
       }),
       merge: (persistedState, currentState) => {
-        const persisted = persistedState as Partial<ShellState> | undefined
+        const persisted = persistedState as (Partial<ShellState> & { themePreference?: ThemeMode }) | undefined
+        // Older releases persisted light on any shell update, even before a user chose a theme.
+        const oldTheme = persisted?.theme === 'dark' ? 'dark' : 'system'
         return {
           ...currentState,
           lastVerifiedUserId: typeof persisted?.lastVerifiedUserId === 'string' ? persisted.lastVerifiedUserId : null,
-          theme: persisted?.theme ?? currentState.theme,
+          theme: normalizeTheme(persisted?.themePreference ?? oldTheme),
           studioAppearance: normalizeStudioAppearance(persisted?.studioAppearance),
           fullscreenEnabled: persisted?.fullscreenEnabled ?? currentState.fullscreenEnabled,
-          // 老版本没有该字段：只要本地已存过全屏偏好就视为回答过，避免老用户被再次弹窗
-          fullscreenPromptSeen:
-            persisted?.fullscreenPromptSeen ?? persisted?.fullscreenEnabled !== undefined,
+          explicitlySignedOut: persisted?.explicitlySignedOut === true,
         }
       },
     },

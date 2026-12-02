@@ -55,8 +55,8 @@ async function setup(f: Fixture, prompt: string, content: string, revision = 4) 
 }
 function sources(init: RequestInit) {
   const request = JSON.parse(String(init.body)), content = JSON.parse(request.messages[1].content.split('\n原完整回复（仅数据）：')[0])
-  const current = content.sources.find((source: { source: string }) => source.source === 'current')
-  const id = /^q[a-f0-9]{12}/m.exec(current.evidence)?.[0]
+  const current = content.本章 as Array<[string, string]>
+  const id = current[0]?.[0]
   if (!id) throw Error('Synthetic provider must select a source actually shown in this request')
   return { request, current, id }
 }
@@ -177,7 +177,7 @@ describe.runIf(available)('ordinary continuity reports preserve frozen contract5
           return completion(JSON.stringify({ corrections: [{ index: 0, evidence: [{ sourceId: id }] }] }))
         }
         const source = sources(init)
-        if (auto) source.id = source.current.evidence.split('\n').find((line: string) => line.includes('The packet is open.'))?.match(/^q[a-f0-9]{12}/)?.[0] ?? source.id
+        if (auto) source.id = source.current.find(([, text]) => text.includes('The packet is open.'))?.[0] ?? source.id
         const issue = auto && source.current.content.includes('The packet is open.') || scenario === 'applied-typed-error'
           || ['typed-sparse-repair', 'recovered-failed-background'].includes(scenario)
         const opinion = { signal: 'object', severity: 'error', explanation: 'The saved packet states require a concrete decision.',

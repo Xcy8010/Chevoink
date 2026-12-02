@@ -1056,7 +1056,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   clearError: () => set({ errorMessage: null, errorCode: null }),
 
   noteResumeableRun: (runId, interruption) =>
-    set(state => runId && interruption ? { resumeableRunId: runId, errorCode: interruption.code,
+    set(state => interruption?.code === 'review_receipt_pending'
+      ? { resumeableRunId: runId, ...(state.errorCode === 'review_receipt_pending' ? { errorCode: null, errorMessage: null, interruptionAt: null } : {}) }
+      : runId && interruption ? { resumeableRunId: runId, errorCode: interruption.code,
       errorMessage: interruption.message, interruptionAt: interruption.at } : state.resumeableRunId === runId ? {} : { resumeableRunId: runId }),
 
   setRunOutcome: (value) => set({ outcome: value }),
@@ -1778,7 +1780,6 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             textRevealTargets: {},
             motionAfterSeq: null,
             ...(event.reason === 'model_stalled' ? { outputSummary: '模型暂未完成任务，已保留进度并暂停。请补充指示后继续。' } : {}),
-            ...(event.reason === 'review_receipt_pending' ? { outputSummary: '检查正在等待原请求确认，正文和已完成的检查已保留。' } : {}),
             pendingApproval: null,
             pendingQuestion: null,
             liveToolDrafts: {},

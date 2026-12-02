@@ -1,7 +1,9 @@
 import type { RequestHandler, Response } from 'express'
 
+import { getSessionUserId } from './auth-session.js'
+
 type ConfigurationTopic = 'announcements' | 'models'
-const connections = new Set<Response>()
+const connections = new Map<Response, string | null>()
 let heartbeat: ReturnType<typeof setInterval> | undefined
 
 function send(response: Response, frame: string) {
@@ -11,6 +13,7 @@ function send(response: Response, frame: string) {
 }
 
 export const streamConfigurationChanges: RequestHandler = (req, res) => {
+  const viewerId = getSessionUserId(req)
   res.set({
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-store, no-transform',
@@ -27,20 +30,27 @@ export const streamConfigurationChanges: RequestHandler = (req, res) => {
       heartbeat = undefined
     }
   })
-  connections.add(res)
+  connections.set(res, viewerId)
   heartbeat ??= setInterval(() => {
-    for (const connection of connections) send(connection, ': keep-alive\n\n')
+    for (const connection of connections.keys()) send(connection, ': keep-alive\n\n')
   }, 25_000).unref()
   send(res, 'retry: 5000\n\n')
 }
 
 /** Publish cache invalidations after the write commits. No content or user data. */
 export function notifyConfigurationChange(topic: ConfigurationTopic) {
-  for (const connection of connections) send(connection, `event: ${topic}\ndata: changed\n\n`)
+  for (const connection of connections.keys()) send(connection, `event: ${topic}\ndata: changed\n\n`)
+}
+
+export function notifyCreditResetCommitted(scope: string[] | 'all') {
+  const targets = scope === 'all' ? null : new Set(scope)
+  for (const [connection, viewer] of connections) {
+    if (viewer && (!targets || targets.has(viewer))) send(connection, 'event: credit-reset\ndata: changed\n\n')
+  }
 }
 
 export function closeConfigurationStreams() {
-  const closing = [...connections]
+  const closing = [...connections.keys()]
   connections.clear()
   clearInterval(heartbeat)
   heartbeat = undefined

@@ -263,10 +263,16 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
     if (!attempt.requestSnapshot || runtimeJsonHash(attempt.requestSnapshot) !== attempt.requestHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原供应商请求快照缺失或损坏。')
     if (attempt.status !== 'prepared') return { dispatchGranted: false, attempt }
     if (attempt.runId !== token.runId || attempt.ownerEpoch !== token.epoch) runtimeError('RUNTIME_LEASE_LOST', '供应商尝试未归属当前执行者。')
+    let historicalReviewDeadline: number | undefined
     if (manuscriptScope && operation.parentOperationId !== manuscriptScope.parentOperationId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品派发锁范围不属于原父操作。')
     if (operation.parentOperationId) {
       const parent = await ownedOperation(tx, token, operation.parentOperationId)
       await assertCurrentToolPolicy(tx, token, parent)
+      if (parent.action === 'quality_analyze') {
+        const input = (parent.inputSnapshot as Prisma.JsonObject).input as Prisma.JsonObject
+        const work = input?.work as Prisma.JsonObject | undefined
+        if (work?.kind === 'check' && typeof work.deadlineAt === 'number') historicalReviewDeadline = work.deadlineAt
+      }
       if (parent.action === 'research_dossier_build') {
         if (manuscriptScope?.kind !== 'research_dossier_synthesis') return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '研究综合必须在作品锁内核验原前置条件。')
         const { dossierWorkSchema, assertDossierPredecessor, assertDossierForce, assertDossierBuildExclusive } = await import('./runtime-dossier-contract.js')
@@ -333,7 +339,10 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
       }
       await (await import('./goal-budget.js')).reserveGoalUsageInTransaction(tx, `durable:${attempt.id}`, goalTokenEstimate ?? NaN, context)
     }
-    const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt: await databaseNow(tx) } })
+    const dispatchedAt = await databaseNow(tx)
+    if (historicalReviewDeadline !== undefined && dispatchedAt.getTime() >= historicalReviewDeadline)
+      return runtimeError('AI_PROVIDER_TIMEOUT', '原检查的派发时限已过，未追加付费请求。')
+    const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt } })
     await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'dispatched' } })
     return { dispatchGranted: true, attempt: updated }
 }

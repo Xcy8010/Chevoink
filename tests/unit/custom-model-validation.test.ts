@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), destroy: vi.fn(async () => undefined), agent: vi.fn() }))
-vi.mock('undici', () => ({ fetch: mocks.fetch, Agent: class { constructor(options: unknown) { mocks.agent(options) } destroy = mocks.destroy } }))
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), fetchModels: vi.fn(), destroy: vi.fn(async () => undefined), agent: vi.fn() }))
+vi.mock('undici', () => ({ fetch: (url: URL, init: { method?: string }) => init.method === 'GET' ? mocks.fetchModels(url, init) : mocks.fetch(url, init), Agent: class { constructor(options: unknown) { mocks.agent(options) } destroy = mocks.destroy } }))
 vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
 } }))
@@ -45,10 +45,52 @@ async function successfulResponsesProbe(url: URL, init: { body: string }) {
     : [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: message.content }] }]
   return response({ status: 'completed', output })
 }
-beforeEach(() => { vi.clearAllMocks(); mocks.fetch.mockImplementation(successfulProbe) })
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.fetch.mockImplementation(successfulProbe)
+  mocks.fetchModels.mockImplementation(() => response({}, 404))
+})
 afterEach(() => vi.useRealTimers())
 
 describe('custom account capability validation', () => {
+  it('discovers the actual lowest effort from same-line model metadata, without borrowing a sibling model', async () => {
+    mocks.fetchModels.mockImplementation(() => response({ data: [
+      { id: 'other-model', effort: { supported_levels: ['none', 'low'] } },
+      { id: input.modelName, effort: { supported_levels: ['max', 'high'] } },
+    ] }))
+    await expect(validateCustomModelCapabilities(input)).resolves.toMatchObject({ reviewReasoning: { kind: 'effort', effort: 'high' } })
+    expect(mocks.fetchModels.mock.lastCall?.[0].href).toBe(input.baseUrl + '/models')
+    expect(mocks.fetchModels.mock.lastCall?.[1]).toMatchObject({ method: 'GET', redirect: 'manual', headers: { Authorization: 'Bearer ' + input.apiKey } })
+    expect(mocks.fetch).toHaveBeenCalledTimes(6)
+    expect(mocks.fetchModels).toHaveBeenCalledOnce()
+  })
+
+  it('prefers a declared thinking switch to every reasoning level', async () => {
+    mocks.fetchModels.mockImplementation(() => response({ data: [{ id: input.modelName,
+      thinking: { supported_modes: ['enabled', 'disabled'] }, effort: { supported_levels: ['minimal', 'high'] },
+    }] }))
+    await expect(validateCustomModelCapabilities(input)).resolves.toMatchObject({ reviewReasoning: { kind: 'off', parameter: 'thinking' } })
+  })
+
+  it('keeps generation capabilities when optional discovery is redirected and leaves reasoning unconfirmed', async () => {
+    mocks.fetchModels.mockResolvedValue(new Response('', { status: 307, headers: { location: 'https://unrelated.example/v1/models' } }))
+    const validated = await validateCustomModelCapabilities(input)
+    expect(validated).toMatchObject({ capabilityValidation: { text: 'verified', vision: 'verified', tools: 'verified', requests: 6 } })
+    expect(validated).not.toHaveProperty('reviewReasoning')
+    expect(mocks.fetchModels).toHaveBeenCalledOnce()
+  })
+
+  it('only accepts an explicitly effective effort from a successful synthetic response', async () => {
+    mocks.fetchModels.mockImplementation(() => response({ data: [{ id: input.modelName, supported_parameters: ['reasoning_effort'] }] }))
+    mocks.fetch.mockImplementation(async (url, init) => {
+      const result = await successfulProbe(url, init)
+      const body = bodyOf(init)
+      if (body.tools || Array.isArray(body.messages[0].content)) return result
+      return response({ ...await result.json(), effective_reasoning_effort: body.reasoning_effort === 'low' ? 'max' : body.reasoning_effort })
+    })
+    await expect(validateCustomModelCapabilities(input)).resolves.toMatchObject({ reviewReasoning: { kind: 'effort', effort: 'medium' } })
+  })
+
   it.each([
     knownResponses,
     { ...input, modelName: 'gpt-6.1-terra', baseUrl: 'https://yunshu.chevolink.com/v1/' },

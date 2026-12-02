@@ -66,7 +66,7 @@ async function fixture(prompt: string, work: (ctx: ToolContext, before: Awaited<
   const userId = randomUUID(), novelId = randomUUID(), sessionId = randomUUID()
   try {
     vi.stubGlobal('fetch', vi.fn(() => { throw Error('No Provider allowed in synthetic admission test') }))
-    await prisma.user.create({ data: { id: userId, nickname: 'synthetic-author-contract', passwordHash: 'test-only' } })
+    await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: 'synthetic-author-contract', passwordHash: 'test-only' } })
     await prisma.novel.create({ data: { id: novelId, authorId: userId, title: '合成契约作品', slug: randomUUID(), summary: '' } })
     const volumes = []
     for (const orderIndex of [1, 2]) volumes.push(await prisma.volume.create({ data: { novelId, title: `合成卷${orderIndex}`, orderIndex } }))
@@ -822,7 +822,7 @@ describe.skipIf(!available)('unified fresh HTTP author contract with actual Post
     let restoreWait = () => {}
     try {
       vi.stubGlobal('fetch', vi.fn(() => { throw Error('No Provider allowed') }))
-      await prisma.user.create({ data: { id: userId, nickname: 'synthetic-first-answer', passwordHash: 'test-only' } })
+      await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: 'synthetic-first-answer', passwordHash: 'test-only' } })
       await prisma.novel.create({ data: { id: novelId, authorId: userId, title: '未命名作品', slug: randomUUID(), summary: '先创建一部作品，再继续完善简介、章节和封面。' } })
       await prisma.volume.create({ data: { novelId, title: '第一卷', orderIndex: 1 } })
       await prisma.agentSession.create({ data: { id: sessionId, userId, novelId, title: '合成澄清' } })

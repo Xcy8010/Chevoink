@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Archive, ArrowUpRight, Bell, BookOpen, Bot, CircleHelp, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, UserRound } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
 import { DesktopDestinationLinks } from '@/components/layout/DesktopNavigation'
@@ -9,6 +9,7 @@ import { useShellStore } from '@/store/useShellStore'
 import { useStudioCredits } from '../hooks/useStudioCredits'
 import { useAgentStore } from '../agent/agentStore'
 import IdeNavigationRail, { type IdeRailProps } from './IdeNavigationRail'
+import StudioAccountLinks from './StudioAccountLinks'
 import StudioPersonalizationIcon from './StudioPersonalizationIcon'
 import type { StudioSettingsSection } from './StudioSettingsDialog'
 import { studioInert, useStudioPresence } from './use-studio-presence'
@@ -181,7 +182,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
             ? <g fill="#ef4444"><path d="M13 8.8h2l-.25 6.8h-1.5z" /><circle cx="14" cy="18" r="1.15" /></g>
             : <path d="m14 10.5 3.5 3.5-3.5 3.5-3.5-3.5z" fill="currentColor" />}
           <circle className="studio-ring-track" cx="14" cy="14" r="9.5" />
-          {fraction !== null && fraction > 0 ? <circle className="studio-ring-value" style={{ stroke: creditMeterColor(summary?.dailyRemaining, summary?.dailyAllowance) }} cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray={fraction < 1 ? String(fraction * 100) + ' 100' : undefined} transform="rotate(-90 14 14)" /> : null}
+          {fraction !== null ? <circle className="studio-ring-value" style={{ stroke: creditMeterColor(summary?.dailyRemaining, summary?.dailyAllowance) }} cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray="101 101" strokeDashoffset={fraction === 1 ? 0 : 101 - fraction * 100} transform="rotate(-90 14 14)" /> : null}
         </svg>
       </button>
       <RailCard open={panel === 'usage'} id={cardId + '-usage'} className="studio-credit-card" label="额度概览">
@@ -210,7 +211,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
         <button type="button" onClick={() => openSettings('general')}><Settings />创作区设置</button>
         <div className="studio-card-divider" />
         <button type="button" onClick={() => { setPanel(null); onInvite() }}><Gift />邀请好友</button>
-        <a href="/account/docs" target="_blank" rel="noopener noreferrer" onClick={() => setPanel(null)}><CircleHelp />帮助文档<ArrowUpRight /></a>
+        <StudioAccountLinks onOpen={() => setPanel(null)} />
       </RailCard>
     </div>
   </aside>}</AnnouncementInboxControl>

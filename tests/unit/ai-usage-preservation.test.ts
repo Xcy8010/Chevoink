@@ -597,7 +597,33 @@ describe('explicit zero provider usage is not missing usage', () => {
     }
     expect(runtime.reasoningEffort).toBe('high')
   })
-  it.each(['continuity_critic', 'continuity_reassessment'] as const)('freezes %s with the same bounded critic reasoning and selected route', async action => {
+  it.each([
+    { label: 'custom with validated low', tier: 'custom' as const, mode: 'native' as const, efforts: ['low', 'max'] as const, expected: 'low' },
+    { label: 'built-in without low', tier: 'builtin_1234567890abcdef' as const, mode: 'native' as const, efforts: ['max'] as const, expected: 'max' },
+    { label: 'custom without an effort parameter', tier: 'custom' as const, mode: 'omit' as const, efforts: ['max'] as const, expected: undefined },
+  ])('GLM 5.3 Flash $label keeps the selected route and applies only supported review controls', async ({ tier, mode, efforts, expected }) => {
+    const modelRuntime = { tier, provider: 'glm', modelName: 'GLM-5.3-Flash', apiKey: 'fixture-only', baseUrl: 'https://glm-fixture.invalid/v1',
+      reasoningEffort: 'max' as const, reasoningEfforts: [...efforts], thinkingEnabled: true, reasoningParameterMode: mode,
+      multiplierBps: tier === 'custom' ? 0 : 10000, visionEnabled: false, contextWindowTokens: 128000 }
+    const report = JSON.stringify({ findings: [{ signal: 'object', severity: 'error', explanation: '账本金额不相符。', suggestion: '按十分之一更正。', evidence: [{ sourceId: 'q123456789abc' }] }] })
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: report }, finish_reason: 'stop' }], usage: { prompt_tokens: 80, completion_tokens: 70 } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(generateTextCompletion('连续性规则', '原文证据', { userId: 'test', action: 'agent3ContinuityCritic',
+      modelRuntime, maxOutputTokens: 16384, boundedReview: true })).resolves.toBe(report)
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(fetcher.mock.calls[0][0]).toBe(modelRuntime.baseUrl + '/chat/completions')
+    const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
+    expect(body).toMatchObject({ model: modelRuntime.modelName, thinking: { type: 'enabled' } })
+    expect(body.reasoning_effort).toBe(expected)
+    expect(modelRuntime.reasoningEffort).toBe('max')
+  })
+  it.each([
+    { action: 'continuity_critic', provider: 'fixture', model: 'selected', efforts: ['none', 'high'] as const, expected: 'none' },
+    { action: 'continuity_reassessment', provider: 'fixture', model: 'selected', efforts: ['none', 'high'] as const, expected: 'none' },
+    { action: 'continuity_critic', provider: 'glm', model: 'GLM-5.3-Flash', efforts: ['low', 'high'] as const, expected: 'low' },
+  ] as const)('freezes $action on $model with the bounded reasoning and selected route', async ({ action, provider: identifier, model, efforts, expected }) => {
     const provider = await import('../../api/lib/agent/runtime-provider.js')
     const heartbeatModule = await import('../../api/lib/agent/runtime-heartbeat.js')
     // This unit observes request construction before admission. Actual lease,
@@ -610,14 +636,14 @@ describe('explicit zero provider usage is not missing usage', () => {
       rateCardId: 'fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } }
     try {
       await expect(chatWithTools({ messages: [{ role: 'system', content: 'review rules' }, { role: 'user', content: 'full current input' }], tools: [],
-        provider: 'fixture', model: 'selected', providerBaseUrl: 'https://selected.invalid/v1', providerApiKey: 'fixture-only',
-        reasoningEffort: 'high', reasoningEfforts: ['none', 'high'], reasoningParameterMode: 'native', boundedReview: false,
+        provider: identifier, model, providerBaseUrl: 'https://selected.invalid/v1', providerApiKey: 'fixture-only',
+        reasoningEffort: 'high', reasoningEfforts: [...efforts], reasoningParameterMode: 'native', boundedReview: false,
         durableExecution: { lease: { userId: 'test', runId: 'run', taskRootId: 'root', ownerId: 'worker', claimId: 'claim', epoch: 1n },
           parentOperationId: 'tool', operationKey: `aux:tool:${action}`, auxiliaryStep: action, attemptKey: '1', price },
         usageLog: { userId: 'test', action, modelTier: 'speed', multiplierBps: 10000 },
       })).rejects.toThrow('captured admission before HTTP')
-      expect(capture.mock.calls[0][0]).toMatchObject({ provider: 'fixture', model: 'selected', price,
-        request: { endpoint: 'https://selected.invalid/v1/chat/completions', body: { model: 'selected', reasoning_effort: 'none' } } })
+      expect(capture.mock.calls[0][0]).toMatchObject({ provider: identifier, model, price,
+        request: { endpoint: 'https://selected.invalid/v1/chat/completions', body: { model, reasoning_effort: expected } } })
       expect(fetcher).not.toHaveBeenCalled()
     } finally { capture.mockRestore(); heartbeat.mockRestore() }
   })

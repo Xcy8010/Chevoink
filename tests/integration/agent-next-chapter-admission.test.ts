@@ -30,7 +30,7 @@ async function fixture(prompt: string, work: (ctx: ToolContext, before: Awaited<
   const userId = randomUUID(), novelId = randomUUID(), sessionId = randomUUID(), volumeId = randomUUID()
   try {
     vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Provider calls forbidden in admission regression') }))
-    await prisma.user.create({ data: { id: userId, nickname: 'synthetic-next-admission', passwordHash: 'test-only' } })
+    await prisma.user.create({ data: { id: userId, phoneVerifiedAt: new Date(), nickname: 'synthetic-next-admission', passwordHash: 'test-only' } })
     await prisma.novel.create({ data: { id: novelId, authorId: userId, title: '合成接续', slug: randomUUID(), summary: '' } })
     await prisma.volume.create({ data: { id: volumeId, novelId, title: '合成第一卷', orderIndex: 1 } })
     for (const orderIndex of [1, 2, 3]) await prisma.chapter.create({ data: { novelId, authorId: userId, volumeId,

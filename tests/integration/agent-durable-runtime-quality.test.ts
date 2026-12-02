@@ -695,10 +695,10 @@ describe.runIf(available)('durable quality actual tool chain', () => {
               : '{"patches":[{"key":"emotion_grounding:0:2","replacement":"新文"}]}'
           : scenario === 'full-chain' ? (() => {
             const system = String(body.messages[0].content)
-            if (system.includes('你是中文小说连续性编辑')) {
-              const material = JSON.parse(body.messages[1].content)
-              const current = material.sources.find((source: { source: string }) => source.source === 'current')
-              const sourceId = String(current.evidence).match(/^q[a-f0-9]{12}/mu)?.[0]
+            if (system.includes('对照本章和前文的小说原文')) {
+              const evidence = z.array(z.tuple([z.string().regex(/^q[a-f0-9]{12}$/u), z.string()]))
+              const material = z.object({ 本章: evidence, 前文: z.array(evidence) }).parse(JSON.parse(body.messages[1].content))
+              const sourceId = material.本章.find(([, text]) => text === before)?.[0]
               expect(sourceId).toBeTruthy()
               return JSON.stringify({ findings: [{ signal: 'body', severity: 'warning', explanation: '原文承接不足', suggestion: '局部澄清', evidence: [{ sourceId }] }],
                 patches: [{ oldText: '原文', newText: '禁止使用critic补丁' }] })
@@ -1084,7 +1084,7 @@ describe.runIf(available)('durable quality actual tool chain', () => {
         // A deliberate second blocked call also records rejected work. Bind
         // this assertion to the report's actual checked input, never DB order.
         const savedWork = await prisma.agentOperation.findFirstOrThrow({ where: { id: recoveryBinding.operationId, taskRootId: f.rootId, action: 'quality_analyze', kind: 'tool' } })
-        expect(savedWork.inputSnapshot).toMatchObject({ input: { work: { version: 14, parserVersion: 3, repairContext: expect.any(String), repairContextComplete: true, deadlineAt: expect.any(Number) } } })
+        expect(savedWork.inputSnapshot).toMatchObject({ input: { work: { version: 14, parserVersion: 3, repairContext: expect.any(String), repairContextComplete: true } } })
         expect(reports[0].deterministicMetrics).toMatchObject({ criticPromptProtocol: 'humanity-context.v7' })
         const recoveryOp = await prisma.agentOperation.findFirstOrThrow({ where: { parentOperationId: savedWork.id, action: 'quality_format_recovery' }, include: { attempts: { include: { usageReceipt: true } } } })
         expect(recoveryOp.attempts).toHaveLength(1)

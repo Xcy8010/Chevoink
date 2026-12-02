@@ -201,16 +201,17 @@ router.patch('/models/:modelId', async (req: Request, res: Response): Promise<vo
     const body = parseBody(customModelUpdateSchema, req.body, '自定义模型配置格式不正确。')
     const target = await prisma.aiModelConfig.findFirst({ where: { id: req.params.modelId, ownerUserId: userId } })
     if (!target) throw new DataAccessError(404, 'CUSTOM_MODEL_NOT_FOUND', '自定义模型不存在。')
+    const metadata = target.metadata && typeof target.metadata === 'object' && !Array.isArray(target.metadata) ? target.metadata : {}
+    const { reviewReasoning: _oldReviewReasoning, ...revalidatedMetadata } = metadata
     if (isLocalModelProvider(target.provider)) {
       if (body.apiKey || body.provider && body.provider !== target.provider || body.baseUrl && normalizeLocalModelUrl(body.baseUrl) !== target.baseUrl || body.modelName && body.modelName !== target.modelName) {
         throw new DataAccessError(409, 'LOCAL_MODEL_RECREATE_REQUIRED', '修改本地服务或重新配对时，请添加新的本地模型配置；原任务仍保留原模型身份。')
       }
       const token = decryptSecret(target.apiKeyCiphertext!)
       const capabilities = body.enabled === false ? undefined : await validateModel(userId, res, { provider: target.provider, modelName: target.modelName, baseUrl: target.baseUrl!, apiKey: token })
-      const metadata = target.metadata && typeof target.metadata === 'object' && !Array.isArray(target.metadata) ? target.metadata : {}
       const updated = await prisma.aiModelConfig.updateMany({ where: { id: target.id, ownerUserId: userId, updatedAt: target.updatedAt }, data: {
         revision: { increment: 1 }, displayName: body.displayName, enabled: body.enabled === false ? false : true,
-        metadata: { ...metadata, ...capabilities, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS },
+        metadata: { ...(capabilities ? revalidatedMetadata : metadata), ...capabilities, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS },
       } })
       if (updated.count !== 1) throw new DataAccessError(409, 'CUSTOM_MODEL_CHANGED', '校验期间模型已变更，请重新打开配置后保存。')
       if (body.enabled === false) localModelBroker.revoke(connectorKey(token))
@@ -234,7 +235,7 @@ router.patch('/models/:modelId', async (req: Request, res: Response): Promise<vo
         apiKeyCiphertext: body.apiKey ? encryptSecret(body.apiKey) : undefined,
         enabled: body.enabled,
         metadata: {
-          ...(target.metadata && typeof target.metadata === 'object' && !Array.isArray(target.metadata) ? target.metadata : {}),
+          ...revalidatedMetadata,
           ...capabilities,
           contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS,
         },
