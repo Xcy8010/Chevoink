@@ -615,7 +615,7 @@ export function AgentPanel({
     reportConversationLoad?.(conversationLoadPhase)
     return () => reportConversationLoad?.('ready')
   }, [conversationLoadPhase, reportConversationLoad])
-  const taskStatusAvailable = taskStatus?.available || (showConversationSkeleton && Boolean(voiceScopeKey))
+  const taskStatusAvailable = taskStatus?.available
   const composerScopePending = conversationLoading || (sessionResolving && !voiceScopeKey)
   const visibleQuestion = storeLoadedSessionId === sessionId && conversationReady && !conversationLoading && !workConversation.collapsed
     ? pendingQuestion
@@ -1776,7 +1776,7 @@ export function AgentPanel({
           <History className="h-4 w-4" />
         </button>
         {mobileIntegratedHeader ? newTaskButton : null}
-        {taskStatus && !mobileIntegratedHeader && (conversationReady || showConversationSkeleton) ? <button
+        {taskStatus && !mobileIntegratedHeader && conversationReady ? <button
           type="button"
           className="agent-task-status-toggle inline-flex shrink-0 items-center justify-center rounded-lg"
           onClick={taskStatus.toggle}

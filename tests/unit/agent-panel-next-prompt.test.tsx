@@ -83,6 +83,9 @@ it('hides activity in an empty task and moves it to the composer for an existing
   expect(screen.queryByRole('button', { name: '展开任务状态' })).toBeNull()
   expect(screen.queryByRole('button', { name: '待办进度' })).toBeNull()
   expect(screen.queryByTitle(/悬停查看正文变更/)).toBeNull()
+  view.rerender(panel('expanded'))
+  expect(screen.queryByRole('button', { name: /展开任务状态|折叠任务状态/ })).toBeNull()
+  expect(toggle).not.toHaveBeenCalled()
   act(() => useAgentStore.setState({ messages: [{
     id: 'first-author-message', role: 'user', createdAt: '2026-12-03T00:00:00Z', parts: [{ type: 'text', text: '请检查第一章' }],
   }] }))

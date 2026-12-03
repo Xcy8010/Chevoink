@@ -358,7 +358,7 @@ export default function StudioWorkspace() {
   const [foldedTaskStatuses, setFoldedTaskStatuses] = useState<ReadonlySet<string>>(() => new Set())
   const taskStatusExpanded = !taskUiScope || !foldedTaskStatuses.has(taskUiScope)
   function toggleTaskStatus() {
-    if (!taskUiScope) return
+    if (!taskUiScope || !hasTaskStatus) return
     setFoldedTaskStatuses(current => {
       const next = new Set(current)
       if (next.has(taskUiScope)) next.delete(taskUiScope)
