@@ -6,7 +6,7 @@ const script = readFileSync(new URL('../../public/boot-theme.js', import.meta.ur
 
 function boot(saved: string | null, options: { darkSystem?: boolean; native?: boolean; userAgent?: string; appearance?: (value: unknown) => Promise<void> } = {}) {
   let theme = ''
-  const meta = { setAttribute: vi.fn() }
+  const meta = { setAttribute: vi.fn(), removeAttribute: vi.fn() }
   const dataset: { sessionActivity: string; bootPlatform?: string } = { sessionActivity: 'native' }
   let splashVisible = true
   let onSystemChange: ((event: { matches: boolean }) => void) | undefined
@@ -35,6 +35,7 @@ describe('loading page theme before the app bundle mounts', () => {
     expect(result.theme).toBe(theme)
     expect(result.dataset.bootPlatform).toBe('android')
     expect(result.meta.setAttribute).toHaveBeenCalledWith('content', color)
+    expect(result.meta.removeAttribute).toHaveBeenCalledExactlyOnceWith('media')
     expect(appearance).toHaveBeenCalledExactlyOnceWith({ color, dark: theme === 'dark' })
   })
 

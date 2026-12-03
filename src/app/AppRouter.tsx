@@ -9,7 +9,7 @@ import AuthPage from '@/app/routes/AuthPage'
 import AppShell from '@/components/layout/AppShell'
 import DesktopWindowFrame from '@/components/layout/DesktopWindowFrame'
 import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
-import { isWebClient } from '@/lib/web-client'
+import { isWebClient, isWelcomeRelatedPath } from '@/lib/web-client'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Skeleton, SkeletonText } from '@/components/ui/Skeleton'
 import { authRedirectPath } from '@/features/account/auth-api'
@@ -107,7 +107,7 @@ export function AppRoutes() {
         <Routes location={background}>
           {appRoutes.map((route) => {
             // Reuse the revealed boundary while a web page loads its first chunk.
-            const webPage = webClient && (route.path.startsWith('/account/') || ['/welcome', '/features', '/agent'].includes(route.path))
+            const webPage = webClient && isWelcomeRelatedPath(route.path)
             const content = (
               <Suspense key={webPage ? 'account-web' : route.path} fallback={<><span hidden data-route-loading />{route.fallback ?? defaultRouteFallback}</>}>
                 {route.element}

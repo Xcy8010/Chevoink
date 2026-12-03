@@ -6,7 +6,7 @@ import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 
 import { env } from '../config/env.js'
-import { getCreditActivity, getCreditSummary, getCreditUsage, getTaskCreditUsage, getReferralPayload, parseModelCapabilities } from '../lib/credits.js'
+import { getCreditActivity, getCreditDisplaySummary, getCreditUsage, getTaskCreditUsage, getReferralPayload, parseModelCapabilities } from '../lib/credits.js'
 import { requireSessionUserId } from '../lib/auth-session.js'
 import { buildSuccess, createRequestId } from '../lib/http.js'
 import { sendRouteError } from '../lib/route-error.js'
@@ -71,7 +71,7 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
     const userId = requireSessionUserId(req)
-    res.status(200).json(buildSuccess(requestId, await getCreditSummary(userId)))
+    res.status(200).json(buildSuccess(requestId, await getCreditDisplaySummary(userId)))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }

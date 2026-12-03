@@ -50,10 +50,14 @@
 .scene-desktop { border-radius: 6px; }
 .scene-write .scene-desktop { top: 13%; left: 7%; width: 82%; }
 .scene-task-detail {
-  width: 26%; aspect-ratio: 248/378; left: 69%; top: 29%; overflow: hidden;
-  background: #e8eaec; border-radius: 8px; box-shadow: 0 10px 25px #24203d52;
+  width: 26%; aspect-ratio: 408/552; left: 69%; top: 29%; overflow: hidden;
+  background: #252525; border-radius: 8% / 6%; box-shadow: 0 10px 25px #24203d52;
 }
-.scene-task-detail img { position: absolute; width: 596.8%; left: -477%; top: -14%; }
+.scene-task-detail img {
+  position: absolute;
+  /* Full task card at x=2048, y=144 in the 2558 × 1399 Studio capture. */
+  width: calc(2558 / 408 * 100%); left: calc(-2048 / 408 * 100%); top: calc(-144 / 552 * 100%);
+}
 .scene-discover {
   background: radial-gradient(ellipse at 0% 0%,#a0a7ed,transparent 58%),
     radial-gradient(ellipse at 90% 90%,#c2baf1,transparent 60%),linear-gradient(105deg,#7069b4,#667ab7);

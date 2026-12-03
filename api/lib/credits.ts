@@ -36,6 +36,8 @@ import { tokenPriceSchema, frozenTokenPriceMatchesModel, type TokenPrice } from 
 import { fallbackUsageEvidenceSchema, FALLBACK_USAGE_POLICY, RESERVATION_TTL_MS, tokenReservationMilli } from './billing/reservation-policy.js'
 import { presentLedgerPrice, readLedgerPriceMetadata, readLedgerActivity } from './billing/ledger-presentation.js'
 import { claimCreditPhone } from './credit-phone-identity.js'
+import { studioPhoneVerificationExempt } from './account-email-auth-scope.js'
+import { hasStudioPhoneVerificationCapability } from './app-releases.js'
 
 export const CREDIT_MILLI = 1000
 export const PUBLIC_BETA_DAILY_MILLI = 450 * CREDIT_MILLI
@@ -302,14 +304,15 @@ export function calculateCreditActivityStreaks(activityDates: string[], todayKey
 async function toCreditSummary(
   account: Awaited<ReturnType<typeof ensureAccountWithDb>>['account'],
   setting: Awaited<ReturnType<typeof lockCreditPolicy>>,
-  db: Prisma.TransactionClient = prisma,
+  db: Prisma.TransactionClient,
+  dailyAllowanceMilli = account.dailyAllowanceMilli,
 ): Promise<CreditAccountSummary> {
-  const dailyRemainingMilli = Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
+  const dailyRemainingMilli = Math.max(0, dailyAllowanceMilli - account.dailyUsedMilli)
   const totalRemainingMilli = dailyRemainingMilli + Math.max(0, account.bonusBalanceMilli)
   const reservedMilli = await reservedTokenCredits(db, account.userId)
   const tester = await isEffectiveTester(db, account.userId)
-  const usedPercent = account.dailyAllowanceMilli > 0
-    ? Math.min(100, Math.round((account.dailyUsedMilli / account.dailyAllowanceMilli) * 1000) / 10)
+  const usedPercent = dailyAllowanceMilli > 0
+    ? Math.min(100, Math.round((account.dailyUsedMilli / dailyAllowanceMilli) * 1000) / 10)
     : 100
   const modelPricesAt = Date.now()
   return {
@@ -317,7 +320,7 @@ async function toCreditSummary(
     planLabel: setting.publicBetaEnabled ? '公测版' : '免费版',
     publicBetaEnabled: setting.publicBetaEnabled,
     publicBetaRevision: setting.publicBetaRevision,
-    dailyAllowance: milliToCredits(account.dailyAllowanceMilli),
+    dailyAllowance: milliToCredits(dailyAllowanceMilli),
     dailyUsed: milliToCredits(account.dailyUsedMilli),
     dailyRemaining: milliToCredits(dailyRemainingMilli),
     bonusRemaining: milliToCredits(account.bonusBalanceMilli),
@@ -343,9 +346,23 @@ export async function getCreditSummary(userId: string, db: Prisma.TransactionCli
   return toCreditSummary(account, setting, db)
 }
 
+export function getCreditDisplaySummary(userId: string): Promise<CreditAccountSummary> {
+  return creditTransaction(async db => {
+    const { account, setting } = await ensureAccountWithDb(db, userId, new Date())
+    const user = account.freeDailyWithheld && account.dailyAllowanceMilli === 0
+      ? await db.user.findUnique({ where: { id: userId }, select: { phoneVerifiedAt: true, role: true, isSuperAdmin: true, bannedAt: true } })
+      : null
+    // Show the plan allowance while verification is pending. The wallet and
+    // phone ownership claim continue to control what can actually be spent.
+    const waitingForPhone = user && !user.phoneVerifiedAt && !studioPhoneVerificationExempt(user)
+      && await hasStudioPhoneVerificationCapability(userId, db)
+    return toCreditSummary(account, setting, db, waitingForPhone ? setting.dailyAllowanceMilli : account.dailyAllowanceMilli)
+  })
+}
+
 export async function getCreditUsage(userId: string, take = 100): Promise<CreditUsagePayload> {
   const [account, entries] = await Promise.all([
-    getCreditSummary(userId),
+    getCreditDisplaySummary(userId),
     prisma.creditLedgerEntry.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
@@ -516,7 +533,7 @@ type CreditActivityDbRow = {
  */
 export async function getCreditActivity(userId: string, now = new Date()): Promise<CreditActivityPayload> {
   const [account, dailyRows, earned, aiTotals, modelGroups, imageSpend, agentRuns] = await Promise.all([
-    getCreditSummary(userId),
+    getCreditDisplaySummary(userId),
     prisma.$queryRaw<CreditActivityDbRow[]>`
       SELECT
         TO_CHAR(("created_at" + INTERVAL '8 hours')::date, 'YYYY-MM-DD') AS "date",

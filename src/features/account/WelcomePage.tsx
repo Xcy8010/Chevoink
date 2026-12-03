@@ -7,7 +7,7 @@ import WelcomeInkFilm from './WelcomeInkFilm'
 import inkSky from './welcome-assets/ink-sky.mp4'
 import blueInk from './welcome-assets/blue-ink.webp'
 import androidLauncher from './welcome-assets/android-launcher.png'
-import studioOpening from './welcome-assets/studio-opening.png'
+import studioOpening from './welcome-assets/studio-new-task.png'
 import WelcomeStories from './WelcomeStories'
 import './welcome.css'
 
@@ -47,7 +47,7 @@ export default function WelcomePage() {
         <a href="#explore">阅读与发现</a><a href="#studio-preview">创作工作台</a><a href="#reading">随身阅读</a>
       </nav>
       <figure className="welcome-product-preview" id="studio-preview">
-        <img src={studioOpening} alt="墨域深色创作工作台，左侧是作品列表，中间是章节细纲对话，右侧显示任务变更" width="2559" height="1529" />
+        <img src={studioOpening} alt="墨域深色创作工作台，左侧是作品列表，中间是新对话输入框和创作建议" width="2555" height="1398" />
         <figcaption><span>墨域创作工作台</span><TextLink to="/studio">进入创作中心</TextLink></figcaption>
       </figure>
     </section>

@@ -13,6 +13,7 @@ import { buildSessionTokens, createSession } from '../../api/lib/auth-session.js
 import type { AppReleaseCapability } from '../../shared/contracts/app-release.js'
 import { executeAppRelease, previewAppRelease, reconcileAppRelease } from '../../api/lib/app-releases.js'
 import { assertStudioAccountAccess } from '../../api/lib/account-access.js'
+import { initializeNewUserCredits } from '../../api/lib/credits.js'
 import { getAdminModelLifecyclePreview } from '../../api/lib/admin-model-lifecycle.js'
 import { sealAppArtifact } from '../../scripts/app-release-artifact.mjs'
 import { verifyTestDatabase } from '../support/database-preflight.js'
@@ -73,13 +74,23 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
   const privateDraft=await prisma.novel.create({data:{authorId:tester.id,title:'Synthetic phone policy draft',summary:'',slug:randomUUID(),visibility:'private'}})
   const list=()=>request(app).get('/api/novels').query({authorId:tester.id})
     .set('Authorization','Bearer '+buildSessionTokens(tester.id,tester.tokenVersion).accessToken)
+  const credits=()=>request(app).get('/api/credits/summary')
+    .set('Authorization','Bearer '+buildSessionTokens(tester.id,tester.tokenVersion).accessToken)
   try {
    await prisma.appReleaseChannel.create({data:{channel:'test',releaseId:ids[1],revision:1,enabled:true}})
+   await prisma.$transaction(tx=>initializeNewUserCredits(tx,tester.id,null,null))
+   const stableCredits=await credits()
+   expect(stableCredits.status).toBe(200)
+   expect(stableCredits.body.data.dailyAllowance).toBe(0)
    await expect(assertStudioAccountAccess(stable.id,false)).resolves.toBeUndefined()
    const stableList=await list()
    expect(stableList.status).toBe(200)
    expect(JSON.stringify(stableList.body.data)).not.toContain(privateDraft.id)
    await prisma.testerEntitlement.create({data:{userId:tester.id,enabled:true,reason:'Synthetic tester',grantedById:adminId}})
+   const testCredits=await credits()
+   expect(testCredits.status).toBe(200)
+   const policy=await prisma.creditSystemSetting.findUniqueOrThrow({where:{id:'global'}})
+   expect(testCredits.body.data.dailyAllowance).toBe(policy.dailyAllowanceMilli/1000)
    await expect(assertStudioAccountAccess(tester.id,false)).rejects.toMatchObject({code:'AUTH_PHONE_VERIFICATION_REQUIRED'})
    await prisma.testerEntitlement.create({data:{userId:adminId,enabled:true,reason:'Synthetic admin tester',grantedById:adminId}})
    await expect(assertStudioAccountAccess(adminId,false)).resolves.toBeUndefined()

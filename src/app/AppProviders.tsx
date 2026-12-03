@@ -6,6 +6,7 @@ import { useCreditResetRefresh, useLiveConfiguration } from './live-configuratio
 import { requestSessionSignIn } from './session-activity'
 import { getSessionQueryScope, meQueryKey } from './session-query-cache'
 import { DEVICE_SELECTION_KEY, readDeviceSelection, selectedDevice } from '@/lib/auth-token'
+import { isWebClient, isWelcomeRelatedPath } from '@/lib/web-client'
 import { DeviceProvider } from '@/components/layout/DeviceProvider'
 import { ToastProvider } from '@/components/ui/Toast'
 import UpdateBanner from '@/components/ui/UpdateBanner'
@@ -121,43 +122,51 @@ export default function AppProviders({ children }: PropsWithChildren) {
   useEffect(() => {
     let disposed = false
     let refreshingRequirements = false
+    const canSyncOtherTab = () => isWebClient() && isWelcomeRelatedPath(window.location.pathname)
 
-    async function bootstrapShellSession(requirementsOnly = false, canRetrySelection = true) {
+    async function bootstrapShellSession(mode: 'open' | 'requirements' | 'other-tab' = 'open', canRetrySelection = true) {
       const requestScope = getSessionQueryScope()
       const { client } = requestScope
       const { authTokens } = useShellStore.getState()
       const selection = selectedDevice()
+      const opening = mode === 'open'
+      const otherTab = mode === 'other-tab'
+      const fetchMe = () => requestJson<UserMePayload>('/api/users/me')
       const isCurrentSession = () =>
         !disposed && getSessionQueryScope() === requestScope && useShellStore.getState().authTokens === authTokens
       function selectionChanged(confirmedId?: string) {
         const selected = selectedDevice()
         if (selected === selection || (selected && selected === confirmedId)) return false
-        if (!requirementsOnly) {
+        if (opening) {
           client.removeQueries({ queryKey: meQueryKey, exact: true })
-          if (canRetrySelection) void bootstrapShellSession(false, false)
+          if (canRetrySelection) void bootstrapShellSession('open', false)
           else setSessionUnavailable()
         }
         return true
       }
-      if (!requirementsOnly) setSessionChecking()
+      if (opening) setSessionChecking()
 
       try {
         // 经 react-query 缓存拉取：与页面级 ['community','me'] 查询共享同一请求/缓存，避免首屏重复请求 /api/users/me
-        const payload = await client.fetchQuery({
+        // A login in another tab needs a fresh response for its selected
+        // device before it can replace this tab's guest session.
+        const payload = await (otherTab ? fetchMe() : client.fetchQuery({
           queryKey: meQueryKey,
-          queryFn: () => requestJson<UserMePayload>('/api/users/me'),
+          queryFn: fetchMe,
           // Share in-flight requests with the route, but always verify this login at open.
           staleTime: 0,
           retry: false,
-        })
+        }))
 
         if (isCurrentSession()) {
+          if (otherTab && (!canSyncOtherTab() || selectedDevice() !== selection || payload.deviceSessionId !== selection || !payload.user)) return
           if (selectionChanged(payload.deviceSessionId)) return
           if (!payload.user) {
             setGuest()
             return
           }
 
+          if (otherTab) client.setQueryData(meQueryKey, payload)
           syncSessionUser({
             user: payload.user,
             deviceSessionId: payload.deviceSessionId,
@@ -166,7 +175,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
           })
 
           // 登录后水合书架/阅读进度：拉取云端并合并本地，变更后刷新 /me 让书架列表重算
-          if (!requirementsOnly) {
+          if (mode !== 'requirements') {
             const verifiedScope = getSessionQueryScope()
             void hydrateReadingSync().then((changed) => {
               if (changed && !disposed && getSessionQueryScope() === verifiedScope) {
@@ -176,7 +185,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
           }
         }
       } catch (error) {
-        if (!isCurrentSession() || requirementsOnly) {
+        if (!isCurrentSession() || !opening) {
           return
         }
         if (selectionChanged()) return
@@ -198,14 +207,17 @@ export default function AppProviders({ children }: PropsWithChildren) {
     function refreshAccountRequirements() {
       if (refreshingRequirements || useShellStore.getState().authStatus !== 'authenticated') return
       refreshingRequirements = true
-      void bootstrapShellSession(true).finally(() => { refreshingRequirements = false })
+      void bootstrapShellSession('requirements').finally(() => { refreshingRequirements = false })
     }
 
     function onDeviceSelection(event: StorageEvent) {
       if (event.key !== DEVICE_SELECTION_KEY) return
       const current = useShellStore.getState()
-      if (current.authStatus === 'authenticated' && current.deviceSessionId && current.deviceSessionId !== selectedDevice()) {
+      const selection = selectedDevice()
+      if (current.authStatus === 'authenticated' && current.deviceSessionId && current.deviceSessionId !== selection) {
         requestSessionSignIn()
+      } else if (selection && canSyncOtherTab() && (current.authStatus === 'guest' || current.authStatus === 'unavailable')) {
+        void bootstrapShellSession('other-tab')
       }
     }
 

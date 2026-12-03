@@ -1,4 +1,5 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
+import { studioPhoneRequired } from '@/features/account/studio-phone-access'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -273,6 +274,7 @@ export function AgentPanel({
   const dockExpanded = workConversation.activityDock === 'expanded'
   const dockAction = dockExpanded ? '折叠任务状态' : '展开任务状态'
   const userId = useShellStore((state) => state.sessionUser?.id)
+  const needsVerifiedPhone = useShellStore((state) => studioPhoneRequired(state.sessionUser))
   const runId = useAgentStore((state) => state.runId)
   const runGoalId = useAgentStore((state) => state.runGoalId)
   const phase = useAgentStore((state) => state.phase)
@@ -811,7 +813,7 @@ export function AgentPanel({
   const { exhausted, reportExhausted } = useAgentCreditLimit(creditSummaryQuery.data, creditSummaryQuery.dataUpdatedAt)
   liveCreditRejection.current = () => { reportExhausted(); void creditSummaryQuery.refetch() }
   const creditBlock = admissionCreditBlock?.scope === sendScope ? admissionCreditBlock.code : errorCode
-  const quotaDialogOpen = exhausted && !creditSummaryQuery.data?.suspended
+  const quotaDialogOpen = !needsVerifiedPhone && exhausted && !creditSummaryQuery.data?.suspended
   const refetchCredits = creditSummaryQuery.refetch
   const previousActiveRef = useRef(active)
   const referralQuery = useQuery({
@@ -1411,7 +1413,7 @@ export function AgentPanel({
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
   const personalLimit = creditBlock === 'credits_exhausted'
   const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
-  const creditAvailableAgain = personalLimit && !exhausted && !creditSummaryQuery.data?.suspended && (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
+  const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
   const stoppedMessage = personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'

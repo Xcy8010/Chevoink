@@ -63,7 +63,9 @@ export async function sealAppArtifact(directory,metadata){
  const html=await readFile(indexPath,'utf8')
  if(!html.includes('<head>')||!html.includes(basePath)||/type="module"[^>]+src="(?!\/api\/app-releases\/artifacts\/)/.test(html))throw Error('Artifact was not built with its immutable base path')
  await writeFile(path.join(directory,'release-entry.js'),releaseEntryScript(metadata.id),{flag:'wx'})
- await writeFile(indexPath,html.replace('<head>',`<head>\n<script src="${basePath}release-entry.js"></script>`))
+ // Keep route restoration ahead of the app module while letting the theme and
+ // loading mark paint during the release entry request.
+ await writeFile(indexPath,html.replace('<head>',`<head>\n<script defer src="${basePath}release-entry.js"></script>`))
  const files=await artifactFiles(directory)
  const manifest=appReleaseManifestSchema.parse({...metadata,format:1,entryProtocol:1,basePath,files})
  await writeFile(path.join(directory,'manifest.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'})

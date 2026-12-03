@@ -14,6 +14,7 @@
   }
 
   const root = document.documentElement
+  const themeHint = document.querySelector('meta[name="theme-color"]')
   const android = /\bChevoinkApp\b/.test(navigator.userAgent)
   if (android) root.dataset.bootPlatform = 'android'
   else if (/\bChevoinkDesktop\/\d+\.\d+\.\d+\b/.test(navigator.userAgent)) root.dataset.bootPlatform = 'windows'
@@ -21,7 +22,8 @@
     root.classList.remove('light', 'dark')
     root.classList.add(theme)
     const background = getComputedStyle(root).getPropertyValue('--boot-background').trim()
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+    themeHint?.setAttribute('content', background)
+    themeHint?.removeAttribute('media')
 
     // Match the native bars while the release bundle and account are still loading.
     if (android) {

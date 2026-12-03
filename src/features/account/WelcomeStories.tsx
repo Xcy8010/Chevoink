@@ -11,7 +11,7 @@ import inkPoster from './welcome-assets/ink-tide-poster.webp'
 import mobileWriting from './welcome-assets/mobile-writing.webp'
 import mobileReading from './welcome-assets/mobile-reading.webp'
 import mobileMemory from './welcome-assets/mobile-memory.webp'
-import studio from './welcome-assets/studio.webp'
+import studio from './welcome-assets/studio-completed-task.png'
 import './welcome-stories.css'
 
 const features = [
@@ -75,7 +75,7 @@ type Scene = typeof features[number]['scene'] | 'memory'
 function ProductScene({ scene, label }: { scene: Scene; label?: string }) {
   return <div className={'product-scene scene-' + scene} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
     {scene === 'write' && <>
-      <img className="scene-desktop" src={studio} alt="" width="1480" height="809" loading="lazy" decoding="async"/>
+      <img className="scene-desktop" src={studio} alt="" width="2558" height="1399" loading="lazy" decoding="async"/>
       <span className="scene-task-detail"><img src={studio} alt="" loading="lazy" decoding="async"/></span>
     </>}
     {scene === 'discover' && <img className="scene-desktop" src={discovery} alt="" width="1280" height="698" loading="lazy" decoding="async"/>}

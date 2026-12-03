@@ -9,7 +9,7 @@ import { buildSessionTokens } from '../../api/lib/auth-session.js'
 import { sendAccountEmailCode } from '../../api/lib/email-verification.js'
 import { hashPassword } from '../../api/lib/password.js'
 import { prisma } from '../../api/lib/prisma.js'
-import { consumeCredits, ensureCreditAccount, getReferralPayload } from '../../api/lib/credits.js'
+import { consumeCredits, ensureCreditAccount, getCreditSummary, getReferralPayload, initializeNewUserCredits } from '../../api/lib/credits.js'
 import { settleReadyReferralRewards } from '../../api/lib/credit-referral-settlement.js'
 import { bindAdminPhoneData } from '../../api/lib/data-access.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
@@ -160,9 +160,19 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     const previouslyEnabled = env.accountEmailAuthEnabled
     env.accountEmailAuthEnabled = false
     try {
+      await prisma.$transaction(tx => initializeNewUserCredits(tx, emailOnly.id, null, null))
+      const policy = await prisma.creditSystemSetting.findUniqueOrThrow({ where: { id: 'global' } })
+      const allowance = policy.dailyAllowanceMilli / 1000
       const token = buildSessionTokens(emailOnly.id, emailOnly.tokenVersion).accessToken
       expect((await api().get(auth + '/options').set('Cookie', cookie(token))).body.data.emailAuthEnabled).toBe(false)
       const session = cookie(token)
+      for (const endpoint of ['summary', 'usage', 'activity']) {
+        const response = await api().get('/api/credits/' + endpoint).set('Cookie', session)
+        expect(response.status).toBe(200)
+        const display = endpoint === 'summary' ? response.body.data : response.body.data.account
+        expect(display).toMatchObject({ dailyAllowance: allowance, dailyRemaining: allowance, totalRemaining: allowance, usedPercent: 0 })
+      }
+      expect(await getCreditSummary(emailOnly.id)).toMatchObject({ dailyAllowance: 0, totalRemaining: 0 })
       const novel = await api().post('/api/novels').set('Cookie', session)
         .send({ title: '未验证作者的草稿', summary: '本地权限验证', visibility: 'private' })
       expect(novel.status).toBe(201)
@@ -176,13 +186,24 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
       const otherList = await api().get('/api/novels?authorId=' + emailOnly.id).set('Cookie', otherSession)
       expect(otherList.status).toBe(200)
       expect(JSON.stringify(otherList.body.data)).not.toContain(novelId)
-      expect((await api().post('/api/agent/runs').set('Cookie', session).send({})).body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
+      const agent = await api().post('/api/agent/runs').set('Cookie', session).send({})
+      expect(agent.status).toBe(403)
+      expect(agent.body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
       for (const url of ['/api/agent/novels/fixture/memory-graph', `/api/uploads/agent-attachments/${emailOnly.id}/sample.txt`]) {
         const response = await api().get(url).set('Cookie', cookie(token))
         expect(response.status).toBe(403)
         expect(response.body.error.code).toBe('AUTH_PHONE_VERIFICATION_REQUIRED')
       }
       await expect(assertStudioAccountAccess(ordinary.id)).resolves.toBeUndefined()
+
+      // Persist the state of a verified user whose phone's allowance belongs
+      // to a prior owner. Verification opens Studio without creating credits.
+      const phone = '+86139' + String(randomInt(100_000_000)).padStart(8, '0')
+      await prisma.user.update({ where: { id: emailOnly.id }, data: { phone, phoneVerifiedAt: new Date() } })
+      const reused = await api().get('/api/credits/summary').set('Cookie', session)
+      expect(reused.status).toBe(200)
+      expect(reused.body.data).toMatchObject({ dailyAllowance: 0, totalRemaining: 0 })
+      await expect(assertStudioAccountAccess(emailOnly.id)).resolves.toBeUndefined()
     } finally {
       env.accountEmailAuthEnabled = previouslyEnabled
     }

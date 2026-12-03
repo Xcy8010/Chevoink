@@ -5,13 +5,13 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import AppProviders from '../../src/app/AppProviders'
 import { requestJson } from '../../src/app/api-client'
-import { selectDevice, selectedDevice } from '../../src/lib/auth-token'
+import { DEVICE_SELECTION_KEY, selectDevice, selectedDevice } from '../../src/lib/auth-token'
 import { useShellStore } from '../../src/store/useShellStore'
 
 vi.mock('../../src/app/api-client', async original => ({ ...await original<typeof import('../../src/app/api-client')>(), requestJson: vi.fn() }))
 vi.mock('../../src/components/layout/DeviceProvider', () => ({ DeviceProvider: ({ children }: PropsWithChildren) => children }))
 vi.mock('../../src/components/ui/UpdateBanner', () => ({ default: () => null }))
-vi.mock('../../src/lib/native-app', () => ({ restoreNativeSystemBarsToTheme: vi.fn() }))
+vi.mock('../../src/lib/native-app', () => ({ isNativeApp: () => false, restoreNativeSystemBarsToTheme: vi.fn() }))
 vi.mock('../../src/features/home/reading-sync', () => ({ hydrateReadingSync: async () => false }))
 let client: QueryClient
 function CaptureClient() { client = useQueryClient(); return null }
@@ -21,6 +21,7 @@ afterEach(() => {
   client.clear()
   useShellStore.getState().setGuest()
   selectDevice(null)
+  window.history.replaceState(null, '', '/')
   vi.mocked(requestJson).mockReset()
 })
 
@@ -42,4 +43,46 @@ it.each(['same', 'changed', 'changed-twice'])('finishes concurrent initial hydra
   expect(client.getQueryData(['community', 'me'])).toEqual(mode === 'changed-twice' ? undefined : me('second'))
   expect(selectedDevice()).toBe(mode === 'changed-twice' ? 'third' : 'second')
   expect(requestJson).toHaveBeenCalledTimes(mode === 'same' ? 1 : 2)
+})
+
+it('refreshes an already open guest tab for the latest verified device', async () => {
+  window.history.replaceState(null, '', '/welcome')
+  const requests: Array<(result: unknown) => void> = []
+  vi.mocked(requestJson).mockImplementation(() => new Promise(resolve => requests.push(resolve)))
+  render(<AppProviders><CaptureClient /></AppProviders>)
+  await waitFor(() => expect(requests).toHaveLength(1))
+  await act(async () => requests[0]({ user: null }))
+  expect(useShellStore.getState().authStatus).toBe('guest')
+  const guestClient = client
+  const signInElsewhere = (id: string) => {
+    selectDevice(id, 'user-' + id)
+    window.dispatchEvent(new StorageEvent('storage', { key: DEVICE_SELECTION_KEY }))
+  }
+  act(() => signInElsewhere('first'))
+  act(() => signInElsewhere('second'))
+  expect(requests).toHaveLength(3)
+  await act(async () => requests[1](me('first')))
+  expect(useShellStore.getState().authStatus).toBe('guest')
+  expect(client).toBe(guestClient)
+  expect(selectedDevice()).toBe('second')
+  await act(async () => requests[2](me('second')))
+  expect(useShellStore.getState().sessionUser?.id).toBe('user-second')
+  expect(client).not.toBe(guestClient)
+  expect(client.getQueryData(['community', 'me'])).toEqual(me('second'))
+})
+
+it('keeps a guest Studio session when a welcome-page login check returns after navigation', async () => {
+  window.history.replaceState(null, '', '/account/plan')
+  const requests: Array<(result: unknown) => void> = []
+  vi.mocked(requestJson).mockImplementation(() => new Promise(resolve => requests.push(resolve)))
+  render(<AppProviders><CaptureClient /></AppProviders>)
+  await waitFor(() => expect(requests).toHaveLength(1))
+  await act(async () => requests[0]({ user: null }))
+  selectDevice('other-tab', 'user-other-tab')
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: DEVICE_SELECTION_KEY })))
+  expect(requests).toHaveLength(2)
+  window.history.replaceState(null, '', '/studio')
+  await act(async () => requests[1](me('other-tab')))
+  expect(useShellStore.getState().authStatus).toBe('guest')
+  expect(selectedDevice()).toBe('other-tab')
 })
