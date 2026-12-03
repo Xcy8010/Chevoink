@@ -59,13 +59,16 @@ export async function hasAgentPersonalizationCapability(userId:string,tx:Transac
  const {manifest}=await readVerifiedRelease(tx,selected.releaseId)
  return manifest.capabilities.includes('agentPersonalization')
 }
-export async function hasStudioPhoneVerificationCapability(userId: string, tx: Transaction = prisma): Promise<boolean> {
+export function hasStudioPhoneVerificationCapability(userId: string, tx: Transaction = prisma): Promise<boolean> {
+ return hasStudioAccountReleaseCapability(userId, 'studioPhoneVerification', tx)
+}
+export async function hasStudioAccountReleaseCapability(userId: string, capability: 'studioPhoneVerification' | 'pendingPhoneCreditDisplay', tx: Transaction): Promise<boolean> {
  const preview = accountEmailAuthPreview()?.selection
- if (preview?.release) return preview.release.capabilities.includes('studioPhoneVerification')
+ if (preview?.release) return preview.release.capabilities.includes(capability)
  const { selected } = await selectAccountAssignment(tx, userId)
  if (!selected) return true
  const { manifest } = await readVerifiedRelease(tx, selected.releaseId)
- return manifest.capabilities.includes('studioPhoneVerification')
+ return manifest.capabilities.includes(capability)
 }
 export async function hasGenerativeContentPolicyCapability(userId:string,tx:Transaction=prisma):Promise<boolean>{
  const {selected}=await selectAccountAssignment(tx,userId)

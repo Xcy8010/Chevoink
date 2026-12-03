@@ -37,7 +37,7 @@ import { fallbackUsageEvidenceSchema, FALLBACK_USAGE_POLICY, RESERVATION_TTL_MS,
 import { presentLedgerPrice, readLedgerPriceMetadata, readLedgerActivity } from './billing/ledger-presentation.js'
 import { claimCreditPhone } from './credit-phone-identity.js'
 import { studioPhoneVerificationExempt } from './account-email-auth-scope.js'
-import { hasStudioPhoneVerificationCapability } from './app-releases.js'
+import { hasStudioAccountReleaseCapability } from './app-releases.js'
 
 export const CREDIT_MILLI = 1000
 export const PUBLIC_BETA_DAILY_MILLI = 450 * CREDIT_MILLI
@@ -355,7 +355,7 @@ export function getCreditDisplaySummary(userId: string): Promise<CreditAccountSu
     // Show the plan allowance while verification is pending. The wallet and
     // phone ownership claim continue to control what can actually be spent.
     const waitingForPhone = user && !user.phoneVerifiedAt && !studioPhoneVerificationExempt(user)
-      && await hasStudioPhoneVerificationCapability(userId, db)
+      && await hasStudioAccountReleaseCapability(userId, 'pendingPhoneCreditDisplay', db)
     return toCreditSummary(account, setting, db, waitingForPhone ? setting.dailyAllowanceMilli : account.dailyAllowanceMilli)
   })
 }

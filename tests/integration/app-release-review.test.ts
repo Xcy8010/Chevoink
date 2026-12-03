@@ -48,7 +48,7 @@ beforeAll(async()=>{
  const response={append:()=>response} as unknown as Response
  token=(await createSession(adminId,response)).accessToken
  await integrationLegalConsent()
- await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification'])
+ await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification','pendingPhoneCreditDisplay'])
  await prisma.appReleaseChannel.create({data:{channel:'stable',releaseId:ids[0],revision:1,enabled:true}})
 })
 afterAll(async()=>{
