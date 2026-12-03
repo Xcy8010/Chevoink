@@ -2,7 +2,10 @@ import { integrationSmsRegistration } from '../support/sms-registration.js'
 import { randomInt, randomUUID } from 'node:crypto'
 
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as modelAssignments from '../../api/lib/agent/model-assignments.js'
+import * as ai from '../../api/lib/ai-service.js'
+import { DataAccessError } from '../../api/lib/prisma.js'
 
 import app from '../../api/app.js'
 import {
@@ -71,6 +74,42 @@ describe.skipIf(!dbAvailable)('Agent 2.0 P3 上下文引擎（需 DB）', () => 
       ] })
     }
   }
+
+  it.each(['AI_PROVIDER_TIMEOUT', 'CREDITS_EXHAUSTED'])('returns a persisted manual rule checkpoint through HTTP after %s', async code => {
+    const created = await request(app).post('/api/agent/sessions').set('Cookie', cookie).send({ novelId, title: code })
+    expect(created.status).toBe(201)
+    const original = sessionId
+    sessionId = created.body.data.session.id
+    try { await addRounds(1, 16) } finally { sessionId = original }
+    const target = created.body.data.session.id
+    const selection = { modelTier: 'speed' as const }
+    const admit = vi.spyOn(modelAssignments, 'admitAssignedModel').mockResolvedValue({
+      selection: { ...selection, reasoningEffort: 'low' },
+      runtime: { tier: 'speed', modelName: 'fixture', provider: 'deepseek', apiKey: 'fixture', baseUrl: 'https://fixture.invalid',
+        contextWindowTokens: 258000, visionEnabled: false, multiplierBps: 10000, reasoningEffort: 'low', reasoningEfforts: ['low'] },
+    })
+    const provider = vi.spyOn(ai, 'chatWithTools').mockImplementation(async options => {
+      const receipt = await prisma.aiUsageLog.create({ data: { ...options.usageLog, targetType: 'agentSessionCompaction',
+        modelName: 'fixture', providerMode: 'test', providerType: 'text', durationMs: 0, billingStatus: 'prepared', billingEvidence: {} } })
+      await options.beforeProviderDispatch?.(receipt.id)
+      await prisma.aiUsageLog.update({ where: { id: receipt.id }, data: { billingStatus: 'pending_usage', usageSource: 'unknown' } })
+      throw new DataAccessError(504, code, 'simulated failure')
+    })
+    if (code === 'CREDITS_EXHAUSTED') admit.mockRejectedValueOnce(new DataAccessError(402, code, 'simulated credit denial'))
+    try {
+      const response = await request(app).post(`/api/agent/sessions/${target}/compact`).set('Cookie', cookie)
+      expect(response.status).toBe(200)
+      expect(response.body.data.checkpoint).toMatchObject({ version: 1, model: 'deterministic-v2' })
+      expect(await prisma.contextCheckpoint.findMany({ where: { sessionId: target } })).toHaveLength(1)
+      expect(provider).toHaveBeenCalledTimes(code === 'AI_PROVIDER_TIMEOUT' ? 1 : 0)
+      if (code === 'AI_PROVIDER_TIMEOUT') expect(await prisma.aiUsageLog.findFirst({ where: { userId, targetType: 'agentSessionCompaction' } })).toMatchObject({
+        billingStatus: 'pending_usage', billingEvidence: expect.objectContaining({ sessionContextDispatch: true }),
+      })
+    } finally {
+      provider.mockRestore()
+      admit.mockRestore()
+    }
+  })
 
   it('200 轮中完成两次压缩，硬约束保留率 100%，被替代指令不再注入', async () => {
     const taskSpec = buildTaskSpec({

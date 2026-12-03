@@ -7382,6 +7382,31 @@ describe('legacy semantic context compaction', () => {
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
 
+  it.each(['AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_QUOTA_EXCEEDED', 'CREDITS_EXHAUSTED'])(
+    'continues with the original rule-based progression and one compaction animation after %s',
+    async code => {
+      await seedCompactionRuntime()
+      seedCompactionContext()
+      mocks.chat.mockImplementation(async options => {
+        if (!options.semanticCompaction) return response('收到。')
+        if (code !== 'CREDITS_EXHAUSTED') await prepared(options)
+        throw new DataAccessError(502, code, 'fixture')
+      })
+      await run(original)
+      expect(mocks.chat).toHaveBeenCalledTimes(2)
+      expect(mocks.chat.mock.calls[0][0]).toMatchObject({ semanticCompaction: true, singlePhysicalRequest: true })
+      const ordinary = mocks.chat.mock.calls[1][0].messages
+      expect(ordinary.some(message => message.content === optionalExcerpt)).toBe(false)
+      expect(ordinary).toContainEqual({ role: 'user', content: original })
+      expect(ordinary).toContainEqual({ role: 'tool', toolCallId: nativeCall.id, content: 'recent result' })
+      const compactions = events().filter(event => event.type === 'context.compaction')
+      expect(compactions).toMatchObject([{ state: 'running' }, { state: 'completed' }])
+      expect(compactions[0].messageId).toBe(compactions[1].messageId)
+      expect(digests()).toEqual([])
+      expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    },
+  )
+
   it('keeps exact history recovery pointers when deterministic context is still over the hard limit', async () => {
     await seedCompactionRuntime()
     const authorMessage = original + '原'.repeat(151_000)
@@ -7465,6 +7490,7 @@ describe('legacy semantic context compaction', () => {
     })
     await run(original)
     expect(mocks.runs.get('run')).toMatchObject({ status: 'paused', usage: { totalTokens: 27 } })
+    expect(events().filter(event => event.type === 'context.compaction')).toMatchObject([{ state: 'running' }, { state: 'completed' }])
     expect(digests()).toEqual([])
     await resume()
     expect(mocks.chat).toHaveBeenCalledOnce()

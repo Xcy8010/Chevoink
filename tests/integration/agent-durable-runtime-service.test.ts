@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { describe,expect,it,vi } from 'vitest'
 import { z } from 'zod'
+import { DataAccessError } from '../../api/lib/prisma.js'
 import { env } from '../../api/config/env.js'
 import { AGENT_CONTENT_POLICY } from '../../api/lib/generative-content-policy.js'
 import { countActiveRunsByUser,deregisterActiveRun,getActiveRun,registerActiveRun } from '../../api/lib/agent/active-runs.js'
@@ -650,6 +651,27 @@ describe.runIf(available)('durable context archive', () => {
       }
       if (scenario === 'complete') expect(await baseline()).toMatchObject({ kind: 'plan', id: plan.id })
       else expect(await baseline()).toBeNull()
+    })
+  })
+  it.each(['AI_PROVIDER_TIMEOUT', 'CREDITS_EXHAUSTED'])('persists automatic rule fallback and projects one original compression event after %s', async code => {
+    await fixture(async f => {
+      const lease = await claim(f)
+      const author = { role: 'user', content: '保留作者约束。' }
+      const messages = [{ role: 'assistant', historySourceId: 'old-message:text', content: '保留原文。'.repeat(4000) }, author]
+      const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced',
+        qualityMode: 'premium', model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [] },
+        snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, messages, successfulToolSignatures: [] } })
+      const summarize = vi.fn(async () => { throw new DataAccessError(502, code, 'simulated failure') })
+      const size = estimateChatMessagesTokens(initial.frame.state.messages)
+      const next = await advanceDurableContext(lease, { contextWindowTokens: size + 4096, hardLimit: size + 1024,
+        compactAtTokens: size, estimate: estimateChatMessagesTokens, canReadArchive: false, summarize })
+      expect(next?.state.messages).toEqual([{ role: 'user', content: expect.stringContaining('old-message') }, author])
+      expect((await loadExecutionState(f.userId, f.runId)).frame.snapshotHash).toBe(next?.snapshotHash)
+      expect(summarize).toHaveBeenCalledOnce()
+      const events = await publishDurableEvents(f.userId, f.runId)
+      expect(events.filter(event => event.type === 'context.compaction')).toMatchObject([{ state: 'completed' }])
+      expect(events.filter(event => event.type === 'error')).toEqual([])
     })
   })
   it.each(['read', 'wrong-hash', 'future', 'no-reader', 'stopped', 'model-window', 'soft-window'] as const)('%s preserves source frames and task budget', async scenario => {

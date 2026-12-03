@@ -109,7 +109,7 @@ import { runtimeJson } from './runtime-common.js'
 import { readCancelledReviewRetirements } from './cancelled-review-recovery.js'
 import { activeChapterScope } from '../data/internal.js'
 import { createRepeatDetector } from './repeat-detect.js'
-import { fitArchivedHistoryForDispatch, planSemanticCompaction } from './semantic-compaction.js'
+import { fitArchivedHistoryForDispatch, planSemanticCompaction, trySemanticCompaction } from './semantic-compaction.js'
 import { isKnownTextRequestBilling } from './text-request-billing.js'
 import {
   savedRunUsageSchema,
@@ -1928,8 +1928,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const prepareContextForRequest = async (beforeTokens: number, estimate: (candidate: ChatMessage[]) => number, briefAuthorReply: boolean) => {
       const triggerTokens = Math.min(contextBudget.compactAtTokens, contextBudget.hardRequestTokens)
       const checkHistory = beforeTokens >= triggerTokens && (!briefAuthorReply || beforeTokens > contextBudget.hardRequestTokens)
-      const requestBudget = (afterTokens: number, configurationChanged = false) => ({ beforeTokens, afterTokens,
-        fits: afterTokens <= contextBudget.hardRequestTokens, configurationChanged, checkHistory })
+      let summaryUsagePending = false
+      const requestBudget = (afterTokens: number, configurationChanged = false) => {
+        // The fallback can be saved locally before gating the next paid request.
+        if (summaryUsagePending) throw new DataAccessError(409, 'CONTEXT_COMPACTION_USAGE_UNCONFIRMED', LEGACY_COMPACTION_PENDING)
+        return { beforeTokens, afterTokens, fits: afterTokens <= contextBudget.hardRequestTokens, configurationChanged, checkHistory }
+      }
       if (!checkHistory) return requestBudget(beforeTokens)
 
       const fast = planInRunCompaction(messages, beforeTokens, contextBudget, CONTEXT_SLIM_KEEP_RECENT_TOOL_OUTPUTS, estimate, readbacks)
@@ -1944,6 +1948,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         ? planSemanticCompaction(safeMessages, targetContextTokens(triggerTokens), estimate) : null
       let compacted = safeMessages
       let historyDigest: ReturnType<NonNullable<typeof plan>['receipt']>
+      let summaryUnavailable = false
       const messageId = randomUUID()
       const announceCompaction = () => {
         publishContextUsage(beforeTokens)
@@ -1962,7 +1967,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           const owner = legacyOwnerReceipt!
           let usageId: string | undefined
           const result = await withGoalExecutionContext(ownedGoalExecution, () => chatWithTools({
-            messages: summaryMessages, tools: [], semanticCompaction: true, maxOutputTokens,
+            messages: summaryMessages, tools: [], semanticCompaction: true, singlePhysicalRequest: true, maxOutputTokens,
             model: runtimeModelName, provider: modelRuntime.provider, providerBaseUrl: modelRuntime.baseUrl, providerApiKey: modelRuntime.apiKey,
             weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
             physicalRouteId: modelRuntime.physicalRouteId ?? (modelRuntime.weightedRoute?.source === 'candidate' ? modelRuntime.weightedRoute.candidateId : modelRuntime.modelConfigId ?? params.customModelId ?? undefined),
@@ -1999,15 +2004,14 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           })
           const receipts = await readContextCompactionUsage(runId, targetId)
           controller.signal.throwIfAborted()
-          if (reconcileContextCompactionUsage(usage, contextCompactionUsage, receipts) || usageId && !receipts.some(row => row.id === usageId)) {
-            throw new DataAccessError(409, 'CONTEXT_COMPACTION_USAGE_UNCONFIRMED', LEGACY_COMPACTION_PENDING)
-          }
-          if (usageId && result?.finishReason === 'stop' && !result.toolCalls.length) {
-            const applied = plan.apply(result.content)
-            if (applied) {
-              compacted = applied
-              historyDigest = plan.receipt(applied)
-            }
+          summaryUsagePending = reconcileContextCompactionUsage(usage, contextCompactionUsage, receipts)
+            || Boolean(usageId && !receipts.some(row => row.id === usageId))
+          const semantic = await trySemanticCompaction(plan, async () =>
+            !summaryUsagePending && usageId && result?.finishReason === 'stop' && !result.toolCalls.length ? result.content : null)
+          summaryUnavailable = semantic.status === 'unavailable'
+          if (semantic.status === 'applied') {
+            compacted = semantic.messages
+            historyDigest = semantic.digest
           }
           const current = await persistCheckpoint()
           configurationChanged ||= legacyModelIdentity(current) !== selectedRunModel
@@ -2015,8 +2019,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
 
       let afterTokens = compacted === safeMessages ? safeTokens : estimate(compacted)
-      if (afterTokens > contextBudget.hardRequestTokens) {
-        const archived = fitArchivedHistoryForDispatch(safeMessages, contextBudget.hardRequestTokens, estimate, targetContextTokens(triggerTokens))
+      const fallbackAfterSummary = summaryUnavailable && !fast
+      if (afterTokens > contextBudget.hardRequestTokens || fallbackAfterSummary) {
+        const archived = fitArchivedHistoryForDispatch(safeMessages, contextBudget.hardRequestTokens, estimate,
+          targetContextTokens(triggerTokens), fallbackAfterSummary)
         if (archived) {
           compacted = archived
           historyDigest = undefined

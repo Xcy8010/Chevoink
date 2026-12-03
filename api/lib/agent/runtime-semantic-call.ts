@@ -67,7 +67,7 @@ export async function callDurableContextSummary(input: {
       ? (await beginDurableChat({ execution, userId: lease.userId, agentRunId: lease.runId, action: SEMANTIC_ACTION, provider: model.provider,
         model: model.modelName!, request: runtimeJson(existing.request).value, price,
         admit: async () => runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '已派发的摘要不能再次请求。') })).replay
-      : await chatWithTools({ semanticCompaction: true, messages, tools: [], provider: runtime.provider, model: modelName, providerBaseUrl: baseUrl,
+      : await chatWithTools({ semanticCompaction: true, singlePhysicalRequest: true, messages, tools: [], provider: runtime.provider, model: modelName, providerBaseUrl: baseUrl,
         weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId, providerApiKey: runtime.apiKey, maxOutputTokens, signal,
         reasoningEffort: runtime.reasoningEffort, reasoningEfforts: runtime.reasoningEfforts, thinkingEnabled: runtime.thinkingEnabled,
         reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: model.toolCallingProtocol,

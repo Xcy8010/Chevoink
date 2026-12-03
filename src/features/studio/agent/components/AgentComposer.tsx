@@ -1250,7 +1250,7 @@ export function AgentComposer({
           {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
         </button>}
         {showPlaceholder && !offeredNextPrompt ? (
-          <span className="pointer-events-none absolute left-1.5 top-1 text-base leading-7 text-[var(--text-secondary)]">
+          <span data-composer-placeholder className="pointer-events-none absolute inset-x-1.5 top-1 truncate text-base leading-7 text-[var(--text-secondary)]">
             {welcome ? '有什么需要小墨帮你完成的吗？' : '告诉我要做什么，我会自主完成…'}
           </span>
         ) : null}
@@ -1339,11 +1339,9 @@ export function AgentComposer({
               onClick={(event) => { if (disabled) event.preventDefault() }}
               aria-label="创作模式"
               title={CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.description}
-              className={cn('flex h-8 cursor-pointer list-none items-center gap-1.5 px-1 text-xs transition-colors hover:text-[var(--text-primary)] group-data-[disabled=true]/mode:pointer-events-none group-data-[disabled=true]/mode:opacity-45 [&::-webkit-details-marker]:hidden', creativeFreedom === 'bold' ? 'text-orange-600 dark:text-orange-400' : 'text-[var(--text-secondary)]')}
+              className={cn('flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/mode:pointer-events-none group-data-[disabled=true]/mode:opacity-45 [&::-webkit-details-marker]:hidden', creativeFreedom === 'bold' ? 'text-orange-600 dark:text-orange-400' : 'text-[var(--text-secondary)]')}
             >
               {(() => { const ActiveIcon = CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.icon ?? Feather; return <ActiveIcon className="h-4 w-4" /> })()}
-              <span className="max-w-16 truncate mobile:hidden">{CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.label}</span>
-              <ChevronDown className="h-3 w-3 transition-transform group-open/mode:rotate-180" />
             </summary>
             <div className="absolute bottom-full left-0 z-50 mb-2 max-h-[60dvh] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass shadow-[0_14px_34px_rgba(15,23,42,0.16)] motion-safe:origin-bottom-left">
               {CREATIVE_MODES.map((mode) => (
@@ -1380,7 +1378,7 @@ export function AgentComposer({
               }}
               aria-label="模型档位"
               aria-disabled={disabled || modelLoading}
-              title="选择模型性能与 Credits 倍率"
+              title={modelLoading ? '正在加载当前模型' : `${activeModelLabel} · ${activeReasoningEffort}`}
               className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-full px-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/model:pointer-events-none group-data-[disabled=true]/model:opacity-45 [&::-webkit-details-marker]:hidden"
             >
               {modelLoading ? <span role="status" aria-label="正在加载当前模型" className="studio-pending inline-flex h-4 items-center gap-1">
@@ -1391,7 +1389,7 @@ export function AgentComposer({
                 <span data-composer-effort={maximumReasoningSelected ? 'maximum' : 'standard'} className={cn('shrink-0 text-xs',
                   maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{activeReasoningEffort}</span>
               </>}
-              <ChevronDown className="h-3 w-3 transition-transform group-open/model:rotate-180" />
+              <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open/model:rotate-180" />
             </summary>
             <div className={cn('absolute bottom-full right-0 z-[140] mb-2 w-[248px] overflow-visible rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass [--model-menu-padding:0.375rem] p-[var(--model-menu-padding)] shadow-[0_18px_46px_rgba(15,23,42,0.18)] motion-safe:origin-bottom-right', mobileModelsOpen && 'mobile:invisible mobile:pointer-events-none')}>
               <div className="group/models relative">

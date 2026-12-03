@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render as renderReact, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ToastProvider } from '../../src/components/ui/Toast'
 import AgentMemoryCards from '../../src/features/studio/agent/components/AgentMemoryCards'
 import AgentMemoryCenter from '../../src/features/studio/agent/components/AgentMemoryCenter'
 import { AgentApiError, compactAgentContext, fetchAgentContextState, fetchStoryMemories, fetchStoryMemorySets, updateStoryMemory } from '../../src/features/studio/agent/agentApi'
@@ -26,7 +27,7 @@ vi.mock('../../src/features/studio/agent/agentApi', async importOriginal => ({
 }))
 let queryClient: QueryClient
 function render(ui: ReactElement) {
-  return renderReact(ui, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> })
+  return renderReact(ui, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}><ToastProvider>{children}</ToastProvider></QueryClientProvider> })
 }
 const firstCard: StoryMemoryCard = { id: 'card', title: '真正的卡片', content: '内容', memoryType: 'worldbuilding', layer: 'L1', importance: 50, status: 'inferred', reviewStatus: 'pending', version: 1, createdAt: '2026-09-12T00:00:00Z', updatedAt: '2026-09-12T00:00:00Z' }
 const secondCard = { ...firstCard, id: 'second', title: '第二张卡片', content: '另一段正文', version: 2 }
@@ -329,6 +330,31 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
 }
+
+it('keeps the original manual compression spinner until the single request returns a rule-based checkpoint', async () => {
+  vi.mocked(fetchAgentContextState).mockResolvedValueOnce(contextA)
+  const response = deferred<Awaited<ReturnType<typeof compactAgentContext>>>()
+  vi.mocked(compactAgentContext).mockReturnValueOnce(response.promise)
+  render(<AgentMemoryCenter sessionId="task-a" novelId="n" />)
+  await screen.findByText('42%')
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: '手动压缩当前会话' })
+  fireEvent.click(button)
+  expect(await screen.findByRole('button', { name: '正在压缩…' })).toBe(button)
+  expect(button.disabled).toBe(true)
+  const checkpoint = { id: 'saved', sessionId: 'task-a', runId: null, sourceMessageCount: 20, sourceTokens: 1000, summaryTokens: 100,
+    model: 'deterministic-v2', version: 1, sourceHash: 'a'.repeat(64), createdAt: '2026-12-04T00:00:00Z',
+    summary: { goals: [], constraints: [], decisions: [], completed: [], pending: [], toolReceipts: [], directiveIds: [] },
+    validation: { hardConstraintRetention: 1, missingDirectiveIds: [], valid: true } }
+  const state = { ...contextA, checkpoint }
+  vi.mocked(fetchAgentContextState).mockResolvedValueOnce(state)
+  await act(async () => response.resolve({ checkpoint, state }))
+  expect(await screen.findByRole('button', { name: '手动压缩当前会话' })).toBe(button)
+  expect(await screen.findByText('v1', { exact: true })).toBeTruthy()
+  expect(screen.getByText('会话已压缩。').closest('[role="status"]')).toBeTruthy()
+  expect(screen.queryByText(/已生成第|已验证检查点|硬约束保留率/)).toBeNull()
+  expect(screen.queryByText(/压缩失败/)).toBeNull()
+  expect(vi.mocked(compactAgentContext).mock.calls.map(([sessionId]) => sessionId)).toEqual(['task-a'])
+})
 
 it('paints a scoped cache immediately on revisit and keeps values through transient failures', async () => {
   vi.mocked(fetchAgentContextState).mockResolvedValueOnce(contextA)

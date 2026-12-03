@@ -10,6 +10,9 @@
   transition: none;
 }
 [data-centered-welcome] [data-agent-composer] { position: relative; padding-bottom: 0; }
+[data-centered-welcome] .agent-composer-glass {
+  transition: border-radius 260ms ease-in-out, background-color .2s;
+}
 .agent-welcome-title {
   margin: 0;
   text-align: center;
@@ -24,13 +27,14 @@
 [data-centered-welcome] .agent-welcome-title {
   position: absolute;
   inset-inline: 16px;
-  bottom: calc(100% + clamp(12px, 3vh, 28px));
+  bottom: calc(100% + clamp(16px, min(4cqi, 3vh), 28px));
 }
 .agent-welcome-suggestions { display: grid; gap: 2px; }
 [data-centered-welcome] .agent-welcome-suggestions {
   position: absolute;
   inset-inline: 16px;
-  top: calc(100% + 16px);
+  top: calc(100% + clamp(12px, 4cqi, 16px));
+  grid-template-columns: minmax(0, 1fr);
 }
 .agent-welcome-suggestions button {
   display: flex;
@@ -48,9 +52,16 @@
 }
 .agent-welcome-suggestions button:is(:hover,:focus-visible) { color: var(--text-primary); background: var(--surface-muted); }
 .agent-welcome-suggestions svg { flex: none; width: 17px; height: 17px; }
+[data-centered-welcome] .agent-welcome-suggestions button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .agent-welcome-stack { width: 100%; max-width: 440px; margin: auto; padding-block: 24px; }
 .agent-welcome-stack .agent-welcome-suggestions { margin-top: 1.25rem; }
-[data-centered-welcome] .agent-composer-halo { container-type: inline-size; }
+.agent-composer-halo { container: agent-composer / inline-size; }
+.agent-conversation-body { container: agent-conversation / inline-size; }
 .agent-inline-ruler {
   position: absolute;
   inset-inline-start: 0;
@@ -68,34 +79,45 @@
   scrollbar-width: none;
 }
 .agent-composer-glass [data-agent-composer-editor]::-webkit-scrollbar { display: none; }
+.agent-composer-glass [data-composer-reflow] [data-agent-composer-editor] { white-space: pre; }
 .agent-composer-glass[data-composer-expanded] [data-agent-composer-editor] {
   min-height: min(30dvh, 18rem);
   max-height: min(40dvh, 24rem);
 }
 .agent-composer-expand { position: absolute; inset-block-start: 0; inset-inline-end: 0; z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; color: var(--text-secondary); }
 [data-composer-field]:has(.agent-composer-expand) [data-agent-composer-editor] { padding-inline-end: 36px; }
+[data-composer-field]:has(.agent-composer-expand) [data-composer-placeholder] { inset-inline-end: 36px; }
 .agent-composer-expand:is(:hover,:focus-visible) { background: var(--surface-muted); color: var(--text-primary); }
 .agent-composer-expand svg { width: 15px; height: 15px; }
-@container (min-width: 35rem) {
+@container agent-composer (width > 320px) {
   [data-centered-welcome] [data-composer-toolbar] > :first-child { flex: 0 1 auto; }
-  [data-centered-welcome] .agent-composer-glass {
-    transition: border-radius 200ms, background-color .2s;
-  }
-  .agent-composer-glass[data-composer-inline] {
-    height: 60px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 4px;
-    padding: 7px 9px;
-    border-radius: 32px;
-  }
-  [data-composer-inline] [data-composer-field] { grid-area: 1 / 2; min-height: 34px; }
-  [data-composer-inline] [data-agent-composer-editor] { min-height: 34px; }
-  [data-composer-inline] [data-composer-field] > span { inset-inline-end: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  [data-composer-inline] [data-composer-toolbar] { display: contents; }
-  [data-composer-inline] [data-composer-toolbar] > :first-child { grid-area: 1 / 1; }
-  [data-composer-inline] [data-composer-toolbar] > :last-child { grid-area: 1 / 3; }
+}
+@container agent-composer (min-width: 35rem) {
+  .agent-composer-glass[data-composer-inline] { --agent-composer-inline-layout: 1; }
+}
+.agent-composer-glass[data-composer-inline-layout] {
+  height: 60px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 32px;
+}
+[data-composer-inline-layout] [data-composer-field] { grid-area: 1 / 2; min-height: 34px; }
+[data-composer-inline-layout] [data-agent-composer-editor] { min-height: 34px; }
+[data-composer-inline-layout] [data-composer-field] > span { inset-inline-end: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-composer-inline-layout] [data-composer-toolbar] { display: contents; }
+[data-composer-inline-layout] [data-composer-toolbar] > :first-child { grid-area: 1 / 1; }
+[data-composer-inline-layout] [data-composer-toolbar] > :last-child { grid-area: 1 / 3; }
+@container agent-composer (max-width: 320px) {
+  [data-composer-toolbar] > :first-child { flex: 0 0 auto; gap: 2px; }
+  [data-composer-toolbar] [aria-label="模型档位"] { padding-inline: 4px; }
+  [data-composer-toolbar] [data-composer-effort] { display: none; }
+}
+@container agent-composer (max-width: 216px) {
+  [data-composer-toolbar] { flex-wrap: wrap; }
+  [data-composer-toolbar] > :last-child { max-width: 100%; }
 }
 @media (max-height: 520px) {
   [data-centered-welcome] .agent-welcome-suggestions { max-height: 19vh; overflow-y: auto; }

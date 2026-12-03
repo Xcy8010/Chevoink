@@ -5,6 +5,7 @@ import { advanceDurableContext } from '../../api/lib/agent/runtime-checkpoint-st
 import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import { executionContextReadTool } from '../../api/lib/agent/tools/task-context-tools.js'
 import { toOpenAIParameters } from '../../api/lib/agent/tool-schema.js'
+import { DataAccessError } from '../../api/lib/prisma.js'
 
 const db = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), archive: vi.fn() }))
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({ readExecutionStateInTransaction: db.read, saveExecutionStateInTransaction: db.save }))
@@ -81,6 +82,26 @@ it.each(['invalid', 'valid-but-too-long', 'unavailable', 'unknown'] as const)('u
   }
   expect(original).toEqual([older, author])
 })
+
+it.each(['AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_QUOTA_EXCEEDED', 'CREDITS_EXHAUSTED', 'RUNTIME_RECONCILIATION_REQUIRED'])(
+  'writes one rule-based archive and keeps the current author input when summarizing raises %s',
+  async code => {
+    const older: ChatMessage = { role: 'assistant', historySourceId: 'older:text', content: '原文。'.repeat(7000) }
+    const author: ChatMessage = { role: 'user', content: '作者的新要求。' }
+    const original = [older, author]
+    const fixture = await db.read()
+    db.read.mockResolvedValue({ ...fixture, head: { configurationHash: 'c'.repeat(64) },
+      frame: { ...fixture.frame, state: { phase: 'idle', messages: original } } })
+    const summarize = vi.fn(async () => { throw new DataAccessError(502, code, 'fixture') })
+    const next = await advanceDurableContext(token, { ...budget, hardLimit: 30_000, compactAtTokens: 18_000,
+      canReadArchive: false, summarize })
+    expect(next?.state.messages).toEqual([{ role: 'user', content: expect.stringContaining('older') }, author])
+    expect(db.archive).toHaveBeenCalledOnce()
+    expect(db.archive.mock.calls[0][0].data.payload.historyDigest).toBeUndefined()
+    expect(summarize).toHaveBeenCalledOnce()
+    expect(original).toEqual([older, author])
+  },
+)
 
 it('can release optional reading material without an archive reader, but never changes a prepared request', async () => {
   const content = '〔材料标题相同的作者原话〕' + '文'.repeat(600)

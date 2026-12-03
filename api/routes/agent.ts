@@ -425,7 +425,7 @@ router.post('/sessions/:sessionId/compact', async (req: Request, res: Response):
       select: { id: true },
     }))
     if (activeRun) throw new DataAccessError(409, 'CONTEXT_COMPACTION_RUN_ACTIVE', 'Agent 正在运行，结束或停止当前任务后才能手动压缩上下文。')
-    const checkpoint = await compactSessionContext(userId, req.params.sessionId, true)
+    const checkpoint = await compactSessionContext(userId, req.params.sessionId, 'manual')
     const state = await getContextState(userId, req.params.sessionId)
     res.status(200).json(buildSuccess(requestId, { checkpoint, state }))
   } catch (error) {

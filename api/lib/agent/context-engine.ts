@@ -15,9 +15,11 @@ import type {
 } from '../../../shared/contracts/index.js'
 import { contextUsageSchema } from '../../../shared/contracts/context-compaction-contracts.js'
 import { DataAccessError, prisma } from '../prisma.js'
-import { attachmentHistoryUrl, estimateTextTokens } from './context-budget.js'
+import { attachmentHistoryUrl, estimateChatMessagesTokens, estimateTextTokens } from './context-budget.js'
 import { extractDirectiveCandidates } from './task-spec.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
+import { planSemanticCompaction, SEMANTIC_HISTORY_EXCERPT_CHAR_LIMIT, SEMANTIC_HISTORY_EXCERPT_HEADING, trySemanticCompaction } from './semantic-compaction.js'
+import type { ChatMessage } from '../ai-service.js'
 
 const WARNING_THRESHOLD = 0.65
 const RECENT_TAIL_MESSAGES = 24
@@ -295,11 +297,12 @@ export function renderCheckpointDigest(checkpoint: Pick<ContextCheckpoint, 'id' 
     constraints: current.directives.filter(item => item.kind === 'must' || item.kind === 'must_not').map(item => item.text),
     decisions: current.directives.filter(item => item.kind === 'decision').map(item => item.text),
   } : checkpoint.summary
-  return `[系统] 已验证的历史上下文检查点（checkpointId=${checkpoint.id}）：\n目标：${s.goals.join('；') || '无'}\n约束：${s.constraints.join('；') || '无'}\n决策：${s.decisions.join('；') || '无'}\n已完成：${s.completed.join('；') || '无'}\n待处理：${s.pending.join('；') || '无'}\n工具凭据：${s.toolReceipts.map((item) => `${item.toolName}:${item.summary}${item.artifactId ? `(${item.artifactId})` : ''}`).join('；') || '无'}。如需原文细节请重新调用读取工具，禁止凭摘要补写事实。`
+  const excerpts = s.assistantExcerpts?.length ? '\n' + SEMANTIC_HISTORY_EXCERPT_HEADING + '\n' + s.assistantExcerpts.join('\n') : ''
+  return `[系统] 已验证的历史上下文检查点（checkpointId=${checkpoint.id}）：\n目标：${s.goals.join('；') || '无'}\n约束：${s.constraints.join('；') || '无'}\n决策：${s.decisions.join('；') || '无'}\n已完成：${s.completed.join('；') || '无'}\n待处理：${s.pending.join('；') || '无'}\n工具凭据：${s.toolReceipts.map((item) => `${item.toolName}:${item.summary}${item.artifactId ? `(${item.artifactId})` : ''}`).join('；') || '无'}。如需原文细节请重新调用读取工具，禁止凭摘要补写事实。${excerpts}`
 }
 
-async function compactSessionContextInternal(userId: string, sessionId: string, target: true | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
-  const session = await prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true, novelId: true } })
+async function compactSessionContextInternal(userId: string, sessionId: string, target: true | 'manual' | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
+  const session = await prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true, novelId: true, updatedAt: true } })
   if (!session) throw new DataAccessError(404, 'AGENT_SESSION_NOT_FOUND', 'Agent 会话不存在。')
   const previous = await prisma.contextCheckpoint.findFirst({ where: { sessionId }, orderBy: [{ version: 'desc' }, { createdAt: 'desc' }] })
   const boundary = checkpointBoundary(previous)
@@ -341,9 +344,9 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
   const afterPrevious = firstActive < 0 ? records : records.slice(0, firstActive)
   const sizes = afterPrevious.map(item => estimateTextTokens(messageText(item.parts)))
   const beforeTokens = sizes.reduce((sum, count) => sum + count, previous?.summaryTokens ?? 0)
-  const tailBudget = target === true ? AGENT_CONTEXT_TARGET_TOKENS : target
+  const tailBudget = typeof target === 'number' ? target : AGENT_CONTEXT_TARGET_TOKENS
   let sourceCount = Math.max(0, afterPrevious.length - RECENT_TAIL_MESSAGES)
-  if (target !== true && !activeRunId || beforeTokens > tailBudget) {
+  if (typeof target === 'number' && !activeRunId || beforeTokens > tailBudget) {
     // Keep the newest complete conversation tail and make room for the summary.
     let retained = previous?.summaryTokens ?? 0
     sourceCount = afterPrevious.length
@@ -357,7 +360,8 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
 
   const priorSummary = previous?.summary as ContextCheckpointSummary | undefined
   const goals = source.filter((item) => item.role === 'user').map((item) => messageText(item.parts).slice(0, 240))
-  const completed = source.filter((item) => item.role === 'assistant' && item.run.status === 'completed').flatMap((item) => item.run.outputSummary ? [item.run.outputSummary] : [])
+  const completedRuns = source.filter(item => item.role === 'assistant' && item.run.status === 'completed')
+  const completed = completedRuns.flatMap(item => item.run.outputSummary ? [item.run.outputSummary] : [])
   const receipts = source.flatMap((item) => {
     if (!Array.isArray(item.parts)) return []
     return (item.parts as unknown as AgentMessagePart[]).flatMap((part) => part.type === 'tool-call' && part.status === 'success'
@@ -372,13 +376,12 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
     constraints: mergeUnique(constraints),
     decisions: mergeUnique(decisions),
     completed: mergeUnique(priorSummary?.completed ?? [], completed).slice(-40),
+    ...(priorSummary?.assistantExcerpts && { assistantExcerpts: priorSummary.assistantExcerpts }),
     pending: priorSummary?.pending ?? [],
     toolReceipts: [...(priorSummary?.toolReceipts ?? []), ...receipts].slice(-60),
     directiveIds: directives.map((item) => item.id),
   }
-  const summaryTokens = estimateTextTokens(jsonText(summary))
   const retainedTokens = estimateTextTokens(afterPrevious.slice(source.length).map(item => messageText(item.parts)).join('\n'))
-  if (summaryTokens + retainedTokens >= beforeTokens) return null
   const hardIds = directives.filter((item) => item.kind === 'must' || item.kind === 'must_not').map((item) => item.id)
   const missingDirectiveIds = hardIds.filter((id) => !summary.directiveIds.includes(id))
   const validation = {
@@ -394,18 +397,72 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
   if (!validation.valid) throw new DataAccessError(409, 'CONTEXT_COMPACTION_VALIDATION_FAILED', '上下文压缩未完整保留硬约束，已拒绝生成检查点。')
   const sourceText = source.map((item) => `${item.id}:${item.role}:${messageText(item.parts)}`).join('\n')
   const sourceHash = createHash('sha256').update(`${previous?.sourceHash ?? ''}\n${sourceText}`).digest('hex')
+  const manualSourceIsCurrent = async (tx: Prisma.TransactionClient) => {
+    const [locked] = await tx.$queryRaw<{ updatedAt: Date }[]>`SELECT updated_at AS "updatedAt" FROM agent_sessions WHERE id = ${sessionId} AND user_id = ${userId} FOR UPDATE`
+    if (locked?.updatedAt.getTime() !== session.updatedAt.getTime()) return false
+    return !await tx.agentRun.findFirst({ where: { sessionId, userId,
+      status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { id: true } })
+  }
+  const latestCheckpoint = (tx: Prisma.TransactionClient) => tx.contextCheckpoint.findFirst({
+    where: { sessionId }, orderBy: [{ version: 'desc' }, { createdAt: 'desc' }],
+  })
+  let model = 'deterministic-v2'
+  let summaryTokens = estimateTextTokens(jsonText(summary))
+  let hasSummaryInProgress: ((tx: Prisma.TransactionClient) => Promise<boolean>) | undefined
+  let ownClaimId: string | undefined
+  if (target === 'manual') {
+    const history = completedRuns.flatMap((row): ChatMessage[] => {
+      const text = row.parts.filter(part => part.type === 'text').map(part => part.text).join('\n')
+      return text ? [{ role: 'assistant', content: text, historySourceId: `${row.id}:text` }] : []
+    })
+    const plan = planSemanticCompaction(history, AGENT_CONTEXT_TARGET_TOKENS, estimateChatMessagesTokens, true)
+    if (plan) {
+      const { hasSessionSummaryInProgress, summarizeSessionContext } = await import('./session-context-summary.js')
+      const sessionSource = { userId, sessionId, novelId: session.novelId, sourceHash }
+      hasSummaryInProgress = tx => hasSessionSummaryInProgress(tx, sessionSource, ownClaimId)
+      let summarizedBy: string | undefined
+      const semantic = await trySemanticCompaction(plan, async () => {
+        const result = await summarizeSessionContext({ ...sessionSource,
+          system: plan.system, content: plan.content,
+          onClaim: id => { ownClaimId = id },
+          sourceStillCurrent: async tx => await manualSourceIsCurrent(tx) && (await latestCheckpoint(tx))?.id === previous?.id })
+        summarizedBy = result?.model
+        return result?.content ?? null
+      })
+      if (semantic.status === 'applied' && summarizedBy) {
+        const excerpts = semantic.digest.notes.map(note => `[${semantic.digest.sourceIds[note.source - 1].split(':')[0]}] ${note.quote}`)
+        const assistantExcerpts: string[] = []
+        let characters = 0
+        for (const excerpt of mergeUnique(excerpts, summary.assistantExcerpts ?? [])) {
+          characters += excerpt.slice(excerpt.indexOf('] ') + 2).length
+          if (characters > SEMANTIC_HISTORY_EXCERPT_CHAR_LIMIT) break
+          assistantExcerpts.push(excerpt)
+        }
+        const tokens = estimateTextTokens(jsonText({ ...summary, assistantExcerpts }))
+        if (tokens + retainedTokens < beforeTokens) {
+          summary.assistantExcerpts = assistantExcerpts
+          summaryTokens = tokens
+          model = summarizedBy
+        }
+      }
+    }
+  }
+  if (summaryTokens + retainedTokens >= beforeTokens) return null
   return prisma.$transaction(async tx => {
     // Manual and automatic callers on different workers can choose different
     // tail sizes. Only append if the checkpoint we built on is still current.
-    await tx.$queryRaw`SELECT id FROM agent_sessions WHERE id = ${sessionId} AND user_id = ${userId} FOR UPDATE`
-    const current = await tx.contextCheckpoint.findFirst({ where: { sessionId }, orderBy: [{ version: 'desc' }, { createdAt: 'desc' }] })
+    if (target === 'manual') {
+      if (!await manualSourceIsCurrent(tx)) return null
+    } else await tx.$queryRaw`SELECT id FROM agent_sessions WHERE id = ${sessionId} AND user_id = ${userId} FOR UPDATE`
+    const current = await latestCheckpoint(tx)
     if (current && current.id !== previous?.id) return checkpointRecord(current)
+    if (model === 'deterministic-v2' && await hasSummaryInProgress?.(tx)) return null
     const created = await tx.contextCheckpoint.create({
       data: {
         sessionId, runId: source.at(-1)?.runId ?? null, sourceMessageCount: source.length,
         sourceMessageIds: source.map((item) => item.id), sourceStartedAt: source[0].createdAt,
         sourceEndedAt: source.at(-1)!.createdAt, sourceTokens: estimateTextTokens(sourceText),
-        summaryTokens, model: 'deterministic-v2', version: (previous?.version ?? 0) + 1,
+        summaryTokens, model, version: (previous?.version ?? 0) + 1,
         sourceHash,
         summary: summary as unknown as object, validation,
       },
@@ -415,7 +472,7 @@ async function compactSessionContextInternal(userId: string, sessionId: string, 
 }
 
 /** 同一进程内按会话单飞，避免自动压缩与手动压缩同时生成重复版本。 */
-export async function compactSessionContext(userId: string, sessionId: string, target: true | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
+export async function compactSessionContext(userId: string, sessionId: string, target: true | 'manual' | number, activeRunId?: string): Promise<ContextCheckpoint | null> {
   const key = `${userId}:${sessionId}`
   const active = compactionJobs.get(key)
   if (active) return active

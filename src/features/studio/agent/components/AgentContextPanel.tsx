@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArchiveRestore, CheckCircle2, ChevronRight, LoaderCircle, MessageSquareText, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useToast } from '@/components/ui/toast-context'
+import { ArchiveRestore, ChevronRight, LoaderCircle, MessageSquareText, RefreshCw } from 'lucide-react'
 import { AGENT_CONTEXT_WINDOW_TOKENS, AGENT_CONTEXT_USABLE_TOKENS } from '../../../../../shared/agent-context-window'
 
 import { compactAgentContext, fetchAgentContextState } from '../agentApi'
@@ -19,16 +20,6 @@ type Props = {
   onOpenDetail?: () => void
 }
 
-function SummaryList({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null
-  return <section className="space-y-1.5">
-    <h4 className="text-[11px] font-medium text-[var(--text-tertiary)]">{title}</h4>
-    <ul className="space-y-1 text-[11px] leading-5 text-[var(--text-secondary)]">
-      {items.slice(-6).map((item, index) => <li key={`${title}-${index}`} className="flex gap-2"><span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--text-tertiary)]" /><span>{item}</span></li>)}
-    </ul>
-  </section>
-}
-
 function Metric({ value, refreshing }: { value?: ReactNode; refreshing: boolean }) {
   if (value === undefined) return <span aria-hidden="true" className="studio-pending skeleton-shimmer inline-block h-[.75em] w-[3ch] rounded-sm" />
   return <span className={refreshing ? 'studio-metric-updating' : undefined}>{value}</span>
@@ -37,6 +28,7 @@ function Metric({ value, refreshing }: { value?: ReactNode; refreshing: boolean 
 /** 当前用户与 Agent 会话的真实上下文窗口，不混入作品树或编辑器选区。 */
 export default function AgentContextPanel({ userId, novelId, sessionId, active = false, scrollable = true, onOpenDetail }: Props) {
   const queryClient = useQueryClient()
+  const toast = useToast()
   const queryKey = ['studio', 'memory-context', userId, novelId, sessionId] as const
   const { data: snapshot, error, isFetching, refetch } = useQuery({
     queryKey, queryFn: ({ signal }) => readMemorySnapshot(fetchAgentContextState(sessionId!, signal)),
@@ -59,7 +51,6 @@ export default function AgentContextPanel({ userId, novelId, sessionId, active =
   const refreshing = Boolean(state && isFetching)
   const compression = useMutation({ mutationFn: compactAgentContext })
   const compacting = compression.isPending
-  const [message, setMessage] = useState<string | null>(null)
   const wasActiveRef = useRef(active)
   useEffect(() => {
     if (wasActiveRef.current && !active && userId && sessionId) void refetch()
@@ -71,19 +62,19 @@ export default function AgentContextPanel({ userId, novelId, sessionId, active =
 
   const compact = () => {
     if (!sessionId || !state || active || compacting) return
-    setMessage(null)
     compression.mutate(sessionId, {
       onSuccess: result => {
         if (!queryClient.getQueryData<typeof snapshot>(queryKey)?.value) return
         // Only a current authorized read can replace the displayed checkpoint.
         void queryClient.invalidateQueries({ queryKey, exact: true })
-        setMessage(result.checkpoint ? `已生成第 ${result.checkpoint.version} 版上下文检查点。` : '当前有效对话较短，暂时无需压缩。')
+        if (result.checkpoint) toast.success('会话已压缩。')
+        else toast.info('当前会话暂无可压缩内容。')
       },
       onError: reason => {
         if (isMemoryAccessError(reason)) {
           void queryClient.cancelQueries({ queryKey, exact: true })
           queryClient.setQueryData(queryKey, { denied: reason.message || '当前内容已不可访问。' })
-        } else setMessage(reason.message || '上下文压缩失败。')
+        }
       },
     })
   }
@@ -128,18 +119,6 @@ export default function AgentContextPanel({ userId, novelId, sessionId, active =
       <button type="button" onClick={compact} disabled={!state || compacting || active} className="mt-3 inline-flex h-8 w-full items-center justify-center gap-2 rounded-[9px] bg-[var(--surface-contrast)] px-3 text-xs font-medium text-[var(--text-contrast)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40" title={active ? 'Agent 运行结束后可手动压缩' : '压缩当前会话'}>{compacting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <ArchiveRestore className="h-3.5 w-3.5" />}{compacting ? '正在压缩…' : '手动压缩当前会话'}</button>
       {active ? <p className="mt-1.5 text-center text-[9px] text-[var(--text-tertiary)]">为保证本轮事件完整，运行结束后开放手动压缩。</p> : null}
 
-      {message ? <p className="mt-3 rounded-[9px] bg-[var(--surface-muted)] px-3 py-2 text-[10px] leading-5 text-[var(--text-secondary)]">{message}</p> : null}
-
-      {checkpoint ? <section className="mt-5 space-y-4 border-t border-[var(--border-subtle)] pt-4">
-        <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-emerald-600" /><div><p className="text-xs font-medium text-[var(--text-primary)]">已验证检查点 v{checkpoint.version}</p><p className="mt-0.5 text-[9px] text-[var(--text-tertiary)]">{checkpoint.sourceMessageCount} 条历史消息 · {formatContextTokenCount(checkpoint.sourceTokens)} → {formatContextTokenCount(checkpoint.summaryTokens)}</p></div></div>
-        {checkpoint.version >= 2 ? <p className="rounded-[9px] bg-[var(--surface-muted)] px-3 py-2 text-[10px] leading-5 text-[var(--text-secondary)]">该任务已多次压缩。目标、硬约束和工具凭据会保留，但很早的措辞细节可能逐步淡化；需要逐字延续时建议新建任务并附上原文。</p> : null}
-        <SummaryList title="目标" items={checkpoint.summary.goals} />
-        <SummaryList title="约束" items={checkpoint.summary.constraints} />
-        <SummaryList title="关键决策" items={checkpoint.summary.decisions} />
-        <SummaryList title="已完成" items={checkpoint.summary.completed} />
-        <SummaryList title="待处理" items={checkpoint.summary.pending} />
-        <p className="flex items-center gap-1.5 text-[9px] text-emerald-600"><CheckCircle2 className="h-3 w-3" />硬约束保留率 {Math.round(checkpoint.validation.hardConstraintRetention * 100)}%</p>
-      </section> : null}
     </> : null}
     {readError && <p role="alert" className="mt-3 text-xs text-[var(--text-secondary)]">{readError}</p>}
   </div>

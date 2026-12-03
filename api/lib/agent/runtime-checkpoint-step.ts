@@ -10,10 +10,11 @@ import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-exe
 import { isAgent2FeatureEnabled } from '../agent2-feature-flags.js'
 import { COLLABORATION_MARKER, readWritingCollaborationDigest } from './writing-collaboration.js'
 import type { ChatMessage } from '../ai-service.js'
-import { fitArchivedHistoryForDispatch, planSemanticCompaction, releaseCheckpointSources, type SemanticHistoryDigest } from './semantic-compaction.js'
+import { fitArchivedHistoryForDispatch, planSemanticCompaction, releaseCheckpointSources, trySemanticCompaction, type SemanticHistoryDigest } from './semantic-compaction.js'
 import { assertSummarySource, type SummarySource } from './runtime-semantic-cursor.js'
 import { renderCheckpointDigest, sessionDirectives } from './context-engine.js'
 import { contextCheckpointSummarySchema } from '../../../shared/contracts/context-compaction-contracts.js'
+import { DataAccessError } from '../prisma.js'
 
 type RequestContextBudget = {
   contextWindowTokens: number
@@ -131,8 +132,8 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
     const base = mechanical ? archived.messages : frame.state.messages
     const summarize = admission?.summarize
     const plan = summarize && (mechanical ? afterTokens! : beforeTokens) > target ? planSemanticCompaction(base, target, estimate) : null
-    const fallback = () => (admission && (mechanical ? afterTokens! : beforeTokens) > admission.hardLimit
-      ? fitArchivedHistoryForDispatch(base, admission.hardLimit, estimate, target) : null) ?? (mechanical ? base : null)
+    const fallback = (summaryUnavailable = false) => (admission && ((mechanical ? afterTokens! : beforeTokens) > admission.hardLimit || summaryUnavailable && !mechanical)
+      ? fitArchivedHistoryForDispatch(base, admission.hardLimit, estimate, target, summaryUnavailable && !mechanical) : null) ?? (mechanical ? base : null)
     async function save(write: RuntimeTx, messages: ChatMessage[], historyDigest?: SemanticHistoryDigest) {
       const next = await saveExecutionStateInTransaction(write, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
         snapshot: { ...frame.state, messages } })
@@ -166,15 +167,23 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
     // Return work, not a live transaction. The leased call and the CAS write
     // both recheck the frozen source on their own side of the network.
     return async () => {
-      const summary = await summarize(source, plan.system, plan.content)
-      const applied = summary ? plan.apply(summary) : null
-      const referenceOnly = applied && admission && estimate(applied) > admission.hardLimit
+      let pendingReceipt: DataAccessError | undefined
+      const semantic = await trySemanticCompaction(plan, () => summarize(source, plan.system, plan.content)).catch(error => {
+        if (!(error instanceof DataAccessError) || error.code !== 'RUNTIME_RECONCILIATION_REQUIRED') throw error
+        pendingReceipt = error
+        return null
+      })
+      const applied = semantic?.status === 'applied' ? semantic : null
+      const referenceOnly = applied && admission && estimate(applied.messages) > admission.hardLimit
         ? fitArchivedHistoryForDispatch(base, admission.hardLimit, estimate) : null
-      const messages = referenceOnly ?? applied ?? fallback()
-      if (!messages) return null
+      const messages = referenceOnly ?? applied?.messages ?? fallback(!semantic || semantic.status === 'unavailable')
+      if (!messages) {
+        if (pendingReceipt) throw pendingReceipt
+        return null
+      }
       return withRunLease(lease, async write => {
         assertSummarySource(source, await readExecutionStateInTransaction(write, lease.taskRootId))
-        return save(write, messages, !referenceOnly && applied ? plan.receipt(applied) : undefined)
+        return save(write, messages, referenceOnly ? undefined : applied?.digest)
       })
     }
   })

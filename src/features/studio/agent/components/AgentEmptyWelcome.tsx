@@ -1,5 +1,5 @@
 import { BookPlus, Compass, UsersRound } from 'lucide-react'
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useShellStore } from '@/store/useShellStore'
 
 import { useAgentStore } from '../agentStore'
@@ -60,7 +60,39 @@ function seededShuffle(values: string[], seed: string) {
 
 export function AgentWelcomeTitle({ novelName, initializingNovel }: Pick<Props, 'novelName' | 'initializingNovel'>) {
   const nickname = useShellStore(state => state.sessionUser?.nickname)
-  return <h2 className="agent-welcome-title">
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    const title = titleRef.current
+    if (!title?.closest('[data-centered-welcome]') || !title.animate || typeof ResizeObserver === 'undefined') return
+
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    let height = title.getBoundingClientRect().height
+    let offset = 0
+    let motion: Animation | undefined
+    const observer = new ResizeObserver(([entry]) => {
+      const delta = entry.contentRect.height - height
+      height = entry.contentRect.height
+      if (Math.abs(delta) < 1 || reducedMotion?.matches) return
+
+      // Let a newly wrapped line settle around the title's previous center.
+      const remaining = 1 - (motion?.effect?.getComputedTiming().progress ?? 1)
+      offset = Math.max(-14, Math.min(14, delta / 2 + offset * remaining))
+      motion?.cancel()
+      motion = title.animate([{ translate: `0 ${offset}px` }, { translate: '0 0' }], {
+        duration: 200,
+        easing: 'cubic-bezier(.2, .75, .25, 1)',
+      })
+    })
+    observer.observe(title)
+    const stopMotion = () => motion?.cancel()
+    reducedMotion?.addEventListener?.('change', stopMotion)
+    return () => {
+      observer.disconnect()
+      reducedMotion?.removeEventListener?.('change', stopMotion)
+      stopMotion()
+    }
+  }, [])
+  return <h2 ref={titleRef} className="agent-welcome-title">
     {nickname ? `${nickname}，` : ''}
     {initializingNovel ? '你有什么想法需要我帮你实现？' : `你想让我们在《${novelName}》构建什么？`}
   </h2>

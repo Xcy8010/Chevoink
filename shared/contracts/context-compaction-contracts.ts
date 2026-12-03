@@ -22,6 +22,7 @@ export const contextCheckpointSummarySchema = z.object({
   constraints: z.array(z.string()),
   decisions: z.array(z.string()),
   completed: z.array(z.string()),
+  assistantExcerpts: z.array(z.string()).optional(),
   pending: z.array(z.string()),
   toolReceipts: z.array(z.object({ toolName: z.string(), summary: z.string(), artifactId: z.string().nullable() })),
   directiveIds: z.array(z.string()),
