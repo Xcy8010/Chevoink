@@ -512,7 +512,7 @@ export function AgentComposer({
   const showContinue = !submitting && !publicSearch && Boolean(onContinue) && isComposerBlank(prompt) && references.length === 0 && attachments.length === 0
   const canContinue = showContinue && !running && !disabled && !modelLoading && !sending && !voiceActive && !pendingVoice && uploading === 0
   const showPlaceholder = !composing && (submitting || (blankDraft && !hardBreak && references.length === 0))
-  const offeredNextPrompt = !welcome && showPlaceholder && !running && !stopping && !disabled && !sending && !voiceActive &&
+  const offeredNextPrompt = showPlaceholder && !running && !stopping && !disabled && !sending && !voiceActive &&
     !pendingVoice && !showContinue && !goalMode && !goalActive && uploading === 0 && attachments.length === 0
     ? readNextPromptText(nextPrompt) : undefined
   const sendLock = useRef(new Set<string>())
@@ -543,6 +543,7 @@ export function AgentComposer({
   const activeReasoningEffort = storedActiveEffort && activeReasoningEfforts.includes(storedActiveEffort)
     ? storedActiveEffort
     : activeCustomModel?.defaultReasoningEffort ?? activeBuiltInModel?.defaultReasoningEffort ?? 'high'
+  const maximumReasoningSelected = activeReasoningEfforts.length > 1 && storedActiveEffort === activeReasoningEfforts.at(-1)
 
   useLayoutEffect(() => {
     const editor = editorRef.current
@@ -1249,7 +1250,7 @@ export function AgentComposer({
           {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
         </button>}
         {showPlaceholder && !offeredNextPrompt ? (
-          <span className="pointer-events-none absolute left-1.5 top-1 text-sm leading-6 text-[var(--text-secondary)]">
+          <span className="pointer-events-none absolute left-1.5 top-1 text-base leading-7 text-[var(--text-secondary)]">
             {welcome ? '有什么需要小墨帮你完成的吗？' : '告诉我要做什么，我会自主完成…'}
           </span>
         ) : null}
@@ -1276,14 +1277,14 @@ export function AgentComposer({
           onClick={handleEditorClick}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          className="max-h-40 min-h-12 w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1.5 py-1 text-sm leading-7 text-[var(--text-primary)] focus:outline-none data-[disabled=true]:opacity-50"
+          className="max-h-40 min-h-12 w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1.5 py-1 text-base leading-7 text-[var(--text-primary)] focus:outline-none data-[disabled=true]:opacity-50"
           data-disabled={editorLocked}
         />
         {offeredNextPrompt ? (
           <div
             id={nextPromptId}
             title={offeredNextPrompt}
-            className="pointer-events-none absolute left-1.5 top-1 inline-flex min-h-7 max-w-[calc(100%-0.75rem)] items-center gap-2 text-sm leading-7 text-[var(--text-tertiary)]"
+            className="pointer-events-none absolute left-1.5 top-1 inline-flex min-h-7 max-w-[calc(100%-0.75rem)] items-center gap-2 text-base leading-7 text-[var(--text-tertiary)]"
           >
             <span className="truncate">{offeredNextPrompt}</span>
             <button type="button" aria-label={'补全建议：' + offeredNextPrompt} onMouseDown={event => event.preventDefault()} onClick={acceptNextPrompt}
@@ -1322,11 +1323,12 @@ export function AgentComposer({
           <details data-studio-disclosure ref={attachmentMenuRef} className="group/attach relative" data-disabled={disabled || undefined}>
             <summary
               onClick={(event) => { if (disabled) event.preventDefault(); else { setSlashToken(null); setSlashSubmenu(null) } }}
-              className="flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/attach:pointer-events-none group-data-[disabled=true]/attach:opacity-40 [&::-webkit-details-marker]:hidden"
+              className={cn('flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-muted)] group-data-[disabled=true]/attach:pointer-events-none group-data-[disabled=true]/attach:opacity-40 [&::-webkit-details-marker]:hidden',
+                disabled || modelLoading ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}
               aria-label="添加内容"
               title="添加图片、文件、作品引用，或指定本轮技能与子 Agent"
             >
-              <Plus className="h-4 w-4 transition-transform group-open/attach:rotate-45" />
+              <Plus className="h-[22px] w-[22px] transition-transform group-open/attach:rotate-45" />
             </summary>
             <div className="absolute bottom-full left-0 z-50 mb-2 max-h-[min(32rem,60dvh)] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass py-1 shadow-[0_14px_34px_rgba(15,23,42,0.16)]">
               {renderToolMenu(false)}
@@ -1337,9 +1339,9 @@ export function AgentComposer({
               onClick={(event) => { if (disabled) event.preventDefault() }}
               aria-label="创作模式"
               title={CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.description}
-              className={cn('flex h-7 cursor-pointer list-none items-center gap-1.5 px-1 text-[11px] transition-colors hover:text-[var(--text-primary)] group-data-[disabled=true]/mode:pointer-events-none group-data-[disabled=true]/mode:opacity-45 [&::-webkit-details-marker]:hidden', creativeFreedom === 'bold' ? 'text-orange-600 dark:text-orange-400' : 'text-[var(--text-secondary)]')}
+              className={cn('flex h-8 cursor-pointer list-none items-center gap-1.5 px-1 text-xs transition-colors hover:text-[var(--text-primary)] group-data-[disabled=true]/mode:pointer-events-none group-data-[disabled=true]/mode:opacity-45 [&::-webkit-details-marker]:hidden', creativeFreedom === 'bold' ? 'text-orange-600 dark:text-orange-400' : 'text-[var(--text-secondary)]')}
             >
-              {(() => { const ActiveIcon = CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.icon ?? Feather; return <ActiveIcon className="h-3.5 w-3.5" /> })()}
+              {(() => { const ActiveIcon = CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.icon ?? Feather; return <ActiveIcon className="h-4 w-4" /> })()}
               <span className="max-w-16 truncate mobile:hidden">{CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.label}</span>
               <ChevronDown className="h-3 w-3 transition-transform group-open/mode:rotate-180" />
             </summary>
@@ -1379,14 +1381,15 @@ export function AgentComposer({
               aria-label="模型档位"
               aria-disabled={disabled || modelLoading}
               title="选择模型性能与 Credits 倍率"
-              className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-full px-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/model:pointer-events-none group-data-[disabled=true]/model:opacity-45 [&::-webkit-details-marker]:hidden"
+              className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-full px-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/model:pointer-events-none group-data-[disabled=true]/model:opacity-45 [&::-webkit-details-marker]:hidden"
             >
               {modelLoading ? <span role="status" aria-label="正在加载当前模型" className="studio-pending inline-flex h-4 items-center gap-1">
                 <span aria-hidden="true" className="skeleton-shimmer h-2.5 w-7 rounded" />
                 <span aria-hidden="true" className="skeleton-shimmer h-2 w-4 rounded" />
               </span> : <>
-                <span className="min-w-0 max-w-24 truncate">{activeModelLabel}</span>
-                <span className="text-[9px] text-[var(--text-tertiary)]">{activeReasoningEffort}</span>
+                <span className="min-w-0 max-w-24 truncate text-[var(--text-primary)]">{activeModelLabel}</span>
+                <span data-composer-effort={maximumReasoningSelected ? 'maximum' : 'standard'} className={cn('shrink-0 text-xs',
+                  maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{activeReasoningEffort}</span>
               </>}
               <ChevronDown className="h-3 w-3 transition-transform group-open/model:rotate-180" />
             </summary>
@@ -1415,7 +1418,7 @@ export function AgentComposer({
                 </div>
               </div>
               <div className="flex h-9 items-center justify-between rounded-[9px] px-2.5 text-xs"><span className="font-medium text-[var(--text-primary)]">速度</span><span className="text-[var(--text-secondary)]">标准</span></div>
-              <details className="group/advanced rounded-[10px] open:bg-[var(--surface-muted)]/65">
+              <details className="agent-reasoning-disclosure group/advanced rounded-[10px] open:bg-[var(--surface-muted)]/65">
                 <summary className="flex h-9 cursor-pointer list-none items-center justify-between rounded-[9px] px-2.5 text-xs hover:bg-[var(--surface-muted)] [&::-webkit-details-marker]:hidden"><span className="font-medium text-[var(--text-primary)]">高级</span><ChevronDown className="h-3.5 w-3.5 text-[var(--text-tertiary)] transition-transform group-open/advanced:rotate-180" /></summary>
                 <div className="px-3 pb-3 pt-1">
                   <ReasoningSlider efforts={activeReasoningEfforts} value={activeReasoningEffort} modelLabel={activeModelLabel} onChange={effort => onReasoningEffortChange(activeModelKey, effort)} />
@@ -1431,13 +1434,13 @@ export function AgentComposer({
               </button>
             </div>
           </details>
-        <button type="button" disabled={voice.disabled} onPointerDown={captureVoiceBookmark} onClick={(event) => { if (requestStudioPhoneVerification()) return; if (event.detail === 0 || !voiceBookmark.current || voiceBookmark.current.scope !== scope) captureVoiceBookmark(); void voice.start() }} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 disabled:opacity-35 mobile:h-11 mobile:w-11" aria-label="语音输入" title="语音输入 · 本机离线转写"><Mic className="h-[18px] w-[18px]" /></button>
+        <button type="button" disabled={voice.disabled} onPointerDown={captureVoiceBookmark} onClick={(event) => { if (requestStudioPhoneVerification()) return; if (event.detail === 0 || !voiceBookmark.current || voiceBookmark.current.scope !== scope) captureVoiceBookmark(); void voice.start() }} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 disabled:opacity-35 mobile:h-11 mobile:w-11" aria-label="语音输入" title="语音输入 · 本机离线转写"><Mic className="h-5 w-5" /></button>
         {running && !canSend && !sending ? (
           <button
             type="button"
             onClick={onStop}
             disabled={stopping}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 mobile:h-11 mobile:w-11"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 mobile:h-11 mobile:w-11"
             aria-label={stopping ? '正在停止运行' : '停止运行'}
             title={stopping ? '正在取消请求并保存进度…' : '停止运行'}
           >
@@ -1448,11 +1451,11 @@ export function AgentComposer({
             type="button"
             onClick={() => void (showContinue && !running ? handleContinue() : handleSend())}
             disabled={showContinue && !running ? !canContinue : !canSend}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-35 mobile:h-11 mobile:w-11"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-35 mobile:h-11 mobile:w-11"
             aria-label={running ? '发送到当前任务' : showContinue ? sending ? '正在继续运行' : continueLabel : '发送'}
             title={running ? '发送到当前任务' : showContinue ? sending ? '正在继续运行' : continueLabel : '发送'}
           >
-            {sending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : showContinue && !running ? <Play className="h-4 w-4 fill-current" /> : <ArrowUp className="h-4 w-4" />}
+            {sending ? <LoaderCircle className="h-5 w-5 animate-spin" /> : showContinue && !running ? <Play className="h-5 w-5 fill-current" /> : <ArrowUp className="h-5 w-5" />}
           </button>
         )}
         </div>

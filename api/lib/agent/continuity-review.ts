@@ -195,7 +195,7 @@ export function readContinuityReport(validation: unknown, chapter: { id: string;
 }
 
 const criticSystem = `对照本章和前文的小说原文。只报告本章内部或本章与前文之间不能同时成立的事实，例如同一人物同时在两处、同一物品既已损毁又完好。前文从近到远。本章未复述的事和前文彼此的矛盾都不算本章冲突。focus 是核对重点。
-原文每行是 [编号, 片段]。发现矛盾时，每处简短说明并选一个直接相关的 q 编号，不抄原文。只输出一个 JSON 对象，所有意见放在同一个 findings 数组。无矛盾返回 {"findings":[]}。有矛盾时格式如下：
+原文每行是 [编号, 片段]。发现矛盾时，每处简短说明并选一个直接相关且有正文的 q 编号，不选空行或抄原文。只输出一个 JSON 对象，所有意见放在同一个 findings 数组。无矛盾返回 {"findings":[]}。有矛盾时格式如下：
 {"findings":[{"signal":"object","severity":"error","explanation":"哪里冲突","suggestion":"怎样处理","evidence":[{"sourceId":"原文行的q编号"}]}]}
 signal 可选 ${continuityFindingInputSchema.shape.signal.options.join('、')}，severity 选 warning 或 error。`
 
@@ -384,11 +384,20 @@ async function legacyDispatch(ctx: ToolContext, snapshot: ContinuitySnapshot, id
   return async (request, current) => {
     await current()
     const trace = createTextRequestTrace()
+    let partial: string | undefined
+    let providerComplete = true
     const content = await withTextRequestTrace(trace, () => generateReviewCompletion(request.system, request.content,
       { modelRuntime: runtime, explicitModelSelection: true, signal, userId: ctx.userId, agentRunId: ctx.runId, action: request.action,
         novelId: ctx.novelId, chapterId: snapshot.chapter.id, targetType: 'continuity_report', targetId: id, temperature: 0.15,
-        reasoningEffort: runtime.reasoningEffort, beforeProviderDispatch: async () => { await current() } }, current))
-    return { content, usageIds: trace.records.map(record => record.usageId), billingKnown: textRequestsFinished(trace) }
+        reasoningEffort: runtime.reasoningEffort, beforeProviderDispatch: async () => { await current() },
+        onObservedCompletion: ({ content, finishReason }) => {
+          partial = finishReason === 'length' ? content : undefined
+        } }, current)).catch(error => {
+      if (!(error instanceof DataAccessError) || error.code !== 'AI_PROVIDER_OUTPUT_LIMIT' || partial === undefined) throw error
+      providerComplete = false
+      return partial
+    })
+    return { content, providerComplete, usageIds: trace.records.map(record => record.usageId), billingKnown: textRequestsFinished(trace) }
   }
 }
 
@@ -547,7 +556,7 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
     if (parsed && bound.unlocatedIndexes.length) {
       const corrected = await call('只为原意见选择本次证据表中的真实sourceId，不增删、降级或改变意见。evidence[].sourceId 必须逐字复制支持该意见的证据行开头的完整编号（q 加 12 位十六进制字符）。index 是意见序号，章节号和段落序号不是 sourceId；找不到支持证据时省略该 index。只输出一个 JSON 对象，corrections 是包含 index 和 evidence 的数组。',
         JSON.stringify({ invalid: bound.unlocatedIndexes.map(index => ({ index, opinion: opinions[index] })), sources: snapshot.sources.map(source => ({ source: source.source,
-          chapterId: source.chapterId, evidence: continuityIndexedEvidence(source.table) })) }), 'agent3ContinuityEvidenceCorrection')
+          chapterId: source.chapterId, evidence: continuityIndexedEvidence(source.table).filter(([, text]) => text.trim()) })) }), 'agent3ContinuityEvidenceCorrection')
       if (lastProviderComplete) opinions = correctContinuitySourceIds(opinions, bound.unlocatedIndexes, corrected)
       bound = bindContinuityOpinions(opinions, snapshot.sources)
     }

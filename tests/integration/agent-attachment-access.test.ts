@@ -50,7 +50,7 @@ afterEach(async () => {
 })
 describe.skipIf(!available)('R05 private attachment access paths', () => {
   beforeAll(async () => {
-    await prisma.user.createMany({ data: [owner, other].map(id => ({ id, nickname: 'attachment-fixture', passwordHash: 'fixture-only' })) })
+    await prisma.user.createMany({ data: [owner, other].map(id => ({ id, nickname: 'attachment-fixture', passwordHash: 'fixture-only', phoneVerifiedAt: new Date() })) })
     const attachment = await storeAgentAttachment({ userId: owner, kind: 'file', name: 'private.txt', dataUrl: `data:text/plain;base64,${Buffer.from(secret).toString('base64')}` })
     ownedUrl = attachment.url
     files.push(path.join(getAgentAttachmentDirectory(), owner, path.basename(ownedUrl)))

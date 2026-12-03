@@ -659,14 +659,10 @@ export async function assertWritingTarget(tx: Prisma.TransactionClient, subject:
 /** Resolve explicit placement before any create or replay. An unmatched volume
  * position is never equivalent to omitting the requested target. */
 export async function resolveWritingCreateTarget(tx: Prisma.TransactionClient, subject: Subject,
-  requested: { position?: number; volumeId?: string; volumeOrder?: number; positionInVolume?: number }, existingChapterId?: string) {
+  args: { position?: number; volumeId?: string; volumeOrder?: number; positionInVolume?: number }, existingChapterId?: string) {
   await lockWritingRunLineage(tx, subject)
   const scope = await readWritingScope(tx, subject)
   const bounded = scope.writing?.kind === 'bounded' ? scope.writing : null
-  const target = bounded?.targets.length === 1 && !bounded.targets[0].chapterId ? bounded.targets[0] : undefined
-  const boundVolume = target?.volumeId ?? scope.bindings?.tailVolumes?.find(item => item.targetOrderIndex === target?.orderIndex)?.volumeId
-  const args: typeof requested = target && boundVolume
-    ? { position: target.orderIndex, volumeId: boundVolume, positionInVolume: target.positionInVolume } : requested
   const explicitVolume = args.volumeId !== undefined || args.volumeOrder !== undefined
   const volume = explicitVolume ? await tx.volume.findFirst({ where: { novelId: subject.novelId, ...activeVolumeWhere,
     ...(args.volumeId !== undefined ? { id: args.volumeId } : { orderIndex: args.volumeOrder }) } }) : null

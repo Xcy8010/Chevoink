@@ -57,7 +57,10 @@ async function stored(compilationId: string) {
 }
 function idFromRequest(init: RequestInit) {
   const request = JSON.parse(String(init.body)), payload = JSON.parse(request.messages[1].content)
-  return payload.本章[0][0] as string
+  const current = (payload.sources as Array<{ source: string; evidence: Array<[string, string]> }>).find(row => row.source === 'current')
+  const sourceId = current?.evidence[0]?.[0]
+  expect(sourceId).toMatch(/^q[a-f0-9]{12}$/u)
+  return sourceId!
 }
 const opinion = (sourceId: string) => ({ signal: 'object', severity: 'error', explanation: '这条门状态意见需要核对事件先后。',
   suggestion: '保留先锁门后开门的实际顺序。', evidence: [{ sourceId }] })
@@ -236,17 +239,31 @@ describe('legacy historical reports and ordinary current review lifecycle in Pos
       const correction = ['second-absent', 'second-zero', 'both', 'first-then-source-invalid'].includes(scenario)
       const rejectsFirst = !['second-absent', 'second-zero'].includes(scenario), rejectsSecond = ['second-absent', 'second-zero', 'both'].includes(scenario)
       const queue = [ ...(rejectsFirst ? [rateLimited(scenario === 'first-zero' ? { prompt_tokens: 0, completion_tokens: 0 } : undefined)] : []),
-        completion(JSON.stringify({ findings: correction ? [opinion('q000000000000')] : [] }), scenario === 'first-then-output-limit' ? 'length' : 'stop'),
+        completion(scenario === 'first-then-output-limit' ? '{"findings":[' : JSON.stringify({ findings: correction ? [opinion('q000000000000')] : [] }),
+          scenario === 'first-then-output-limit' ? 'length' : 'stop'),
         ...(rejectsSecond ? [rateLimited(scenario === 'second-zero' ? { prompt_tokens: 0, completion_tokens: 0 } : undefined)] : []) ]
       const network = vi.fn(async (_url: unknown, init: RequestInit) => {
         const request = JSON.parse(String(init.body))
         expect(request.model).toBe(runtime.modelName)
-        expect(request.reasoning_effort).toBe(request.messages[0].content.startsWith('只为原意见') ? runtime.reasoningEffort : 'none')
+        expect(request.reasoning_effort).toBe('none')
         if (queue.length) return queue.shift()!
         return completion(correction ? JSON.stringify({ corrections: [{ index: 0, evidence: [{ sourceId: idFromRequest(init) }] }] }) : '{"findings":[]}')
       }); vi.stubGlobal('fetch', network)
       const expected = Number(rejectsFirst) + 1 + Number(rejectsSecond) + Number(correction || scenario === 'first-then-output-limit')
-      expect(await result(s.ctx, s.args)).toMatchObject({ reviewCompleted: true, reviewOutcome: correction ? 'decision_required' : 'complete' })
+      let outcome = await result(s.ctx, s.args)
+      if (scenario === 'first-then-output-limit') {
+        expect(outcome).toMatchObject({ outcome: 'failed', failureCode: 'CONTINUITY_REPORT_INCOMPLETE' })
+        expect(network).toHaveBeenCalledTimes(2) // One rejected request and one truncated result, with no immediate reread.
+        const interrupted = await stored(s.compilation.id)
+        expect(interrupted).toMatchObject({ complete: false, billingKnown: true, incompleteResponses: [0] })
+        expect(interrupted?.rawResponses).toEqual(['{"findings":['])
+        outcome = await result({ ...s.ctx, callId: 'explicit-supplement' }, s.args)
+        expect((await stored(s.compilation.id))?.rawResponses[0]).toBe(interrupted?.rawResponses[0])
+        const supplement = JSON.parse(String(network.mock.calls[2][1].body))
+        expect(supplement.messages[0].content).toContain('只纠正这份原回复')
+        expect(supplement.messages[1].content).toContain(JSON.stringify(interrupted?.rawResponses[0]))
+      }
+      expect(outcome).toMatchObject({ reviewCompleted: true, reviewOutcome: correction ? 'decision_required' : 'complete' })
       expect(network).toHaveBeenCalledTimes(expected); expect(timers.waits).toHaveLength(Number(rejectsFirst) + Number(rejectsSecond)); expect(timers.errors).toEqual([])
       const fees = await paid(f); expect(fees).toHaveLength(expected)
       for (const fee of fees) {

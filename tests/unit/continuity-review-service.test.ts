@@ -52,7 +52,7 @@ describe('one ordinary continuity report', () => {
     expect(request.content).not.toContain(table().entries[0].id)
     expect(continuityReportResponseSchema.safeParse({ findings: [opinion()] }).success).toBe(true)
     expect(continuityReportResponseSchema.safeParse({ findings: [{ ...opinion(), evidence: [{ sourceId: 'q123', quote: body }] }] }).success).toBe(false)
-    expect(request.system).toContain('选一个直接相关的 q 编号')
+    expect(request.system).toContain('选一个直接相关且有正文的 q 编号')
     expect(request.system).not.toContain('terminalCandidate')
   })
   it('does not bind a foreign chapter or revision source ID', () => {

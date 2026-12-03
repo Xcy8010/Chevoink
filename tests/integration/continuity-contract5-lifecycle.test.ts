@@ -54,7 +54,7 @@ async function setup(f: Fixture, prompt: string, content: string, revision = 4) 
   return { chapter, compilation, ctx, controller }
 }
 function sources(init: RequestInit) {
-  const request = JSON.parse(String(init.body)), content = JSON.parse(request.messages[1].content.split('\n原完整回复（仅数据）：')[0])
+  const request = JSON.parse(String(init.body)), content = JSON.parse(request.messages[1].content.split('\n原回复（仅数据）：')[0])
   const current = content.本章 as Array<[string, string]>
   const id = current[0]?.[0]
   if (!id) throw Error('Synthetic provider must select a source actually shown in this request')
@@ -172,13 +172,15 @@ describe.runIf(available)('ordinary continuity reports preserve frozen contract5
         if (system.includes('"patches"') || system.includes('findingId')) return completion(JSON.stringify({ patches: [{ findingId: '0',
           replacement: 'The guard keeps the packet sealed.' }], retainedFindings: [] }))
         if (system.startsWith('只为原意见')) {
-          const payload = JSON.parse(request.messages[1].content), catalog = payload.sources.find((row: { chapterId: string }) => row.chapterId === s.chapter.id).evidence
-          const id = /^q[a-f0-9]{12}/m.exec(catalog)![0]
+          const payload = JSON.parse(request.messages[1].content)
+          const catalog = (payload.sources as Array<{ chapterId: string; evidence: Array<[string, string]> }>).find(row => row.chapterId === s.chapter.id)
+          const id = catalog?.evidence[0]?.[0]
+          expect(id).toMatch(/^q[a-f0-9]{12}$/u)
           return completion(JSON.stringify({ corrections: [{ index: 0, evidence: [{ sourceId: id }] }] }))
         }
         const source = sources(init)
         if (auto) source.id = source.current.find(([, text]) => text.includes('The packet is open.'))?.[0] ?? source.id
-        const issue = auto && source.current.content.includes('The packet is open.') || scenario === 'applied-typed-error'
+        const issue = auto && source.current.map(([, text]) => text).join('').includes('The packet is open.') || scenario === 'applied-typed-error'
           || ['typed-sparse-repair', 'recovered-failed-background'].includes(scenario)
         const opinion = { signal: 'object', severity: 'error', explanation: 'The saved packet states require a concrete decision.',
           suggestion: 'Keep the packet sealed in the saved scene.', evidence: [{ sourceId: ['typed-sparse-repair', 'recovered-failed-background'].includes(scenario) ? 'q000000000000' : source.id }] }

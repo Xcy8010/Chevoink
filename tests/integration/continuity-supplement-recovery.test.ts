@@ -328,13 +328,20 @@ function currentProvider(kind: 'complete' | 'unknown' | 'conflict' | 'invalid' |
     const request = JSON.parse(String(init?.body))
     expect(request.model).toBe(runtime.modelName)
     const payload = JSON.parse(request.messages[1].content)
-    const sourceId = payload.本章[0][0]
-    expect(sourceId).toHaveLength(13)
     if (kind === 'dispatch-unknown') throw Error('Synthetic response lost after dispatch')
     await during?.()
-    const content = kind === 'invalid' && physical > 1 ? '{"corrections":[]}' : JSON.stringify({ findings: kind === 'complete' ? [] : [{ signal: 'object',
-      severity: kind === 'unknown' ? 'warning' : 'error', explanation: kind === 'unknown' ? 'This opinion remains uncertain for the author.' : 'The packet state requires author judgment.',
-      suggestion: 'Keep the original opinion until its premise is resolved.', evidence: [{ sourceId: kind === 'invalid' ? 'q000000000000' : sourceId }] }] })
+    let content: string
+    if (kind === 'invalid' && physical > 1) {
+      const current = (payload.sources as Array<{ source: string; evidence: Array<[string, string]> }>).find(row => row.source === 'current')
+      expect(current?.evidence[0]?.[0]).toMatch(/^q[a-f0-9]{12}$/u)
+      content = '{"corrections":[]}'
+    } else {
+      const sourceId = (payload.本章 as Array<[string, string]>).find(([, text]) => text.trim())?.[0]
+      expect(sourceId).toMatch(/^q[a-f0-9]{12}$/u)
+      content = JSON.stringify({ findings: kind === 'complete' ? [] : [{ signal: 'object',
+        severity: kind === 'unknown' ? 'warning' : 'error', explanation: kind === 'unknown' ? 'This opinion remains uncertain for the author.' : 'The packet state requires author judgment.',
+        suggestion: 'Keep the original opinion until its premise is resolved.', evidence: [{ sourceId: kind === 'invalid' ? 'q000000000000' : sourceId }] }] })
+    }
     return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 8 } })
       + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
   })

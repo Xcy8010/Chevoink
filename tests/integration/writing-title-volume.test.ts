@@ -8,7 +8,7 @@ import { available, fixture, claim } from '../support/agent-durable-runtime-fixt
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { freezeWritingScope } from '../../api/lib/agent/writing-scope.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
-import { chapterCreateTool, chapterRenameTool } from '../../api/lib/agent/tools/chapter-tools.js'
+import { chapterCreateTool, chapterRenameTool, chapterWriteTool } from '../../api/lib/agent/tools/chapter-tools.js'
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
 import { volumeCreateTool } from '../../api/lib/agent/tools/structure-tools.js'
 import { prepareStoryCompilation, buildStoryCompilerDigest } from '../../api/lib/agent/story-compiler.js'
@@ -170,6 +170,22 @@ describe.runIf(available)('plain title storage and frozen automatic tail-volume 
     expect(await prisma.volume.count({ where: { novelId: f.novelId } })).toBe(2)
     expect(await prisma.chapter.count({ where: { novelId: f.novelId } })).toBe(2)
     expect({ ...await prisma.chapter.findUniqueOrThrow({ where: { id: old.id } }), updatedAt: undefined }).toEqual({ ...old, updatedAt: undefined })
+  }))
+  it('uses the author-named tail and saves its first chapter with short tool arguments', async () => fixture(async f => {
+    const { ctx } = await admission(f, '写第2章。由旧卷转入新卷《远行》。')
+    const previous = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+    const volume = await volumeCreateTool.execute(ctx, { title: '远行', targetOrderIndex: 1 })
+    expect(volume.observedState).toMatchObject({ kind: 'volume' })
+    const chapter = await chapterCreateTool.execute(ctx, { title: '渡河' })
+    const { id: chapterId, revision } = chapter.observedState!
+    const savedRevision = revision! + 1
+    const content = '陈砚解开缆绳，推船离岸。'
+    expect((await chapterWriteTool.execute(ctx, { chapterId, content })).display)
+      .toMatchObject({ kind: 'chapterDiff', chapterId, after: content, revision: savedRevision })
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapterId } }))
+      .toMatchObject({ volumeId: volume.observedState!.id, orderIndex: 2, orderInVolume: 1, content, revision: savedRevision })
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toEqual(previous)
+    expect(await prisma.storyCompilation.count({ where: { runId: ctx.runId } })).toBe(0)
   }))
   it('real closure creates a new tail volume and chapter atomically; a changed proposal only reuses a bound identity', async () => fixture(async f => {
     const proposed = await newVolume(f)

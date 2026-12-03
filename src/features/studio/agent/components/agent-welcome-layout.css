@@ -41,7 +41,7 @@
   padding: 9px 12px;
   border-radius: 12px;
   text-align: start;
-  font-size: .875rem;
+  font-size: 1rem;
   line-height: 1.5;
   color: var(--text-secondary);
   transition: background-color .18s, color .18s;

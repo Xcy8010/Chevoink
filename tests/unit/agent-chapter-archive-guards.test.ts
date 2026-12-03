@@ -199,8 +199,12 @@ it.each([undefined, 45, 9007199254740991, 'historical-cache', 'author-title', 'a
     expect(m.createVolume).toHaveBeenCalledOnce()
     expect(m.tx.chapter.create).not.toHaveBeenCalled()
   }
-  const create = targetOrderIndex === 45 ? { title: '入城', position: 46, volumeId: newVolume.id }
-    : targetOrderIndex === 9007199254740991 ? { title: '入城', positionInVolume: 46, volumeId: oldVolume.id } : { title: '入城' }
+  if (targetOrderIndex === 9007199254740991) {
+    await expect(chapterCreateTool.execute(context, { title: '入城', positionInVolume: 46, volumeId: oldVolume.id }))
+      .rejects.toMatchObject({ code: 'AUTHOR_CHAPTER_SCOPE' })
+    expect(m.tx.chapter.create).not.toHaveBeenCalled()
+  }
+  const create = targetOrderIndex === 45 ? { title: '入城', position: 46, volumeId: newVolume.id } : { title: '入城' }
   const chapter = await chapterCreateTool.execute(context, chapterCreateTool.parameters.parse(create))
   expect(chapter.observedState).toEqual({ kind: 'chapter', id: 'c46', revision: 1 })
   const body = '林舟将钥匙插进锁孔，听见门后传来脚步声。'

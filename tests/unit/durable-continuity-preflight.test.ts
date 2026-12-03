@@ -19,7 +19,11 @@ vi.mock('../../api/lib/agent/runtime-auxiliary-call.js', async original => ({ ..
 vi.mock('../../api/lib/agent/tools/registry.js', () => ({ getToolByName: () => undefined }))
 vi.mock('../../api/lib/agent/runtime-operations.js', async original => {
   const actual = await original<typeof import('../../api/lib/agent/runtime-operations.js')>()
-  return { ...actual, commitOperationEffect: (lease, id, hash, work) => actual.commitOperationEffectInTransaction(mocks.tx, lease, id, hash, work) }
+  return {
+    ...actual,
+    commitOperationEffect: (lease, id, hash, work) => actual.commitOperationEffectInTransaction(mocks.tx, lease, id, hash, work),
+    recordToolFailure: (lease, input) => actual.recordToolFailureInTransaction(mocks.tx, lease, input),
+  } satisfies typeof actual
 })
 const lease = { userId: 'author', runId: 'run', taskRootId: 'root', ownerId: 'worker', claimId: 'claim', epoch: 1n }
 const context = { userId: lease.userId, runId: lease.runId, novelId: 'novel', callId: 'call', signal: new AbortController().signal }

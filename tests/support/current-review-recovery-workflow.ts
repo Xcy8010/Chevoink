@@ -80,8 +80,9 @@ export async function continueCurrentReviewWorkflow(f: Subject, input: {
     }
     if (options.action === 'agent3ContinuityCritic') {
       if (!input.currentDecisions) return '{"findings":[]}'
-      const request = JSON.parse(content), actual = request.sources.find((source: { source: string }) => source.source === 'current')
-      const ids = [...actual.evidence.matchAll(/^q[a-f0-9]{12}/gm)].map(match => match[0]).slice(0, 4)
+      const request = JSON.parse(content) as { 本章: Array<[string, string]> }
+      expect(request.本章.map(([, text]) => text).join('')).toBe(chapter.content)
+      const ids = request.本章.filter(([, text]) => text.trim()).slice(0, 4).map(([id]) => id)
       expect(ids).toHaveLength(4)
       return JSON.stringify({ findings: ids.map((sourceId, index) => ({ signal: 'object', severity: 'error', explanation: `Current continuity opinion ${index + 1}; the author must decide its factual premise.`,
         suggestion: 'Retain the actual opinion without inventing a resolution.', evidence: [{ sourceId }] })) })

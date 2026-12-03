@@ -62,7 +62,8 @@ describe.runIf(available)('frozen candidate judgments and current reports throug
     const fetchMock = vi.fn(async (_url: unknown, init: RequestInit) => {
       calls++
       const request = JSON.parse(String(init.body))
-      expect(request.messages[1].content).toContain(content)
+      const payload = JSON.parse(request.messages[1].content.split('\n原回复（仅数据）：')[0]) as { 本章: Array<[string, string]> }
+      expect(payload.本章.map(([, text]) => text).join('')).toBe(content)
       expect(request.messages[1].content).not.toContain('待提交终态候选')
       const response = scenario === 'missing-verdict-reassessment' && calls === 1 ? '{"findings":' : '{"findings":[]}'
       return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: response }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)

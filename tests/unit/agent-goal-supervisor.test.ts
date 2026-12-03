@@ -41,7 +41,8 @@ vi.mock('../../api/lib/agent/goal-store.js', () => ({
   changeGoal: mocks.changeGoal,
   closeGoalActivity: mocks.closeGoalActivity,
 }))
-vi.mock('../../api/lib/agent/runtime-common.js', () => ({
+vi.mock('../../api/lib/agent/runtime-common.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/lib/agent/runtime-common.js')>(),
   databaseNow: mocks.databaseNow,
   runtimeTransaction: mocks.runtimeTransaction,
   runtimeJson: mocks.runtimeJson,

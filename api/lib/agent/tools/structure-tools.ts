@@ -1,7 +1,7 @@
 import { createConfirmedVolume } from '../volume-create-intent.js'
 import { assertWritingStructureAuthority, assertWritingTarget, readWritingScope, bindWritingChapter } from '../writing-scope.js'
 import { writingVolumeBoundarySchema } from '../../../../shared/contracts/writing-volume-contracts.js'
-import { createWritingTailVolume } from '../writing-volume.js'
+import { createWritingTailVolume, explicitTailVolumeTitle } from '../writing-volume.js'
 import { assertAgentManuscriptCurrent } from '../manuscript-scope.js'
 import { prisma } from '../../prisma.js'
 import type { Prisma } from '@prisma/client'
@@ -107,10 +107,12 @@ export const volumeCreateTool = defineTool({
       const beforeHash = await readSemanticStructureHash(tx, ctx.novelId)
       const original = await readOriginalTaskRequest(tx, ctx)
       const spec = taskSpecSchema.safeParse(original.spec).data
-      const asksForTail = Boolean(spec?.scope.writing?.tailVolume) || args.boundary !== undefined || args.targetOrderIndex !== undefined
+      const tail = spec?.scope.writing?.tailVolume
+      const namedTail = tail && explicitTailVolumeTitle(original.prompt)
       const ordinary = spec?.scope.volumeCreateIntent || spec?.intent === 'structure' && spec.scope.authorEffects?.structure && !spec.scope.writing?.tailVolume
       let value
-      if (asksForTail && !ordinary) {
+      if (!ordinary && (namedTail || args.boundary !== undefined || args.targetOrderIndex !== undefined
+        || tail && !(await readWritingScope(tx, ctx)).bindings?.targets.some(target => target.orderIndex === tail.targetOrderIndex))) {
         value = await createWritingTailVolume(tx, ctx, undefined, args)
       } else {
         const confirmed = await createConfirmedVolume(tx, ctx, args, original)

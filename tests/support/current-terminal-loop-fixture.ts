@@ -57,7 +57,8 @@ export async function continueCurrentTerminalLoop(f: Subject, input: {
     customModelId: originalRun.customModelId, reasoningEffort: originalRun.reasoningEffort }
   const actions: string[] = []
   const modelFailures: unknown[] = []
-  const continuityRequests: Array<{ chapterId: string; revision: number; orderIndex: number; source: string; content: string; evidence: string }[]> = []
+  type EvidenceRows = Array<[string, string]>
+  const continuityRequests: Array<{ 本章: EvidenceRows; 前文: EvidenceRows[] }> = []
   const critic = vi.spyOn(ai, 'generateTextCompletion').mockImplementation(async (_system, content, options) => {
     try {
     options.signal?.throwIfAborted()
@@ -87,18 +88,16 @@ export async function continueCurrentTerminalLoop(f: Subject, input: {
       return currentReviewRepairResponse(original.content, duplicated, chapter.content, findings)
     }
     if (options.action === 'agent3ContinuityCritic') {
-      const request = JSON.parse(content) as { authorRequest: string; currentChapter: string; sources: typeof continuityRequests[number] }
+      const request = JSON.parse(content) as typeof continuityRequests[number]
       const previous = await prisma.chapter.findMany({ where: { authorId: f.userId, ...activeChapterScope(f.novelId), orderIndex: { lt: chapter.orderIndex } },
         orderBy: { orderIndex: 'desc' }, take: 3 })
-      expect(request).toMatchObject({ authorRequest: input.prompt, currentChapter: chapter.id })
-      expect(request.sources.map(({ chapterId, revision, orderIndex, source, content }) => ({ chapterId, revision, orderIndex, source, content })))
-        .toEqual([chapter, ...previous].map(row => ({ chapterId: row.id, revision: row.revision, orderIndex: row.orderIndex,
-          source: row.id === chapter.id ? 'current' : 'previous', content: row.content })))
-      for (const source of request.sources) {
-        const table = buildQualityEvidenceSources({ userId: f.userId, novelId: f.novelId, chapterId: source.chapterId, chapterRevision: source.revision }, source.content)
-        for (const entry of table.entries.filter(entry => entry.text.trim())) expect(source.evidence).toContain(entry.id.slice(0, 13))
-      }
-      continuityRequests.push(request.sources)
+      const actual = [request.本章, ...request.前文]
+      const expected = [chapter, ...previous]
+      expect(actual.map(rows => rows.map(([, text]) => text).join(''))).toEqual(expected.map(row => row.content))
+      expect(actual).toEqual(expected.map(row => buildQualityEvidenceSources(
+        { userId: f.userId, novelId: f.novelId, chapterId: row.id, chapterRevision: row.revision }, row.content,
+      ).entries.map(({ id, text }) => [id.slice(0, 13), text])))
+      continuityRequests.push(request)
       return '{"findings":[]}'
     }
     throw new Error('Unexpected auxiliary request: ' + options.action)
