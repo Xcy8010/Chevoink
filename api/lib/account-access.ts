@@ -26,7 +26,7 @@ function emailBindingRequired() {
 
 export async function assertStudioAccountAccess(userId: string, legacyEnabled = accountEmailAuthEnabled()) {
   const [user, strict] = await Promise.all([readAccountAccess(userId), hasStudioPhoneVerificationCapability(userId)])
-  const error = accountAccessError(strict ? !user.phoneVerifiedAt : requiresStudioPhoneVerification(user, legacyEnabled), true)
+  const error = accountAccessError(requiresStudioPhoneVerification(user, strict || legacyEnabled), true)
   if (error) throw error
 }
 
@@ -92,7 +92,7 @@ export const accountAccessGuard: RequestHandler = async (req, res, next) => {
     if (protectedRoute || (!strict && legacyEnabled && novel)) getSessionUserId(req)
     if (userId && (protectedRoute || (!strict && novel))) {
       const user = await readAccountAccess(userId)
-      const required = strict ? !user.phoneVerifiedAt : requiresStudioPhoneVerification(user, legacyEnabled)
+      const required = requiresStudioPhoneVerification(user, strict || legacyEnabled)
       const error = accountAccessError(required, protectedRoute)
       if (error) throw error
       res.locals.allowStudioOwnerAccess = !required

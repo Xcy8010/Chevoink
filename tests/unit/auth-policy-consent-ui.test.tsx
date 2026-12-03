@@ -605,6 +605,16 @@ it('explains Studio verification to an administrator and distinguishes the reser
   expect(mocks.requestJson).not.toHaveBeenCalled()
 })
 
+it('suppresses both Studio phone reminders for an exempt superadmin without a verified phone', () => {
+  mountApp('/studio/novel/n1', {
+    ...legacyUser, role: 'admin', emailVerified: true, phoneVerified: false,
+    studioPhoneVerificationRequired: false, studioPhoneVerificationExempt: true, accountSetupStep: null,
+  })
+  expect(screen.getByText('创作内容')).toBeTruthy()
+  expect(requestStudioPhoneVerification()).toBe(false)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('keeps the three-step onboarding for an administrator entering Studio', () => {
   mountApp('/studio/novel/n1', { ...legacyUser, role: 'admin', accountSetupStep: 1, studioPhoneVerificationRequired: false })
   expect(screen.getByText('创作内容')).toBeTruthy()

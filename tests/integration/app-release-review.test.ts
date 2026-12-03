@@ -81,6 +81,11 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
    expect(JSON.stringify(stableList.body.data)).not.toContain(privateDraft.id)
    await prisma.testerEntitlement.create({data:{userId:tester.id,enabled:true,reason:'Synthetic tester',grantedById:adminId}})
    await expect(assertStudioAccountAccess(tester.id,false)).rejects.toMatchObject({code:'AUTH_PHONE_VERIFICATION_REQUIRED'})
+   await prisma.testerEntitlement.create({data:{userId:adminId,enabled:true,reason:'Synthetic admin tester',grantedById:adminId}})
+   await expect(assertStudioAccountAccess(adminId,false)).resolves.toBeUndefined()
+   const adminMe=await request(app).get('/api/users/me').set('Authorization','Bearer '+token)
+   expect(adminMe.status).toBe(200)
+   expect(adminMe.body.data.user).toMatchObject({phoneVerified:false,studioPhoneVerificationExempt:true})
    const testList=await list()
    expect(testList.status).toBe(200)
    expect(JSON.stringify(testList.body.data)).toContain(privateDraft.id)
@@ -88,6 +93,7 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
    await expect(assertStudioAccountAccess(tester.id,false)).resolves.toBeUndefined()
   } finally {
    await prisma.appReleaseChannel.deleteMany({where:{channel:'test',releaseId:ids[1]}})
+   await prisma.testerEntitlement.deleteMany({where:{userId:adminId}})
    await prisma.novel.delete({where:{id:privateDraft.id}})
    await prisma.user.deleteMany({where:{id:{in:[stable.id,tester.id]}}})
   }

@@ -6,7 +6,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Chapter, ChapterListItem, Comment, CommentTargetType, Conversation, CoverAsset, Message, MessageCard, Novel, NovelCard, Pagination, Post, TopicSummary, User, UserSummary, Volume, VolumeListItem } from '../../../shared/contracts/index.js'
 import { hasConfiguredPassword } from '../password.js'
-import { accountEmailAuthEnabled, requiresStudioPhoneVerification } from '../account-email-auth-scope.js'
+import { accountEmailAuthEnabled, requiresStudioPhoneVerification, studioPhoneVerificationExempt } from '../account-email-auth-scope.js'
 import { DataAccessError, prisma } from '../prisma.js'
 
 // Creative scope only. Public readers and historical/moderation paths must not
@@ -367,6 +367,7 @@ export function toUser(user: UserRecord, options: { publicProfile?: boolean } = 
     ...(!options.publicProfile ? {
       phoneVerified: Boolean(user.phoneVerifiedAt),
       studioPhoneVerificationRequired: requiresStudioPhoneVerification(user),
+      ...(studioPhoneVerificationExempt(user) ? { studioPhoneVerificationExempt: true } : {}),
     } : {}),
     ...(!options.publicProfile && accountEmailAuthEnabled() ? {
       emailAuthEnabled: true,

@@ -94,7 +94,7 @@ import type { AgentTaskWindowState, StoredAgentWorkspaceSnapshot } from './lib/w
 import { getPlatformCapabilities, subscribePlatformLifecycle } from './platform-capabilities.js'
 import { resolveWorkViewer, useWorkPanelState, writeWorkPanelUi } from './components/use-work-panel-state'
 import { reconcilePlanSelection } from './components/work-plan-selection'
-import { consumeSessionDeepLink, initialTaskWindows, selectInitialTask, selectTaskFallback } from './lib/initial-task-selection'
+import { consumeSessionDeepLink, selectInitialTask, selectTaskFallback } from './lib/initial-task-selection'
 import { createCatalogActions } from './components/catalog-actions'
 import { useChapterPersistence } from './components/use-chapter-persistence'
 import { useWorkspaceNovelTransition } from './components/use-workspace-novel-transition'
@@ -333,7 +333,7 @@ export default function StudioWorkspace() {
   // 任务窗口同样从快照惰性恢复：挂载即落在该作品上次活跃的任务窗口，
   // 避免初始空窗口先触发快照写入效应清掉存档、或界面闪现「新任务」
   const [agentTaskWindows, setAgentTaskWindows] = useState<AgentTaskWindowState[]>(() =>
-    initialTaskWindows(mountData?.tasks ?? [], mountSession, createLocalAgentTaskWindow),
+    mountData?.tasks ?? [],
   )
   const agentTaskWindowsRef = useRef(agentTaskWindows)
   agentTaskWindowsRef.current = agentTaskWindows
@@ -922,7 +922,7 @@ export default function StudioWorkspace() {
       ? mountSnapshot.current.data
       : readStoredAgentWorkspace(activeNovelId)
     mountSnapshot.current = null
-    const storedTasks = initialTaskWindows(snapshot?.tasks ?? [], requestedSessionId, createLocalAgentTaskWindow)
+    const storedTasks = snapshot?.tasks ?? []
     const restoreBlankId = !deepLink && historyVisit?.blankTask && !storedTasks.some(task =>
       task.id === requestedSessionId || task.sessionId === requestedSessionId) ? requestedSessionId : null
     const transfer = requestNewTask ? searchParams.get('guestDraft') : null
@@ -1021,8 +1021,17 @@ export default function StudioWorkspace() {
 
         if (!nextTaskWindow && requestedSessionId && !requestNewTask) throw new Error('目标任务暂不可用，请重试。不会自动切换到其它任务。')
 
+        if (!nextTaskWindow) {
+          if (!requestedSessionId && !initialTaskWindow) {
+            // Only start a blank local draft once the server has confirmed there is no restorable task.
+            const emptyTask = createLocalAgentTaskWindow()
+            setAgentTaskWindows([emptyTask])
+            applyAgentTaskWindowState(emptyTask)
+          }
+          return
+        }
         setAgentTaskWindows(mergedTasks)
-        if (!nextTaskWindow || appliedAgentTaskWindowIdRef.current !== (initialTaskWindow?.id ?? null)) {
+        if (appliedAgentTaskWindowIdRef.current !== (initialTaskWindow?.id ?? null)) {
           return
         }
 

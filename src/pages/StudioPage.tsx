@@ -5,7 +5,11 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { StudioSkeleton } from '@/components/ui/Skeleton'
 import { getMe } from '@/features/community/api'
 import { createNovelWorkspace, getStudioPayload } from '@/features/studio/api'
+import { fetchAgentSessions } from '@/features/studio/agent/agentApi'
 import StudioOpenError from '@/features/studio/components/StudioOpenError'
+import { isBootstrapNovel, shouldDisplayListedAgentSession } from '@/features/studio/lib/agent-session'
+import { readStoredAgentWorkspace } from '@/features/studio/lib/agent-persistence'
+import { hasComposerDraft } from '@/features/studio/agent/composer-drafts'
 import { lazyPage } from '@/app/lazy-page'
 import { useShellStore } from '@/store/useShellStore'
 import type { Novel, UserMePayload } from '../../shared/contracts/index.js'
@@ -29,6 +33,7 @@ export default function StudioPage() {
     queryKey: ['community', 'me'],
     queryFn: getMe,
     enabled: !novelId,
+    refetchOnMount: (query) => query.state.data?.authoredNovels?.length ? true : 'always',
     refetchOnWindowFocus: false,
   })
 
@@ -74,7 +79,7 @@ export default function StudioPage() {
     },
   })
 
-  const studioEntryNovelId = useMemo(() => {
+  const entry = useMemo(() => {
     const allNovels = me?.authoredNovels ?? []
     const archivedNovelIds = new Set(allNovels.filter(novel => novel.status === 'archived').map(novel => novel.id))
     const authoredNovels = allNovels.filter(novel => !archivedNovelIds.has(novel.id)).sort(
@@ -87,46 +92,52 @@ export default function StudioPage() {
     const lastNovel =
       lastNovelId ? authoredNovels.find((item) => item.id === lastNovelId) ?? null : null
 
-    if (lastNovel) {
-      return lastNovel.id
-    }
+    const lastWorkspaceHasDraft = lastNovel && viewerId && readStoredAgentWorkspace(lastNovel.id)?.tasks.some(task =>
+      hasComposerDraft(viewerId + ':' + lastNovel.id + ':' + task.id))
+    const preferRecentSession = authoredNovels.length > 0 && (!lastNovel ||
+      (isBootstrapNovel(lastNovel) && !lastWorkspaceHasDraft && authoredNovels.length > 1))
+    return { authoredNovels, preferRecentSession, novelId: lastNovel?.id ?? draftNovel?.id ?? authoredNovels[0]?.id ?? draftNovelId }
+  }, [me, viewerId])
 
-    if (draftNovel) {
-      return draftNovel.id
-    }
-
-    if (authoredNovels[0]) {
-      return authoredNovels[0].id
-    }
-
-    if (draftNovelId) {
-      return draftNovelId
-    }
-
-    return null
-  }, [me])
+  const shouldRestoreSession = !novelId && !new URLSearchParams(search).has('session') && entry.preferRecentSession
+  const recentSessionsQuery = useQuery({
+    queryKey: ['agent', 'sessions', 'workspace-navigation'],
+    queryFn: () => fetchAgentSessions(),
+    enabled: shouldRestoreSession,
+    staleTime: 15_000,
+    retry: false,
+  })
+  const recentSession = shouldRestoreSession ? recentSessionsQuery.data?.items.find(session =>
+    session.userId === viewerId && session.status !== 'archived' && shouldDisplayListedAgentSession(session, false)
+      && entry.authoredNovels.some(novel => novel.id === session.novelId)) : undefined
+  const studioEntryNovelId = recentSession?.novelId ?? entry.novelId
+  const entrySearch = recentSession ? new URLSearchParams(search) : null
+  if (entrySearch && recentSession) entrySearch.set('session', recentSession.id)
+  const studioEntrySearch = entrySearch ? '?' + entrySearch.toString() : search
 
   useEffect(() => {
     if (novelId) {
       return
     }
 
-    if (!meQuery.isSuccess || !me || !studioEntryNovelId) {
+    if (!meQuery.isSuccess || !me || !studioEntryNovelId || (shouldRestoreSession && recentSessionsQuery.isPending && recentSessionsQuery.isFetching)) {
       return
     }
 
-    navigate(`/studio/novel/${studioEntryNovelId}${search}`, { replace: true })
-  }, [me, meQuery.isSuccess, navigate, novelId, search, studioEntryNovelId])
+    navigate(`/studio/novel/${studioEntryNovelId}${studioEntrySearch}`, { replace: true })
+  }, [me, meQuery.isSuccess, navigate, novelId, recentSessionsQuery.isFetching, recentSessionsQuery.isPending,
+    shouldRestoreSession, studioEntryNovelId, studioEntrySearch])
 
   // 零作品用户直接进入完整 Agent 工作台。占位作品不会出现在公开作品列表中，
   // 首次真正发送后由 Agent 按提示补齐书名、简介与标签；示例点击本身不会创建额外作品。
   useEffect(() => {
-    if (novelId || !meQuery.isSuccess || !me || studioEntryNovelId || createNovelMutation.isPending || createNovelMutation.isSuccess || bootstrapRequestedRef.current) {
+    if (novelId || !meQuery.isSuccess || !meQuery.isFetchedAfterMount || meQuery.isFetching || !Array.isArray(me?.authoredNovels) || studioEntryNovelId
+      || createNovelMutation.isPending || createNovelMutation.isSuccess || bootstrapRequestedRef.current) {
       return
     }
     bootstrapRequestedRef.current = true
     createNovelMutation.mutate()
-  }, [createNovelMutation, me, meQuery.isSuccess, novelId, studioEntryNovelId])
+  }, [createNovelMutation, me, meQuery.isFetchedAfterMount, meQuery.isFetching, meQuery.isSuccess, novelId, studioEntryNovelId])
 
   if (novelId) {
     return <Suspense fallback={<StudioSkeleton />}><StudioWorkspace /></Suspense>

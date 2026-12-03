@@ -123,7 +123,7 @@ export async function getMePayloadData(userId: string, { emailBindingRequired = 
     unreadNotificationCount: user.unreadNotificationCount ?? 0,
     recentConversations: recentConversations.map((conversation) => toConversation(conversation, userId)),
     recentCoverAsset: recentCoverAssets[0] ? toCoverAsset(recentCoverAssets[0]) : null,
-    authoredNovels: authoredNovels.map((novel) => toNovel(novel, userId)),
+    ...(includeStudio ? { authoredNovels: authoredNovels.map((novel) => toNovel(novel, userId)) } : {}),
     statCards: [
       {
         id: 'stat-novels',

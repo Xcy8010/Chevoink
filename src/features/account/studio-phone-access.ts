@@ -6,7 +6,7 @@ export const STUDIO_PHONE_REQUEST = 'chevoink:studio-phone-verification'
 export const StudioAccountDialogContext = createContext(false)
 
 export function studioPhoneRequired(user: User | null | undefined) {
-  if (!user) return false
+  if (!user || user.studioPhoneVerificationExempt === true) return false
   if (typeof user.phoneVerified === 'boolean') return !user.phoneVerified
   return user.studioPhoneVerificationRequired ?? user.emailAuthEnabled === true
 }

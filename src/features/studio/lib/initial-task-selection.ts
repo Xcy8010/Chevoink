@@ -1,8 +1,3 @@
-/** Explicit navigation must never briefly activate a different remembered task. */
-export function initialTaskWindows<T>(tasks: T[], requestedId: string | null, create: () => T): T[] {
-  // A cold WebView profile has no snapshots: opening an existing deep link is not creation.
-  return tasks.length || requestedId ? tasks : [create()]
-}
 
 /** Automatic fallback must not claim focus while an explicit navigation is resolving. */
 export function selectTaskFallback<T>(tasks: T[], activeId: string | null, requestedId: string | null, restoring: boolean, sameNovel: boolean): T | null {

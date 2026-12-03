@@ -8,16 +8,23 @@ function boot(saved: string | null, options: { darkSystem?: boolean; native?: bo
   let theme = ''
   const meta = { setAttribute: vi.fn() }
   const dataset: { sessionActivity: string; bootPlatform?: string } = { sessionActivity: 'native' }
-  const style = { setProperty: vi.fn() }
-  const root = { dataset, style, classList: { add: (value: string) => { theme = value } } }
+  let splashVisible = true
+  let onSystemChange: ((event: { matches: boolean }) => void) | undefined
+  const media = {
+    matches: Boolean(options.darkSystem),
+    addEventListener: (_type: string, listener: typeof onSystemChange) => { onSystemChange = listener },
+    removeEventListener: () => { onSystemChange = undefined },
+  }
+  const root = { dataset, classList: { remove: () => { theme = '' }, add: (value: string) => { theme = value } } }
   runInNewContext(script, {
     localStorage: { getItem: () => saved },
-    document: { documentElement: root, querySelector: () => meta },
+    document: { documentElement: root, querySelector: () => meta, getElementById: () => splashVisible ? {} : null },
     getComputedStyle: () => ({ getPropertyValue: () => theme === 'dark' ? '#111318' : '#f4f0e8' }),
     navigator: { userAgent: options.userAgent ?? (options.native ? 'Android ChevoinkApp/1.0.13' : 'Chrome') },
-    window: { matchMedia: () => ({ matches: Boolean(options.darkSystem) }), Capacitor: { Plugins: { ImmersiveMode: { setSystemBarAppearance: options.appearance } } } },
+    window: { matchMedia: () => media, Capacitor: { Plugins: { ImmersiveMode: { setSystemBarAppearance: options.appearance } } } },
   })
-  return { theme, meta, dataset, style }
+  return { get theme() { return theme }, meta, dataset, changeSystem: (matches: boolean) => onSystemChange?.({ matches }),
+    removeSplash: () => { splashVisible = false } }
 }
 
 describe('loading page theme before the app bundle mounts', () => {
@@ -28,7 +35,6 @@ describe('loading page theme before the app bundle mounts', () => {
     expect(result.theme).toBe(theme)
     expect(result.dataset.bootPlatform).toBe('android')
     expect(result.meta.setAttribute).toHaveBeenCalledWith('content', color)
-    expect(result.style.setProperty).toHaveBeenCalledWith('--boot-splash-background', color)
     expect(appearance).toHaveBeenCalledExactlyOnceWith({ color, dark: theme === 'dark' })
   })
 
@@ -36,8 +42,25 @@ describe('loading page theme before the app bundle mounts', () => {
     expect(boot(saved, { darkSystem: true }).theme).toBe('dark')
   })
 
+  it('keeps the splash and Android bars on the system theme until the splash is removed', () => {
+    const appearance = vi.fn(async () => {})
+    const result = boot(null, { native: true, appearance })
+    expect(result.theme).toBe('light')
+    result.changeSystem(true)
+    expect(result.theme).toBe('dark')
+    expect(result.meta.setAttribute).toHaveBeenLastCalledWith('content', '#111318')
+    expect(appearance).toHaveBeenLastCalledWith({ color: '#111318', dark: true })
+    result.removeSplash()
+    result.changeSystem(false)
+    expect(result.theme).toBe('dark')
+    expect(appearance).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps an explicit light selection on a dark system', () => {
-    expect(boot(JSON.stringify({ state: { themePreference: 'light' } }), { darkSystem: true }).theme).toBe('light')
+    const result = boot(JSON.stringify({ state: { themePreference: 'light' } }), { darkSystem: true })
+    result.changeSystem(false)
+    result.changeSystem(true)
+    expect(result.theme).toBe('light')
   })
 
   it('retains the legacy dark choice on a light system', () => {

@@ -46,7 +46,7 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
           value={user.emailVerified ? '已验证' : initialEmail ? '待验证' : '待绑定'}
           chevron={user.emailVerified ? 'none' : 'right'} onClick={user.emailVerified ? undefined : () => open('email')} />
         <SettingsRow icon={<Smartphone className="h-[18px] w-[18px]" />} title="手机号"
-          caption={user.phone ? maskPhoneNumber(user.phone) : '验证后可使用小墨的创作功能'}
+          caption={user.phone ? maskPhoneNumber(user.phone) : user.studioPhoneVerificationExempt ? '绑定后可用手机号登录' : '验证后可使用小墨的创作功能'}
           value={user.phoneVerified ? '已验证' : '未验证'}
           chevron={user.phoneVerified ? 'none' : 'right'} onClick={user.phoneVerified ? undefined : () => open('phone')} />
         <SettingsRow icon={<KeyRound className="h-[18px] w-[18px]" />} title="登录密码"

@@ -201,10 +201,10 @@ export function dedupeAgentTaskWindows(taskWindows: AgentTaskWindowState[]) {
 
 
 export function shouldDisplayListedAgentSession(
-  session: Pick<AgentSession, 'title' | 'lastRunAt'>,
+  session: Pick<AgentSession, 'title' | 'lastRunAt' | 'hasAgentHistory'>,
   hasLocalMatch: boolean,
 ) {
-  if (hasLocalMatch) {
+  if (hasLocalMatch || session.hasAgentHistory === true) {
     return true
   }
 

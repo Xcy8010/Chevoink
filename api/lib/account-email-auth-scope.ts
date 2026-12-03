@@ -90,6 +90,10 @@ export function assertPreviewSmsSendAllowed() {
   }
 }
 
+export function studioPhoneVerificationExempt(user: { role?: string; isSuperAdmin?: boolean; bannedAt?: Date | null }) {
+  return user.role === 'admin' && user.isSuperAdmin === true && user.bannedAt === null
+}
+
 export function requiresStudioPhoneVerification(user: {
   role?: string
   isSuperAdmin?: boolean
@@ -100,6 +104,6 @@ export function requiresStudioPhoneVerification(user: {
   accountSetupStep?: number | null
   accountSetupFinishedAt?: Date | null
 }, enabled = accountEmailAuthEnabled()) {
-  if (user.phoneVerifiedAt || (user.role === 'admin' && user.isSuperAdmin === true && user.bannedAt === null)) return false
+  if (user.phoneVerifiedAt || studioPhoneVerificationExempt(user)) return false
   return enabled || Boolean(user.emailVerifiedAt && !user.phone && (user.accountSetupStep || user.accountSetupFinishedAt))
 }

@@ -2,12 +2,13 @@
   // Archived artifacts load this same file as a compatibility script before
   // their original boot theme. Keep their own visual initialization intact.
   if (document.currentScript?.getAttribute('src') === '/api/app-releases/legacy-foreground.js') return
-  let theme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)')
+  let preference = 'system'
   try {
     const saved = JSON.parse(localStorage.getItem('chevoink-shell'))
     // Legacy light was also saved automatically. Only legacy dark proves a user choice.
     const preferred = saved?.state?.themePreference ?? (saved?.state?.theme === 'dark' ? 'dark' : 'system')
-    if (preferred === 'dark' || preferred === 'light') theme = preferred
+    if (preferred === 'dark' || preferred === 'light') preference = preferred
   } catch {
     // Storage may be unavailable or contain invalid JSON.
   }
@@ -16,26 +17,28 @@
   const android = /\bChevoinkApp\b/.test(navigator.userAgent)
   if (android) root.dataset.bootPlatform = 'android'
   else if (/\bChevoinkDesktop\/\d+\.\d+\.\d+\b/.test(navigator.userAgent)) root.dataset.bootPlatform = 'windows'
-  root.classList.add(theme)
-  const colors = getComputedStyle(root)
-  const background = colors.getPropertyValue('--boot-background').trim()
-  // Keep the first-paint palette until the startup document releases its splash.
-  root.style.setProperty('--boot-splash-background', background)
-  root.style.setProperty('--boot-splash-mark-base', colors.getPropertyValue('--boot-mark-base').trim())
-  root.style.setProperty('--boot-splash-mark-highlight', colors.getPropertyValue('--boot-mark-highlight').trim())
-  const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) {
-    meta.setAttribute('content', background)
+  function applyTheme(theme) {
+    root.classList.remove('light', 'dark')
+    root.classList.add(theme)
+    const background = getComputedStyle(root).getPropertyValue('--boot-background').trim()
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+
+    // Match the native bars while the release bundle and account are still loading.
+    if (android) {
+      const appearance = window.Capacitor?.Plugins?.ImmersiveMode
+      if (appearance?.setSystemBarAppearance) {
+        void appearance.setSystemBarAppearance({ color: background, dark: theme === 'dark' })
+          .catch(() => { /* Older shells retain their startup appearance until app initialization. */ })
+      }
+    }
   }
 
-  // Capacitor injects the bridge before page scripts. Match the loading surface
-  // now, while the app bundle/release selection/authentication may still be loading.
-  if (android) {
-    const appearance = window.Capacitor?.Plugins?.ImmersiveMode
-    if (appearance?.setSystemBarAppearance) {
-      void appearance.setSystemBarAppearance({ color: background, dark: theme === 'dark' })
-        .catch(() => { /* Older shells retain their startup appearance until app initialization. */ })
-    }
+  applyTheme(preference === 'system' ? (systemTheme?.matches ? 'dark' : 'light') : preference)
+  if (preference === 'system') {
+    systemTheme?.addEventListener?.('change', function applyStartupSystemTheme(event) {
+      if (document.getElementById('app-loading')) applyTheme(event.matches ? 'dark' : 'light')
+      else systemTheme.removeEventListener('change', applyStartupSystemTheme)
+    })
   }
 })()
 

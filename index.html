@@ -23,6 +23,14 @@
         background-color: var(--app-bg, var(--boot-background));
         color-scheme: only light;
       }
+      @media (prefers-color-scheme: dark) {
+        html:not(.light):not(.dark) {
+          --boot-background: #0e0e0e;
+          --boot-mark-base: #8993a2;
+          --boot-mark-highlight: #f3f5f7;
+          color-scheme: dark;
+        }
+      }
       html.dark {
         --boot-background: #0e0e0e;
         --boot-mark-base: #8993a2;
@@ -37,7 +45,7 @@
         --boot-mark-highlight: #d1d1d2;
       }
       html:has(> body > #app-loading), html:has(> body > #app-loading) body {
-        background-color: var(--boot-splash-background, var(--boot-background));
+        background-color: var(--boot-background);
       }
       .boot-splash {
         position: fixed;
@@ -47,11 +55,7 @@
         place-items: center;
         background: var(--startup-surface, var(--boot-background));
       }
-      #app-loading {
-        --startup-surface: var(--boot-splash-background, var(--boot-background));
-        --startup-mark-base: var(--boot-splash-mark-base, var(--boot-mark-base));
-        --startup-mark-highlight: var(--boot-splash-mark-highlight, var(--boot-mark-highlight));
-      }
+
       .agent-loading-mark {
         position: relative;
         display: block;
