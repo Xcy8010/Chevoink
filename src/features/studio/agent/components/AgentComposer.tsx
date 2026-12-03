@@ -1134,6 +1134,8 @@ export function AgentComposer({
 
   const compact = centered && !expanded && (!hardBreak && (blankDraft || !draftWraps)) && !attachments.length && !references.length && !pinnedSkills.length && !pinnedSubagent && !goalMode && !publicSearch && !attachError && !voiceActive && !pendingVoice && !uploading
   const composerRef = useComposerHeight<HTMLDivElement>(expanded ? 'expanded' : compact ? 'inline' : multiline ? 'multiline' : 'standard')
+  const activeCreativeMode = CREATIVE_MODES.find(mode => mode.value === creativeFreedom)
+  const CreativeModeIcon = activeCreativeMode?.icon ?? Feather
   return <div className="agent-composer-halo relative z-[80]">
     <div
       ref={composerRef}
@@ -1338,10 +1340,12 @@ export function AgentComposer({
             <summary
               onClick={(event) => { if (disabled) event.preventDefault() }}
               aria-label="创作模式"
-              title={CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.description}
+              title={activeCreativeMode?.description}
+              data-composer-mode-label={!centered ? true : undefined}
               className={cn('flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/mode:pointer-events-none group-data-[disabled=true]/mode:opacity-45 [&::-webkit-details-marker]:hidden', creativeFreedom === 'bold' ? 'text-orange-600 dark:text-orange-400' : 'text-[var(--text-secondary)]')}
             >
-              {(() => { const ActiveIcon = CREATIVE_MODES.find((item) => item.value === creativeFreedom)?.icon ?? Feather; return <ActiveIcon className="h-4 w-4" /> })()}
+              <CreativeModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {!centered && <span className="agent-composer-mode-name hidden whitespace-nowrap text-xs">{activeCreativeMode?.label}</span>}
             </summary>
             <div className="absolute bottom-full left-0 z-50 mb-2 max-h-[60dvh] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass shadow-[0_14px_34px_rgba(15,23,42,0.16)] motion-safe:origin-bottom-left">
               {CREATIVE_MODES.map((mode) => (

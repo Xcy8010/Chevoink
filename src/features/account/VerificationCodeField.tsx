@@ -47,7 +47,7 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
   }, [registerDialog])
   useEffect(() => {
     const dialog = dialogRef.current
-    const field = step ? undefined : dialog?.querySelector<HTMLElement>('input:not([type="file"])')
+    const field = step ? undefined : dialog?.querySelector<HTMLElement>('input:not([type="file"], [type="checkbox"])')
     const focusTarget = field ?? dialog?.querySelector('h2')
     focusTarget?.focus({ preventScroll: true })
   }, [step])

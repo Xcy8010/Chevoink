@@ -61,17 +61,21 @@ export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'st
   const published = data?.announcements ?? []
   const ordered = scope === 'studio' ? [...published].sort((a, b) =>
     b.startsAt.localeCompare(a.startsAt) || (b.versionId ?? b.id).localeCompare(a.versionId ?? a.id)) : published
+  const browserDismissals = readDismissals(localStorage)
+  const sessionDismissals = readDismissals(sessionStorage)
   const items=ordered.filter(item=>{
     const key=dismissalKey(item.id,item.contentVersion)
-    const stored=readDismissals(item.dismissal.mode==='session' ? sessionStorage : localStorage)
+    const sessionPolicy = item.dismissal.mode === 'session'
+    const stored = sessionPolicy ? sessionDismissals : browserDismissals
+    const stoppedReminding = sessionPolicy && scope === 'studio' && key in browserDismissals
     const suppressed = key in dockSuppressed || (viewerId !== null && dockReadKey(viewerId, key) in dockSuppressed)
-    return !suppressed && (item.scope===scope || item.scope==='both') && now >= Date.parse(item.startsAt) && (item.endsAt === null || now < Date.parse(item.endsAt)) && !dismissalIsActive(dismissed[key] ?? stored[key],item.dismissal,now)
+    return !stoppedReminding && !suppressed && (item.scope===scope || item.scope==='both') && now >= Date.parse(item.startsAt) && (item.endsAt === null || now < Date.parse(item.endsAt)) && !dismissalIsActive(dismissed[key] ?? stored[key],item.dismissal,now)
   })
   const receipts = new Map((inbox.data?.items ?? []).map(item => [dismissalKey(item.id, item.contentVersion), item]))
   const eligible = new Map(items.map(item => [dismissalKey(item.id, item.contentVersion), item]))
   const newestUnread = scope === 'studio' ? [...receipts].find(([key, item]) => item.unread && eligible.has(key)) : undefined
   const first = (newestUnread && eligible.get(newestUnread[0])) || items.find(item =>
-    scope === 'home' || receipts.get(dismissalKey(item.id, item.contentVersion))?.unread !== false)
+    scope === 'home' || item.dismissal.mode === 'session' || receipts.get(dismissalKey(item.id, item.contentVersion))?.unread !== false)
   const index = items.findIndex(item => dismissalKey(item.id, item.contentVersion) === openedKey)
   const active = index < 0 ? null : items[index]
 
@@ -86,9 +90,9 @@ export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'st
   function openItem(item: PublicAnnouncement) {
     setOpenedKey(dismissalKey(item.id, item.contentVersion))
   }
-  function dismiss(item:PublicAnnouncement, collapseDock = false) {
+  function dismiss(item:PublicAnnouncement, collapseDock = false, stopReminding = false) {
     const key=dismissalKey(item.id,item.contentVersion)
-    const storage=item.dismissal.mode==='session' ? sessionStorage : localStorage
+    const storage=item.dismissal.mode==='session' && !stopReminding ? sessionStorage : localStorage
     const entries={...readDismissals(storage),[key]:now}
     try { storage.setItem('site-announcement-dismissals',JSON.stringify(Object.fromEntries(Object.entries(entries).sort((a,b)=>b[1]-a[1]).slice(0,100)))) } catch { /* The current view still dismisses when browser storage is unavailable. */ }
     setDismissed(current=>({...current,[key]:now}))
@@ -114,8 +118,9 @@ export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'st
       key={dismissalKey(item.id, item.contentVersion)}
       coverTitle={(receipt ? receipt.versionId === inbox.data?.items[0]?.versionId : item === ordered[0]) ? '最新公告' : '公告'}
       item={item} publishedAt={receipt?.publishedAt ?? item.startsAt}
+      allowReminderOptOut={item.dismissal.mode === 'session'}
       onShown={() => openItem(item)}
-      onDismiss={() => dismiss(item, true)}
+      onDismiss={stopReminding => dismiss(item, true, stopReminding)}
       onHistory={() => { dismiss(item, true); setHistoryOpen(true) }}
     />
   }

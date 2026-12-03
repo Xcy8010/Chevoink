@@ -732,6 +732,7 @@ it('allows each setup skip and uses the legacy phone check when the server flag 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))
   const firstReminder = await screen.findByRole('dialog', { name: '欢迎来到创作区' })
+  expect(document.activeElement).toBe(within(firstReminder).getByRole('heading', { name: '欢迎来到创作区' }))
   fireEvent.click(within(firstReminder).getByRole('button', { name: '稍后再说' }))
   fireEvent.click(screen.getByRole('link', { name: '返回个人中心' }))
   fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))

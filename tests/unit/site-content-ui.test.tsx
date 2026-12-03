@@ -146,6 +146,32 @@ it('keeps session dismissals out of persistent storage and honors TTL end exclus
   expect(dismissalIsActive(1000,{mode:'ttl',seconds:60},60999)).toBe(true)
   expect(dismissalIsActive(1000,{mode:'ttl',seconds:60},61000)).toBe(false)
 })
+
+it.each([false, true])('respects a session-policy opt-out after a new session (checked=%s)', async checked => {
+  const { site, inbox } = signedInAnnouncements()
+  site.announcements[0].dismissal = { mode: 'session' }
+  const client = mountStudioAnnouncements()
+  const dialog = await screen.findByRole('dialog', { name: '服务通知' })
+  const optOut = within(dialog).getByRole('checkbox', { name: '不再提醒' }) as HTMLInputElement
+  expect(optOut.checked).toBe(false)
+  if (checked) fireEvent.click(optOut)
+  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+  await screen.findByRole('button', { name: '通知中心' })
+  await waitFor(() => expect(inbox.items[0].unread).toBe(false))
+  expect(sessionStorage.getItem('site-announcement-dismissals') !== null).toBe(!checked)
+  expect(localStorage.getItem('site-announcement-dismissals') !== null).toBe(checked)
+
+  cleanup()
+  sessionStorage.clear()
+  render(<QueryClientProvider client={client}><SiteAnnouncements scope="studio" /></QueryClientProvider>)
+  if (!checked) expect(await screen.findByRole('dialog', { name: '服务通知' })).toBeTruthy()
+  else {
+    expect(screen.queryByRole('dialog')).toBeNull()
+    site.announcements[0] = { ...site.announcements[0], contentVersion: 2, versionId: 'notice-v2' }
+    await act(async () => client.invalidateQueries({ queryKey: ['site-content', 'public'] }))
+    expect(await screen.findByRole('dialog', { name: '服务通知' })).toBeTruthy()
+  }
+})
 it('refreshes at the next server boundary and again on focus',async()=>{
   vi.useFakeTimers();const current=data();current.nextBoundaryAt=new Date(Date.now()+1000).toISOString();mocks.request.mockResolvedValue(current)
   await act(async()=>{mount(<SiteAnnouncements scope="home"/>);await Promise.resolve()})

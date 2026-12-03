@@ -17,6 +17,8 @@
 
 ## 准备和登记
 
+若要单独验证公共启动页配色，可运行 `node scripts/prepare-public-launcher-theme.mjs <线上公开index.html> <本地Web构建目录> <新输出目录>`。候选保留现有应用入口、预加载和正文，只替换启动配色的 HTML 和指向新脚本的引用。`launcher.json` 记录原入口、候选入口和新脚本的摘要。此工具只在本地准备候选。
+
 只在当前候选已提交、工作区干净、Node22.23.2/npm10.9.8 和既有原始同 SHA CI 完整通过后准备正式产物。准备工具复用 `release-ci-read.mjs` / `release-ci.mjs`，另核验 `run_attempt=1`；不接受上传的“已验证”布尔值或本地伪造 CI 成功覆盖。未取得证据可加 `--draft true`，会明确登记为未验证草稿，不能启用。
 
 以下命令仅示例，不授予生产文件写入、通道切换、提交或部署权限：

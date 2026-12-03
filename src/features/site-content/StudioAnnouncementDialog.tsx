@@ -15,7 +15,8 @@ type Props = {
   onShown?: () => void
   invoker?: HTMLButtonElement | null
   onExitStart?: (viewHistory: boolean) => void
-  onDismiss: () => void
+  allowReminderOptOut?: boolean
+  onDismiss: (stopReminding: boolean) => void
   onHistory?: () => void
 }
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
@@ -29,19 +30,21 @@ function inkCalendarNumber(value: number) {
   return tens + (ones ? inkDigits[ones] : '')
 }
 
-export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onDismiss, onHistory, onExitStart, invoker }: Props) {
+export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onDismiss, onHistory, onExitStart, invoker, allowReminderOptOut }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const { desktop, layer } = useDesktopNoticeLayer()
   const [desktopOpen, setDesktopOpen] = useState(false)
+  const [stopReminding, setStopReminding] = useState(false)
   useDialogFocusTrap({ panel: dialog, open: desktopOpen, onClose: () => close(), focusPanelOnOpen: true })
   const cover = useRef<HTMLImageElement>(null)
   const titleId = useId()
   const destination = useRef<'close' | 'history' | null>(null)
+  const confirmedOptOut = useRef(false)
   const shown = useRef(onShown)
   useLayoutEffect(() => { shown.current = onShown }, [onShown])
   const { dismiss, phase } = useStudioDismiss(() => {
     if (destination.current === 'history') onHistory?.()
-    else onDismiss()
+    else onDismiss(confirmedOptOut.current)
   })
 
   useEffect(() => {
@@ -88,9 +91,10 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
     }
   }, [desktop, invoker])
 
-  function close(viewHistory = false) {
+  function close(viewHistory = false, optOut = false) {
     if (destination.current) return
     destination.current = viewHistory ? 'history' : 'close'
+    confirmedOptOut.current = optOut
     onExitStart?.(viewHistory)
     dismiss()
   }
@@ -117,7 +121,12 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
         <p>{item.body}</p>
       </section>
       <footer>
-        <button type="button" className="studio-announcement-close" onClick={() => close()}>关闭</button>
+        {allowReminderOptOut && <label className="studio-announcement-opt-out">
+          <input type="checkbox" className="size-4 shrink-0 accent-[var(--surface-contrast)]"
+            checked={stopReminding} onChange={event => setStopReminding(event.target.checked)} />
+          不再提醒
+        </label>}
+        <button type="button" className="studio-announcement-close" onClick={() => close(false, Boolean(allowReminderOptOut && stopReminding))}>关闭</button>
         {onHistory && <button type="button" className="studio-announcement-history" onClick={() => close(true)}>查看全部公告</button>}
       </footer>
     </dialog>

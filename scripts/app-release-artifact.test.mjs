@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { prepareAppRelease } from './prepare-app-release.mjs'
 import { checkedAndroidEntry } from './prepare-android-public-entry.mjs'
+import { preparePublicLauncherTheme } from './prepare-public-launcher-theme.mjs'
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -16,6 +18,54 @@ test('public Android launcher permits only moving safe-area setup past release s
   assert.throws(()=>checkedAndroidEntry(old,next.replace('render()','otherApp()')),/differs/)
   assert.throws(()=>checkedAndroidEntry(old,old),/differs/)
 })
+
+const bootTheme = Buffer.from('document.documentElement.classList.add("dark")')
+const bootFingerprint = createHash('sha256').update(bootTheme).digest('hex').slice(0, 16)
+const themeMeta = '<meta name="theme-color" content="#ffffff" />'
+const systemThemeMeta = [
+  '<meta name="color-scheme" content="light dark" />',
+  '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0e0e" />',
+  '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />',
+].join('\n    ')
+const bootStyle = '<style>:root { --boot-mark-image: url(data:image/webp;base64,WA==); }</style>'
+const darkBootStyle = bootStyle.replace('</style>', '@media (prefers-color-scheme: dark) { html { background: #0e0e0e; } }</style>')
+const publicLauncher = `<!doctype html>
+<html lang="zh-CN" data-session-activity="native">
+  <head>
+    ${themeMeta}
+    <title>Current public launcher</title>
+    <style>body { margin: 0; }</style>
+    ${bootStyle}
+    <script src="/boot-theme.js?v=0123456789abcdef"></script>
+    <script type="module" crossorigin src="/assets/index-public.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-public.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-public.css">
+  </head>
+  <body><div id="app-loading"></div><div id="root"></div></body>
+</html>`
+const builtLauncher = publicLauncher
+  .replace(themeMeta, systemThemeMeta)
+  .replace(bootStyle, darkBootStyle)
+  .replace('0123456789abcdef', bootFingerprint)
+  .replaceAll('-public.', '-build.')
+
+test('prepares only the public theme metadata, stylesheet and fingerprinted script', () => {
+  const observed = publicLauncher.replaceAll('\n', '\r\n')
+  const result = preparePublicLauncherTheme(observed, builtLauncher, bootTheme)
+  assert.equal(result.scriptPath, `assets/boot-theme-${bootFingerprint}.js`)
+  assert.equal(result.index, observed
+    .replace(themeMeta, systemThemeMeta.replaceAll('\n', '\r\n'))
+    .replace(bootStyle, darkBootStyle)
+    .replace('/boot-theme.js?v=0123456789abcdef', `/${result.scriptPath}`))
+  assert.equal(result.oldIndexSha256, createHash('sha256').update(observed).digest('hex'))
+  assert.equal(result.newIndexSha256, createHash('sha256').update(result.index).digest('hex'))
+})
+
+test('refuses ambiguous startup markup and a theme script from a different build', () => {
+  assert.throws(() => preparePublicLauncherTheme(publicLauncher.replace(bootStyle, `${bootStyle}\n${bootStyle}`), builtLauncher, bootTheme), /one startup stylesheet/)
+  assert.throws(() => preparePublicLauncherTheme(publicLauncher, builtLauncher, Buffer.from('other boot theme')), /fingerprints differ/)
+})
+
 after(async()=>{if(!path.resolve(temporary).startsWith(path.resolve(os.tmpdir())+path.sep))throw Error('Unsafe fixture cleanup');await rm(temporary,{recursive:true,force:true})})
 async function fixture(id){const directory=path.join(temporary,id);await mkdir(path.join(directory,'assets'),{recursive:true});await writeFile(path.join(directory,'index.html'),`<!doctype html><html><head><script type="module" src="/api/app-releases/artifacts/${id}/assets/app.js"></script></head><body><div id="root"></div></body></html>`);await writeFile(path.join(directory,'assets/app.js'),'document.body.dataset.fixture="synthetic";');return directory}
 function metadata(id){return{id,label:'Synthetic version',sourceSha:'a'.repeat(40),compatibility:{api:1,schema:1,task:1,legalConsentUi:true},capabilities:['siteContent'],publicNotes:{features:['Synthetic feature'],fixes:[],changes:[]},validation:{status:'draft'}}}

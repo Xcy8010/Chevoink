@@ -14,6 +14,8 @@ The public launcher is served from `/var/www/chevoink/current`. Both the homepag
 
 ## Controlled preparation
 
+To verify a public launcher theme change in isolation, run `node scripts/prepare-public-launcher-theme.mjs <observed-public-index.html> <local-Web-build-directory> <new-output-directory>`. The candidate retains the existing application entry, preloads, and body while updating the startup theme metadata, styles, and fingerprinted script. `launcher.json` records the original and candidate entry hashes and the new script hash. The tool prepares files locally.
+
 Use Node22.23.2/npm10.9.8, a clean exact candidate checkout and the original complete same-SHA CI. Preparation reuses `release-ci-read.mjs` and `release-ci.mjs`, additionally requiring `run_attempt=1`. It accepts no local CI-success override. Without evidence, `--draft true` produces an explicitly unverified, ineligible artifact.
 
 Examples confer no production write, channel, commit or deployment authority:

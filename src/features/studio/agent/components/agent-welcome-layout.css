@@ -105,11 +105,24 @@
   border-radius: 32px;
 }
 [data-composer-inline-layout] [data-composer-field] { grid-area: 1 / 2; min-height: 34px; }
-[data-composer-inline-layout] [data-agent-composer-editor] { min-height: 34px; }
-[data-composer-inline-layout] [data-composer-field] > span { inset-inline-end: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-composer-inline-layout] [data-agent-composer-editor] {
+  min-height: 34px;
+  padding-block: calc(.25rem - 1px) calc(.25rem + 1px);
+}
+[data-composer-inline-layout] [data-composer-placeholder] {
+  inset-block-start: calc(.25rem - 1px);
+  inset-inline-end: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 [data-composer-inline-layout] [data-composer-toolbar] { display: contents; }
 [data-composer-inline-layout] [data-composer-toolbar] > :first-child { grid-area: 1 / 1; }
 [data-composer-inline-layout] [data-composer-toolbar] > :last-child { grid-area: 1 / 3; }
+@container agent-composer (min-width: 420px) {
+  [data-composer-mode-label] { width: auto; gap: 6px; padding-inline: 8px; }
+  [data-composer-mode-label] > .agent-composer-mode-name { display: inline; }
+}
 @container agent-composer (max-width: 320px) {
   [data-composer-toolbar] > :first-child { flex: 0 0 auto; gap: 2px; }
   [data-composer-toolbar] [aria-label="模型档位"] { padding-inline: 4px; }
