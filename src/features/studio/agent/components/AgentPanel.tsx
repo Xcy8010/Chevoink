@@ -1776,7 +1776,7 @@ export function AgentPanel({
           <History className="h-4 w-4" />
         </button>
         {mobileIntegratedHeader ? newTaskButton : null}
-        {taskStatus && !mobileIntegratedHeader ? <button
+        {taskStatus && !mobileIntegratedHeader && (conversationReady || showConversationSkeleton) ? <button
           type="button"
           className="agent-task-status-toggle inline-flex shrink-0 items-center justify-center rounded-lg"
           onClick={taskStatus.toggle}
@@ -2117,7 +2117,7 @@ export function AgentPanel({
       <div ref={floatingFooterRef} data-agent-floating-footer className="agent-floating-footer">
       <div className="agent-conversation-width">
       <AgentReturnOrb visible={showReturnOrb} onReturn={returnToLive} />
-      {!dockExpanded && (workspaceActivities.length > 0 || todos.length > 0 || pendingReviewCount > 0) ? (
+      {conversationReady && !dockExpanded && (workspaceActivities.length > 0 || todos.length > 0 || pendingReviewCount > 0) ? (
         <div data-agent-capsule-track data-hidden={deepHistory} aria-hidden={deepHistory || undefined}
           {...(deepHistory ? { inert: '' as const } : {})}>
           <div className="agent-capsule-clip"><div data-agent-activity className="px-4 pb-2">

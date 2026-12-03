@@ -284,6 +284,7 @@ export default function StudioWorkspace() {
   const agentGoal = useAgentStore((state) => state.goal)
   const agentGoalSessionId = useAgentStore((state) => state.goalSessionId)
   const agentMessages = useAgentStore((state) => state.messages)
+  const loadedAgentSessionId = useAgentStore((state) => state.loadedSessionId)
   const liveToolDrafts = useAgentStore((state) => state.liveToolDrafts)
   const autoFollow = useAgentStore((state) => state.autoFollow)
   const setAutoFollow = useAgentStore((state) => state.setAutoFollow)
@@ -4276,7 +4277,8 @@ export default function StudioWorkspace() {
     return createdSession.id
   }
 
-  const hasTaskStatus = hasVisibleWorkspaceChanges || agentTodos.some(item => item.status !== 'cancelled') || pendingChapterReviews.length > 0 || Boolean(pendingPlanReview)
+  const hasTaskStatus = Boolean(taskUiScope && agentSessionId && loadedAgentSessionId === agentSessionId && agentMessages.length > 0)
+    && (hasVisibleWorkspaceChanges || agentTodos.some(item => item.status !== 'cancelled') || pendingChapterReviews.length > 0 || Boolean(pendingPlanReview))
 
   function renderWritingAgent(
     close?: () => void,
@@ -4324,7 +4326,7 @@ export default function StudioWorkspace() {
           onWorkspaceRollback={() => void refreshWorkspaceAfterAgentWrite()}
           onClose={showCloseAction ? close : undefined}
           taskStatus={mobileIntegratedHeader ? undefined : {
-            available: Boolean(taskUiScope) && hasTaskStatus,
+            available: hasTaskStatus,
             dockId: workspacePerspective === 'work' ? taskDockId : undefined,
             toggle: toggleTaskStatus,
           }}

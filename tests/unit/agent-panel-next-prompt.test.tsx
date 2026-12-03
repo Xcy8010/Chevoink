@@ -61,7 +61,7 @@ it('copies only the selected saved task ID from the top menu', async () => {
   }
 })
 
-it('moves changes and todos to the composer whenever the side dock is not visible', () => {
+it('hides activity in an empty task and moves it to the composer for an existing conversation when the side dock is not visible', () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ success: true, data: null })))
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
@@ -75,11 +75,18 @@ it('moves changes and todos to the composer whenever the side dock is not visibl
   function panel(activityDock?: 'expanded' | 'collapsed') {
     return <QueryClientProvider client={client}><ToastProvider>
       <WorkConversationContext.Provider value={{ collapsed: false, expand: () => {}, activityDock }}>
-        <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} taskStatus={{ available: true, dockId: 'side-dock', toggle }} />
+        <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} pendingReviewCount={3} taskStatus={{ available: true, dockId: 'side-dock', toggle }} />
       </WorkConversationContext.Provider>
     </ToastProvider></QueryClientProvider>
   }
-  const view = render(panel('expanded'))
+  const view = render(panel('collapsed'))
+  expect(screen.queryByRole('button', { name: '展开任务状态' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '待办进度' })).toBeNull()
+  expect(screen.queryByTitle(/悬停查看正文变更/)).toBeNull()
+  act(() => useAgentStore.setState({ messages: [{
+    id: 'first-author-message', role: 'user', createdAt: '2026-12-03T00:00:00Z', parts: [{ type: 'text', text: '请检查第一章' }],
+  }] }))
+  view.rerender(panel('expanded'))
   const status = screen.getByRole('button', { name: '折叠任务状态' })
   const todos = () => screen.queryByRole('button', { name: '待办进度' })
   const changes = () => screen.queryByTitle(/悬停查看正文变更/)
