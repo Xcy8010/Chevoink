@@ -70,6 +70,10 @@ export const membershipMigrations = [
 ]
 // Baseline: 743fb64ac3b9a5dddc524ebd64c8ffcee91c9285.
 const membershipCandidateSchema = '07773302b30f52d3d5a267d54aa44a55e571303afe26986b7e94817256832280'
+export const membershipJsapiMigrationName = '20261205120000_membership_jsapi_pilot'
+export const membershipJsapiMigrationChecksum = '3bce0022e36c130ba08e75d90e62e60241808f90b0bd474f153b55466fb537b9'
+// Baseline: 4429cbcb06e8d6a421020525b77970219ee74d60.
+const membershipJsapiCandidateSchema = 'd4cb14df90fbf6de5c2c9a6e0f2de995c2f15b2d0bef0ac1f76e3ead9d170e97'
 export const nextPromptMigrationName = '20261129032000_agent_next_prompt_supplement'
 export const nextPromptMigrationChecksum = 'ac9d555653350c0e2e71382e3002f3e5a193dad33aad7c839ee753bd608823be'
 const nextPromptCandidateSchema = '3ccd5bb7e840bc6509a8f500f2f8d5e5ade473d0f1062f388a5728a04c151c0c'
@@ -103,6 +107,7 @@ reviewed.set(verifiedCreditMigrationName, verifiedCreditMigrationChecksum)
 reviewed.set(governancePlan, createHash('sha256').update(JSON.stringify(governanceMigrations)).digest('hex'))
 reviewed.set(emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum)
 reviewed.set(membershipPlan, createHash('sha256').update(JSON.stringify(membershipMigrations)).digest('hex'))
+reviewed.set(membershipJsapiMigrationName, membershipJsapiMigrationChecksum)
 reviewed.set(nextPromptMigrationName, nextPromptMigrationChecksum)
 reviewed.set(storyProfilesMigrationName, storyProfilesMigrationChecksum)
 const fullHistoryPlans = new Set([adminExperiencePlan, appReleaseRetentionMigrationName, announcementReadsMigrationName, userNotificationsMigrationName, emailAccountMigrationName, agentPersonalizationMigrationName, personalizationRulesMigrationName, personalizationRuleTextsMigrationName, storyProfilesMigrationName, deviceSessionsMigrationName])
@@ -113,6 +118,7 @@ fullHistoryPlans.add(governancePlan)
 fullHistoryPlans.add(nextPromptMigrationName)
 fullHistoryPlans.add(emailTemplateSettingsMigrationName)
 fullHistoryPlans.add(membershipPlan)
+fullHistoryPlans.add(membershipJsapiMigrationName)
 const newIndex = 'quality_findings_report_source_signal_span_key'
 const oldDeclaration = '@@unique([reportId, source, signal, evidenceHash])'
 const newDeclaration = '@@unique([reportId, source, signal, startOffset, endOffset, evidenceHash], map: "quality_findings_report_source_signal_span_key")'
@@ -135,6 +141,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const membershipJsapiTarget = `${membershipJsapiMigrationName}/migration.sql`
+  if (digest(previous.replaceAll('\r\n', '\n')) === membershipCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === membershipJsapiCandidateSchema
+    && !oldFiles.some(([name]) => name === membershipJsapiTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== membershipJsapiTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === membershipJsapiTarget)?.[1] === membershipJsapiMigrationChecksum) return membershipJsapiMigrationName
   const membershipTargets = new Map(membershipMigrations.map(([name, sum]) => [`${name}/migration.sql`, sum]))
   if (digest(previous.replaceAll('\r\n', '\n')) === emailTemplateSettingsSchema
     && digest(next.replaceAll('\r\n', '\n')) === membershipCandidateSchema
@@ -1381,9 +1393,11 @@ const membershipIndexes = ['agent_provider_membership_reservation_idx', 'credit_
   'membership_payment_attempts_pkey', 'membership_payment_attempts_order_id_idx', 'membership_payment_attempts_one_open',
   'membership_payment_attempts_verified_transaction_id_key', 'membership_windows_pkey',
   'membership_windows_user_id_started_at_plan_key', 'membership_windows_user_id_ends_at_idx']
+const membershipJsapiIndex = 'membership_orders_one_paid_wechat_jsapi_test'
 
 /** Read only catalog metadata and whether any of the newly created tables is populated. */
-export async function readMembershipCatalog(tx, phase) {
+export async function readMembershipCatalog(tx, phase, plan = membershipPlan) {
+  const indexes = plan === membershipJsapiMigrationName ? [...membershipIndexes, membershipJsapiIndex] : membershipIndexes
   const rows = await tx.$queryRawUnsafe(`WITH local_relations AS (
       SELECT c.oid, c.relname, c.relkind FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema()
@@ -1414,10 +1428,10 @@ export async function readMembershipCatalog(tx, phase) {
       FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
       WHERE n.nspname=current_schema() AND t.typname::text = ANY($5::text[])
     ) SELECT kind, fields FROM objects ORDER BY kind COLLATE "C", fields::text COLLATE "C"`,
-  membershipNewTables, JSON.stringify(membershipExistingColumns), membershipExistingConstraints, membershipIndexes, membershipTypes)
+  membershipNewTables, JSON.stringify(membershipExistingColumns), membershipExistingConstraints, indexes, membershipTypes)
   const catalog = { relations: [], columns: [], constraints: [], indexes: [], types: [], populated: [] }
   for (const { kind, fields } of rows) catalog[kind].push(fields)
-  if (phase === 'after') {
+  if (phase === 'after' && plan === membershipPlan) {
     for (const table of membershipNewTables) {
       if (!catalog.relations.some(([name, kind]) => name === table && kind === 'r')) continue
       const [result] = await tx.$queryRawUnsafe(`SELECT EXISTS (SELECT 1 FROM "${table}") AS populated`)
@@ -1435,17 +1449,24 @@ const membershipCatalogHashes = {
   indexes: '9058691b7ff88c7fa57125f5710c521169a81b44fc57ba6068b69b135a5f9724',
   types: 'dfbe9f9afcf873ccf1e564dbf4d77823176bd9834eed10cde13dfd265d8415c9',
 }
+const membershipJsapiCatalogHashes = {
+  ...membershipCatalogHashes,
+  indexes: 'c13f5b5fbf5ae214c1fad803b21c80be0435069916d6b70efafd3b006f9c7f40',
+  types: '8789eb99e4e5883a673a1948a9f4e9f7c9f13a8b892d8937cdddf90aec9a8cab',
+}
 
-export function assertMembershipCatalog(catalog, phase) {
+export function assertMembershipCatalog(catalog, phase, plan = membershipPlan) {
   if (phase !== 'before' && phase !== 'after') throw Error('Invalid membership migration phase')
-  const after = phase === 'after'
-  const relations = [...Object.keys(membershipExistingColumns), ...(after ? membershipNewTables : [])].sort()
+  const jsapi = plan === membershipJsapiMigrationName
+  const installed = phase === 'after' || jsapi
+  const relations = [...Object.keys(membershipExistingColumns), ...(installed ? membershipNewTables : [])].sort()
     .map(name => [name, 'r'])
   if (JSON.stringify(catalog.relations) !== JSON.stringify(relations) || catalog.populated.length) {
     throw Error('Membership migration relations or initial rows mismatch')
   }
-  for (const [kind, expected] of Object.entries(membershipCatalogHashes)) {
-    const matches = after ? digest(JSON.stringify(catalog[kind])) === expected : catalog[kind].length === 0
+  const hashes = jsapi && phase === 'after' ? membershipJsapiCatalogHashes : membershipCatalogHashes
+  for (const [kind, expected] of Object.entries(hashes)) {
+    const matches = installed ? digest(JSON.stringify(catalog[kind])) === expected : catalog[kind].length === 0
     if (!matches) throw Error('Membership migration catalog mismatch: ' + kind)
   }
 }
@@ -1481,10 +1502,10 @@ async function main() {
       if (before && (before.migration !== plan || before.checksum !== reviewed.get(plan) || before.phase !== 'before')) throw Error('Migration preflight receipt mismatch')
       if (before) assertDatabaseIdentity(database, before.database)
       assertMigrationState(rows, checksums, phase, before?.migrations, plan)
-      if (plan === membershipPlan) {
-        const catalog = await readMembershipCatalog(tx, phase)
-        assertMembershipCatalog(catalog, phase)
-        if (before) assertMembershipCatalog(before.catalog, 'before')
+      if (plan === membershipPlan || plan === membershipJsapiMigrationName) {
+        const catalog = await readMembershipCatalog(tx, phase, plan)
+        assertMembershipCatalog(catalog, phase, plan)
+        if (before) assertMembershipCatalog(before.catalog, 'before', plan)
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
       }
       if (plan === emailTemplateSettingsMigrationName) {

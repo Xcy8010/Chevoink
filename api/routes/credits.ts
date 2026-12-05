@@ -22,13 +22,13 @@ import { localModelBroker } from '../lib/local-model-broker.js'
 import { claimAdminReturnReward } from '../lib/admin-return-reward.js'
 import { authorizeMembershipOrder, cancelMembershipOrder, changeMembershipOrder, getMembershipOrders, payMembershipOrder } from '../lib/membership-orders.js'
 import { presentMembershipRefund, reconcileOwnerMembershipRefund, requestMembershipRefund } from '../lib/membership-refunds.js'
-import { wechatTestProduct } from '../../shared/contracts/order.js'
+import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProduct } from '../../shared/contracts/order.js'
 
 const router = Router()
 const orderId = z.string().regex(/^Q[A-Z0-9]{19}$/)
 const expectedExpiresAt = z.iso.datetime({ precision: 3 })
 const orderChange = z.strictObject({
-  productId: z.enum([...planOrder.filter(plan => plan !== 'free'), ...packOrder, wechatTestProduct.id]),
+  productId: z.enum([...planOrder.filter(plan => plan !== 'free'), ...packOrder, wechatTestProduct.id, wechatJsapiTestProduct.id]),
   replaceId: orderId.optional(),
   resumeId: orderId.optional(),
   expectedExpiresAt: expectedExpiresAt.optional(),
@@ -142,7 +142,7 @@ router.get('/billing', async (req: Request, res: Response): Promise<void> => {
         order: { select: { id: true, productId: true, createdAt: true } } },
     })
     const payments: BillingPayment[] = rows.map(({ order, refund, termStartedAt, termEndsAt, ...row }) => ({
-      ...row, paidAt: row.paidAt.toISOString(), refundEligible: row.status === 'paid' && !refund && order?.productId !== wechatTestProduct.id,
+      ...row, paidAt: row.paidAt.toISOString(), refundEligible: row.status === 'paid' && !refund && !isWechatTestProduct(order?.productId),
       ...(order ? { orderId: order.id, productId: order.productId, createdAt: order.createdAt.toISOString() } : {}),
       ...(refund ? { refund: presentMembershipRefund(refund, { amountFen: row.amountFen, termStartedAt, termEndsAt }) } : {}),
     }))

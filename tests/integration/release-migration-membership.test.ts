@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterAll, expect, it } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
-import { assertMembershipCatalog, membershipMigrations, readMembershipCatalog } from '../../scripts/verify-release-migration.mjs'
+import { assertMembershipCatalog, membershipJsapiMigrationName, membershipMigrations, readMembershipCatalog } from '../../scripts/verify-release-migration.mjs'
 import { verifyTestDatabase } from '../support/database-preflight.js'
 
 await verifyTestDatabase(true)
@@ -54,4 +54,32 @@ it('preserves legacy balances and inactive membership while requiring the review
     expect(() => assertMembershipCatalog(missingIndex, 'after')).toThrow(/indexes/)
     throw rollback
   }, { timeout: 30_000 })).rejects.toBe(rollback)
+})
+
+it('retains the Native pilot constraint and permits exactly one paid JSAPI pilot for the same account', async () => {
+  const rollback = Error('isolated JSAPI pilot fixture rollback')
+  await expect(prisma.$transaction(async tx => {
+    const catalog = await readMembershipCatalog(tx, 'after', membershipJsapiMigrationName)
+    assertMembershipCatalog(catalog, 'after', membershipJsapiMigrationName)
+    expect(() => assertMembershipCatalog(catalog, 'before', membershipJsapiMigrationName)).toThrow(/indexes/)
+    const enumOnly = { ...catalog, indexes: catalog.indexes.filter(([name]) => name !== 'membership_orders_one_paid_wechat_jsapi_test') }
+    expect(() => assertMembershipCatalog(enumOnly, 'before', membershipJsapiMigrationName)).toThrow(/types/)
+    expect(() => assertMembershipCatalog(enumOnly, 'after', membershipJsapiMigrationName)).toThrow(/indexes/)
+
+    const { id: userId } = await tx.user.create({ data: { nickname: 'JSAPI migration fixture', passwordHash: 'fixture' } })
+    await tx.creditAccount.create({ data: { userId, periodStartedAt: new Date('2026-12-05'), periodEndsAt: new Date('2026-12-06') } })
+    const insertPaidOrder = (id: string, product: string) => tx.$executeRaw`INSERT INTO membership_orders
+      (id,user_id,product_id,product,amount_fen,expires_at,status)
+      VALUES (${id},${userId},${product}::"MembershipProduct",${product},1,CURRENT_TIMESTAMP,'paid')`
+    for (const product of ['wechat_test', 'wechat_jsapi_test']) {
+      await insertPaidOrder(`${userId}-${product}`, product)
+      await tx.$executeRaw`SAVEPOINT duplicate_pilot`
+      await expect(insertPaidOrder(`${userId}-${product}-second`, product)).rejects.toMatchObject({ meta: { code: '23505' } })
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT duplicate_pilot`
+    }
+    const paidOrders = await tx.$queryRaw`SELECT product_id::text, amount_fen FROM membership_orders
+      WHERE user_id=${userId} AND status='paid' ORDER BY membership_orders.product_id`
+    expect(paidOrders).toEqual([{ product_id: 'wechat_test', amount_fen: 1 }, { product_id: 'wechat_jsapi_test', amount_fen: 1 }])
+    throw rollback
+  })).rejects.toBe(rollback)
 })

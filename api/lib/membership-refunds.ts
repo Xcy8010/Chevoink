@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { BillingPayment, BillingPaymentRefund, Prisma } from '@prisma/client'
+import { isWechatTestProduct } from '../../shared/contracts/order.js'
 import { refundConfirmation, type RefundApplication, type RefundMode } from '../../shared/contracts/refunds.js'
 import { membershipEntitlementSelect, reversibleMembershipEntitlement } from './membership-entitlement-snapshot.js'
 import { membershipRefundInFlight, orderTransaction } from './membership-order-lock.js'
@@ -50,7 +51,7 @@ export async function requestMembershipRefund(userId: string, paymentId: string,
   return orderTransaction(userId, async tx => {
     const payment = await tx.billingPayment.findFirst({ where: { id: paymentId, userId }, include: { refund: true, order: { select: { productId: true } } } })
     if (!payment) throw new DataAccessError(404, 'MEMBERSHIP_PAYMENT_NOT_FOUND', '付款记录不存在。')
-    if (payment.order?.productId === 'wechat_test') {
+    if (isWechatTestProduct(payment.order?.productId)) {
       throw new DataAccessError(409, 'MEMBERSHIP_REFUND_UNAVAILABLE', '实测账单请通过客服核对。')
     }
     if (payment.refund) return presentMembershipRefund(payment.refund, payment)

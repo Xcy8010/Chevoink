@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changeMembershipOrder, getMembershipOrders, payMembershipOrder, receiveWechatTrade } from '../../api/lib/membership-orders.js'
+import { authorizeMembershipOrder, changeMembershipOrder, getMembershipOrders, payMembershipOrder, receiveWechatTrade } from '../../api/lib/membership-orders.js'
 import { MAX_CREDIT_STORAGE_INT } from '../../api/lib/billing/pricing.js'
 import { approveMembershipRefund, reconcileMembershipRefund, requestMembershipRefund } from '../../api/lib/membership-refunds.js'
 import { refundConfirmation } from '../../shared/contracts/refunds.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
 
-const gateway = vi.hoisted(() => ({ query: vi.fn(), close: vi.fn(), prepay: vi.fn(), submitRefund: vi.fn(), queryRefund: vi.fn() }))
+const gateway = vi.hoisted(() => ({ query: vi.fn(), close: vi.fn(), prepay: vi.fn(), authorize: vi.fn(), resolveOpenid: vi.fn(), submitRefund: vi.fn(), queryRefund: vi.fn() }))
 const release = vi.hoisted(() => ({ assignment: vi.fn() }))
 vi.mock('../../api/lib/app-releases.js', () => ({ selectAppReleaseForUser: release.assignment }))
 vi.mock('../../api/lib/wechat-pay.js', () => ({
   wechatReady: (test = false) => ({
-    enabled: test ? process.env.WECHAT_PAY_TEST_ENABLED === 'true' : process.env.WECHAT_PAY_ENABLED !== 'false', jsapi: false,
+    enabled: test ? process.env.WECHAT_PAY_TEST_ENABLED === 'true' : process.env.WECHAT_PAY_ENABLED !== 'false',
+    jsapi: process.env.WECHAT_PAY_JSAPI_ENABLED === 'true',
   }),
   queryTrade: gateway.query, closeTrade: gateway.close, prepay: gateway.prepay,
+  wechatAuthorization: gateway.authorize, resolveOpenid: gateway.resolveOpenid,
   refundsReady: () => true, submitRefund: gateway.submitRefund, queryRefund: gateway.queryRefund,
 }))
 vi.mock('../../api/lib/credit-policy.js', async importOriginal => {
@@ -35,6 +37,7 @@ afterEach(() => { vi.unstubAllEnvs() })
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('WECHAT_PAY_ENABLED', 'true')
+  vi.stubEnv('WECHAT_PAY_JSAPI_ENABLED', 'false')
   gateway.query.mockImplementation(async (tradeNo: string) => ({ tradeNo, status: 'unpaid' }))
   gateway.prepay.mockResolvedValue({ kind: 'native', codeUrl: 'weixin://wxpay/fixture' })
 })
@@ -77,6 +80,46 @@ describe.runIf(dbAvailable)('membership order persistence and settlement', () =>
       await expect(requestMembershipRefund(user.id, receipt.transactionId, '测试账单')).rejects.toMatchObject({ code: 'MEMBERSHIP_REFUND_UNAVAILABLE' })
       vi.stubEnv('WECHAT_PAY_TEST_ENABLED', 'true')
       await expect(changeMembershipOrder(user.id, { productId: 'wechat_test' })).rejects.toMatchObject({ code: 'WECHAT_TEST_ALREADY_PAID' })
+      const productId = 'wechat_jsapi_test'
+      await expect(changeMembershipOrder(user.id, { productId })).rejects.toMatchObject({ code: 'MEMBERSHIP_UNAVAILABLE' })
+      vi.stubEnv('WECHAT_PAY_JSAPI_ENABLED', 'true')
+      await expect(changeMembershipOrder(other.id, { productId })).rejects.toMatchObject({ code: 'MEMBERSHIP_UNAVAILABLE' })
+      const jsapi = (await changeMembershipOrder(user.id, { productId })).pending!
+      expect(jsapi).toMatchObject({ productId, amountFen: 1 })
+      const expectedExpiresAt = jsapi.expiresAt
+      await expect(payMembershipOrder(user.id, jsapi.id, { mode: 'native', expectedExpiresAt }))
+        .rejects.toMatchObject({ code: 'WECHAT_JSAPI_REQUIRED' })
+      await expect(payMembershipOrder(user.id, jsapi.id, { mode: 'jsapi', expectedExpiresAt }))
+        .rejects.toMatchObject({ code: 'WECHAT_AUTH_REQUIRED' })
+      await expect(authorizeMembershipOrder(other.id, jsapi.id, expectedExpiresAt))
+        .rejects.toMatchObject({ code: 'MEMBERSHIP_UNAVAILABLE' })
+      expect(gateway.prepay).toHaveBeenCalledTimes(1)
+      const authUrl = 'https://open.weixin.qq.com/connect/oauth2/authorize'
+      gateway.authorize.mockReturnValue(authUrl)
+      expect(await authorizeMembershipOrder(user.id, jsapi.id, expectedExpiresAt)).toEqual({ url: authUrl })
+      expect(gateway.authorize).toHaveBeenCalledWith(user.id, jsapi.id, true)
+      gateway.resolveOpenid.mockResolvedValue('verified-test-openid')
+      gateway.prepay.mockResolvedValue({ kind: 'jsapi', params: { appId: 'fixture' } })
+      const oauth = { oauthCode: 'fixture-code', oauthState: 'fixture-state' }
+      await expect(payMembershipOrder(user.id, jsapi.id, { mode: 'jsapi', expectedExpiresAt, ...oauth }))
+        .resolves.toMatchObject({ payment: { kind: 'jsapi' } })
+      expect(gateway.resolveOpenid).toHaveBeenCalledExactlyOnceWith(user.id, jsapi.id, oauth.oauthCode, oauth.oauthState, true)
+      expect(gateway.prepay).toHaveBeenLastCalledWith(expect.objectContaining({
+        amountFen: 1, mode: 'jsapi', testPayment: true, openid: 'verified-test-openid',
+      }))
+      const jsapiReceipt = { ...receipt, tradeNo: gateway.prepay.mock.calls[1][0].tradeNo, transactionId: randomUUID(), paidAt: new Date() }
+      await Promise.all([receiveWechatTrade(jsapiReceipt), receiveWechatTrade(jsapiReceipt)])
+      await expect(changeMembershipOrder(user.id, { productId })).rejects.toMatchObject({ code: 'WECHAT_TEST_ALREADY_PAID' })
+      await expect(requestMembershipRefund(user.id, jsapiReceipt.transactionId, '测试账单'))
+        .rejects.toMatchObject({ code: 'MEMBERSHIP_REFUND_UNAVAILABLE' })
+      const pilotBills = await prisma.billingPayment.findMany({ where: { userId: user.id } })
+      expect(pilotBills).toHaveLength(2)
+      expect(pilotBills).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: receipt.transactionId, amountFen: 1 }),
+        expect.objectContaining({ id: jsapiReceipt.transactionId, amountFen: 1 }),
+      ]))
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toEqual(prior)
+      expect(await prisma.creditLedgerEntry.count({ where: { userId: user.id, kind: 'membership_purchase' } })).toBe(0)
     } finally {
       await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } })
     }

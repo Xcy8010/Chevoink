@@ -6,15 +6,13 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { ApiClientError } from '@/app/api-client'
 import { openSitePage } from '@/lib/site-tab'
 import { isWebClient } from '@/lib/web-client'
-import type { OrderState, PurchaseOrder } from '../../../shared/contracts/order'
+import { isWechatTestProduct, wechatJsapiTestProduct, type OrderState, type PurchaseOrder } from '../../../shared/contracts/order'
 import { isPlan } from '../../../shared/membership'
 import { Step } from './RefundTimeline'
 import { BillDialog, Buyer, SupportButton } from './BillComponents'
 import { PaymentLoading } from './PaymentLoading'
-import { wechatTestProduct } from '../../../shared/contracts/order'
-import { acceptOrder, amount, orderPath, orderPost, problem, refreshBills, useOrders } from './purchase-orders'
+import { acceptOrder, amount, isWechatBrowser, orderPath, orderPost, problem, refreshBills, useOrders } from './purchase-orders'
 
-const inWechat = () => /MicroMessenger/i.test(navigator.userAgent)
 const localPreview = () => location.hostname === '127.0.0.1' && location.port === '4386'
 const pad = (n: number) => String(n).padStart(2, '0')
 const clock = (n: number) => pad(Math.floor(n / 60)) + ':' + pad(n % 60)
@@ -46,6 +44,8 @@ function PendingDetails({ owner, order, jsapi, seconds, close, refresh }: {
   const client = useQueryClient()
   const base = '/' + encodeURIComponent(order.id)
   const version = { expectedExpiresAt: order.expiresAt }
+  const jsapiOnly = order.productId === wechatJsapiTestProduct.id
+  const useJsapi = isWechatBrowser() && jsapi && !localPreview()
   const handled = useRef(false)
 
   async function run(action: 'cancel' | 'extend' | 'pay' | 'preview', oauth?: OAuth) {
@@ -62,7 +62,7 @@ function PendingDetails({ owner, order, jsapi, seconds, close, refresh }: {
         if (!localPreview() || payment?.kind !== 'preview') return
         state = await orderPost(base + '/preview', version)
       } else {
-        const mode = inWechat() && jsapi && !localPreview() ? 'jsapi' : 'native'
+        const mode = useJsapi ? 'jsapi' : 'native'
         if (mode === 'jsapi' && !oauth) {
           const { url } = await orderPost<{ url: string }>(base + '/authorize', version)
           const redirect = new URL(url)
@@ -108,10 +108,10 @@ function PendingDetails({ owner, order, jsapi, seconds, close, refresh }: {
     navigate(orderPath(order.id), { replace: true })
     const expected = sessionStorage.getItem(oauthKey)
     sessionStorage.removeItem(oauthKey)
-    if (expected === state + order.expiresAt && jsapi && inWechat()) {
+    if (expected === state + order.expiresAt && useJsapi) {
       void payAfterAuth.current('pay', { oauthCode: code, oauthState: state })
     } else setMessage('微信授权已失效，请重新点击立即付款。')
-  }, [query, navigate, order.id, order.expiresAt, jsapi])
+  }, [query, navigate, order.id, order.expiresAt, useJsapi])
 
   const dismiss = () => { setConfirm(undefined); setMessage('') }
   const cancelling = confirm === 'cancel'
@@ -132,8 +132,9 @@ function PendingDetails({ owner, order, jsapi, seconds, close, refresh }: {
       {qr && <div className="order-qr">
         <QRCodeSVG value={payment.codeUrl} size={190} marginSize={4} level="M" title="微信支付二维码" />
         <p>请用手机微信扫一扫</p>
-        {jsapi && !inWechat() && <WechatLink orderId={order.id} />}
+        {jsapi && !isWechatBrowser() && <WechatLink orderId={order.id} />}
       </div>}
+      {jsapiOnly && !isWechatBrowser() && <WechatLink orderId={order.id} />}
       <div className="bill-pair"><p>购买账号</p><Buyer /></div>
       <div className="bill-pair"><p>墨域订单号</p><span className="order-number">{order.id}</span></div>
       <section className="refund-track payment-track">
@@ -155,7 +156,7 @@ function PendingDetails({ owner, order, jsapi, seconds, close, refresh }: {
         </button>
       </> : <>
         <button disabled={busy} onClick={() => { setMessage(''); setConfirm('cancel') }}>取消付款</button>
-        <button className="order-primary" disabled={busy} onClick={() => {
+        <button className="order-primary" disabled={busy || (jsapiOnly && !useJsapi)} onClick={() => {
           if (qr) {
             setBusy(true)
             setMessage('')
@@ -260,12 +261,12 @@ export default function OrderBill({ owner, checkoutId, onDismiss }: { owner: str
         <strong>{amount(order.amountFen)}</strong>
         <span>{order.product} · 已支付</span>
       </div>
-      <p>{order.productId === wechatTestProduct.id ? '微信已确认实测付款。请在「我的账单」核对交易编号和金额。'
+      <p>{isWechatTestProduct(order.productId) ? '微信已确认实测付款。请在「我的账单」核对交易编号和金额。'
         : (isPlan(order.productId) ? '感谢订阅启创墨域。你可以在「我的账单」查看套餐和有效期。'
           : '创作额度已到账，可以继续写作了。') + '祝你创作顺利！'}</p>
       <div className="order-actions payment-success-actions">
         <button className="order-primary" onClick={() => {
-          if (isWebClient() && !inWechat()) {
+          if (isWebClient() && !isWechatBrowser()) {
             openSitePage('/studio')
             close()
           } else navigate('/studio', { replace: true })

@@ -3,12 +3,13 @@ import { ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ApiClientError, requestJson } from '@/app/api-client'
 import { isPlan, packs, plans } from '../../../shared/membership'
-import { wechatTestProduct, type OrderState, type ProductId, type PurchaseOrder } from '../../../shared/contracts/order'
+import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts, type OrderState, type ProductId, type PurchaseOrder } from '../../../shared/contracts/order'
 import { BillDialog } from './BillComponents'
 import { PaymentLoading } from './PaymentLoading'
 
 const api = '/api/credits/orders'
 export const orderPath = (id: string) => '/account/billing?order=' + encodeURIComponent(id)
+export const isWechatBrowser = () => /MicroMessenger/i.test(navigator.userAgent)
 export const amount = (fen: number) => '¥' + (fen / 100).toFixed(2)
 export const orderTime = (iso: string) =>
   new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
@@ -59,11 +60,13 @@ export function usePurchase(owner: string | undefined, productId?: ProductId) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const same = conflict?.productId === productId
-  const testPayment = productId === wechatTestProduct.id
-  const product = testPayment ? { name: wechatTestProduct.name, price: wechatTestProduct.amountFen / 100 }
+  const testPayment = isWechatTestProduct(productId)
+  const product = testPayment ? { name: wechatTestProducts[productId].name, price: wechatTestProducts[productId].amountFen / 100 }
     : productId && (isPlan(productId) ? plans[productId] : packs[productId])
+  const channelReady = productId !== wechatJsapiTestProduct.id || (!!orders.data?.jsapi && isWechatBrowser())
+  const enabled = !!(testPayment ? orders.data?.testPayment : orders.data?.enabled) && channelReady
   async function buy() {
-    if (!owner || !productId || busy) return
+    if (!owner || !productId || busy || !channelReady) return
     setBusy(true)
     setError('')
     try {
@@ -88,7 +91,7 @@ export function usePurchase(owner: string | undefined, productId?: ProductId) {
   const close = () => { setConflict(undefined); setError('') }
   const alert = error && <p className="order-error" role="alert">{error}</p>
   return {
-    selectedId, setSelectedId, enabled: !!(testPayment ? orders.data?.testPayment : orders.data?.enabled), busy, buy, error: !conflict && alert,
+    selectedId, setSelectedId, enabled, busy, buy, error: !conflict && alert,
     dialog: conflict && product && <BillDialog title={same ? '已有待付款订单' : '更换购买内容？'} close={close}>
       <p>{same ? '你有一笔 ' + conflict.product + ' 订单尚未付款。前往付款将保留原订单，重新计时 15 分钟。'
         : '要取消当前待付款订单，改为购买' + product.name + '吗？确认后，原订单将从「我的账单」移除。'}</p>

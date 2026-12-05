@@ -15,7 +15,7 @@ import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex,
   deviceSessionsMigrationName, deviceSessionsMigrationChecksum,
   verifiedCreditMigrationName, verifiedCreditMigrationChecksum, governanceMigrations, governancePlan,
   assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum, emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum,
-  membershipMigrations, membershipPlan,
+  membershipMigrations, membershipPlan, membershipJsapiMigrationName, membershipJsapiMigrationChecksum,
   storyProfilesMigrationName, storyProfilesMigrationChecksum, readStoryProfilesState, assertStoryProfilesState,
   assertAgentPersonalizationState, readAgentPersonalizationState } from '../../scripts/verify-release-migration.mjs'
 
@@ -159,6 +159,7 @@ function fixture() {
 
 describe('exact reviewed production migration', () => {
   const currentSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const nativeMembershipSchema = () => currentSchema().replace('  wechat_jsapi_test\n', '')
   const emailSettingsSchema = () => currentSchema()
     .replace(/^(?:enum|model) (?:Membership\w+|BillingPayment\w*) \{\n[\s\S]*?^\}\n\n/gm, '')
     .replace(/^\/\/\/ (?:Separate free and paid cycles preserve usage across membership changes\.|Verified historical payments, populated only by a separately authorized payment integration\.)\n/gm, '')
@@ -171,7 +172,7 @@ describe('exact reviewed production migration', () => {
     const f = fixture()
     try {
       const baseline = emailSettingsSchema()
-      const candidate = currentSchema()
+      const candidate = nativeMembershipSchema()
       const baselineFile = path.join(f.baseline, 'prisma/schema.prisma')
       const candidateFile = path.join(f.candidate, 'prisma/schema.prisma')
       writeFileSync(baselineFile, baseline)
@@ -219,6 +220,46 @@ describe('exact reviewed production migration', () => {
     expect(() => verify(after.slice(0, -1), 'after')).toThrow()
     expect(() => verify([{ ...historical, historyHash: 'b'.repeat(32) }, ...additions], 'after')).toThrow()
     expect(() => verify([...before, { ...additions[0], checksum: 'c'.repeat(64) }, ...additions.slice(1)], 'after')).toThrow()
+  })
+
+  it('allows the exact single JSAPI migration on top of the released Native schema for API-only deployment', () => {
+    const f = fixture()
+    const [original] = membershipMigrations
+    const previous = `prisma/migrations/${original[0]}/migration.sql`
+    const pending = `prisma/migrations/${membershipJsapiMigrationName}/migration.sql`
+    const pendingSql = readFileSync(pending)
+    const target = path.join(f.candidate, pending)
+    try {
+      writeFileSync(path.join(f.baseline, 'prisma/schema.prisma'), nativeMembershipSchema())
+      writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), currentSchema())
+      for (const folder of [f.baseline, f.candidate]) {
+        mkdirSync(path.dirname(path.join(folder, previous)))
+        writeFileSync(path.join(folder, previous), readFileSync(previous))
+      }
+      mkdirSync(path.dirname(target))
+      writeFileSync(target, pendingSql)
+      expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(membershipJsapiMigrationName)
+      writeFileSync(target, 'SELECT 1;')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+      writeFileSync(target, pendingSql)
+      writeFileSync(path.join(f.candidate, previous), 'SELECT 1;')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+      const script = readFileSync('deploy/deploy-production.sh', 'utf8')
+      const guard = script.indexOf(`"$MIGRATION_PLAN" == "${membershipJsapiMigrationName}" && "$PUBLICATION" != api-only`)
+      expect(guard).toBeGreaterThan(0)
+      expect(guard).toBeLessThan(script.indexOf('phase preparing'))
+      expect(script.slice(script.indexOf('phase prepared'), script.indexOf('phase migrating'))).toContain(`"$MIGRATION_PLAN" == "${membershipJsapiMigrationName}"`)
+      const native = { migration_name: original[0], checksum: original[1], finished_at: new Date(),
+        rolled_back_at: null, applied_steps_count: 1, historyHash: 'a'.repeat(32) }
+      const jsapi = { ...native, migration_name: membershipJsapiMigrationName, checksum: membershipJsapiMigrationChecksum }
+      const checksums = [[native.migration_name, native.checksum], [jsapi.migration_name, jsapi.checksum]]
+      expect(() => assertMigrationState([native], checksums, 'before', undefined, membershipJsapiMigrationName)).not.toThrow()
+      expect(() => assertMigrationState([native, jsapi], checksums, 'after', [native], membershipJsapiMigrationName)).not.toThrow()
+      expect(() => assertMigrationState([native, jsapi], checksums, 'before', undefined, membershipJsapiMigrationName)).toThrow()
+      expect(() => assertMigrationState([native, { ...jsapi, finished_at: null }], checksums, 'after', [native], membershipJsapiMigrationName)).toThrow()
+    } finally {
+      rmSync(path.dirname(f.candidate), { recursive: true })
+    }
   })
 
   it('binds the email template migration to its exact predecessor, schema and SQL', () => {

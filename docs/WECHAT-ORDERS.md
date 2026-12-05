@@ -39,7 +39,7 @@
 
 正式会员收款与退款关闭时，可单独验收一笔真实微信付款。受控服务端配置 `WECHAT_PAY_TEST_ENABLED=true`、`WECHAT_PAY_TEST_USER_ID` 和 `WECHAT_PAY_TEST_RELEASE_ID`，后两项绑定唯一购买账号与已验证的测试版。服务端核对实际分流版本。启用 JSAPI 时同样需要网页授权和支付授权目录。凭据只挂载在受控服务端。
 
-指定账号登录后打开 `/checkout?product=wechat_test`。本单实际收款 1 分，只能完成一次。账单保留交易号和金额。套餐及创作额度不随测试订单变化。支付中断后通过原账单查询结果，实测账单需要支持人员核对时使用原交易号。
+指定账号登录后打开 `/checkout?product=wechat_test` 验收 Native 扫码。网页授权、支付目录和回跳日志验证后，可在手机微信内打开 `/checkout?product=wechat_jsapi_test` 验收 JSAPI 收银台。两种实测订单各收款 1 分，每种最多成功一次。账单保留交易号和金额。套餐及创作额度不随测试订单变化。支付中断后通过原账单查询结果，实测账单需要支持人员核对时使用原交易号。
 
 ## Operations
 

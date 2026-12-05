@@ -1,7 +1,17 @@
 import type { PackId, PlanId } from '../membership.js'
 
 export const wechatTestProduct = { id: 'wechat_test', name: '微信支付实测', amountFen: 1 } as const
-export type ProductId = Exclude<PlanId, 'free'> | PackId | typeof wechatTestProduct.id
+export const wechatJsapiTestProduct = { id: 'wechat_jsapi_test', name: '微信 JSAPI 实测', amountFen: 1 } as const
+export const wechatTestProducts = {
+  [wechatTestProduct.id]: wechatTestProduct,
+  [wechatJsapiTestProduct.id]: wechatJsapiTestProduct,
+}
+type WechatTestProductId = keyof typeof wechatTestProducts
+export type ProductId = Exclude<PlanId, 'free'> | PackId | WechatTestProductId
+
+export function isWechatTestProduct(id: string | null | undefined): id is WechatTestProductId {
+  return id === wechatTestProduct.id || id === wechatJsapiTestProduct.id
+}
 
 export type PurchaseOrder = {
   id: string

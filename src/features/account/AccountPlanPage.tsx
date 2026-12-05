@@ -31,7 +31,7 @@ import { usePurchase } from './purchase-orders'
 import OrderBill from './OrderBill'
 import { BillDialog, SupportButton } from './BillComponents'
 import { PaymentLoading } from './PaymentLoading'
-import { wechatTestProduct } from '../../../shared/contracts/order'
+import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts } from '../../../shared/contracts/order'
 import wechatPay from './payment-assets/wechat-pay.svg'
 import alipay from './payment-assets/alipay.svg'
 import './commerce.css'
@@ -324,7 +324,7 @@ function Checkout() {
   const navigate = useNavigate()
   const location = useLocation()
   const item = query.get('product')
-  const id = item === wechatTestProduct.id || isPlan(item) ? item : packOrder.find((p) => p === item)
+  const id = isWechatTestProduct(item) || isPlan(item) ? item : packOrder.find((p) => p === item)
   const user = useShellStore(s => s.sessionUser)
   const purchase = usePurchase(user?.id, id === 'free' ? undefined : id)
   const paid = location.state?.paidCheckout
@@ -346,8 +346,9 @@ function Checkout() {
         该商品不可购买。<Link to="/plan">返回套餐</Link>
       </div>
     )
-  const testPayment = id === wechatTestProduct.id
-  const product = testPayment ? { name: wechatTestProduct.name, price: wechatTestProduct.amountFen / 100 } : isPlan(id) ? plans[id] : packs[id]
+  const testPayment = isWechatTestProduct(id)
+  const jsapiOnly = id === wechatJsapiTestProduct.id
+  const product = testPayment ? { name: wechatTestProducts[id].name, price: wechatTestProducts[id].amountFen / 100 } : isPlan(id) ? plans[id] : packs[id]
   const currentPrice = isPlan(current) ? plans[current].price : undefined
   const downgrade = isPlan(id) && currentPrice !== undefined && product.price < currentPrice
   const upgrade = isPlan(id) && currentPrice !== undefined && currentPrice > 0 && product.price > currentPrice
@@ -383,7 +384,8 @@ function Checkout() {
           </button>
           <p>
             <LockKeyhole size={16} />
-            {purchase.enabled ? '下单后请在 15 分钟内付款，也可在「我的账单」继续付款。' : '支付暂未开放，不会创建订单或扣款。'}
+            {purchase.enabled ? '下单后请在 15 分钟内付款，也可在「我的账单」继续付款。'
+              : jsapiOnly ? '请在手机微信内打开此页，并使用获准实测的账号登录。' : '支付暂未开放，不会创建订单或扣款。'}
           </p>
         </section>
         <section className="checkout-summary">

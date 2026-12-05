@@ -1413,6 +1413,7 @@ enum MembershipProduct {
   pack100
   pack200
   wechat_test
+  wechat_jsapi_test
 }
 
 enum MembershipOrderStatus {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { Prisma, type MembershipOrder, type MembershipPaymentAttempt } from '@prisma/client'
 import { isPlan, packs, plans } from '../../shared/membership.js'
-import { wechatTestProduct, type OrderState, type ProductId, type PurchaseOrder } from '../../shared/contracts/order.js'
+import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts, type OrderState, type ProductId, type PurchaseOrder } from '../../shared/contracts/order.js'
 import { selectAppReleaseForUser } from './app-releases.js'
 import { creditTransaction, getFormalMembershipAt } from './credit-policy.js'
 import { ensureCreditAccount } from './credits.js'
@@ -51,7 +51,8 @@ async function capabilities(userId: string) {
 }
 
 function assertProductEnabled(ready: Awaited<ReturnType<typeof capabilities>>, productId: ProductId) {
-  if (!(productId === wechatTestProduct.id ? ready.testPayment : ready.enabled)) throw unavailable()
+  if (!(isWechatTestProduct(productId) ? ready.testPayment : ready.enabled) ||
+      (productId === wechatJsapiTestProduct.id && !ready.jsapi)) throw unavailable()
 }
 
 function pendingOrder(db: Db, userId: string) {
@@ -132,9 +133,15 @@ async function settleReceipt(userId: string, receipt: VerifiedTrade) {
       }
       const input = { id: receipt.transactionId, orderId: order.id, userId, amountFen: receipt.amountFen,
         paidAt: receipt.paidAt, channel: 'wechat' as const }
-      if (order.productId === wechatTestProduct.id) {
-        if (receipt.amountFen !== wechatTestProduct.amountFen) throw inconsistentReceipt()
-        await tx.billingPayment.create({ data: { ...input, product: wechatTestProduct.name, status: 'paid' } })
+      if (isWechatTestProduct(order.productId)) {
+        const test = wechatTestProducts[order.productId]
+        if (receipt.amountFen !== test.amountFen || (order.productId === wechatJsapiTestProduct.id && attempt.mode !== 'jsapi')) throw inconsistentReceipt()
+        // ON CONFLICT lets PostgreSQL signal a stale serializable snapshot so
+        // the whole transaction can retry and observe the already-paid order.
+        const payment = await tx.billingPayment.createMany({
+          data: { ...input, product: test.name, status: 'paid' }, skipDuplicates: true,
+        })
+        if (payment.count !== 1) throw inconsistentReceipt()
       } else if (isPlan(order.productId)) {
         const upgradeQuote = order.upgradeFrom && order.upgradeEndsAt
           ? { from: order.upgradeFrom, endsAt: order.upgradeEndsAt, amountFen: order.amountFen } : undefined
@@ -226,10 +233,11 @@ async function stopOrder(tx: Db, order: MembershipOrder, status: 'expired' | 'ca
 const extendsUntil = (now: Date) => new Date(+now + ORDER_TTL_MS)
 
 async function offer(tx: Db, userId: string, productId: ProductId, now: Date, expiresAt: Date) {
-  if (productId === wechatTestProduct.id) {
+  if (isWechatTestProduct(productId)) {
     const confirmed = await tx.membershipOrder.findFirst({ where: { userId, productId, status: 'paid' }, select: { id: true } })
     if (confirmed) throw new DataAccessError(409, 'WECHAT_TEST_ALREADY_PAID', '实测付款已完成，请在「我的账单」查看。')
-    return { product: wechatTestProduct.name, amountFen: wechatTestProduct.amountFen, upgradeFrom: null, upgradeEndsAt: null }
+    const test = wechatTestProducts[productId]
+    return { product: test.name, amountFen: test.amountFen, upgradeFrom: null, upgradeEndsAt: null }
   }
   const account = await tx.creditAccount.findUnique({ where: { userId } })
   if (!isPlan(productId)) {
@@ -315,7 +323,7 @@ export async function changeMembershipOrder(userId: string, input: ChangeOrder) 
     await assertNoOngoingMembershipRefund(tx, userId)
     const targetId = input.resumeId ?? input.replaceId
     const existing = await pendingOrder(tx, userId)
-    if (existing && (existing.productId === wechatTestProduct.id) !== (input.productId === wechatTestProduct.id)) {
+    if (existing && isWechatTestProduct(existing.productId) !== isWechatTestProduct(input.productId)) {
       throw new DataAccessError(409, 'MEMBERSHIP_EXISTING_ORDER', '请先在「我的账单」处理现有待付款订单。')
     }
     if (targetId && targetId !== existing?.id) {
@@ -355,7 +363,7 @@ export async function changeMembershipOrder(userId: string, input: ChangeOrder) 
     }
     if (!quoted) throw new Error('Membership offer unavailable')
     const { setting } = await ensureCreditAccount(userId, now, tx)
-    if (input.productId !== wechatTestProduct.id && !isFormalMembership(setting.formalMembershipAt, now)) throw unavailable()
+    if (!isWechatTestProduct(input.productId) && !isFormalMembership(setting.formalMembershipAt, now)) throw unavailable()
     // Retain all 96 random bits in an easy-to-copy 20-character bill number.
     const id = 'Q' + BigInt('0x' + randomBytes(12).toString('hex')).toString(36).toUpperCase().padStart(19, '0')
     const order = await tx.membershipOrder.create({ data: { ...quoted, id, userId, productId: input.productId,
@@ -407,7 +415,7 @@ export async function authorizeMembershipOrder(userId: string, id: string, expec
   const order = await ownedOrder(prisma, userId, id)
   assertProductEnabled(ready, order.productId)
   assertPayable(order, expectedExpiresAt, new Date())
-  return { url: wechatAuthorization(userId, id, order.productId === wechatTestProduct.id) }
+  return { url: wechatAuthorization(userId, id, isWechatTestProduct(order.productId)) }
 }
 
 type PaymentAdmission = { payment: Payment } | { receipt: VerifiedTrade } | {
@@ -426,7 +434,10 @@ export async function payMembershipOrder(userId: string, id: string, input: PayO
   const admitted = await orderTransaction<PaymentAdmission>(userId, async tx => {
     const order = await ownedOrder(tx, userId, id)
     assertProductEnabled(ready, order.productId)
-    const testPayment = order.productId === wechatTestProduct.id
+    const testPayment = isWechatTestProduct(order.productId)
+    if (order.productId === wechatJsapiTestProduct.id && input.mode !== 'jsapi') {
+      throw new DataAccessError(409, 'WECHAT_JSAPI_REQUIRED', '请在手机微信内打开订单并付款。')
+    }
     await assertNoOngoingMembershipRefund(tx, userId)
     const now = new Date()
     assertPayable(order, input.expectedExpiresAt, now)

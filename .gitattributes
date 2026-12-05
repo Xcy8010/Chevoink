@@ -25,3 +25,4 @@ prisma/migrations/20261204090000_formal_membership/migration.sql text eol=lf
 prisma/migrations/20261204100000_membership_cycle_activation/migration.sql text eol=lf
 prisma/migrations/20261205100000_membership_orders/migration.sql text eol=lf
 prisma/migrations/20261205110000_membership_refunds/migration.sql text eol=lf
+prisma/migrations/20261205120000_membership_jsapi_pilot/migration.sql text eol=lf
