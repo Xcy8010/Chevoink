@@ -63,7 +63,7 @@ export function usePurchase(owner: string | undefined, productId?: Exclude<PlanI
   const product = productId && (isPlan(productId) ? plans[productId] : packs[productId])
   const enabled = orders.data?.enabled === true
   async function buy() {
-    if (!owner || !productId || busy || !enabled) return
+    if (!owner || !productId || busy) return
     setBusy(true)
     setError('')
     try {
