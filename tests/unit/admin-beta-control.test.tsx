@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 const mocks = vi.hoisted(() => ({ credits: vi.fn(), captcha: vi.fn(), pause: vi.fn(), reset: vi.fn() }))
-vi.mock('../../src/features/admin/api', () => ({ getAdminCreditsManagement: mocks.credits, getAdminCaptcha: mocks.captcha,
+vi.mock('../../src/features/admin/api', () => ({ getAdminCreditsManagement: mocks.credits, getAdminCaptcha: mocks.captcha, getAdminMe: vi.fn().mockResolvedValue({ isSuperAdmin: true }),
   resetAdminUserCredits: mocks.reset, resetAllAdminCredits: mocks.reset, resetSelectedAdminCredits: mocks.reset,
   setAdminCreditsPaused: mocks.pause, setAdminUserCreditsPaused: mocks.pause, setSelectedAdminCreditsPaused: mocks.pause }))
 vi.mock('../../src/features/admin/components/AdminAnalytics', () => ({ default: () => null }))
