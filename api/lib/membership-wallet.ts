@@ -122,7 +122,7 @@ export async function resetMembershipWindow(
     const endsAt = window.cycleStartedAt ? window.endsAt : membershipWindowEndsAt(startedAt, window.plan)
     if (endsAt > startedAt) await tx.membershipWindow.create({ data: {
       userId: account.userId, plan: window.plan, startedAt, cycleStartedAt: window.cycleStartedAt,
-      endsAt, allowanceMilli: window.allowanceMilli,
+      endsAt, allowanceMilli: Math.min(window.allowanceMilli, membershipAllowanceMilli[window.plan]),
     } })
   }
   return window

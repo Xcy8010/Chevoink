@@ -12,7 +12,7 @@ export const adminNavigation = [
     { to: '/admin/users', label: '用户管理', keywords: '角色 身份 测试员 资格 权益 封禁' },
     { to: '/admin/email', label: '定向邮件', keywords: '邮件 模板 选人 抽样 投递 回执' },
     { to: '/admin/orders', label: '订单管理', keywords: '付款 微信 账单 交易 退款申请 审核' },
-    { to: '/admin/credits', label: 'Credits 权益', keywords: '账户 额度 全局政策 暂停 重置 奖励 赠送 扣减 覆盖' },
+    { to: '/admin/credits', label: 'Credits 权益', keywords: '账户 额度 套餐 升级 降级 全局政策 暂停 重置 奖励 赠送 扣减 覆盖' },
   ] },
   { label: '创作运营', items: [
     { to: '/admin/creation-records', label: '创作运行', keywords: '任务 运行 工具 导入 统计' },

@@ -1258,9 +1258,16 @@ export async function refundCreditCharge(userId: string, originalIdempotencyKey:
         // Old-window refunds go to bonus; never decrement an already-reset daily counter.
         const currentWindowDailyRefund = formalWindow ? Math.min(formalWindow.usedMilli, dailyRefund)
           : originalBelongsToCurrentWindow ? Math.min(account.dailyUsedMilli, dailyRefund) : 0
-        if (formalWindow && currentWindowDailyRefund > 0) await tx.membershipWindow.update({
-          where: { id: formalWindow.id }, data: { usedMilli: { decrement: currentWindowDailyRefund } },
-        })
+        if (formalWindow && currentWindowDailyRefund > 0) {
+          const usedMilli = formalWindow.usedMilli - currentWindowDailyRefund
+          const planAllowance = membershipAllowanceMilli[formalWindow.plan]
+          // A carried-over downgrade can store an exhausted ceiling above the
+          // plan allowance. Refunds must never make that excess spendable.
+          await tx.membershipWindow.update({
+            where: { id: formalWindow.id },
+            data: { usedMilli, ...(formalWindow.allowanceMilli > planAllowance ? { allowanceMilli: Math.max(usedMilli, planAllowance) } : {}) },
+          })
+        }
         const packRefund = Math.max(0, -original.packDeltaMilli)
         const bonusRefund = Math.max(0, -original.bonusDeltaMilli) + (dailyRefund - currentWindowDailyRefund)
         validateBillingInput(() => assertCreditInteger(account.bonusBalanceMilli + bonusRefund))

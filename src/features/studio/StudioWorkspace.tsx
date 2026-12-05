@@ -12,7 +12,7 @@ import { shouldRetainAgentTaskWindow } from './lib/agent-session'
 import { chapterRecoveryKey, storeChapterEdits } from './lib/chapter-recovery'
 import ChapterDraftChoice from './components/ChapterDraftChoice'
 import { useShellStore } from '@/store/useShellStore'
-import { BookOpen, BookOpenText, Brain, Bug, FileText, Flag, FolderDown, ImagePlus, Lightbulb, LogOut, MessageSquareText, Network, PanelRightOpen, PenLine, Settings2, Settings, Trash2, Upload, Wrench } from 'lucide-react'
+import { BookOpen, BookOpenText, Brain, Bug, FileText, Flag, FolderDown, ImagePlus, Lightbulb, LogOut, MessageSquareText, Network, PanelRightOpen, PenLine, Settings, Trash2, Upload, Wrench } from 'lucide-react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAppNavigationType } from '@/app/navigation-type'
 import { protectWritingTask, readWorkspaceVisit, rememberWorkspaceVisit, type StudioSurface, type WorkspaceVisit } from './lib/workspace-history'
@@ -43,6 +43,7 @@ import PlanSettingsPanel from './components/PlanSettingsPanel'
 import CreatePlanDialog from './components/CreatePlanDialog'
 import { StudioSkeleton } from '@/components/ui/Skeleton'
 import ConfirmDialog from './components/ConfirmDialog'
+import NovelDeleteConfirmDialog from './components/NovelDeleteConfirmDialog'
 import CoverPanel from './components/CoverPanel'
 import ExportDialog from './components/ExportDialog'
 import StudioPaneSkeleton from './components/StudioPaneSkeleton'
@@ -497,6 +498,9 @@ export default function StudioWorkspace() {
     onConfirm: () => void | Promise<void>
   } | null>(null)
   const [workspaceDialogBusy, setWorkspaceDialogBusy] = useState(false)
+  const [deleteNovelTarget, setDeleteNovelTarget] = useState<{ owner: typeof workspaceOwnerRef.current; title: string } | null>(null)
+  const deletingNovel = useRef(false)
+  const visibleDeleteNovel = deleteNovelTarget?.owner === workspaceOwnerRef.current ? deleteNovelTarget : null
   const [publishDialogOpen, setPublishDialogOpen] = useState(false)
   const [missingPublishFields, setMissingPublishFields] = useState<NovelPublishField[]>([])
   const [createNovelDialogOpen, setCreateNovelDialogOpen] = useState(false)
@@ -524,6 +528,9 @@ export default function StudioWorkspace() {
   useEffect(() => subscribePlatformLifecycle({
     onBack: () => {
       if (missingPublishFields.length) setMissingPublishFields([])
+      else if (visibleDeleteNovel) {
+        if (!deletingNovel.current) setDeleteNovelTarget(null)
+      }
       else if (workspaceDialog) setWorkspaceDialog(null)
       else if (activeChangeSetId) setActiveChangeSetId(null)
       else if (mobileMoreOpen) setMobileMoreOpen(false)
@@ -537,7 +544,7 @@ export default function StudioWorkspace() {
       void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId] })
       refreshWorkspaceNavigation()
     },
-  }), [activeChangeSetId, activeNovelId, localToolPanel, studioSurface, missingPublishFields, mobileBackView, mobileMoreOpen, mobileView, navigate, queryClient, refreshWorkspaceNavigation, workspaceDialog])
+  }), [activeChangeSetId, activeNovelId, localToolPanel, studioSurface, missingPublishFields, mobileBackView, mobileMoreOpen, mobileView, navigate, queryClient, refreshWorkspaceNavigation, visibleDeleteNovel, workspaceDialog])
 
   useEffect(() => {
     if (!coverGenerationBusy) {
@@ -2510,13 +2517,12 @@ export default function StudioWorkspace() {
   })
 
   const deleteNovelMutation = useMutation({
-    mutationFn: async () => {
-      await deleteNovelWorkspace(activeNovelId)
+    mutationFn: async (owner: typeof workspaceOwnerRef.current) => {
+      await deleteNovelWorkspace(owner.novelId)
     },
-    onSuccess: async () => {
-      const deletedNovelId = activeNovelId
-      setWorkspaceDialog(null)
-      setNovelMessage('作品已删除。')
+    onSuccess: async (_data, owner) => {
+      const deletedNovelId = owner.novelId
+      setDeleteNovelTarget(target => target?.owner === owner ? null : target)
       if (typeof window !== 'undefined') {
         const lastNovelId = window.localStorage.getItem(STUDIO_LAST_NOVEL_STORAGE_KEY)
         if (lastNovelId === deletedNovelId) {
@@ -2546,14 +2552,15 @@ export default function StudioWorkspace() {
       queryClient.removeQueries({ queryKey: ['novel-detail', deletedNovelId] })
       queryClient.removeQueries({ queryKey: ['reader', deletedNovelId] })
 
-      navigate('/studio', { replace: true })
+      if (workspaceOwnerRef.current.novelId === deletedNovelId) navigate('/studio', { replace: true })
+      toast.success('作品已删除。')
       await queryClient.invalidateQueries({ queryKey: ['studio', 'my-novels'] })
       await queryClient.invalidateQueries({ queryKey: ['community', 'me'] })
     },
     onError: (error: Error) => {
-      setNovelSaveState('error')
-      setNovelMessage(error.message)
+      toast.error(error.message)
     },
+    onSettled: () => { deletingNovel.current = false },
   })
 
   useEffect(() => {
@@ -2786,26 +2793,17 @@ export default function StudioWorkspace() {
       return
     }
 
-    if (!novelForm) {
+    if (!novelForm || currentNovel?.id !== activeNovelId) {
       return
     }
 
-    if (novelForm.status === 'published') {
+    if (currentNovel.status === 'published' || novelForm.status === 'published') {
       // 不把入口置灰：允许点击并用 toast 说清该去哪里下架，比一个不可点的按钮更易理解
       toast.error('已发布作品不能直接删除，请先去「作品设置」将作品下架，之后再执行删除。')
       return
     }
 
-    setWorkspaceDialog({
-      title: '确认删除作品',
-      description: '仅草稿或已下架作品允许删除。删除后，这部作品的章节、Agent 记录与封面素材都会一起移除，且无法恢复。确定要删除吗？',
-      confirmLabel: '确定删除',
-      cancelLabel: '取消',
-      tone: 'danger',
-      onConfirm: async () => {
-        await deleteNovelMutation.mutateAsync()
-      },
-    })
+    setDeleteNovelTarget({ owner: workspaceOwnerRef.current, title: novelTitle })
   }
 
   function promptConfirmPendingChapterReview(actionLabel: string) {
@@ -4620,6 +4618,8 @@ export default function StudioWorkspace() {
                   onOpenCover={() => setMobileView('cover')}
                   onCoverFile={handleOpenCoverCropDialog}
                   onSave={handleSaveNovel}
+                  onRequestDelete={handleRequestDeleteNovel}
+                  deleting={deleteNovelMutation.isPending}
                   onClose={() => setMobileView('assistant')}
                 />
               </div>
@@ -4680,7 +4680,7 @@ export default function StudioWorkspace() {
                   { key: 'assistant', sectionLabel: '导航', label: '工作台', icon: MessageSquareText, action: () => { setMobileView('assistant'); selectWorkspacePerspective('work') } },
                   { key: 'editor', label: '写作', icon: PenLine, action: () => { setMobileView('editor'); selectWorkspacePerspective('ide') } },
                   { key: 'chapters', label: '卷章', icon: BookOpenText, action: () => { setMobileView('chapters'); selectWorkspacePerspective('ide') } },
-                  { key: 'meta', sectionLabel: '本作品', label: novelTitleMissing ? '去命名作品' : '作品设置', icon: Settings2, action: () => setMobileView('meta') },
+                  { key: 'meta', sectionLabel: '本作品', label: novelTitleMissing ? '去命名作品' : '作品设置', icon: BookOpen, action: () => setMobileView('meta') },
                   { key: 'cover', label: '封面工坊', icon: ImagePlus, action: () => setMobileView('cover') },
                   ...(featureFlags.memory2
                     ? [{ key: 'memory', label: '关系网', icon: Network, action: () => { if (allowInspectorTab('memory')) setMobileView('memory') } }]
@@ -4719,9 +4719,9 @@ export default function StudioWorkspace() {
           <StudioCommandBar
             key={activeNovelId}
             switchingWork={switchingWork}
-            surfaceOpen={Boolean(studioSurface || workspaceDialog)}
-            onDismissTransient={workspaceDialog ? () => setWorkspaceDialog(null) : undefined}
-            historyBlocked={workspaceDialogBusy}
+            surfaceOpen={Boolean(studioSurface || workspaceDialog || visibleDeleteNovel)}
+            onDismissTransient={visibleDeleteNovel ? () => setDeleteNovelTarget(null) : workspaceDialog ? () => setWorkspaceDialog(null) : undefined}
+            historyBlocked={workspaceDialogBusy || deleteNovelMutation.isPending}
             workspaceControls={workspacePerspective === 'ide'}
             workspaceSidebarOpen={workspacePerspective === 'ide' ? ideTreeOpen : workspaceSidebarOpen}
             onWorkspaceSidebarToggle={() => workspacePerspective === 'ide' ? setIdeTreeOpen((value) => !value) : setWorkspaceSidebarOpen((value) => !value)}
@@ -5041,6 +5041,8 @@ export default function StudioWorkspace() {
                 onOpenCover={() => openStudioSurface({ kind: 'cover' })}
                 onCoverFile={handleOpenCoverCropDialog}
                 onSave={handleSaveNovel}
+                onRequestDelete={handleRequestDeleteNovel}
+                deleting={deleteNovelMutation.isPending}
                 onClose={closeToolPanel}
               />
             </div>
@@ -5077,6 +5079,14 @@ export default function StudioWorkspace() {
           onClose={() => setPlanSettingsPlanId(null)}
         />
       ) : null}</StudioPresence>
+      <NovelDeleteConfirmDialog novelTitle={visibleDeleteNovel?.title ?? null} busy={deleteNovelMutation.isPending}
+        onCancel={() => { if (!deleteNovelMutation.isPending) setDeleteNovelTarget(null) }}
+        onConfirm={() => {
+          if (visibleDeleteNovel && visibleDeleteNovel.owner === workspaceOwnerRef.current && !deletingNovel.current) {
+            deletingNovel.current = true
+            deleteNovelMutation.mutate(visibleDeleteNovel.owner)
+          }
+        }} />
       <ConfirmDialog
         open={Boolean(workspaceDialog)}
         title={workspaceDialog?.title ?? ''}

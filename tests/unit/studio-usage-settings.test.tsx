@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { CreditAccountSummary, CreditActivityPayload } from '../../shared/contracts/credits'
 import { fetchCreditSummary, fetchCreditUsage, fetchUsageAnalytics } from '@/features/account/credits-api'
@@ -109,7 +109,7 @@ it('searches grouped settings and loads 7/30 day breakdowns without reading a Cr
   expect(fetchCreditUsage).not.toHaveBeenCalled()
 })
 
-it('keeps errors distinct from empty data and avoids an invented Free reset before first use', async () => {
+it('keeps errors distinct from empty data and shows the Free cycle length before first use', async () => {
   vi.mocked(fetchCreditSummary).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
     ...account, plan: 'free', planLabel: 'Free', formalMembership: {
       ...account.formalMembership!, awaitingFirstUse: true, resetsAt: null, periodStartedAt: null, subscriptionEndsAt: null, remainingPercent: 100,
@@ -121,13 +121,25 @@ it('keeps errors distinct from empty data and avoids an invented Free reset befo
   expect(screen.queryByRole('region', { name: '套餐限额' })).toBeNull()
   fireEvent.click(within(error).getByRole('button', { name: '重试' }))
   const limits = await screen.findByRole('region', { name: '套餐限额' })
-  expect(limits.textContent).toContain('首次使用时开启')
-  expect(limits.textContent).not.toMatch(/重置|NaN/)
+  expect(within(limits).getByText('30天后重置')).toBeTruthy()
+  expect(limits.querySelector('time')).toBeNull()
   expect(within(limits).getByRole('meter', { name: '每月限额剩余' }).getAttribute('aria-valuenow')).toBe('100')
   fireEvent.click(screen.getByRole('button', { name: '分析' }))
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', '无法更新用量分析重试')
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByText('此期间暂无 Token 用量')).toBeTruthy()
+})
+
+it.each(['plus', 'pro69', 'pro149', 'pro299', 'ultra'] as const)('shows the %s cycle length before first use and the real timestamp after it starts', async plan => {
+  vi.mocked(fetchCreditSummary).mockResolvedValueOnce({ ...account, plan, formalMembership: {
+    ...account.formalMembership!, awaitingFirstUse: true, resetsAt: null, periodStartedAt: null,
+  } })
+  openSettings('usage')
+  const limits = await screen.findByRole('region', { name: '套餐限额' })
+  expect(within(limits).getByText('7天后重置')).toBeTruthy()
+  expect(limits.querySelector('time')).toBeNull()
+  client.setQueryData(['credits', 'summary'], { ...account, plan })
+  await waitFor(() => expect(limits.querySelector('time')?.dateTime).toBe(account.formalMembership?.resetsAt))
 })
 
 it('renders compact Token profile statistics and daily activity without historical wallet amounts', async () => {

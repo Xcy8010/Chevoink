@@ -3,10 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
-const mocks = vi.hoisted(() => ({ credits: vi.fn(), reset: vi.fn(), pause: vi.fn(), batch: vi.fn(), captcha: vi.fn() }))
+const mocks = vi.hoisted(() => ({ credits: vi.fn(), reset: vi.fn(), pause: vi.fn(), batch: vi.fn(), captcha: vi.fn(), me: vi.fn(), changePlan: vi.fn() }))
 vi.mock('../../src/features/admin/api', () => ({ getAdminCreditsManagement: mocks.credits, resetAdminUserCredits: mocks.reset,
   setAdminUserCreditsPaused: mocks.pause, resetSelectedAdminCredits: mocks.batch, setSelectedAdminCreditsPaused: mocks.batch,
-  resetAllAdminCredits: vi.fn(), setAdminCreditsPaused: vi.fn(), getAdminCaptcha: mocks.captcha }))
+  resetAllAdminCredits: vi.fn(), setAdminCreditsPaused: vi.fn(), getAdminCaptcha: mocks.captcha, getAdminMe: mocks.me,
+  adjustAdminUserPlan: mocks.changePlan }))
 vi.mock('../../src/features/admin/components/AdminAnalytics', () => ({ default: () => null }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 import AdminCreditsManagementPage from '../../src/features/admin/pages/AdminCreditsManagementPage'
@@ -21,6 +22,7 @@ beforeEach(() => {
   mocks.credits.mockImplementation(async (search?: string) => ({ summary, pagination:{page:1,pageSize:20,total:search==='missing'?0:search?1:2,hasMore:false},users: search === 'missing' ? [] : search ? [target] : [first, target] }))
   mocks.captcha.mockResolvedValue({ captchaId: 'synthetic-captcha', imageBase64: 'data:image/png;base64,AA==', expiresInSeconds: 120 })
   mocks.reset.mockResolvedValue({ stoppedRuns: 0 }); mocks.pause.mockResolvedValue({ users: 1, stoppedRuns: 0 }); mocks.batch.mockResolvedValue({ users: 1, stoppedRuns: 0 })
+  mocks.me.mockResolvedValue({ id: 'preview-admin', isSuperAdmin: true })
 })
 afterEach(cleanup)
 function mount() {
@@ -31,6 +33,27 @@ function search(value: string) {
   fireEvent.change(screen.getByRole('searchbox', { name: '搜索用户' }), { target: { value } })
   fireEvent.click(screen.getByRole('button', { name: '搜索', exact: true }))
 }
+
+it('binds a plan change to the selected account and its reviewed cycle', async () => {
+  const current = { plan: 'pro149', subscriptionEndsAt: '2027-01-05T10:00:00.000Z', revision: 4 }
+  mocks.credits.mockResolvedValue({ summary: { ...summary, formalMembershipEnabled: true },
+    pagination: { page: 1, pageSize: 20, total: 2 }, users: [first, { ...target, planLabel: 'Pro 149', planAdjustment: current }] })
+  mocks.changePlan.mockResolvedValue({ plan: 'plus', revision: 5, subscriptionEndsAt: '2027-01-10T10:00:00.000Z', resetsAt: null })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '调整套餐', exact: true }))
+  const dialog = screen.getByRole('dialog', { name: '调整套餐', exact: true })
+  expect(dialog.textContent).toContain('目标作者 · Pro 149')
+  expect(within(dialog).getByRole('radio', { name: '保留当前周期' })).toHaveProperty('checked', true)
+  fireEvent.change(within(dialog).getByRole('combobox', { name: '目标套餐' }), { target: { value: 'plus' } })
+  fireEvent.click(within(dialog).getByRole('radio', { name: '重开时间周期' }))
+  fireEvent.change(within(dialog).getByRole('textbox', { name: '调整原因' }), { target: { value: '线下核对完成' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: '验证并确认' }))
+  expect(mocks.changePlan).not.toHaveBeenCalled()
+  await confirm('CHANGE_PLAN')
+  await waitFor(() => expect(mocks.changePlan).toHaveBeenCalledExactlyOnceWith(target.user.id, expect.objectContaining({
+    plan: 'plus', cycle: 'restart', current, reason: '线下核对完成', requestKey: expect.any(String), confirmation: 'CHANGE_PLAN',
+  })))
+})
 async function confirm(word: string) {
   await screen.findByAltText('人机验证码')
   fireEvent.change(screen.getByPlaceholderText('输入图中字符'), { target: { value: 'abcd' } })

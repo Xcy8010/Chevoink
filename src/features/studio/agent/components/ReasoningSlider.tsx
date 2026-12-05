@@ -18,10 +18,10 @@ function subscribeMotionPreference(listener: () => void) {
   return () => media?.removeEventListener('change', listener)
 }
 
-/** Compact visuals with a full 44px touch target; shared by desktop and mobile. */
-export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onChange }: {
+/** Shared interaction and effects. Touch changes only the hit area and scroll gesture. */
+export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onChange, touch = false }: {
   efforts: ModelReasoningEffort[]; value: ModelReasoningEffort; modelLabel: string
-  defaultValue?: ModelReasoningEffort; onChange: (value: ModelReasoningEffort) => void
+  defaultValue?: ModelReasoningEffort; touch?: boolean; onChange: (value: ModelReasoningEffort) => void
 }) {
   const index = Math.max(0, efforts.indexOf(value))
   const last = Math.max(0, efforts.length - 1)
@@ -87,7 +87,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     setThumbHovered(false)
   }
 
-  return <div className="reasoning-control" data-maximum={isMaximum || undefined}>
+  return <div className="reasoning-control" data-touch={touch || undefined} data-maximum={isMaximum || undefined}>
     <div className="flex min-h-5 items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
       <span>推理强度</span><span className="reasoning-level ml-auto">{labels[visibleValue]}</span>
       {defaultValue && efforts.includes(defaultValue) ? <button type="button" aria-label="恢复默认推理强度" title="恢复默认推理强度" onClick={() => onChange(defaultValue)} disabled={value === defaultValue} className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-muted)] disabled:opacity-30"><RotateCcw className="h-4 w-4" /></button> : null}

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import MetaPanel from '@/features/studio/components/MetaPanel'
+import NovelDeleteConfirmDialog from '@/features/studio/components/NovelDeleteConfirmDialog'
 import type { NovelFormState } from '@/features/studio/types'
 
 afterEach(cleanup)
@@ -24,6 +25,35 @@ const actions = {
   onRequestVisibilityAction: vi.fn(),
   onRequestStatusAction: vi.fn(),
 }
+
+it.each([false, true])('opens the typed delete confirmation beside Save (mobile=%s)', mobile => {
+  const onConfirm = vi.fn()
+  function Settings() {
+    const [confirm, setConfirm] = useState(false)
+    return <>
+      <MetaPanel {...actions} novelForm={form} message="" saving={false} mobile={mobile} onRequestDelete={() => setConfirm(true)} />
+      <NovelDeleteConfirmDialog novelTitle={confirm ? form.title : null} busy={false}
+        onCancel={() => setConfirm(false)} onConfirm={onConfirm} />
+    </>
+  }
+  render(<Settings />)
+  const remove = screen.getByRole('button', { name: '删除作品' })
+  expect(remove.nextElementSibling).toBe(screen.getByRole('button', { name: '保存作品设置' }))
+  remove.focus()
+  fireEvent.click(remove)
+  const confirmation = screen.getByRole('textbox', { name: '输入确定删除以确认' })
+  const confirm = within(screen.getByRole('dialog', { name: '删除作品' })).getByRole('button', { name: '删除作品' })
+  expect(confirmation).toBe(document.activeElement)
+  expect(confirm).toHaveProperty('disabled', true)
+  fireEvent.click(confirm)
+  expect(onConfirm).not.toHaveBeenCalled()
+  fireEvent.change(confirmation, { target: { value: '确定删除' } })
+  fireEvent.keyDown(confirmation, { key: 'Enter' })
+  expect(onConfirm).toHaveBeenCalledOnce()
+  fireEvent.keyDown(confirmation, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: '删除作品' })).toBeNull()
+  expect(document.activeElement).toBe(remove)
+})
 
 it('shows the applied cover and hands a replacement file to the existing crop flow', () => {
   const onCoverFile = vi.fn()

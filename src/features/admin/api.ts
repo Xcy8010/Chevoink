@@ -42,6 +42,7 @@ import type {
   FeedbackKind,
   FeedbackStatus,
 } from '../../../shared/contracts/index.js'
+import type { AdminMembershipPlanChange, AdminMembershipPlanChangeResult } from '../../../shared/contracts/admin-membership-plan.js'
 import { requestJson } from '@/app/api-client'
 
 function buildQueryString(params: Record<string, string | number | undefined>): string {
@@ -130,6 +131,10 @@ export function getAdminCreditsManagement(search?: string, paging: { plan?:strin
 
 export function adjustAdminUserBonusCredits(userId: string, payload: import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentInput & { captchaId: string; captchaAnswer: string; confirmation: string }): Promise<import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentResult> {
   return requestJson(`/api/admin/credits/users/${encodeURIComponent(userId)}/adjust-bonus`, { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function adjustAdminUserPlan(userId: string, payload: AdminMembershipPlanChange & { captchaId: string; captchaAnswer: string; confirmation: string }): Promise<AdminMembershipPlanChangeResult> {
+  return requestJson(`/api/admin/credits/users/${encodeURIComponent(userId)}/adjust-plan`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
 export function resetAdminUserCredits(userId: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string; mode?: 'regular' | 'limited' }): Promise<{ stoppedRuns: number }> {

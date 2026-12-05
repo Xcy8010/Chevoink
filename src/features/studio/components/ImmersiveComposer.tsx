@@ -456,7 +456,7 @@ export default function ImmersiveComposer({
                 aria-label="作品设置"
                 className="h-10 w-10 border border-[var(--border-subtle)] px-0"
               >
-                <Settings2 className="h-4 w-4" />
+                <BookOpen aria-hidden="true" className="h-4 w-4" />
               </Button>
             ) : null}
             {onPublishNovel ? (

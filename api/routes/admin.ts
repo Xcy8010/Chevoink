@@ -17,6 +17,8 @@ import { itemizedTokenPriceSchema } from '../lib/billing/token-price.js'
 import { z } from 'zod'
 import { adminCreditAdjustmentSchema } from '../../shared/contracts/admin-credit-adjustment.js'
 import { adjustAdminBonusCredits } from '../lib/admin-credit-adjustment.js'
+import { adminMembershipPlanChangeSchema } from '../../shared/contracts/admin-membership-plan.js'
+import { changeAdminMembershipPlan } from '../lib/admin-membership-plan.js'
 import { webToolProtocolSchema } from '../../shared/contracts/web-tool.js'
 import { adminModelKindSchema } from '../../shared/contracts/admin-model-lifecycle.js'
 import { getAdminModelLifecyclePreview, archiveAdminModel, restoreAdminModel } from '../lib/admin-model-lifecycle.js'
@@ -88,7 +90,7 @@ import { parseBody } from '../lib/parse-body.js'
 import { normalizePhoneNumber } from '../lib/phone.js'
 import { DataAccessError, prisma } from '../lib/prisma.js'
 import { sendRouteError } from '../lib/route-error.js'
-import { notifyConfigurationChange } from '../lib/live-configuration.js'
+import { notifyConfigurationChange, notifyCreditResetCommitted } from '../lib/live-configuration.js'
 import { sendAuthSmsCode, verifyAuthSmsCode } from '../lib/sms-service.js'
 import {
   addAgentEvalSample,
@@ -1148,6 +1150,26 @@ router.post('/credits/users/:userId/adjust-bonus', async (req: Request, res: Res
     const userId = parseBody(z.string().trim().min(1).max(64), req.params.userId, '用户编号无效。')
     verifyAuthCaptchaChallenge(body.captchaId, body.captchaAnswer)
     res.status(200).json(buildSuccess(requestId, await adjustAdminBonusCredits(admin.id, userId, body, getRequestIp(req))))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.post('/credits/users/:userId/adjust-plan', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const admin = await requireAdmin(req)
+    requireSuperAdmin(admin)
+    const body = parseBody(adminMembershipPlanChangeSchema.extend({
+      captchaId: z.string().trim().min(1).max(64),
+      captchaAnswer: z.string().trim().min(1).max(16),
+      confirmation: z.literal('CHANGE_PLAN'),
+    }), req.body, '请选择套餐、周期处理方式，填写原因并完成确认。')
+    const userId = parseBody(z.string().trim().min(1).max(64), req.params.userId, '用户编号无效。')
+    verifyAuthCaptchaChallenge(body.captchaId, body.captchaAnswer)
+    const result = await changeAdminMembershipPlan(admin.id, userId, body, getRequestIp(req))
+    notifyCreditResetCommitted([userId])
+    res.status(200).json(buildSuccess(requestId, result))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }

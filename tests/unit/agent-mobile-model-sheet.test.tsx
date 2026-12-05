@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { AgentMobileModelSheet } from '../../src/features/studio/agent/components/AgentMobileModelSheet'
@@ -40,6 +40,37 @@ it('exposes selected model/effort and real callbacks with a single modal surface
   expect(view.onReasoning).toHaveBeenCalledWith('low')
   fireEvent.click(screen.getByRole('button', { name: '完成' }))
   expect(view.onClose).toHaveBeenCalledOnce()
+})
+
+it('uses the desktop effects and drag behavior, committing once at release and dropping a cancelled gesture', async () => {
+  const view = setup()
+  const slider = screen.getByRole('slider', { name: '调整当前模型推理强度' })
+  const track = slider.parentElement!
+  const thumb = track.querySelector('.reasoning-thumb')!
+  vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 100, width: 200 }))
+  vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 273, width: 28 }))
+  Object.defineProperty(slider, 'setPointerCapture', { value: vi.fn() })
+  const touch = (type: string, clientX: number) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, clientX })
+    Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'touch' } })
+    fireEvent(slider, event)
+  }
+  expect(track.querySelectorAll('.reasoning-max-particle')).toHaveLength(14)
+  expect(track.querySelector('canvas')).toBeTruthy()
+  touch('pointerdown', 287)
+  touch('pointermove', 183)
+  await waitFor(() => expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(0.402, 3))
+  expect(screen.getByText('低', { exact: true })).toBeTruthy()
+  expect(view.onReasoning).not.toHaveBeenCalled()
+  touch('pointercancel', 183)
+  expect(screen.getByText('高', { exact: true })).toBeTruthy()
+  expect(track.querySelector('.reasoning-max-burst')).toBeTruthy()
+  expect(view.onReasoning).not.toHaveBeenCalled()
+  touch('pointerdown', 287)
+  touch('pointermove', 113)
+  touch('pointerup', 113)
+  touch('lostpointercapture', 113)
+  expect(view.onReasoning).toHaveBeenCalledExactlyOnceWith('low')
 })
 
 it('locks background scrolling and restores it and focus when closed', () => {

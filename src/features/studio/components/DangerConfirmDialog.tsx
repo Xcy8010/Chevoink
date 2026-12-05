@@ -1,10 +1,22 @@
 import { StudioPresence } from './StudioPresence'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 
 import Button from '@/components/ui/Button'
 import TextInput from '@/components/ui/TextInput'
+import { useDialogFocusTrap } from './use-dialog-focus-trap'
+
+function DangerConfirmSurface({ titleId, onClose, children }: { titleId: string; onClose: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null)
+  useDialogFocusTrap({ panel, open: true, onClose })
+  useLayoutEffect(() => { panel.current?.querySelector('input')?.focus({ preventScroll: true }) }, [])
+
+  return <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
+    data-studio-motion-panel className="w-full max-w-md rounded-[28px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 shadow-[0_24px_64px_rgba(15,23,42,0.18)]">
+    {children}
+  </div>
+}
 
 /**
  * 高危操作确认弹窗：删除作品这类不可撤销动作专用。
@@ -45,23 +57,12 @@ export default function DangerConfirmDialog({
   onCancel,
 }: DangerConfirmDialogProps) {
   const [value, setValue] = useState('')
+  const titleId = useId()
 
   // 每次打开都清空输入，避免上一次的残留让作者一点就删
   useEffect(() => {
     if (open) setValue('')
   }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onCancel()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onCancel])
 
   if (typeof document === 'undefined') return null
 
@@ -71,7 +72,7 @@ export default function DangerConfirmDialog({
   return createPortal(
     <StudioPresence kind="dialog">{open && (
     <div className="studio-workspace fixed inset-0 z-[200] flex items-center justify-center bg-[rgba(15,23,42,0.32)] px-4 py-8 backdrop-blur-[2px]">
-      <div data-studio-motion-panel className="w-full max-w-md rounded-[28px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 shadow-[0_24px_64px_rgba(15,23,42,0.18)]">
+      <DangerConfirmSurface titleId={titleId} onClose={() => { if (!busy) onCancel() }}>
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <span
@@ -84,11 +85,11 @@ export default function DangerConfirmDialog({
               <AlertTriangle className="h-5 w-5" />
             </span>
             <div className="min-w-0 space-y-2">
-              <h3 className="text-base font-semibold text-[var(--text-primary)]">{title}</h3>
+              <h3 id={titleId} className="text-base font-semibold text-[var(--text-primary)]">{title}</h3>
               <p className="break-words text-sm leading-7 text-[var(--text-secondary)]">{description}</p>
             </div>
           </div>
-          <Button onClick={onCancel} variant="ghost" size="sm" className="h-9 w-9 shrink-0 px-0" aria-label="关闭确认弹窗">
+          <Button onClick={onCancel} disabled={busy} variant="ghost" size="sm" className="h-9 w-9 shrink-0 px-0" aria-label="关闭确认弹窗">
             <X className="h-4 w-4" />
           </Button>
         </div>
@@ -114,7 +115,6 @@ export default function DangerConfirmDialog({
               )}
             </p>
             <TextInput
-              autoFocus
               value={value}
               onChange={(event) => setValue(event.target.value)}
               onKeyDown={(event) => {
@@ -143,7 +143,7 @@ export default function DangerConfirmDialog({
             {busy ? '处理中…' : confirmLabel}
           </Button>
         </div>
-      </div>
+      </DangerConfirmSurface>
     </div>
     )}</StudioPresence>,
     document.body,

@@ -85,6 +85,11 @@
   .reasoning-track { inset-block: 10px; }
 }
 
+.reasoning-control[data-touch] { width: min(100%, 16rem); margin-inline: auto; }
+.reasoning-control[data-touch] .reasoning-range { height: 52px; }
+.reasoning-control[data-touch] .reasoning-track { inset-block: 12px; }
+.reasoning-control[data-touch] .reasoning-range input { touch-action: pan-y; }
+
 .reasoning-max-effects {
   position: absolute;
   inset: 0;

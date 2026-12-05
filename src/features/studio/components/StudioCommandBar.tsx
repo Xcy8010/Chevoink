@@ -2,7 +2,7 @@ import { openSitePage } from '@/lib/site-tab'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, BookOpenText, Bug, ChevronRight, ExternalLink, FilePlus2, FileText, Flag, FolderDown, FolderPlus, ImagePlus, Lightbulb, NotebookPen, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings2, Trash2, Upload } from 'lucide-react'
+import { BookOpen, BookOpenText, Bug, ChevronRight, ExternalLink, FilePlus2, FileText, Flag, FolderDown, FolderPlus, ImagePlus, Lightbulb, NotebookPen, PanelLeftClose, PanelLeftOpen, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
@@ -126,7 +126,7 @@ export default function StudioCommandBar(props: Props) {
           <button type="button" className={item} onClick={() => { closeMenu(); props.onCreateChapter?.() }}><FilePlus2 className="h-3.5 w-3.5" />新建章</button>
           <button type="button" className={item} onClick={() => { closeMenu(); props.onCreatePlan?.() }}><NotebookPen className="h-3.5 w-3.5" />新建计划</button>
           <div className="mx-2 my-1 border-t border-[var(--border-subtle)]" />
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onOpenMeta() }}><Settings2 className="h-3.5 w-3.5" />作品设置</button>
+          <button type="button" className={item} onClick={() => { closeMenu(); props.onOpenMeta() }}><BookOpen className="h-3.5 w-3.5" aria-hidden="true" />作品设置</button>
           {(['chapter', 'plan'] as const).map(kind => {
             const Icon = kind === 'chapter' ? FileText : NotebookPen
             return <button key={kind} type="button" aria-controls={picker === kind ? pickerId : undefined} aria-expanded={picker === kind}

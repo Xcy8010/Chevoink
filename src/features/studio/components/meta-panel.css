@@ -90,7 +90,7 @@
     text-align: end;
   }
 
-  .studio-meta-dialog-content .studio-meta-footer-actions button {
+  .studio-meta-dialog-content .studio-meta-save-actions {
     grid-area: 1 / 3;
   }
 }

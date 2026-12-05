@@ -43,7 +43,7 @@ function Balance({ account }: { account: CreditAccountSummary }) {
         <div className="membership-usage-card">
           <div className="membership-usage-limit-label"><h3>{quota.label}</h3></div>
           <div className="membership-usage-row">
-            <span>{quota.startsOnUse ? account.plan === 'free' ? '首次使用时开启' : '首次扣用套餐额度后显示重置时间' : quota.resetLabel ? <><time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</> : null}</span>
+            <span>{quota.startsOnUse ? account.plan === 'free' ? '30天后重置' : '7天后重置' : quota.resetLabel ? <><time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</> : null}</span>
             <strong>{quota.percent === null ? '未开通' : '剩余 ' + quota.percent + '%'}</strong>
           </div>
           {quota.percent !== null && <div role="meter" aria-label={quota.label + '剩余'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={quota.percent} className="membership-usage-meter"><span style={{ width: (quota.fraction ?? 0) * 100 + '%' }} /></div>}

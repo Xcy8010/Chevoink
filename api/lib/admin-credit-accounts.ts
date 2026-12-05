@@ -5,7 +5,7 @@ import type { AdminCreditsManagementPayload } from '../../shared/contracts/index
 import { creditTransaction, lockCreditPolicy } from './credit-policy.js'
 import { getCreditWindow } from './credits.js'
 
-type AccountRow = { id: string; nickname: string; avatarUrl: string | null; dailyAllowanceMilli: number; dailyUsedMilli: number; bonusBalanceMilli: number; packBalanceMilli: number; resetsAt: Date | null; suspended: boolean; membershipPlan: PlanId; subscriptionEndsAt: Date | null; createdAt: Date }
+type AccountRow = { id: string; nickname: string; avatarUrl: string | null; dailyAllowanceMilli: number; dailyUsedMilli: number; bonusBalanceMilli: number; packBalanceMilli: number; resetsAt: Date | null; suspended: boolean; membershipPlan: PlanId; membershipRevision: number; subscriptionEndsAt: Date | null; createdAt: Date }
 type Totals = { users: bigint; dailyAllowance: bigint; dailyUsed: bigint; bonusBalance: bigint; exhaustedUsers: bigint }
 
 /** Bounded, read-only projection of the same daily-window policy used on admission.
@@ -29,7 +29,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
       WHEN 'pro149' THEN ${membershipAllowanceMilli.pro149} WHEN 'pro299' THEN ${membershipAllowanceMilli.pro299}
       WHEN 'ultra' THEN ${membershipAllowanceMilli.ultra} ELSE ${membershipAllowanceMilli.free} END`
     const allowance = formal ? Prisma.sql`CASE WHEN a.free_daily_withheld AND (${activePlan}) = 'free' THEN 0
-      ELSE COALESCE(w.allowance_milli, ${planBudget}) END`
+      ELSE LEAST(w.allowance_milli, ${planBudget}) END`
       : Prisma.sql`CASE WHEN a.free_daily_withheld THEN 0 WHEN ${expired} THEN ${setting.dailyAllowanceMilli} ELSE a.daily_allowance_milli END`
     const used = formal ? Prisma.sql`COALESCE(w.used_milli, 0)` : Prisma.sql`CASE WHEN ${expired} THEN 0 ELSE a.daily_used_milli END`
     const resetsAt = formal ? Prisma.sql`CASE WHEN w.cycle_started_at IS NOT NULL THEN w.ends_at END`
@@ -43,7 +43,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
     ) w ON true` : Prisma.empty
     const projection = Prisma.sql`WITH effective AS (
       SELECT u.id, u.nickname, u.avatar_url, u.email, u.phone, u.created_at,
-        (${activePlan}) AS membership_plan, (${activeEnd}) AS subscription_ends_at,
+        (${activePlan}) AS membership_plan, (${activeEnd}) AS subscription_ends_at, COALESCE(a.membership_revision, 0) AS membership_revision,
         (${allowance})::integer AS allowance, (${used})::integer AS used,
         COALESCE(a.bonus_balance_milli, 0) AS bonus, CASE WHEN ${formal} THEN COALESCE(a.pack_balance_milli, 0) ELSE 0 END AS packs, ${resetsAt} AS resets_at,
         CASE WHEN a.user_id IS NULL THEN ${setting.globallyPaused} ELSE a.suspended_at IS NOT NULL END AS suspended
@@ -63,7 +63,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
     const [matching] = await tx.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`${projection} SELECT count(*)::bigint AS count FROM effective ${where}`)
     const currentPage = Math.min(page, Math.max(1,Math.ceil(Number(matching.count)/pageSize)))
     const rows = await tx.$queryRaw<AccountRow[]>(Prisma.sql`${projection}
-      SELECT id,nickname,avatar_url AS "avatarUrl",allowance AS "dailyAllowanceMilli",used AS "dailyUsedMilli",bonus AS "bonusBalanceMilli",packs AS "packBalanceMilli",resets_at AS "resetsAt",suspended, membership_plan AS "membershipPlan", subscription_ends_at AS "subscriptionEndsAt", created_at AS "createdAt"
+      SELECT id,nickname,avatar_url AS "avatarUrl",allowance AS "dailyAllowanceMilli",used AS "dailyUsedMilli",bonus AS "bonusBalanceMilli",packs AS "packBalanceMilli",resets_at AS "resetsAt",suspended, membership_plan AS "membershipPlan", subscription_ends_at AS "subscriptionEndsAt", membership_revision AS "membershipRevision", created_at AS "createdAt"
       FROM effective ${where} ORDER BY used DESC,id ASC OFFSET ${(currentPage-1)*pageSize} LIMIT ${pageSize}`)
     return {
       snapshotAt: now.toISOString(), summaryScope: 'global', pagination: { page: currentPage, pageSize, total: Number(matching.count), hasMore: currentPage*pageSize<Number(matching.count), totalPages: Math.max(1,Math.ceil(Number(matching.count)/pageSize)) },
@@ -74,6 +74,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
         const remaining = Math.max(0,row.dailyAllowanceMilli-row.dailyUsedMilli)
         return { user: { id: row.id,nickname: row.nickname,avatarUrl: row.avatarUrl },planLabel: formal ? membershipLabel(row.membershipPlan) : setting.publicBetaEnabled ? '公测版' : '免费版',
           membership: presentMembershipTag(row, row.createdAt, setting.formalMembershipAt, now),
+          ...(formal ? { planAdjustment: { plan: row.membershipPlan, subscriptionEndsAt: row.subscriptionEndsAt?.toISOString() ?? null, revision: row.membershipRevision } } : {}),
           dailyAllowance: row.dailyAllowanceMilli/1000,dailyUsed: row.dailyUsedMilli/1000,dailyRemaining: remaining/1000,bonusBalance: row.bonusBalanceMilli/1000,
           totalRemaining: (remaining+Math.max(0,row.bonusBalanceMilli)+row.packBalanceMilli)/1000,usedPercent: row.dailyAllowanceMilli>0?Math.min(100,Math.round(row.dailyUsedMilli/row.dailyAllowanceMilli*1000)/10):100,
           resetsAt: row.resetsAt?.toISOString() ?? null,suspended: row.suspended }

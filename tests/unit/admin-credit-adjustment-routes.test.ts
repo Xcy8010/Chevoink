@@ -3,10 +3,11 @@ import express from 'express'
 import request from 'supertest'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { DataAccessError } from '../../api/lib/prisma.js'
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), captcha: vi.fn(), adjust: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), captcha: vi.fn(), adjust: vi.fn(), changePlan: vi.fn() }))
 vi.mock('../../api/lib/admin-auth.js', async original => ({ ...await original<object>(), requireAdmin: mocks.auth }))
 vi.mock('../../api/lib/auth-captcha.js', async original => ({ ...await original<object>(), verifyAuthCaptchaChallenge: mocks.captcha }))
 vi.mock('../../api/lib/admin-credit-adjustment.js', () => ({ adjustAdminBonusCredits: mocks.adjust }))
+vi.mock('../../api/lib/admin-membership-plan.js', () => ({ changeAdminMembershipPlan: mocks.changePlan }))
 import router from '../../api/routes/admin.js'
 const app = express().use(express.json()).use('/api/admin', router)
 const payload = () => ({ mode: 'add', amountMilli: 1000, expectedBonusBalanceMilli: 0, reason: ' 客服补偿 ', requestKey: randomUUID(), captchaId: 'test-captcha', captchaAnswer: 'abcd', confirmation: 'ADJUST_CREDITS' })
@@ -31,4 +32,23 @@ it('verifies captcha then forwards validated reward adjustment without separate 
   mocks.adjust.mockClear()
   expect((await request(app).post('/api/admin/credits/users/user/adjust-bonus').send(payload())).status).toBe(400)
   expect(mocks.adjust).not.toHaveBeenCalled()
+})
+
+it('requires a super admin, an exact plan snapshot, confirmation and captcha before changing a plan', async () => {
+  const path = '/api/admin/credits/users/sample-user/adjust-plan'
+  const body = { plan: 'pro149', cycle: 'keep', current: { plan: 'plus', subscriptionEndsAt: '2027-01-05T10:00:00.000Z', revision: 2 },
+    reason: ' 核实后调整 ', requestKey: randomUUID(), captchaId: 'test-captcha', captchaAnswer: 'abcd', confirmation: 'CHANGE_PLAN' }
+  mocks.auth.mockResolvedValueOnce({ id: 'admin', isSuperAdmin: false })
+  expect((await request(app).post(path).send(body)).status).toBe(403)
+  for (const invalid of [{ cycle: 'other' }, { confirmation: 'RESET_USER' }, { current: { plan: 'plus', revision: 2 } }, { otherUserId: 'different' }]) {
+    expect((await request(app).post(path).send({ ...body, ...invalid })).status).toBe(400)
+  }
+  expect(mocks.captcha).not.toHaveBeenCalled()
+  expect(mocks.changePlan).not.toHaveBeenCalled()
+  mocks.captcha.mockImplementationOnce(() => { throw new DataAccessError(400, 'CAPTCHA_INVALID', '验证码错误') })
+  expect((await request(app).post(path).send(body)).status).toBe(400)
+  expect(mocks.changePlan).not.toHaveBeenCalled()
+  mocks.changePlan.mockResolvedValueOnce({ plan: 'pro149', revision: 3, subscriptionEndsAt: body.current.subscriptionEndsAt, resetsAt: null })
+  expect((await request(app).post(path).send(body)).status).toBe(200)
+  expect(mocks.changePlan).toHaveBeenCalledExactlyOnceWith('admin', 'sample-user', { ...body, reason: '核实后调整' }, expect.anything())
 })

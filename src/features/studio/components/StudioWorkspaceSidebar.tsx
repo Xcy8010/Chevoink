@@ -1,9 +1,9 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Archive, BookOpenText, ChevronRight, Clock3, Copy, Flag, FolderDown,
+  Archive, BookOpen, BookOpenText, ChevronRight, Clock3, Copy, Flag, FolderDown,
   GitBranch, ListFilter, LoaderCircle, MoreHorizontal, PencilLine, Pin, PinOff, Plus, RotateCcw,
-  Search, Settings2, Trash2, Upload,
+  Search, Trash2, Upload,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -22,6 +22,7 @@ import { selectAgentActivityRunActive, selectAgentGoalView } from '../agent/goal
 import { formatTaskRelativeTime } from '../lib/relative-time'
 import type { AgentTaskSidebarItem } from './AgentTaskSidebar'
 import DangerConfirmDialog from './DangerConfirmDialog'
+import NovelDeleteConfirmDialog from './NovelDeleteConfirmDialog'
 
 type Props = {
   open: boolean
@@ -762,11 +763,10 @@ export default function StudioWorkspaceSidebar(props: Props) {
   const publishLabel = props.currentNovelStatus === 'published' ? '更新发布' : '发布'
   const novelCompleted = props.currentNovelStatus === 'completed'
   const taskCardNovel = taskCard ? novels.find((item) => item.id === taskCard.task.novelId) : undefined
-  const dangerCopy = danger ? danger.kind === 'deleteNovel'
-    ? { title: '删除作品', description: `将永久删除《${danger.title}》。作品下的卷、章节正文、计划与全部任务对话都会一并清除，且无法恢复。`, bullets: ['章节正文与历史版本会一起删除', '该作品下的全部任务与对话记录会被清除', '已发布的作品需要先下架才能删除'], confirmLabel: '删除作品', requiredText: '确定删除', tone: 'danger' as const }
-    : danger.kind === 'deleteTask'
-      ? { title: '删除任务', description: `将删除任务「${danger.title}」及其全部对话记录，已写入作品的正文不受影响。`, bullets: ['任务里的对话、工具调用与产物记录会被清除', '任务已写入章节的正文保留在作品中'], confirmLabel: '删除任务', requiredText: undefined, tone: 'danger' as const }
-      : { title: '创建任务分支', description: `将复制一份「${danger.title}」的副本（标题带角标区分），完整带上现有对话上下文，在分支里接着聊不会影响原任务。`, bullets: ['原任务的对话与已写入内容保持不变', '分支里的新对话不会回流到原任务'], confirmLabel: '创建分支', requiredText: undefined, tone: 'default' as const }
+  const dangerCopy = danger && danger.kind !== 'deleteNovel'
+    ? danger.kind === 'deleteTask'
+      ? { title: '删除任务', description: `将删除任务「${danger.title}」及其全部对话记录，已写入作品的正文不受影响。`, bullets: ['任务里的对话、工具调用与产物记录会被清除', '任务已写入章节的正文保留在作品中'], confirmLabel: '删除任务', tone: 'danger' as const }
+      : { title: '创建任务分支', description: `将复制一份「${danger.title}」的副本（标题带角标区分），完整带上现有对话上下文，在分支里接着聊不会影响原任务。`, bullets: ['原任务的对话与已写入内容保持不变', '分支里的新对话不会回流到原任务'], confirmLabel: '创建分支', tone: 'default' as const }
     : null
 
   const archiveCopy = archiveTarget ? archiveTarget.kind === 'novel'
@@ -812,7 +812,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
         }}><Copy aria-hidden="true" className="h-3.5 w-3.5" />{COPY_TASK_ID_LABEL}</button>
         <button type="button" disabled={busy || context.temporary} onClick={() => { const target = { kind: 'forkTask' as const, id: context.id, title: context.title }; setContext(null); setDanger(target) }} className={menuItem} title={context.temporary ? '新对话还没有可复制的上下文' : '复制成同名分支任务'}><GitBranch className="h-3.5 w-3.5" />创建分支</button>
       </> : null}
-      {context.kind === 'novel' && context.id === props.currentNovelId ? <><div className={menuDivider} />{props.onOpenNovelMeta ? <button type="button" onClick={() => { setContext(null); props.onOpenNovelMeta?.() }} className={menuItem}><Settings2 className="h-3.5 w-3.5" />作品设置</button> : null}{props.onPublishNovel ? <button type="button" onClick={() => { setContext(null); props.onPublishNovel?.() }} className={menuItem}><Upload className="h-3.5 w-3.5" />{publishLabel}</button> : null}{props.onToggleNovelCompletion && props.currentNovelStatus ? <button type="button" onClick={() => { setContext(null); props.onToggleNovelCompletion?.() }} className={menuItem}>{novelCompleted ? <RotateCcw className="h-3.5 w-3.5" /> : <Flag className="h-3.5 w-3.5" />}{novelCompleted ? '继续连载' : '完结作品'}</button> : null}<button type="button" onClick={() => { contextTriggerRef.current?.focus(); setContext(null); props.onImportNovel() }} className={cn(menuItem, 'min-h-11')}><Upload className="h-3.5 w-3.5" />一键导入</button>{props.onExportNovel ? <button type="button" onClick={() => { setContext(null); props.onExportNovel?.() }} className={menuItem}><FolderDown className="h-3.5 w-3.5" />一键导出</button> : null}</> : null}
+      {context.kind === 'novel' && context.id === props.currentNovelId ? <><div className={menuDivider} />{props.onOpenNovelMeta ? <button type="button" onClick={() => { setContext(null); props.onOpenNovelMeta?.() }} className={menuItem}><BookOpen className="h-3.5 w-3.5" aria-hidden="true" />作品设置</button> : null}{props.onPublishNovel ? <button type="button" onClick={() => { setContext(null); props.onPublishNovel?.() }} className={menuItem}><Upload className="h-3.5 w-3.5" />{publishLabel}</button> : null}{props.onToggleNovelCompletion && props.currentNovelStatus ? <button type="button" onClick={() => { setContext(null); props.onToggleNovelCompletion?.() }} className={menuItem}>{novelCompleted ? <RotateCcw className="h-3.5 w-3.5" /> : <Flag className="h-3.5 w-3.5" />}{novelCompleted ? '继续连载' : '完结作品'}</button> : null}<button type="button" onClick={() => { contextTriggerRef.current?.focus(); setContext(null); props.onImportNovel() }} className={cn(menuItem, 'min-h-11')}><Upload className="h-3.5 w-3.5" />一键导入</button>{props.onExportNovel ? <button type="button" onClick={() => { setContext(null); props.onExportNovel?.() }} className={menuItem}><FolderDown className="h-3.5 w-3.5" />一键导出</button> : null}</> : null}
       <div className={menuDivider} />
       <button type="button" disabled={busy || ('temporary' in context && context.temporary)} onClick={() => requestArchive(context)} className={cn(menuItem, 'text-amber-700')}><Archive className="h-3.5 w-3.5" />归档</button>
       {context.kind === 'novel'
@@ -831,7 +831,8 @@ export default function StudioWorkspaceSidebar(props: Props) {
       <p className="mt-2.5 border-t border-[var(--border-subtle)] pt-2 text-[10px] leading-4 text-[var(--text-tertiary)]">右键可复制任务 ID、创建分支或删除任务</p>
     </div> : null}</StudioPresence>
 
-    <DangerConfirmDialog open={Boolean(dangerCopy)} title={dangerCopy?.title ?? ''} description={dangerCopy?.description ?? ''} bullets={dangerCopy?.bullets} requiredText={dangerCopy?.requiredText} confirmLabel={dangerCopy?.confirmLabel} tone={dangerCopy?.tone} busy={busy} onConfirm={() => void runDangerAction()} onCancel={() => setDanger(null)} />
+    <NovelDeleteConfirmDialog novelTitle={danger?.kind === 'deleteNovel' ? danger.title : null} busy={busy} onConfirm={() => void runDangerAction()} onCancel={() => setDanger(null)} />
+    <DangerConfirmDialog open={Boolean(dangerCopy)} title={dangerCopy?.title ?? ''} description={dangerCopy?.description ?? ''} bullets={dangerCopy?.bullets} confirmLabel={dangerCopy?.confirmLabel} tone={dangerCopy?.tone} busy={busy} onConfirm={() => void runDangerAction()} onCancel={() => setDanger(null)} />
     <DangerConfirmDialog open={Boolean(archiveCopy)} title={archiveCopy?.title ?? ''} description={archiveCopy?.description ?? ''} bullets={archiveCopy?.bullets} confirmLabel={archiveCopy?.confirmLabel} tone="default" busy={busy} onConfirm={() => void runArchive()} onCancel={() => setArchiveTarget(null)} />
     <StudioPresence kind="dialog">{rename ? <div className="fixed inset-0 z-[195] flex items-center justify-center bg-black/25 p-4" onMouseDown={() => setRename(null)}><form data-studio-motion-panel onSubmit={(event) => { event.preventDefault(); void commitRename() }} onMouseDown={(event) => event.stopPropagation()} className="w-full max-w-md rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-5 shadow-2xl"><h2 className="text-sm font-semibold">重命名{rename.kind === 'novel' ? '作品' : '任务'}</h2><input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} maxLength={160} className="mt-4 h-10 w-full rounded-[9px] border border-[var(--border-subtle)] bg-transparent px-3 text-sm outline-none focus:border-[var(--border-strong)]" /><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setRename(null)} className="h-9 rounded-[9px] px-3 text-xs hover:bg-[var(--surface-muted)]">取消</button><button type="submit" disabled={busy || !renameValue.trim()} className="h-9 rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] disabled:opacity-45">保存</button></div></form></div> : null}</StudioPresence>
   </>

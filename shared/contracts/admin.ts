@@ -435,6 +435,7 @@ export type AdminCreditsManagementPayload = {
     user: AdminBriefUser
     planLabel: string
     membership?: AdminMembershipTag
+    planAdjustment?: import('./admin-membership-plan.js').AdminMembershipPlanVersion
     dailyAllowance: number
     dailyUsed: number
     dailyRemaining: number

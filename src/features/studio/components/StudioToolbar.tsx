@@ -1,6 +1,6 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useEffect, useRef, useState } from 'react'
-import { BookOpenText, FileText, FolderDown, ImagePlus, MoreHorizontal, Save, Settings2, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react'
+import { BookOpen, BookOpenText, FileText, FolderDown, ImagePlus, MoreHorizontal, Save, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import Button from '@/components/ui/Button'
@@ -204,7 +204,7 @@ export default function StudioToolbar({
                       onOpenMeta()
                     }}
                   >
-                    <Settings2 className="h-4 w-4 text-[var(--text-secondary)]" />
+                    <BookOpen aria-hidden="true" className="h-4 w-4 text-[var(--text-secondary)]" />
                     作品设置
                   </button>
                   {detailPreviewHref ? (

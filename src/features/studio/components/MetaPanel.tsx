@@ -25,6 +25,8 @@ type MetaPanelProps = {
   onCoverFile?: (file: File) => void
   onOpenCover?: () => void
   onSave: () => void
+  onRequestDelete?: () => void
+  deleting?: boolean
   onClose: () => void
 }
 
@@ -44,6 +46,8 @@ export default function MetaPanel({
   onCoverFile,
   onOpenCover,
   onSave,
+  onRequestDelete,
+  deleting = false,
   onClose,
 }: MetaPanelProps) {
   const titleId = useId()
@@ -224,9 +228,13 @@ export default function MetaPanel({
               查看作品页<ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
             </Link>
           ) : null}
-          <Button variant="primary" onClick={onSave} disabled={saving} className="ml-auto rounded-lg">
-            {saving ? '保存中…' : '保存作品设置'}
-          </Button>
+          <div className="studio-meta-save-actions ml-auto flex flex-wrap justify-end gap-2">
+            {onRequestDelete ? <Button variant="ghost" onClick={onRequestDelete} disabled={saving || deleting}
+              className="rounded-lg whitespace-nowrap !text-[var(--color-error)]">删除作品</Button> : null}
+            <Button variant="primary" onClick={onSave} disabled={saving || deleting} className="rounded-lg whitespace-nowrap">
+              {saving ? '保存中…' : '保存作品设置'}
+            </Button>
+          </div>
         </div>
       </footer>
     </section>

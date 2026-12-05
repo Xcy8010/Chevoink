@@ -81,7 +81,8 @@ export function AgentMobileModelSheet(props: Props) {
           {props.customModels.some(model => model.enabled) && <p className="px-3 pb-2 pt-4 text-xs text-[var(--text-tertiary)]">自定义模型</p>}
           {props.customModels.filter(model => model.enabled).map(model => row(model.id, model.displayName, props.modelTier === 'custom' && props.customModelId === model.id, '自有密钥', () => props.onCustom(model.id)))}
           <section className="mt-3 border-t border-[var(--border-subtle)] px-3 pt-4">
-            <ReasoningSlider efforts={props.activeReasoningEfforts} value={props.activeReasoningEffort} modelLabel={props.activeModelLabel} onChange={props.onReasoning} />
+            <ReasoningSlider touch key={props.modelTier === 'custom' ? props.customModelId : props.modelTier}
+              efforts={props.activeReasoningEfforts} value={props.activeReasoningEffort} modelLabel={props.activeModelLabel} onChange={props.onReasoning} />
           </section>
           <button type="button" onClick={props.onSettings} className="mt-3 min-h-11 w-full px-3 text-left text-sm text-[var(--text-secondary)]">配置自定义模型</button>
         </div>
