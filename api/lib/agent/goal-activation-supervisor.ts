@@ -13,11 +13,11 @@ import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
 import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
 
-async function hasDurableCompletionReceipt(tx: GoalTx, rootId: string, runId: string) {
+export async function readDurableGoalCompletionReceipt(tx: GoalTx, rootId: string, runId: string) {
   const event = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: rootId, runId, type: 'execution.completion.decided' }, orderBy: { sequence: 'desc' } })
   const decision = z.object({ version: z.literal(1), kind: z.literal('completed'), reviewOperationId: z.string(), resultHash: z.string(),
     sourceRevision: z.number().int().nonnegative(), sourceHash: z.string(), revision: z.number().int().positive(), snapshotHash: z.string() }).strict().safeParse(event?.payload)
-  if (!event || !decision.success) return false
+  if (!event || !decision.success) return null
   const receipt = await tx.agentEffectReceipt.findUnique({ where: { operationId: decision.data.reviewOperationId }, include: { operation: true } })
   const proof = z.object({ version: z.literal(1), sourceRevision: z.number(), sourceHash: z.string(), candidateHash: z.string(),
     evidenceHash: z.string(), evidence: z.object({ blockers: z.array(z.never()) }).passthrough() }).safeParse(receipt?.result)
@@ -29,14 +29,18 @@ async function hasDurableCompletionReceipt(tx: GoalTx, rootId: string, runId: st
     && proof.data.sourceRevision === decision.data.sourceRevision && proof.data.sourceHash === decision.data.sourceHash
     && runtimeJson(proof.data.evidence).hash === proof.data.evidenceHash
     && proof.data.candidateHash === runtimeJson({ content: candidate.content, reasoning: candidate.reasoning ?? null }).hash
-  return Boolean(receipt && (validProof || receipt.operation.action === 'completion_review' && reviewed.success)
+  if (!(receipt && (validProof || receipt.operation.action === 'completion_review' && reviewed.success)
     && receipt.operation.taskRootId === rootId && receipt.operation.status === 'succeeded'
     && event.operationId === receipt.operationId && event.eventKey === `decision:${receipt.operationId}`
     && runtimeJson(receipt.result).hash === decision.data.resultHash && receipt.resultHash === decision.data.resultHash
     && receipt.operation.inputSnapshot && runtimeJson(receipt.operation.inputSnapshot).hash === receipt.operation.inputHash
     && decision.data.revision === decision.data.sourceRevision + 1 && before.snapshotHash === decision.data.sourceHash
     && frame.snapshotHash === decision.data.snapshotHash && frame.state.phase === 'completed'
-    && runtimeJson(frame.state.messages).hash === runtimeJson(before.state.messages).hash)
+    && runtimeJson(frame.state.messages).hash === runtimeJson(before.state.messages).hash)) return null
+  const canContinue = Boolean(validProof && candidate?.role === 'assistant' && !candidate.localCompletion
+    && proof.success && proof.data.evidence.terminalReason === undefined && proof.data.evidence.limitedWritingDelivery === undefined
+    && receipt.runId === runId && receipt.operation.originRunId === runId && frame.originRunId === runId)
+  return { event, frame, canContinue }
 }
 
 /** Only source receipts may account for ordinary work. No charge, provider call,
@@ -166,7 +170,7 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   // Late receipts settle paused/cancelled goals without reviving their source.
   if (goal.status !== 'active') return true
   if (latest.status === 'completed' && durableState && durableState.frame.state.phase !== 'completed') return true
-  const completed = latest.status === 'completed' && (!latest.taskRootId || await hasDurableCompletionReceipt(tx, latest.taskRootId, latest.id))
+  const completed = latest.status === 'completed' && (!latest.taskRootId || await readDurableGoalCompletionReceipt(tx, latest.taskRootId, latest.id))
   if (hasAuthorEnded(latest.usage)) {
     await changeGoal(tx, goal, { status: 'cancelled', phase: 'idle', nextEligibleAt: null, activeSince: null, reasonCode: 'AUTHOR_CANCELLED', finishedAt: now }, 'cancelled')
     return true

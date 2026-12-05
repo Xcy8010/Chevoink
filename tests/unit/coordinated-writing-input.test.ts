@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { taskSpecSchema } from '../../shared/contracts/task-spec-contracts.js'
-import { coordinatedWritingInputSchema, coordinatedWritingManifest, issueWritingCoordination, isDeferredWritingRequest } from '../../api/lib/agent/coordinated-writing-input.js'
+import { coordinatedWritingInputSchema, coordinatedWritingManifest, issueWritingCoordination, isDeferredWritingRequest, waitsForAuthorWritingConfirmation } from '../../api/lib/agent/coordinated-writing-input.js'
 import { frozenWritingScopeHash } from '../../api/lib/agent/writing-contract.js'
 
 const original = (prompt = '完整改写本章，并完成连续性与质量检查。') => {
@@ -70,6 +70,17 @@ describe('original writer decisions and service manifest', () => {
     })
   it('does not promote conditional instructions quoted in source text into author control', () => {
     expect(isDeferredWritingRequest('修改第四章正文，保留原句“等我确认后再写”。')).toBe(false)
+  })
+  it.each([
+    ['等我确认后再写', true],
+    ['先给出本章计划，等我确认后再写', true],
+    ['先给我修改方案，等我同意再写第四章', true],
+    ['立即修改第一章正文。等我确认后再写第二章。', false],
+    ['等我确认后再写第二章并立即修改第一章正文。', false],
+    ['请立即修改第一章正文，保留原句“等我确认后再写”。', false],
+    ['先给大纲，然后直接写第四章。', false],
+  ] as const)('recognizes confirmed waiting without overriding immediate work: %s', (prompt, expected) => {
+    expect(waitsForAuthorWritingConfirmation(prompt)).toBe(expected)
   })
   it('keeps a saved draft distinct from a requested completion', () => {
     expect(coordinatedWritingManifest(original(), 'chapter_write', 'chapter', { draftComplete: false })).toMatchObject({ steps: [{ step: 'body' }] })

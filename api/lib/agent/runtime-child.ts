@@ -10,6 +10,8 @@ import { assertAdmittedModelVersion } from '../model-lifecycle.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { env } from '../../config/env.js'
 import { COMPATIBILITY_TOKEN_LIMIT } from './execution-control.js'
+import { assertParentDeviceSession } from './runtime-device-lease.js'
+import { isDeviceExecutionPlacement } from './execution-placement.js'
 
 export const MAIN_RUN_FILTER = { incomingChildGrant: { isNot: { kind: 'inline' } } } satisfies Prisma.AgentRunWhereInput
 export const CHILD_ACTIONS = ['subagent_run', 'subagent_delegate', 'task_spawn', 'task_send'] as const
@@ -153,6 +155,7 @@ export async function assertChildParentFence(tx: RuntimeTx, runId: string, expec
     || held.epoch !== grant.generation || !held.ownerId || !held.claimId || !held.expiresAt || held.expiresAt <= await databaseNow(tx)) {
     return runtimeError('RUNTIME_PARENT_LEASE_LOST', '父任务已暂停、终止或失去所有权，子任务不能继续执行。')
   }
+  if (isDeviceExecutionPlacement(root)) await assertParentDeviceSession(tx, childRun.userId, held.ownerId, held.expiresAt)
   const fence = { grantId: grant.id, runId: run.id, taskRootId: root.id, ownerId: held.ownerId, claimId: held.claimId, epoch: held.epoch }
   if (expected && (expected.grantId !== fence.grantId || expected.runId !== fence.runId || expected.taskRootId !== fence.taskRootId
     || expected.ownerId !== fence.ownerId || expected.claimId !== fence.claimId || expected.epoch !== fence.epoch)) {
@@ -410,6 +413,7 @@ export async function admitChildExecutionInTransaction(tx: RuntimeTx, parent: Ru
   const policy = createTaskBudgetPolicy()
   await tx.agentTaskRoot.create({ data: { id: childRootId, userId: run.userId, sessionId: session.id, novelId: run.novelId,
     sourceMessageId: root.sourceMessageId, specSnapshot: specSnapshot.value, requestSnapshot: request.value, inputHash,
+    executionLocation: root.executionLocation, placementProtocolVersion: root.placementProtocolVersion,
     budget: { create: { policy: policy.value, policyHash: policy.hash, tokenLimit: compatibilityTokenLimit } } } })
   await tx.agentRun.create({ data: { id: childRunId, userId: run.userId, sessionId: session.id, novelId: run.novelId, chapterId: run.chapterId,
     mode: configuration.mode === 'build' ? 'act' : configuration.mode, agentType: run.agentType, action: run.action,

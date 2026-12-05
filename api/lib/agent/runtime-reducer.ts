@@ -13,7 +13,7 @@ import { readToolApprovalOutcome } from './runtime-approval.js'
 import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { readObservedBaseline } from './runtime-observed-baseline.js'
 import { formatDurableToolObservation, formatReferencedToolObservation, TOOL_OBSERVATION_INLINE_BYTES } from './runtime-common.js'
-import { executionContextReadTool } from './tools/task-context-tools.js'
+import { executionContextReadForTask } from './tools/task-context-tools.js'
 import { toOpenAIParameters } from './tool-schema.js'
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, isNovelSetupAuthorityFailure, NOVEL_SETUP_BLOCKED_NOTICE, novelSetupNotice, novelSetupRecapSchema } from './novel-initialization.js'
 import { QUESTION_CANCELLED_NOTICE, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
@@ -150,8 +150,10 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
           liveAttachments = liveAttachments.map(item => item.url === source.url ? { ...item, attempted: true, ...(hasContent ? { observed: true } : {}) } : item)
         }
       }
-      const canReadArchive = current.configuration.tools.some(tool => tool.function.name === 'execution_context_read'
-        && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(executionContextReadTool.parameters)))
+      const device = Boolean(lease.device && current.root.executionLocation === 'device' && current.root.placementProtocolVersion === 1)
+      const reader = executionContextReadForTask(device ? taskSpecSchema.parse(current.originalSpec).scope : undefined, device)
+      const canReadArchive = current.configuration.tools.some(tool => tool.function.name === reader.name
+        && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(reader.parameters)))
         && current.configuration.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm)
       appended = { role: 'tool', toolCallId: callId, content: operation.action !== 'execution_context_read' && canReadArchive
         && Buffer.byteLength(output, 'utf8') > TOOL_OBSERVATION_INLINE_BYTES

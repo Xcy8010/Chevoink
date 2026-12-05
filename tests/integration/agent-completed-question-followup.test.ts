@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BOOTSTRAP_NOVEL_SUMMARY } from '../../shared/contracts/novel-publish.js'
 import { prisma } from '../../api/lib/prisma.js'
+import * as appReleases from '../../api/lib/app-releases.js'
 import * as credits from '../../api/lib/credits.js'
 import * as durableRollout from '../../api/lib/agent/fresh-durable-rollout.js'
 import { readSessionPendingQuestion, resolveLoopRunQuestion } from '../../api/lib/agent/run-service.js'
@@ -14,6 +15,7 @@ import { askUserTool } from '../../api/lib/agent/tools/interact-tools.js'
 import { novelCreateTool } from '../../api/lib/agent/tools/novel-tools.js'
 import { toOpenAITools } from '../../api/lib/agent/tools/registry.js'
 import { available, claim, fixture } from '../support/agent-durable-runtime-fixture.js'
+import { DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS } from '../support/durable-test-lifecycle.js'
 import { initializeExecutionState, saveExecutionState } from '../support/native-tool-test-state.js'
 
 vi.mock('../../api/lib/agent/loop.js', () => ({ executeAgentRun: vi.fn(async () => {}) }))
@@ -70,7 +72,7 @@ async function completeNovelSetup(f: Parameters<Parameters<typeof fixture>[0]>[0
 }
 
 describe.runIf(available)('completed durable question followup', () => {
-  it.each(['answer', 'cancel', 'stale prediction', 'legacy-footer', 'historical'] as const)('preserves completion and usage after %s', async scenario => {
+  it.each(['answer', 'answer-compatible', 'cancel', 'stale prediction', 'legacy-footer', 'historical'] as const)('preserves completion and usage after %s', async scenario => {
     await fixture(async f => {
       vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('This fixture must never call a provider') }))
       await completeNovelSetup(f, scenario === 'answer' ? 'missing' : scenario === 'stale prediction' ? 'candidate'
@@ -98,7 +100,8 @@ describe.runIf(available)('completed durable question followup', () => {
       const usageBefore = await prisma.agentProviderUsageReceipt.count({ where: { attempt: { operation: { taskRootId: f.rootId } } } })
       const countRuns = () => prisma.agentRun.count({ where: { sessionId: f.sessionId } })
       const before = await countRuns()
-      const submit = (decision: { answer: string } | { cancelled: true }) => resolveLoopRunQuestion(f.userId, f.runId, callId, decision, requestId)
+      const submit = (decision: { answer: string } | { cancelled: true }, protocol?: 1) =>
+        resolveLoopRunQuestion(f.userId, f.runId, callId, decision, requestId, protocol)
       if (scenario === 'cancel') {
         await expect(submit({ cancelled: true })).resolves.toEqual({ resolved: true })
         await expect(submit({ cancelled: true })).resolves.toEqual({ resolved: true })
@@ -113,13 +116,25 @@ describe.runIf(available)('completed durable question followup', () => {
           thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null,
         })
         const answer = '开始写大纲'
-        const [first, replay] = await Promise.all([submit({ answer }), submit({ answer })])
+        const eligibility = vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+        let first, replay
+        try {
+          if (scenario === 'answer-compatible') {
+            first = await submit({ answer }, 1)
+            replay = await submit({ answer })
+          } else {
+            [first, replay] = await Promise.all([submit({ answer }), submit({ answer })])
+            await expect(submit({ answer }, 1)).resolves.toEqual(first)
+          }
+        } finally { eligibility.mockRestore() }
         expect(first).toEqual({ resolved: true, runId: expect.any(String), messageId: expect.any(String) })
         expect(replay).toEqual(first)
         if (!first.runId) throw new Error('Expected a new continuation run')
-        const target = await prisma.agentRun.findUniqueOrThrow({ where: { id: first.runId } })
+        const target = await prisma.agentRun.findUniqueOrThrow({ where: { id: first.runId }, include: { taskRoot: true } })
         expect(target).toMatchObject({ sessionId: f.sessionId, userId: f.userId, novelId: f.novelId, startRequest: { prompt: answer, predictNextPrompt: true } })
         expect(target.taskRootId).not.toBe(f.rootId)
+        if (scenario === 'answer-compatible') expect(target.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+        else expect(target.taskRoot).toMatchObject({ executionLocation: null, placementProtocolVersion: null })
         await expect(submit({ answer: '先讨论大纲方向' })).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
         expect(await countRuns()).toBe(before + 1)
       }
@@ -129,5 +144,5 @@ describe.runIf(available)('completed durable question followup', () => {
       expect(await prisma.agentProviderUsageReceipt.count({ where: { attempt: { operation: { taskRootId: f.rootId } } } })).toBe(usageBefore)
       expect(await prisma.agentExecutionOutbox.count({ where: { eventKey: `question-followup-decision:${requestId}` } })).toBe(1)
     }, undefined, prompt, { novelInitializationProtocol: 2, agentQuestionProtocol: scenario === 'historical' ? 1 : 2 })
-  })
+  }, DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
 })

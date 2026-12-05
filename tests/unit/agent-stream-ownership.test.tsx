@@ -2,6 +2,7 @@
 import { useRef } from 'react'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { connectionObservation } from '../../src/features/studio/agent/connection-owner'
 import { useAgentStream } from '../../src/features/studio/agent/useAgentStream'
 import { AgentConnectionNotice } from '../../src/features/studio/agent/components/AgentConnectionNotice'
 import * as agentApi from '../../src/features/studio/agent/agentApi'
@@ -445,4 +446,102 @@ it('clears a background batch before cancellation and cannot deliver it into a s
   expect(useAgentStore.getState()).toMatchObject({ runId: 'run-b', lastSeq: 0, messages: [] })
   hook.unmount()
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('applies ordered worker batches and drops callbacks after switching streams', () => {
+  class StreamWorker {
+    static opened: StreamWorker[] = []
+    onmessage: ((event: MessageEvent) => void) | null = null
+    terminate = vi.fn()
+    postMessage = vi.fn()
+    constructor() { StreamWorker.opened.push(this) }
+    send(events: AgentStreamEvent[]) {
+      this.onmessage?.(new MessageEvent('message', { data: { type: 'events', events } }))
+    }
+  }
+  vi.stubGlobal('Worker', StreamWorker)
+  const receive = vi.fn()
+  const hook = renderHook(() => useAgentStream(receive))
+  act(() => hook.result.current.connect('run-a', 2))
+  const old = StreamWorker.opened[0]
+  expect(old.postMessage).toHaveBeenCalledWith(expect.stringContaining('/run-a/stream?since=2'))
+
+  act(() => hook.result.current.connect('run-a'))
+  const worker = StreamWorker.opened[1]
+  expect(old.terminate).toHaveBeenCalledOnce()
+  act(() => old.send([resultEvent(8)]))
+  expect(receive).not.toHaveBeenCalled()
+
+  const delta = (seq: number, text: string): AgentStreamEvent => ({
+    type: 'text.delta', runId: 'run-a', ts: '', messageId: 'message-a', seq, delta: text,
+  })
+  act(() => worker.send([delta(1, '甲'), delta(1, '重复'), delta(2, '乙'), resultEvent(3)]))
+  expect(receive.mock.calls.map(([event]) => event.seq)).toEqual([2, 3])
+  expect(receive.mock.calls[0][0]).toMatchObject({ delta: '甲乙' })
+  expect(useAgentStore.getState().lastSeq).toBe(3)
+  expect(Source.opened).toHaveLength(0)
+})
+
+it('keeps the requested cursor when worker initialization is unsupported', () => {
+  class StreamWorker {
+    static current: StreamWorker
+    onmessage: ((event: MessageEvent) => void) | null = null
+    terminate = vi.fn()
+    postMessage = vi.fn()
+    constructor() { StreamWorker.current = this }
+  }
+  vi.stubGlobal('Worker', StreamWorker)
+  const receive = vi.fn()
+  const hook = renderHook(() => useAgentStream(receive))
+  act(() => hook.result.current.connect('run-a', 2))
+  const worker = StreamWorker.current
+  act(() => worker.onmessage?.(new MessageEvent('message', { data: { type: 'unsupported' } })))
+  expect(worker.terminate).toHaveBeenCalledOnce()
+  expect(Source.opened[0].url).toContain('/run-a/stream?since=2')
+  act(() => Source.opened[0].send(resultEvent(3)))
+  expect(receive).toHaveBeenCalledExactlyOnceWith(resultEvent(3))
+})
+
+it('keeps observing a cloud run after five retries and replays its saved receipt on the same cursor', () => {
+  vi.useFakeTimers()
+  const receive = vi.fn()
+  const stop = vi.spyOn(agentApi, 'stopDisconnectedAgentRun')
+  useAgentStore.setState({ lastSeq: 2 })
+  const first = renderHook(() => useAgentStream(receive))
+  act(() => first.result.current.connect('run-a', 2, undefined, true))
+  first.unmount()
+
+  // A Work / IDE remount keeps the server's observation policy for this run.
+  const remounted = renderHook(() => useAgentStream(receive))
+  act(() => remounted.result.current.connect('run-a', 2))
+  for (let attempt = 1; attempt <= 7; attempt++) act(() => { vi.advanceTimersByTime(10_000) })
+  expect(Source.opened).toHaveLength(9)
+  const latest = Source.opened.at(-1)!
+  expect(latest.url).toContain('/run-a/stream?since=2')
+  expect(remounted.result.current.reconnectStatus).toBe('retrying')
+  expect(remounted.result.current.reconnectAttempt).toBe(5)
+  expect(stop).not.toHaveBeenCalled()
+  act(() => {
+    latest.send(resultEvent(3))
+    latest.send(resultEvent(3))
+  })
+  expect(receive).toHaveBeenCalledExactlyOnceWith(resultEvent(3))
+  expect(remounted.result.current.reconnectingRunId).toBeNull()
+  connectionObservation('run-a', null)
+})
+
+it('delivers deferred tool cleanup after preparation and before the next receipt', () => {
+  const receive = vi.fn()
+  const hook = renderHook(() => useAgentStream(receive))
+  act(() => hook.result.current.connect('run-a'))
+  const common = { runId: 'run-a', messageId: 'message-a', callId: 'write-a', toolName: 'chapter_write', ts: '' }
+  const source = Source.opened[0]
+  act(() => {
+    source.send({ ...common, type: 'tool.delta', seq: 1, argsChars: 40, title: '写入章节' })
+    source.send({ ...common, type: 'tool.deferred', seq: 2, reason: '合成延后', execution: 'not_dispatched' })
+    source.send(resultEvent(3))
+  })
+  expect(receive.mock.calls.map(([event]) => [event.type, event.seq])).toEqual([
+    ['tool.delta', 1], ['tool.deferred', 2], ['tool.result', 3],
+  ])
 })

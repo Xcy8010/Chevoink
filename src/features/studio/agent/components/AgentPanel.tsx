@@ -548,7 +548,7 @@ export function AgentPanel({
         // A continued run keeps its id. Replaying a previous pause would close the new subscription.
         const cursor = Math.max(payload.activeRunReplayAfterSeq ?? 0, lastTerminal.current?.runId === payload.activeRunId ? lastTerminal.current.seq : 0)
         restoreActiveRunHistory(history, payload.activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq)
-        connect(payload.activeRunId, cursor)
+        connect(payload.activeRunId, cursor, undefined, payload.observerIndependent)
       } else {
         now.restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt,
           head.latestRunStatus === 'completed' ? latestId : undefined, payload.pendingNextPromptRunId)
@@ -1220,7 +1220,7 @@ export function AgentPanel({
         if (activeRunId) {
           // Keep saved tools and changes; a legacy live bus may replay only this attempt.
           restoreActiveRunHistory(history, activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq)
-          connect(activeRunId, payload.activeRunReplayAfterSeq ?? 0)
+          connect(activeRunId, payload.activeRunReplayAfterSeq ?? 0, undefined, payload.observerIndependent)
         } else {
           useAgentStore.getState().restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt, undefined, payload.pendingNextPromptRunId)
           useAgentStore.getState().setAuthorEnded(payload.authorEnded ?? null)

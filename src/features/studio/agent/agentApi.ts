@@ -43,6 +43,7 @@ import type {
 } from '../../../../shared/contracts/index.js'
 
 import { rememberStartedConnection } from './connection-owner'
+import { deviceExecutionClientHeaders, wakeDeviceExecution } from './device-execution-client'
 
 /** Agent Loop 新链路 API 客户端（与旧 api.ts 并行，迁移完成后旧链路下线） */
 
@@ -98,7 +99,7 @@ async function requestData<T>(path: string, options?: RequestInit): Promise<T> {
 
 export function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<StartAgentLoopRunResponse> {
   return requestData<StartAgentLoopRunResponse>('/api/agent/runs', {
-    method: 'POST',
+    method: 'POST', headers: deviceExecutionClientHeaders(),
     body: JSON.stringify({ ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }),
   }).then(rememberStartedConnection)
 }
@@ -142,7 +143,7 @@ export function continueAgentLoopRun(runId: string, model?: ContinueAgentLoopRun
   return requestData<StartAgentLoopRunResponse>(`/api/agent/runs/${runId}/continue`, {
     method: 'POST',
     ...(model ? { body: JSON.stringify(model) } : {}),
-  }).then(rememberStartedConnection)
+  }).then(rememberStartedConnection).then(wakeDeviceExecution)
 }
 
 export function resolveAgentApproval(
@@ -159,10 +160,10 @@ export function resolveAgentQuestion(
   runId: string,
   input: ResolveAgentQuestionRequest,
 ): Promise<ResolveAgentQuestionResponse> {
-  return requestData(`/api/agent/runs/${encodeURIComponent(runId)}/questions`, {
-    method: 'POST',
+  return requestData<ResolveAgentQuestionResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/questions`, {
+    method: 'POST', headers: deviceExecutionClientHeaders(),
     body: JSON.stringify(input),
-  })
+  }).then(wakeDeviceExecution)
 }
 
 export function fetchAgentSessionPendingQuestion(sessionId: string, signal?: AbortSignal): Promise<{ question: PendingAgentQuestion | null }> {
@@ -176,7 +177,7 @@ export type AgentAuthorEndedPayload = { fulfilled: boolean; todoItems?: AgentTod
 /** 分支溯源：非空说明本任务是副本，forkedAt 之后的对话属于分支内新增 */
 export type AgentSessionForkInfo = { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null }
 
-type AgentSessionMessagesResponse = { interruption?: import('../../../../shared/agent-interruption').AgentInterruption; historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
+type AgentSessionMessagesResponse = { interruption?: import('../../../../shared/agent-interruption').AgentInterruption; historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
 
 export function fetchAgentSessionMessages(
   sessionId: string,
@@ -205,7 +206,11 @@ export function searchAgentSessions(query: string, signal?: AbortSignal): Promis
 }
 
 export function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<EnqueueAgentResult> {
-  return requestData('/api/agent/queue', { method: 'POST', body: JSON.stringify(input) })
+  const headers = deviceExecutionClientHeaders()
+  const request = headers && input.input.mode === 'build'
+    ? { ...input, input: { ...input.input, agentWritingProtocol: 1 } }
+    : input
+  return requestData('/api/agent/queue', { method: 'POST', headers, body: JSON.stringify(request) })
 }
 export function fetchAgentQueue(sessionId: string, signal?: AbortSignal): Promise<AgentQueueSnapshot> {
   return requestData(`/api/agent/sessions/${sessionId}/queue`, { signal })
@@ -468,14 +473,14 @@ export function fetchAgentGoal(sessionId: string): Promise<AgentGoalSnapshot | n
 
 export function createAgentGoal(sessionId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
   return requestData<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals`, {
-    method: 'POST', body: JSON.stringify(input),
+    method: 'POST', headers: deviceExecutionClientHeaders(), body: JSON.stringify(input),
   })
 }
 
 /** 首次发送目标时由后端原子创建 session 与 goal，避免前端先建空会话。 */
 export function createAgentGoalForNovel(novelId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
   return requestData<AgentGoalSnapshot>('/api/agent/goals', {
-    method: 'POST', body: JSON.stringify({ novelId, ...input }),
+    method: 'POST', headers: deviceExecutionClientHeaders(), body: JSON.stringify({ novelId, ...input }),
   })
 }
 
@@ -488,7 +493,7 @@ export function updateAgentGoal(sessionId: string, goalId: string, input: Update
 export function actOnAgentGoal(sessionId: string, goalId: string, input: ActOnAgentGoalRequest): Promise<AgentGoalSnapshot> {
   return requestData<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals/${encodeURIComponent(goalId)}/actions`, {
     method: 'POST', body: JSON.stringify(input),
-  })
+  }).then(wakeDeviceExecution)
 }
 
 export function fetchAgentGoalDetail(sessionId: string, goalId: string, cursors?: { revision?: number; evidence?: string }): Promise<AgentGoalDetail> {

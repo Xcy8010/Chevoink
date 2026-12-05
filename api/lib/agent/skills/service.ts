@@ -57,50 +57,67 @@ function contentHash(skill: AgentSkill): string {
     .digest('hex')
 }
 
-/** 内置目录是代码资产；同步只做幂等 upsert，版本内容一旦存在不被覆盖。 */
-export async function syncBuiltinSkillCatalog(tx?: Prisma.TransactionClient): Promise<void> {
-  const client = tx ?? prisma
-  const definitionOperations = skillCatalog.map((skill) => client.agentSkillDefinition.upsert({
-    where: { id: skill.id },
-    create: {
-      id: skill.id,
-      ownerUserId: null,
-      name: skill.name,
-      description: skill.description,
-      source: BUILTIN_SOURCE,
-      visibility: 'builtin',
-      license: skill.license,
-      status: skill.status,
-      defaultVersion: skill.version,
-    },
-    update: {
-      name: skill.name,
-      description: skill.description,
-      license: skill.license,
-      status: skill.status,
-      defaultVersion: skill.version,
-    },
-  }))
-  // Fresh admission already owns a transaction/connection. Keep its writes and
-  // rollback there rather than waiting on a nested global pool connection.
-  if (tx) { for (const operation of definitionOperations) await operation }
-  else await prisma.$transaction(definitionOperations)
+const storedBuiltinVersions = [
+  ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...skillCatalog,
+]
+const builtinSkillIds = skillCatalog.map(skill => skill.id)
 
-  const versionOperations = [...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...skillCatalog].map((skill) => client.agentSkillVersion.upsert({
-    where: { skillId_version: { skillId: skill.id, version: skill.version } },
-    create: {
-      skillId: skill.id,
-      version: skill.version,
-      instructions: instructionsFor(skill),
-      manifest: manifestFor(skill),
-      contentHash: contentHash(skill),
-      status: 'active',
-    },
-    // 不可变版本：同一 skillId@version 已存在时禁止静默改写内容。
-    update: {},
-  }))
-  if (tx) { for (const operation of versionOperations) await operation }
-  else await prisma.$transaction(versionOperations)
+function builtinVersionKey(skillId: string, version: string): string {
+  return `${skillId}@${version}`
+}
+
+/** 内置目录是代码资产；已存在的版本内容保持不可变。 */
+export async function syncBuiltinSkillCatalog(tx?: Prisma.TransactionClient): Promise<void> {
+  if (!tx) {
+    await prisma.$transaction(syncBuiltinSkillCatalog)
+    return
+  }
+
+  // All admissions share these definitions. Read the current versions first
+  // so a warm admission does not take write locks across the entire catalog.
+  const definitions = new Map((await tx.agentSkillDefinition.findMany({
+    where: { id: { in: builtinSkillIds } },
+    select: { id: true, name: true, description: true, license: true, status: true, defaultVersion: true },
+  })).map(definition => [definition.id, definition]))
+
+  for (const skill of skillCatalog) {
+    const definition = definitions.get(skill.id)
+    const metadata = {
+      name: skill.name,
+      description: skill.description,
+      license: skill.license,
+      status: skill.status,
+      defaultVersion: skill.version,
+    }
+    if (definition && definition.name === metadata.name && definition.description === metadata.description
+      && definition.license === metadata.license && definition.status === metadata.status
+      && definition.defaultVersion === metadata.defaultVersion) continue
+
+    await tx.agentSkillDefinition.upsert({
+      where: { id: skill.id },
+      create: { id: skill.id, ownerUserId: null, source: BUILTIN_SOURCE, visibility: 'builtin', ...metadata },
+      update: metadata,
+    })
+  }
+
+  const existingVersions = new Set((await tx.agentSkillVersion.findMany({
+    where: { skillId: { in: builtinSkillIds } },
+    select: { skillId: true, version: true },
+  })).map(version => builtinVersionKey(version.skillId, version.version)))
+  const missingVersions = storedBuiltinVersions.filter(skill => !existingVersions.has(builtinVersionKey(skill.id, skill.version)))
+  if (missingVersions.length) {
+    await tx.agentSkillVersion.createMany({
+      data: missingVersions.map(skill => ({
+        skillId: skill.id,
+        version: skill.version,
+        instructions: instructionsFor(skill),
+        manifest: manifestFor(skill),
+        contentHash: contentHash(skill),
+        status: 'active',
+      })),
+      skipDuplicates: true,
+    })
+  }
 }
 
 async function assertOwnedNovel(userId: string, novelId: string, transaction?: Prisma.TransactionClient): Promise<void> {

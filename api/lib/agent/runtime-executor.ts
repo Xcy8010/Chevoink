@@ -1,3 +1,7 @@
+import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
+import { applyDeviceModelToolWindow, deviceToolWork, readRequestedDeviceTools } from './runtime-device-tool-window.js'
+import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
+import type { DeviceEffectIntent } from '../../../shared/contracts/agent-device-effect.js'
 import { selectWeightedModelRuntime, resolveWeightedModelRuntime } from '../model-weighted-routing.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { contextUsageSchema } from '../../../shared/contracts/context-compaction-contracts.js'
@@ -22,6 +26,8 @@ import { readExecutionFrame, readExecutionStateInTransaction, saveExecutionState
 import { executeDurableToolStep } from './runtime-tool-step.js'
 import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQuestionReceipt } from './runtime-question.js'
 import { assertProviderBudget } from './runtime-budget.js'
+import { PlacedLocalModelUnavailable } from './runtime-provider.js'
+import { isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
 import { callDurableContextSummary } from './runtime-semantic-call.js'
 import { advanceDurableContinuation, advanceDurableCompletionObligations, advanceDurableToolStagnation } from './runtime-continuation.js'
@@ -310,7 +316,11 @@ async function refreshDurableGoalModel(token: RunLeaseToken) {
 /** Internal worker entry. The saved cursor chooses work; callers cannot supply
  * messages, tool args, a new task prompt, a price, or an operation sequence.
  * Completion review is a handoff, never proof that the user task is complete. */
-export async function executeDurableStep(token: RunLeaseToken, signal: AbortSignal) {
+export function executeDurableStep(token: RunLeaseToken, signal: AbortSignal) {
+  return advanceDurableFrame(token, signal)
+}
+
+async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, deviceIntent?: DeviceEffectIntent, deviceChapter?: DeviceChapterResult, toolWindow?: DeviceToolWindow) {
   const lease = { ...token }
   signal.throwIfAborted()
   const localCompletion = await validateHistoricalQuestionReceipt(lease)
@@ -372,11 +382,17 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     if (operation.status === 'cancelled') {
       const stale = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: 'cancelled', dispatchedAt: null,
         result: { path: ['result', 'code'], equals: STALE_PERSONALIZATION_REQUEST } }, select: { id: true } })
-      if (!stale) return null
-      const { frame } = state
-      const refreshed = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-        snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } })
-      return { refreshed }
+      if (stale) {
+        const { frame } = state
+        const refreshed = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+          snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } })
+        return { refreshed }
+      }
+    }
+    // A confirmed rejection is actionable, while a dispatched attempt whose
+    // result is still unknown can only wait for its original evidence.
+    if (lease.device && ['failed', 'cancelled'].includes(operation.status)) {
+      return { terminalProvider: state.frame }
     }
     if (operation.status !== 'prepared') return null
     if (await tx.agentProviderAttempt.count({ where: { operationId: operation.id, OR: [{ dispatchedAt: { not: null } }, { status: { not: 'prepared' } }] } })) return null
@@ -398,6 +414,7 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   await wakeDurableChildren(lease)
   if (prepared && 'boundary' in prepared) return { kind: 'needs_attention' as const, frame: prepared.frame!, ...prepared.boundary! }
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
+  if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
   if (!prepared) {
     const writingDelivery = await advanceDurableWritingDelivery(lease)
@@ -406,14 +423,17 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     if (memory) return memory
     // The tool adapter reads an existing paid response before making any new
     // request. Only its still-unknown original review can take the local path.
-    const tool = await executeDurableToolStep(lease, signal).catch(async error => {
-      signal.throwIfAborted()
-      if (error instanceof DataAccessError && !['RUNTIME_RECONCILIATION_REQUIRED', 'AI_PROVIDER_BILLING_UNCONFIRMED'].includes(error.code)) throw error
-      const recovery = await advanceMissingReview(lease)
-      if (recovery) return recovery
-      throw error
-    })
-    if (tool.kind !== 'idle') return tool
+    if (!deviceIntent || deviceIntent.kind === 'tool' || deviceIntent.kind === 'reconcile') {
+      const tool = await executeDurableToolStep(lease, signal, deviceIntent?.kind === 'tool' ? deviceIntent.callId : undefined, deviceChapter).catch(async error => {
+        signal.throwIfAborted()
+        if (error instanceof DataAccessError && !['RUNTIME_RECONCILIATION_REQUIRED', 'AI_PROVIDER_BILLING_UNCONFIRMED'].includes(error.code)) throw error
+        const recovery = await advanceMissingReview(lease)
+        if (recovery) return recovery
+        throw error
+      })
+      if (tool.kind !== 'idle') return tool
+      if (deviceIntent?.kind === 'tool') return runtimeError('RUNTIME_STATE_CONFLICT', '原工具已不处于可执行位置。')
+    }
     const stalledWrite = await advanceDurableToolStagnation(lease)
     if (stalledWrite) return stalledWrite
     const context = await advanceDurableContext(lease, 'guidance')
@@ -436,6 +456,9 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   })
   if ('review' in current && current.review === true) return { kind: 'completion_review' as const, frame: current.frame,
     evidence: await collectDurableCompletionEvidence(lease, { expectedRevision: current.frame.revision, expectedHash: current.frame.snapshotHash }) }
+  if (deviceIntent && deviceIntent.kind !== 'model' && deviceIntent.kind !== 'reconcile') {
+    return runtimeError('RUNTIME_STATE_CONFLICT', '当前设备指令不能派发新模型请求。')
+  }
   const { configuration, frame } = current.state
   const tier = durableModelTier.safeParse(configuration.model.tier)
   const effort = reasoning.safeParse(configuration.model.reasoningEffort)
@@ -471,17 +494,24 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     const operation = await prepareDurablePublicWeb(lease, frame)
     if (operation) return executeDurablePublicWeb(lease, operation, signal)
   }
-  const effectiveTools = prepared ? null : await withRunLease(lease, tx => readEffectiveNativeTooling(tx, lease, configuration, originalSpec))
+  const effectiveTools = prepared ? null : await withRunLease(lease, async tx => {
+    const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
+    return { ...allowed, requested: toolWindow ? await readRequestedDeviceTools(tx, lease.taskRootId, frame) : [] }
+  })
   const personalization = !lease.parent && effectiveTools?.personalizationEnabled ? await loadPersonalizationContext(lease.userId, originalSpec.goals.join('\n'), lease.runId) : undefined
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
     || message.role === 'system' && message.content.startsWith(CHAPTER_MEMORY_MARKER))
   const finishingMemory = memoryCheck?.role === 'system'
-  const tools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
+  const candidateTools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
     .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
+  const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,
+    !prepared && !replyingToInput && !finishingMemory && !textOnlyModel && effectiveTools
+      ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested) : null)
+  const { tools, note } = selection
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
-  const requestOverhead = estimateToolDefinitionTokens(tools) + (textOnlyWebQuestionRequired
+  const requestOverhead = estimateToolDefinitionTokens(tools) + (note ? estimateChatMessageTokens({ role: 'system', content: note }) : 0) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization),
     textOnlyModel)
@@ -513,7 +543,7 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
   const price = child ? verifyChildGrant(child).price : await resolveDurableTokenPrice(lease, operationKey, tier.data, runtime.multiplierBps, configuration.model.tokenPrice)
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
-  const result = await chatWithTools({ messages: frame.state.messages, tools,
+  const result = await chatWithTools({ messages: frame.state.messages, tools, ...(note ? { deviceToolWindowNote: note } : {}),
     toolChoice: !prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
@@ -531,7 +561,8 @@ export async function executeDurableStep(token: RunLeaseToken, signal: AbortSign
     ...(resolveResponsesEndpoint({ model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
       reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol })
       && runtime.reasoningParameterMode === 'omit' ? { reasoningParameterMode: runtime.reasoningParameterMode } : {}),
-    durableExecution: { lease, operationKey, attemptKey: '1', price, cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+    durableExecution: { lease, operationKey, attemptKey: '1', price,
+      ...(isCloudExecutionPlacement(current.state.root) || isDeviceExecutionPlacement(current.state.root) ? { waitForLocalModel: true as const } : {}), cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       ...(!prepared ? { contextUsage } : {}) } },
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: 'workspaceAgent', modelTier: tier.data, multiplierBps: price.multiplierBps, turn: frame.state.turn + 1 },
   }).then(result => ({ kind: 'model' as const, result }), async error => {
@@ -556,8 +587,11 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
   const result = await withLeaseHeartbeat(lease, signal, async ownedSignal => {
     for (;;) {
       ownedSignal.throwIfAborted()
-      const step = await executeDurableStep(lease, ownedSignal)
-      if (step.kind === 'deletion_ready' || step.kind === 'completion_review' || step.kind === 'waiting_approval' || step.kind === 'waiting_question' || step.kind === 'waiting_import' || step.kind === 'needs_attention') return step
+      const step = await executeDurableStep(lease, ownedSignal).catch(error => {
+        if (error instanceof PlacedLocalModelUnavailable) return { kind: 'waiting_dependency' as const }
+        throw error
+      })
+      if (step.kind === 'waiting_dependency' || step.kind === 'deletion_ready' || step.kind === 'completion_review' || step.kind === 'waiting_approval' || step.kind === 'waiting_question' || step.kind === 'waiting_import' || step.kind === 'needs_attention') return step
     }
   })
   if (result.kind === 'needs_attention') {
@@ -645,25 +679,66 @@ export async function runReviewedDurableExecution(token: RunLeaseToken, signal: 
       continue
     }
     if (step.kind !== 'completion_review') return step
-    const last = step.frame.state.messages.at(-1)
-    const cancelled = last?.role === 'assistant' && (last.localCompletion?.kind === 'question_cancelled' || last.localCompletion?.kind === 'question_unanswered')
-    const children = await withLeaseHeartbeat(lease, signal, ownedSignal => awaitDurableChildren(lease, ownedSignal, cancelled ? { timeoutMs: 0 } : undefined))
-    if (children.some(child => child.status !== 'completed' || child.childRun.status !== 'completed')) {
-      await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
-      return { kind: 'needs_attention' as const, reason: '子任务仍未完成或结果待核对，父任务已暂停并保留原进度。', frame: step.frame }
-    }
-    const obligation = await advanceDurableCompletionObligations(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
-    if (obligation?.kind === 'continued') continue
-    if (obligation?.kind === 'reconciliation_required') {
-      signal.throwIfAborted()
-      await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
-      return { kind: 'needs_attention' as const, reason: '原任务存在待核对操作或缺少有效权限，已保留进度；不能盲目重试或宣称完成。',
-        frame: step.frame, blockers: obligation.blockers }
-    }
-    signal.throwIfAborted()
-    // Finalization revokes the lease: it must run after the heartbeat has stopped.
-    const terminal = await finalizeDurableTask(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
-    if (terminal.kind === 'live_input_pending') continue
+    const terminal = await finishReviewedStep(lease, step, signal)
+    if (terminal.kind === 'continued' || terminal.kind === 'live_input_pending') continue
     return terminal
+  }
+}
+
+type CompletionReviewStep = Extract<Awaited<ReturnType<typeof executeDurableStep>>, { kind: 'completion_review' }>
+
+async function finishReviewedStep(lease: RunLeaseToken, step: Pick<CompletionReviewStep, 'frame'>, signal: AbortSignal) {
+  const last = step.frame.state.messages.at(-1)
+  const cancelled = last?.role === 'assistant' && (last.localCompletion?.kind === 'question_cancelled' || last.localCompletion?.kind === 'question_unanswered')
+  const children = lease.device ? await awaitDurableChildren(lease, signal, { timeoutMs: 0 })
+    : await withLeaseHeartbeat(lease, signal, ownedSignal => awaitDurableChildren(lease, ownedSignal, cancelled ? { timeoutMs: 0 } : undefined))
+  if (lease.device && !cancelled && children.some(child => ['admitted', 'running'].includes(child.status))) return { kind: 'waiting_children' as const }
+  if (children.some(child => child.status !== 'completed' || child.childRun.status !== 'completed')) {
+    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
+    return { kind: 'needs_attention' as const, reason: '子任务仍未完成或结果待核对，父任务已暂停并保留原进度。', frame: step.frame }
+  }
+  const obligation = await advanceDurableCompletionObligations(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+  if (obligation?.kind === 'continued') return obligation
+  if (obligation?.kind === 'reconciliation_required') {
+    signal.throwIfAborted()
+    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
+    return { kind: 'needs_attention' as const, reason: '原任务存在待核对操作或缺少有效权限，已保留进度；不能盲目重试或宣称完成。',
+      frame: step.frame, blockers: obligation.blockers }
+  }
+  signal.throwIfAborted()
+  // Finalization revokes the lease: it runs outside the heartbeat.
+  return finalizeDurableTask(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+}
+
+/** Device transport advances one authoritative effect, never an entire run.
+ * The device owns scheduling and renewal. The API owns receipts and effects. */
+export async function advanceDeviceExecution(lease: RunLeaseToken, intent: DeviceEffectIntent, signal: AbortSignal, deviceChapter?: DeviceChapterResult, toolWindow?: DeviceToolWindow): Promise<'progress' | 'waiting' | 'stopped'> {
+  signal.throwIfAborted()
+  const cancelled = await withRunLease(lease, tx => hasCancelledDurableQuestion(tx, lease.taskRootId, lease.runId))
+  const step = cancelled ? await reduceCancelledQuestion(lease, signal) : await advanceDurableFrame(lease, signal, intent, deviceChapter, toolWindow)
+  switch (step.kind) {
+    case 'deletion_ready':
+      await (await import('./runtime-novel-delete.js')).commitNovelDeletion(lease, step, signal)
+      return 'stopped'
+    case 'completion_review': {
+      const result = await finishReviewedStep(lease, step, signal)
+      return result.kind === 'waiting_children' ? 'waiting' : result.kind === 'continued' || result.kind === 'live_input_pending' ? 'progress' : 'stopped'
+    }
+    case 'waiting_question':
+      if (step.longWait && step.requestId && await parkDurableQuestion(lease, step.requestId)) return 'stopped'
+      return 'waiting'
+    case 'waiting_import':
+    case 'waiting_approval':
+      return 'waiting'
+    case 'needs_attention': {
+      const review = 'pauseReason' in step ? step.pauseReason : undefined
+      const reason = review === 'review_retry_decision' || review === 'review_receipt_pending' ? review
+        : 'importBoundary' in step || 'authorInputRequired' in step ? 'needs_input' : 'model_stalled'
+      signal.throwIfAborted()
+      await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, reason)
+      return 'stopped'
+    }
+    default:
+      return 'progress'
   }
 }

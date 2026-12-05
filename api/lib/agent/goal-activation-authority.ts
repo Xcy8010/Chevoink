@@ -25,14 +25,20 @@ export function isCurrentTaskGoalConsent(prompt: string): boolean {
     || /^(?:please\s+)?(?:enable|activate|turn on|use)\s+(?:the\s+)?goal mode\s+(?:for|to continue)\s+(?:the\s+)?current task[.!\s]*$/iu.test(prompt.trim())
 }
 
+export const agentExecutionProtocolHeader = 'X-Chevoink-Agent-Execution'
+
+export function readClientPlacementProtocol(value: string | undefined): 1 | undefined {
+  return value === '1' ? 1 : undefined
+}
+
 export const humanAdmissionSchema = z.object({ version: z.literal(1), origin: z.literal('http'),
-  requestHash: z.string().regex(/^[a-f0-9]{64}$/), objective: z.string().min(1).max(12_000).nullable() }).strict()
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/), objective: z.string().min(1).max(12_000).nullable(), clientPlacementProtocol: z.literal(1).optional() }).strict()
 
 /** Server-only metadata is never in startAgentLoopRunSchema. */
-export function withHumanAdmission(input: StartAgentLoopRunRequest) {
+export function withHumanAdmission(input: StartAgentLoopRunRequest, clientPlacementProtocol?: 1) {
   const request = startAgentLoopRunSchema.parse(input)
   return { ...request, ...(input.modelAssignments ? { modelAssignments: input.modelAssignments } : {}), humanAdmission: { version: 1 as const, origin: 'http' as const,
-    requestHash: runtimeJson(JSON.parse(JSON.stringify(request))).hash, objective: goalActivationObjective(request.prompt) } }
+    requestHash: runtimeJson(JSON.parse(JSON.stringify(request))).hash, objective: goalActivationObjective(request.prompt), ...(clientPlacementProtocol ? { clientPlacementProtocol } : {}) } }
 }
 
 export function readHumanAdmission(saved: unknown) {

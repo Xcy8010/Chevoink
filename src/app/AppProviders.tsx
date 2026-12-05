@@ -1,3 +1,4 @@
+import { useDeviceAgentExecution } from '@/features/studio/agent/useDeviceAgentExecution'
 import { PropsWithChildren, useEffect, useLayoutEffect } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 
@@ -25,6 +26,8 @@ export default function AppProviders({ children }: PropsWithChildren) {
   const { client: queryClient, generation } = useShellStore(getSessionQueryScope)
   useLiveConfiguration(queryClient, authStatus, viewerId)
   useCreditResetRefresh(queryClient, authStatus === 'authenticated' ? viewerId : null)
+  const deviceSessionId = useShellStore(state => state.deviceSessionId)
+  useDeviceAgentExecution(authStatus === 'authenticated' ? viewerId : null, deviceSessionId)
   const setSessionChecking = useShellStore((state) => state.setSessionChecking)
   const setSessionUnavailable = useShellStore((state) => state.setSessionUnavailable)
   const setGuest = useShellStore((state) => state.setGuest)

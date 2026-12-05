@@ -143,8 +143,15 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
     }) : undefined
   if (prepared && 'rejected' in prepared) return prepared.rejected
   const operation = prepared?.operation ?? await prepareOperation(lease, { key: capability.operationKey, kind: 'tool', action, input: operationInput })
+  const deviceChapter = lease.device ? ctx.deviceChapter : undefined
+  if (lease.device && operation.status === 'prepared' && !deviceChapter) {
+    return runtimeError('RUNTIME_DEVICE_CHAPTER_WORK_REQUIRED', '原章节操作已准备，等待当前设备计算正文。')
+  }
+  if (deviceChapter && (deviceChapter.operationId !== operation.id || deviceChapter.inputHash !== operation.inputHash)) {
+    return runtimeError('RUNTIME_STATE_CONFLICT', '设备正文与原章节操作身份不匹配。')
+  }
   const receipt = await commitOperationEffect(lease, operation.id, operation.inputHash,
-    tx => applyDurableChapterBody(ctx, tx, { taskRootId: lease.taskRootId, action, args, expectedRevision, anchorProtocol })).catch(async error => {
+    tx => applyDurableChapterBody(ctx, tx, { taskRootId: lease.taskRootId, action, args, expectedRevision, anchorProtocol, deviceChapter })).catch(async error => {
     if (!prepared || !(error instanceof DataAccessError) || ![...PLAN_FAILURE_CODES, 'TASK_SCOPE_REQUIRED', 'AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHAPTER_REVISION_CONFLICT', 'CHAPTER_ANCHOR_CONFLICT', 'AUTHOR_CHAPTER_SCOPE', 'SCOPE_NEEDS_INPUT', 'RUNTIME_SCOPE_MISMATCH', 'RUNTIME_PARENT_LEASE_LOST', 'REVIEW_AUTOMATION_STOPPED', 'REPAIR_NOT_AUTHORIZED', 'REVIEW_REPAIR_RECHECK_REQUIRED', 'REVIEW_MERGED_REVISION_REQUIRED', 'REVIEW_CYCLE_DECISION_REQUIRED'].includes(error.code)) throw error
     const anchorConflict = error.code === 'CHAPTER_ANCHOR_CONFLICT'
     return recordToolFailure(lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code,
@@ -172,6 +179,7 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
  * child. It never admits/reduces a cursor, dispatches HTTP or certifies review. */
 export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, input: {
   taskRootId: string; action: Action; args: z.infer<typeof argsSchema>; expectedRevision: number; anchorProtocol: 1 | 2
+  deviceChapter?: ToolContext['deviceChapter']
 }, sourceReadScope?: ChapterReviewReadScope) {
   const readScope = sourceReadScope ?? createChapterReviewReadScope()
   const { action, args, expectedRevision, anchorProtocol } = input
@@ -185,8 +193,12 @@ export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, i
   if (!chapter) return runtimeError('CHAPTER_REVISION_CONFLICT', '章节已归档、不存在或不属于当前作品，请重新读取当前章节。')
   if (chapter.revision !== expectedRevision) runtimeError('CHAPTER_REVISION_CONFLICT', '章节已被修改，请重新读取后建立新操作，不能覆盖用户修改。')
   const before = chapter.content
-  const { after, ranges: editRanges } = composeChapterBody(before,
+  const { after: verified, ranges: editRanges } = composeChapterBody(before,
     action === 'chapter_write' ? 'replace' : action === 'chapter_append' ? 'append' : 'range', args, anchorProtocol)
+  if (input.deviceChapter && input.deviceChapter.after !== verified) {
+    return runtimeError('RUNTIME_STATE_CONFLICT', '设备计算结果与当前章节及原来的写入参数不一致。')
+  }
+  const after = input.deviceChapter?.after ?? verified
   const changed = before !== after
   const updated = await updateOwnedChapterAtRevision({ ...ctx, transaction: tx }, chapter, { content: after, wordCount: after.length },
     action === 'chapter_write' ? 'replace' : action === 'chapter_append' ? 'append' : 'range', !!args.patches,

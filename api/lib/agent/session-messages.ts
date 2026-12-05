@@ -12,6 +12,7 @@ import { getTaskRunIds } from './task-lineage.js'
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
+import { hasIndependentObservation } from './execution-placement.js'
 import type { AgentRollbackChapterRef, AgentRollbackImpactPreview, AgentRollbackResult, AgentRollbackSnapshot, AgentUIMessage } from '../../../shared/contracts/index.js'
 import type { AgentMessagePart } from '../../../shared/contracts/index.js'
 import { DataAccessError, prisma } from '../prisma.js'
@@ -153,16 +154,21 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
 /** 刷新后「继续执行」按钮的数据来源：当前无活跃 run 时，仅当会话「最近一个」run 停在 failed/paused 才供前端续跑。
  * 不能取历史任意 failed run：旧 run 失败后作者已开新 run 并正常收尾时，任务已闭环，
  * 刷新后不应再冒「继续执行」按钮（作者反馈：收尾完成后刷新仍见按钮）。 */
-async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
+async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
   const local = getActiveRunIdBySession(sessionId)
   if (local) {
-    const localRun = await prisma.agentRun.findUnique({ where: { id: local }, select: { goalExecution: { select: { goalId: true } } } })
-    return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local), runGoalId: localRun?.goalExecution?.goalId ?? null, resumeRunId: null }
+    const localRun = await prisma.agentRun.findUnique({ where: { id: local }, select: {
+      goalExecution: { select: { goalId: true } }, taskRoot: { select: { executionLocation: true, placementProtocolVersion: true } },
+    } })
+    return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local),
+      ...(hasIndependentObservation(localRun?.taskRoot) ? { observerIndependent: true as const } : {}),
+      runGoalId: localRun?.goalExecution?.goalId ?? null, resumeRunId: null }
   }
   const run = await prisma.agentRun.findFirst({
     where: { sessionId, ...MAIN_RUN_FILTER },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, status: true, usage: true, updatedAt: true, errorMessage: true, finishedAt: includeNextPrompt, nextPromptSupplement: includeNextPrompt, runtimeProtocolVersion: true, taskRoot: { select: { status: true } }, goalExecution: { select: { goalId: true } } },
+    select: { id: true, status: true, usage: true, updatedAt: true, errorMessage: true, finishedAt: includeNextPrompt, nextPromptSupplement: includeNextPrompt, runtimeProtocolVersion: true,
+      taskRoot: { select: { status: true, executionLocation: true, placementProtocolVersion: true } }, goalExecution: { select: { goalId: true } } },
   })
   const durableActive = run?.runtimeProtocolVersion === 1 && ((run.taskRoot?.status === 'active' || run.taskRoot?.status === QUESTION_CLOSING_ROOT_STATUS)
     && ['queued', 'running', 'awaiting_approval'].includes(run.status)
@@ -175,7 +181,9 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
   const succeeded = payload && typeof payload === 'object' && !Array.isArray(payload) && payload.status === 'succeeded' ? payload : null
   const nextPrompt = readNextPromptText(succeeded?.nextPrompt) ?? (succeeded ? supplementedNextPrompt(run?.nextPromptSupplement) : undefined)
   const interruption = run && !ending.authorEnded ? await readRunInterruption(run) : undefined
-  return { ...(interruption ? { interruption } : {}), activeRunId: durableActive ? run.id : null, ...(durableActive ? { activeRunLastSeq: await activeRunLastSeq(run.id) } : {}), runGoalId: durableActive ? run.goalExecution?.goalId ?? null : null, ...ending, ...readRunOutcome(run?.usage),
+  return { ...(interruption ? { interruption } : {}), activeRunId: durableActive ? run.id : null, ...(durableActive ? { activeRunLastSeq: await activeRunLastSeq(run.id) } : {}),
+    ...(durableActive && hasIndependentObservation(run.taskRoot) ? { observerIndependent: true as const } : {}),
+    runGoalId: durableActive ? run.goalExecution?.goalId ?? null : null, ...ending, ...readRunOutcome(run?.usage),
     ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } :
       includeNextPrompt && run?.status === 'completed' && (!payload || succeeded) && pendingNextPromptSupplement(run.nextPromptSupplement, run.finishedAt)
         ? { pendingNextPromptRunId: run.id } : {}),
@@ -220,6 +228,7 @@ export async function listLoopSessionMessages(
   interruption?: AgentInterruption
   historyHead?: AgentHistoryHead
   activeRunId: string | null
+  observerIndependent?: true
   /** Presentation watermark. Clients still replay every event to rebuild tool state. */
   activeRunLastSeq?: number
   /** The previous execution ended at this sequence when a legacy run was continued in place. */

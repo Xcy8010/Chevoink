@@ -6,7 +6,7 @@ import { runtimeError, runtimeJson } from './runtime-common.js'
 import { originalChapterReviewRequirements } from './chapter-review-requirements.js'
 import { createHash } from 'node:crypto'
 import { assertFrozenWritingContract } from './writing-contract.js'
-import { lexAuthorWritingRequest } from './author-writing-request.js'
+import { lexAuthorWritingRequest, parseAuthorWritingRequest } from './author-writing-request.js'
 import { requiresWritingConfirmation } from './writing-pacing-policy.js'
 import type { TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import type { AgentTool } from './tools/types.js'
@@ -18,6 +18,20 @@ export function isDeferredWritingRequest(prompt: string): boolean {
   const author = lexAuthorWritingRequest(prompt).clauses.map(clause => clause.masked).join('\n')
   return requiresWritingConfirmation(author) || /(?:等|待|需|须|经|得到|获得).{0,24}(?:确认|同意|批准|许可).{0,16}(?:再|才|后).{0,24}(?:写|修改|修订|改写|动笔|创作)|(?:先|仅|只).{0,8}(?:给|提供|讨论|做|出).{0,12}(?:方案|计划|大纲|建议).{0,32}(?:再|才|确认).{0,16}(?:写|修改|动笔)|\b(?:after|until|once|when)\b.{0,32}\b(?:approv\w*|confirm\w*|consent)\b.{0,32}\b(?:write|revise|edit|draft)\b/isu.test(author)
 }
+/** An explicit waiting clause cannot cancel an independent instruction.
+ * Quoted examples and the model's suggested options are outside this source. */
+export function waitsForAuthorWritingConfirmation(prompt: string): boolean {
+  const { clauses } = lexAuthorWritingRequest(prompt)
+  const waiting = new Set(clauses.filter(clause =>
+    /^(?:请\s*)?(?:(?:等待?|待|须等|需等)\s*(?:我|作者|用户)|(?:只|仅)在\s*(?:我|作者|用户))\s*(?:明确\s*)?(?:确认|同意|批准|许可)\s*(?:之?后\s*)?(?:才|再)\s*(?:写|修改|修订|改写|动笔|创作)/u.test(clause.masked.trim()),
+  ).map(clause => clause.start))
+  if (!waiting.size) return false
+  const mutations = parseAuthorWritingRequest(prompt).evidence.operations.filter(operation =>
+    operation.accepted && operation.polarity === 'affirmative' && ['write', 'revise', 'structure'].includes(operation.kind))
+  // Multiple mutations in one clause leave their relative timing unresolved.
+  return mutations.every(operation => waiting.delete(operation.clauseSpan.start))
+}
+
 /** Fresh issuer only. The legacy broad-book pacing classifier omits ordinary
  * chapter requests; only the authenticated v2 bounded interpretation can fill
  * that omission, before this new root/configuration is frozen. */

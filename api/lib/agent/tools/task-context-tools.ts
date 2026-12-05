@@ -1,12 +1,13 @@
 import { formatAgentTime } from '../context-time.js'
 import { z } from 'zod'
 
-import type { AgentMessagePart } from '../../../../shared/contracts/index.js'
+import type { AgentMessagePart, TaskSpec } from '../../../../shared/contracts/index.js'
 import { env } from '../../../config/env.js'
 import { prisma } from '../../prisma.js'
 import { PERSONALIZATION_LIST_OUTPUT_PREFIX } from '../personalization-context.js'
 import { PERSONALIZATION_TOOL_NAMES } from '../personalization-operations.js'
-import { defineTool } from './types.js'
+import { defineTool, type AgentTool } from './types.js'
+import { normalizeToolInput } from './input-validation.js'
 
 /**
  * 跨任务跨作品的上下文读取工具。
@@ -102,6 +103,44 @@ export const executionContextReadTool = defineTool({
     })
   },
 })
+
+const deviceToolRequestSchema = z.object({
+  toolNames: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).min(1).max(16),
+}).strict()
+
+export const deviceExecutionContextReadTool = defineTool({
+  ...executionContextReadTool,
+  description: executionContextReadTool.description + ' 也可单独提供 toolNames（1 至 16 个工具名），核对本任务当下可用的指定工具名，用于下一轮使用。不能与原文位置或分页字段混用。',
+  parameters: z.union([executionContextReadSchema, deviceToolRequestSchema]),
+  coerceArgs: raw => raw && typeof raw === 'object' && !('toolNames' in raw) ? normalizeToolInput(executionContextReadTool, raw) : raw,
+  async execute(ctx, args) {
+    if (!('toolNames' in args)) return executionContextReadTool.execute(ctx, args)
+    const { runtimeError } = await import('../runtime-common.js')
+    const lease = ctx.durableRead?.lease
+    if (!lease?.device) return runtimeError('RUNTIME_SCOPE_MISMATCH', '工具名称核对必须由本任务设备执行器发起。')
+    const { executeDurableRead } = await import('./durable-read.js')
+    return executeDurableRead(ctx, 'execution_context_read', args, raw => deviceToolRequestSchema.parse(raw), async tx => {
+      const { readExecutionStateInTransaction } = await import('../runtime-state.js')
+      const { taskSpecSchema } = await import('../../../../shared/contracts/task-spec-contracts.js')
+      const { readEffectiveNativeTooling } = await import('../native-tool-policy.js')
+      const { configuration, root, originalSpec } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+      const task = taskSpecSchema.parse(originalSpec)
+      if (root.executionLocation !== 'device' || root.placementProtocolVersion !== 1 || task.scope.deviceToolWindowProtocol !== 1)
+        return runtimeError('RUNTIME_SCOPE_MISMATCH', '本任务未冻结设备工具名称核对协议。')
+      const { toolAuthority } = await readEffectiveNativeTooling(tx, lease, configuration, task, 'share')
+      const available = new Set(toolAuthority.filter(grant => grant.permission !== 'deny').map(grant => grant.name))
+      const toolNames = [...new Set(args.toolNames)].filter(name => available.has(name))
+      return { output: JSON.stringify({ toolNames }), summary: '回读本任务可用工具', deviceRequestedTools: toolNames }
+    })
+  },
+})
+
+export function executionContextReadForTask(scope: TaskSpec['scope'] | undefined, device: boolean): AgentTool {
+  if (device && scope?.deviceToolWindowProtocol === 1) return { ...deviceExecutionContextReadTool,
+    execute: (ctx, args) => deviceExecutionContextReadTool.execute(ctx, deviceExecutionContextReadTool.parameters.parse(args)) }
+  return { ...executionContextReadTool,
+    execute: (ctx, args) => executionContextReadTool.execute(ctx, executionContextReadTool.parameters.parse(args)) }
+}
 
 function visibleTranscript(parts: AgentMessagePart[]): string {
   return parts

@@ -64,16 +64,16 @@ it('sends a batch or cancellation as an atomic decision on the original call', a
 
 const savedQuestion = { runId: 'source-run', callId: 'source-call', requestId: 'saved-request', question: '接下来怎么写？', options: [] }
 
-it('submits a restored stopped question by original run and connects the admitted continuation', async () => {
+it.each([undefined, true] as const)('connects a restored stopped question using its admitted observation policy (%s)', async observerIndependent => {
   const { result, rerender, connect } = fixture(undefined, { ...savedQuestion, state: 'stopped' })
   rerender({ sessionId: 'a', runId: null })
-  mocks.question.mockResolvedValue({ resolved: true, runId: 'new-attempt' })
+  mocks.question.mockResolvedValue({ resolved: true, runId: 'new-attempt', observerIndependent })
 
   await expect(result.current.handleResolveQuestion({ answer: '从调查员视角继续' })).resolves.toBe(true)
   expect(mocks.question).toHaveBeenCalledExactlyOnceWith('source-run', { callId: 'source-call', requestId: 'saved-request', answer: '从调查员视角继续' })
   expect(mocks.clearQuestion).toHaveBeenCalledExactlyOnceWith('saved-request')
   expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('new-attempt', 'a', null, undefined, 'source-run')
-  expect(connect).toHaveBeenCalledExactlyOnceWith('new-attempt', 0)
+  expect(connect).toHaveBeenCalledExactlyOnceWith('new-attempt', 0, undefined, observerIndependent)
 })
 
 it('renders the persisted author answer as a distinct new round after a completed question', async () => {

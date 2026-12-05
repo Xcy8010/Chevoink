@@ -23,6 +23,7 @@ import type { ResponsesContinuation } from './ai-responses-continuation.js'
 import { createNextPromptStream, isNovelSetupPredictionTurn, splitNextPrompt } from './agent/next-prompt.js'
 import { recordYunshuResponse } from './yunshu-request-link.js'
 import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasoning-capability.js'
+import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
@@ -842,6 +843,8 @@ export type ChatWithToolsParams = {
   preparedMainRequest?: { endpoint: string; body: Record<string, unknown>; personalizationMemoryEpoch?: number }
   /** Server projection for a fresh main request. Saved execution frames keep the original messages. */
   personalization?: PersonalizationContext
+  /** Appended to the provider projection only for a fresh device tool view. */
+  deviceToolWindowNote?: string
   messages: ChatMessage[]
   tools: OpenAIToolDefinition[]
   model?: string
@@ -986,7 +989,9 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
 
   const startedAt = Date.now()
-  const recoverySystem = JSON.stringify(params.messages), recoveryContent = JSON.stringify(params.tools)
+  const legacyRecovery = !params.durableExecution && params.usageLog.action === 'agentLoopTurn'
+    ? { system: JSON.stringify(params.messages), content: JSON.stringify(params.tools) }
+    : undefined
   const model = params.model ?? env.aiTextModel
   const baseUrl = params.providerBaseUrl ?? env.aiTextBaseUrl
   const chatEndpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`
@@ -1037,7 +1042,9 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   if (!frozenRequest && params.textOnlyModel && params.textOnlyWebQuestionRequired) {
     projectedMessages.push({ role: 'system', content: textOnlyWebQuestionGuidance })
   }
-  const providerMessages = frozenRequest ? null : toProviderMessages(projectedMessages, responsesBinding, params.textOnlyModel)
+  const submittedMessages = !frozenRequest && params.deviceToolWindowNote
+    ? [{ role: 'system' as const, content: params.deviceToolWindowNote }, ...projectedMessages] : projectedMessages
+  const providerMessages = frozenRequest ? null : toProviderMessages(submittedMessages, responsesBinding, params.textOnlyModel)
   const hasToolWork = params.tools.length > 0 || providerMessages?.some(message => message.role === 'tool')
   if (params.toolCallingProtocol === 'responses' && !responsesEndpoint && hasToolWork) {
     throw new DataAccessError(400, 'AI_TOOL_PROTOCOL_UNAVAILABLE', 'Responses 工具调用需要支持该接口的 HTTPS 模型地址。')
@@ -1125,7 +1132,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     if (!isLocalModelProvider(params.provider ?? '')) return
     const check = () => assertLocalModelReady({ userId: params.usageLog.userId, provider: params.provider!, baseUrl: params.providerBaseUrl!,
       apiKey: params.providerApiKey!, body: encodedBody, signal: params.signal })
-    await (retryAgentConnection ? withAgentModelConnection(check, params.signal ?? AbortSignal.timeout(env.aiTextTimeoutMs), assertRetryOwner) : check())
+    await (retryAgentConnection && !params.durableExecution?.waitForLocalModel
+      ? withAgentModelConnection(check, params.signal ?? AbortSignal.timeout(env.aiTextTimeoutMs), assertRetryOwner) : check())
   }
   if (params.durableExecution?.cursor) await validateModelCursor(params.durableExecution.lease, params.durableExecution.cursor, {
     operationKey: params.durableExecution.operationKey, parentOperationId: params.durableExecution.parentOperationId,
@@ -1304,7 +1312,43 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   let finishReason: ChatCompletionResult['finishReason'] = 'stop'
   const contentPolicy = usesAgentContentPolicy(params.messages)
   let providerRefused = false
-  const nextPromptStream = params.nextPromptMarker && params.onChunk ? createNextPromptStream(params.nextPromptMarker) : null
+  const nextPromptStream = params.nextPromptMarker && (params.onChunk || durable?.preview) ? createNextPromptStream(params.nextPromptMarker) : null
+  let previewText = ''
+  let previewBatch = 0
+  let previewClock = 0
+  let previewSealed = false
+  const publishPreview = durable?.preview
+  const addPreview = (delta: string) => {
+    if (!publishPreview || previewSealed) return
+    // A transport read can carry several SSE frames. The reader waits for
+    // these batches before pulling more data. An oversized provider frame
+    // can omit the remaining preview, while the receipt still owns final text.
+    const capacity = 64 * 1024 - previewText.length
+    previewText += delta.slice(0, capacity)
+    if (delta.length > capacity) previewSealed = true
+  }
+  const flushPreview = async (complete = false) => {
+    if (!publishPreview) return
+    const interval = previewBatch < 12 ? providerPreviewBatchIntervalMs : previewBatch < 36 ? 2_000 : 4_000
+    const emitTail = complete || previewSealed || Date.now() - previewClock >= interval
+    while (previewText && !params.signal?.aborted && (emitTail || previewText.length >= providerPreviewBatchChars)) {
+      let end = Math.min(previewText.length, providerPreviewBatchChars)
+      const last = previewText.charCodeAt(end - 1)
+      if (last >= 0xd800 && last <= 0xdbff) end--
+      if (!end) break
+      const delta = previewText.slice(0, end)
+      previewText = previewText.slice(end)
+      try {
+        await publishPreview(++previewBatch, delta)
+        previewClock = Date.now()
+        if (previewBatch < providerPreviewMaxBatches) continue
+      } catch {
+        // A lost lease or presentation write never changes an upstream receipt.
+      }
+      previewSealed = true
+      previewText = ''
+    }
+  }
   const usage: ChatTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null }
   let promptUsageObserved = false
   let completionUsageObserved = false
@@ -1424,7 +1468,10 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     if (typeof delta.content === 'string' && delta.content) {
       content += delta.content
       const visibleDelta = nextPromptStream ? nextPromptStream.push(delta.content) : delta.content
-      if (visibleDelta) params.onChunk?.({ type: 'text-delta', delta: visibleDelta })
+      if (visibleDelta) {
+        addPreview(visibleDelta)
+        params.onChunk?.({ type: 'text-delta', delta: visibleDelta })
+      }
     }
 
     if (Array.isArray(delta.tool_calls)) {
@@ -1490,12 +1537,17 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
       frames.push(decoder.decode(value, { stream: true }))
       await persistObservation()
+      if (previewText) await flushPreview()
     }
     frames.push(decoder.decode(), true)
     if (!streamFinished) throw new Error('模型连接提前结束，未执行未确认完整的工具；请继续当前任务。')
     const visibleTail = providerRefused ? undefined : nextPromptStream?.finish()
-    if (visibleTail) params.onChunk?.({ type: 'text-delta', delta: visibleTail })
+    if (visibleTail) {
+      addPreview(visibleTail)
+      params.onChunk?.({ type: 'text-delta', delta: visibleTail })
+    }
     await persistObservation(true)
+    if (previewText) await flushPreview(true)
   } catch (error) {
     // A bad later frame/read must not erase usage already parsed from this read.
     await persistObservation(true)
@@ -1556,12 +1608,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
   await recordStreamUsage(!params.semanticCompaction && !providerRefused)
 
-  if (params.usageLog.action === 'agentLoopTurn' && toolCalls.length === 0 && prepared) {
+  if (legacyRecovery && toolCalls.length === 0 && prepared) {
     // Reuse the single-use bounded-review proof. A returned stream alone does
     // not prove that its original reservation has settled.
     const request = beginTextRequest(prepared.id)
     await finishTextRequest(request.record, true)
-    recordTextRequestFailure(result, request.record, recoverySystem, recoveryContent, params.usageLog)
+    recordTextRequestFailure(result, request.record, legacyRecovery.system, legacyRecovery.content, params.usageLog)
   }
   return result
 }

@@ -70,6 +70,11 @@ export function runtimeJson(value: unknown): { value: Prisma.InputJsonValue; has
   return { value: JSON.parse(text), hash: createHash('sha256').update(text).digest('hex') }
 }
 
+export function isRuntimeSerializationConflict(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError
+    && (error.code === 'P2034' || error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code)))
+}
+
 /** The callback is database-only: it may retry. Never put a provider/network call here. */
 export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>, options: {
   contentionBackoff?: boolean; contentionScope?: ParentContentionScope; signal?: AbortSignal; deadline?: number; timeoutMs?: 20000
@@ -92,9 +97,8 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       // Raw SELECT ... FOR UPDATE can surface PostgreSQL serialization/deadlock
       // failures as P2010, not P2034. Retry the entire DB-only transaction with a
       // fresh snapshot; never classify by localized message text.
-      const conflict = error instanceof Prisma.PrismaClientKnownRequestError
-        && (['P2034', 'P2002'].includes(error.code)
-          || (error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code))))
+      const conflict = isRuntimeSerializationConflict(error)
+        || error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
       if (conflict && attempt < 2) {
         // SAME three DB-only attempts and fresh snapshots. Child workers can
         // desynchronize bounded SSI contention; never retry a paid HTTP call.
@@ -136,7 +140,7 @@ export async function lockOwnedRun(tx: RuntimeTx, userId: string, runId: string)
 }
 
 type LeaseRunRow = { id: string; userId: string; sessionId: string; novelId: string; taskRootId: string | null; runtimeProtocolVersion: number; status: string }
-type LeaseRootRow = { id: string; userId: string; sessionId: string; novelId: string; protocolVersion: number; status: string; authorizationMode: string }
+type LeaseRootRow = { id: string; userId: string; sessionId: string; novelId: string; protocolVersion: number; status: string; authorizationMode: string; executionLocation: string | null; placementProtocolVersion: number | null }
 function checkedRoot<T extends Pick<LeaseRootRow, 'userId' | 'sessionId' | 'novelId' | 'protocolVersion'>>(run: Pick<LeaseRunRow, 'sessionId' | 'novelId'>, root: T | null, userId: string): T {
   if (!root || root.userId !== userId || root.sessionId !== run.sessionId || root.novelId !== run.novelId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '持久任务范围不匹配。')
   if (root.protocolVersion !== DURABLE_RUNTIME_VERSION) runtimeError('RUNTIME_VERSION_MISMATCH', '持久任务需要兼容版本的执行器。')
@@ -162,7 +166,8 @@ export async function lockRunRootForLease(tx: RuntimeTx, userId: string, runId: 
   })
   if (run.runtimeProtocolVersion !== DURABLE_RUNTIME_VERSION || !run.taskRootId) runtimeError('RUNTIME_VERSION_MISMATCH', '任务尚未建立兼容的持久执行协议。')
   const [row] = await tx.$queryRaw<LeaseRootRow[]>`SELECT id, user_id AS "userId", session_id AS "sessionId", novel_id AS "novelId",
-    protocol_version AS "protocolVersion", status::text AS status, authorization_mode::text AS "authorizationMode"
+    protocol_version AS "protocolVersion", status::text AS status, authorization_mode::text AS "authorizationMode",
+    execution_location AS "executionLocation", placement_protocol_version AS "placementProtocolVersion"
     FROM agent_task_roots WHERE id = ${run.taskRootId} FOR UPDATE`
   const root = checkedRoot(run, row ?? null, userId)
   return { run, root }

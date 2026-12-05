@@ -4,7 +4,8 @@ import type { AgentStreamEvent } from '../../../../shared/contracts/index.js'
 import { buildAgentStreamUrl, stopDisconnectedAgentRun } from './agentApi'
 import { AGENT_RECONNECT_INTERVAL_MS, AGENT_RECONNECT_LIMIT } from '../../../../shared/agent-reconnect.js'
 import { isRunActive, useAgentStore } from './agentStore'
-import { connectionOwner } from './connection-owner'
+import { connectionObservation } from './connection-owner'
+import { isDeltaEvent, openAgentEventSource, type AgentStreamMessage } from './agent-stream-event-source'
 
 /**
  * SSE 客户端（plan/13 §5.4 + plan/20 §3.1）：
@@ -13,33 +14,6 @@ import { connectionOwner } from './connection-owner'
  * - 高频 delta 事件帧级批处理：同一帧内的多条 delta 合并后一次性进 store，
  *   把全局状态更新频率从「每秒几十上百次」压到渲染帧级别，避免手机端主线程被长任务占满
  */
-
-const EVENT_TYPES = [
-  'goal.snapshot',
-  'run.started',
-  'run.configuration',
-  'message.start',
-  'execution.progress',
-  'activity.title',
-  'context.compaction',
-  'context.usage',
-  'text.delta',
-  'text.final',
-  'reasoning.delta',
-  'tool.call',
-  'tool.delta',
-  'tool.preparation.end',
-  'tool.result',
-  'permission.ask',
-  'permission.resolved',
-  'step.finish',
-  'run.paused',
-  'run.question_wait',
-  'run.finished',
-  // 跨任务编排新增窗口：侧栏据此当帧登记任务窗并点亮运行中标记，漏订会导致派生窗口刷新后才可见
-  'task.spawned',
-  'error',
-] as const
 
 export type AgentReconnectStatus = 'retrying' | 'stop_pending' | 'observer' | 'changed'
 
@@ -50,11 +24,6 @@ function isTerminalEvent(event: AgentStreamEvent): boolean {
     event.type === 'run.paused' ||
     (event.type === 'error' && !event.recoverable)
   )
-}
-
-/** 高频流式事件：先进队列，按渲染帧合并后再进 store */
-function isDeltaEvent(event: AgentStreamEvent): boolean {
-  return event.type === 'text.delta' || event.type === 'reasoning.delta' || event.type === 'tool.delta'
 }
 
 /** 合并同一帧内相邻的同源 delta：text/reasoning 拼接文本，tool.delta 取最新进度；跨源保持原顺序 */
@@ -94,11 +63,51 @@ function mergePendingEvents(pending: AgentStreamEvent[]): AgentStreamEvent[] {
   return merged
 }
 
+function openStream(url: string, announce: (message: AgentStreamMessage) => void): { close(): void } {
+  if (typeof Worker !== 'function') return openAgentEventSource(url, announce)
+
+  let worker: Worker
+  try {
+    worker = new Worker(new URL('./agent-stream.worker.ts', import.meta.url), { type: 'module' })
+  } catch {
+    return openAgentEventSource(url, announce)
+  }
+
+  let fallback: EventSource | undefined
+  let received = false
+  let closed = false
+  const handleWorkerFailure = () => {
+    if (closed || fallback) return
+    worker.terminate()
+    if (received) announce({ type: 'disconnected' })
+    else fallback = openAgentEventSource(url, announce)
+  }
+  worker.onerror = handleWorkerFailure
+  worker.onmessageerror = handleWorkerFailure
+  worker.onmessage = ({ data }: MessageEvent<AgentStreamMessage>) => {
+    if (closed || fallback) return
+    if (data.type === 'unsupported') {
+      handleWorkerFailure()
+      return
+    }
+    received = true
+    announce(data)
+  }
+  worker.postMessage(url)
+  return {
+    close() {
+      closed = true
+      if (fallback) fallback.close()
+      else worker.terminate()
+    },
+  }
+}
+
 export function useAgentStream(
   onEvent?: (event: AgentStreamEvent) => void,
   onActiveConnectionError?: (runId: string) => void,
 ) {
-  const sourceRef = useRef<EventSource | null>(null)
+  const sourceRef = useRef<ReturnType<typeof openStream> | null>(null)
   const retryTimer = useRef<number | null>(null)
   const [reconnectingRunId, setReconnectingRunId] = useState<string | null>(null)
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
@@ -195,10 +204,14 @@ export function useAgentStream(
   }, [clearRetry, flushPending])
 
   const connect = useCallback(
-    (runId: string, sinceSeq = 0, connectionStopToken?: string) => {
+    (runId: string, sinceSeq = 0, connectionStopToken?: string, observerIndependent?: true) => {
       disconnect()
       const epoch = generation.current
-      const owner = connectionStopToken ? connectionOwner(runId, { token: connectionStopToken, pending: false }) : connectionOwner(runId)
+      const observation = connectionObservation(runId, observerIndependent
+        ? { observerIndependent }
+        : connectionStopToken ? { token: connectionStopToken, pending: false } : undefined)
+      const owner = observation && 'token' in observation ? observation : undefined
+      const keepsObserving = observation && 'observerIndependent' in observation
       // Keep the host's original workspace epoch even if React renders a new
       // novel/task callback before this connection's cleanup runs.
       const onConnectionEvent = onEventRef.current
@@ -209,7 +222,7 @@ export function useAgentStream(
         if (!owner || epoch !== generation.current || stopControl.current) return
         const current = useAgentStore.getState()
         if (current.runId !== runId || !isRunActive(current.phase)) {
-          if (current.runId === runId) connectionOwner(runId, null)
+          if (current.runId === runId) connectionObservation(runId, null)
           disconnect()
           return
         }
@@ -220,7 +233,7 @@ export function useAgentStream(
           const result = await stopDisconnectedAgentRun(runId, owner.token, control.signal)
           if (epoch !== generation.current) return
           if (result.status === 'changed') {
-            connectionOwner(runId, null)
+            connectionObservation(runId, null)
             setReconnectStatus('changed')
             onTransportError?.(runId)
             return
@@ -242,7 +255,7 @@ export function useAgentStream(
         setReconnectAttempt(AGENT_RECONNECT_LIMIT)
         setReconnectStatus(owner ? 'stop_pending' : 'observer')
         if (owner) {
-          connectionOwner(runId, { ...owner, pending: true })
+          connectionObservation(runId, { ...owner, pending: true })
           void stopOriginal()
         }
       }
@@ -256,11 +269,12 @@ export function useAgentStream(
             disconnect()
             return
           }
-          if (attempts === AGENT_RECONNECT_LIMIT) { exhausted(); return }
+          if (!keepsObserving && attempts === AGENT_RECONNECT_LIMIT) { exhausted(); return }
           const firstTimeout = !retrying
           retrying = true
           setReconnectingRunId(runId)
-          setReconnectAttempt(++attempts)
+          attempts = Math.min(attempts + 1, AGENT_RECONNECT_LIMIT)
+          setReconnectAttempt(attempts)
           sourceRef.current?.close()
           open(Math.max(sinceSeq, current.lastSeq))
           // A stalled handshake may produce neither 'open' nor 'error'.
@@ -270,9 +284,19 @@ export function useAgentStream(
       }
 
       function open(afterSeq: number) {
-        const source = new EventSource(buildAgentStreamUrl(runId, afterSeq), { withCredentials: true })
+        const source = openStream(buildAgentStreamUrl(runId, afterSeq), message => {
+          if (sourceRef.current !== source) return
+          if (message.type === 'connected') {
+            connected()
+          } else if (message.type === 'events') {
+            for (const event of message.events) handleEvent(event)
+          } else if (message.type === 'disconnected') {
+            interrupted()
+          }
+        })
         sourceRef.current = source
-        const connected = () => {
+
+        function connected() {
           if (sourceRef.current !== source) return
           retrying = false
           attempts = 0
@@ -280,47 +304,29 @@ export function useAgentStream(
           setReconnectingRunId(null)
           setReconnectAttempt(0)
         }
-        source.onopen = connected
 
-        const handleEvent = (raw: MessageEvent) => {
-          if (sourceRef.current !== source || !raw.data) {
-            return
-          }
-
-          let event: AgentStreamEvent
-          try {
-            event = JSON.parse(raw.data) as AgentStreamEvent
-          } catch {
-            return
-          }
-          if (event.runId !== runId) return
+        function handleEvent(event: AgentStreamEvent) {
+          if (sourceRef.current !== source || event.runId !== runId) return
           if (retryTimer.current !== null) connected()
 
-          // 高频 delta：只入队 + 预约下一帧冲刷，不直接触发全局状态更新
           if (isDeltaEvent(event)) {
             pendingRef.current.push({ event, onEvent: onConnectionEvent })
             scheduleFlush()
             return
           }
 
-          // 低频事件：先冲刷队列再同步应用，保证事件顺序语义不变
+          // Deliver accepted deltas before any following lifecycle or receipt event.
           flushPending()
           if (sourceRef.current !== source) return
           const accepted = deliver(event, onConnectionEvent)
-
           if (accepted && sourceRef.current === source && isTerminalEvent(event)) {
-            connectionOwner(runId, null)
+            connectionObservation(runId, null)
             disconnect()
           }
         }
 
-        for (const type of EVENT_TYPES) {
-          source.addEventListener(type, handleEvent)
-        }
-
-        source.onerror = (error) => {
-          // SSE also has a named business 'error' event, handled above.
-          if (sourceRef.current !== source || (error && 'data' in error)) return
+        function interrupted() {
+          if (sourceRef.current !== source) return
           const { phase, runId: currentRunId } = useAgentStore.getState()
           if (!isRunActive(phase) || currentRunId !== runId) {
             disconnect()
@@ -330,11 +336,11 @@ export function useAgentStream(
           if (sourceRef.current !== source) return
           source.close()
           sourceRef.current = null
-          if (attempts === AGENT_RECONNECT_LIMIT) { exhausted(); return }
+          if (!keepsObserving && attempts === AGENT_RECONNECT_LIMIT) { exhausted(); return }
           if (!retrying) clearRetry()
           retrying = true
           setReconnectingRunId(runId)
-          setReconnectAttempt(attempts + 1)
+          setReconnectAttempt(Math.min(attempts + 1, AGENT_RECONNECT_LIMIT))
           scheduleRetry()
           onTransportError?.(runId)
         }

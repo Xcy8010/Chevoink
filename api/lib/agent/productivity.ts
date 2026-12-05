@@ -1,3 +1,4 @@
+import { hasAgentCloudObserverLifetimeCapability, hasAgentDeviceRuntimeCapability } from '../app-releases.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { REVIEW_RETRY_DECISION } from '../../../shared/agent-interruption.js'
 import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../shared/agent-reconnect.js'
@@ -20,6 +21,7 @@ import { DataAccessError, prisma } from '../prisma.js'
 import { activeChapterScope } from '../data/internal.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { readRunOutcome } from './run-outcome.js'
+import { recoverRecordedScheduleTrigger } from './runtime-schedule-source.js'
 import { startLoopRun, stopLoopRun } from './run-service.js'
 
 async function requireNovel(userId: string, novelId: string) {
@@ -366,21 +368,31 @@ export async function updateAgentSchedule(userId: string, scheduleId: string, in
 export async function runDueAgentSchedules(now = new Date()) {
   const due = await prisma.agentSchedule.findMany({ where: { status: 'active', nextRunAt: { lte: now }, OR: [{ lockedAt: null }, { lockedAt: { lt: new Date(now.getTime() - 10 * 60_000) } }] }, take: 8, orderBy: { nextRunAt: 'asc' } })
   for (const schedule of due) {
-    const locked = await prisma.agentSchedule.updateMany({ where: { id: schedule.id, status: 'active', nextRunAt: { lte: now }, OR: [{ lockedAt: null }, { lockedAt: { lt: new Date(now.getTime() - 10 * 60_000) } }] }, data: { lockedAt: now } })
+    const locked = await prisma.agentSchedule.updateMany({ where: { id: schedule.id, status: 'active', nextRunAt: schedule.nextRunAt, modelConfigId: schedule.modelConfigId, OR: [{ lockedAt: null }, { lockedAt: { lt: new Date(now.getTime() - 10 * 60_000) } }] }, data: { lockedAt: now } })
     if (!locked.count) continue
+    const claimed = { id: schedule.id, lockedAt: now, nextRunAt: schedule.nextRunAt }
+    let candidate: boolean | undefined
     try {
+      if (await recoverRecordedScheduleTrigger(schedule, now)) continue
+      candidate = await hasAgentDeviceRuntimeCapability(schedule.userId, prisma)
+        || await hasAgentCloudObserverLifetimeCapability(schedule.userId, prisma)
       const tier = schedule.modelConfigId
         ? (await prisma.aiModelConfig.findFirst({ where: { id: schedule.modelConfigId, ownerUserId: null, archivedAt: null, enabled: true } }))?.tier
         : await freshSystemModelTier('speed')
       if (!tier || !isServerModelTier(tier) || !schedule.modelConfigId && tier !== 'speed') throw new DataAccessError(409, 'MODEL_SELECTION_REQUIRED', '原定时模型已归档，请明确重新选择。')
-      const run = await startLoopRun(schedule.userId, { sessionId: schedule.sessionId, novelId: schedule.novelId, mode: 'build', prompt: schedule.prompt, creativeFreedom: 'balanced', qualityMode: 'premium', modelTier: tier, modelSelectionExplicit: true, reasoningEffort: 'high' })
-      await prisma.agentSchedule.update({ where: { id: schedule.id }, data: { lastRunId: run.runId, nextRunAt: new Date(now.getTime() + schedule.cadenceMinutes * 60_000), lockedAt: null } })
+      const run = await startLoopRun(schedule.userId, { sessionId: schedule.sessionId, novelId: schedule.novelId, mode: 'build', prompt: schedule.prompt, creativeFreedom: 'balanced', qualityMode: 'premium', modelTier: tier, modelSelectionExplicit: true, reasoningEffort: 'high' },
+        candidate ? { schedule: { id: schedule.id, scheduledAt: schedule.nextRunAt, lockedAt: now } } : undefined)
+      if (candidate === false) await prisma.agentSchedule.updateMany({ where: claimed,
+        data: { lastRunId: run.runId, nextRunAt: new Date(now.getTime() + schedule.cadenceMinutes * 60_000), lockedAt: null } })
     } catch (error) {
       if (error instanceof DataAccessError && ['MODEL_SELECTION_REQUIRED', 'MODEL_ARCHIVED'].includes(error.code)) {
-        await prisma.agentSchedule.update({ where: { id: schedule.id }, data: { status: 'model_selection_required', lockedAt: null } })
+        await prisma.agentSchedule.updateMany({ where: claimed, data: { status: 'model_selection_required', lockedAt: null } })
         continue
       }
-      await prisma.agentSchedule.update({ where: { id: schedule.id }, data: { nextRunAt: new Date(now.getTime() + 5 * 60_000), lockedAt: null } }).catch(() => {})
+      // A qualified device account's due occurrence is still the same when
+      // no executor can accept it. Leave the existing claim timeout in place.
+      if (candidate === false) await prisma.agentSchedule.updateMany({ where: claimed,
+        data: { nextRunAt: new Date(now.getTime() + 5 * 60_000), lockedAt: null } }).catch(() => {})
     }
   }
 }

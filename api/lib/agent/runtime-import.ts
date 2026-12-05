@@ -10,6 +10,7 @@ import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import type { AgentTool, ToolContext, ToolResult } from './tools/types.js'
 import { databaseNow, lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
+import { assertDeviceRunSession, lockRunDeviceAuthority } from './runtime-device-lease.js'
 import { withLeaseHeartbeat } from './runtime-heartbeat.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
 import { prepareToolCursorOperation } from './runtime-tool-cursor.js'
@@ -34,11 +35,14 @@ export async function assertImportCommitExecution(tx: Prisma.TransactionClient, 
   const token = ctx.durableImport?.lease
   if (!token) return runtimeError('RUNTIME_SCOPE_MISMATCH', '导入缺少持久执行租约。')
   const { run, root } = await lockRunRoot(tx, ctx.userId, ctx.runId)
+  const device = await lockRunDeviceAuthority(tx, root, token)
   const held = await tx.agentRunLease.findUnique({ where: { runId: run.id } })
+  const now = await databaseNow(tx)
   if (root.id !== token.taskRootId || root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId || root.status !== 'active'
     || root.authorizationMode !== 'legacy' || !['queued', 'running'].includes(run.status) || !held?.enabled
     || held.ownerId !== token.ownerId || held.claimId !== token.claimId || held.epoch !== token.epoch
-    || !held.expiresAt || held.expiresAt <= await databaseNow(tx)) return runtimeError('RUNTIME_LEASE_LOST', '导入执行者已失去当前任务权限。')
+    || !held.expiresAt || held.expiresAt <= now) return runtimeError('RUNTIME_LEASE_LOST', '导入执行者已失去当前任务权限。')
+  if (device) await assertDeviceRunSession(tx, device, now)
   const { frame } = await readExecutionStateInTransaction(tx, root.id)
   const operation = await tx.agentOperation.findFirst({ where: { id: operationId, taskRootId: root.id,
     originRunId: run.id, kind: 'tool', action: 'novel_import', status: 'prepared' } })

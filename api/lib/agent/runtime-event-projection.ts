@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
 import type { AgentStreamEvent, AgentStreamEventBody } from '../../../shared/contracts/index.js'
-import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
+import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
+import { createProviderPreviewProjector } from './runtime-provider-preview.js'
 import { projectApprovalEvent } from './runtime-approval.js'
 import { projectExecutionFrame, persistProjectedMessages } from './runtime-frame-events.js'
 import { durablePauseSchema } from './runtime-common.js'
-import { readExecutionFrame } from './runtime-state.js'
+import { goalContinuationAdmissionSchema, readExecutionFrame } from './runtime-state.js'
 import { durableQuestionContent, durableQuestionSchema } from './runtime-question.js'
 import { durableMessageId } from './runtime-frame-events.js'
 import { novelImportWaitingSchema } from '../novel-import-origin.js'
@@ -17,6 +18,7 @@ import { readParentContentionScope } from './runtime-parent-contention.js'
 import { savedChapterPresentationSchema } from './writing-scope.js'
 import { limitedWritingDeliverySchema, limitedWritingOutcomeSchema } from './writing-delivery-limitations.js'
 import { NEXT_PROMPT_MAX_LENGTH } from './next-prompt.js'
+import { hasIndependentObservation } from './execution-placement.js'
 import { contextUsageSchema } from '../../../shared/contracts/context-compaction-contracts.js'
 
 /** Only this DB-locked allocator writes UI events for the durable protocol.
@@ -32,17 +34,32 @@ export async function publishCommittedHistory(userId: string, runId: string) {
   }
 }
 
+export async function readDurableRunGroupUsage(tx: RuntimeTx, rootId: string) {
+  const children = await tx.agentChildExecutionGrant.findMany({ where: { parentRootId: rootId }, include: { childRun: { select: { taskRootId: true } } } })
+  for (const child of children) verifyChildGrant(child)
+  const roots = [rootId, ...children.flatMap(child => child.childRun.taskRootId ? [child.childRun.taskRootId] : [])]
+  const usage = await tx.agentProviderUsageReceipt.aggregate({ where: { attempt: { operation: { taskRootId: { in: roots } } } },
+    _sum: { promptTokens: true, completionTokens: true } })
+  return { promptTokens: usage._sum.promptTokens ?? 0, completionTokens: usage._sum.completionTokens ?? 0 }
+}
+
 async function projectDurableBatch(userId: string, runId: string, limit: number) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) runtimeError('RUNTIME_INPUT_INVALID', '事件批次大小无效。')
   const contentionScope = await readParentContentionScope(userId, runId)
   return runtimeTransaction(async tx => {
     const deleted = await (await import('./runtime-novel-delete-events.js')).readDeletedNovelEvents(tx, userId, runId, 0, limit)
     if (deleted) return { events: deleted, moreSources: false }
-    const { root } = await lockRunRoot(tx, userId, runId)
+    const { run, root } = await lockRunRoot(tx, userId, runId)
+    const continued = run.status === 'completed' && hasIndependentObservation(root)
+      ? await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: root.id, type: 'goal.continuation.admitted',
+        payload: { path: ['sourceRunId'], equals: runId } }, orderBy: { sequence: 'asc' } })
+      : null
+    const priorRound = continued ? goalContinuationAdmissionSchema.parse(continued.payload) : null
     const sources = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: root.id,
+      ...(continued ? { sequence: { lt: continued.sequence } } : {}),
       OR: [{ type: { in: ['child.admitted', 'approval.requested', 'approval.resolved', 'execution.state.saved', 'writing.delivery.projected', 'question.requested', 'import.requested', 'import.commit_requested', 'goal.activation_registered', 'configuration.changed'] } },
         { type: { in: ['execution.bootstrap.paused', 'execution.bootstrap.resumed'] }, runId },
-        { type: { in: ['execution.context.archived', 'execution.context.measured'] }, runId },
+        { type: { in: ['execution.context.archived', 'execution.context.measured', 'provider.text.preview'] }, runId },
         { type: { in: ['question.parked', 'question.woken'] }, runId },
         { type: 'execution.completion.decided', runId, payload: { path: ['kind'], equals: 'completed' } },
         { type: 'execution.completion.decided', runId, payload: { path: ['kind'], equals: 'cancelled' } },
@@ -51,6 +68,7 @@ async function projectDurableBatch(userId: string, runId: string, limit: number)
     const latest = await tx.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
     let seq = latest?.seq ?? 0
     const events: AgentStreamEvent[] = []
+    const projectProviderPreview = createProviderPreviewProjector(tx)
     for (const source of sources) {
       let bodies: AgentStreamEventBody[]
       if (source.type === 'execution.bootstrap.resumed') {
@@ -215,11 +233,8 @@ async function projectDurableBatch(userId: string, runId: string, limit: number)
           || decision.revision !== decision.sourceRevision + 1 || before.snapshotHash !== decision.sourceHash
           || frame.snapshotHash !== decision.snapshotHash || frame.state.phase !== 'completed'
           || runtimeJson(frame.state.messages).hash !== runtimeJson(before.state.messages).hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '完成事件缺少原审查回执和终态执行帧。')
-        const children = await tx.agentChildExecutionGrant.findMany({ where: { parentRootId: root.id }, include: { childRun: { select: { taskRootId: true } } } })
-        for (const child of children) verifyChildGrant(child)
-        const roots = [root.id, ...children.flatMap(child => child.childRun.taskRootId ? [child.childRun.taskRootId] : [])]
-        const usage = await tx.agentProviderUsageReceipt.aggregate({ where: { attempt: { operation: { taskRootId: { in: roots } } } }, _sum: { promptTokens: true, completionTokens: true } })
-        const promptTokens = usage._sum.promptTokens ?? 0, completionTokens = usage._sum.completionTokens ?? 0
+        if (priorRound && priorRound.completionEventId !== source.id) return runtimeError('RUNTIME_RECEIPT_INVALID', '原目标续跑与历史终态不一致。')
+        const { promptTokens, completionTokens } = priorRound?.completedUsage ?? await readDurableRunGroupUsage(tx, root.id)
         const presentationText = validProof && proof.success ? proof.data.chapterWrapUp ?? proof.data.chapterPresentation?.text : undefined
         const receiptSuggestion = z.object({ nextPrompt: z.string().min(1).max(NEXT_PROMPT_MAX_LENGTH).nullable() }).safeParse(receipt.result)
         const nextPrompt = !cancelled && validProof && proof.success
@@ -259,6 +274,8 @@ async function projectDurableBatch(userId: string, runId: string, limit: number)
           bodies.unshift({ type: 'context.usage', ...limits, estimatedTokens: beforeTokens })
           bodies.push({ type: 'context.usage', ...limits, estimatedTokens: afterTokens })
         }
+      } else if (source.type === 'provider.text.preview') {
+        bodies = [await projectProviderPreview(source)]
       } else if (source.type === 'execution.state.saved') {
         bodies = await projectExecutionFrame(tx, source)
         if (source.runId !== runId && bodies.some(body => body.type === 'text.final')) {
@@ -285,7 +302,7 @@ async function projectDurableBatch(userId: string, runId: string, limit: number)
       if (seq + bodies.length > 2_147_483_647) runtimeError('RUNTIME_EVENT_SEQUENCE_EXHAUSTED', '事件序号需要迁移，不能回绕。')
       // Different runs can replay the same root's events. Apply each source to
       // shared chat history only once, in the same transaction as its marker.
-      if (bodies.some(body => 'messageId' in body) && !await tx.agentEventProjection.findFirst({ where: { sourceId: source.id }, select: { eventId: true } })) {
+      if (source.type !== 'provider.text.preview' && bodies.some(body => 'messageId' in body) && !await tx.agentEventProjection.findFirst({ where: { sourceId: source.id }, select: { eventId: true } })) {
         await persistProjectedMessages(tx, source, root.sessionId, bodies)
       }
       for (const [partIndex, body] of bodies.entries()) {

@@ -13,12 +13,21 @@ import { observeGoalUsage } from './goal-budget.js'
 import { readGoalExecution } from './goal-fence.js'
 import { estimateChatMessagesTokens } from './context-budget.js'
 import { DataAccessError } from '../prisma.js'
+import { LocalModelTransportError } from '../local-model-broker.js'
+import { persistProviderPreview } from './runtime-provider-preview.js'
 import { providerRequestOutputLimit } from '../ai-responses-route.js'
 import { SEMANTIC_ACTION, prepareSemanticModelOperation, type SummarySource } from './runtime-semantic-cursor.js'
+
+export class PlacedLocalModelUnavailable extends LocalModelTransportError {
+  constructor(cause: LocalModelTransportError) {
+    super(false, cause.message, true)
+  }
+}
 
 export type DurableChatExecution = { lease: RunLeaseToken; operationKey: string; attemptKey: string; parentOperationId?: string; cursor?: ModelExecutionCursor;
   auxiliaryStep?: AuxiliaryModelStep;
   summarySource?: SummarySource;
+  waitForLocalModel?: true;
   /** Server-frozen admission price, never sourced from model output. */
   price?: DurableTokenPrice }
 const resultSchema = durableChatResultSchema
@@ -129,6 +138,11 @@ export async function beginDurableChat(input: {
         runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '派发权已使用，不能重复请求供应商。')
       }
     } catch (error) {
+      // A connector that was already offline never used the dispatch marker.
+      // Keep the exact prepared attempt available to the next eligible executor.
+      if (execution.waitForLocalModel && error instanceof LocalModelTransportError && error.temporary && !error.dispatched) {
+        throw new PlacedLocalModelUnavailable(error)
+      }
       // The marker is the only boundary after which a provider call may have
       // happened.  Before it, every failure is deterministic and can close the
       // prepared attempt; after it, this catch is never reached.  If cleanup
@@ -153,6 +167,9 @@ export async function beginDurableChat(input: {
   return {
     replay,
     attemptId: attempt.id,
+    preview: execution.lease.device && pending && !replay
+      ? (batch: number, delta: string) => persistProviderPreview(execution.lease, pending, { ...identity, operationId: operation.id }, batch, delta)
+      : undefined,
     async observe(usage: ProviderUsageObservation) {
       const hash = runtimeJson(usage).hash
       if (hash === previousUsageHash) return

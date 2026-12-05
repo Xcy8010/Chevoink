@@ -17,7 +17,7 @@ import { z } from 'zod'
 import { startAgentLoopRunSchema, taskSpecSchema } from '../../../shared/contracts/index.js'
 import { DEFAULT_CREATIVE_FREEDOM } from '../../../shared/contracts/agent-window-configuration.js'
 import { admissionModelOverride } from './model-assignment-admission.js'
-import { MAIN_RUN_FILTER, prepareChildGrantDeletion } from './runtime-child.js'
+import { MAIN_RUN_FILTER, prepareChildGrantDeletion, verifyChildGrant } from './runtime-child.js'
 import { dispatchDurableChild } from './runtime-child-tools.js'
 
 import { Prisma, type AgentRun as AgentRunRecord } from '@prisma/client'
@@ -77,9 +77,10 @@ import {
   deregisterActiveRun,
 } from './active-runs.js'
 import { ownScheduledConnection, stopOwnedConnection, NetworkStop } from './connection-owner.js'
+import { chooseNewExecutionPlacement, hasIndependentObserverLifetime, isCloudExecutionPlacement, isDeviceExecutionPlacement, readRunExecutionPlacement } from './execution-placement.js'
 import { acquireRunLease, releaseRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
-import { databaseNow, runtimeTransaction } from './runtime-common.js'
+import { databaseNow, runtimeJsonHash, runtimeTransaction } from './runtime-common.js'
 import { executeAgentRun } from './loop.js'
 import { resolveApproval, resolveQuestionAnswer } from './permissions.js'
 import { resolveDurableApproval } from './runtime-approval.js'
@@ -98,6 +99,9 @@ import { getWindowConfiguration } from './window-configuration.js'
 import { frozenModelAssignmentsSchema, agentModelSelectionSchema } from '../../../shared/contracts/agent-model-assignments.js'
 import { buildTaskSpec } from './task-spec.js'
 import { freezeTaskCapabilities } from './task-capabilities.js'
+import { applyDeviceModelToolWindow, deviceToolWork } from './runtime-device-tool-window.js'
+import { chooseDeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
+import { readClaimedSchedule, scheduleTriggerKey, type ScheduleInvocation } from './runtime-schedule-source.js'
 import { isFreshDurableAdmissionEnabled } from './fresh-durable-rollout.js'
 import { readAdmittedWritingWorkflows } from './sequential-writing-rollout.js'
 
@@ -111,6 +115,8 @@ import { readAdmittedWritingWorkflows } from './sequential-writing-rollout.js'
 export type StartLoopRunOptions = {
   /** Issued only by the authenticated HTTP boundary, never inferred from user-role messages. */
   humanOrigin?: 'http'
+  /** Compatibility claim only. Queue dispatch reads its own committed source. */
+  clientPlacementProtocol?: 1
   /**
    * 并发额度作用域：interactive=作者手工发起（受 agentUserMaxConcurrent 约束）；
    * orchestration=task_spawn / task_send 拉起的跨任务编排，改用编排专用上限（主控 + 派生窗口）。
@@ -120,6 +126,7 @@ export type StartLoopRunOptions = {
   queuedRequest?: { id: string; revision: number }
   /** Internal scheduler capability; never part of an HTTP or model-tool schema. */
   goal?: GoalRunAdmission
+  schedule?: ScheduleInvocation
   completedQuestion?: Omit<Parameters<typeof readCompletedQuestionDecision>[1], 'userId'>
 }
 
@@ -146,7 +153,7 @@ function readAdmittedStart(run: AgentRunRecord): StartAgentLoopRunRequest | unde
 /** Internal bootstrap, kept separate from public activation. It reuses the
  * existing context assembler and session policy; no reduced tool list or new
  * model-selected task objective is manufactured for the durable executor. */
-export async function initializePersistedLoopRun(userId: string, runId: string, supplied?: StartAgentLoopRunRequest) {
+export async function initializePersistedLoopRun(userId: string, runId: string, supplied?: StartAgentLoopRunRequest, deviceLease?: RunLeaseToken) {
   const { runtimeJson, runtimeTransaction, lockOwnedRun } = await import('./runtime-common.js')
   const { initializeDurableTask } = await import('./runtime-identity.js')
   const { initializeExecutionState, loadExecutionState } = await import('./runtime-state.js')
@@ -155,14 +162,15 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const { applySessionToolPolicy, getAgentDefinition, getToolsForAgent, governedPolicyKey } = await import('./agents.js')
   const { resolveAgent2FeatureFlags } = await import('../agent2-feature-flags.js')
   const { assembleContext, insertSubagentCatalog } = await import('./context.js')
-  const { estimateToolDefinitionTokens } = await import('./context-budget.js')
+  const { estimateToolDefinitionTokens, estimateChatMessageTokens } = await import('./context-budget.js')
   const { isTextOnlyModel } = await import('./public-web-verification.js')
   const { allowedSessionMaterialReads, snapshotToolAuthority, intersectToolAuthority, restrictToolsToTask } = await import('./tool-authority.js')
   const { toOpenAITools } = await import('./tools/registry.js')
-  const { executionContextReadTool } = await import('./tools/task-context-tools.js')
+  const { executionContextReadForTask } = await import('./tools/task-context-tools.js')
   const { ORCHESTRATION_TOOL_NAMES } = await import('./tools/task-orchestration-tools.js')
   const { modelRouteRevision } = await import('./runtime-model-cursor.js')
   const run = await findOwnedLoopRun(userId, runId)
+  if (deviceLease && (deviceLease.runId !== runId || deviceLease.userId !== userId || !deviceLease.device)) throw new DataAccessError(409, 'RUNTIME_SCOPE_MISMATCH', '初始化任务与设备租约不一致。')
   const admitted = readAdmittedStart(run)
   if (!admitted && !supplied) throw new DataAccessError(409, 'RUN_INPUT_REQUIRED', '旧任务缺少完整启动选项，不能自动补造。')
   if (admitted && supplied && runtimeJson(JSON.parse(JSON.stringify(persistedStartSchema.parse(supplied)))).hash !== runtimeJson(admitted).hash) {
@@ -201,8 +209,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const session = await prisma.agentSession.findFirstOrThrow({ where: { id: run.sessionId, userId } })
   const scoped = getToolsForAgent(agent, input.mode, resolveAgent2FeatureFlags(userId), { goalOwned: Boolean(goalBinding) })
     .filter(tool => !session.spawnedFromSessionId || !ORCHESTRATION_TOOL_NAMES.has(tool.name))
-  const contextRead: import('./tools/types.js').AgentTool = { ...executionContextReadTool,
-    execute: (ctx, args) => executionContextReadTool.execute(ctx, executionContextReadTool.parameters.parse(args)) }
+
   const activationCeiling = goalBinding ? await prisma.$transaction(async tx => {
     const goal = await tx.agentGoal.findUniqueOrThrow({ where: { id: goalBinding.goalId } })
     return (await import('./goal-activation.js')).readGoalActivationToolCeiling(tx, goal)
@@ -223,6 +230,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   })
   // Freeze the same task ceiling as the ordinary loop before applying the
   // session/goal ceilings. Existing saved configurations return above intact.
+  const contextRead = executionContextReadForTask(spec.scope, Boolean(deviceLease))
   const sessionTools = applySessionToolPolicy(restrictToolsToTask([...scoped, contextRead], spec, input.mode), input.mode, session.toolPolicy,
     session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace')
   const [{ applyPersonalizationToolRules, hasPersonalizationSessionOverride }, { readPersonalizationRules }] = await Promise.all([
@@ -235,12 +243,18 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     && readHumanAdmission(run.startRequest)?.request.predictNextPrompt && allowsNextPrompt(input.prompt)
   const predictNextPrompt = nextPromptOnCompletion && !spec.scope.writing?.titleAndBodyOnly && allowsModelNextPrompt(input.prompt)
   const toolDefinitions = toOpenAITools(tools, spec.scope, predictNextPrompt ? { novelSetup: hasNovelDirectionDelivery(spec) } : undefined)
+  const toolAuthority = [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant }))
+  const textOnly = isTextOnlyModel(runtime)
+  const modelWork = deviceLease && !textOnly ? deviceToolWork(toolDefinitions, toolAuthority, spec) : null
+  const initialToolView = applyDeviceModelToolWindow(toolDefinitions, modelWork ? chooseDeviceToolWindow(modelWork) : undefined, modelWork)
+  const toolDefinitionTokens = textOnly ? 0 : estimateToolDefinitionTokens(initialToolView.tools)
+    + (initialToolView.note ? estimateChatMessageTokens({ role: 'system', content: initialToolView.note }) : 0)
   const maxOutputTokens = Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
   const assembled = await assembleContext({ agent, mode: input.mode, userId, sessionId: run.sessionId, runId, novelId: run.novelId, chapterId: run.chapterId,
     prompt: input.prompt, selection: input.selection, attachments: input.attachments, visionEnabled: runtime.visionEnabled, taskSpec: spec,
     modelTier: runtime.tier, modelName: runtime.modelName, contextWindowTokens: runtime.contextWindowTokens,
     sessionMaterialReads: async () => allowedSessionMaterialReads(tools, input.mode),
-    maxOutputTokens, toolDefinitionTokens: estimateToolDefinitionTokens(isTextOnlyModel(runtime) ? [] : toolDefinitions), pinnedSkillIds: input.pinnedSkillIds })
+    maxOutputTokens, toolDefinitionTokens, pinnedSkillIds: input.pinnedSkillIds })
   console.info('[agent-context-timing]', { runId, ...assembled.timings })
   console.info('[agent-context-input]', assembled.inputEstimates ?? {})
   if (agent.type === 'orchestrator') {
@@ -249,7 +263,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   }
   const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(assembled.messages) : undefined
   await initializeDurableTask({ userId, runId, sourceMessageId: original.id, tokenBudget: input.tokenBudget })
-  const lease = await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
+  const lease = deviceLease ?? await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
   try {
     return await initializeExecutionState(lease, { ...(run.modelConfigId && run.modelConfigRevision ? { admittedModel: { modelConfigId: run.modelConfigId, modelConfigRevision: run.modelConfigRevision } } : {}), configuration: { version: 1, mode: input.mode, agentType: agent.type,
       creativeFreedom: spec.creativeFreedom, qualityMode: spec.qualityMode,
@@ -267,13 +281,63 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
           endpoint: `${(runtime.baseUrl ?? env.aiTextBaseUrl).replace(/\/$/, '')}/chat/completions`, reasoningEffort: runtime.reasoningEffort,
           ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
           ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}) }) },
-      tools: toolDefinitions, toolAuthority: [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant })),
+      tools: toolDefinitions, toolAuthority,
       protectedChapterIds: spec.postconditions.some(item => item.code === 'EARLIER_CONTENT_UNCHANGED') ? spec.scope.chapterIds ?? [] : [],
       skillRouterVersion: assembled.skillRoute?.routerVersion ?? (await import('./skills/index.js')).SKILL_ROUTER_VERSION,
       pinnedSkillVersions: assembled.availableSkillVersions, skillInventoryVersion: 1 },
       snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
         messages: assembled.messages, successfulToolSignatures: [] } })
-  } finally { await releaseRunLease(lease) }
+  } finally { if (!deviceLease) await releaseRunLease(lease) }
+}
+
+
+/** Restore the persisted input under the current device lease. */
+export async function activatePersistedDeviceRun(lease: RunLeaseToken) {
+  const run = await prisma.agentRun.findFirstOrThrow({ where: { id: lease.runId, userId: lease.userId, taskRootId: lease.taskRootId } })
+  await withRunLease(lease, tx => assertAgentManuscriptCurrent(tx, { userId: lease.userId, novelId: run.novelId, runId: run.id }))
+  if (run.status === 'queued' && !await prisma.agentExecutionState.findUnique({ where: { taskRootId: lease.taskRootId }, select: { taskRootId: true } })) {
+    await runtimeTransaction(tx => import('./runtime-bootstrap.js').then(({ readFreshBootstrapAdmission }) =>
+      readFreshBootstrapAdmission(tx, lease.userId, lease.runId)))
+    await initializePersistedLoopRun(lease.userId, lease.runId, undefined, lease)
+  }
+  await withRunLease(lease, async tx => {
+    const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const initial = await readExecutionFrame(tx, lease.taskRootId, 0)
+    assertInitialRunPrompt(state.originalRequest, initial.state.messages)
+    const current = await tx.agentRun.findUniqueOrThrow({ where: { id: run.id }, include: { incomingChildGrant: true } })
+    if (current.incomingChildGrant) {
+      const child = verifyChildGrant(current.incomingChildGrant)
+      if (child.kind === 'inline' && (!child.definitionId || !await tx.agentSubtask.findFirst({
+        where: { id: child.definitionId, userId: lease.userId, novelId: current.novelId, enabled: true }, select: { id: true },
+      }))) throw new DataAccessError(409, 'RUNTIME_CHILD_DEFINITION_REQUIRED', '原子 Agent 定义不存在或已停用。')
+      if (current.incomingChildGrant.status === 'admitted') {
+        await tx.agentChildExecutionGrant.update({ where: { id: current.incomingChildGrant.id }, data: { status: 'running' } })
+      }
+    }
+    if (current.status === 'queued') await tx.agentRun.update({ where: { id: run.id }, data: { status: 'running', startedAt: current.startedAt ?? await databaseNow(tx), errorMessage: null } })
+    if (!lease.parent && lease.device) {
+      const binding = await readGoalExecution(lease.userId, run.id, tx)
+      if (binding) {
+        const goal = await tx.agentGoal.findUniqueOrThrow({ where: { id: binding.goalId } })
+        if (goal.currentRunId === run.id && goal.phase === 'executing' && !goal.activeSince) {
+          const { changeGoal } = await import('./goal-store.js')
+          await changeGoal(tx, goal, { activeSince: await databaseNow(tx) }, 'phase.changed')
+        }
+      }
+    }
+    if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease, state.frame.state.pendingOperationId)
+  })
+}
+
+function assertInitialRunPrompt(request: unknown, messages: Awaited<ReturnType<typeof readExecutionFrame>>['state']['messages']) {
+  const originalPrompt = Array.isArray(request) ? request.flatMap(part =>
+    part && typeof part === 'object' && !Array.isArray(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('\n').trim() : ''
+  const authorMessage = messages.filter(message => message.role === 'user').at(-1)
+  const initialPrompt = typeof authorMessage?.content === 'string' ? authorMessage.content
+    : authorMessage?.content.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+  if (!originalPrompt || !(initialPrompt === originalPrompt || initialPrompt.startsWith(originalPrompt + '\n\n'))) {
+    throw new DataAccessError(409, 'RUN_INPUT_MISMATCH', '初始上下文缺少本任务完整原始要求，不能用摘要或其他任务代替。')
+  }
 }
 
 /** Internal B0 dispatcher for an already initialized durable task. Does not
@@ -288,6 +352,7 @@ export async function executePersistedLoopRun(userId: string, runId: string) {
 // the user admission lock, rather than leaving an extra asynchronous lookup gap.
 async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
   const { userId, id: runId } = run
+  if (isDeviceExecutionPlacement(await readRunExecutionPlacement(run))) return { kind: 'device_queued' as const }
   if (run.runtimeProtocolVersion !== 1 || !run.taskRootId) throw new DataAccessError(409, 'RUNTIME_VERSION_MISMATCH', '仅能调度已初始化的持久任务。')
   if (getActiveRun(run.id) || hasActiveRunInSession(run.sessionId)) throw new DataAccessError(409, 'RUN_IN_PROGRESS', '该会话已有本地执行者。')
   const controller = new AbortController()
@@ -314,17 +379,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
       await assertAgentManuscriptCurrent(tx, { userId, novelId: run.novelId, runId: run.id })
       const state = await readExecutionStateInTransaction(tx, lease!.taskRootId)
       const initial = await readExecutionFrame(tx, lease!.taskRootId, 0)
-      const originalPrompt = Array.isArray(state.originalRequest) ? state.originalRequest.flatMap(part =>
-        part && typeof part === 'object' && !Array.isArray(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('\n').trim() : ''
-      const authorMessage = initial.state.messages.filter(message => message.role === 'user').at(-1)
-      const initialPrompt = typeof authorMessage?.content === 'string' ? authorMessage.content
-        : authorMessage?.content.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
-      // assembleContext places the full request first, then optional selected
-      // text/attachment sections. Validate the initial frame on resume too,
-      // without treating newer model/tool messages as replacement instructions.
-      if (!originalPrompt || !(initialPrompt === originalPrompt || initialPrompt.startsWith(`${originalPrompt}\n\n`))) {
-        throw new DataAccessError(409, 'RUN_INPUT_MISMATCH', '初始上下文缺少本任务完整原始要求，不能用摘要或其他任务代替。')
-      }
+      assertInitialRunPrompt(state.originalRequest, initial.state.messages)
       const current = await tx.agentRun.findUniqueOrThrow({ where: { id: run.id } })
       await tx.agentRun.update({ where: { id: run.id }, data: { status: 'running', startedAt: current.startedAt ?? await databaseNow(tx), errorMessage: null } })
       if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease!, state.frame.state.pendingOperationId)
@@ -402,7 +457,7 @@ export async function startLoopRunLocked(
   input = persistedStartSchema.parse(JSON.parse(JSON.stringify(input)))
   if (!input.chapterId?.trim() && input.selection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
-  if (!options.goal && !options.completedQuestion) {
+  if (!options.goal && !options.completedQuestion && !options.schedule) {
     const resolved = await (await import('./goal-author-admission.js')).resolveGoalAuthorAdmission(userId, input,
       options.queuedRequest ? `goal-steer:${options.queuedRequest.id}:${options.queuedRequest.revision}` : `goal-steer:${randomUUID()}`,
       options.concurrencyScope === 'orchestration')
@@ -549,6 +604,8 @@ export async function startLoopRunLocked(
   let initializeGoalDurable = false
   let initializeFreshDurable = false
   let replayedCompletedAnswer = false
+  let cloudObserverLifetime = false
+  let deviceExecution = false
   const admittedParts = [{ type: 'text', text: input.prompt }, ...(input.attachments ?? []).map(attachment => ({
     type: 'attachment', kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size,
   }))]
@@ -570,6 +627,12 @@ export async function startLoopRunLocked(
     if (!options.goal && await tx.agentGoal.count({ where: { sessionId: session.id, status: { notIn: ['completed', 'cancelled'] } } })) {
       throw new DataAccessError(409, 'GOAL_VERSION_CONFLICT', '窗口已有新目标，请重新发送补充。')
     }
+    const scheduled = options.schedule ? await readClaimedSchedule(tx, options.schedule, {
+      userId, sessionId: session.id, novelId: session.novelId, prompt: input.prompt,
+    }) : null
+    if (scheduled && (scheduled.modelConfigId ? modelRuntime.modelConfigId !== scheduled.modelConfigId : modelTier !== 'speed')) {
+      throw new DataAccessError(409, 'MODEL_SELECTION_REQUIRED', '定时任务的已选模型与本次运行不一致，请重新选择模型。')
+    }
     const goalAdmission = options.goal ? await admitGoalRun(tx, userId, session.id, session.novelId, options.goal, input.prompt) : null
     const manuscript = await tx.novel.findFirst({ where: { id: session.novelId, authorId: userId }, select: { manuscriptRevision: true, chapterCount: true, wordCount: true, summary: true, tagNames: true, displayTitle: true } })
     if (!manuscript) throw new DataAccessError(404, 'NOVEL_NOT_FOUND', '作品不存在或无权访问。')
@@ -583,12 +646,15 @@ export async function startLoopRunLocked(
     if (await tx.agentRun.count({ where: { ...MAIN_RUN_FILTER, userId, ...interactiveRunSlots } }) >= concurrencyLimit) {
       throw new DataAccessError(409, 'RUN_LIMIT', `同时进行的任务数已达上限（${concurrencyLimit}），请稍后再试。`)
     }
+    let clientPlacementProtocol = options.humanOrigin === 'http' && !queuedRequest ? options.clientPlacementProtocol : undefined
     if (queuedRequest) {
-      const claimed = await tx.agentQueuedRequest.updateMany({
+      const [claimed] = await tx.agentQueuedRequest.updateManyAndReturn({
         where: { id: queuedRequest.id, userId, sessionId: session.id, status: 'pending', revision: queuedRequest.revision },
         data: { status: 'dispatched', revision: { increment: 1 }, error: null },
+        select: { payload: true },
       })
-      if (claimed.count !== 1) throw new DataAccessError(409, 'QUEUE_CHANGED', '待发需求已变更，请刷新。')
+      if (!claimed) throw new DataAccessError(409, 'QUEUE_CHANGED', '待发需求已变更，请刷新。')
+      clientPlacementProtocol = readHumanAdmission(claimed.payload)?.grant.clientPlacementProtocol
     }
     const previousRun = goalAdmission?.previous?.run
     const freshGoal = goalAdmission && options.goal?.trigger === 'author' && options.goal.revision === 1
@@ -607,7 +673,7 @@ export async function startLoopRunLocked(
     // options. Its effective default belongs in the frozen task contract.
     const startInput = freshGoal ? input : { ...input, creativeFreedom }
     const startRequest = JSON.parse(JSON.stringify({ ...(options.humanOrigin === 'http' && !options.goal && options.concurrencyScope !== 'orchestration'
-      ? withHumanAdmission(startInput) : startInput), ...(authorSteering ? { authorSteering } : {}),
+      ? withHumanAdmission(startInput, clientPlacementProtocol) : startInput), ...(authorSteering ? { authorSteering } : {}),
       customModelAdmission: modelTier === 'custom' && input.customModelId && modelRuntime.customModelRevision
         ? { id: input.customModelId, revision: modelRuntime.customModelRevision } : undefined })) as Prisma.InputJsonValue
     let created = await tx.agentRun.create({ ...runData, data: { ...runData.data, startRequest, manuscriptRevision: manuscript.manuscriptRevision } })
@@ -621,6 +687,7 @@ export async function startLoopRunLocked(
     }
     await tx.agentMessage.create({ data: { id: admittedMessageId, runId: created.id, sessionId: session.id,
       role: options.goal && options.goal.trigger !== 'author' ? 'system' : 'user', parts: admittedParts } })
+    let placement: Awaited<ReturnType<typeof chooseNewExecutionPlacement>>
     // Opt in only a genuine fresh author admission. Async bootstrap,
     // old missing contracts, goal continuation and child briefs cannot mint a
     // new interpretation of an already admitted task.
@@ -648,11 +715,21 @@ export async function startLoopRunLocked(
       if (networkAdmission && input.agentQuestionProtocol) {
         fresh = { ...fresh, scope: { ...fresh.scope, agentQuestionProtocol: input.agentQuestionProtocol } }
       }
-      if (input.agentWritingProtocol === 1 && options.humanOrigin === 'http' && !options.goal && !session.spawnedFromRunId
-        && (input.agentProfile ?? 'orchestrator') === 'orchestrator') {
-        if (input.mode !== 'build') throw new DataAccessError(400, 'INVALID_ARGUMENTS', '正文任务解释只适用于创作模式。')
-        fresh = enableAgentWritingScope(fresh)
+      const authorWritingScope = input.agentWritingProtocol === 1 && options.humanOrigin === 'http' && !options.goal
+        && !session.spawnedFromRunId && (input.agentProfile ?? 'orchestrator') === 'orchestrator'
+      if (authorWritingScope && input.mode !== 'build') throw new DataAccessError(400, 'INVALID_ARGUMENTS', '正文任务解释只适用于创作模式。')
+      if (freshGoal?.placementProtocolVersion === 1
+        || (clientPlacementProtocol === 1 || scheduled) && !options.goal) {
+        placement = await chooseNewExecutionPlacement(tx, userId)
       }
+      const { issueWritingCoordination, isDeferredWritingRequest, waitsForAuthorWritingConfirmation } = await import('./coordinated-writing-input.js')
+      if (placement && !options.goal && !scheduled
+        && fresh.scope.authorEffects && waitsForAuthorWritingConfirmation(input.prompt)) {
+        fresh = { ...fresh, intent: 'plan', writingPacing: 'proposal_only',
+          expectedOutputs: [{ kind: 'text', required: true, description: '仅交付作者已明确要求的方案或等待确认，确认前不执行正文操作。' }],
+          postconditions: fresh.postconditions.filter(item => item.code !== 'CHANGESET_VERIFIED'),
+          scope: { ...fresh.scope, writingConfirmationPlan: 1, authorEffects: { ...fresh.scope.authorEffects, manuscript: false } } }
+      } else if (authorWritingScope) fresh = enableAgentWritingScope(fresh)
       let frozen = fresh
       if (input.selection || fresh.scope.authorEffects?.manuscript && !fresh.scope.agentWritingProtocol) {
         // Preserve the original protected-body snapshot normally captured by
@@ -665,21 +742,24 @@ export async function startLoopRunLocked(
       }
       // Every fresh request keeps its original effect interpretation, including
       // chat and plans. Async bootstrap must not classify it as a legacy write.
-      if (freshGoal || options.humanOrigin === 'http' && !options.goal && isFreshDurableAdmissionEnabled(userId)) {
+      if (freshGoal || !options.goal && (placement || options.humanOrigin === 'http' && isFreshDurableAdmissionEnabled(userId))) {
         const { getAgentToolManifest } = await import('./tools/registry.js')
         frozen = freezeTaskCapabilities(frozen, input, getAgentToolManifest().map(tool => tool.name))
         const { getAgentDefinition, getToolsForAgent, applySessionToolPolicy } = await import('./agents.js')
         const { resolveAgent2FeatureFlags } = await import('../agent2-feature-flags.js')
         const { restrictToolsToTask } = await import('./tool-authority.js')
-        const { issueWritingCoordination, isDeferredWritingRequest } = await import('./coordinated-writing-input.js')
         const available = applySessionToolPolicy(restrictToolsToTask(getToolsForAgent(getAgentDefinition(input.agentProfile ?? 'orchestrator'), input.mode,
           resolveAgent2FeatureFlags(userId)), frozen, input.mode), input.mode, session.toolPolicy,
         session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace')
         frozen = taskSpecSchema.parse(issueWritingCoordination(frozen, input.mode, new Set(available.map(tool => tool.name)), input.prompt))
         // Scope questions retain their current admission/answer contract until
         // the target is actually bound; never mint a marked whole-chapter task.
-        initializeFreshDurable = frozen.scope.agentWritingProtocol === 1 || frozen.scope.writing?.kind !== 'needs_input' && frozen.scope.localEditBoundary?.kind !== 'needs_input'
+        initializeFreshDurable = frozen.scope.agentWritingProtocol === 1 || frozen.scope.writingConfirmationPlan === 1
+          || frozen.scope.writing?.kind !== 'needs_input' && frozen.scope.localEditBoundary?.kind !== 'needs_input'
           && !isDeferredWritingRequest(input.prompt)
+        if (initializeFreshDurable && placement?.executionLocation === 'device') {
+          frozen = { ...frozen, scope: { ...frozen.scope, deviceToolWindowProtocol: 1 } }
+        }
       }
       if (!initializeFreshDurable && options.humanOrigin === 'http' && !options.goal
         && !session.spawnedFromRunId) {
@@ -692,14 +772,31 @@ export async function startLoopRunLocked(
         type: 'attachment', kind: item.kind, name: item.name, url: item.url, size: item.size,
       })),
     ] } })
-    if (goalAdmission && options.goal) await bindGoalRun(tx, goalAdmission, options.goal, created.id)
+    if (goalAdmission && options.goal) await bindGoalRun(tx, goalAdmission, options.goal, created.id,
+      { waitForDevice: initializeFreshDurable && placement?.executionLocation === 'device' })
+    if (freshGoal?.placementProtocolVersion === 1 && placement && !initializeFreshDurable) {
+      throw new DataAccessError(409, 'GOAL_SCOPE_DECISION_REQUIRED', '原目标等待明确任务范围。')
+    }
+    if (scheduled && (!placement || !initializeFreshDurable)) {
+      throw new DataAccessError(409, 'RUNTIME_SCHEDULE_WAITING_SCOPE', '原定时触发仍等待任务范围，已保留原触发时间。')
+    }
     if (initializeFreshDurable) {
+
       const root = await (await import('./runtime-identity.js')).initializeDurableTaskInTransaction(tx,
-        { userId, runId: created.id, sourceMessageId: admittedMessageId, tokenBudget: input.tokenBudget })
+        { userId, runId: created.id, sourceMessageId: admittedMessageId, tokenBudget: input.tokenBudget, placement })
+      deviceExecution = isDeviceExecutionPlacement(root)
+      cloudObserverLifetime = deviceExecution || isCloudExecutionPlacement(root)
       await tx.agentRunLease.create({ data: { runId: created.id } })
+      const startHash = runtimeJsonHash(created.startRequest)
+      const scheduleEventId = scheduled ? randomUUID() : undefined
+      if (scheduled && scheduleEventId) await tx.agentExecutionOutbox.create({ data: {
+        id: scheduleEventId, taskRootId: root.id, runId: created.id,
+        eventKey: scheduleTriggerKey(scheduled.id, scheduled.nextRunAt), type: 'execution.schedule.triggered',
+        payload: { version: 1, scheduleId: scheduled.id, scheduledAt: scheduled.nextRunAt.toISOString(), startHash },
+      } })
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: created.id, eventKey: `bootstrap:${root.id}`,
         type: 'execution.bootstrap.admitted', payload: { version: 1, sourceMessageId: admittedMessageId, inputHash: root.inputHash,
-          startHash: (await import('./runtime-common.js')).runtimeJson(created.startRequest).hash } } })
+          startHash, ...(scheduleEventId ? { scheduleEventId } : {}) } } })
       created = await tx.agentRun.findUniqueOrThrow({ where: { id: created.id } })
     }
     if (durablePrevious && !initializeGoalDurable) {
@@ -711,21 +808,28 @@ export async function startLoopRunLocked(
       }
       await readExecutionStateInTransaction(tx, root.id)
       await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'active' } })
+      deviceExecution = isDeviceExecutionPlacement(root)
+      cloudObserverLifetime = deviceExecution || isCloudExecutionPlacement(root)
       created = await tx.agentRun.update({ where: { id: created.id }, data: { taskRootId: root.id, runtimeProtocolVersion: 1,
         currentTurn: durablePrevious.currentTurn, executionLease: { create: {} } } })
       await tx.agentGoalExecution.update({ where: { runId: created.id }, data: { taskRootId: root.id } })
     }
+    if (scheduled && options.schedule) await tx.agentSchedule.update({
+      where: { id: scheduled.id }, data: { lastRunId: created.id, lockedAt: null,
+        nextRunAt: new Date(scheduled.nextRunAt.getTime() + scheduled.cadenceMinutes * 60_000) },
+    })
     if (queuedRequest) await tx.agentQueuedRequest.update({ where: { id: queuedRequest.id }, data: { runId: created.id } })
     if (completedQuestion?.kind === 'pending') await recordCompletedQuestionDecision(tx, completedQuestion, created.id)
     return created
   })
 
   if (replayedCompletedAnswer) return { runId: run.id, sessionId: run.sessionId, runGoalId: null, status: run.status,
-    streamUrl: `/api/agent/runs/${run.id}/stream` }
+    streamUrl: `/api/agent/runs/${run.id}/stream`, ...(await hasIndependentObserverLifetime(run) ? { observerIndependent: true as const } : {}) }
   void import('./writing-experiments.js').then(({ recordSevenDayContinuation }) => recordSevenDayContinuation(userId, session.novelId)).catch(() => {})
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
-  ownScheduledConnection(run.id)
+  if (!cloudObserverLifetime) ownScheduledConnection(run.id)
+  if (deviceExecution) return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, observerIndependent: true }
   if (initializeFreshDurable) {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, run.id))
       .catch(() => console.error('[agent-loop] 初始化派发未确认', { runId: run.id }))
@@ -778,6 +882,7 @@ export async function startLoopRunLocked(
     runGoalId: options.goal?.goalId ?? null,
     status: 'running',
     streamUrl: `/api/agent/runs/${run.id}/stream`,
+    ...(cloudObserverLifetime ? { observerIndependent: true as const } : {}),
   }
 }
 
@@ -951,6 +1056,7 @@ export async function resolveLoopRunQuestion(
   callId: string,
   response: AgentQuestionDecision | string,
   requestId?: string,
+  clientPlacementProtocol?: 1,
 ): Promise<ResolveAgentQuestionResponse> {
   const run = await findOwnedLoopRun(userId, runId)
   const decision = typeof response === 'string' ? { answer: response } : response
@@ -979,7 +1085,7 @@ export async function resolveLoopRunQuestion(
           ...(admitted?.agentProfile ? { agentProfile: admitted.agentProfile } : {}),
           ...(admitted?.qualityMode ? { qualityMode: admitted.qualityMode } : {}),
           ...(admitted?.creativeFreedom !== undefined ? { creativeFreedom: admitted.creativeFreedom } : {}),
-        }, { humanOrigin: 'http', completedQuestion: identity })
+        }, { humanOrigin: 'http', completedQuestion: identity, clientPlacementProtocol })
         const admittedMessage = await prisma.agentMessage.findFirst({ where: { runId: next.runId, sessionId: run.sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } } },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } })
         return { resolved: true, runId: next.runId, ...(admittedMessage ? { messageId: admittedMessage.id } : {}) }
@@ -1035,6 +1141,7 @@ async function resolveCurrentGoalResponse(userId: string, runId: string, resolve
 export async function stopDisconnectedRun(userId: string, runId: string, token: string) {
   const run = await findOwnedLoopRun(userId, runId)
   if (!['running', 'queued', 'awaiting_approval'].includes(run.status)) return { status: 'ended' as const }
+  if (await hasIndependentObserverLifetime(run)) return { status: 'changed' as const }
   return { status: stopOwnedConnection(userId, runId, token) }
 }
 
@@ -1172,6 +1279,16 @@ export async function continueActivatedGoalRun(userId: string, runId: string, go
   return withUserRunLock(userId, () => continueLoopRunLocked(userId, runId, undefined, { goalId, epoch }))
 }
 
+/** Dispatch after the original goal pause and resume receipts commit. The
+ * owning device claims its original root itself when one becomes available. */
+export async function dispatchPlacedGoalContinuation(userId: string, runId: string) {
+  const run = await findOwnedLoopRun(userId, runId)
+  const placement = await readRunExecutionPlacement(run)
+  if (isDeviceExecutionPlacement(placement)) return
+  if (!isCloudExecutionPlacement(placement)) throw new DataAccessError(409, 'RUNTIME_EXECUTION_LOCATION_MISMATCH', '缺少原目标执行位置。')
+  await executeOwnedPersistedLoopRun(run)
+}
+
 /** B0 recovery batch for existing durable tasks, separate from legacy cleanup.
  * Discovery is only a hint: the
  * dispatcher must acquire the original lease and revalidate the saved frame.
@@ -1182,7 +1299,7 @@ export async function recoverDurableLoopRuns() {
     return tx.agentRunLease.findMany({
       where: { enabled: true, OR: [{ expiresAt: null }, { expiresAt: { lte: now } }],
         run: { engine: 'loop', runtimeProtocolVersion: 1, status: { in: ['queued', 'running'] },
-          taskRoot: { is: { status: { in: ['active', QUESTION_CLOSING_ROOT_STATUS] }, authorizationMode: 'legacy', OR: [
+          taskRoot: { is: { status: { in: ['active', QUESTION_CLOSING_ROOT_STATUS] }, authorizationMode: 'legacy', AND: [{ OR: [{ executionLocation: null }, { executionLocation: 'cloud' }] }], OR: [
             { executionState: { isNot: null } }, { events: { some: { type: 'execution.bootstrap.admitted' } } },
           ] } } } },
       orderBy: [{ updatedAt: 'asc' }, { runId: 'asc' }], take: 32,
@@ -1258,6 +1375,8 @@ async function continueLoopRunLocked(
   assertTaskAuthorizationRuntimeReady(run.taskSpec, { userId, sessionId: run.sessionId, novelId: run.novelId })
   if (run.runtimeProtocolVersion === 1 && run.taskRootId) {
     await assertRunModelNotArchived(run)
+    const cloudObserverLifetime = await hasIndependentObserverLifetime(run)
+    const observer = cloudObserverLifetime ? { observerIndependent: true as const } : {}
     const admitted = readAdmittedStart(run)
     await assertManagedAttachmentsAccess(admitted?.attachments, userId)
     const currentSpec = taskSpecSchema.safeParse(run.taskSpec)
@@ -1268,10 +1387,10 @@ async function continueLoopRunLocked(
       // reconnect position, otherwise its old terminal event closes Continue.
       await (await import('./runtime-event-projection.js')).publishDurableEvents(userId, runId)
       const last = await prisma.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
-      ownScheduledConnection(runId)
-      void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
+      if (!cloudObserverLifetime) ownScheduledConnection(runId)
+      if (!isDeviceExecutionPlacement(await readRunExecutionPlacement(run))) void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
         .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
-      return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0 }
+      return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0, ...observer }
     }
     // Resume may only need to deliver/settle an already-paid result. The
     // provider adapter checks credits before any genuinely new paid request.
@@ -1282,12 +1401,12 @@ async function continueLoopRunLocked(
     // The original saved frame is the only input. No assembleContext, new user
     // message, model/skill selection, or fresh budget is allowed on this path.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
-      ownScheduledConnection(resumed.run.id)
+      if (!cloudObserverLifetime) ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {
         console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, code: error instanceof DataAccessError ? error.code : 'RESUME_FAILED' })
       })
     }
-    return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream` }
+    return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream`, ...observer }
   }
   assertLegacyRuntimeCompatible(run)
 

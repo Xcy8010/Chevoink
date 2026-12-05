@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { describe,expect,it,vi } from 'vitest'
 import { env } from '../../api/config/env.js'
 import { deregisterActiveRun,getActiveRun,registerActiveRun } from '../../api/lib/agent/active-runs.js'
-import { continueLoopRun,deleteAgentSessionData } from '../../api/lib/agent/run-service.js'
+import { continueLoopRun,deleteAgentSessionData,stopLoopRun } from '../../api/lib/agent/run-service.js'
+import { withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import * as runtimeExecutor from '../../api/lib/agent/runtime-executor.js'
 import { attachRunToDurableTask,initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
@@ -39,14 +40,17 @@ describe.runIf(available)('explicit durable resume admission', () => {
     })
   })
 
-  it('dispatches the saved root from the continue API and replays a lost response without another executor', async () => {
+  it.each(['legacy', 'cloud'] as const)('dispatches the saved %s root from continue without another executor', async (placement) => {
     await fixture(async f => {
+      if (placement === 'cloud') await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: {
+        executionLocation: 'cloud', placementProtocolVersion: 1,
+      } })
       const token = await claim(f)
       const original = await initializeExecutionState(token, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'original-model', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) }, tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [] },
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] } })
-      await pauseDurableTask(f.userId, f.runId)
+      expect(await stopLoopRun(f.userId, f.runId)).toEqual({ stopped: true })
       const creditGate = vi.spyOn(credits, 'assertCreditAccess').mockRejectedValue(new Error('fixture exhausted balance'))
       let release!: () => void
       const wait = new Promise<void>(resolve => { release = resolve })
@@ -58,13 +62,22 @@ describe.runIf(available)('explicit durable resume admission', () => {
       })
       let resumedId: string | undefined
       try {
-        const first = await continueLoopRun(f.userId, f.runId)
+        const first = await withConnectionOwner(f.userId, () => continueLoopRun(f.userId, f.runId))
         resumedId = first.runId
         expect(first.runId).not.toBe(f.runId)
+        if (placement === 'cloud') {
+          expect(first.observerIndependent).toBe(true)
+          expect(first.connectionStopToken).toBeUndefined()
+        } else {
+          expect(first.observerIndependent).toBeUndefined()
+          expect(first.connectionStopToken).toEqual(expect.any(String))
+        }
+        expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: first.runId } })).toMatchObject({ taskRootId: f.rootId })
         expect(getActiveRun(first.runId)).toBeDefined()
         await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce())
         const replay = await continueLoopRun(f.userId, f.runId)
         expect(replay.runId).toBe(first.runId)
+        expect(replay.observerIndependent).toBe(first.observerIndependent)
         expect(execute).toHaveBeenCalledOnce()
         expect(creditGate).not.toHaveBeenCalled()
         expect(await prisma.agentRun.count({ where: { taskRootId: f.rootId } })).toBe(2)

@@ -4,7 +4,6 @@ import type { RunLeaseToken } from './runtime-lease.js'
 import type { readExecutionStateInTransaction } from './runtime-state.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { intersectToolAuthority, restrictToolsToTask, snapshotToolAuthority } from './tool-authority.js'
-import type { AgentTool } from './tools/types.js'
 import { PERSONALIZATION_TOOL_NAMES, PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { env } from '../../config/env.js'
 import { readPersonalizationRules } from './personalization.js'
@@ -48,13 +47,12 @@ export async function readEffectiveNativeTooling(tx: RuntimeTx, lease: RunLeaseT
   const agent = agentRegistry.find(item => item.type === configuration.agentType)
   if (!agent) return runtimeError('RUNTIME_SCOPE_MISMATCH', '原Agent角色不存在，不能替换为其他角色。')
   const { resolveAgent2FeatureFlags } = await import('../agent2-feature-flags.js')
-  const { executionContextReadTool } = await import('./tools/task-context-tools.js')
+  const { executionContextReadForTask } = await import('./tools/task-context-tools.js')
   const { ORCHESTRATION_TOOL_NAMES } = await import('./tools/task-orchestration-tools.js')
   const goal = await tx.agentGoalExecution.findFirst({ where: { runId: lease.runId }, select: { goalId: true } })
   const personalizationEnabled = !session.spawnedFromSessionId && !lease.parent && (env.appEnv !== 'production'
     || await (await import('../app-releases.js')).hasAgentPersonalizationCapability(lease.userId, tx))
-  const contextRead: AgentTool = { ...executionContextReadTool,
-    execute: (ctx, args) => executionContextReadTool.execute(ctx, executionContextReadTool.parameters.parse(args)) }
+  const contextRead = executionContextReadForTask(task.scope, root.executionLocation === 'device' && root.placementProtocolVersion === 1)
   const candidates = [...getToolsForAgent(agent, configuration.mode, resolveAgent2FeatureFlags(lease.userId), { goalOwned: Boolean(goal) }), contextRead]
     .filter(tool => personalizationEnabled || !PERSONALIZATION_TOOL_NAMES.has(tool.name))
     .filter(tool => !(session.spawnedFromSessionId || lease.parent || goal) || !PERSONALIZATION_WRITE_ACTIONS.includes(tool.name))

@@ -53,6 +53,20 @@ async function readVerifiedRelease(tx:Transaction,releaseId:string){
  if(!row||row.validationState!=='verified'||!row.verifiedAt||!manifest.success||!compatible(row,manifest.data))throw new DataAccessError(503,'APP_RELEASE_UNAVAILABLE','已配置的应用版本尚未通过兼容验证。')
  return {row,manifest:manifest.data}
 }
+export async function hasAgentCloudObserverLifetimeCapability(userId: string, tx: Transaction): Promise<boolean> {
+ const { selected } = await selectAccountAssignment(tx, userId)
+ if (!selected) return false
+ const { manifest } = await readVerifiedRelease(tx, selected.releaseId)
+ return manifest.capabilities.includes('agentCloudObserverLifetime')
+}
+
+export async function hasAgentDeviceRuntimeCapability(userId: string, tx: Transaction): Promise<boolean> {
+ const { selected } = await selectAccountAssignment(tx, userId)
+ if (!selected) return false
+ const { manifest } = await readVerifiedRelease(tx, selected.releaseId)
+ return manifest.capabilities.includes('agentDeviceRuntime')
+}
+
 export async function hasAgentPersonalizationCapability(userId:string,tx:Transaction=prisma):Promise<boolean>{
  const {selected}=await selectAccountAssignment(tx,userId)
  if(!selected)return true

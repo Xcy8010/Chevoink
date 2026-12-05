@@ -3,8 +3,9 @@ import { runtimeError, runtimeJson, runtimeJsonHash, type RuntimeTx } from './ru
 import { readTaskBudgetInTransaction } from './runtime-budget.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 import { archiveEarlyToolRounds, estimateChatMessagesTokens, estimateToolDefinitionTokens, hasProactiveCompactionGain, releaseCompletedReasoning, releaseSessionReadingMaterial, targetContextTokens, toolOutputsToKeep } from './context-budget.js'
-import { executionContextReadTool } from './tools/task-context-tools.js'
+import { executionContextReadForTask } from './tools/task-context-tools.js'
 import { toOpenAIParameters } from './tool-schema.js'
+import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { randomUUID } from 'node:crypto'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
 import { isAgent2FeatureEnabled } from '../agent2-feature-flags.js'
@@ -34,7 +35,7 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
   if (inputLimit !== undefined && (!Number.isSafeInteger(inputLimit) || inputLimit < 1)) return runtimeError('RUNTIME_INPUT_INVALID', '上下文输入预算无效。')
   const lease = { ...token }
   const candidate = await withRunLease(lease, async tx => {
-    const { frame, configuration, head, root } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const { frame, configuration, head, root, originalSpec } = await readExecutionStateInTransaction(tx, lease.taskRootId)
     if (frame.state.phase !== 'idle') return null
     // Only a new model boundary can receive current guidance. Never alter a
     // paid assistant call awaiting execution, or an already prepared request.
@@ -63,10 +64,12 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
       if (runtimeJson(messages).hash !== runtimeJson(frame.state.messages).hash) return saveExecutionStateInTransaction(tx, lease,
         { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, snapshot: { ...frame.state, messages } })
     }
-    const tool = configuration.tools.find(item => item.function.name === executionContextReadTool.name)
-    const grant = configuration.toolAuthority.find(item => item.name === executionContextReadTool.name)
+    const device = Boolean(lease.device && root.executionLocation === 'device' && root.placementProtocolVersion === 1)
+    const reader = executionContextReadForTask(device ? taskSpecSchema.parse(originalSpec).scope : undefined, device)
+    const tool = configuration.tools.find(item => item.function.name === reader.name)
+    const grant = configuration.toolAuthority.find(item => item.name === reader.name)
     const readerAvailable = tool && grant?.permission === 'allow' && !grant.alwaysConfirm
-      && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(executionContextReadTool.parameters))
+      && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(reader.parameters))
     if (budget === 'guidance') {
       if (lease.parent) return null
       const checkpoints = await tx.contextCheckpoint.findMany({ where: { sessionId: root.sessionId,

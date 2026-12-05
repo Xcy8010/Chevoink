@@ -23,6 +23,7 @@ import { interactiveRunSlots, QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROO
 import { assertAgentManuscriptRevisionCurrent } from './manuscript-scope.js'
 import { resumeDurableTaskInTransaction } from './runtime-resume.js'
 import { stopAgentRun } from './active-runs.js'
+import { hasIndependentObservation } from './execution-placement.js'
 
 export const durableQuestionContent = z.object({ question: z.string(), options: z.array(z.object({ label: z.string(), detail: z.string().optional(),
   coverAssetId: agentQuestionOptionSchema.shape.coverAssetId })),
@@ -298,6 +299,7 @@ export async function resolveDurableQuestion(input: { userId: string; runId: str
     const goal = await readGoalExecution(userId, runId, tx)
     if (goal) await assertGoalRevisionFence(tx, goal)
     const { run, root } = await lockRunRoot(tx, userId, runId)
+    const observer = hasIndependentObservation(root) ? { observerIndependent: true as const } : {}
     const request = await tx.agentExecutionOutbox.findFirst({ where: { id: requestId, taskRootId: root.id, type: 'question.requested' } })
     if (!request) return runtimeError('QUESTION_NOT_PENDING', '回答不属于原提问。')
     const { question, operation } = await readOriginalQuestion(tx, request)
@@ -311,7 +313,7 @@ export async function resolveDurableQuestion(input: { userId: string; runId: str
       if (question.version === 2 && !('cancelled' in captured)) {
         const target = await tx.agentRun.findFirst({ where: { id: existing.runId, taskRootId: root.id, userId, sessionId: root.sessionId }, select: { id: true } })
         if (!target) return runtimeError('RUNTIME_RECEIPT_INVALID', '原回答的执行轮次缺失。')
-        return { resolved: true, runId: target.id }
+        return { resolved: true, runId: target.id, ...observer }
       }
       return { resolved: true }
     }
@@ -348,6 +350,6 @@ export async function resolveDurableQuestion(input: { userId: string; runId: str
     }
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: targetRunId, operationId: operation.id,
       eventKey: `question-answer:${request.id}`, type, payload } })
-    return { resolved: true, ...(question.version === 2 && !('cancelled' in captured) ? { runId: targetRunId } : {}) }
+    return { resolved: true, ...(question.version === 2 && !('cancelled' in captured) ? { runId: targetRunId, ...observer } : {}) }
   })
 }

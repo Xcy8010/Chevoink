@@ -107,7 +107,7 @@ async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: 
 }
 
 export async function enqueueRequest(userId: string, id: string, raw: StartAgentLoopRunRequest, humanOrigin?: 'http',
-  targetRunId?: string, requireActiveOnly = false): Promise<EnqueueAgentResult> {
+  targetRunId?: string, requireActiveOnly = false, clientPlacementProtocol?: 1): Promise<EnqueueAgentResult> {
   await assertGovernanceAllowed(userId, 'agent')
   return withUserRunLock(userId, async () => {
     const input = startAgentLoopRunSchema.parse(raw)
@@ -155,7 +155,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       }
       await tx.agentQueuedRequest.create({ data: { id, userId, sessionId: session.id,
         payload: (consent ? { ...withHumanAdmission(request), goalConsent: { ...consent, ...(alreadyEnabled ? { consumed: true, enabled: true } : {}) } }
-          : configurationConsent ? { ...withHumanAdmission(request), configurationConsent } : humanOrigin === 'http' ? withHumanAdmission(request) : request) as Prisma.InputJsonValue,
+          : configurationConsent ? { ...withHumanAdmission(request), configurationConsent } : humanOrigin === 'http' ? withHumanAdmission(request, clientPlacementProtocol) : request) as Prisma.InputJsonValue,
         ...(configurationConsent ? { status: 'held', error: '已关联当前任务，等待下一轮处理。' }
           : consent ? { status: alreadyEnabled ? 'consented' : 'held', error: alreadyEnabled ? null : '已关联当前任务；等待当前工具轮结束后启用目标模式。' } : {}) } })
       return { id }
@@ -173,13 +173,14 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       throw new DataAccessError(409, 'GOAL_CONSENT_BOUND', '这条请求已关联原任务，不会作为新任务发送；原任务停止后请先处理原任务。')
     }
     const input = startAgentLoopRunSchema.parse(item.payload)
+    const admission = readHumanAdmission(item.payload)
     if (action === 'steer' && await (await import('./goal-service.js')).steerGoalQueuedRequest(userId, sessionId, id, revision)) return {}
     if (action === 'new' || action === 'fork') {
       // Move the durable request in the SAME transaction as creating the window.
       // Failed network replies therefore cannot create duplicate windows/prompts.
       const transfer = async (tx: Prisma.TransactionClient, targetId: string) => {
         const moved = await tx.agentQueuedRequest.updateMany({ where: { id, userId, sessionId, revision, status: { in: editable } },
-          data: { sessionId: targetId, payload: (readHumanAdmission(item.payload) ? withHumanAdmission({ ...input, sessionId: targetId }) : { ...input, sessionId: targetId }) as Prisma.InputJsonValue, status: 'pending', priority: 1, error: null, revision: { increment: 1 } } })
+          data: { sessionId: targetId, payload: (admission ? withHumanAdmission({ ...input, sessionId: targetId }, admission.grant.clientPlacementProtocol) : { ...input, sessionId: targetId }) as Prisma.InputJsonValue, status: 'pending', priority: 1, error: null, revision: { increment: 1 } } })
         if (moved.count !== 1) throw conflict()
       }
       if (action === 'fork') {
@@ -198,7 +199,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     if (action === 'edit') {
       const parsed = startAgentLoopRunSchema.parse({ ...input, prompt,
         ...(prompt?.trim() !== input.prompt.trim() ? { publicWebQuestion: undefined } : {}) })
-      data.payload = (readHumanAdmission(item.payload) ? withHumanAdmission(parsed) : parsed) as Prisma.InputJsonValue
+      data.payload = (admission ? withHumanAdmission(parsed, admission.grant.clientPlacementProtocol) : parsed) as Prisma.InputJsonValue
     }
     if (action === 'steer') {
       const delivered = await prisma.$transaction(async tx => {

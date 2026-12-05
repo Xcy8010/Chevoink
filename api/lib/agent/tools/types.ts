@@ -70,6 +70,8 @@ export type ToolContext = {
   /** Account rules are re-read before legacy and inline tool dispatch. */
   personalizationToolRulesEnabled?: boolean
   durableGoalActivation?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
+  /** Device-composed candidate, checked against the saved operation before any write. */
+  deviceChapter?: import('../../../../shared/contracts/agent-device-chapter.js').DeviceChapterResult
   /** Internal, frozen at admission. Never populated from model arguments. */
   durableContent?: { lease: RunLeaseToken; operationKey: string; chapterId: string; expectedRevision: number;
     cursor?: import('../runtime-tool-cursor.js').ToolExecutionCursor }
@@ -159,6 +161,8 @@ export type ToolResult = {
   chapterCreateReuse?: { version: 1; userId: string; novelId: string; chapterId: string; revision: number }
   savedMemoryId?: string
   observedMemories?: Array<{ kind: 'memory'; id: string; hash: string }>
+  /** Server-confirmed current tool names for a device tool-window request. */
+  deviceRequestedTools?: string[]
   observedOutputPage?: { operationId: string; resultHash: string; offset: number; end: number; totalChars: number }
   /** Internal affected IDs for transactional revision/memory bookkeeping. */
   affectedChapterIds?: string[]

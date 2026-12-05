@@ -12,6 +12,7 @@ export type ToolAuthority = ReadonlyMap<string, Readonly<{
 /** Task interpretation is context, not a second permission system. Role,
  * mode, session policy and actual parent grants own the tool ceiling. */
 export function restrictToolsToTask(tools: AgentTool[], task: TaskSpec, mode?: AgentExecutionMode): AgentTool[] {
+  if (task.scope.writingConfirmationPlan === 1) tools = tools.filter(tool => tool.readOnly || tool.name === 'plan_save')
   if (task.scope.agentWritingProtocol !== 1) tools = tools.filter(tool => tool.name !== 'task_scope_bind')
   if (!chapterReviewWorkflowEnabled(task)) tools = tools.filter(tool => tool.name !== 'chapter_review_batch')
   if (mode) tools = tools.filter(tool => tool.permission[mode] !== 'deny')

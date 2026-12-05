@@ -68,7 +68,7 @@ function Benefits({ id }: { id: PlanId | PackId }) {
         : [
             ratio[id] + ' 倍 Plus 用量',
             '每周重置额度',
-            '支持 Agent 云端运行（即将开放）',
+            '支持 Agent 云端运行',
             project[id],
             id === 'ultra' ? '包含 Pro 的全部功能' : '包含 Plus 的全部功能',
           ]

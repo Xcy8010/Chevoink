@@ -8,14 +8,20 @@ import { actOnAgentGoal, revokeGoalExecutions } from './goal-service.js'
 import { changeGoal, closeGoalActivity, lockOwnedGoal } from './goal-store.js'
 import { databaseNow, runtimeTransaction } from './runtime-common.js'
 import { inspectGoalEvidence, nextGoalProgress } from './goal-evidence.js'
-import { startLoopRun } from './run-service.js'
+import { dispatchPlacedGoalContinuation, startLoopRun } from './run-service.js'
 import { reconcileGoalUsage } from './goal-budget.js'
 import { runtimeJson } from './runtime-common.js'
 import { hasAuthorEnded } from './completion-guard.js'
-import { reconcileGoalActivation } from './goal-activation-supervisor.js'
+import { readDurableGoalCompletionReceipt, reconcileGoalActivation } from './goal-activation-supervisor.js'
 import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
 import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
+import { queueSettledPlacedGoalContinuation, readPlacedGoalRun } from './goal-run-admission.js'
+import { isDeviceExecutionPlacement } from './execution-placement.js'
+
+const incompleteGoalDeliverables = new Set([
+  'CHAPTER_NOT_COMMITTED', 'CHAPTER_REQUIRED', 'PLAN_NOT_SAVED', 'REPORT_NOT_SAVED', 'REPORT_TOO_SHORT', 'COVER_NOT_APPLIED',
+])
 
 /** Database is the scheduler: polling only wakes persisted, eligible goals; it never polls a model. */
 export async function superviseAgentGoal(userId: string, sessionId: string, goalId: string) {
@@ -58,6 +64,16 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
       await parkDisconnectedGoal(tx, goal, now)
       return null
     }
+    if (goal.activeSince && run?.taskRootId && ['queued', 'running'].includes(run.status)) {
+      const placed = await readPlacedGoalRun(tx, goal, run)
+      if (placed && isDeviceExecutionPlacement(placed.root)) {
+        const lease = await tx.agentRunLease.findUnique({ where: { runId: run.id }, select: { enabled: true, expiresAt: true } })
+        if (!lease?.enabled || !lease.expiresAt || lease.expiresAt <= now) {
+          await closeGoalActivity(tx, goal, lease?.expiresAt && lease.expiresAt <= now ? lease.expiresAt : now)
+          goal = (await changeGoal(tx, goal, { activeSince: null }, 'phase.changed')).goal
+        }
+      }
+    }
     const budget = await tx.agentGoalBudget.findUniqueOrThrow({ where: { goalId } })
     const inFlight = goal.activeSince ? BigInt(Math.max(0, now.getTime() - goal.activeSince.getTime())) : 0n
     if (executionLimitReached(await readGoalExecutionControl(tx, goal.id), { tokens: budget.tokensUsed, activeTimeMs: budget.activeTimeMs + inFlight })) {
@@ -97,6 +113,7 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
     }
     if (goal.phase === 'awaiting_input' || goal.phase === 'awaiting_approval') return null
     if (goal.nextEligibleAt && goal.nextEligibleAt > now) return null
+    const placed = await readPlacedGoalRun(tx, goal, run)
     // A terminal run may leave the goal in any non-waiting phase after a
     // crash. Reconcile it before dispatching again; reconciling is a durable
     // wait state, not a terminal state.
@@ -138,6 +155,20 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
         await changeGoal(tx, goal, { phase: 'awaiting_input', activeSince: null, nextEligibleAt: null,
           reasonCode: 'GOAL_COMPLETION_REVIEW_REQUIRED' }, 'completion.review_required'); return null
       }
+      const completion = placed && placed.run.status === 'completed' && placed.root.status === 'completed'
+        && placed.binding.goalRevision === goal.currentRevision && placed.binding.epoch === goal.epoch
+        && inspection.blockers.length && inspection.blockers.every(item => incompleteGoalDeliverables.has(item.code))
+        ? await readDurableGoalCompletionReceipt(tx, placed.root.id, placed.run.id) : null
+      if (placed && !completion?.canContinue) {
+        if (placed.run.status === 'paused' && placed.root.status === 'paused' && placed.binding.goalRevision === goal.currentRevision) {
+          await changeGoal(tx, goal, { status: 'paused', phase: 'idle', activeSince: null, nextEligibleAt: null,
+            reasonCode: 'GOAL_RECONCILIATION_REQUIRED' })
+        } else if (goal.phase !== 'reconciling' || goal.activeSince || goal.reasonCode !== 'GOAL_RECONCILIATION_REQUIRED') {
+          await changeGoal(tx, goal, { phase: 'reconciling', activeSince: null, nextEligibleAt: null,
+            reasonCode: 'GOAL_RECONCILIATION_REQUIRED' })
+        }
+        return null
+      }
       // A poll/admission race is not another executable round. Persist the
       // reviewed run watermark in the same transaction as the fuse update.
       const criterionId = `execution-review:${run?.id ?? 'initial'}`
@@ -157,10 +188,28 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
         await changeGoal(tx, goal, { progressHash: progress.progressHash, blockFingerprint: progress.blockFingerprint, blockCount: progress.blockCount,
           status: 'blocked', phase: 'idle', activeSince: null, nextEligibleAt: null, reasonCode: 'GOAL_NO_PROGRESS' }); return null
       }
-      if (!reviewed || goal.phase !== 'queued' || goal.activeSince || goal.reasonCode) {
+      if (placed && completion) {
+        if (!reviewed || goal.activeSince) {
+          goal = (await changeGoal(tx, goal, { progressHash: progress.progressHash, blockFingerprint: progress.blockFingerprint,
+            blockCount: progress.blockCount, activeSince: null })).goal
+        }
+        const followup = await queueSettledPlacedGoalContinuation(tx, goal, placed, completion, inspection.progressHash)
+        if (followup) return { kind: 'placed_continue' as const, runId: followup.runId,
+          onDevice: isDeviceExecutionPlacement(placed.root) }
+      } else if (!reviewed || goal.phase !== 'queued' || goal.activeSince || goal.reasonCode) {
         goal = (await changeGoal(tx, goal, { progressHash: progress.progressHash, blockFingerprint: progress.blockFingerprint, blockCount: progress.blockCount,
           phase: 'queued', activeSince: null, nextEligibleAt: now, reasonCode: null })).goal
       }
+    }
+    if (placed) {
+      // A revised goal may have no current run. Preserve the prior placed
+      // lineage while a new authorized continuation contract is unavailable.
+      if (goal.phase !== 'reconciling' || goal.activeSince || goal.reasonCode !== 'GOAL_RECONCILIATION_REQUIRED') {
+        await closeGoalActivity(tx, goal, now)
+        await changeGoal(tx, goal, { phase: 'reconciling', activeSince: null, nextEligibleAt: null,
+          reasonCode: 'GOAL_RECONCILIATION_REQUIRED' })
+      }
+      return null
     }
     if (await tx.agentQueuedRequest.count({ where: { sessionId, status: { in: ['pending', 'held'] } } })) return null
     const revision = await tx.agentGoalRevision.findUniqueOrThrow({ where: { goalId_revision: { goalId, revision: goal.currentRevision } } })
@@ -170,6 +219,14 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
   if (!action) return
   if (action.kind === 'pause') {
     await actOnAgentGoal(userId, sessionId, goalId, { requestId: randomUUID(), expectedStateVersion: action.version, action: 'pause' }); return
+  }
+  if (action.kind === 'placed_continue') {
+    // The committed queue is recoverable. Do not hold the goal scan open
+    // across a cloud execution, or start any cloud work for a device root.
+    if (!action.onDevice) void dispatchPlacedGoalContinuation(userId, action.runId)
+      .catch(error => console.error('[agent-goal] 原目标继续派发待恢复',
+        { goalId, code: error instanceof DataAccessError ? error.code : 'GOAL_DISPATCH_UNAVAILABLE' }))
+    return
   }
   if (action.kind === 'activation_continue') {
     try {

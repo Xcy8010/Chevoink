@@ -19,6 +19,8 @@ import { readGoalExecutionControl } from './goal-execution-control.js'
 import { reconcileGoalUsage } from './goal-budget.js'
 import { readGoalActivationReceipt } from './goal-activation.js'
 import { fallbackSessionTitle } from './session-title.js'
+import { bindGoalRun, readPlacedGoalRun } from './goal-run-admission.js'
+import { isDeviceExecutionPlacement } from './execution-placement.js'
 
 export function requireGoalEnabled() {
   if (!env.agentGoalEnabled) goalError('GOAL_DISABLED', '目标模式暂未开放。', 503)
@@ -38,7 +40,7 @@ async function receipt(tx: GoalTx, userId: string, requestId: string, hash: stri
 
 /** Persist the queue intent with the goal. No network/model call occurs in admission. */
 export async function createAgentGoal(userId: string, target: { sessionId: string } | { novelId: string }, input: CreateAgentGoalRequest,
-  authorSource?: { authenticatedHttp: true }) {
+  authorSource?: { authenticatedHttp: true; clientPlacementProtocol?: 1 }) {
   requireGoalEnabled()
   const body = createAgentGoalSchema.parse(input)
   await assertGovernanceAllowed(userId, 'agent')
@@ -73,8 +75,15 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
     const platformTimeCapMs = BigInt(Math.floor(env.agentRunWallClockLongMinutes * 60_000))
     const control = body.limits && Object.keys(body.limits).length ? verifiedUserExecutionControl({ tokens: body.limits.tokenLimit === undefined ? null : BigInt(body.limits.tokenLimit),
       turns: null, activeTimeMs: body.limits.activeTimeLimitMs === undefined ? null : BigInt(body.limits.activeTimeLimitMs) }) : untilCompletionControl()
-    const nativeAdmission = authorSource?.authenticatedHttp && (await import('./fresh-durable-rollout.js')).isFreshDurableAdmissionEnabled(userId)
-      ? { version: 2, origin: 'http', continuityReportProtocol: 5, writingCoordinationProtocol: 2,
+    let placementEligible = false
+    if (authorSource?.authenticatedHttp && authorSource.clientPlacementProtocol === 1) {
+      const releases = await import('../app-releases.js')
+      placementEligible = await releases.hasAgentDeviceRuntimeCapability(userId, tx) || await releases.hasAgentCloudObserverLifetimeCapability(userId, tx)
+    }
+    const nativeAdmission = authorSource?.authenticatedHttp
+      && (placementEligible || (await import('./fresh-durable-rollout.js')).isFreshDurableAdmissionEnabled(userId))
+      ? { ...(placementEligible ? { version: 3, placementProtocolVersion: 1 } : { version: 2 }),
+        origin: 'http', continuityReportProtocol: 5, writingCoordinationProtocol: 2,
         envelope: { operation: 'create', target, body } } : undefined
     const request = runtimeJson({ ...body.options, ...(nativeAdmission ? { nativeAdmission } : {}), executionControl: serializeExecutionControl(control), ...(control.origin === 'user'
       ? { executionControlProof: { version: 1, revision: 1, envelope: { operation: 'create', target, body } } } : {}) }).value
@@ -255,6 +264,11 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
       let control = await readGoalExecutionControl(tx, goal.id)
       const previousControlHash = runtimeJson(serializeExecutionControl(control)).hash
       const limitChange = body.budgetChange && Object.keys(body.budgetChange).length > 0
+      const placed = await readPlacedGoalRun(tx, goal)
+      if (placed && !authorSource?.authenticatedHttp) return goalError('GOAL_VERSION_CONFLICT', '原目标继续需要作者操作。')
+      if (placed && (body.model || limitChange)) return goalError('GOAL_ACTIVATION_SCOPE_IMMUTABLE', '继续原任务不能替换模型、权限或增加预算。')
+      if (placed && (placed.binding.goalRevision !== goal.currentRevision || placed.run.status !== 'paused' || placed.root.status !== 'paused'))
+        return goalError('GOAL_RECONCILIATION_REQUIRED', '原目标任务尚不能继续，原执行与用量均已保留。')
       if (limitChange) control = verifiedUserExecutionControl({ ...control.limits,
         ...(body.budgetChange?.tokenLimit === undefined ? {} : { tokens: BigInt(body.budgetChange.tokenLimit) }),
         ...(body.budgetChange?.activeTimeLimitMs === undefined ? {} : { activeTimeMs: BigInt(body.budgetChange.activeTimeLimitMs) }) })
@@ -283,15 +297,37 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
         runtimeProtocolVersion: 1, taskRootId: { not: null }, taskRoot: { executionState: { is: null },
           events: { some: { type: 'execution.bootstrap.admitted' } } } } }) : null
       if (pendingBootstrap && body.model) return goalError('GOAL_ACTIVATION_SCOPE_IMMUTABLE', '继续原初始化不能替换已冻结的模型。')
-      const snapshot = (await changeGoal(tx, goal, { status: 'active', phase: pendingBootstrap ? 'executing' : 'queued', epoch: { increment: 1 }, executionOptions: options as Prisma.InputJsonValue,
-        nextEligibleAt: pendingBootstrap ? null : now, ...(pendingBootstrap ? { activeSince: now } : {}),
-        reasonCode: null, blockCount: 0, blockFingerprint: null }, 'state.changed', limitChange ? control : undefined)).snapshot
+      const changed = await changeGoal(tx, goal, { status: 'active', phase: pendingBootstrap ? 'executing' : 'queued', epoch: { increment: 1 }, executionOptions: options as Prisma.InputJsonValue,
+        nextEligibleAt: pendingBootstrap ? null : now, ...(pendingBootstrap ? { activeSince: isDeviceExecutionPlacement(placed?.root) ? null : now } : {}),
+        reasonCode: null, blockCount: 0, blockFingerprint: null }, 'state.changed', limitChange ? control : undefined)
+      const snapshot = changed.snapshot
+      if (placed) {
+        await (await import('../model-lifecycle.js')).assertRunModelNotArchived(placed.run, tx)
+        const { startAgentLoopRunSchema } = await import('../../../shared/contracts/schemas.js')
+        const admitted = startAgentLoopRunSchema.safeParse(placed.run.startRequest)
+        if (!admitted.success) return goalError('GOAL_RECONCILIATION_REQUIRED', '缺少原目标完整输入，不能重新解释。')
+        await assertManagedAttachmentsAccess(admitted.data.attachments, userId, tx)
+      }
+      if (placed && !pendingBootstrap) {
+        const pause = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: placed.root.id, type: 'run.paused',
+          payload: { path: ['runIds'], array_contains: [placed.run.id] } }, orderBy: { sequence: 'desc' }, select: { id: true } })
+        if (!pause) return goalError('GOAL_RECONCILIATION_REQUIRED', '缺少本次暂停的原执行回执，已保留任务。')
+        const resumed = await (await import('./runtime-resume.js')).resumeDurableTaskInTransaction(tx, {
+          userId, runId: placed.run.id, pauseEventId: pause.id, goalContinuation: { goalId, epoch: changed.goal.epoch },
+        })
+        if (placed.run.modelPriceSnapshot !== null) await tx.agentRun.update({ where: { id: resumed.run.id },
+          data: { modelPriceSnapshot: runtimeJson(placed.run.modelPriceSnapshot).value } })
+        const bound = await bindGoalRun(tx, changed, { goalId, revision: changed.goal.currentRevision, epoch: changed.goal.epoch,
+          continuationIndex: changed.goal.continuationIndex, trigger: 'author', sourceEventId: `goal-resume:${pause.id}` }, resumed.run.id, { taskRootId: resumed.taskRootId, waitForDevice: isDeviceExecutionPlacement(placed.root) })
+        await (await import('./manuscript-scope.js')).assertAgentManuscriptCurrent(tx, { userId, runId: resumed.run.id, novelId: placed.root.novelId })
+        return { snapshot: await receipt(tx, userId, body.requestId, hash, bound.snapshot), runIds: [], placedRunId: resumed.run.id }
+      }
       if (pendingBootstrap) {
         if (!await (await import('./runtime-bootstrap.js')).resumeFreshBootstrapInTransaction(tx, userId, pendingBootstrap.id, goal.id)) {
           return goalError('GOAL_RECONCILIATION_REQUIRED', '原初始化状态已变化，请核对后继续。')
         }
       }
-      return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds: [], ...(pendingBootstrap ? { bootstrapRunId: pendingBootstrap.id } : {}) }
+      return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds: [], ...(pendingBootstrap && !isDeviceExecutionPlacement(placed?.root) ? { bootstrapRunId: pendingBootstrap.id } : {}) }
     }
     await closeGoalActivity(tx, goal, now)
     const cancel = body.action === 'cancel'
@@ -303,6 +339,11 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
     return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds }
   })
   result.runIds.forEach(stopAgentRun)
+  const placedRunId = 'placedRunId' in result ? result.placedRunId : undefined
+  if (typeof placedRunId === 'string') {
+    void import('./run-service.js').then(({ dispatchPlacedGoalContinuation }) => dispatchPlacedGoalContinuation(userId, placedRunId))
+      .catch(() => console.error('[agent-goal] 原目标继续派发未确认', { goalId }))
+  }
   const bootstrapRunId = 'bootstrapRunId' in result ? result.bootstrapRunId : undefined
   if (typeof bootstrapRunId === 'string') {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, bootstrapRunId))

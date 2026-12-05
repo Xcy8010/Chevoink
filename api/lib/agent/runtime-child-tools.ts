@@ -50,7 +50,7 @@ export async function wakeDurableChildren(parent: RunLeaseToken) {
     return pending?.status === 'prepared' && ['task_spawn', 'task_send'].includes(pending.action)
       ? eligible.filter(grant => grant.parentOperationId !== pending.id) : eligible
   })
-  for (const grant of grants) void dispatchDurableChild(parent.userId, grant.childRunId).catch(() => {})
+  if (!parent.device) for (const grant of grants) void dispatchDurableChild(parent.userId, grant.childRunId).catch(() => {})
 }
 
 async function driveChild(userId: string, childRunId: string) {
@@ -146,11 +146,15 @@ export async function awaitDurableChildren(parent: RunLeaseToken, signal: AbortS
     const blocked = rows.some(row => ['reconciliation', 'failed', 'cancelled', 'paused_parent'].includes(row.status)
       || ['paused', 'failed', 'cancelled'].includes(row.childRun.status))
     if (blocked || deadline !== undefined && Date.now() >= deadline) return rows
-    // This is an idempotent in-process wake-up. A remote lease is authoritative;
-    // busy/lost owners remain visible in the saved grant instead of duplicate HTTP.
-    for (const row of rows.filter(item => item.status !== 'completed')) {
-      void dispatchDurableChild(parent.userId, row.childRunId).catch(() => { /* Saved state determines the next wait result. */ })
+    if (parent.device) {
+      if (selectedOperation) return runtimeError('RUNTIME_CHILD_IN_PROGRESS', '等待已准入的设备子任务交付。')
+    } else {
+      // The cloud worker only wakes cloud or legacy child execution.
+      for (const row of rows.filter(item => item.status !== 'completed')) {
+        void dispatchDurableChild(parent.userId, row.childRunId).catch(() => { /* Saved state determines the next wait result. */ })
+      }
     }
+
     await delay(500, undefined, { signal })
   }
 }
@@ -309,7 +313,7 @@ export async function executeDurableChildTool(parent: RunLeaseToken, cursor: Too
     code: 'RUNTIME_CHILD_NOT_COMPLETED', output: result.output, summary: result.summary ?? '子任务未完成' })
     : await commitOperationEffect(parent, prepared.operation.id, prepared.operation.inputHash, async () => runtimeJson({ toolResult: result }).value)
   await reduceExecutionReceipt(parent, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-  if (tool.name === 'task_spawn' || tool.name === 'task_send') {
+  if (!parent.device && (tool.name === 'task_spawn' || tool.name === 'task_send')) {
     for (const grant of grants) void dispatchDurableChild(ctx.userId, grant.childRunId).catch(() => {})
   }
   return { kind: 'tool' as const, result: z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result).toolResult as ToolResult }

@@ -709,10 +709,9 @@ export function requireDeviceIdentity(req: Request) {
   return identity
 }
 
-export async function isDeviceSessionActive(identity: { userId: string; deviceId: string; tokenVersion: number }) {
+export async function isDeviceSessionActive(identity: DeviceIdentity, db: Pick<Prisma.TransactionClient, 'accountDeviceSession'> = prisma, now = new Date()) {
   const { userId, deviceId: id, tokenVersion } = identity
-  const now = new Date()
-  return Boolean(await prisma.accountDeviceSession.findFirst({ where: { id, userId, tokenVersion, revokedAt: null,
+  return Boolean(await db.accountDeviceSession.findFirst({ where: { id, userId, tokenVersion, revokedAt: null,
     expiresAt: { gt: now }, lastActiveAt: { gt: sessionIdleCutoff(id, now) }, user: { bannedAt: null, tokenVersion,
       ...(isRecognizedDevice(id) ? { deviceSessions: { none: { id: legacyGroupId(userId, tokenVersion), revokedAt: { not: null } } } } : {})
     } }, select: { id: true } }))

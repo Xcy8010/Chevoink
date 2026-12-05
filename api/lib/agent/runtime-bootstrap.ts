@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { readScheduleBootstrap } from './runtime-schedule-source.js'
 import { readHumanAdmission } from './goal-activation-authority.js'
 import { durableTaskSpecIdentity } from './runtime-identity.js'
 import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction, databaseNow, type RuntimeTx } from './runtime-common.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
+import { isDeviceExecutionPlacement } from './execution-placement.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { readTaskBudgetInTransaction } from './runtime-budget.js'
 import { prisma } from '../prisma.js'
 
 export const bootstrapAdmissionSchema = z.object({ version: z.literal(1), sourceMessageId: z.string(), inputHash: z.string(),
-  startHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict()
+  startHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), scheduleEventId: z.string().uuid().optional() }).strict()
 export const bootstrapPauseSchema = z.object({ version: z.literal(1), admissionId: z.string(), inputHash: z.string(), code: z.string().regex(/^[A-Z0-9_]{1,96}$/) }).strict()
 const bootstrapResumeSchema = z.object({ pauseId: z.string(), admissionId: z.string(), inputHash: z.string() }).strict()
 
@@ -41,7 +43,8 @@ export async function readFreshBootstrapAdmission(tx: RuntimeTx, userId: string,
   const parsed = bootstrapAdmissionSchema.safeParse(admission?.payload)
   const human = readHumanAdmission(run.startRequest), original = durableTaskSpecIdentity(run.taskSpec)
   const goalSource = await (await import('./fresh-goal-source.js')).readFreshGoalBootstrapSource(tx, userId, runId)
-  const request = goalSource?.request ?? human?.request
+  const scheduled = parsed.success && parsed.data.scheduleEventId ? await readScheduleBootstrap(tx, run, parsed.data.scheduleEventId) : null
+  const request = goalSource?.request ?? human?.request ?? scheduled
   if (!admission || admission.type !== 'execution.bootstrap.admitted' || admission.runId !== runId || admission.taskRootId !== root.id
     || !parsed.success || parsed.data.sourceMessageId !== root.sourceMessageId || parsed.data.inputHash !== root.inputHash
     || (goalSource || parsed.data.startHash !== undefined) && parsed.data.startHash !== runtimeJson(run.startRequest).hash
@@ -129,7 +132,7 @@ export async function resumeFreshBootstrapInTransaction(tx: RuntimeTx, userId: s
     if (goalSource) {
       const goal = await tx.agentGoal.findUniqueOrThrow({ where: { id: goalSource.binding.goalId } })
       if (goalId !== goal.id || goal.userId !== userId || goal.status !== 'active' || goal.currentRevision !== 1
-        || goal.pendingRevision !== null || goal.currentRunId !== runId || goal.phase !== 'executing' || !goal.activeSince) {
+        || goal.pendingRevision !== null || goal.currentRunId !== runId || goal.phase !== 'executing' || !goal.activeSince && !isDeviceExecutionPlacement(root)) {
         return runtimeError('GOAL_RESUME_REQUIRED', '请使用原目标的继续操作。')
       }
     } else if (goalId) return runtimeError('RUNTIME_BOOTSTRAP_SOURCE_REQUIRED', '缺少目标原始初始化准入。')
@@ -180,10 +183,13 @@ export async function resumeFreshBootstrapInTransaction(tx: RuntimeTx, userId: s
 export async function dispatchFreshDurableRun(userId: string, runId: string) {
   try {
     const { initializePersistedLoopRun, executePersistedLoopRun } = await import('./run-service.js')
-    await runtimeTransaction(async tx => {
+    const deviceOwned = await runtimeTransaction(async tx => {
       const source = await readFreshBootstrapAdmission(tx, userId, runId)
+      if (isDeviceExecutionPlacement(source.root)) return true
       if (!await tx.agentExecutionState.findUnique({ where: { taskRootId: source.root.id } })) await assertUnstartedFreshBootstrap(tx, userId, runId)
+      return false
     })
+    if (deviceOwned) return
     const run = await prisma.agentRun.findFirstOrThrow({ where: { id: runId, userId } })
     if (run.status !== 'queued') return
     await initializePersistedLoopRun(userId, runId)

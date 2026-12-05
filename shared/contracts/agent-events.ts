@@ -693,6 +693,8 @@ export interface AgentReviewReceiptWait {
 
 export interface StartAgentLoopRunResponse {
   connectionStopToken?: string
+  /** Losing this observer cannot stop the admitted execution. */
+  observerIndependent?: true
   runId: EntityId
   sessionId: EntityId
   /** 服务端确认本轮是否由目标执行；普通运行明确返回 null。 */
@@ -740,7 +742,7 @@ export type PendingAgentQuestion = AgentQuestionPrompt & {
   questions?: AgentQuestionPrompt[]
 }
 
-export type ResolveAgentQuestionResponse = { resolved: boolean; runId?: string; messageId?: string }
+export type ResolveAgentQuestionResponse = { resolved: boolean; runId?: string; messageId?: string; observerIndependent?: true }
 
 export type ResolveAgentQuestionRequest = {
   requestId?: string

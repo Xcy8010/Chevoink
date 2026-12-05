@@ -11,6 +11,8 @@ import { env } from '../../api/config/env.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { buildSessionTokens, createSession } from '../../api/lib/auth-session.js'
 import type { AppReleaseCapability } from '../../shared/contracts/app-release.js'
+import type { MembershipPlan } from '@prisma/client'
+import { chooseNewExecutionPlacement, devicePlacement } from '../../api/lib/agent/execution-placement.js'
 import { executeAppRelease, previewAppRelease, reconcileAppRelease } from '../../api/lib/app-releases.js'
 import { assertStudioAccountAccess } from '../../api/lib/account-access.js'
 import { initializeNewUserCredits } from '../../api/lib/credits.js'
@@ -48,7 +50,7 @@ beforeAll(async()=>{
  const response={append:()=>response} as unknown as Response
  token=(await createSession(adminId,response)).accessToken
  await integrationLegalConsent()
- await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification','pendingPhoneCreditDisplay'])
+ await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification','pendingPhoneCreditDisplay','agentCloudObserverLifetime','agentDeviceRuntime'])
  await prisma.appReleaseChannel.create({data:{channel:'stable',releaseId:ids[0],revision:1,enabled:true}})
 })
 afterAll(async()=>{
@@ -67,6 +69,51 @@ afterAll(async()=>{
  await rm(root,{recursive:true,force:true});await prisma.$disconnect()
 })
 describe('actual release and admin routers on isolated PostgreSQL',()=>{
+ it('routes only current Pro and Ultra to cloud and Free and Plus to device on the verified test assignment', async () => {
+  const user = await prisma.user.create({ data: { nickname: 'Synthetic execution placement', passwordHash: 'unusable' } })
+  const earlier = new Date(Date.now() - 3600_000)
+  const later = new Date(Date.now() + 3600_000)
+  const cloud = { executionLocation: 'cloud', placementProtocolVersion: 1 }
+  const placement = () => prisma.$transaction(tx => chooseNewExecutionPlacement(tx, user.id))
+  const entitle = (membershipPlan: MembershipPlan, subscriptionStartedAt: Date | null, subscriptionEndsAt: Date | null,
+    pendingMembershipPlan: MembershipPlan | null = null, pendingSubscriptionEndsAt: Date | null = null) =>
+    prisma.creditAccount.update({ where: { userId: user.id }, data: {
+      membershipPlan, subscriptionStartedAt, subscriptionEndsAt, pendingMembershipPlan, pendingSubscriptionEndsAt,
+    } })
+  try {
+   await prisma.creditAccount.create({ data: { userId: user.id, periodStartedAt: earlier, periodEndsAt: later } })
+   await entitle('pro69', earlier, later)
+   expect(await placement()).toBeUndefined()
+   await prisma.appReleaseChannel.create({ data: { channel: 'test', releaseId: ids[1], revision: 1, enabled: true } })
+   expect(await placement()).toBeUndefined()
+   await prisma.testerEntitlement.create({ data: { userId: user.id, enabled: true, reason: 'Synthetic tester', grantedById: adminId } })
+   for (const plan of ['free', 'plus', 'pro69', 'pro149', 'pro299', 'ultra'] as const) {
+    await entitle(plan, earlier, later)
+    expect(await placement(), plan).toEqual(plan === 'free' || plan === 'plus' ? devicePlacement : cloud)
+   }
+   await entitle('ultra', later, new Date(later.getTime() + 3600_000))
+   expect(await placement()).toEqual(devicePlacement)
+   await entitle('ultra', null, earlier)
+   expect(await placement()).toEqual(devicePlacement)
+   await entitle('ultra', earlier, later, 'plus', new Date(later.getTime() + 3600_000))
+   expect(await placement()).toEqual(cloud)
+   await entitle('ultra', null, earlier, 'plus', later)
+   expect(await placement()).toEqual(devicePlacement)
+   await entitle('free', null, null)
+   expect(await placement()).toEqual(devicePlacement)
+   await prisma.testerEntitlement.update({ where: { userId: user.id }, data: { enabled: false } })
+   expect(await placement()).toBeUndefined()
+   // A later explicit stable assignment carries its own verified capabilities.
+   await prisma.appReleaseChannel.update({ where: { channel: 'stable' }, data: { releaseId: ids[1] } })
+   expect(await placement()).toEqual(devicePlacement)
+   await entitle('pro69', earlier, later)
+   expect(await placement()).toEqual(cloud)
+  } finally {
+   await prisma.appReleaseChannel.update({ where: { channel: 'stable' }, data: { releaseId: ids[0] } })
+   await prisma.appReleaseChannel.deleteMany({ where: { channel: 'test', releaseId: ids[1] } })
+   await prisma.user.delete({ where: { id: user.id } })
+  }
+ })
  it('requires a phone for the test assignment and keeps the same stable account on its original policy',async()=>{
   const profile={nickname:'Synthetic phone scope',passwordHash:'unusable'}
   const stable=await prisma.user.create({data:profile})

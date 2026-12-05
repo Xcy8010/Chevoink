@@ -1,3 +1,4 @@
+import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import { DataAccessError } from '../prisma.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
@@ -57,7 +58,7 @@ import { volumeListTool, volumeCreateTool, structureOutlineTool, volumeUpdateToo
 import { STRUCTURE_MUTATIONS, structureContentTargets, TASK_ARTIFACT_ACTIONS } from './runtime-common.js'
 import { executeDurableStructure } from './tools/durable-structure.js'
 import type { AgentTool, ToolContext, ToolResult } from './tools/types.js'
-import { taskContextListTool, taskContextReadTool, executionContextReadTool } from './tools/task-context-tools.js'
+import { taskContextListTool, taskContextReadTool, executionContextReadTool, executionContextReadForTask } from './tools/task-context-tools.js'
 import { sessionHistorySearchTool, sessionMessageReadTool } from './tools/session-history-tools.js'
 import { executeDurableRead } from './tools/durable-read.js'
 import { todoWriteTool } from './tools/todo-tools.js'
@@ -160,12 +161,12 @@ export function getDurableToolAdapterNames(): string[] { return [...adapters.key
 
 /** One real tool step, selected exclusively from saved execution state.
  * Not yet the full scheduler: unadapted tools must not fall back to legacy effects. */
-export async function executeDurableToolStep(token: RunLeaseToken, signal: AbortSignal) {
+export async function executeDurableToolStep(token: RunLeaseToken, signal: AbortSignal, expectedCallId?: string, deviceChapter?: DeviceChapterResult) {
   const context = await readGoalExecution(token.userId, token.runId)
-  return withGoalExecutionContext(context, () => withGoalEffects(() => executeGoalDurableToolStep(token, signal)))
+  return withGoalExecutionContext(context, () => withGoalEffects(() => executeGoalDurableToolStep(token, signal, expectedCallId, deviceChapter)))
 }
 
-async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSignal) {
+async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSignal, expectedCallId?: string, deviceChapter?: DeviceChapterResult) {
   const lease = { ...token }
   signal.throwIfAborted()
   const selected = await withRunLease(lease, async tx => {
@@ -200,6 +201,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     while (index >= 0 && frame.state.messages[index].role === 'tool') index--
     const assistant = frame.state.messages[index]
     const call = assistant?.role === 'assistant' ? assistant.toolCalls?.find(item => !frame.state.messages.slice(index + 1).some(message => message.role === 'tool' && message.toolCallId === item.id)) : undefined
+    if (expectedCallId && call?.id !== expectedCallId) return runtimeError('RUNTIME_STATE_CONFLICT', '原工具调用与设备选择的效果不一致。')
     if (!call) return { idle: true as const }
     const cursor = { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }
     if (current.frame.state.phase === 'idle' && frame.state.liveInputPhase === 'reply'
@@ -219,9 +221,14 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       || runtimeJson(originalDefinition.function.parameters).hash !== runtimeJson(definition?.function.parameters ?? null).hash
     if (current.frame.state.phase === 'idle')
       definition = (await verifiedAssistantToolViews(tx, lease.taskRootId, frame, current.configuration.tools, originalSpec.scope)).find(item => item.function.name === call.name)
-    let tool = adapters.get(call.name)
+    let tool = call.name === executionContextReadTool.name
+      ? executionContextReadForTask(originalSpec.scope, root.executionLocation === 'device' && root.placementProtocolVersion === 1)
+      : adapters.get(call.name)
     const goalTool = call.name === 'goal_read' || call.name === 'goal_report'
     if (goalTool && !await readGoalExecution(lease.userId, lease.runId, tx)) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '目标工具仅允许目标归属执行使用。')
+    if (deviceChapter && (!grant || grant.permission === 'deny')) {
+      return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '当前工具权限已撤销，保留原章节操作。')
+    }
     if (!grant || grant.permission === 'deny' || !definition || call.incomplete) return { reject: { cursor, callId: call.id } }
     if (!tool) return runtimeError('RUNTIME_TOOL_ADAPTER_REQUIRED', '此工具的持久适配尚未接入，不能执行旧效果路径。')
     // Unprepared proposals may be observed as not dispatched. Keep every
@@ -292,6 +299,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       modelSelection: { ...(current.configuration.model.tokenPrice ? { tokenPrice: current.configuration.model.tokenPrice } : {}), ...(current.configuration.model.modelConfigId ? { modelConfigId: current.configuration.model.modelConfigId, modelConfigRevision: current.configuration.model.modelConfigRevision } : {}), ...(current.configuration.model.weightedRoute ? { weightedRoute: current.configuration.model.weightedRoute } : {}), tier: current.configuration.model.tier as CreditModelTier,
         customModelId: current.configuration.model.customModelId, reasoningEffort: current.configuration.model.reasoningEffort as ModelReasoningEffort,
         provider: current.configuration.model.provider, modelName: current.configuration.model.modelName, routeRevision: current.configuration.model.routeRevision } }
+    if (deviceChapter) ctx.deviceChapter = deviceChapter
     ctx.modelAssignments = current.configuration.modelAssignments
     if (historicalWriter || originalScope.volumeCreateIntent || ['ask_user', 'quality_analyze', 'continuity_validate', 'memory_search'].includes(call.name)) ctx.writingScope = originalScope
     ctx.inlineChild = Boolean(lease.parent)

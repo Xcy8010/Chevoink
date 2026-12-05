@@ -3,20 +3,21 @@ import type { Response } from 'express'
 import { buildError } from './http.js'
 import { DataAccessError, normalizeDataAccessError } from './prisma.js'
 
-export function sendRouteError(res: Response, requestId: string, error: unknown): void {
+export function routeErrorResponse(requestId: string, error: unknown) {
   if (error instanceof DataAccessError) {
-    res.status(error.status).json(buildError(requestId, error.code, error.message, error.fieldErrors))
-    return
+    return { status: error.status, body: buildError(requestId, error.code, error.message, error.fieldErrors) }
   }
 
   const normalizedError = normalizeDataAccessError(error, 'route')
   if (normalizedError.code !== 'DATA_ACCESS_ERROR') {
-    res
-      .status(normalizedError.status)
-      .json(buildError(requestId, normalizedError.code, normalizedError.message))
-    return
+    return { status: normalizedError.status, body: buildError(requestId, normalizedError.code, normalizedError.message) }
   }
 
   console.error(error)
-  res.status(500).json(buildError(requestId, 'INTERNAL_SERVER_ERROR', '服务暂时不可用，请稍后重试。'))
+  return { status: 500, body: buildError(requestId, 'INTERNAL_SERVER_ERROR', '服务暂时不可用，请稍后重试。') }
+}
+
+export function sendRouteError(res: Response, requestId: string, error: unknown): void {
+  const { status, body } = routeErrorResponse(requestId, error)
+  res.status(status).json(body)
 }

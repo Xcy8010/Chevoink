@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { databaseNow, lockOwnedRun, lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 import type { RunLeaseToken } from './runtime-lease.js'
+import { assertDeviceRunSession, lockRunDeviceAuthority } from './runtime-device-lease.js'
 import { pauseExplanation } from '../../../shared/agent-interruption.js'
 import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../shared/agent-reconnect.js'
 import { MODEL_STALLED_MESSAGE } from './runtime-common.js'
@@ -46,11 +47,13 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     const { run, root } = await lockRunRoot(tx, lease.userId, lease.runId)
     const parent = await assertChildParentFence(tx, run.id, lease.parent)
     if (parent && !lease.parent) return runtimeError('RUNTIME_PARENT_LEASE_LOST', '子任务终态缺少父任务执行代次。')
+    const device = await lockRunDeviceAuthority(tx, root, lease)
     const held = await tx.agentRunLease.findUnique({ where: { runId: run.id } })
     const now = await databaseNow(tx)
     if (root.id !== lease.taskRootId || root.authorizationMode !== 'legacy' || !['active', QUESTION_CLOSING_ROOT_STATUS].includes(root.status) || !['queued', 'running'].includes(run.status)
       || !held?.enabled || held.ownerId !== lease.ownerId || held.claimId !== lease.claimId || held.epoch !== lease.epoch
       || !held.expiresAt || held.expiresAt <= now) return runtimeError('RUNTIME_LEASE_LOST', '终态提交已失去原执行所有权。')
+    if (device) await assertDeviceRunSession(tx, device, now)
     const scope = { userId: lease.userId, runId: run.id, sessionId: run.sessionId, novelId: root.novelId }
     if (await hasPendingRunInputs(tx, scope)) {
       const { frame } = await readExecutionStateInTransaction(tx, root.id)
@@ -144,9 +147,11 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
       ...(limited ? { usage: runtimeJson({ ...previousUsage, outcome: limited.outcome, deliveryProof: limited }).value } : {}) } })
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } },
       data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
-    if (held.expiresAt <= await databaseNow(tx)) return runtimeError('RUNTIME_LEASE_LOST', '终态提交前原执行所有权已过期。')
     await assertChildParentFence(tx, run.id, lease.parent)
     if (!cancelled) await tx.agentChildExecutionGrant.updateMany({ where: { childRunId: run.id }, data: { status: 'completed' } })
+    const commitTime = await databaseNow(tx)
+    if (held.expiresAt <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '终态提交前原执行所有权已过期。')
+    if (device) await assertDeviceRunSession(tx, device, commitTime)
     return { kind: status, frame: next, ...(supplement ? { nextPromptSessionId: run.sessionId } : {}) }
   }, { contentionScope, contentionBackoff: Boolean(lease.parent), deadline: contentionScope?.deadline, timeoutMs: 20_000 })
   if ('nextPromptSessionId' in completed && completed.nextPromptSessionId) startOfferedNextPrompt(lease.userId, completed.nextPromptSessionId, lease.runId, true)
@@ -187,12 +192,14 @@ async function pauseTask(userId: string, runId: string, attention?: { lease: Run
     }
     if (!['active', QUESTION_WAITING_ROOT_STATUS, QUESTION_CLOSING_ROOT_STATUS].includes(root.status) || !(liveStatuses as readonly string[]).includes(run.status)) runtimeError('RUN_NOT_ACTIVE', '任务不在运行中，不能从旧入口停止其他执行。')
     let expiry: Date | null = null
+    const device = attention ? await lockRunDeviceAuthority(tx, root, attention.lease) : undefined
     if (attention) {
       const held = await tx.agentRunLease.findUnique({ where: { runId } })
       const now = await databaseNow(tx)
       if (root.id !== attention.lease.taskRootId || !held?.enabled || held.epoch !== attention.lease.epoch || held.ownerId !== attention.lease.ownerId
         || held.claimId !== attention.lease.claimId || !held.expiresAt || held.expiresAt <= now) return runtimeError('RUNTIME_LEASE_LOST', '原执行者已失去暂停权限。')
       expiry = held.expiresAt
+      if (device) await assertDeviceRunSession(tx, device, now)
       const { frame } = await readExecutionStateInTransaction(tx, root.id)
       if (frame.revision !== attention.expectedRevision || frame.snapshotHash !== attention.expectedHash
         || (attention.reason === 'model_stalled' && frame.state.phase !== 'idle')) return runtimeError('RUNTIME_STATE_CONFLICT', '待处理判定已过期，不能暂停新的执行位置。')
@@ -210,7 +217,11 @@ async function pauseTask(userId: string, runId: string, attention?: { lease: Run
       : '任务已由用户暂停，原始状态与已提交内容保留。' } })
     await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId,
       eventKey: `pause:${eventId}`, type: 'run.paused', payload: attention ? { reason: attention.reason, runIds, sourceRevision: attention.expectedRevision, sourceHash: attention.expectedHash } : { reason: 'user_stop', runIds } } })
-    if (expiry && expiry <= await databaseNow(tx)) return runtimeError('RUNTIME_LEASE_LOST', '暂停提交前原执行所有权已过期。')
+    if (expiry) {
+      const commitTime = await databaseNow(tx)
+      if (expiry <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '暂停提交前原执行所有权已过期。')
+      if (device) await assertDeviceRunSession(tx, device, commitTime)
+    }
     return { stopped: true as const, runIds: [...runIds, ...childRunIds] }
   }, { contentionScope, contentionBackoff: Boolean(attention?.lease.parent), deadline: contentionScope?.deadline })
 }

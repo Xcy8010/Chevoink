@@ -1,3 +1,4 @@
+import agentDeviceRunsRouter from './agent-device-runs.js'
 import { observeRunNextPrompt, supplementRunNextPrompt } from '../lib/agent/next-prompt-supplement.js'
 import { planKindSchema, planMetadataPatchSchema, planTargetSchema } from '../../shared/contracts/novel-plans.js'
 import { Router, type Request, type Response } from 'express'
@@ -98,6 +99,7 @@ const router = Router()
 router.use(styleLearningRouter)
 router.use(agentGoalsRouter)
 router.use(agentPersonalizationRouter)
+router.use(agentDeviceRunsRouter)
 router.get('/model-assignments', async (req, res) => {
   const requestId = createRequestId()
   try {
@@ -114,6 +116,7 @@ router.patch('/model-assignments', async (req, res) => {
     res.json(buildSuccess(requestId, await patchModelAssignments(userId, body)))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
+import { agentExecutionProtocolHeader, readClientPlacementProtocol } from '../lib/agent/goal-activation-authority.js'
 import { actOnQueuedRequest, enqueueRequest, listQueuedRequests } from '../lib/agent/request-queue.js'
 
 router.get('/sessions/:sessionId/configuration', async (req, res) => {
@@ -142,7 +145,8 @@ router.post('/queue', async (req, res) => {
   try {
     const body = parseBody(z.object({ id: z.string().uuid(), input: startAgentLoopRunSchema, targetRunId: z.string().min(1).max(64).optional(),
       requireActiveOnly: z.literal(true).optional() }), req.body, '待发需求参数无效。')
-    res.json(buildSuccess(requestId, await enqueueRequest(requireSessionUserId(req), body.id, body.input, 'http', body.targetRunId, body.requireActiveOnly)))
+    res.json(buildSuccess(requestId, await enqueueRequest(requireSessionUserId(req), body.id, body.input, 'http', body.targetRunId,
+      body.requireActiveOnly, readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)))))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
 router.post('/sessions/:sessionId/queue/:id', async (req, res) => {
@@ -974,7 +978,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
       modelSelectionExplicit: body.modelSelectionExplicit,
       pinnedSkillIds: body.pinnedSkillIds,
       pinnedSubagentId: body.pinnedSubagentId,
-    }, { humanOrigin: 'http' }))
+    }, { humanOrigin: 'http', clientPlacementProtocol: readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)) }))
     wakeConversation(userId, payload.sessionId)
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
@@ -1052,7 +1056,8 @@ router.post('/runs/:runId/questions', async (req: Request, res: Response): Promi
 
     const decision = 'answer' in body ? { answer: body.answer.trim() }
       : 'answers' in body ? { answers: body.answers.map(answer => answer.trim()) } : { cancelled: true as const }
-    const payload = await resolveLoopRunQuestion(userId, req.params.runId, body.callId, decision, body.requestId)
+    const payload = await resolveLoopRunQuestion(userId, req.params.runId, body.callId, decision, body.requestId,
+      readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)))
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)

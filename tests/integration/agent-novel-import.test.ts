@@ -20,7 +20,8 @@ import { prisma } from '../../api/lib/prisma.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
 
-import { acquireRunLease, revokeRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { acquireDeviceRunLease, acquireRunLease, revokeRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { revokeDevice } from '../../api/lib/device-session.js'
 import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
 import * as operations from '../../api/lib/agent/runtime-operations.js'
 import { readDurableImportBoundary, assertImportCommitExecution } from '../../api/lib/agent/runtime-import.js'
@@ -74,7 +75,7 @@ async function createFixture() {
   const attachment = await storeAgentAttachment({ userId: user.id, kind: 'file', name: '原稿.txt', dataUrl: `data:text/plain;base64,${bytes.toString('base64')}` })
   const scope = { userId: user.id, novelId: novel.id }
   const human = authenticateNovelImportHuman({ params: { novelId: novel.id }, headers: { 'x-fixture-user': user.id } } as unknown as Request)
-  const admit = async (args: Record<string, unknown>, permission: 'allow' | 'ask' = 'allow') => {
+  const admit = async (args: Record<string, unknown>, permission: 'allow' | 'ask' = 'allow', placement: 'legacy' | 'device' = 'legacy') => {
     const runId = randomUUID(), callId = 'import-call', messageId = randomUUID()
     const spec = buildTaskSpec({ runId, novelId: novel.id, chapterId: null, prompt: '把本次上传的原稿导入当前作品' })
     await prisma.agentRun.create({ data: { id: runId, ...scope, sessionId: session.id, status: 'queued', mode: 'act',
@@ -82,14 +83,22 @@ async function createFixture() {
     await prisma.agentMessage.create({ data: { id: messageId, runId, sessionId: session.id, role: 'user',
       parts: [{ type: 'text', text: '导入原稿' }, { type: 'attachment', kind: 'file', name: attachment.name, url: attachment.url }] } })
     const root = await initializeDurableTask({ userId: user.id, runId, sourceMessageId: messageId })
-    const lease = await acquireRunLease({ userId: user.id, runId, ownerId: 'import-fixture', claimId: randomUUID(), ttlMs: 120000 })
+    const device = placement === 'device' ? { userId: user.id, deviceId: 'fg1-' + randomUUID(), tokenVersion: user.tokenVersion } : undefined
+    if (device) {
+      await prisma.agentTaskRoot.update({ where: { id: root.id }, data: { executionLocation: 'device', placementProtocolVersion: 1 } })
+      await prisma.accountDeviceSession.create({ data: { id: device.deviceId, userId: device.userId, tokenVersion: device.tokenVersion,
+        deviceName: 'Isolated import device', expiresAt: new Date(Date.now() + 3600000) } })
+    }
+    const lease = device
+      ? await acquireDeviceRunLease(device, { runId, claimId: randomUUID(), ttlMs: 120000 })
+      : await acquireRunLease({ userId: user.id, runId, ownerId: 'import-fixture', claimId: randomUUID(), ttlMs: 120000 })
     const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
       model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
       tools: [{ type: 'function', function: { name: novelImportTool.name, description: novelImportTool.description, parameters: z.toJSONSchema(novelImportTool.parameters, { io: 'input' }) } }],
       toolAuthority: [{ name: 'novel_import', permission, alwaysConfirm: false, dangerous: true }], protectedChapterIds: [], pinnedSkillVersions: [] },
       snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
         messages: [{ role: 'user', content: '导入原稿' }, { role: 'assistant', content: null, toolCalls: [{ id: callId, name: 'novel_import', arguments: JSON.stringify(args) }] }], successfulToolSignatures: [] } })
-    return { runId, callId, rootId: root.id, lease, initial }
+    return { runId, callId, rootId: root.id, lease, initial, device }
   }
   const ready = async (intentId: string, runId?: string) => {
     const job = await prepareNovelImport(scope, intentId)
@@ -184,6 +193,25 @@ describe.skipIf(!available)('Agent import durable workflow on isolated PG', () =
       signal: new AbortController().signal, emit: vi.fn(), durableImport: { lease: run.lease, operationKey: 'exec:0', cursor: { expectedRevision: 0, expectedHash: run.initial.frame.snapshotHash } } }
     await expect(prisma.$transaction(tx => assertImportCommitExecution(tx, ctx, operation.id, operation.inputHash))).rejects.toMatchObject({ code: 'RUNTIME_LEASE_LOST' })
     expect(await prisma.novelImportCommit.count({ where: { jobId: job.jobId } })).toBe(0)
+  }))
+  it('rejects a revoked device inside the core manuscript commit and preserves author approval', async () => fixture(async f => {
+    const intent = await preflightNovelImport(f.scope)
+    const { job, preview } = await f.ready(intent.intentId)
+    const run = await f.admit({ action: 'commit', jobId: job.jobId }, 'allow', 'device')
+    expect((await executeDurableToolStep(run.lease, new AbortController().signal)).kind).toBe('waiting_import')
+    const approval = await confirmNovelImport(f.human, job.jobId, { manifestRevision: preview.manifestRevision, manifestHash: preview.manifestHash, targetHash: intent.targetHash })
+    const operation = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: run.rootId, action: 'novel_import' } })
+    if (!run.device) throw new Error('Expected a device execution lease')
+    await expect(revokeDevice(f.userId, run.device.tokenVersion, run.device.deviceId)).resolves.toMatchObject({ count: 1 })
+    const ctx = { ...f, ...run, chapterId: null, mode: 'build' as const, creativeFreedom: 'stable' as const, qualityMode: 'premium' as const,
+      signal: new AbortController().signal, emit: vi.fn(), durableImport: { lease: run.lease, operationKey: 'exec:0', cursor: { expectedRevision: 0, expectedHash: run.initial.frame.snapshotHash } } }
+    await expect(commitNovelImport(f.scope, job.jobId, { approvalId: approval.approvalId, idempotencyKey: 'revoked-device-fixture' }, {
+      beforeWrite: tx => assertImportCommitExecution(tx, ctx, operation.id, operation.inputHash),
+      origin: { runId: run.runId, callId: run.callId },
+    })).rejects.toMatchObject({ code: 'RUNTIME_DEVICE_SESSION_LOST' })
+    expect(await prisma.chapter.count({ where: { novelId: f.novelId } })).toBe(0)
+    expect(await prisma.novelImportCommit.count({ where: { jobId: job.jobId } })).toBe(0)
+    expect(await prisma.novelImportApproval.findUniqueOrThrow({ where: { id: approval.approvalId } })).toMatchObject({ consumedAt: null })
   }))
   it('recovers a successful core commit after the Agent receipt write is interrupted without importing twice', async () => fixture(async f => {
     const intent = await preflightNovelImport(f.scope)

@@ -9,7 +9,7 @@ import * as runtimeCommon from '../../api/lib/agent/runtime-common.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { initializeDurableTask, attachRunToDurableTask } from '../../api/lib/agent/runtime-identity.js'
-import { acquireRunLease, withRunLease, releaseRunLease, type RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
+import { acquireDeviceRunLease, acquireRunLease, withRunLease, releaseRunLease, type RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { prepareToolCursorOperation } from '../../api/lib/agent/runtime-tool-cursor.js'
 import { subAgentRunTool } from '../../api/lib/agent/tools/subagent-tools.js'
@@ -19,6 +19,7 @@ import { toOpenAIParameters } from '../../api/lib/agent/tool-schema.js'
 import { admitChildExecution, MAIN_RUN_FILTER, intersectChildConfiguration, verifyChildGrant } from '../../api/lib/agent/runtime-child.js'
 import { childContext } from '../../api/lib/agent/runtime-child-tools.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
+import { devicePlacement } from '../../api/lib/agent/execution-placement.js'
 import { pauseDurableTask, finalizeDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { prepareModelCursorOperation, modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
@@ -54,9 +55,9 @@ afterEach(async () => {
 const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' }
 const price = { version: 'credits-v1-exact' as const, modelTier: 'speed' as const, multiplierBps: 10000 }
 
-async function fixture(work: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>, spawned = false, budget = 5000, target?: 'finite' | 'selection' | 'model', outputLimit = 100) {
+async function fixture(work: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>, spawned = false, budget = 5000, target?: 'finite' | 'selection' | 'model', outputLimit = 100, device = false) {
   const user = await prisma.user.create({ data: { nickname: 'durable-child-fixture', passwordHash: 'test-only-unusable' } })
-  try { await work(await prepareFixture(user.id, spawned, budget, target, outputLimit)) }
+  try { await work(await prepareFixture(user.id, spawned, budget, target, outputLimit, device)) }
   finally {
     await prisma.agentChildExecutionGrant.deleteMany({ where: { childRun: { userId: user.id } } })
     await prisma.agentArtifact.deleteMany({ where: { run: { userId: user.id } } })
@@ -69,7 +70,7 @@ async function fixture(work: (f: Awaited<ReturnType<typeof prepareFixture>>) => 
   }
 }
 
-async function prepareFixture(userId: string, spawned: boolean, tokenBudget: number, target?: 'finite' | 'selection' | 'model', outputLimit = 100) {
+async function prepareFixture(userId: string, spawned: boolean, tokenBudget: number, target?: 'finite' | 'selection' | 'model', outputLimit = 100, device = false) {
   const novel = await prisma.novel.create({ data: { authorId: userId, title: '子任务测试', slug: randomUUID(), summary: '' } })
   const session = await prisma.agentSession.create({ data: { userId, novelId: novel.id, title: '父任务', toolPolicy: { network: 'allow', contentWrite: 'allow' } } })
   const runId = randomUUID()
@@ -90,7 +91,14 @@ async function prepareFixture(userId: string, spawned: boolean, tokenBudget: num
     engine: 'loop', action: 'workspaceAgent', agentType: 'writingOrchestrator', taskSpec: JSON.parse(JSON.stringify(spec)) } })
   const message = await prisma.agentMessage.create({ data: { runId, sessionId: session.id, role: 'user', parts: [{ type: 'text', text: prompt }] } })
   const root = await initializeDurableTask({ userId, runId, sourceMessageId: message.id, tokenBudget })
-  const lease = await acquireRunLease({ userId, runId, ownerId: 'parent-worker', claimId: randomUUID() })
+  const devices = device ? await Promise.all([randomUUID(), randomUUID()].map(async deviceId => {
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { tokenVersion: true } })
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId, tokenVersion, deviceName: 'Synthetic child device', lastActiveAt: new Date(), expiresAt: new Date(Date.now() + 3600_000) } })
+    return { userId, deviceId, tokenVersion }
+  })) : []
+  if (device) await prisma.agentTaskRoot.update({ where: { id: root.id }, data: devicePlacement })
+  const lease = devices[0] ? await acquireDeviceRunLease(devices[0], { runId, claimId: randomUUID() })
+    : await acquireRunLease({ userId, runId, ownerId: 'parent-worker', claimId: randomUUID() })
   if (target === 'model') await prisma.$transaction(tx => bindAgentWritingScope(tx, { userId, novelId: novel.id, sessionId: session.id, runId, chapterId: chapters[0].id,
     mode: 'build', creativeFreedom: 'balanced', qualityMode: 'premium', callId: 'bind-parent', emit: () => {}, signal: new AbortController().signal },
   agentWritingScopeInputSchema.parse({ intent: 'revise', targets: [{ chapterId: chapters[1].id }], requiredChecks: [] })))
@@ -114,7 +122,7 @@ async function prepareFixture(userId: string, spawned: boolean, tokenBudget: num
     ...(spawned ? {} : { definitionId: definition.id }),
     name: '研究', prompt: '报告', spec: { ...spec, id: randomUUID(), runId: undefined }, configuration, price,
     tokenCeiling: 1000, turnCeiling: 3, roleTools: ['chapter_read'], messages: childContext(initial.frame.state.messages, '报告', '只做已授权的只读研究') }
-  return { userId, runId, rootId: root.id, sessionId: session.id, novelId: novel.id, lease, input, initial, prepared, chapters }
+  return { userId, runId, rootId: root.id, sessionId: session.id, novelId: novel.id, lease, input, initial, prepared, chapters, devices }
 }
 
 async function provider(f: Awaited<ReturnType<typeof prepareFixture>>, lease: RunLeaseToken) {
@@ -136,6 +144,30 @@ async function knownProvider(f: Awaited<ReturnType<typeof prepareFixture>>, leas
 }
 
 describe.runIf(available)('canonical durable child grants', () => {
+  it('inherits cloud placement from the admitted parent root', () => fixture(async f => {
+    const placement = { executionLocation: 'cloud', placementProtocolVersion: 1 }
+    await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: placement })
+    const grant = await admitChildExecution(f.lease, f.input)
+    const child = await prisma.agentRun.findUniqueOrThrow({ where: { id: grant.childRunId }, include: { taskRoot: true } })
+    expect(child.taskRoot).toMatchObject(placement)
+  }))
+
+  it('keeps the device placement for an inline child and fences it immediately when the parent device is revoked', () => fixture(async f => {
+    const [parentDevice, childDevice] = f.devices
+    const grant = await admitChildExecution(f.lease, f.input)
+    const childRun = await prisma.agentRun.findUniqueOrThrow({ where: { id: grant.childRunId }, include: { taskRoot: true } })
+    expect(childRun.taskRoot).toMatchObject(devicePlacement)
+    await expect(acquireRunLease({ userId: f.userId, runId: childRun.id, ownerId: 'cloud-child', claimId: randomUUID() }))
+      .rejects.toMatchObject({ code: 'RUNTIME_EXECUTION_LOCATION_MISMATCH' })
+    const child = await acquireDeviceRunLease(childDevice, { runId: childRun.id, claimId: randomUUID() })
+    const { activatePersistedDeviceRun } = await import('../../api/lib/agent/run-service.js')
+    await activatePersistedDeviceRun(child)
+    expect(await prisma.agentChildExecutionGrant.findUnique({ where: { id: grant.id } })).toMatchObject({ status: 'running' })
+    await expect(withRunLease(child, async () => 'allowed')).resolves.toBe('allowed')
+    await prisma.accountDeviceSession.update({ where: { id: parentDevice.deviceId }, data: { revokedAt: new Date() } })
+    await expect(withRunLease(child, async () => 'revoked')).rejects.toMatchObject({ code: 'RUNTIME_PARENT_LEASE_LOST' })
+  }, false, 5000, undefined, 100, true))
+
   it('lets an inline review report finish while the bound parent still owes its manuscript delivery', () => fixture(async f => {
     const grant = await admitChildExecution(f.lease, { ...f.input, spec: { ...f.input.spec, intent: 'review', goals: ['报告'],
       expectedOutputs: [{ kind: 'validation_report', required: true, description: '报告' }], postconditions: [] } })

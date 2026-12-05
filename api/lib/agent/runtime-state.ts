@@ -129,12 +129,58 @@ export async function assertPendingProviderState(tx: RuntimeTx, taskRootId: stri
   runtimeError('RUNTIME_STATE_CONFLICT', '模型请求与原待执行操作无关，不能跳过恢复位置派发。')
 }
 
-async function insertFrame(tx: RuntimeTx, token: RunLeaseToken, revision: number, previousHash: string | null, snapshot: ReturnType<typeof parseSnapshot>) {
+async function insertFrame(tx: RuntimeTx, token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, revision: number, previousHash: string | null, snapshot: ReturnType<typeof parseSnapshot>) {
   await tx.agentExecutionFrame.create({ data: { taskRootId: token.taskRootId, revision, originRunId: token.runId, previousHash,
     snapshot: snapshot.value, snapshotHash: snapshot.hash } })
   await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
     eventKey: `state:${token.taskRootId}:${revision}`, type: 'execution.state.saved', payload: { revision, snapshotHash: snapshot.hash, previousHash } } })
 }
+
+export const goalContinuationAdmissionSchema = z.object({
+  version: z.literal(1), goalId: id, goalRevision: count, goalEpoch: z.string().regex(/^\d+$/),
+  sourceRunId: id, completionEventId: id, sourceRevision: count,
+  sourceHash: z.string().regex(/^[a-f0-9]{64}$/), configurationHash: z.string().regex(/^[a-f0-9]{64}$/),
+  progressHash: z.string().regex(/^[a-f0-9]{64}$/),
+  completedUsage: z.object({ promptTokens: z.number().int().nonnegative(), completionTokens: z.number().int().nonnegative() }).strict(),
+}).strict()
+
+/** Only the locked goal supervisor can journal this admission. Normal executor
+ * CAS remains terminal. Every previously saved frame and count stays intact. */
+export async function appendPlacedGoalContinuationFrameInTransaction(tx: RuntimeTx, input: {
+  taskRootId: string; runId: string; completionEventId: string
+}) {
+  const current = await readState(tx, input.taskRootId)
+  const admission = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `goal-continuation:${input.completionEventId}` } })
+  const allowed = goalContinuationAdmissionSchema.safeParse(admission?.payload)
+  const completion = await tx.agentExecutionOutbox.findUnique({ where: { id: input.completionEventId } })
+  const bound = await tx.agentGoalExecution.findUnique({ where: { runId: input.runId }, include: { goal: true, run: true } })
+  if (!admission || admission.type !== 'goal.continuation.admitted' || admission.taskRootId !== current.root.id
+    || admission.runId !== input.runId || !allowed.success || !completion || completion.type !== 'execution.completion.decided'
+    || completion.taskRootId !== current.root.id || completion.id !== allowed.data.completionEventId
+    || completion.runId !== allowed.data.sourceRunId || admission.sequence <= completion.sequence
+    || !bound || bound.trigger !== 'goal_auto' || bound.sourceEventId !== admission.eventKey || bound.taskRootId !== current.root.id
+    || bound.run.taskRootId !== current.root.id || bound.run.status !== 'queued'
+    || bound.goalId !== allowed.data.goalId || bound.goalRevision !== allowed.data.goalRevision || String(bound.epoch) !== allowed.data.goalEpoch
+    || bound.goal.currentRunId !== input.runId || bound.goal.status !== 'active' || bound.goal.pendingRevision !== null
+    || bound.goal.currentRevision !== bound.goalRevision || bound.goal.epoch !== bound.epoch
+    || current.root.status !== 'completed' || current.root.placementProtocolVersion !== 1
+    || current.root.executionLocation !== 'device' && current.root.executionLocation !== 'cloud'
+    || current.frame.state.phase !== 'completed' || current.frame.state.pendingOperationId !== null
+    || current.frame.originRunId !== allowed.data.sourceRunId
+    || current.frame.revision !== allowed.data.sourceRevision || current.frame.snapshotHash !== allowed.data.sourceHash
+    || current.head.configurationHash !== allowed.data.configurationHash || current.frame.revision >= 2147483647) {
+    return runtimeError('RUNTIME_STATE_CONFLICT', '缺少按原目标继续的完成帧或准入证据。')
+  }
+  const next = parseSnapshot({ ...current.frame.state, phase: 'idle', messages: [...current.frame.state.messages, {
+    role: 'system', content: '目标监督已核对上一轮的已结算结果，原目标仍有未达成项。只沿用原任务合同推进剩余授权事项，复用已保存的成果与回执。',
+  }] })
+  const revision = current.frame.revision
+  await insertFrame(tx, input, revision + 1, current.frame.snapshotHash, next)
+  const saved = await tx.agentExecutionState.updateMany({ where: { taskRootId: current.root.id, revision }, data: { revision: revision + 1 } })
+  if (saved.count !== 1) return runtimeError('RUNTIME_STATE_CONFLICT', '目标原执行状态已改变。')
+  return readFrame(tx, current.root.id, revision + 1)
+}
+
 
 /** One-time initialization; an existing root never gets fresh messages/config on resume. */
 export async function initializeExecutionState(token: RunLeaseToken, input: { configuration: unknown; snapshot: unknown; admittedModel?: { modelConfigId: string; modelConfigRevision: number } }) {

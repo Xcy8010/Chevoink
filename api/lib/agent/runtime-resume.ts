@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
+import { assertAgentManuscriptCurrent, assertAgentManuscriptRevisionCurrent } from './manuscript-scope.js'
 import { env } from '../../config/env.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { databaseNow, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
@@ -9,12 +9,18 @@ import { readTaskBudgetInTransaction, taskTurnLimit } from './runtime-budget.js'
 import { durablePauseSchema } from './runtime-common.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
+import { hasIndependentObservation } from './execution-placement.js'
 
 const pausePayload = durablePauseSchema
 const resumePayload = z.object({ sourceRunId: z.string(), runId: z.string(), pauseEventId: z.string(),
   revision: z.number().int().nonnegative(), snapshotHash: z.string(), configurationHash: z.string() }).strict()
 const live = ['queued', 'running', 'awaiting_approval'] as const
-type ResumeInput = { userId: string; runId: string; pauseEventId: string; activation?: { goalId: string; epoch: bigint } }
+type ResumeInput = {
+  userId: string; runId: string; pauseEventId: string
+  activation?: { goalId: string; epoch: bigint }
+  /** Internal-only continuation authorized by the locked goal action transaction. */
+  goalContinuation?: { goalId: string; epoch: bigint }
+}
 
 /** Durable resume admission, shared by the service and recovery tests.
  * Caller supplies the exact original run/pause identity; an old tab cannot
@@ -52,9 +58,26 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
       return runtimeError('GOAL_RECONCILIATION_REQUIRED', '原任务尚未具备本次安全继续条件。')
     }
   }
+  const goalContinuation = captured.goalContinuation
+  if (goalContinuation) {
+    if (captured.activation || questionRequestId) return runtimeError('GOAL_VERSION_CONFLICT', '原目标继续入口不一致。')
+    const source = await tx.agentRun.findFirst({ where: { id: captured.runId, userId: captured.userId }, include: { goalExecution: true } })
+    if (!source?.goalExecution || source.goalExecution.goalId !== goalContinuation.goalId || source.goalExecution.taskRootId !== source.taskRootId)
+      return runtimeError('GOAL_VERSION_CONFLICT', '原目标运行关联已变化。')
+    const goal = await (await import('./goal-store.js')).lockOwnedGoal(tx, captured.userId, source.sessionId, goalContinuation.goalId)
+    if (goal.status !== 'active' || goal.phase !== 'queued' || goal.pendingRevision !== null
+      || goal.epoch !== goalContinuation.epoch || goal.currentRunId !== source.id
+      || goal.currentRevision !== source.goalExecution.goalRevision || goal.epoch <= source.goalExecution.epoch)
+      return runtimeError('GOAL_VERSION_CONFLICT', '原目标继续授权已变化。')
+  }
   const { run, root } = await lockRunRoot(tx, captured.userId, captured.runId)
   if (await tx.agentChildExecutionGrant.findFirst({ where: { childRun: { taskRootId: root.id } } })) return runtimeError('RUNTIME_CHILD_SOURCE_REQUIRED', '子任务只能由原父任务恢复，不能从普通继续入口取得新的执行授权。')
-  if (!activationGoal) await assertAgentManuscriptCurrent(tx, { userId: captured.userId, runId: run.id, novelId: run.novelId })
+  if (goalContinuation) {
+    if (!hasIndependentObservation(root)) return runtimeError('GOAL_VERSION_CONFLICT', '缺少原目标执行位置，不能创建新任务。')
+    // The old run is paused. The authenticated caller installs and rechecks
+    // the new goal binding before this transaction can commit.
+    await assertAgentManuscriptRevisionCurrent(tx, { userId: captured.userId, runId: run.id, novelId: run.novelId })
+  } else if (!activationGoal) await assertAgentManuscriptCurrent(tx, { userId: captured.userId, runId: run.id, novelId: run.novelId })
   if (root.authorizationMode !== 'legacy') runtimeError('TASK_AUTHORIZATION_NOT_ACTIVATED', '阶段授权执行器尚未接入，不能降级恢复。')
   const pause = await tx.agentExecutionOutbox.findUnique({ where: { id: captured.pauseEventId } })
   const parsedPause = pausePayload.safeParse(pause?.payload)

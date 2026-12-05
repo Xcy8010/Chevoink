@@ -75,6 +75,8 @@ export const taskScopeSchema = z.object({
     sourceMessageId: z.string().min(1), sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
     targets: z.array(z.object({ orderIndex: z.number().int().positive(), title: z.string().trim().min(1).max(128) }).strict()).min(1).max(20),
   }).strict().optional(),
+  /** Fresh device tasks can request tool definitions without changing the full catalog. */
+  deviceToolWindowProtocol: z.literal(1).optional(),
   /** Server-frozen tool relevance; absent historical tasks retain their catalog. */
   capabilityCatalog: z.object({ version: z.literal(1), requestHash: z.string().regex(/^[a-f0-9]{64}$/),
     kind: z.enum(['full', 'writing', 'research', 'conversation']),
@@ -84,6 +86,8 @@ export const taskScopeSchema = z.object({
    * contracts unchanged; chapter scope is checked only when applying writes. */
   authorEffects: z.object({ version: z.literal(1), requestHash: z.string().regex(/^[a-f0-9]{64}$/),
     manuscript: z.boolean(), structure: z.boolean(), artifact: z.boolean().optional() }).strict().optional(),
+  /** The original request allows planning while manuscript work waits for the author. */
+  writingConfirmationPlan: z.literal(1).optional(),
   /** Fresh parser result, bound once to original human input; never re-derived on recovery. */
   writingInterpretation: z.object({ version: z.literal(2), requestHash: z.string().regex(/^[a-f0-9]{64}$/), scopeHash: z.string().regex(/^[a-f0-9]{64}$/),
     intent: z.enum(['write', 'revise', 'review']).nullable(), reasons: z.array(z.string().min(1)).max(32),
@@ -207,6 +211,10 @@ export const taskSpecSchema = z.object({
 }).superRefine((spec, ctx) => {
   if (spec.scope.capabilityCatalog && spec.scope.capabilityCatalog.requestHash !== spec.scope.authorEffects?.requestHash) {
     ctx.addIssue({ code: 'custom', path: ['scope', 'capabilityCatalog'], message: 'The catalog must bind the original author request' })
+  }
+  if (spec.scope.writingConfirmationPlan && (spec.intent !== 'plan' || spec.writingPacing !== 'proposal_only'
+    || spec.scope.authorEffects?.manuscript !== false || spec.scope.agentWritingProtocol || spec.scope.writing)) {
+    ctx.addIssue({ code: 'custom', path: ['scope', 'writingConfirmationPlan'], message: 'Planning while awaiting approval cannot authorize manuscript writes' })
   }
   if (spec.scope.writingCoordinationProtocol === 2 && spec.scope.continuityReportProtocol !== 5) {
     ctx.addIssue({ code: 'custom', path: ['scope', 'writingCoordinationProtocol'], message: 'Writing coordination v2 requires the original fresh continuity marker' })

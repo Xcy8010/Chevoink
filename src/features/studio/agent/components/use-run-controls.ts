@@ -13,7 +13,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
   phase: AgentRunPhase
   pendingApproval: PendingApproval | null
   pendingQuestion: PendingQuestion | PendingAgentQuestion | null
-  connect: (runId: string, sinceSeq?: number, connectionStopToken?: string) => void
+  connect: (runId: string, sinceSeq?: number, connectionStopToken?: string, observerIndependent?: true) => void
   setActionError: (error: string | null) => void
   refreshPendingQuestion?: () => void
   refreshHistory?: () => void
@@ -105,20 +105,20 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     if (!target) return false
     const result = await command(`question:${target}:${pendingQuestion.requestId ?? pendingQuestion.callId}`, () => resolveAgentQuestion(target, {
       requestId: pendingQuestion.requestId, callId: pendingQuestion.callId, ...decision,
-    }), ({ resolved, runId: resumedRunId, messageId }) => {
+    }), ({ resolved, runId: resumedRunId, messageId, observerIndependent }) => {
       if (!resolved || !authoritative) return
       clearPendingQuestion?.(pendingQuestion.requestId)
       const live = useAgentStore.getState()
       if (resumedRunId && messageId && pendingQuestion.state === 'completed' && 'answer' in decision) {
         live.beginRun(resumedRunId, decision.answer, sessionId, undefined, null, messageId, runId)
         const admitted = useAgentStore.getState()
-        if (admitted.runId === resumedRunId && isRunActive(admitted.phase)) connect(resumedRunId, 0)
+        if (admitted.runId === resumedRunId && isRunActive(admitted.phase)) connect(resumedRunId, 0, undefined, observerIndependent)
         return
       }
       if (!resumedRunId || live.runId === resumedRunId && isRunActive(live.phase)) return
       if (pendingQuestion.state === 'stopped') live.resumeRun(resumedRunId, sessionId, null, undefined, target)
       else live.resumeRun(resumedRunId, sessionId)
-      connect(resumedRunId, 0)
+      connect(resumedRunId, 0, undefined, observerIndependent)
     })
     return result?.resolved === true
   }, [runId, sessionId, pendingQuestion, command, clearPendingQuestion, connect])

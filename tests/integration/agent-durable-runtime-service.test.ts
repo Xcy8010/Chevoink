@@ -772,9 +772,12 @@ describe.runIf(available)('durable context archive', () => {
 })
 
 describe.runIf(available)('durable question lifecycle', () => {
-  it.each(['waiting', 'stopped', 'cancelled', 'stopped-cancelled', 'attention'] as const)('persists long questions across owners and handles %s', async scenario => {
+  it.each(['waiting', 'stopped', 'stopped-cloud', 'cancelled', 'stopped-cancelled', 'attention'] as const)('persists long questions across owners and handles %s', async scenario => {
     const prompt = '讨论剧情方向'
     await fixture(async f => {
+      if (scenario === 'stopped-cloud') await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: {
+        executionLocation: 'cloud', placementProtocolVersion: 1,
+      } })
       const lease = await claim(f)
       const signal = new AbortController().signal
       const questions = [
@@ -825,6 +828,7 @@ describe.runIf(available)('durable question lifecycle', () => {
       const answer = cancelled ? { ...identity, cancelled: true as const } : { ...identity, answers: ['海岛', '第一人称'] }
       const [first, replay] = await Promise.all([resolveDurableQuestion(answer), resolveDurableQuestion(answer)])
       expect(first).toEqual(replay)
+      expect(first.observerIndependent).toBe(scenario === 'stopped-cloud' ? true : undefined)
       expect(await readSessionPendingQuestion(f.userId, f.sessionId)).toEqual({ question: null })
       expect(await prisma.agentExecutionOutbox.count({ where: { eventKey: `question-answer:${step.requestId}` } })).toBe(1)
       await expect(resolveDurableQuestion({ ...identity, answers: ['城市', '第三人称'] })).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })

@@ -10,6 +10,7 @@ import { createRequestId, buildSuccess } from '../lib/http.js'
 import { parseBody } from '../lib/parse-body.js'
 import { sendRouteError } from '../lib/route-error.js'
 import { prisma } from '../lib/prisma.js'
+import { agentExecutionProtocolHeader, readClientPlacementProtocol } from '../lib/agent/goal-activation-authority.js'
 import { observeConversation } from '../lib/agent/conversation-wakeup.js'
 import { actOnAgentGoal, createAgentGoal, readAgentGoal, readAgentGoalDetail, updateAgentGoal } from '../lib/agent/goal-service.js'
 
@@ -29,7 +30,7 @@ router.get('/sessions/:sessionId/goal', async (req, res) => {
 router.post('/sessions/:sessionId/goals', async (req, res) => {
   const requestId = createRequestId()
   try { res.json(buildSuccess(requestId, await createAgentGoal(requireSessionUserId(req), { sessionId: String(req.params.sessionId) },
-    parseBody(createAgentGoalSchema, req.body, '目标参数无效。'), { authenticatedHttp: true }))) }
+    parseBody(createAgentGoalSchema, req.body, '目标参数无效。'), { authenticatedHttp: true, clientPlacementProtocol: readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)) }))) }
   catch (error) { sendRouteError(res, requestId, error) }
 })
 // New local window: session + goal + initial scheduling intent commit atomically.
@@ -39,7 +40,9 @@ router.post('/goals', async (req, res) => {
     const userId = requireSessionUserId(req)
     const body = parseBody(createAgentGoalSchema.extend({ novelId: z.string().min(1).max(64) }), req.body, '目标参数无效。')
     const { novelId, ...input } = body
-    res.json(buildSuccess(requestId, await createAgentGoal(userId, { novelId }, input, { authenticatedHttp: true })))
+    res.json(buildSuccess(requestId, await createAgentGoal(userId, { novelId }, input, {
+      authenticatedHttp: true, clientPlacementProtocol: readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)),
+    })))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
 router.patch('/sessions/:sessionId/goals/:goalId', async (req, res) => {

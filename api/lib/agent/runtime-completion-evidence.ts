@@ -12,7 +12,7 @@ import { readDurableTodoItems } from './tools/durable-todo.js'
 import { evaluateTaskPostconditions } from './runtime-postconditions.js'
 import { collectDurableDeliverables } from './runtime-deliverables.js'
 import { collectDurableMemoryWork } from './runtime-memory.js'
-import { readCompletedWritingDelivery, readCompletedWritingPresentation, effectiveWritingTaskSpec } from './writing-scope.js'
+import { readCompletedWritingDelivery, readCompletedWritingPresentation, effectiveWritingTaskSpec, requiresCompletedWritingPresentation } from './writing-scope.js'
 import { readOriginalTaskRequest } from './original-request.js'
 import { missingReviewEvidence } from './runtime-missing-review.js'
 import { durableQuestionContent, durableQuestionSchema, questionCancellationReceiptSchema } from './runtime-question.js'
@@ -82,6 +82,13 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const missing = await missingReviewEvidence(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const limitedWritingDelivery = missing?.proof ?? (writingDelivery ? null : await readLimitedWritingDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }))
+    // A bound device writing request cannot finish on a prose promise or
+    // a read-only result. Use the same current chapter and receipt checks as
+    // writing delivery, even when the author did not ask to display the body.
+    const missingChapterDelivery = spec.scope.deviceToolWindowProtocol === 1 && !closedQuestion
+      && !!spec.scope.writingActions?.operations.some(operation => operation.resolution === 'bound')
+      && requiresCompletedWritingPresentation(spec) && !writingDelivery && !limitedWritingDelivery
+      && !await readCompletedWritingPresentation(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const budget = await readTaskBudgetInTransaction(tx, root.id)
     const compilations = await tx.storyCompilation.findMany({ where: { userId: lease.userId, novelId: root.novelId, run: { taskRootId: root.id } },
       select: { id: true, chapterId: true, status: true, stage: true, bridge: { select: { targetRevision: true, committedAt: true } }, chapter: { select: { revision: true } } }, orderBy: { id: 'asc' } })
@@ -103,6 +110,7 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       .map(output => ({ description: output.description, required: output.minimumChineseCharacters!,
         actual: output.kind === 'text' || output.kind === 'validation_report' ? countReportChineseCharacters(last.content ?? '') : null }))
     const outstanding = [
+      ...(missingChapterDelivery ? [{ code: 'chapter_delivery_unverified', reference: root.id }] : []),
       ...reportLengthChecks.filter(check => check.actual === null || check.actual < check.required)
         .map(check => ({ code: 'report_length_unmet', reference: check.description })),
       ...memoryWork.filter(item => !item.completed).map(item => ({ code: 'unresolved_memory_job', reference: item.job.id })),

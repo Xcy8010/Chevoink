@@ -9,23 +9,40 @@ afterEach(() => vi.restoreAllMocks())
 
 describe('versioned built-in writing resources', () => {
   it('creates the current pack and preserves 4.0.0 and 3.5.0 immutable assets', async () => {
+    vi.spyOn(prisma.agentSkillDefinition, 'findMany').mockResolvedValue([])
     vi.spyOn(prisma.agentSkillDefinition, 'upsert').mockResolvedValue({} as never)
-    const versions = vi.spyOn(prisma.agentSkillVersion, 'upsert').mockResolvedValue({} as never)
-    vi.spyOn(prisma, '$transaction').mockResolvedValue([])
-    await syncBuiltinSkillCatalog()
+    vi.spyOn(prisma.agentSkillVersion, 'findMany').mockResolvedValue([])
+    const versions = vi.spyOn(prisma.agentSkillVersion, 'createMany').mockResolvedValue({ count: 0 })
+    await syncBuiltinSkillCatalog(prisma)
+    const batch = versions.mock.calls[0]?.[0]
+    expect(versions).toHaveBeenCalledTimes(1)
+    expect(batch?.skipDuplicates).toBe(true)
+    const submitted = Array.isArray(batch?.data) ? batch.data : []
     const changed = ['cn-scene-task.v3', 'cn-webfiction-draft.v3', 'cn-emotion-grounding.v3']
-    for (const id of changed) {
-      const published = versions.mock.calls.filter(([input]) => input.where.skillId_version?.skillId === id)
+    for (const skillId of changed) {
       for (const version of ['4.0.0', BUILTIN_SKILL_PACK_VERSION]) {
-        const call = published.find(([input]) => input.where.skillId_version?.version === version)![0]
-        expect(call.create).toMatchObject({ version, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
-        expect(call.update).toEqual({})
+        expect(submitted.find(item => item.skillId === skillId && item.version === version))
+          .toMatchObject({ version, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
       }
     }
-    expect(versions.mock.calls.every(([input]) => Object.keys(input.update).length === 0)).toBe(true)
     // Exact pre-change manifest/instructions hash witnessed in the diagnostic.
-    const frozen = versions.mock.calls.find(([input]) => input.where.skillId_version?.skillId === 'cn-webfiction-draft.v3' && input.where.skillId_version.version === '3.5.0')![0]
-    expect(frozen.create.contentHash).toBe('7b1046fb8e355b16f1b0d303ae9624e4a820b926f3f642a668664eb7fd5be421')
+    const frozen = submitted.find(item => item.skillId === 'cn-webfiction-draft.v3' && item.version === '3.5.0')
+    expect(frozen?.contentHash).toBe('7b1046fb8e355b16f1b0d303ae9624e4a820b926f3f642a668664eb7fd5be421')
+  })
+
+  it('does not write or lock shared rows when the catalog is already current', async () => {
+    vi.spyOn(prisma.agentSkillDefinition, 'findMany').mockResolvedValue(skillCatalog.map(skill => ({
+      id: skill.id, name: skill.name, description: skill.description, license: skill.license,
+      status: skill.status, defaultVersion: skill.version,
+    })) as never)
+    vi.spyOn(prisma.agentSkillVersion, 'findMany').mockResolvedValue([
+      ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...skillCatalog,
+    ].map(skill => ({ skillId: skill.id, version: skill.version })) as never)
+    const updateDefinition = vi.spyOn(prisma.agentSkillDefinition, 'upsert')
+    const createVersions = vi.spyOn(prisma.agentSkillVersion, 'createMany')
+    await syncBuiltinSkillCatalog(prisma)
+    expect(updateDefinition).not.toHaveBeenCalled()
+    expect(createVersions).not.toHaveBeenCalled()
   })
 
   it('keeps the existing code-asset policy for built-ins and respects disabled and custom locked versions', async () => {

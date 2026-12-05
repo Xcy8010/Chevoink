@@ -2,6 +2,7 @@ import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js
 import { Prisma } from '@prisma/client'
 import { DURABLE_RUNTIME_VERSION, lockOwnedRun, runtimeError, runtimeId, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
 import { createTaskBudgetPolicy } from './runtime-budget.js'
+import type { AgentExecutionPlacement } from './execution-placement.js'
 import { recordTaskContentBaseline } from './runtime-postconditions.js'
 import { assertRunGoalFence } from './goal-fence.js'
 import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
@@ -27,7 +28,7 @@ export async function initializeDurableTask(input: { userId: string; runId: stri
 
 /** Same identity checks, reusable inside the genuine admission transaction so
  * a fresh run cannot be observed as a legacy run before async context loads. */
-export async function initializeDurableTaskInTransaction(tx: RuntimeTx, input: { userId: string; runId: string; sourceMessageId: string; tokenBudget?: number }) {
+export async function initializeDurableTaskInTransaction(tx: RuntimeTx, input: { userId: string; runId: string; sourceMessageId: string; tokenBudget?: number; placement?: AgentExecutionPlacement }) {
   input = { ...input }
   runtimeId(input.sourceMessageId)
   const budgetPolicy = createTaskBudgetPolicy(input.tokenBudget)
@@ -50,6 +51,7 @@ export async function initializeDurableTaskInTransaction(tx: RuntimeTx, input: {
     const root = old ?? await tx.agentTaskRoot.create({ data: {
       id: spec.id, userId: run.userId, sessionId: run.sessionId, novelId: run.novelId,
       sourceMessageId: message.id, inputHash: digest, specSnapshot: frozen.value, requestSnapshot: request.value,
+      ...input.placement,
       budget: { create: { policy: budgetPolicy.value, policyHash: budgetPolicy.hash, tokenLimit: budgetPolicy.initialTokens } },
     } })
     if (!old && spec.postconditions.some(item => item.code === 'EARLIER_CONTENT_UNCHANGED')) await recordTaskContentBaseline(tx, root, run.id)

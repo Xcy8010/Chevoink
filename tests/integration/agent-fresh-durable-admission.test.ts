@@ -1,11 +1,25 @@
+import { chooseNewExecutionPlacement } from '../../api/lib/agent/execution-placement.js'
+import { chooseDeviceToolWindow } from '../../shared/contracts/agent-device-tool-window.js'
+import { nextDeviceEffect } from '../../shared/contracts/agent-device-effect.js'
+import { acquireDeviceRunLease, releaseRunLease, withRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { readDeviceEffectCursor } from '../../api/lib/agent/runtime-device-effects.js'
+import { readDeviceModelToolWork } from '../../api/lib/agent/runtime-device-tool-window.js'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import request from 'supertest'
+import app from '../../api/app.js'
+import { buildSessionTokens } from '../../api/lib/auth-session.js'
+import { actOnQueuedRequest } from '../../api/lib/agent/request-queue.js'
+import { agentExecutionProtocolHeader, readHumanAdmission } from '../../api/lib/agent/goal-activation-authority.js'
 import type { Response as ExpressResponse } from 'express'
 vi.mock('../../api/lib/agent/loop.js', () => ({ executeAgentRun: vi.fn(async () => {}) }))
 vi.mock('../../api/lib/agent/runtime-bootstrap.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/agent/runtime-bootstrap.js')>(), dispatchFreshDurableRun: vi.fn(async () => {}) }))
 import { prisma, DataAccessError } from '../../api/lib/prisma.js'
 import * as credits from '../../api/lib/credits.js'
+import * as localTransport from '../../api/lib/local-model-transport.js'
+import { LocalModelTransportError } from '../../api/lib/local-model-broker.js'
+import { encryptSecret } from '../../api/lib/secret-box.js'
 import { getAgentDefinition } from '../../api/lib/agent/agents.js'
 import * as context from '../../api/lib/agent/context.js'
 import * as flags from '../../api/lib/agent2-feature-flags.js'
@@ -15,6 +29,11 @@ import * as storyMemory from '../../api/lib/agent/story-memory.js'
 import { executeAgentRun } from '../../api/lib/agent/loop.js'
 import { startLoopRun, initializePersistedLoopRun, continueLoopRun, stopLoopRun, recoverDurableLoopRuns } from '../../api/lib/agent/run-service.js'
 import * as runService from '../../api/lib/agent/run-service.js'
+import * as appReleases from '../../api/lib/app-releases.js'
+import * as lifecycle from '../../api/lib/model-lifecycle.js'
+import { runDueAgentSchedules, updateAgentSchedule } from '../../api/lib/agent/productivity.js'
+import { scheduleTriggerKey } from '../../api/lib/agent/runtime-schedule-source.js'
+import { withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
 import { dispatchFreshDurableRun, pauseFreshBootstrap, readFreshBootstrapAdmission } from '../../api/lib/agent/runtime-bootstrap.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import * as executionState from '../../api/lib/agent/runtime-state.js'
@@ -100,6 +119,507 @@ async function bootstrapDiagnostic(runId: string, failures: ReturnType<typeof ob
 }
 
 describe.runIf(available)('fresh native admission and unstarted bootstrap', () => {
+  it('admits a fresh Free device task from the verified capability even outside the historical durable rollout', () => fixture(async f => {
+    await ready(f)
+    env.agentDurableRolloutUserIds = []
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const admitted = await startLoopRun(f.userId, {
+      sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好',
+    }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    expect(admitted).toMatchObject({ observerIndependent: true, status: 'queued' })
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: admitted.runId }, include: { taskRoot: true } })
+    expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+    expect(await prisma.agentExecutionOutbox.findUnique({ where: { eventKey: 'bootstrap:' + run.taskRootId } })).not.toBeNull()
+    expect(dispatchFreshDurableRun).not.toHaveBeenCalled()
+    expect(executeAgentRun).not.toHaveBeenCalled()
+  }))
+
+
+  it.each([['free', undefined, true, null], ['pro69', undefined, true, null],
+    ['pro69', '2', true, null], ['pro69', '1', false, null], ['free', '1', true, 'device'],
+    ['pro69', '1', true, 'cloud']] as const)(
+    'keeps %s HTTP compatibility with header %s and test qualification %s', (plan, protocol, qualified, location) => fixture(async f => {
+      await ready(f)
+      env.agentDurableRolloutUserIds = []
+      await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
+      vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(qualified)
+      vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(qualified)
+      const window = credits.getCreditWindow()
+      await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+        periodStartedAt: window.startedAt, periodEndsAt: window.endsAt, membershipPlan: plan,
+        subscriptionStartedAt: new Date(Date.now() - 3600_000), subscriptionEndsAt: new Date(Date.now() + 3600_000) } })
+      const post = request(app).post('/api/agent/runs').set('Cookie', 'chevoink_session=' + buildSessionTokens(f.userId, 0).accessToken)
+      if (protocol) post.set(agentExecutionProtocolHeader, protocol)
+      const result = await post.send({ sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好' })
+      expect(result.status).toBe(200)
+      const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: result.body.data.runId }, include: { taskRoot: true } })
+      if (location) {
+        expect(run.taskRoot).toMatchObject({ executionLocation: location, placementProtocolVersion: 1 })
+        expect(result.body.data).toMatchObject({ observerIndependent: true })
+      } else {
+        expect(run.taskRoot).toBeNull()
+        expect(result.body.data.observerIndependent).toBeUndefined()
+      }
+      expect(fetch).not.toHaveBeenCalled()
+    }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
+  it.each([{ oldProtocol: true }, { oldProtocol: false }])(
+    'uses the original queued compatibility after an edit and repeated send ($oldProtocol)', ({ oldProtocol }) => fixture(async f => {
+      await ready(f)
+      env.agentDurableRolloutUserIds = []
+      await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
+      vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+      const id = randomUUID()
+      const cookie = 'chevoink_session=' + buildSessionTokens(f.userId, 0).accessToken
+      const input = { sessionId: f.sessionId, novelId: f.novelId, mode: 'build' as const, prompt: '你好' }
+      const enqueue = (newClient: boolean) => {
+        const post = request(app).post('/api/agent/queue').set('Cookie', cookie)
+        if (newClient) post.set(agentExecutionProtocolHeader, '1')
+        return post.send({ id, input })
+      }
+      expect((await enqueue(!oldProtocol)).status).toBe(200)
+      expect((await enqueue(oldProtocol)).status).toBe(200)
+      const original = await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id } })
+      expect(readHumanAdmission(original.payload)?.grant.clientPlacementProtocol).toBe(oldProtocol ? undefined : 1)
+      const prompt = '先给出本章计划，等我确认后再写'
+      await actOnQueuedRequest(f.userId, f.sessionId, id, 'edit', original.revision, prompt)
+      const edited = await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id } })
+      expect(readHumanAdmission(edited.payload)?.grant.clientPlacementProtocol).toBe(oldProtocol ? undefined : 1)
+      const result = await startLoopRun(f.userId, { ...input, prompt }, { humanOrigin: 'http',
+        ...(oldProtocol ? { clientPlacementProtocol: 1 } : {}), queuedRequest: { id, revision: edited.revision } })
+      const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: result.runId }, include: { taskRoot: true } })
+      if (oldProtocol) expect(run.taskRoot).toBeNull()
+      else expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1,
+        specSnapshot: { scope: { writingConfirmationPlan: 1, authorEffects: { manuscript: false } } } })
+      expect(fetch).not.toHaveBeenCalled()
+    }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
+  it.each([['old existing window', false, false], ['new existing window', true, false], ['new window', true, true]] as const)(
+    'freezes the initial HTTP client protocol for a goal in %s', (_label, compatible, newWindow) => fixture(async f => {
+      await ready(f)
+      env.agentDurableRolloutUserIds = []
+      env.agentGoalEnabled = true
+      await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
+      vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+      const endpoint = newWindow ? '/api/agent/goals' : '/api/agent/sessions/' + f.sessionId + '/goals'
+      const cookie = 'chevoink_session=' + buildSessionTokens(f.userId, 0).accessToken
+      const body = { requestId: randomUUID(), objective: '请核对作品设置。', options: { mode: 'build' },
+        ...(newWindow ? { novelId: f.novelId } : {}) }
+      const create = (newClient: boolean) => {
+        const post = request(app).post(endpoint).set('Cookie', cookie)
+        if (newClient) post.set(agentExecutionProtocolHeader, '1')
+        return post.send(body)
+      }
+      const result = await create(compatible)
+      expect(result.status).toBe(200)
+      const { id, sessionId } = result.body.data
+      const retry = await create(!compatible)
+      expect(retry.status).toBe(200)
+      expect(retry.body.data.id).toBe(id)
+      const original = await prisma.agentGoalRevision.findUniqueOrThrow({ where: { goalId_revision: { goalId: id, revision: 1 } } })
+      if (compatible) expect(original.request).toMatchObject({ nativeAdmission: { version: 3, placementProtocolVersion: 1 } })
+      else expect(original.request).not.toHaveProperty('nativeAdmission')
+      await superviseAgentGoal(f.userId, sessionId, id)
+      const target = await prisma.agentGoal.findUniqueOrThrow({ where: { id } })
+      const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: target.currentRunId! }, include: { taskRoot: true } })
+      if (compatible) expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+      else expect(run.taskRoot).toBeNull()
+      expect(fetch).not.toHaveBeenCalled()
+    }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
+  it.each([undefined, 1] as const)('keeps author-confirmation planning local with a durable manuscript fence (writing protocol %s)', agentWritingProtocol => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const deviceId = 'confirmation-' + randomUUID()
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
+      deviceName: 'Synthetic confirmation test', expiresAt: new Date(Date.now() + 3600_000) } })
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, chapterId: f.chapterId,
+      mode: 'build', prompt: '先给出本章计划，等我确认后再写', agentWritingProtocol,
+    }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const root = await prisma.agentTaskRoot.findFirstOrThrow({ where: { runs: { some: { id: runId } } } })
+    expect(root.executionLocation).toBe('device')
+    const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
+    try {
+      await runService.activatePersistedDeviceRun(lease)
+      const state = await loadExecutionState(f.userId, runId)
+      const task = taskSpecSchema.parse(state.originalSpec)
+      expect(task).toMatchObject({ intent: 'plan', writingPacing: 'proposal_only',
+        scope: { writingConfirmationPlan: 1, authorEffects: { manuscript: false } } })
+      expect(task.scope.writing).toBeUndefined()
+      const names = state.configuration.tools.map(tool => tool.function.name)
+      expect(names).toEqual(expect.arrayContaining(['chapter_read', 'plan_save', 'ask_user']))
+      for (const denied of ['chapter_write', 'chapter_edit_range', 'chapter_create', 'task_spawn', 'task_scope_bind']) {
+        expect(names).not.toContain(denied)
+      }
+
+      const { readEffectiveNativeTooling } = await import('../../api/lib/agent/native-tool-policy.js')
+      for (const contentWrite of ['deny', 'allow']) {
+        await prisma.agentSession.update({ where: { id: f.sessionId }, data: { toolPolicy: { contentWrite } } })
+        const effective = await withRunLease(lease, tx => readEffectiveNativeTooling(tx, lease, state.configuration, task))
+        expect(effective.toolAuthority.some(grant => grant.name === 'chapter_write')).toBe(false)
+        expect(effective.toolAuthority.some(grant => grant.name === 'plan_save')).toBe(contentWrite === 'allow')
+      }
+
+      const before = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+      const supplier = vi.fn(async () => {
+        const call = { index: 0, id: 'unapproved-write', type: 'function', function: {
+          name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '不应保存。' }),
+        } }
+        const payload = { choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 25, completion_tokens: 8 } }
+        return new Response('data: ' + JSON.stringify(payload) + '\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } })
+      })
+      vi.stubGlobal('fetch', supplier)
+      const signal = new AbortController().signal
+      for (let step = 0; step < 8 && !supplier.mock.calls.length; step++) {
+        const cursor = await readDeviceEffectCursor(lease)
+        const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+        await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal, undefined,
+          work ? chooseDeviceToolWindow(work) : undefined)
+      }
+      expect(supplier).toHaveBeenCalledOnce()
+      const { executeDurableToolStep } = await import('../../api/lib/agent/runtime-tool-step.js')
+      expect(await executeDurableToolStep(lease, signal, 'unapproved-write')).toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toEqual(before)
+    } finally { await releaseRunLease(lease) }
+  }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
+  it('loads a normally authorized tool omitted from the first device model window without changing the original task', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const deviceId = 'fg1-' + randomUUID()
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
+      deviceName: 'tool window test', expiresAt: new Date(Date.now() + 3600_000) } })
+    const admitted = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好' }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId: admitted.runId, claimId: randomUUID() })
+    await runService.activatePersistedDeviceRun(lease)
+    const original = await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
+    expect(original.specSnapshot).toMatchObject({ scope: { capabilityCatalog: { kind: 'full' }, deviceToolWindowProtocol: 1 } })
+
+    const providerRequests: Array<{ tools: Array<{ function: { name: string } }>; messages: unknown[] }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+      providerRequests.push(JSON.parse(String(init.body)))
+      const lookUp = providerRequests.length === 1
+      const reader = { id: 'open-authorized-tool', name: 'execution_context_read',
+        arguments: JSON.stringify({ toolNames: [lookUp ? 'volume_list' : 'structure_outline'] }) }
+      const calls = lookUp ? [reader] : [{ id: 'read-volumes', name: 'volume_list', arguments: '{}' }, reader]
+      const payload = { choices: [{ delta: { tool_calls: calls.map((call, index) => ({
+        index, id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
+      })) }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 35, completion_tokens: 10 } }
+      return new Response('data: ' + JSON.stringify(payload) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    }))
+    async function plan() {
+      const cursor = await readDeviceEffectCursor(lease)
+      const work = await readDeviceModelToolWork(lease, cursor)
+      if (!work) throw Error('A new device task must expose the effective large tool window')
+      return { work, choice: chooseDeviceToolWindow(work) }
+    }
+    const signal = new AbortController().signal
+    async function submitUntilProvider(count: number) {
+      for (let step = 0; step < 8; step += 1) {
+        const cursor = await readDeviceEffectCursor(lease)
+        expect(nextDeviceEffect(cursor.turn)).toEqual({ kind: 'model' })
+        const current = await plan()
+        expect(await executor.advanceDeviceExecution(lease, { kind: 'model' }, signal, undefined, current.choice)).toBe('progress')
+        if (providerRequests.length === count) return current
+      }
+      throw Error('Model did not run from the confirmed device context')
+    }
+    const first = await submitUntilProvider(1)
+    expect(first.work.tools.some(tool => tool.name === 'volume_list')).toBe(true)
+    expect(first.choice.names).not.toContain('volume_list')
+    expect(providerRequests[0].tools.map(tool => tool.function.name)).toEqual(first.choice.names)
+    expect(JSON.stringify(providerRequests[0].messages)).toContain('toolNames')
+    expect(await executor.advanceDeviceExecution(lease, { kind: 'tool', callId: 'open-authorized-tool' }, signal)).toBe('progress')
+    const second = await submitUntilProvider(2)
+    expect(second.work.requested).toContain('volume_list')
+    expect(second.choice.names).toContain('volume_list')
+    expect(await executor.advanceDeviceExecution(lease, { kind: 'tool', callId: 'read-volumes' }, signal)).toBe('progress')
+    expect(await prisma.agentOperation.findFirst({ where: { taskRootId: lease.taskRootId, action: 'volume_list', status: 'succeeded' } })).not.toBeNull()
+    // Provider-local tool IDs can repeat across separate model requests.
+    expect(await executor.advanceDeviceExecution(lease, { kind: 'tool', callId: 'open-authorized-tool' }, signal)).toBe('progress')
+    const third = await plan()
+    expect(third.work.requested).toEqual(['structure_outline'])
+    expect((await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })).inputHash).toBe(original.inputHash)
+    expect(providerRequests).toHaveLength(2)
+  }), 35_000)
+
+  it('replays real device ink in order and keeps a bound manuscript request open without a write receipt', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const deviceId = 'fg1-' + randomUUID()
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
+      deviceName: 'manuscript receipt test', expiresAt: new Date(Date.now() + 3600_000) } })
+    const before = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, chapterId: f.chapterId,
+      mode: 'build', prompt: '先读取本章。把以下正文完整写入并替换原正文，收到章节保存回执后才报告完成。\n窗外的灯熄了，她从台阶走回门口。',
+    }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const firstText = '墨'.repeat(2047) + '🖋继续。'
+    const finishProvider = Promise.withResolvers<void>()
+    const encoder = new TextEncoder()
+    const providerFrame = (payload: unknown) => encoder.encode('data: ' + JSON.stringify(payload) + '\n\n')
+    const providerFetch = vi.fn(async () => new Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(providerFrame({ choices: [{ delta: { content: firstText } }] }))
+        await finishProvider.promise
+        controller.enqueue(providerFrame({ choices: [{ delta: { content: '已保存本章。' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 35, completion_tokens: 10 } }))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', providerFetch)
+    const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
+    await runService.activatePersistedDeviceRun(lease)
+    const signal = new AbortController().signal
+    const drive = async () => {
+      for (let step = 0; step < 8; step += 1) {
+        const cursor = await readDeviceEffectCursor(lease)
+        const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+        const result = await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal, undefined,
+          work ? chooseDeviceToolWindow(work) : undefined)
+        if (result === 'stopped') return
+      }
+      throw Error('Device did not reach the original completion decision')
+    }
+    const working = drive()
+    let firstSeq = 0
+    try {
+      await vi.waitFor(async () => {
+        await publishDurableEvents(f.userId, runId)
+        const observed = await loadDurableEvents(f.userId, runId, 0)
+        const parts = observed.filter(event => event.type === 'text.delta')
+        expect(parts.map(event => event.delta)).toEqual(['墨'.repeat(2047), '🖋继续。'])
+        expect(observed.some(event => event.type === 'text.final' || event.type === 'run.finished')).toBe(false)
+        firstSeq = parts.at(-1)!.seq
+      }, { timeout: 12_000, interval: 120 })
+    } finally {
+      finishProvider.resolve()
+      await working
+    }
+    await publishDurableEvents(f.userId, runId)
+    const replay = await loadDurableEvents(f.userId, runId, firstSeq)
+    expect(replay.filter(event => event.type === 'text.delta' || event.type === 'text.final').map(event => event.type))
+      .toEqual(['text.delta', 'text.final'])
+    expect(replay.find(event => event.type === 'text.final')).toMatchObject({ text: firstText + '已保存本章。' })
+    expect(replay.some(event => event.type === 'run.finished')).toBe(false)
+    expect(providerFetch).toHaveBeenCalledTimes(1)
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ revision: before.revision, content: before.content })
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, include: { taskRoot: true } })).toMatchObject({
+      status: 'paused', taskRoot: { status: 'paused', executionLocation: 'device' },
+    })
+  }), 35_000)
+
+  it('parks the same device task on a confirmed 429 without dispatching or completing a replacement', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const deviceId = 'fg1-' + randomUUID()
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
+      deviceName: 'original rate-limit test', expiresAt: new Date(Date.now() + 3600_000) } })
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好' }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const providerFetch = vi.fn(async () => new Response('{"error":{"message":"Synthetic retry later"}}', {
+      status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+    }))
+    vi.stubGlobal('fetch', providerFetch)
+    const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
+    await runService.activatePersistedDeviceRun(lease)
+    const signal = new AbortController().signal
+    let error: unknown
+    for (let step = 0; step < 8 && !error; step += 1) {
+      const cursor = await readDeviceEffectCursor(lease)
+      const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+      try {
+        await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal, undefined,
+          work ? chooseDeviceToolWindow(work) : undefined)
+      } catch (caught) {
+        error = caught
+      }
+    }
+    expect(error).toBeInstanceOf(Error)
+    const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId } })
+    expect(original).toMatchObject({ status: 'failed', result: { outcome: 'failed', result: { httpStatus: 429 } } })
+    const cursor = await readDeviceEffectCursor(lease)
+    expect(nextDeviceEffect(cursor.turn)).toEqual({ kind: 'reconcile', operationId: original.operationId })
+    expect(await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('stopped')
+    expect(await prisma.agentProviderAttempt.findMany({ where: { runId } })).toEqual([original])
+    expect(providerFetch).toHaveBeenCalledOnce()
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: 'paused', taskRootId: lease.taskRootId })
+  }), 30_000)
+
+  it('records an offline scheduled occurrence once and preserves the next due time while its device task is still queued', () => fixture(async f => {
+    await ready(f)
+    env.agentDurableRolloutUserIds = []
+    const eligibility = vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    vi.spyOn(lifecycle, 'freshSystemModelTier').mockResolvedValue('speed')
+    const now = new Date()
+    const originalDueAt = new Date(+now - 1000)
+    const schedule = await prisma.agentSchedule.create({ data: {
+      userId: f.userId, sessionId: f.sessionId, novelId: f.novelId, name: '合成离线定时任务', prompt: '你好',
+      cadenceMinutes: 10, nextRunAt: originalDueAt,
+    } })
+    await Promise.all([runDueAgentSchedules(now), runDueAgentSchedules(now)])
+    const queued = await prisma.agentSchedule.findUniqueOrThrow({ where: { id: schedule.id } })
+
+    expect(queued.lastRunId).toBeTruthy()
+    expect(queued.nextRunAt).toEqual(new Date(+originalDueAt + 10 * 60_000))
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: queued.lastRunId! }, include: { taskRoot: true } })
+    expect(run.status).toBe('queued')
+    expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+    const event = await prisma.agentExecutionOutbox.findUniqueOrThrow({ where: { eventKey: scheduleTriggerKey(schedule.id, originalDueAt) } })
+    expect(event).toMatchObject({ runId: run.id, type: 'execution.schedule.triggered', payload: { scheduledAt: originalDueAt.toISOString() } })
+    expect(await prisma.agentRun.count({ where: { id: { not: f.runId }, userId: f.userId } })).toBe(1)
+    await expect(prisma.$transaction(tx => readFreshBootstrapAdmission(tx, f.userId, run.id))).resolves.toMatchObject({ run: { id: run.id } })
+    await runDueAgentSchedules(new Date(+queued.nextRunAt + 500))
+    const stillDue = await prisma.agentSchedule.findUniqueOrThrow({ where: { id: schedule.id } })
+    expect(stillDue).toMatchObject({ nextRunAt: queued.nextRunAt, lastRunId: run.id })
+    for (const enabled of [true, false]) {
+      eligibility.mockResolvedValue(enabled)
+      await updateAgentSchedule(f.userId, schedule.id, { nextRunAt: originalDueAt.toISOString() })
+      await runDueAgentSchedules(now)
+      expect(await prisma.agentSchedule.findUniqueOrThrow({ where: { id: schedule.id } }))
+        .toMatchObject({ lastRunId: run.id, nextRunAt: queued.nextRunAt, lockedAt: null })
+      expect(await prisma.agentRun.count({ where: { id: { not: f.runId }, userId: f.userId } })).toBe(1)
+    }
+    expect(await prisma.agentProviderAttempt.count({ where: { runId: run.id } })).toBe(0)
+    expect(dispatchFreshDurableRun).not.toHaveBeenCalled()
+    expect(executeAgentRun).not.toHaveBeenCalled()
+  }), 30_000)
+
+  it('uses only the effective entitlement across upcoming, expired, refunded and due downgrade terms', () => fixture(async f => {
+    await ready(f)
+    const cloud = vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+    const device = vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const window = credits.getCreditWindow()
+    const owner = { where: { userId: f.userId } }
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    const before = new Date(Date.now() - 3600_000)
+    const after = new Date(Date.now() + 3600_000)
+    const later = new Date(Date.now() + 7200_000)
+    const cases = [
+      { membershipPlan: 'pro69', subscriptionStartedAt: after, subscriptionEndsAt: later, expected: 'device' },
+      { membershipPlan: 'pro149', subscriptionStartedAt: before, subscriptionEndsAt: before, expected: 'device' },
+      { membershipPlan: 'free', subscriptionStartedAt: null, subscriptionEndsAt: null, expected: 'device' },
+      { membershipPlan: 'ultra', subscriptionStartedAt: before, subscriptionEndsAt: after, pendingMembershipPlan: 'plus', expected: 'cloud' },
+      { membershipPlan: 'ultra', subscriptionStartedAt: before, subscriptionEndsAt: before, pendingMembershipPlan: 'plus', expected: 'device' },
+    ] as const
+    for (const { expected, ...entitlement } of cases) {
+      await prisma.creditAccount.update({ ...owner, data: { pendingMembershipPlan: null, pendingSubscriptionEndsAt: entitlement.pendingMembershipPlan ? later : null, ...entitlement } })
+      const placement = await prisma.$transaction(tx => chooseNewExecutionPlacement(tx, f.userId))
+      expect(placement).toEqual({ executionLocation: expected, placementProtocolVersion: 1 })
+    }
+    cloud.mockResolvedValue(false)
+    device.mockResolvedValue(false)
+    expect(await prisma.$transaction(tx => chooseNewExecutionPlacement(tx, f.userId))).toBeUndefined()
+  }), 15_000)
+
+  it('finishes a cloud task with all observers closed and replays from the same saved cursor', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt, membershipPlan: 'pro69',
+      subscriptionStartedAt: new Date(Date.now() - 3600_000), subscriptionEndsAt: new Date(Date.now() + 3600_000) } })
+    const admitted = await withConnectionOwner(f.userId, () => startLoopRun(f.userId, {
+      sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好',
+    }, { humanOrigin: 'http', clientPlacementProtocol: 1 }))
+    expect(admitted).toHaveProperty('observerIndependent', true)
+    expect(admitted.connectionStopToken).toBeUndefined()
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: admitted.runId }, include: { taskRoot: true } })
+    expect(run.taskRoot).toMatchObject({ executionLocation: 'cloud', placementProtocolVersion: 1 })
+    expect(await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: f.rootId } }))
+      .toMatchObject({ executionLocation: null, placementProtocolVersion: null })
+    // A queued legacy run without a process would return unconfirmed. This
+    // path refuses the transport stop based on the admitted root itself.
+    expect(await runService.stopDisconnectedRun(f.userId, run.id, randomUUID())).toEqual({ status: 'changed' })
+    expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 }))
+      .toMatchObject({ activeRunId: run.id, observerIndependent: true })
+
+    let resolveProvider!: () => void
+    const modelWait = new Promise<void>(resolve => { resolveProvider = resolve })
+    const fetcher = vi.fn(async () => {
+      await modelWait
+      return new Response('data: {"choices":[{"delta":{"content":"你好。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n')
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const observer = new StreamResponse()
+    const stream = runService.streamLoopRun(f.userId, run.id, 0, observer as unknown as ExpressResponse)
+    const work = realBootstrap.dispatchFreshDurableRun(f.userId, run.id)
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce(), { timeout: 8000 })
+      await vi.waitFor(() => expect(observer.chunks.some(chunk => chunk.includes('event: run.started'))).toBe(true), { timeout: 8000 })
+      expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 }))
+        .toMatchObject({ activeRunId: run.id, observerIndependent: true })
+      const cursor = observer.chunks.flatMap(chunk => [...chunk.matchAll(/^id: (\d+)$/gm)].map(match => Number(match[1]))).at(-1)!
+      observer.emit('close')
+      await stream
+      expect(cursor).toBeGreaterThan(0)
+      resolveProvider()
+      await work
+      const replay = new StreamResponse()
+      await runService.streamLoopRun(f.userId, run.id, cursor, replay as unknown as ExpressResponse)
+      expect(replay.chunks.join('')).toContain('event: run.finished')
+      expect(replay.chunks.join('')).toContain('你好。')
+      expect(await prisma.agentProviderAttempt.count({ where: { runId: run.id } })).toBe(1)
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally {
+      observer.emit('close')
+      resolveProvider()
+      await Promise.allSettled([stream, work])
+    }
+  }), 30_000)
+
+  it('keeps a Pro cloud task and its exact unsent local model attempt until the original connector is available', () => fixture(async f => {
+    await ready(f)
+    vi.mocked(credits.getModelTierRuntime).mockRestore()
+    vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+    const creditWindow = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000, membershipPlan: 'pro149',
+      periodStartedAt: creditWindow.startedAt, periodEndsAt: creditWindow.endsAt,
+      subscriptionStartedAt: new Date(Date.now() - 3600_000), subscriptionEndsAt: new Date(Date.now() + 3600_000) } })
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const modelId = randomUUID()
+    const connectorKey = localTransport.newConnectorToken(modelId)
+    await prisma.aiModelConfig.create({ data: { id: modelId, key: 'user:' + f.userId + ':' + modelId, ownerUserId: f.userId,
+      provider: 'local-openai', displayName: 'Synthetic original connector', modelName: 'original-local-model', baseUrl: 'http://127.0.0.1:19101/v1',
+      enabled: true, selectable: true, multiplierBps: 0, apiKeyCiphertext: encryptSecret(connectorKey),
+      metadata: { connectorOwnerTokenVersion: tokenVersion, reasoningEfforts: ['none'], defaultReasoningEffort: 'none',
+        capabilityValidation: { tools: 'verified' }, visionEnabled: false, contextWindowTokens: 65536 } } })
+    const available = vi.spyOn(localTransport, 'assertLocalModelReady')
+      .mockRejectedValue(new LocalModelTransportError(false, 'synthetic offline', true))
+    const supplier = vi.spyOn(localTransport, 'localModelFetch').mockImplementation(async () => {
+      return new Response('data: {"choices":[{"delta":{"content":"原模型已经恢复。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":25,"completion_tokens":7}}\n\ndata: [DONE]\n\n')
+    })
+    const admitted = await withConnectionOwner(f.userId, () => startLoopRun(f.userId, {
+      sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好', modelTier: 'custom',
+      customModelId: modelId, modelSelectionExplicit: true, reasoningEffort: 'none',
+    }, { humanOrigin: 'http', clientPlacementProtocol: 1 }))
+    expect(admitted.observerIndependent).toBe(true)
+    expect(admitted.connectionStopToken).toBeUndefined()
+    await realBootstrap.dispatchFreshDurableRun(f.userId, admitted.runId)
+    const original = await prisma.agentRun.findUniqueOrThrow({ where: { id: admitted.runId }, include: { taskRoot: true } })
+    expect(original).toMatchObject({ status: 'running', taskRoot: { executionLocation: 'cloud', placementProtocolVersion: 1 } })
+    const unsent = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: original.id } })
+    expect(unsent).toMatchObject({ status: 'prepared', dispatchedAt: null, provider: 'local-openai', model: 'original-local-model' })
+    expect(supplier).not.toHaveBeenCalled()
+    expect(await prisma.agentProviderUsageReceipt.count({ where: { attemptId: unsent.id } })).toBe(0)
+    available.mockResolvedValue(undefined)
+    await runService.executePersistedLoopRun(f.userId, original.id)
+    const [settled] = await prisma.agentProviderAttempt.findMany({ where: { runId: original.id } })
+    expect(settled).toMatchObject({ id: unsent.id, requestHash: unsent.requestHash, operationId: unsent.operationId, status: 'succeeded' })
+    expect(supplier).toHaveBeenCalledOnce()
+    const receipt = await prisma.agentProviderUsageReceipt.findUniqueOrThrow({ where: { attemptId: unsent.id } })
+    expect(receipt).toMatchObject({ settlementStatus: 'settled', promptTokens: 25, completionTokens: 7 })
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: original.id } })).toMatchObject({
+      status: 'completed', taskRootId: original.taskRootId, customModelId: modelId,
+    })
+  }), 35_000)
+
   it.each([
     { protocol: 'chat', source: 'footer' },
     { protocol: 'terra', source: 'footer' },

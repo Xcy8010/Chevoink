@@ -13,6 +13,8 @@ const sourceSchema = z.discriminatedUnion('version', [
   z.object({ version: z.literal(1), origin: z.literal('http'), envelope: envelopeSchema }).strict(),
   z.object({ version: z.literal(2), origin: z.literal('http'), envelope: envelopeSchema,
     continuityReportProtocol: z.literal(5), writingCoordinationProtocol: z.literal(2) }).strict(),
+  z.object({ version: z.literal(3), origin: z.literal('http'), envelope: envelopeSchema,
+    continuityReportProtocol: z.literal(5), writingCoordinationProtocol: z.literal(2), placementProtocolVersion: z.literal(1) }).strict(),
 ])
 const object = (raw: Prisma.JsonValue) => raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
 
@@ -50,8 +52,9 @@ export async function readFreshGoalSource(tx: Prisma.TransactionClient, goal: Ag
     return runtimeError('RUNTIME_BOOTSTRAP_SOURCE_REQUIRED', '目标准入与原创建回执不一致。')
   }
   return { objective: body.objective, options: body.options,
-    ...(parsed.data.version === 2 ? { continuityReportProtocol: parsed.data.continuityReportProtocol,
-      writingCoordinationProtocol: parsed.data.writingCoordinationProtocol } : {}) }
+    ...(parsed.data.version !== 1 ? { continuityReportProtocol: parsed.data.continuityReportProtocol,
+      writingCoordinationProtocol: parsed.data.writingCoordinationProtocol } : {}),
+    ...(parsed.data.version === 3 ? { placementProtocolVersion: parsed.data.placementProtocolVersion } : {}) }
 }
 
 /** Historical reader: a later goal revision must not invalidate old event
