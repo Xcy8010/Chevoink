@@ -1,5 +1,13 @@
 # 微信支付订单 / WeChat Pay orders
 
+## 会员和退款邮件
+
+自动通知默认关闭。经独立上线授权后，`MEMBERSHIP_EMAIL_START_AT` 以带时区的 ISO 时间限定起始事件。通知使用现有邮件队列和账号已验证邮箱，遵守退订及投递抑制。五份模板由业务事件触发，每个实际会员周期或退款结果只生成一条通知记录。到期提醒在到期前 72 小时开始的一小时内发送，提前续费或续接已付费下期会取消旧到期提醒。
+
+SES 240970 的已审核正文须含「退款已提交，到账时间以原支付渠道为准」。审核新版正文后，在定向邮件模板库同步；旧的 24 小时内发起文案会阻止自动发送。退款通知须等微信确认受理，待核状态继续保留在订单管理中。
+
+Automatic notices are off by default. An authorized rollout sets `MEMBERSHIP_EMAIL_START_AT` to an ISO timestamp with a time zone. Notices use the existing queue and verified account addresses with unsubscribe and suppression rules. The reminder is eligible for one hour starting 72 hours before the end of paid coverage. Template 240970 must be approved and synchronized with the revised submitted-refund copy before it can send.
+
 ## 授权与配置
 
 当前实现默认关闭。数据库脚本仅为草案。真实支付、迁移、正式会员切换和部署须各自取得授权。先用隔离 PostgreSQL 验证迁移及订单并发测试，再通过同一提交的完整 CI。最后由商户核对产品权限、AppID 关联、回调、支付授权目录及网页授权域名，另行验收真实支付和对账。

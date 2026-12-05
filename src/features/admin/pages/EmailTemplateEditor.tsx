@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ChangeEvent } from 'react'
 import { Eye, FilePlus2, FileUp, Mail, ChevronRight } from 'lucide-react'
 import { emailLibraryInputSchema, emailTemplateEvents, emailVariables, type EmailTemplateEvent, type EmailLibraryInput, type EmailLibraryEntry } from '../../../../shared/contracts/email-library'
+import { isMembershipMailTemplateId } from '../../../../shared/contracts/membership-email'
 import { governanceLibrary, returnMail } from './email-composer'
 import approvedHtml from './creator-return.html?raw'
 const htmlEsc = (s: string) => s.replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]!))
@@ -173,11 +174,14 @@ export function TemplateLibrary({ items, choose, save, sync, remove, mock, error
         <button className="mail-secondary" onClick={() => { setEdit(null); select(selected) }}>取消</button></div>
     </fieldset> : <><div className="mail-template-list">{items.map(t => <button key={t.id} disabled={busy} aria-pressed={t.id === selected.id}
       onClick={() => select(t)}><Mail size={18}/><span><b>{t.name}</b><small>{t.id ? 'SES · '+t.id : '内置模板'}</small></span><ChevronRight size={16}/></button>)}</div>
-      <p className="text-sm">{selectedGovernance ? '治理通知' : eventKey ? emailTemplateEvents[eventKey] : '活动通知'}
+      <p className="text-sm">{selectedGovernance ? '治理通知' : eventKey ? emailTemplateEvents[eventKey]
+        : isMembershipMailTemplateId(selected.id) ? '会员与退款通知' : '活动通知'}
         {custom && (selected.verifiedAt ? ' · 上次审核通过 '+new Date(selected.verifiedAt).toLocaleString('zh-CN') : mock ? ' · 模拟模板' : ' · 尚无 SES 校验记录')}{selected.from && ' · '+selected.from}</p>
       <div className="mail-actions">
         {governed ? <a className="mail-primary" href={governed.to}>{governed.action}</a>
-          : selected.eventKey === 'verification' ? <span>由邮箱验证请求触发</span> : <button className="mail-primary" disabled={busy} onClick={() => choose(selected)}>使用此模板</button>}
+          : selected.eventKey === 'verification' ? <span>由邮箱验证请求触发</span>
+          : isMembershipMailTemplateId(selected.id) ? <span>由会员或退款事件触发</span>
+          : <button className="mail-primary" disabled={busy} onClick={() => choose(selected)}>使用此模板</button>}
         {custom && <><button className="mail-secondary" disabled={busy} onClick={() => startEdit(true)}>编辑模板</button>
           {(!mock || selected.eventKey) && <button className="mail-secondary" disabled={busy} onClick={() => void synchronize()}>重新同步 SES</button>}
           <button className="mail-secondary" disabled={busy} onClick={() => setDeleting(true)}>删除条目</button></>}

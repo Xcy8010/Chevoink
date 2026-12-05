@@ -1,4 +1,5 @@
 import { isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
+import { isMembershipMailTemplateId, membershipMailTemplates } from '../../shared/contracts/membership-email.js'
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { ADMIN_EMAIL_PURPOSE, ADMIN_RETURN_EMAIL_PURPOSE, adminEmailPurposeSchema } from '../../shared/contracts/admin-email.js'
@@ -6,6 +7,7 @@ import { DataAccessError, prisma } from './prisma.js'
 import { customMockRecipientKey, customMockAddressExclusion, emailCandidateSelect, excludeCandidate, normalizedEmail, candidateSuppressions } from './admin-email-audience.js'
 import { adminEmailTemplateHash, campaignDeadline, emailTemplateVariables, type AdminEmailTemplateSnapshot } from './admin-email-template.js'
 import { createRewardLink } from './admin-return-reward-link.js'
+import { currentMembershipEmailValues, membershipEmailActor, membershipEmailBatchId, membershipEmailEvent } from './membership-email-events.js'
 import type { AdminEmailDelivery, AdminEmailProvider, AdminEmailStatusResult, AdminEmailSuppression } from './admin-email-provider.js'
 
 const initialStatusDelayMs = 2_000
@@ -15,7 +17,7 @@ const statusWindowMs = 30 * 24 * 60 * 60_000
 const staleSendMs = 2 * 60_000
 
 const queuedEmailInclude = {
-  batch: { select: { purpose: true, template: true, templateHash: true } },
+  batch: { select: { adminId: true, purpose: true, template: true, templateHash: true } },
 } satisfies Prisma.AdminEmailRecipientInclude
 type QueuedEmail = Prisma.AdminEmailRecipientGetPayload<{ include: typeof queuedEmailInclude }>
 
@@ -35,9 +37,10 @@ async function suppressRecipient(tx: Prisma.TransactionClient, item: QueuedEmail
   `
 }
 
-async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, clock: () => Date, currentTemplateHash: string) {
+async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, clock: () => Date,
+  currentTemplateHash: string, membershipEmailStart: Date | null) {
   const key = { batchId: item.batchId, userId: item.userId }
-  const template = item.batch.template as AdminEmailTemplateSnapshot
+  const template = item.batch.template as AdminEmailTemplateSnapshot & { membershipEvent?: unknown }
   const rewardLink = item.batch.purpose === ADMIN_RETURN_EMAIL_PURPOSE && template.campaign && item.userId !== customMockRecipientKey(item.email)
     ? createRewardLink(delivery.mode) : null
   const attemptId = rewardLink?.attemptId ?? randomUUID()
@@ -53,12 +56,24 @@ async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, 
     const permissions = await candidateSuppressions(tx, user ? [user] : [])
     const claimedAt = clock()
     const expired = template.campaign?.deadline.mode === 'fixed' && Date.parse(template.campaign.deadline.at) <= claimedAt.getTime()
-    const blocked = expired ? 'campaign_expired' : item.batch.templateHash !== currentTemplateHash ? 'template_changed'
+    let blocked = expired ? 'campaign_expired' : item.batch.templateHash !== currentTemplateHash ? 'template_changed'
       : delivery.allowedRecipients && !delivery.allowedRecipients.has(item.email) ? 'outside_send_scope'
       : user && normalizedEmail(user.email) !== item.email ? 'email_changed'
       : delivery.mode === 'mock' && item.userId === customMockRecipientKey(item.email)
         ? await customMockAddressExclusion(tx, item.email)
         : excludeCandidate(user ?? undefined, permissions)
+    if (!blocked && item.batch.adminId === membershipEmailActor) {
+      const event = membershipEmailEvent.safeParse(template.membershipEvent)
+      const valid = event.success && event.data.userId === item.userId
+        && membershipMailTemplates[event.data.kind].id === template.providerTemplateId
+        && membershipEmailBatchId(delivery.mode, event.data) === item.batchId
+      const values = valid && membershipEmailStart
+        ? await currentMembershipEmailValues(tx, event.data, claimedAt, membershipEmailStart)
+        : null
+      const snapshot = template.customTemplate?.values
+      if (!values || !snapshot || Object.keys(snapshot).length !== Object.keys(values).length
+        || Object.entries(values).some(([name, value]) => snapshot[name] !== value)) blocked = 'membership_state_changed'
+    }
     if (blocked) {
       await tx.adminEmailRecipient.updateMany({ where: { ...key, state: 'queued' }, data: { state: 'skipped', reason: blocked } })
       return null
@@ -154,7 +169,7 @@ async function reconcileDueEmail(provider: AdminEmailProvider, item: QueuedEmail
   })
 }
 
-export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock = () => new Date()) {
+export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock = () => new Date(), membershipEmailStart: Date | null = null) {
   const now = clock()
   const purpose = { in: delivery.mode === 'mock' ? adminEmailPurposeSchema.options : delivery.tencentPurposes ?? [ADMIN_EMAIL_PURPOSE] }
   const batchScope = { batch: { mode: delivery.mode, purpose } }
@@ -176,7 +191,8 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
   for (const item of feedback) await reconcileDueEmail(delivery.provider, item, now, clock)
 
   const queued = await prisma.adminEmailRecipient.findMany({
-    where: { ...batchScope, state: 'queued', OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] },
+    where: { batch: { ...batchScope.batch, ...(!membershipEmailStart && { adminId: { not: membershipEmailActor } }) },
+      state: 'queued', OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] },
     orderBy: { updatedAt: 'asc' }, take: 10, include: queuedEmailInclude,
   })
   let invitationHash: string | undefined
@@ -189,6 +205,10 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
       try {
         if (isGovernanceMailTemplateId(template.providerTemplateId) || isGovernanceMailTemplateId(template.customTemplate?.id)) {
           throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板已保留给治理事务通知。')
+        }
+        if (item.batch.adminId !== membershipEmailActor
+          && (isMembershipMailTemplateId(template.providerTemplateId) || isMembershipMailTemplateId(template.customTemplate?.id))) {
+          throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的会员或退款事件发送。')
         }
         hash = template.campaign || template.customTemplate
           ? adminEmailTemplateHash(await delivery.loadTemplate(template.campaign, template.customTemplate))
@@ -204,7 +224,7 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
         continue
       }
     }
-    await sendQueuedEmail(delivery, item, clock, hash)
+    await sendQueuedEmail(delivery, item, clock, hash, membershipEmailStart)
   }
 
   // Expired unconfirmed snapshots have no audit or provider receipts.

@@ -6,6 +6,7 @@ import {
   type AdminEmailBatch, type AdminEmailBatchDetail, type AdminEmailCandidate, type AdminEmailExclusion,
   type AdminEmailMode, type AdminEmailPreviewCandidates, type AdminEmailSelection,
 } from '../../shared/contracts/admin-email.js'
+import { isMembershipMailTemplateId } from '../../shared/contracts/membership-email.js'
 import { DataAccessError, prisma } from './prisma.js'
 import {
   emailCandidateSelect, matchingEmailCandidates, customMockRecipientKey, customMockAddressExclusion, EMAIL_CANDIDATE_LIMIT, excludeCandidate,
@@ -202,6 +203,9 @@ export async function createEmailPreview(
   { now = new Date(), replaces, campaign, customTemplate, delivery = mockAdminEmailDelivery }: { now?: Date; campaign?: AdminEmailCampaign; customTemplate?: AdminCustomEmailTemplate; replaces?: string; delivery?: AdminEmailDelivery } = {},
 ) {
   const purpose = campaign ? ADMIN_RETURN_EMAIL_PURPOSE : customTemplate ? ADMIN_CUSTOM_EMAIL_PURPOSE : ADMIN_EMAIL_PURPOSE
+  if (isMembershipMailTemplateId(customTemplate?.id)) {
+    throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的会员或退款事件发送。')
+  }
   if (campaign?.deadline.mode === 'fixed' && Date.parse(campaign.deadline.at) <= now.getTime()) {
     throw new DataAccessError(400, 'CAMPAIGN_EXPIRED', '请选择未来的活动截止时间。')
   }

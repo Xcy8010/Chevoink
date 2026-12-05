@@ -18,6 +18,8 @@ import { drainNovelImportEffects } from './lib/novel-import-effects.js'
 import { closeConfigurationStreams } from './lib/live-configuration.js'
 import { configuredAdminEmailDelivery } from './lib/admin-email-config.js'
 import { processAdminEmailQueue } from './lib/admin-email-queue.js'
+import { parseMembershipEmailStart } from './lib/membership-email-events.js'
+import { queueMembershipEmails } from './lib/membership-email.js'
 
 // Do not accept new runs or dispatch schedules while startup recovery is scanning
 // old queued/running rows: otherwise a fresh request can be mistaken for an orphan.
@@ -87,10 +89,20 @@ const styleTimer = setInterval(() => {
 styleTimer.unref()
 
 let emailQueueRunning = false
+const membershipEmailStart = parseMembershipEmailStart(process.env.MEMBERSHIP_EMAIL_START_AT)
+let nextMembershipScan = 0
 const adminEmailTimer = (env.adminEmailMockEnabled || env.adminEmailTencentEnabled) ? setInterval(() => {
   if (emailQueueRunning) return
   emailQueueRunning = true
-  void Promise.resolve().then(() => processAdminEmailQueue(configuredAdminEmailDelivery())).catch(() => {
+  void Promise.resolve().then(async () => {
+    const delivery = configuredAdminEmailDelivery()
+    await processAdminEmailQueue(delivery, undefined, membershipEmailStart)
+    const now = new Date()
+    if (membershipEmailStart && now.getTime() >= nextMembershipScan) {
+      nextMembershipScan = now.getTime() + 60_000
+      await queueMembershipEmails(delivery, membershipEmailStart, now)
+    }
+  }).catch(() => {
     console.error('[admin-email] 邮件队列暂时不可用，投递记录已保留')
   }).finally(() => { emailQueueRunning = false })
 }, 2_000) : undefined
