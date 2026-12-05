@@ -82,12 +82,9 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
       case '/api/credits/summary': return result(summary)
       case '/api/credits/activity': return result({ account: summary, stats: {
         activityEndsAt: '2026-11-25', activityStartedAt: '2026-11-25',
-        activity: [], cumulativeSpent: 0, totalModelCalls: 0, activeDays: 0,
+        activity: [{ date: '2026-11-25', tokens: 1, eventCount: 1, functions: [{ label: 'usage ' + requestOwner, tokens: 1, calls: 1 }] }],
+        cumulativeSpent: 0, totalModelCalls: 1, activeDays: 1,
       } })
-      case '/api/credits/usage': return result({ account: summary, ledger: [{
-        id: requestOwner, kind: 'usage', sourceType: 'model_tokens', modelLabel: 'ledger ' + requestOwner,
-        delta: -1, createdAt: timestamp,
-      }] })
       case '/api/credits/referral': return result({
         inviteUrl: inviteUrl(requestOwner), inviterReward: 300, inviteeReward: 120,
         successfulInvites: 0, totalEarned: 0, code: requestOwner,
@@ -104,15 +101,15 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
   expect(await screen.findByText(inviteUrl('A'))).toBeTruthy()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('111')
   expect(writeText.mock.calls).toEqual([[inviteUrl('A')]])
-  fireEvent.click(screen.getByRole('button', { name: '额度流水' }))
-  expect(await screen.findByText('ledger A')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '分析' }))
+  expect(await screen.findByText('usage A')).toBeTruthy()
   const clientA = client
 
   act(() => useShellStore.getState().syncSessionUser({
     user: { ...user('A'), nickname: 'updated A' }, unreadMessageCount: 0, unreadNotificationCount: 0,
   }))
   expect(client).toBe(clientA)
-  expect(screen.getByText('ledger A')).toBeTruthy()
+  expect(screen.getByText('usage A')).toBeTruthy()
   expect(writeText).toHaveBeenCalledTimes(1)
   const refreshingA = clientA.refetchQueries({ queryKey: taskKey, exact: true })
   await ownerARefreshStarted.promise
@@ -132,13 +129,13 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
   expect(screen.queryByText(inviteUrl('A'))).toBeNull()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('')
   expect(screen.queryByText('task A')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '额度流水' }))
-  expect(screen.queryByText('ledger A')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '分析' }))
+  expect(screen.queryByText('usage A')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 
   await act(async () => ownerBReady.resolve())
   expect(await screen.findByText('task B')).toBeTruthy()
-  expect(await screen.findByText('ledger B')).toBeTruthy()
+  expect(await screen.findByText('usage B')).toBeTruthy()
   expect(await screen.findByText(inviteUrl('B'))).toBeTruthy()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('222')
   await waitFor(() => expect(writeText.mock.calls).toEqual([[inviteUrl('B')]]))

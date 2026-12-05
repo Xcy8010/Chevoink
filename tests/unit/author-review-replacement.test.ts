@@ -91,7 +91,8 @@ function fixture() {
     currentTurn: 7, modelTier: 'standard', customModelId: null, reasoningEffort: 'medium', usage: { promptTokens: 500, completionTokens: 100, totalTokens: 600, checkpoint } }
   const account = { userId: 'owner', dailyAllowanceMilli: 100000, dailyUsedMilli: 0, bonusBalanceMilli: 0, suspendedAt: null }
   const tx = { $queryRaw: vi.fn(async () => [{ id: 'novel' }]), agentRun: table([run]), agentRunEvent: table(events), aiUsageLog: table(usage),
-    agentGoalExecution: table(goals), creditAccount: table([account]), creditLedgerEntry: table(ledger), chapterQualityReport: table(reports) } as unknown as Prisma.TransactionClient
+    agentGoalExecution: table(goals), creditAccount: table([account]), creditLedgerEntry: table(ledger), chapterQualityReport: table(reports),
+    creditSystemSetting: table([{ id: 'global', formalMembershipAt: null }]) } as unknown as Prisma.TransactionClient
   mocks.bundle = { chapter: { id: 'chapter', revision: 4, content: '她关上门。风吹动帘子。', orderIndex: 5 }, compilation: { id: 'comp', runId: 'run', status: 'active', mode: 'premium' }, recentChapters: [] }
   mocks.original = { taskId: 'task', sourceRunId: 'run', parentRunId: null, spec: { controlPolicy: 'until_completion', scope: { novelId: 'novel', writing: { kind: 'bounded', targets: [{ orderIndex: 5, chapterId: null }] } } } }
   mocks.runtime = { tier: 'standard', reasoningEffort: 'medium', provider: 'Xiaomi', modelName: 'mimo-v2.6-flash', multiplierBps: 12000 }
