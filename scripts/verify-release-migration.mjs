@@ -74,6 +74,14 @@ export const membershipJsapiMigrationName = '20261205120000_membership_jsapi_pil
 export const membershipJsapiMigrationChecksum = '3bce0022e36c130ba08e75d90e62e60241808f90b0bd474f153b55466fb537b9'
 // Baseline: 4429cbcb06e8d6a421020525b77970219ee74d60.
 const membershipJsapiCandidateSchema = 'd4cb14df90fbf6de5c2c9a6e0f2de995c2f15b2d0bef0ac1f76e3ead9d170e97'
+export const agentDeviceExecutionPlan = '20261206_agent_device_execution'
+export const agentDeviceExecutionMigrations = [
+  ['20261206090000_agent_execution_placement', '53bb9a26b1cde522820e84a3fbf12723569bcd6585c473c37175c08a4d78bd20'],
+  ['20261206100000_agent_device_execution_placement', '3dcabdd04feea5ff120adb3800d40e102145a98a9359673d86c45cda461434b3'],
+  ['20261206103000_agent_device_effect_fence', '448830b42ae71a75ce1cfbeebde26b979130ec38f00d897af5af95d27daec4f9'],
+]
+// Baseline: 931d6a72f1862c0b7f3382226e9ccf6cf001d2d8 (same schema as membership JSAPI).
+const agentDeviceExecutionSchema = '3449137ee9baec394b15a85f57cd05f61d888c9e94d73063fe71c80a97894654'
 export const nextPromptMigrationName = '20261129032000_agent_next_prompt_supplement'
 export const nextPromptMigrationChecksum = 'ac9d555653350c0e2e71382e3002f3e5a193dad33aad7c839ee753bd608823be'
 const nextPromptCandidateSchema = '3ccd5bb7e840bc6509a8f500f2f8d5e5ade473d0f1062f388a5728a04c151c0c'
@@ -108,6 +116,7 @@ reviewed.set(governancePlan, createHash('sha256').update(JSON.stringify(governan
 reviewed.set(emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum)
 reviewed.set(membershipPlan, createHash('sha256').update(JSON.stringify(membershipMigrations)).digest('hex'))
 reviewed.set(membershipJsapiMigrationName, membershipJsapiMigrationChecksum)
+reviewed.set(agentDeviceExecutionPlan, createHash('sha256').update(JSON.stringify(agentDeviceExecutionMigrations)).digest('hex'))
 reviewed.set(nextPromptMigrationName, nextPromptMigrationChecksum)
 reviewed.set(storyProfilesMigrationName, storyProfilesMigrationChecksum)
 const fullHistoryPlans = new Set([adminExperiencePlan, appReleaseRetentionMigrationName, announcementReadsMigrationName, userNotificationsMigrationName, emailAccountMigrationName, agentPersonalizationMigrationName, personalizationRulesMigrationName, personalizationRuleTextsMigrationName, storyProfilesMigrationName, deviceSessionsMigrationName])
@@ -119,6 +128,7 @@ fullHistoryPlans.add(nextPromptMigrationName)
 fullHistoryPlans.add(emailTemplateSettingsMigrationName)
 fullHistoryPlans.add(membershipPlan)
 fullHistoryPlans.add(membershipJsapiMigrationName)
+fullHistoryPlans.add(agentDeviceExecutionPlan)
 const newIndex = 'quality_findings_report_source_signal_span_key'
 const oldDeclaration = '@@unique([reportId, source, signal, evidenceHash])'
 const newDeclaration = '@@unique([reportId, source, signal, startOffset, endOffset, evidenceHash], map: "quality_findings_report_source_signal_span_key")'
@@ -141,6 +151,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const agentDeviceTargets = new Map(agentDeviceExecutionMigrations.map(([name, hash]) => [name + '/migration.sql', hash]))
+  if (digest(previous.replaceAll('\r\n', '\n')) === membershipJsapiCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === agentDeviceExecutionSchema
+    && !oldFiles.some(([name]) => agentDeviceTargets.has(name))
+    && JSON.stringify(currentFiles.filter(([name]) => !agentDeviceTargets.has(name))) === JSON.stringify(oldFiles)
+    && [...agentDeviceTargets].every(([name, hash]) => currentFiles.some(([file, actual]) => file === name && actual === hash))) return agentDeviceExecutionPlan
   const membershipJsapiTarget = `${membershipJsapiMigrationName}/migration.sql`
   if (digest(previous.replaceAll('\r\n', '\n')) === membershipCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === membershipJsapiCandidateSchema
@@ -274,6 +290,7 @@ export function assertMigrationState(rows, checksums, phase, before, plan = migr
   const additions = plan === adminExperiencePlan ? new Map(adminExperienceMigrations)
     : plan === governancePlan ? new Map(governanceMigrations)
     : plan === membershipPlan ? new Map(membershipMigrations)
+    : plan === agentDeviceExecutionPlan ? new Map(agentDeviceExecutionMigrations)
     : plan === directedEmailPlan ? new Map(directedEmailMigrations) : new Map([[plan, reviewed.get(plan)]])
   for (const [name, hash] of additions) {
     if (checksums.find(([key]) => key === name)?.[1] !== hash) throw Error('Approved migration files are missing or changed')
@@ -1471,6 +1488,44 @@ export function assertMembershipCatalog(catalog, phase, plan = membershipPlan) {
   }
 }
 
+const agentDeviceColumns = [
+  ['agent_run_leases', 'device_effect_active', 'boolean', true, 'false', ''],
+  ['agent_run_leases', 'device_effect_sequence', 'integer', true, '0', ''],
+  ['agent_run_leases', 'last_device_effect_state', 'character varying(16)', false, null, ''],
+  ['agent_task_roots', 'execution_location', 'character varying(16)', false, null, ''],
+  ['agent_task_roots', 'placement_protocol_version', 'integer', false, null, ''],
+]
+const agentPlacementConstraint = "CHECK ((((execution_location IS NULL) AND (placement_protocol_version IS NULL)) OR ((execution_location IS NOT NULL) AND (placement_protocol_version IS NOT NULL) AND ((execution_location)::text = ANY ((ARRAY['cloud'::character varying, 'device'::character varying])::text[])) AND (placement_protocol_version = 1))))"
+
+export function assertAgentDeviceExecutionCatalog(catalog, phase) {
+  if (!['before', 'after'].includes(phase)) throw Error('Invalid Agent device migration phase')
+  const after = phase === 'after'
+  if (!sameRows(catalog.tables.map(row => [row.name, row.kind]), [['agent_run_leases', 'r'], ['agent_task_roots', 'r']])
+    || !sameRows(catalog.columns.map(row => [row.table, row.name, row.type, row.required, row.defaultValue, row.generated]), after ? agentDeviceColumns : [])
+    || !sameRows(catalog.constraints.map(row => [row.table, row.kind, row.definition, row.valid]), after ? [['agent_task_roots', 'c', agentPlacementConstraint, true]] : [])) {
+    throw Error('Agent device execution catalog does not match the reviewed migration')
+  }
+}
+
+export async function readAgentDeviceExecutionCatalog(tx) {
+  const tables = await tx.$queryRaw`SELECT relname AS name, relkind::text AS kind FROM pg_class
+    WHERE relnamespace = current_schema()::regnamespace AND relname IN ('agent_run_leases', 'agent_task_roots')`
+  const columns = await tx.$queryRaw`SELECT c.relname AS "table", a.attname AS name,
+    format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS required, a.attgenerated::text AS generated,
+    pg_get_expr(d.adbin, d.adrelid) AS "defaultValue"
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE c.relnamespace = current_schema()::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+    AND ((c.relname = 'agent_task_roots' AND a.attname IN ('execution_location', 'placement_protocol_version'))
+      OR (c.relname = 'agent_run_leases' AND a.attname IN ('device_effect_active', 'device_effect_sequence', 'last_device_effect_state')))`
+  const constraints = await tx.$queryRaw`SELECT c.relname AS "table", k.contype::text AS kind,
+    pg_get_constraintdef(k.oid) AS definition, k.convalidated AS valid
+    FROM pg_class c JOIN pg_constraint k ON k.conrelid = c.oid
+    WHERE c.relnamespace = current_schema()::regnamespace AND c.relname = 'agent_task_roots'
+    AND k.conname = 'agent_task_roots_execution_placement_check'`
+  return { tables, columns, constraints }
+}
+
 async function main() {
   const [phase, candidate, baseline, receipt] = process.argv.slice(2)
   const plan = releaseMigrationPlan(candidate, baseline)
@@ -1502,6 +1557,12 @@ async function main() {
       if (before && (before.migration !== plan || before.checksum !== reviewed.get(plan) || before.phase !== 'before')) throw Error('Migration preflight receipt mismatch')
       if (before) assertDatabaseIdentity(database, before.database)
       assertMigrationState(rows, checksums, phase, before?.migrations, plan)
+      if (plan === agentDeviceExecutionPlan) {
+        const catalog = await readAgentDeviceExecutionCatalog(tx)
+        assertAgentDeviceExecutionCatalog(catalog, phase)
+        if (before) assertAgentDeviceExecutionCatalog(before.catalog, 'before')
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
+      }
       if (plan === membershipPlan || plan === membershipJsapiMigrationName) {
         const catalog = await readMembershipCatalog(tx, phase, plan)
         assertMembershipCatalog(catalog, phase, plan)

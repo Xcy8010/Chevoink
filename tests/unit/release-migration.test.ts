@@ -16,6 +16,7 @@ import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex,
   verifiedCreditMigrationName, verifiedCreditMigrationChecksum, governanceMigrations, governancePlan,
   assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum, emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum,
   membershipMigrations, membershipPlan, membershipJsapiMigrationName, membershipJsapiMigrationChecksum,
+  agentDeviceExecutionMigrations, agentDeviceExecutionPlan, assertAgentDeviceExecutionCatalog,
   storyProfilesMigrationName, storyProfilesMigrationChecksum, readStoryProfilesState, assertStoryProfilesState,
   assertAgentPersonalizationState, readAgentPersonalizationState } from '../../scripts/verify-release-migration.mjs'
 
@@ -158,7 +159,9 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const currentSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const agentDeviceSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const currentSchema = () => agentDeviceSchema()
+    .replace(/^ {2}(?:executionLocation|placementProtocolVersion|deviceEffectActive|deviceEffectSequence|lastDeviceEffectState)\b[^\n]*\n/gm, '')
   const nativeMembershipSchema = () => currentSchema().replace('  wechat_jsapi_test\n', '')
   const emailSettingsSchema = () => currentSchema()
     .replace(/^(?:enum|model) (?:Membership\w+|BillingPayment\w*) \{\n[\s\S]*?^\}\n\n/gm, '')
@@ -167,6 +170,62 @@ describe('exact reviewed production migration', () => {
     .replace('  @@index([membershipPlan, subscriptionEndsAt])\n', '')
   const nextPromptSchema = () => emailSettingsSchema().replace(/^ {2}(?:eventKey String\? @unique @map\("event_key"\)|librarySettings Json\? @map\("library_settings"\)|templateSnapshot Json\? @map\("template_snapshot"\))\n/gm, '')
   const withoutNextPromptColumn = (schema: string) => schema.replace(/^ {2}\/\/\/ Optional post-completion suggestion:[^\n]+\n {2}nextPromptSupplement[^\n]+\n/m, '')
+
+  it('admits only the exact Agent device schema pair and three new migrations through API-only deployment', () => {
+    const f = fixture()
+    try {
+      const baseline = currentSchema(), candidate = agentDeviceSchema()
+      const baselineFile = path.join(f.baseline, 'prisma/schema.prisma'), candidateFile = path.join(f.candidate, 'prisma/schema.prisma')
+      writeFileSync(baselineFile, baseline)
+      writeFileSync(candidateFile, candidate)
+      const expectedFiles: Array<[string, Buffer | string]> = [
+        [baselineFile, baseline], [candidateFile, candidate], [path.join(f.candidate, 'prisma/migrations/old/migration.sql'), 'SELECT 1;\n'],
+      ]
+      for (const [name] of agentDeviceExecutionMigrations) {
+        const relative = `prisma/migrations/${name}/migration.sql`
+        const target = path.join(f.candidate, relative), bytes = readFileSync(relative, 'utf8').replaceAll('\r\n', '\n')
+        mkdirSync(path.dirname(target))
+        writeFileSync(target, bytes)
+        expectedFiles.push([target, bytes])
+      }
+      expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(agentDeviceExecutionPlan)
+      for (const [file, contents] of expectedFiles) {
+        writeFileSync(file, contents.toString() + '\n')
+        expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+        writeFileSync(file, contents)
+      }
+      const script = readFileSync('deploy/deploy-production.sh', 'utf8')
+      const guard = script.indexOf(`"$MIGRATION_PLAN" == "${agentDeviceExecutionPlan}" && "$PUBLICATION" != api-only`)
+      expect(guard).toBeGreaterThan(0)
+      expect(guard).toBeLessThan(script.indexOf('phase preparing'))
+      expect(script.slice(script.indexOf('phase prepared'), script.indexOf('phase migrating'))).toContain(`"$MIGRATION_PLAN" == "${agentDeviceExecutionPlan}"`)
+    } finally {
+      rmSync(path.dirname(f.candidate), { recursive: true })
+    }
+  })
+
+  it('requires all three Agent device receipts and unchanged migration history', () => {
+    const historical = { migration_name: 'previous', checksum: 'a'.repeat(64), finished_at: new Date(),
+      rolled_back_at: null, applied_steps_count: 1, historyHash: 'a'.repeat(32) }
+    const additions = agentDeviceExecutionMigrations.map(([migration_name, checksum]) => ({ ...historical, migration_name, checksum }))
+    const checksums = [[historical.migration_name, historical.checksum], ...agentDeviceExecutionMigrations]
+    const verify = (rows: typeof additions, phase: 'before' | 'after') => assertMigrationState(rows, checksums, phase,
+      phase === 'after' ? [historical] : undefined, agentDeviceExecutionPlan)
+    expect(() => verify([historical], 'before')).not.toThrow()
+    expect(() => verify([historical, ...additions], 'after')).not.toThrow()
+    expect(() => verify([historical, additions[0]], 'before')).toThrow()
+    expect(() => verify([historical, ...additions.slice(1)], 'after')).toThrow()
+    expect(() => verify([{ ...historical, historyHash: 'b'.repeat(32) }, ...additions], 'after')).toThrow()
+  })
+
+  it('requires both Agent base tables and no premature device metadata', () => {
+    const tables = [{ name: 'agent_run_leases', kind: 'r' }, { name: 'agent_task_roots', kind: 'r' }]
+    const before = { tables, columns: [], constraints: [] }
+    expect(() => assertAgentDeviceExecutionCatalog(before, 'before')).not.toThrow()
+    expect(() => assertAgentDeviceExecutionCatalog(before, 'after')).toThrow()
+    expect(() => assertAgentDeviceExecutionCatalog({ ...before, tables: tables.slice(1) }, 'before')).toThrow()
+    expect(() => assertAgentDeviceExecutionCatalog({ ...before, columns: [{ table: 'agent_task_roots', name: 'execution_location' }] }, 'before')).toThrow()
+  })
 
   it('requires the exact membership schema pair, four unchanged migrations and API-only deployment', () => {
     const f = fixture()

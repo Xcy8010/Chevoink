@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { withRunLeaseInTransaction } from '../../api/lib/agent/runtime-lease.js'
-import type { RuntimeTx } from '../../api/lib/agent/runtime-common.js'
+import type { lockRunRootForLease, RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 
 const mocks = vi.hoisted(() => ({ goal: vi.fn(), parent: vi.fn() }))
 vi.mock('../../api/lib/agent/goal-fence.js', async original => ({ ...await original<object>(), assertRunGoalFence: mocks.goal }))
@@ -10,14 +10,15 @@ const token = { userId: 'user', runId: 'run', taskRootId: 'root', ownerId: 'owne
 const now = new Date('2026-10-23T12:00:00Z')
 const held = () => ({ enabled: true, ownerId: 'owner', claimId: 'claim', epoch: 3n, expiresAt: new Date(now.getTime() + 1), now })
 let run: { id: string; userId: string; sessionId: string; novelId: string; taskRootId: string | null; runtimeProtocolVersion: number; status: string } | null
-let root: { id: string; userId: string; sessionId: string; novelId: string; protocolVersion: number; status: string; authorizationMode: string } | null
+let root: Awaited<ReturnType<typeof lockRunRootForLease>>['root'] | null
 let samples: Array<ReturnType<typeof held> | null>, reads: string[]
 let tx: RuntimeTx, work: ReturnType<typeof vi.fn>
 beforeEach(() => {
   vi.resetAllMocks(); reads = []; samples = [held(), held()]
   mocks.goal.mockResolvedValue(undefined); mocks.parent.mockResolvedValue(undefined)
   run = { id: 'run', userId: 'user', sessionId: 'session', novelId: 'novel', taskRootId: 'root', runtimeProtocolVersion: 1, status: 'running' }
-  root = { id: 'root', userId: 'user', sessionId: 'session', novelId: 'novel', protocolVersion: 1, status: 'active', authorizationMode: 'legacy' }
+  root = { id: 'root', userId: 'user', sessionId: 'session', novelId: 'novel', protocolVersion: 1, status: 'active', authorizationMode: 'legacy',
+    executionLocation: null, placementProtocolVersion: null }
   tx = { agentChildExecutionGrant: { findUnique: vi.fn(async () => null) },
     $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?')

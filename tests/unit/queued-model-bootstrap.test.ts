@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ run: vi.fn(), model: vi.fn(), runtime: vi.fn(), context: vi.fn(), transaction: vi.fn(), lease: vi.fn(), catalog: vi.fn() }))
 vi.mock('../../api/lib/prisma.js', () => ({
-  prisma: { agentRun: { findFirst: mocks.run }, agentGoalExecution: { findUnique: vi.fn(async () => null) },
+  prisma: { agentRun: { findFirst: mocks.run }, agentTaskRoot: { findFirst: vi.fn(async () => ({ executionLocation: null, placementProtocolVersion: null })) }, agentGoalExecution: { findUnique: vi.fn(async () => null) },
     agentExecutionOutbox: { findFirst: vi.fn(async () => null) },
     agentMessage: { findFirst: vi.fn(async () => ({ id: 'original-message', parts: [{ type: 'text', text: '原始排队请求' }] })) },
     aiModelConfig: { findFirst: mocks.catalog, findUnique: mocks.model }, $transaction: mocks.transaction },
@@ -67,7 +67,7 @@ it('reserves the pending executor before async archive admission and rejects dup
   const admissionStarted = new Promise<void>(resolve => { entered = resolve })
   mocks.catalog.mockImplementation(async () => { activeAtCatalog = getActiveRun('queued-run'); entered(); await gate; return { archivedAt: new Date() } })
   const pending = executePersistedLoopRun('owner', 'queued-run')
-  const rejected = expect(pending).rejects.toMatchObject({ code: 'MODEL_SELECTION_REQUIRED' })
+  const rejected = pending.then(() => null, error => error as unknown)
   try {
     await admissionStarted
     // Observe the exact first async catalog boundary, without a timer or retry.
@@ -79,7 +79,7 @@ it('reserves the pending executor before async archive admission and rejects dup
     expect(mocks.runtime).not.toHaveBeenCalled()
   } finally {
     release()
-    await rejected
+    expect(await rejected).toMatchObject({ code: 'MODEL_SELECTION_REQUIRED' })
   }
   expect(getActiveRun('queued-run')).toBeUndefined()
 })

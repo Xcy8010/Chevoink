@@ -44,7 +44,7 @@ describe('Agent 创作可观测与容错', () => {
     const loop = read('api/lib/agent/loop.ts')
     const workspace = read('src/features/studio/StudioWorkspace.tsx')
     const viewer = read('src/features/studio/components/StudioChapterViewer.tsx')
-    const stream = read('src/features/studio/agent/useAgentStream.ts')
+    const stream = read('src/features/studio/agent/agent-stream-event-source.ts')
     expect(loop).toContain("type: 'text.delta'")
     expect(loop).toContain("type: 'text.final'")
     expect(stream).toContain("'text.final'")
