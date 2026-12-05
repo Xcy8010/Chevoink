@@ -68,7 +68,7 @@ export default function AdminNovelsPage() {
 
   return (
     <div>
-      <AdminPageHeader title="作品管理" description="检索全站作品，对违规内容执行下架、恢复或删除" />
+      <AdminPageHeader title="作品管理" />
 
       <AdminCard className="mb-4">
         <div className="flex flex-wrap items-center gap-3">

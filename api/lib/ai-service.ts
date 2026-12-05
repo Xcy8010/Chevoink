@@ -1,7 +1,7 @@
 import { withCoverRequest } from './governance-cover-requests.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { assertGovernanceAllowed } from './governance-access.js'
-import { publicImagePrice } from './billing/public-model-price.js'
+import { imageModelForDisplay, publicImagePrice } from './billing/public-model-price.js'
 import { AGENT_PROVIDER_REFUSAL_MESSAGE, COVER_PROMPT_CONTENT_POLICY, COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser, coverRefusalMessage, isFullContentRefusal, usesAgentContentPolicy } from './generative-content-policy.js'
 import { resolveSystemModelConfig } from './model-lifecycle.js'
 import { decryptSecret } from './secret-box.js'
@@ -55,6 +55,7 @@ import type {
 } from '../../shared/contracts/index.js'
 import { createCoverAssetsData, ensureNovelOwner } from './data-access.js'
 import { assertCreditAccess, consumeCredits, consumeTokenCredits, reserveTokenCredits, getModelTierRuntime, getAuxiliaryModelRuntime, IMAGE_CALL_MILLI, recordImageRefundIntent, reconcileCreditRefunds } from './credits.js'
+import { confirmPrechargedMembershipCycleByKey } from './membership-wallet.js'
 import { FALLBACK_USAGE_POLICY, priceTokenEvidence } from './billing/reservation-policy.js'
 import { tokenPriceSchema, frozenTokenPriceMatchesModel, operationModelMultiplier, type TokenPrice } from './billing/token-price.js'
 import type { CreditModelTier } from '../../shared/contracts/index.js'
@@ -1962,7 +1963,8 @@ export async function getAiConfigPayload() {
     // 用户侧只暴露产品档位，不返回供应商的真实 model id。
     textModelLabel: '极速',
     imageModelLabel: imageModel.label,
-    imageModel,
+    // Only capabilities and relative pricing belong on the public endpoint.
+    imageModel: imageModelForDisplay(imageModel),
     providerMode: env.aiProviderMode,
     contextWindow: {
       maxTokens: env.aiTextContextMaxTokens,
@@ -2103,7 +2105,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   } }))
   let observation = goal ? await createObservation() : null
   if (observation) await reserveGoalUsage(`legacy:${observation.id}`, 0)
-  let charged = false, dispatched = false
+  let charged = false, dispatched = false, pendingMembershipActivation = false
   let generated: { imageUrls: string[]; modelName: string; durationMs: number }
   try {
   await assertGoalProviderAdmission()
@@ -2142,9 +2144,10 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
       dispatched = true
       if (!charged) {
         amountMilli = runtime.price?.amountMilli ?? IMAGE_CALL_MILLI
-        await withoutGoalEffects(() => consumeCredits({ userId, amountMilli, kind: 'usage', sourceType: 'image_generation', idempotencyKey: chargeKey,
+        const charge = await withoutGoalEffects(() => consumeCredits({ userId, amountMilli, kind: 'usage', sourceType: 'image_generation', idempotencyKey: chargeKey, deferMembershipActivation: true,
           referenceId: input.novelId ?? null, ...(runtime.price ? { multiplierBps: runtime.price.effectiveMultiplierBps } : {}), metadata: { count: input.count, size: input.size, ...(runtime.price ? { price: runtime.price, ...(runtime.price.activity ? { activity: runtime.price.activity } : {}) } : {}) } }))
         charged = true
+        pendingMembershipActivation = charge?.pendingMembershipActivation === true
       }
     } })
   } catch (error) {
@@ -2179,7 +2182,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     await syncGoalLegacyUsage(observation.id)
   }
   options.signal?.throwIfAborted()
-  const images = await createCoverAssetsData({
+  const coverInput = {
     userId,
     prompt: input.prompt,
     count: input.count,
@@ -2187,7 +2190,10 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     modelName: generated.modelName,
     novelId: input.novelId ?? null,
     negativePrompt: input.negativePrompt ?? null,
-  })
+  }
+  const images = pendingMembershipActivation
+    ? await withoutGoalEffects(() => createCoverAssetsData(coverInput, tx => confirmPrechargedMembershipCycleByKey(tx, userId, chargeKey)))
+    : await createCoverAssetsData(coverInput)
 
   // Usage persistence is not a provider failure. In particular it must never
   // enter the no-result refund branch after the image was generated.

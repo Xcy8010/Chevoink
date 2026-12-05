@@ -48,7 +48,7 @@ export default function AdminPostsPage() {
 
   return (
     <div>
-      <AdminPageHeader title="社区管理" description="检索社区帖子，对违规内容执行删除" />
+      <AdminPageHeader title="社区管理" />
 
       <AdminCommunityTabs />
 

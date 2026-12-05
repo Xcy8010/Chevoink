@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { coverChargeKey, coverChildSchema, coverRequest, coverRouteWork, coverUnitSchema, coverUnitUsage, coverWorkSchema } from './runtime-cover-contract.js'
 import { imageBlobSchema } from './provider-image-storage.js'
+import { confirmPrechargedMembershipCycle } from '../membership-wallet.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { enforceCoverTitleInPrompt } from './tools/cover-prompt.js'
 
@@ -90,6 +91,7 @@ export async function writeCoverUnit(tx: RuntimeTx, attemptId: string, outcome: 
   if (!old) await tx.agentProviderUsageReceipt.create({ data: { attemptId, revision: 1, ...coverUnitUsage, observationHash, settlementStatus: 'fixed_unit' } })
   await tx.aiUsageLog.update({ where: { id: input.usageLogId }, data: { usageSource: 'fixed_unit', billingStatus: 'observed',
     creditChargeMilli: work.amountMilli, requestTokens: null, responseTokens: null } })
+  if (outcome === 'images') await confirmPrechargedMembershipCycle(tx, debit)
   return payload
 }
 

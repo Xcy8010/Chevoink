@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { Heart, Link2, MessageSquareMore, MoreHorizontal, Star, Trash2, UserRoundPlus } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { memo, useEffect, useRef, useState } from 'react'
@@ -259,7 +260,7 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
               onClick={(event) => event.stopPropagation()}
               className="inline-block max-w-full truncate align-top text-sm font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--color-brand)]"
             >
-              {post.author.nickname}
+              <PlanName name={post.author.nickname} plan={post.author?.publicPlan} />
             </Link>
             <time dateTime={post.createdAt} className={cn('text-xs text-[var(--text-tertiary)]', timeline ? 'shrink-0' : 'mt-0.5 block')}>
               {formatRelativeTime(post.createdAt)}

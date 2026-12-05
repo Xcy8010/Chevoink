@@ -23,10 +23,12 @@ import { formatTokens } from '../admin-shared'
 import { createAdminModel, reorderAdminModels, getAdminModelManagement, updateAdminModel, startAdminModelDiagnostic, getAdminModelDiagnostic, cancelAdminModelDiagnostic } from '../api'
 import type { WeightedRoutesInput } from '../../../../shared/contracts/model-weighted-routes'
 import type { ModelRouteInput } from '../../../../shared/contracts/model-routes'
-import { webToolChargeMilli } from '../../../../shared/web-tool-pricing'
 
-function toolPrice(multiplier: number): string {
-  try { return `${(webToolChargeMilli(Math.round(multiplier * 10000)) / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} Credits / 成功请求` }
+
+function toolPrice(multiplier: number, baseMilli?: number): string {
+  if (baseMilli === undefined) return '暂未获取基础费用'
+  if (!Number.isFinite(multiplier) || multiplier < 0 || multiplier > 100) return '请输入有效倍率（0–100）'
+  try { return `${(Math.ceil(baseMilli * Math.round(multiplier * 10000) / 10000) / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} Credits / 成功请求` }
   catch { return '请输入有效倍率（0–100）' }
 }
 
@@ -147,8 +149,6 @@ export default function AdminModelsPage() {
       await refreshConfigurationQueries(queryClient, 'models')
       dropAdminModelHistoryDraft(queryClient)
       savedForm.current = ''
-      setForm(emptyForm)
-      setEditing(null)
       setParams(current => { const next = new URLSearchParams(current); next.delete('model'); next.delete('section'); return next }, { replace: true })
     },
     onSettled: () => { submitLock.current = false },
@@ -208,7 +208,13 @@ export default function AdminModelsPage() {
   }, [dirty, queryClient])
   useEffect(() => {
     const id = params.get('model')
-    if (!id) { if (editing) setEditing(null); return }
+    if (!id) {
+      if (editing) {
+        setEditing(null)
+        setForm(emptyForm)
+      }
+      return
+    }
     if (id === 'new') { if (!editing) setEditing({ id: '', revision: 1, archivedAt: null, archiveReason: null, tier: null, modelKind: 'text', sortOrder: 0, provider: 'openai', displayName: '', modelName: '', baseUrl: null, multiplier: 1, enabled: true, selectable: true, isDefault: false, apiKeyConfigured: false, requestCount: 0, requestTokens: 0, responseTokens: 0, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS, configurationReady: false, updatedAt: '' }); return }
     if (editing?.id === id || !query.data) return
     const model = query.data.models.find(row => row.id === id)
@@ -227,7 +233,7 @@ export default function AdminModelsPage() {
     requestAnimationFrame(() => { (document.getElementById(`edit-model-${editing?.id}`) ?? document.getElementById('model-list-title'))?.focus({ preventScroll: true }) })
   }
   function editModel(model: ModelRow) {
-    mutation.reset(); setCheckMessage(''); setFieldError(null); setEditing(model)
+    mutation.reset(); setCheckMessage(''); setFieldError(null)
     setParams(current => { const next = new URLSearchParams(current); next.set('model', model.id); next.set('section', 'basic'); return next })
   }
   function filter(key: string, value: string) {
@@ -280,7 +286,7 @@ export default function AdminModelsPage() {
         <AdminCard><h2 className="mb-4 text-base font-semibold">{sections.find(([id]) => id === section)?.[1]}</h2>
           <fieldset disabled={mutation.isPending || Boolean(editing.archivedAt)}><AdminModelEditorSections editing={{ ...editing, modelKind: editingKind, multiplier: liveEditing?.multiplier ?? editing.multiplier, activityStatus: liveEditing?.activityStatus, freePromotion: liveEditing?.freePromotion, pricing: liveEditing?.pricing }} form={form} setForm={setForm} section={section} fieldError={fieldError} /></fieldset>
           {section === 'usage' ? <div className="space-y-4"><p>最近检测 <strong className="font-medium">{!editingDiagnostic ? '未检测' : editingDiagnostic.stale || editingDiagnostic.configRevision !== String(editing.revision ?? 1) ? '检测已过期' : editingDiagnostic.status === 'succeeded' ? '连接测试通过' : '查看上方测试结果'}</strong></p><p className="text-[var(--text-secondary)]">以下为档位 {editing.tier ?? '未分配'} 的累计用量，包含该档位过去实际模型的调用，不等于当前模型或渠道的历史。</p><dl className="grid grid-cols-3 gap-4"><div><dt>累计请求</dt><dd className="mt-1 text-xl">{editing.requestCount.toLocaleString('zh-CN')}</dd></div><div><dt>输入 Token</dt><dd className="mt-1 text-xl">{formatTokens(editing.requestTokens)}</dd></div><div><dt>输出 Token</dt><dd className="mt-1 text-xl">{formatTokens(editing.responseTokens)}</dd></div></dl><p className="text-[var(--text-secondary)]">来源：墨域本地用量记录。</p></div> : null}
-          {section === 'billing' && (editingKind === 'web_search' || editingKind === 'web_fetch') ? <p className="mt-4 text-[var(--text-secondary)]">保存后费用：{toolPrice(Number(form.multiplier))}（基础 2 Credits × 倍率）；缓存、失败、超时、空搜索和网页直读免费。</p> : null}
+          {section === 'billing' && (editingKind === 'web_search' || editingKind === 'web_fetch') ? <p className="mt-4 text-[var(--text-secondary)]">保存后费用：{toolPrice(Number(form.multiplier), query.data?.webToolBaseMilli)}（基础费用 × 倍率）；缓存、失败、超时、空搜索和网页直读免费。</p> : null}
           {section === 'changes' ? <div className="space-y-4"><p>配置更新时间：{editing.updatedAt ? new Date(editing.updatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '尚未保存'}（UTC+8）</p><Link className="inline-flex min-h-11 items-center underline" to="/admin/logs">查看操作审计</Link><p className="text-[var(--text-secondary)]">归档与停用独立管理；恢复不会重新启用服务或自动续跑任务。</p></div> : null}
           {section === 'changes' && editing.id ? <AdminModelLifecycle modelId={editing.id} revision={editing.revision ?? 1} archived={Boolean(editing.archivedAt)} dirty={dirty} onChanged={async () => {
             await refreshConfigurationQueries(queryClient, 'models')
@@ -290,9 +296,12 @@ export default function AdminModelsPage() {
         </AdminCard>
         <div className="fixed inset-x-0 bottom-[calc(64px+var(--bottom-bar-inset))] z-30 flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-default)] p-3 md:static"><span aria-live="polite" className="text-[var(--text-secondary)]">{dirty ? '未保存' : '配置草稿'}</span><div className="flex gap-2"><Button disabled={mutation.isPending} onClick={closeEditor}>返回列表</Button><Button className="md:hidden" aria-label={mutation.isPending ? '正在保存模型配置…' : '保存模型配置'} variant="primary" disabled={mutation.isPending || Boolean(editing.archivedAt)} onClick={() => { if (submitLock.current) return; submitLock.current = true; mutation.mutate() }}>{mutation.isPending ? '正在保存…' : '保存配置'}</Button></div></div>
       </div> : <>
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><AdminPageHeader title="模型中心" description="管理写作档位与工具服务。" /><h2 id="model-list-title" tabIndex={-1} className="sr-only">模型列表</h2></div><Button variant="primary" onClick={addModel}><Plus className="h-4 w-4" />添加内置模型</Button></div>
-        <div className="flex flex-wrap gap-x-6 gap-y-2 text-[var(--text-secondary)]"><span>共 {query.data?.models.length ?? 0} 项服务</span><span>启用 {query.data?.models.filter(model => model.enabled).length ?? 0}</span><span>待配置 {query.data?.models.filter(model => !model.configurationReady).length ?? 0}</span></div>
-        <AdminSectionTabs label="模型目录" tabs={[{ id: 'active', label: '活动目录' }, { id: 'archived', label: '已归档' }]} value={archivedView ? 'archived' : 'active'} onChange={view => { setSortMode(false); filter('view', view === 'active' ? '' : view) }} />
+        <AdminPageHeader title="模型中心" extra={<Button variant="primary" onClick={addModel}><Plus className="h-4 w-4" />添加内置模型</Button>} />
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+          <h2 id="model-list-title" tabIndex={-1} className="sr-only">模型列表</h2>
+          <AdminSectionTabs label="模型目录" tabs={[{ id: 'active', label: '活动目录' }, { id: 'archived', label: '已归档' }]} value={archivedView ? 'archived' : 'active'} onChange={view => { setSortMode(false); filter('view', view === 'active' ? '' : view) }} />
+          <p className="pb-2 text-xs text-[var(--text-secondary)]">共 {query.data?.models.length ?? 0} 项服务 · 启用 {query.data?.models.filter(model => model.enabled).length ?? 0} · 待配置 {query.data?.models.filter(model => !model.configurationReady).length ?? 0}</p>
+        </div>
         <AdminToolbar><label className="min-w-48 flex-1">搜索模型<TextInput className="mt-1" value={params.get('q') ?? ''} placeholder="名称、模型 ID 或渠道" onChange={event => filter('q', event.target.value)} /></label><label>类型<select className="mt-1 block rounded-xl border border-[var(--border-strong)] bg-[var(--surface-default)] px-3" value={params.get('type') ?? ''} onChange={event => filter('type', event.target.value)}><option value="">全部类型</option>{['文本', '图片理解', '生图', 'Search', 'Fetch', '基础服务'].map(type => <option key={type}>{type}</option>)}</select></label><label>状态<select className="mt-1 block rounded-xl border border-[var(--border-strong)] bg-[var(--surface-default)] px-3" value={params.get('status') ?? ''} onChange={event => filter('status', event.target.value)}><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select></label></AdminToolbar>
         <details className="rounded-xl border border-[var(--border-subtle)] px-4"><summary className="min-h-11 cursor-pointer py-3">更多筛选{['visible', 'config', 'channel'].filter(key => params.has(key)).length ? `（${['visible', 'config', 'channel'].filter(key => params.has(key)).length}）` : ''}</summary><div className="flex flex-wrap gap-4 pb-4"><label>用户可见性<select className="ml-2 rounded-lg border bg-[var(--surface-default)] px-2" value={params.get('visible') ?? ''} onChange={event => filter('visible', event.target.value)}><option value="">全部</option><option value="true">用户可选</option><option value="false">仅内部使用</option></select></label><label>配置状态<select className="ml-2 rounded-lg border bg-[var(--surface-default)] px-2" value={params.get('config') ?? ''} onChange={event => filter('config', event.target.value)}><option value="">全部</option><option value="true">配置完整</option><option value="false">待配置</option></select></label><label>渠道来源<select className="ml-2 rounded-lg border bg-[var(--surface-default)] px-2" value={params.get('channel') ?? ''} onChange={event => filter('channel', event.target.value)}><option value="">全部渠道</option>{[...new Set(query.data?.models.map(model => model.provider))].map(provider => <option key={provider}>{provider}</option>)}</select></label><Button variant="ghost" onClick={() => setParams({})}>清除筛选</Button></div></details>
         <div className="flex items-center justify-between"><p aria-live="polite">{filtered.length} 项匹配</p><Button disabled={archivedView} aria-pressed={sortMode} onClick={() => setSortMode(value => !value)}>{sortMode ? '完成排序' : '调整目录顺序'}</Button></div>

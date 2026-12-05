@@ -1,3 +1,4 @@
+import { planOrder } from '../membership.js'
 import { z } from 'zod'
 import { MAX_CREDIT_MILLI } from './admin-credit-adjustment.js'
 import { emailLibraryEntryFields, emailVariables, hasValidEmailVariables } from './email-library.js'
@@ -33,6 +34,7 @@ export const adminEmailId = z.uuid()
 
 const filters = z.object({
   role: z.enum(['user', 'author', 'admin']).optional(),
+  plan: z.enum(planOrder).optional(),
   registeredSince: z.iso.date().optional(),
   registeredBefore: z.iso.date().optional(),
   inactiveForDays: z.number().int().min(1).max(36500).optional(),

@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -69,10 +70,10 @@ export default function NovelDetailTablet({ state }: NovelDetailTabletProps) {
                   to={`/author/${authorId}`}
                   className="text-sm font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--color-brand)]"
                 >
-                  {authorName}
+                  <PlanName name={authorName} plan={detail.novel.author?.publicPlan} />
                 </Link>
               ) : (
-                <span className="text-sm font-medium text-[var(--text-secondary)]">{authorName}</span>
+                <span className="text-sm font-medium text-[var(--text-secondary)]"><PlanName name={authorName} plan={detail.novel.author?.publicPlan} /></span>
               )}
               <span aria-hidden>·</span>
               <span>{detail.novel.categoryName}</span>

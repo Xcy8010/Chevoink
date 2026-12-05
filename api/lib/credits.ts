@@ -1,3 +1,4 @@
+import { membershipSpendable } from './membership-reservations.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
 import { applyTesterCreditFloor, isEffectiveTester, TESTER_CREDIT_RULE } from './tester-entitlement.js'
@@ -22,7 +23,8 @@ import type {
   ToolCallingProtocol,
   ReferralPayload,
 } from '../../shared/contracts/index.js'
-import { lockCreditPolicy, creditTransaction } from './credit-policy.js'
+import { activateMembershipCycle, splitWalletCharge, activeMembershipTerm, activePlan, isFormalMembership, membershipAllowanceMilli, membershipLabel, membershipRemainingPercent, paidMembershipTermEndsAt, readMembershipWindow } from './membership-wallet.js'
+import { lockCreditPolicy, creditTransaction, getFormalMembershipAt } from './credit-policy.js'
 import { DataAccessError, prisma } from './prisma.js'
 import { reviewReasoningSchema, verifiedReviewRoutesSchema, type ReviewReasoning } from './review-reasoning-capability.js'
 import { resolveRetainedModelConfig, resolveSystemModelConfig, type RetainedModelContext } from './model-lifecycle.js'
@@ -206,7 +208,7 @@ async function ensureAccountWithDb(db: CreditDb, userId: string, now = new Date(
     create: buildNewCreditAccountData(userId, setting, window, now),
     update: {},
   })
-  if (setting.publicBetaEnabled && account.periodEndsAt <= now) account = await db.creditAccount.update({
+  if (!isFormalMembership(setting.formalMembershipAt, now) && setting.publicBetaEnabled && account.periodEndsAt <= now) account = await db.creditAccount.update({
     where: { userId },
     data: {
       dailyAllowanceMilli: account.freeDailyWithheld ? 0 : setting.dailyAllowanceMilli,
@@ -218,8 +220,8 @@ async function ensureAccountWithDb(db: CreditDb, userId: string, now = new Date(
   return { account, setting }
 }
 
-export async function ensureCreditAccount(userId: string, now = new Date()) {
-  return ensureAccountWithDb(prisma, userId, now)
+export async function ensureCreditAccount(userId: string, now = new Date(), db: CreditDb = prisma) {
+  return ensureAccountWithDb(db, userId, now)
 }
 
 export async function updateCreditPhoneEligibility(tx: Prisma.TransactionClient, userId: string, phone: string, retainPriorEligibility = false) {
@@ -229,7 +231,7 @@ export async function updateCreditPhoneEligibility(tx: Prisma.TransactionClient,
   if (account.freeDailyWithheld !== freeDailyWithheld) {
     await tx.creditAccount.update({
       where: { userId },
-      data: { freeDailyWithheld, dailyAllowanceMilli: freeDailyWithheld ? 0 : setting.dailyAllowanceMilli },
+      data: { freeDailyWithheld, ...(!isFormalMembership(setting.formalMembershipAt) ? { dailyAllowanceMilli: freeDailyWithheld ? 0 : setting.dailyAllowanceMilli } : {}) },
     })
   }
 }
@@ -309,12 +311,45 @@ async function toCreditSummary(
 ): Promise<CreditAccountSummary> {
   const dailyRemainingMilli = Math.max(0, dailyAllowanceMilli - account.dailyUsedMilli)
   const totalRemainingMilli = dailyRemainingMilli + Math.max(0, account.bonusBalanceMilli)
-  const reservedMilli = await reservedTokenCredits(db, account.userId)
   const tester = await isEffectiveTester(db, account.userId)
   const usedPercent = dailyAllowanceMilli > 0
     ? Math.min(100, Math.round((account.dailyUsedMilli / dailyAllowanceMilli) * 1000) / 10)
     : 100
   const modelPricesAt = Date.now()
+  const now = new Date(modelPricesAt)
+  if (isFormalMembership(setting.formalMembershipAt, now)) {
+    const { plan, endsAt: subscriptionEndsAt, pending } = activeMembershipTerm(account, now)
+    const window = await readMembershipWindow(db, account, now)
+    const eligible = plan !== 'free' || !account.freeDailyWithheld || dailyAllowanceMilli > account.dailyAllowanceMilli
+    const allowance = window?.allowanceMilli ?? (eligible ? membershipAllowanceMilli[plan] : 0)
+    const remaining = Math.max(0, allowance - (window?.usedMilli ?? 0))
+    const remainingPercent = membershipRemainingPercent(allowance, window?.usedMilli ?? 0)
+    // Older clients read bonusRemaining. Return the same combined extra balance
+    // in both fields; only the ledger needs the split.
+    const bonusRemaining = milliToCredits(account.bonusBalanceMilli + account.packBalanceMilli)
+    const spendablePlan = plan !== 'free' || !account.freeDailyWithheld ? remaining : 0
+    const balance = spendablePlan + account.bonusBalanceMilli + account.packBalanceMilli
+    const availability = await membershipSpendable(db, account, { legacy: false,
+      windowId: window?.id ?? (spendablePlan > 0 ? undefined : null), planRemainingMilli: spendablePlan })
+    // Subscription expiration and the allowance reset are separate clocks.
+    const endsAt = window?.cycleStartedAt ? window.endsAt : null
+    const models = (await listPublicModelOptions(tester, modelPricesAt)).map(({ pricing: _pricing, basePricing: _rates, ...model }) => model)
+    return { plan, planLabel: membershipLabel(plan), publicBetaEnabled: false, publicBetaRevision: setting.publicBetaRevision,
+      formalMembership: {
+        extraRemaining: bonusRemaining,
+        renewalEndsAt: subscriptionEndsAt ? paidMembershipTermEndsAt(subscriptionEndsAt).toISOString() : null,
+        scheduledPlanChange: !pending && !!account.pendingSubscriptionEndsAt && account.pendingSubscriptionEndsAt > now,
+        newTermEstimate: { startsAt: now.toISOString(), endsAt: paidMembershipTermEndsAt(now).toISOString() },
+        subscriptionEndsAt: subscriptionEndsAt?.toISOString() ?? null, periodStartedAt: window?.cycleStartedAt?.toISOString() ?? null,
+        resetsAt: endsAt?.toISOString() ?? null, awaitingFirstUse: !window?.cycleStartedAt && (plan !== 'free' || !account.freeDailyWithheld), remainingPercent, bonusRemaining,
+        walletExhausted: balance <= 0, spendable: availability.totalMilli > 0 },
+      bonusRemaining, usedPercent: 100 - remainingPercent, resetTimeZone: 'UTC+8', globallyPaused: setting.globallyPaused,
+      suspended: Boolean(account.suspendedAt) && !tester, tester: { eligible: tester, pauseExempt: tester, balanceBasis: TESTER_CREDIT_RULE.balanceBasis },
+      modelPricesAsOf: now.toISOString(), models,
+      archivedModelTiers: (await prisma.aiModelConfig.findMany({ where: { ownerUserId: null, archivedAt: { not: null } }, select: { tier: true } })).flatMap(row => row.tier ? [row.tier] : []),
+    }
+  }
+  const reservedMilli = await reservedTokenCredits(db, account.userId)
   return {
     plan: setting.publicBetaEnabled ? 'public_beta' : 'free',
     planLabel: setting.publicBetaEnabled ? '公测版' : '免费版',
@@ -361,18 +396,17 @@ export function getCreditDisplaySummary(userId: string): Promise<CreditAccountSu
 }
 
 export async function getCreditUsage(userId: string, take = 100): Promise<CreditUsagePayload> {
-  const [account, entries] = await Promise.all([
-    getCreditDisplaySummary(userId),
-    prisma.creditLedgerEntry.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      take: Math.min(Math.max(take, 1), 300),
-    }),
-  ])
+  const account = await getCreditDisplaySummary(userId)
+  // The private ledger is needed for reconciliation, never for the formal account view.
+  if (account.formalMembership) return { account, ledger: [] }
+  const entries = await prisma.creditLedgerEntry.findMany({
+    where: { userId }, orderBy: { createdAt: 'desc' },
+    take: Math.min(Math.max(take, 1), 300),
+  })
   return { account, ledger: await presentCreditLedgerEntries(prisma, entries) }
 }
 
-async function presentCreditLedgerEntries(db: Prisma.TransactionClient, entries: CreditLedgerEntry[]): Promise<CreditLedgerItem[]> {
+async function presentCreditLedgerEntries(db: Prisma.TransactionClient, entries: CreditLedgerEntry[], formal = false): Promise<CreditLedgerItem[]> {
   const dynamicTiers = [...new Set(entries.flatMap(entry => entry.modelTier?.startsWith('builtin_') && isBuiltInModelTier(entry.modelTier) ? [entry.modelTier] : []))]
   const names = dynamicTiers.length ? await db.aiModelConfig.findMany({ where: { ownerUserId: null, enabled: true, tier: { in: dynamicTiers } }, select: { tier: true, displayName: true } }) : []
   const modelLabels = new Map(names.map(model => [model.tier, model.displayName]))
@@ -413,7 +447,7 @@ async function presentCreditLedgerEntries(db: Prisma.TransactionClient, entries:
     const candidateRun = taskByLogId.get(logId) ?? entry.referenceId
     return {
     id: entry.id,
-    delta: milliToCredits(entry.deltaMilli),
+    ...(!formal ? { delta: milliToCredits(entry.deltaMilli) } : {}),
     kind: entry.kind,
     sourceType: entry.sourceType,
     referenceId: entry.referenceId,
@@ -426,7 +460,7 @@ async function presentCreditLedgerEntries(db: Prisma.TransactionClient, entries:
         timezone: originalActivity.timezone, admittedAt: originalActivity.admittedAt } } : {}),
     requestTokens: entry.requestTokens,
     responseTokens: entry.responseTokens,
-    pricing: originalPrice.pricing,
+    ...(!formal ? { pricing: originalPrice.pricing } : {}),
     estimatedUsage: Boolean(entry.metadata && typeof entry.metadata === 'object' && !Array.isArray(entry.metadata) && entry.metadata.estimated === true),
     promptCacheHitTokens: originalPrice.hit ?? cacheByLogId.get(logId)?.hit ?? null,
     promptCacheMissTokens: originalPrice.miss ?? cacheByLogId.get(logId)?.miss ?? null,
@@ -484,7 +518,8 @@ export async function getTaskCreditUsage(userId: string, runId: string, input: {
     const after = page ? Prisma.sql`AND (l.created_at < ${page.createdAt}::timestamp OR (l.created_at = ${page.createdAt}::timestamp AND l.id < ${page.id}))` : Prisma.empty
     const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT l.id FROM credit_ledger_entries l WHERE ${scope} ${after}
       ORDER BY l.created_at DESC, l.id DESC LIMIT ${take + 1}`)
-    const totals = await tx.$queryRaw<Array<{ charged: bigint; refunded: bigint; pending: bigint }>>(Prisma.sql`
+    const formal = isFormalMembership(await getFormalMembershipAt(tx))
+    const totals = formal ? null : await tx.$queryRaw<Array<{ charged: bigint; refunded: bigint; pending: bigint }>>(Prisma.sql`
       SELECT COALESCE(SUM(CASE WHEN l.delta_milli < 0 THEN -l.delta_milli::bigint ELSE 0 END),0)::bigint AS charged,
         COALESCE(SUM(CASE WHEN l.kind = 'refund' AND l.delta_milli > 0 THEN l.delta_milli::bigint ELSE 0 END),0)::bigint AS refunded,
         COALESCE(SUM(CASE WHEN l.delta_milli < 0 AND EXISTS (SELECT 1 FROM credit_refund_intents f
@@ -495,7 +530,7 @@ export async function getTaskCreditUsage(userId: string, runId: string, input: {
       if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) throw new DataAccessError(409, 'CREDIT_TOTAL_TOO_LARGE', '费用汇总超出安全数值范围。')
       return milliToCredits(Number(value))
     }
-    const total = totals[0], last = entries.at(-1)
+    const total = totals?.[0], last = entries.at(-1)
     let unresolvedProviderAttempts = run.taskRootId ? await tx.agentProviderAttempt.count({ where: {
       operation: { taskRootId: run.taskRootId }, createdAt: { lte: asOf }, dispatchedAt: { not: null },
       OR: [{ status: { in: ['dispatched', 'unknown'] } }, { usageReceipt: null }, { usageReceipt: { settlementStatus: 'pending' } }],
@@ -513,10 +548,10 @@ export async function getTaskCreditUsage(userId: string, runId: string, input: {
         AND u.billing_snapshot->>'version' <> 'byok-exempt'
         AND NOT EXISTS (SELECT 1 FROM credit_ledger_entries paid WHERE paid.user_id = ${userId}
           AND paid.idempotency_key = 'usage:' || u.id AND paid.created_at <= ${cutoff}::timestamp)`)
-    return { runId, asOf: asOf.toISOString(), charged: credits(total.charged), refunded: credits(total.refunded),
-      netCharged: credits(total.charged - total.refunded), pendingRefund: credits(total.pending), unresolvedProviderAttempts,
+    return { runId, asOf: asOf.toISOString(), ...(total ? { charged: credits(total.charged), refunded: credits(total.refunded),
+      netCharged: credits(total.charged - total.refunded), pendingRefund: credits(total.pending) } : {}), unresolvedProviderAttempts,
       pendingModelSettlements: Number(unsettled.count),
-      ledger: await presentCreditLedgerEntries(tx, entries),
+      ledger: await presentCreditLedgerEntries(tx, entries, formal),
       nextCursor: rows.length > take && last ? Buffer.from(JSON.stringify({ runId, asOf: asOf.toISOString(), createdAt: last.createdAt.toISOString(), id: last.id })).toString('base64url') : null }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
@@ -531,9 +566,13 @@ type CreditActivityDbRow = {
  * 个人资料页的真实 Credits/Agent 使用画像。
  * 日聚合在数据库完成，最多只把“一天一行”传回应用层，不随调用日志数量线性增长。
  */
-export async function getCreditActivity(userId: string, now = new Date()): Promise<CreditActivityPayload> {
-  const [account, dailyRows, earned, aiTotals, modelGroups, imageSpend, agentRuns] = await Promise.all([
-    getCreditDisplaySummary(userId),
+export async function getCreditActivity(userId: string, now = new Date(), days?: 7 | 30): Promise<CreditActivityPayload> {
+  const account = await getCreditDisplaySummary(userId)
+  if (account.formalMembership || days) {
+    const { getFormalCreditActivity } = await import('./membership-activity.js')
+    return getFormalCreditActivity(userId, account, now, days)
+  }
+  const [dailyRows, earned, aiTotals, modelGroups, imageSpend, agentRuns] = await Promise.all([
     prisma.$queryRaw<CreditActivityDbRow[]>`
       SELECT
         TO_CHAR(("created_at" + INTERVAL '8 hours')::date, 'YYYY-MM-DD') AS "date",
@@ -628,6 +667,13 @@ async function reservedTokenCredits(db: Pick<Prisma.TransactionClient, 'aiUsageL
   return held._sum.reservedCreditMilli ?? 0
 }
 
+export async function reservedDurableCredits(db: Prisma.TransactionClient, userId: string, excludeId?: string) {
+  const held = await db.agentProviderAttempt.aggregate({ where: { operation: { taskRoot: { userId } },
+    membershipReservedMilli: { gt: 0 }, membershipReservationExpiresAt: { gt: new Date() },
+    ...(excludeId ? { id: { not: excludeId } } : {}) }, _sum: { membershipReservedMilli: true } })
+  return held._sum.membershipReservedMilli ?? 0
+}
+
 /** Serializable admission prevents concurrent calls from reserving the same credit. */
 export type AuthorReviewCreditReservation = { price: TokenPrice; newCallId: string; runId: string; novelId: string; chapterId: string }
 export async function reserveTokenCredits(userId: string, usageId: string, inputEstimate: number, maxOutput: number, authorReview?: AuthorReviewCreditReservation) {
@@ -656,19 +702,26 @@ export async function reserveTokenCredits(userId: string, usageId: string, input
         const price = tokenPriceSchema.parse(usage.billingSnapshot)
         const ensured = await ensureAccountWithDb(tx, userId)
         const setting = ensured.setting
-        const account = await applyTesterCreditFloor(tx, ensured.account, 'token-reservation')
+        const formal = isFormalMembership(setting.formalMembershipAt)
+        const account = await applyWalletTesterFloor(tx, ensured.account, formal, 'token-reservation')
         if (account.suspendedAt && !await isEffectiveTester(tx, userId)) throw new DataAccessError(423, setting.globallyPaused ? 'CREDITS_GLOBALLY_PAUSED' : 'CREDITS_ACCOUNT_SUSPENDED', '当前模型服务已暂停。')
         // 0 倍率免费档不产生费用：不预留、不受余额与预留占用闸门限制。
         if (price.version === 'credits-v1-exact' && price.multiplierBps === 0) return
-        const balance = Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + account.bonusBalanceMilli
-        const available = Math.max(0, balance - await reservedTokenCredits(tx, userId))
-        if (available <= 0) throw new DataAccessError(402, balance > 0 ? 'CREDITS_RESERVED' : 'CREDITS_EXHAUSTED', balance > 0 ? '可用额度暂被进行中或待核调用预留，请等待结算或预留释放。' : '今日额度已用尽。')
+        const bookedAt = new Date()
+        const membership = formal ? await readMembershipWindow(tx, account, bookedAt, true) : null
+        const planRemaining = formal ? (membership ? membership.allowanceMilli - membership.usedMilli : 0)
+          : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
+        const balance = planRemaining + account.bonusBalanceMilli + (formal ? account.packBalanceMilli : 0)
+        const available = formal
+          ? (await membershipSpendable(tx, account, { legacy: false, windowId: membership?.id ?? null, planRemainingMilli: planRemaining })).totalMilli
+          : Math.max(0, balance - await reservedTokenCredits(tx, userId))
+        if (available <= 0) throw new DataAccessError(402, balance > 0 ? 'CREDITS_RESERVED' : 'CREDITS_EXHAUSTED', balance > 0 ? '可用额度暂被进行中或待核调用预留，请等待结算或预留释放。' : formal ? '套餐限额和额度均已用尽。' : '今日额度已用尽。')
         const unknown = await tx.aiUsageLog.count({ where: { userId, modelName: usage.modelName, modelTier: usage.modelTier,
           billingStatus: 'pending_usage', usageSource: 'unknown', createdAt: { gte: new Date(Date.now() - RESERVATION_TTL_MS) } } })
         if (unknown >= 3) throw new DataAccessError(429, 'CREDITS_PROVIDER_UNSTABLE', '该模型近期多次调用未取得可核对的用量，暂缓新调用。请联系管理员核对上游服务，或切换其他模型/自定义模型；30分钟窗口过后可重试。')
         const held = tokenReservationMilli(price, inputEstimate, maxOutput, balance, available)
-        await tx.aiUsageLog.update({ where: { id: usageId }, data: { reservedCreditMilli: held,
-          reservationExpiresAt: new Date(setting.publicBetaEnabled ? Math.min(Date.now() + RESERVATION_TTL_MS, account.periodEndsAt.getTime()) : Date.now() + RESERVATION_TTL_MS) } })
+        await tx.aiUsageLog.update({ where: { id: usageId }, data: { reservedCreditMilli: held, ...(formal ? { membershipWindowId: membership?.id ?? null, membershipBookedAt: bookedAt } : {}),
+          reservationExpiresAt: new Date(!formal && setting.publicBetaEnabled ? Math.min(Date.now() + RESERVATION_TTL_MS, account.periodEndsAt.getTime()) : Date.now() + RESERVATION_TTL_MS) } })
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2034' || error.code === 'P2002') && attempt < 2) continue
@@ -687,7 +740,7 @@ export async function assertCreditAccess(userId: string, tier: CreditModelTier =
   // availability are checked by getModelTierRuntime; account bans remain in auth.
   if (tier === 'custom') return
   if (!isServerModelTier(tier) || (tier === 'basic' && requireSelectable)) throw new DataAccessError(409, 'MODEL_TIER_UNAVAILABLE', '该模型档位尚未开放。')
-  const { account, setting } = await creditTransaction(async tx => { const state = await ensureAccountWithDb(tx, userId); return { ...state, account: await applyTesterCreditFloor(tx, state.account, 'model-admission') } })
+  const { account, setting } = await creditTransaction(async tx => { const state = await ensureAccountWithDb(tx, userId); return { ...state, account: await applyWalletTesterFloor(tx, state.account, isFormalMembership(state.setting.formalMembershipAt), 'model-admission') } })
   if (account.suspendedAt && !await isEffectiveTester(prisma, userId)) {
     throw new DataAccessError(423, setting.globallyPaused ? 'CREDITS_GLOBALLY_PAUSED' : 'CREDITS_ACCOUNT_SUSPENDED', setting.globallyPaused ? '公测模型服务已由管理员暂停，请稍后再试。' : '当前账户的模型使用权限已暂停。')
   }
@@ -709,11 +762,50 @@ export async function assertCreditAccess(userId: string, tier: CreditModelTier =
   }
   // 0 倍率档位的模型不消耗 Credits：额度耗尽或全被预留时仍须放行，否则免费档在 0 余额下不可用。
   if (effectiveModelMultiplier(model) === 0) return
-  const remaining = Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + account.bonusBalanceMilli
+  const now = new Date()
+  const formal = isFormalMembership(setting.formalMembershipAt, now)
+  const window = formal ? await readMembershipWindow(prisma, account, now) : null
+  const planRemaining = formal ? unreservedMembershipPlanRemaining(account, now, window)
+    : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
+  const remaining = planRemaining + account.bonusBalanceMilli + (formal ? account.packBalanceMilli : 0)
   if (remaining <= 0) {
-    throw new DataAccessError(402, 'CREDITS_EXHAUSTED', '今日额度已用尽，可邀请好友获得额外额度。')
+    throw new DataAccessError(402, 'CREDITS_EXHAUSTED', '本期额度已用尽，可邀请好友获得额外额度。')
   }
-  if (remaining <= await reservedTokenCredits(prisma, userId)) throw new DataAccessError(409, 'CREDITS_RESERVED', '额度暂被进行中或待核调用预留，请等待结算或预留释放。')
+  const spendable = formal ? (await membershipSpendable(prisma, account, { legacy: false,
+    windowId: window?.id ?? (planRemaining > 0 ? undefined : null), planRemainingMilli: planRemaining })).totalMilli
+    : remaining - await reservedTokenCredits(prisma, userId)
+  if (spendable <= 0) throw new DataAccessError(409, 'CREDITS_RESERVED', '额度暂被进行中或待核调用预留，请等待结算或预留释放。')
+}
+
+function unreservedMembershipPlanRemaining(account: CreditAccount, now: Date, window: Awaited<ReturnType<typeof readMembershipWindow>>) {
+  const plan = activePlan(account, now)
+  if (plan === 'free' && account.freeDailyWithheld) return 0
+  return window ? window.allowanceMilli - window.usedMilli : membershipAllowanceMilli[plan]
+}
+
+export async function formalPotentialPlanRemaining(tx: Prisma.TransactionClient, account: CreditAccount, now: Date) {
+  return unreservedMembershipPlanRemaining(account, now, await readMembershipWindow(tx, account, now))
+}
+
+async function applyWalletTesterFloor(tx: Prisma.TransactionClient, account: CreditAccount, formal: boolean, trigger: string) {
+  const membershipBalance = formal ? await formalPotentialPlanRemaining(tx, account, new Date()) + account.packBalanceMilli : undefined
+  return applyTesterCreditFloor(tx, account, trigger, membershipBalance)
+}
+
+export async function getFormalProviderWallet(tx: Prisma.TransactionClient, userId: string, now: Date, price: TokenPrice, input: number, maxOutput: number) {
+  if (!isFormalMembership(await getFormalMembershipAt(tx), now)) return undefined
+  const { account: original } = await ensureAccountWithDb(tx, userId, now)
+  const account = await applyWalletTesterFloor(tx, original, true, 'durable-token-reservation')
+  if (account.suspendedAt && !await isEffectiveTester(tx, userId)) throw new DataAccessError(423, 'CREDITS_ACCOUNT_SUSPENDED', '当前模型服务已暂停。')
+  const wallet = await readMembershipWindow(tx, account, now, true)
+  const planRemaining = wallet ? wallet.allowanceMilli - wallet.usedMilli : 0
+  const balance = planRemaining + account.bonusBalanceMilli + account.packBalanceMilli
+  const available = (await membershipSpendable(tx, account, { legacy: false, windowId: wallet?.id ?? null, planRemainingMilli: planRemaining })).totalMilli
+  if (available <= 0) {
+    throw new DataAccessError(402, balance <= 0 ? 'CREDITS_EXHAUSTED' : 'CREDITS_RESERVED', '当前额度不足，无法发起模型调用。')
+  }
+  return { membershipWindowId: wallet?.id ?? null, membershipReservedMilli: tokenReservationMilli(price, input, maxOutput, balance, available),
+    membershipReservationExpiresAt: new Date(now.getTime() + RESERVATION_TTL_MS) }
 }
 
 /** Standalone text helpers have no run selector. Prefer the owner's most recently
@@ -853,9 +945,11 @@ export type ConsumeCreditInput = {
   metadata?: Prisma.InputJsonValue
   /** Token 调用已发生时允许扣完剩余额度；固定价工具不可开启。 */
   allowPartialOnExhaustion?: boolean
+  /** Fixed-price tools debit before dispatch and confirm billable results separately. */
+  deferMembershipActivation?: boolean
 }
 
-export type CreditChargeResult = { chargedMilli: number; remainingMilli: number; exhausted: boolean; pendingUsage?: boolean }
+export type CreditChargeResult = { chargedMilli: number; remainingMilli: number; exhausted: boolean; pendingUsage?: boolean; pendingMembershipActivation?: boolean }
 
 function validateBillingInput<T>(validate: () => T): T {
   try { return validate() } catch (error) {
@@ -887,7 +981,7 @@ function assertChargeReplay(existing: Prisma.CreditLedgerEntryGetPayload<Record<
 }
 
 /** Caller owns the Serializable transaction and retries the whole unit, never just this debit. */
-export async function consumeCreditsInTransaction(tx: Prisma.TransactionClient, input: ConsumeCreditInput): Promise<CreditChargeResult> {
+export async function consumeCreditsInTransaction(tx: Prisma.TransactionClient, input: ConsumeCreditInput, bookedWallet?: { windowId: string | null; admittedAt: Date; attemptId?: string }): Promise<CreditChargeResult> {
   const { admitGoalFixedCharge, recordGoalFixedCharge } = await import('./agent/goal-fixed-billing.js')
   const goalBinding = await admitGoalFixedCharge(tx, input.userId, input.sourceType)
   if (goalBinding) input = { ...input, metadata: {
@@ -902,37 +996,59 @@ export async function consumeCreditsInTransaction(tx: Prisma.TransactionClient, 
   if (existing) {
     assertChargeReplay(existing, input, request.fingerprint)
     await recordGoalFixedCharge(tx, existing, goalBinding)
-    const { account } = await ensureAccountWithDb(tx, input.userId)
+    const { account, setting } = await ensureAccountWithDb(tx, input.userId)
+    const remainingMilli = (isFormalMembership(setting.formalMembershipAt) ? await formalPotentialPlanRemaining(tx, account, new Date()) + account.packBalanceMilli
+      : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)) + account.bonusBalanceMilli
     return {
       chargedMilli: Math.max(0, -existing.deltaMilli),
-      remainingMilli: Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + account.bonusBalanceMilli,
-      exhausted: amountMilli > 0 && (Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + account.bonusBalanceMilli <= 0 || -existing.deltaMilli < amountMilli),
+      remainingMilli,
+      exhausted: amountMilli > 0 && (remainingMilli <= 0 || (!isFormalMembership(setting.formalMembershipAt) && -existing.deltaMilli < amountMilli)),
     }
   }
 
   const state = await ensureAccountWithDb(tx, input.userId)
   const setting = state.setting
-  const account = input.kind === 'usage' ? await applyTesterCreditFloor(tx, state.account, 'charge-admission') : state.account
+  const account = input.kind === 'usage' ? await applyWalletTesterFloor(tx, state.account, isFormalMembership(setting.formalMembershipAt), 'charge-admission') : state.account
   if (account.suspendedAt && !await isEffectiveTester(tx, input.userId)) throw new DataAccessError(423, setting.globallyPaused ? 'CREDITS_GLOBALLY_PAUSED' : 'CREDITS_ACCOUNT_SUSPENDED', setting.globallyPaused ? '公测模型服务已由管理员暂停，请稍后再试。' : '当前账户的模型使用权限已暂停。')
 
-  const dailyRemaining = Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
+  const now = new Date()
+  const formal = isFormalMembership(setting.formalMembershipAt, bookedWallet?.admittedAt ?? now)
+  const membership = bookedWallet?.windowId
+    ? await tx.membershipWindow.findFirstOrThrow({ where: { id: bookedWallet.windowId, userId: account.userId } })
+    : formal && !bookedWallet && amountMilli > 0 ? await readMembershipWindow(tx, account, now, true) : null
+  const dailyRemaining = membership ? membership.allowanceMilli - membership.usedMilli
+    : formal ? 0 : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
   const ownUsageId = input.sourceType === 'model_tokens' && input.idempotencyKey.startsWith('usage:') ? input.idempotencyKey.slice(6) : undefined
-  const otherReservations = await reservedTokenCredits(tx, input.userId, ownUsageId)
-  const totalRemaining = Math.max(0, dailyRemaining + account.bonusBalanceMilli - otherReservations)
-  if (totalRemaining < amountMilli && !input.allowPartialOnExhaustion) {
-    if (otherReservations > 0 && dailyRemaining + account.bonusBalanceMilli >= amountMilli) {
+  const totalWallet = dailyRemaining + account.bonusBalanceMilli + (formal ? account.packBalanceMilli : 0)
+  const available = isFormalMembership(setting.formalMembershipAt, now)
+    ? await membershipSpendable(tx, account, { legacy: !formal, windowId: membership?.id ?? null, planRemainingMilli: dailyRemaining },
+      { usageId: ownUsageId, attemptId: bookedWallet?.attemptId })
+    : { planMilli: dailyRemaining, totalMilli: Math.max(0, totalWallet - await reservedTokenCredits(tx, input.userId, ownUsageId)) }
+  if (available.totalMilli < amountMilli && !input.allowPartialOnExhaustion) {
+    if (totalWallet >= amountMilli) {
       throw new DataAccessError(409, 'CREDITS_RESERVED', '可用额度暂被进行中或待核调用预留，请等待结算或预留释放。')
     }
-    throw new DataAccessError(402, 'CREDITS_EXHAUSTED', '今日额度已用尽，可邀请好友获得额外额度。')
+    throw new DataAccessError(402, 'CREDITS_EXHAUSTED', '本期额度已用尽，可邀请好友获得额外额度。')
   }
-  const actualCharge = Math.min(totalRemaining, amountMilli)
-  const dailyCharge = Math.min(dailyRemaining, actualCharge)
-  const bonusCharge = actualCharge - dailyCharge
+  const { actualCharge, dailyCharge, bonusCharge, packCharge } =
+    splitWalletCharge(amountMilli, available.totalMilli, dailyRemaining, account.bonusBalanceMilli)
   let updated = await tx.creditAccount.update({
     where: { userId: input.userId },
     data: {
-      dailyUsedMilli: { increment: dailyCharge },
+      ...(!formal && !membership ? { dailyUsedMilli: { increment: dailyCharge } } : {}),
       bonusBalanceMilli: { decrement: bonusCharge },
+      ...(packCharge > 0 ? { packBalanceMilli: { decrement: packCharge } } : {}),
+    },
+  })
+  const membershipRequestStartedAt = bookedWallet?.admittedAt ?? now
+  const pendingMembershipActivation = !!(membership && membership.plan !== 'free' && !membership.cycleStartedAt
+    && dailyCharge > 0 && input.deferMembershipActivation)
+  if (membership && dailyCharge > 0) await tx.membershipWindow.update({
+    where: { id: membership.id },
+    data: {
+      usedMilli: { increment: dailyCharge },
+      ...(!membership.cycleStartedAt && membership.plan !== 'free' && !pendingMembershipActivation
+        ? activateMembershipCycle(membershipRequestStartedAt) : {}),
     },
   })
   const ledgerEntry = await tx.creditLedgerEntry.create({
@@ -942,6 +1058,7 @@ export async function consumeCreditsInTransaction(tx: Prisma.TransactionClient, 
       deltaMilli: -actualCharge,
       dailyDeltaMilli: -dailyCharge,
       bonusDeltaMilli: -bonusCharge,
+      ...(packCharge > 0 ? { packDeltaMilli: -packCharge } : {}),
       kind: input.kind,
       sourceType: input.sourceType,
       referenceId: input.referenceId ?? null,
@@ -950,18 +1067,17 @@ export async function consumeCreditsInTransaction(tx: Prisma.TransactionClient, 
       multiplierBps: input.multiplierBps ?? 10000,
       requestTokens: input.requestTokens ?? null,
       responseTokens: input.responseTokens ?? null,
-      metadata: request.metadata,
+      metadata: membership ? { ...request.metadata, membershipWindowId: membership.id,
+        ...(pendingMembershipActivation ? { membershipStartOnConfirmation: membershipRequestStartedAt.toISOString() } : {}) } : request.metadata,
     },
   })
   await recordGoalFixedCharge(tx, ledgerEntry, goalBinding)
-  if (input.kind === 'usage' && actualCharge > 0) updated = await applyTesterCreditFloor(tx, updated, 'known-charge-settlement')
-  return {
-    chargedMilli: actualCharge,
-    remainingMilli: Math.max(0, updated.dailyAllowanceMilli - updated.dailyUsedMilli) + updated.bonusBalanceMilli,
-    exhausted: amountMilli > 0 && (actualCharge < amountMilli || (
-      Math.max(0, updated.dailyAllowanceMilli - updated.dailyUsedMilli) + updated.bonusBalanceMilli <= 0
-    )),
-  }
+  if (input.kind === 'usage' && actualCharge > 0) updated = await applyWalletTesterFloor(tx, updated, isFormalMembership(setting.formalMembershipAt, now), 'known-charge-settlement')
+  const remainingMilli = isFormalMembership(setting.formalMembershipAt, now)
+    ? await formalPotentialPlanRemaining(tx, updated, now) + updated.bonusBalanceMilli + updated.packBalanceMilli
+    : Math.max(0, updated.dailyAllowanceMilli - updated.dailyUsedMilli) + updated.bonusBalanceMilli
+  return { chargedMilli: actualCharge, remainingMilli, ...(pendingMembershipActivation ? { pendingMembershipActivation } : {}),
+    exhausted: amountMilli > 0 && (remainingMilli <= 0 || (!isFormalMembership(setting.formalMembershipAt, now) && actualCharge < amountMilli)) }
 }
 
 export async function consumeCredits(input: ConsumeCreditInput): Promise<CreditChargeResult> {
@@ -1134,19 +1250,26 @@ export async function refundCreditCharge(userId: string, originalIdempotencyKey:
         if (!original || original.deltaMilli >= 0) return
         const { account, setting } = await ensureAccountWithDb(tx, userId)
         const dailyRefund = Math.max(0, -original.dailyDeltaMilli)
-        const originalBelongsToCurrentWindow = original.createdAt >= account.periodStartedAt
+        const originalWindowId = original.metadata && typeof original.metadata === 'object' && !Array.isArray(original.metadata)
+          && typeof original.metadata.membershipWindowId === 'string' ? original.metadata.membershipWindowId : null
+        const formalWindow = originalWindowId ? await tx.membershipWindow.findFirstOrThrow({ where: { id: originalWindowId, userId } }) : null
+        const originalBelongsToCurrentWindow = !formalWindow && !isFormalMembership(setting.formalMembershipAt) && original.createdAt >= account.periodStartedAt
           && (!setting.publicBetaEnabled || original.createdAt < account.periodEndsAt)
         // Old-window refunds go to bonus; never decrement an already-reset daily counter.
-        const currentWindowDailyRefund = originalBelongsToCurrentWindow
-          ? Math.min(account.dailyUsedMilli, dailyRefund)
-          : 0
+        const currentWindowDailyRefund = formalWindow ? Math.min(formalWindow.usedMilli, dailyRefund)
+          : originalBelongsToCurrentWindow ? Math.min(account.dailyUsedMilli, dailyRefund) : 0
+        if (formalWindow && currentWindowDailyRefund > 0) await tx.membershipWindow.update({
+          where: { id: formalWindow.id }, data: { usedMilli: { decrement: currentWindowDailyRefund } },
+        })
+        const packRefund = Math.max(0, -original.packDeltaMilli)
         const bonusRefund = Math.max(0, -original.bonusDeltaMilli) + (dailyRefund - currentWindowDailyRefund)
         validateBillingInput(() => assertCreditInteger(account.bonusBalanceMilli + bonusRefund))
         await tx.creditAccount.update({
           where: { userId },
           data: {
-            dailyUsedMilli: { decrement: currentWindowDailyRefund },
+            ...(!formalWindow ? { dailyUsedMilli: { decrement: currentWindowDailyRefund } } : {}),
             bonusBalanceMilli: { increment: bonusRefund },
+            ...(packRefund > 0 ? { packBalanceMilli: { increment: packRefund } } : {}),
           },
         })
         await tx.creditLedgerEntry.create({
@@ -1155,11 +1278,12 @@ export async function refundCreditCharge(userId: string, originalIdempotencyKey:
             deltaMilli: -original.deltaMilli,
             dailyDeltaMilli: currentWindowDailyRefund,
             bonusDeltaMilli: bonusRefund,
+            ...(packRefund > 0 ? { packDeltaMilli: packRefund } : {}),
             kind: 'refund', sourceType: original.sourceType,
             referenceId: original.referenceId, idempotencyKey: refundKey,
             modelTier: original.modelTier, multiplierBps: original.multiplierBps,
             requestTokens: original.requestTokens, responseTokens: original.responseTokens,
-            metadata: { ...(readLedgerPriceMetadata(original.metadata) ?? {}), reason, originalEntryId: original.id },
+            metadata: { ...(readLedgerPriceMetadata(original.metadata) ?? {}), ...(formalWindow ? { membershipWindowId: formalWindow.id } : {}), reason, originalEntryId: original.id },
           },
         })
         await tx.creditRefundIntent.updateMany({ where: { originalEntryId: original.id, settledAt: null }, data: { settledAt: new Date() } })
@@ -1250,7 +1374,8 @@ export async function consumeTokenCredits(input: {
     }
     if (frozen?.activity) metadata = { ...(metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {}), activity: frozen.activity }
     const charged = await consumeCreditsInTransaction(tx, { ...request, amountMilli, requestTokens: billedInput, responseTokens: billedOutput,
-      multiplierBps: frozen?.multiplierBps ?? multiplierBps, metadata })
+      multiplierBps: frozen?.multiplierBps ?? multiplierBps, metadata },
+      { windowId: usage.membershipWindowId, admittedAt: usage.membershipBookedAt ?? usage.createdAt })
     // CR03: ledger, wallet and displayed charge commit together. The previously
     // saved usage observation survives rollback and keeps its stable retry key.
     await tx.aiUsageLog.update({ where: { id: usage.id }, data: { creditChargeMilli: charged.chargedMilli, billingStatus: 'settled', billingRetryAt: null, reservedCreditMilli: 0, reservationExpiresAt: null } })

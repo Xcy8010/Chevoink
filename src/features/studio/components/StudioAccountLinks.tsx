@@ -1,9 +1,9 @@
-import { useId, useRef, useState, type MouseEvent } from 'react'
+import { useId, useRef, useState } from 'react'
 import { BookOpen, ChevronRight, CircleHelp, ExternalLink, Gift, IdCard, LifeBuoy, LogOut } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { requestJson } from '@/app/api-client'
 import { useShellStore } from '@/store/useShellStore'
-import { isNativeApp, openExternalUrl } from '@/lib/native-app'
+import AccountExternalLink from '@/features/account/AccountExternalLink'
 import './studio-account-links.css'
 
 const helpLinks = [
@@ -21,11 +21,7 @@ export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) 
   const links = useRef<HTMLDivElement>(null)
   const id = useId()
 
-  function follow(event: MouseEvent<HTMLAnchorElement>) {
-    if (isNativeApp()) {
-      event.preventDefault()
-      openExternalUrl(event.currentTarget.href)
-    }
+  function follow() {
     setExpanded(false)
     onOpen?.()
   }
@@ -46,9 +42,9 @@ export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) 
   }
 
   return <div className="studio-account-links" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false) }}>
-    <a href="/account/profile" target="_blank" rel="noopener noreferrer" onClick={follow}>
+    <AccountExternalLink href="/account/profile" onClick={follow}>
       <IdCard />创作账号<ExternalLink />
-    </a>
+    </AccountExternalLink>
     <div className="studio-help-group"
       onPointerEnter={e => { if (e.pointerType === 'mouse') setExpanded(true) }}
       onPointerLeave={e => { if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement)) setExpanded(false) }}
@@ -70,9 +66,9 @@ export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) 
         }}><LifeBuoy />帮助<ChevronRight /></button>
       <div ref={links} id={id} hidden={!expanded} className="studio-help-panel">
         <div className="studio-help-items">
-          {helpLinks.map(({ href, label, Icon }) => <a key={href} href={href} target="_blank" rel="noopener noreferrer" onClick={follow}>
+          {helpLinks.map(({ href, label, Icon }) => <AccountExternalLink key={href} href={href} onClick={follow}>
             <Icon />{label}<ExternalLink />
-          </a>)}
+          </AccountExternalLink>)}
         </div>
       </div>
     </div>

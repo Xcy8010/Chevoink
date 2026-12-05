@@ -1,38 +1,34 @@
+import { openSitePage } from '@/lib/site-tab'
 import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../../../shared/contracts/agent-window-configuration.js'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   BookOpenText,
   Bot,
-  CalendarDays,
   ChevronRight,
   Gauge,
   Gift,
   LoaderCircle,
   Pencil,
-  RefreshCcw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react'
-import { createPortal } from 'react-dom'
 
 import { ApiClientError, requestJson } from '@/app/api-client'
 import { useAgentWindowConfiguration } from '../agent/useAgentWindowConfiguration'
 import Button from '@/components/ui/Button'
 import { useToast } from '@/components/ui/toast-context'
 import { CustomModelSettingsContent } from '@/features/account/CustomModelSettingsDialog'
-import { fetchCreditActivity, fetchReferral } from '@/features/account/credits-api'
-import { formatCreditAmount } from '@/features/account/credit-format'
+import { fetchReferral } from '@/features/account/credits-api'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import Avatar from '@/features/community/components/Avatar'
 import { isNativeApp } from '@/lib/native-app'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
-import { cn } from '@/lib/utils'
 import { useShellStore } from '@/store/useShellStore'
 import { themeOptions, normalizeTheme } from '@/types/app'
-import type { CreditActivityDay, Novel, UpdateMyProfileRequest, User } from '../../../../shared/contracts/index.js'
+import type { Novel, UpdateMyProfileRequest, User } from '../../../../shared/contracts/index.js'
 import type {
   StudioBodyFont,
   StudioContentWidth,
@@ -46,6 +42,9 @@ import VoicePackSettings from './VoicePackSettings'
 import ModelAssignmentsSettings from './ModelAssignmentsSettings'
 import PersonalizationSettings from './PersonalizationSettings'
 import StudioUsageSettings from './StudioUsageSettings'
+import StudioProfileAnalytics from './StudioProfileAnalytics'
+import { membershipQuota } from '@/features/account/membership-usage'
+import { useStudioCredits } from '../hooks/useStudioCredits'
 import type { StudioSettingsProps as Props } from './StudioSettingsDialog'
 
 const FREEDOM_OPTIONS = [
@@ -147,7 +146,7 @@ function GeneralPanel(props: Props) {
       </SettingsGroup>
 
       <SettingsGroup title="账户与数据">
-        <button type="button" onClick={() => window.open('/settings', '_blank', 'noopener,noreferrer')} className="studio-settings-row studio-settings-row-link spacious">
+        <button type="button" onClick={() => openSitePage('/settings')} className="studio-settings-row studio-settings-row-link spacious">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium">账户安全与隐私</span>
@@ -169,144 +168,6 @@ function GeneralPanel(props: Props) {
   )
 }
 
-const ACTIVITY_DAY_MS = 24 * 60 * 60 * 1000
-
-function shiftActivityDate(dateKey: string, days: number): string {
-  return new Date(new Date(`${dateKey}T00:00:00.000Z`).getTime() + days * ACTIVITY_DAY_MS).toISOString().slice(0, 10)
-}
-
-function formatCompactCount(value: number): string {
-  return new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-}
-
-function CreditsActivityHeatmap({
-  activity,
-  startedAt,
-  endsAt,
-}: {
-  activity: CreditActivityDay[]
-  startedAt: string
-  endsAt: string
-}) {
-  const scrollerRef = useRef<HTMLDivElement>(null)
-  const [tooltip, setTooltip] = useState<{
-    day: CreditActivityDay
-    left: number
-    top: number
-    placement: 'top' | 'bottom'
-  } | null>(null)
-  const { cells, columnCount, labels, maxSpent } = useMemo(() => {
-    const activityByDate = new Map(activity.map((day) => [day.date, day]))
-    const days: CreditActivityDay[] = []
-    for (let date = startedAt, guard = 0; date <= endsAt && guard < 370; date = shiftActivityDate(date, 1), guard += 1) {
-      days.push(activityByDate.get(date) ?? { date, creditsSpent: 0, eventCount: 0 })
-    }
-    const leading = new Date(`${startedAt}T00:00:00.000Z`).getUTCDay()
-    const allCells: Array<CreditActivityDay | null> = [...Array.from({ length: leading }, () => null), ...days]
-    const months: Array<{ label: string; column: number }> = []
-    let previousMonth = ''
-    days.forEach((day, index) => {
-      const month = day.date.slice(0, 7)
-      if (month === previousMonth) return
-      previousMonth = month
-      months.push({
-        label: new Intl.DateTimeFormat('zh-CN', { month: 'short', timeZone: 'UTC' }).format(new Date(`${day.date}T00:00:00.000Z`)),
-        column: Math.floor((leading + index) / 7),
-      })
-    })
-    return {
-      cells: allCells,
-      columnCount: Math.ceil(allCells.length / 7),
-      labels: months,
-      maxSpent: Math.max(0, ...activity.map((day) => day.creditsSpent)),
-    }
-  }, [activity, endsAt, startedAt])
-
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current
-    if (scroller && window.matchMedia('(max-width: 639px)').matches) {
-      scroller.scrollLeft = scroller.scrollWidth
-    }
-  }, [cells.length])
-
-  useEffect(() => {
-    if (!tooltip) return
-    const hideTooltip = () => setTooltip(null)
-    window.addEventListener('resize', hideTooltip)
-    window.addEventListener('scroll', hideTooltip, true)
-    return () => {
-      window.removeEventListener('resize', hideTooltip)
-      window.removeEventListener('scroll', hideTooltip, true)
-    }
-  }, [tooltip])
-
-  const showTooltip = (day: CreditActivityDay, target: HTMLElement) => {
-    const rect = target.getBoundingClientRect()
-    const halfWidth = Math.min(112, Math.max(0, (window.innerWidth - 24) / 2))
-    setTooltip({
-      day,
-      left: Math.min(window.innerWidth - halfWidth - 12, Math.max(halfWidth + 12, rect.left + rect.width / 2)),
-      top: rect.top >= 92 ? rect.top - 8 : rect.bottom + 8,
-      placement: rect.top >= 92 ? 'top' : 'bottom',
-    })
-  }
-
-  const levelClass = (spent: number) => {
-    if (spent <= 0 || maxSpent <= 0) return 'bg-[#eceeed] dark:bg-white/[.06]'
-    const ratio = spent / maxSpent
-    if (ratio <= 0.15) return 'bg-[#d5e3de] dark:bg-[#24463a]'
-    if (ratio <= 0.4) return 'bg-[#a9c8bd] dark:bg-[#356451]'
-    if (ratio <= 0.7) return 'bg-[#719f8e] dark:bg-[#4c806c]'
-    return 'bg-[#386c59] dark:bg-[#72a590]'
-  }
-
-  const width = columnCount * 13 - 3
-  return (
-    <>
-      <div ref={scrollerRef} className="overflow-x-auto pb-1" role="group" aria-label={`过去一年共有 ${activity.length} 个 Credits 使用日`}>
-        <div className="min-w-[685px]" style={{ width }}>
-          <div className="grid w-max grid-flow-col grid-rows-7 gap-[3px]">
-            {cells.map((day, index) => day ? (
-              <button
-                type="button"
-                key={day.date}
-                tabIndex={day.creditsSpent > 0 ? 0 : -1}
-                aria-label={`${day.date}，消耗 ${formatCreditAmount(day.creditsSpent)} Credits，${day.eventCount} 次计费`}
-                data-activity-date={day.date}
-                onMouseEnter={(event) => showTooltip(day, event.currentTarget)}
-                onMouseLeave={() => setTooltip(null)}
-                onFocus={(event) => showTooltip(day, event.currentTarget)}
-                onBlur={() => setTooltip(null)}
-                className={cn(
-                  'h-2.5 w-2.5 rounded-[2px] outline-none ring-offset-1 ring-offset-white focus-visible:ring-2 focus-visible:ring-[#71857c] dark:ring-offset-[#111318]',
-                  levelClass(day.creditsSpent),
-                )}
-              />
-            ) : <span key={`empty-${index}`} aria-hidden className="h-2.5 w-2.5" />)}
-          </div>
-          <div className="relative mt-2 h-4 text-[10px] text-[var(--text-tertiary)]">
-            {labels.map((month) => <span key={`${month.label}-${month.column}`} className="absolute whitespace-nowrap" style={{ left: month.column * 13 }}>{month.label}</span>)}
-          </div>
-        </div>
-      </div>
-      {tooltip ? createPortal(
-        <div
-          role="tooltip"
-          data-credits-activity-tooltip
-          className={cn(
-            'pointer-events-none fixed z-[220] w-max max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-[10px] border border-white/10 bg-[#171a1f] px-3 py-2 text-left text-white shadow-[0_10px_30px_rgba(15,23,42,.22)]',
-            tooltip.placement === 'top' && '-translate-y-full',
-          )}
-          style={{ left: tooltip.left, top: tooltip.top }}
-        >
-          <p className="text-[11px] font-medium">{new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${tooltip.day.date}T00:00:00.000Z`))}</p>
-          <p className="mt-1 text-[10px] text-white/70">消耗 {formatCreditAmount(tooltip.day.creditsSpent)} Credits · {tooltip.day.eventCount} 次计费</p>
-        </div>
-        , document.body) : null}
-    </>
-  )
-}
-
 function ProfilePanel({ onOpenUsage }: { onOpenUsage: () => void }) {
   const toast = useToast()
   const sessionUser = useShellStore((state) => state.sessionUser)
@@ -319,12 +180,7 @@ function ProfilePanel({ onOpenUsage }: { onOpenUsage: () => void }) {
   const [editing, setEditing] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const activityQuery = useQuery({
-    queryKey: ['credits', 'activity'],
-    queryFn: fetchCreditActivity,
-    staleTime: 20_000,
-    enabled: Boolean(sessionUser),
-  })
+  const { data: account } = useStudioCredits()
   const referralQuery = useQuery({
     queryKey: ['credits', 'referral'],
     queryFn: fetchReferral,
@@ -363,9 +219,6 @@ function ProfilePanel({ onOpenUsage }: { onOpenUsage: () => void }) {
     return <p className="border-y border-[var(--border-subtle)] py-10 text-center text-sm text-[var(--text-tertiary)]">登录后可以维护作者资料。</p>
   }
 
-  const activity = activityQuery.data
-  const stats = activity?.stats
-  const account = activity?.account
   const copyInviteLink = async () => {
     if (!referralQuery.data?.inviteUrl || !navigator.clipboard) return
     try {
@@ -389,18 +242,14 @@ function ProfilePanel({ onOpenUsage }: { onOpenUsage: () => void }) {
         <Avatar name={sessionUser.nickname} src={sessionUser.avatarUrl} size="lg" className="mx-auto h-20 w-20" />
         <h2 className="mt-4 text-xl font-semibold tracking-[-.02em]">{sessionUser.nickname}</h2>
         <p className="mt-1 text-xs text-[var(--text-tertiary)]">{sessionUser.email || sessionUser.phone || 'Chevoink 创作者'}</p>
-        <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11px] text-[var(--text-secondary)]">
-          {account?.planLabel ?? '—'}
-          <span aria-hidden className="h-3 w-px bg-[var(--border-strong)]" />
-          剩余 {account ? formatCreditAmount(account.totalRemaining) : '—'} Credits
-        </p>
+        {account && <p className="mt-2 text-xs text-[var(--text-secondary)]">{membershipQuota(account).planLabel}</p>}
       </div>
 
       {editing ? (
         <section className="studio-settings-card mb-8 py-5">
           <div className="flex items-start justify-between gap-4">
             <div><h3 className="text-sm font-semibold">公开资料</h3><p className="mt-1 text-xs text-[var(--text-tertiary)]">昵称与简介会用于个人主页及作品作者信息。</p></div>
-            <button type="button" onClick={() => window.open('/settings', '_blank', 'noopener,noreferrer')} className="h-8 shrink-0 rounded-[8px] border border-[var(--border-subtle)] px-2.5 text-xs hover:bg-[var(--surface-muted)]">更换头像</button>
+            <button type="button" onClick={() => openSitePage('/settings')} className="h-8 shrink-0 rounded-[8px] border border-[var(--border-subtle)] px-2.5 text-xs hover:bg-[var(--surface-muted)]">更换头像</button>
           </div>
           <form onSubmit={saveProfile} className="mt-5 space-y-4">
             <label className="block text-xs font-medium text-[var(--text-secondary)]">昵称<input value={nickname} maxLength={30} onChange={(event) => setNickname(event.target.value)} className="mt-2 h-10 w-full rounded-[9px] border border-[var(--border-strong)] bg-transparent px-3 text-sm text-[var(--text-primary)] outline-none focus:ring-2 focus:ring-[var(--focus-ring)]" /></label>
@@ -410,54 +259,7 @@ function ProfilePanel({ onOpenUsage }: { onOpenUsage: () => void }) {
         </section>
       ) : null}
 
-      {activityQuery.isLoading ? (
-        <div className="studio-pending space-y-8" aria-label="正在加载 Credits 活动">
-          <div className="grid grid-cols-5 overflow-hidden rounded-[14px] border border-[var(--border-subtle)]">{Array.from({ length: 5 }, (_, index) => <div key={index} className="border-l border-[var(--border-subtle)] px-3 py-5 first:border-l-0"><span className="skeleton-shimmer mx-auto block h-5 w-16 rounded" /><span className="skeleton-shimmer mx-auto mt-2 block h-3 w-20 rounded" /></div>)}</div>
-          <div className="skeleton-shimmer h-44 rounded-[14px]" />
-        </div>
-      ) : activityQuery.isError || !stats ? (
-        <div className="flex min-h-56 flex-col items-center justify-center rounded-[14px] border border-[var(--border-subtle)] px-6 text-center">
-          <p className="text-sm text-[var(--text-secondary)]">暂时无法读取 Credits 活动。</p>
-          <Button size="sm" className="mt-4" onClick={() => void activityQuery.refetch()}><RefreshCcw className="h-3.5 w-3.5" />重新加载</Button>
-        </div>
-      ) : (
-        <>
-          <div className="studio-settings-card studio-settings-table">
-            <dl className="grid min-w-[680px] grid-cols-5 divide-x divide-[var(--border-subtle)]">
-              {[
-                ['累计消耗', formatCreditAmount(stats.cumulativeSpent), 'Credits'],
-                ['峰值日消耗', formatCreditAmount(stats.peakDailySpent), 'Credits'],
-                ['累计 Token', formatCompactCount(stats.totalTokens), '输入与输出'],
-                ['当前连续', `${stats.currentStreakDays} 天`, '今日或昨日仍活跃'],
-                ['最长连续', `${stats.longestStreakDays} 天`, 'Credits 使用记录'],
-              ].map(([label, value, note]) => (
-                <div key={label} className="px-3 py-4 text-center sm:py-5"><dt className="text-base font-semibold tabular-nums sm:text-lg">{value}</dt><dd className="mt-1 text-[11px] font-medium text-[var(--text-secondary)]">{label}</dd><p className="mt-0.5 text-[9px] text-[var(--text-tertiary)]">{note}</p></div>
-              ))}
-            </dl>
-          </div>
-
-          <section className="studio-settings-card mt-8 py-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><h3 className="flex items-center gap-2 text-sm font-semibold"><CalendarDays className="h-4 w-4 text-[var(--text-secondary)]" />Credits 活动</h3><p className="mt-1 text-[11px] text-[var(--text-tertiary)]">按 UTC+8 汇总过去一年真实计费记录；颜色越深，消耗越高。</p></div>
-              <p className="text-[10px] text-[var(--text-tertiary)]">{stats.ledgerStartedAt ? `统计自 ${stats.ledgerStartedAt}` : '尚无 Credits 消耗'}</p>
-            </div>
-            <div className="mt-5"><CreditsActivityHeatmap activity={stats.activity} startedAt={stats.activityStartedAt} endsAt={stats.activityEndsAt} /></div>
-            <div className="mt-2 flex items-center justify-end gap-1.5 text-[10px] text-[var(--text-tertiary)]"><span>少</span>{['bg-[#eceeed] dark:bg-white/[.06]', 'bg-[#d5e3de] dark:bg-[#24463a]', 'bg-[#a9c8bd] dark:bg-[#356451]', 'bg-[#719f8e] dark:bg-[#4c806c]', 'bg-[#386c59] dark:bg-[#72a590]'].map((color) => <span key={color} className={cn('h-2.5 w-2.5 rounded-[2px]', color)} />)}<span>多</span></div>
-          </section>
-
-          <div className="mt-8 grid gap-8 md:grid-cols-2">
-            <section><h3 className="text-sm font-semibold">活动洞察</h3><dl className="mt-3 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">{[
-              ['模型调用', stats.totalModelCalls.toLocaleString('zh-CN')],
-              ['Agent 任务', stats.agentRuns.toLocaleString('zh-CN')],
-              ['Credits 活跃天', `${stats.activeDays.toLocaleString('zh-CN')} 天`],
-              ['累计获得', `+${formatCreditAmount(stats.cumulativeEarned)} Credits`],
-              ['缓存命中率', stats.cacheHitRate === null ? '—' : `${stats.cacheHitRate}%`],
-              ['作品数量', sessionUser.novelCount.toLocaleString('zh-CN')],
-            ].map(([label, value]) => <div key={label} className="flex items-center justify-between gap-4 py-2.5 text-xs"><dt className="text-[var(--text-secondary)]">{label}</dt><dd className="font-medium tabular-nums">{value}</dd></div>)}</dl></section>
-            <section><h3 className="text-sm font-semibold">常用模型</h3><div className="mt-3 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">{stats.modelUsage.length > 0 ? stats.modelUsage.map((model) => <div key={model.label} className="py-2.5"><div className="flex items-center justify-between gap-4 text-xs"><span className="min-w-0 truncate font-medium">{model.label}</span><span className="shrink-0 text-[var(--text-secondary)]">{model.calls.toLocaleString('zh-CN')} 次</span></div><div className="mt-1.5 flex items-center justify-between gap-4 text-[10px] text-[var(--text-tertiary)]"><span>{formatCompactCount(model.tokens)} Token</span><span>{formatCreditAmount(model.creditsSpent)} Credits</span></div></div>) : <p className="py-8 text-center text-xs text-[var(--text-tertiary)]">尚无模型调用记录</p>}</div></section>
-          </div>
-        </>
-      )}
+      <StudioProfileAnalytics userId={sessionUser.id} novelCount={sessionUser.novelCount} />
       <InviteCreditsDialog open={inviteOpen} referral={referralQuery.data ?? null} copied={copied} onCopy={() => void copyInviteLink()} onClose={() => { setInviteOpen(false); setCopied(false) }} />
     </div>
   )

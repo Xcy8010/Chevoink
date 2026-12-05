@@ -83,6 +83,28 @@ it('selects only the visible search result for the existing batch pause operatio
     captchaId: 'synthetic-captcha', captchaAnswer: 'abcd', confirmation: 'PAUSE_SELECTED' }))
 })
 
+it.each([
+  ['常规重置', 'RESET_USER', 'regular'],
+  ['Limited reset', 'LIMITED_RESET_USER', 'limited'],
+] as const)('binds the formal %s confirmation to its intended user and mode', async (label, word, mode) => {
+  mocks.credits.mockResolvedValue({
+    summary: { ...summary, publicBetaEnabled: false, formalMembershipEnabled: true },
+    pagination: { page: 1, pageSize: 20, total: 2, hasMore: false },
+    users: [
+      { ...first, planLabel: 'Free', membership: { plan: 'free' } },
+      { ...target, planLabel: 'Plus', membership: { plan: 'plus' } },
+    ],
+  })
+  mount()
+  const free = await screen.findByRole('link', { name: '首页作者' })
+  expect(within(free.closest('tr')!).queryByRole('button', { name: 'Limited reset' })).toBeNull()
+  const plus = await screen.findByRole('link', { name: '目标作者' })
+  fireEvent.click(within(plus.closest('tr')!).getByRole('button', { name: label, exact: true }))
+  expect(mocks.reset).not.toHaveBeenCalled()
+  await confirm(word)
+  await waitFor(() => expect(mocks.reset).toHaveBeenCalledWith('outside-user-id', expect.objectContaining({ confirmation: word, mode })))
+})
+
 it('bounds account rendering to the current page and clears selection when changing pages', async () => {
   const accounts = Array.from({ length: 41 }, (_, index) => row(`account-${index}`, `分页作者${index}`))
   mocks.credits.mockImplementation(async (_search: string | undefined, {page,pageSize}: {page:number;pageSize:number}) => ({summary,pagination:{page,pageSize,total:accounts.length,hasMore:page*pageSize<accounts.length},users:accounts.slice((page-1)*pageSize,page*pageSize)}))

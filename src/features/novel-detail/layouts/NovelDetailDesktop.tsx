@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -85,10 +86,10 @@ export default function NovelDetailDesktop({ state }: NovelDetailDesktopProps) {
                     to={`/author/${authorId}`}
                     className="text-sm font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--color-brand)]"
                   >
-                    {authorName}
+                    <PlanName name={authorName} plan={detail.novel.author?.publicPlan} />
                   </Link>
                 ) : (
-                  <span className="text-sm font-medium text-[var(--text-secondary)]">{authorName}</span>
+                  <span className="text-sm font-medium text-[var(--text-secondary)]"><PlanName name={authorName} plan={detail.novel.author?.publicPlan} /></span>
                 )}
                 <span aria-hidden>·</span>
                 <span>{detail.novel.categoryName}</span>
@@ -150,7 +151,7 @@ export default function NovelDetailDesktop({ state }: NovelDetailDesktopProps) {
           <div className="flex items-center gap-3">
             <Avatar name={authorName} src={author.avatarUrl ?? null} size="md" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{authorName}</p>
+              <p className="truncate text-sm font-semibold text-[var(--text-primary)]"><PlanName name={authorName} plan={detail.novel.author?.publicPlan} /></p>
               <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">
                 {numberFormatter.format(author.followerCount)} 关注 · {author.novelCount} 部作品
               </p>

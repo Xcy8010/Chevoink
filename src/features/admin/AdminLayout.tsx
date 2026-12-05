@@ -2,7 +2,7 @@ import { normalizeTheme, themeOptions } from '@/types/app'
 import { Suspense, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { AdminLoading, AdminRouteLoading } from './AdminLoading'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LayoutDashboard, Menu, Search, Users, Workflow, Mail, Pin, X, FileText, MessageSquare, CreditCard, Activity, Settings, Shield, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LayoutDashboard, Menu, Search, Users, Workflow, Mail, Pin, ReceiptText, X, FileText, MessageSquare, CreditCard, Activity, Settings, Shield, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import AnnouncementBell from '@/features/site-content/AnnouncementBell'
 import TextInput from './components/AdminTextInput'
@@ -15,6 +15,7 @@ import { adminLogout } from './api'
 import { useAdminSession } from './admin-shared'
 import { adminNavigation, adminCurrentPage, searchAdminPages } from './admin-navigation'
 import './admin-workspace.css'
+import './admin-fields.css'
 import { useAdminDialog } from './admin-dialog'
 import { clearAdminModelHistoryDrafts } from './components/AdminModelDraftRecovery'
 
@@ -22,10 +23,21 @@ let draftSessionOwner: string | null = null
 const scrollPositions = new Map<string, number>()
 const pageIcons: Record<string, typeof Users> = { '/admin/content': FileText, '/admin/site-settings': Settings, '/admin/app-releases': Workflow, '/admin/users': Users, '/admin/credits': CreditCard, '/admin/novels': BookOpen, '/admin/posts': MessageSquare, '/admin/comments': MessageSquare, '/admin/feedback': MessageSquare, '/admin/email': Mail, '/admin/messages': MessageSquare, '/admin/creation-records': Activity, '/admin/evals': Activity, '/admin/craft': FileText, '/admin/models': Workflow, '/admin/tokens': Activity, '/admin/settings': Settings, '/admin/logs': Shield }
 pageIcons['/admin/governance'] = Shield
+pageIcons['/admin/orders'] = ReceiptText
+
+// Keep each destination searchable and preserve direct links to existing pages.
+const relatedPages = [
+  { name: '社区管理', paths: ['/admin/posts', '/admin/comments'], tabs: [] },
+  { name: '模型与用量', paths: ['/admin/models', '/admin/tokens'], tabs: ['模型配置', '用量与运行'] },
+  { name: '站点与公告', paths: ['/admin/content', '/admin/site-settings'], tabs: ['公告与帮助政策', '站点设置'] },
+]
+function cluster(path: string) {
+  return relatedPages.find(group => group.paths.includes(path))
+}
 const mobileItems = [
   { to: '/admin', label: '总览', icon: LayoutDashboard },
   { to: '/admin/users', label: '用户', icon: Users },
-  { to: '/admin/novels', label: '内容', icon: BookOpen },
+  { to: '/admin/orders', label: '订单', icon: ReceiptText },
   { to: '/admin/models', label: '模型', icon: Workflow },
 ]
 export default function AdminLayout({ children }: { children?: ReactNode }) {
@@ -52,7 +64,9 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
     }
   }, [admin, denied, isLoading])
   const currentPage = adminCurrentPage(location.pathname)
-  const currentGroup = adminNavigation.find(group => group.items.some(item => item.to === currentPage.to))?.label
+  const related = cluster(currentPage.to)
+  const sectionPath = related?.paths[0] ?? currentPage.to
+  const currentGroup = adminNavigation.find(group => group.items.some(item => item.to === sectionPath))?.label
   const [expanded, setExpanded] = useState<string[]>(currentGroup ? [currentGroup] : [])
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -105,38 +119,72 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
     catch { toast.error('暂时无法确认退出登录，请稍后重试。') }
     finally { setIsLoggingOut(false) }
   }
+  function pageLink(to: string, label: string) {
+    const Icon = pageIcons[to] ?? LayoutDashboard
+    const active = sectionPath === to
+    return <Link key={to} to={active ? currentPage.to : to} aria-current={active ? 'page' : undefined}
+      className={cn('admin-nav-link', active && 'active')} onClick={() => setMoreOpen(false)}>
+      <Icon size={17} aria-hidden />{cluster(to)?.name ?? label}
+    </Link>
+  }
   const navigation = (mobile = false) => <>
-    <NavLink to="/admin" end className="admin-nav-link" onClick={() => setMoreOpen(false)}><LayoutDashboard size={17} /><span>总览</span></NavLink>
-    {pinned ? <NavLink to="/admin/models" className="admin-nav-link" onClick={() => setMoreOpen(false)}><Workflow size={17} />模型中心 <span className="ml-auto text-xs text-[var(--text-secondary)]">常用</span></NavLink> : null}
-    <button type="button" className="flex min-h-11 w-full items-center gap-2 px-3 text-xs text-[var(--text-tertiary)]" onClick={() => { setPinned(!pinned); localStorage.setItem('chevoink-admin-model-pin', String(!pinned)) }}><Pin size={13} />{pinned ? '取消固定模型中心' : '固定模型中心'}</button>
-    {adminNavigation.map(group => <section key={group.label} className="mt-3">
-      <button type="button" className="admin-nav-group" aria-expanded={mobile || expanded.includes(group.label)} onClick={() => setExpanded(value => value.includes(group.label) ? value.filter(label => label !== group.label) : [...value, group.label])}>
-        {group.label}<ChevronDown size={14} className={expanded.includes(group.label) || mobile ? '' : '-rotate-90'} />
-      </button>
-      {mobile || expanded.includes(group.label) ? <div className="space-y-1">{group.items.map(item => { const Icon = pageIcons[item.to]; return <NavLink key={item.to} to={item.to} className="admin-nav-link" onClick={() => setMoreOpen(false)}><Icon size={17} />{item.label}</NavLink> })}</div> : null}
-    </section>)}
+    <div className="admin-nav-items">
+      {pageLink('/admin', '总览')}
+      {pageLink('/admin/users', '用户管理')}
+      {pageLink('/admin/orders', '订单管理')}
+      {pinned && pageLink('/admin/models', '模型中心')}
+    </div>
+    {adminNavigation.map(group => {
+      const items = group.items.filter(({to}) => to !== '/admin/users' && to !== '/admin/orders' && !(pinned && to === '/admin/models')
+        && (!cluster(to) || cluster(to)?.paths[0] === to))
+      if (!items.length) return null
+      const open = mobile || expanded.includes(group.label)
+      return <section key={group.label} className="admin-links-group">
+        {mobile ? <h3 className="admin-nav-group">{group.label}</h3> :
+          <button type="button" className="admin-nav-group" aria-expanded={open}
+            onClick={() => setExpanded(value => open ? value.filter(label => label !== group.label) : [...value, group.label])}>
+            {group.label}<ChevronDown size={14} className={open ? '' : '-rotate-90'} />
+          </button>}
+        {open && <div className="admin-nav-items">{items.map(item => pageLink(item.to, item.label))}</div>}
+      </section>
+    })}
   </>
   return <div className="admin-workspace flex h-[100dvh] overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
     <a href="#admin-main" className="admin-skip-link">跳到主要内容</a>
-    <aside style={{ visibility: sidebarCollapsed ? 'hidden' : undefined }} className={cn(sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-[248px]', "admin-sidebar hidden h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--surface-default)] md:flex")}>
-      <Link to="/admin" className="flex min-h-[72px] items-center gap-3 px-6"><img src="/favicon.png" alt="启创墨域 Logo" width={44} height={44} className="h-11 w-11 shrink-0 rounded-md object-contain" /><span><strong className="block text-base">启创墨域</strong><span className="text-xs text-[var(--text-tertiary)]">管理工作台</span></span></Link>
+    <aside style={{ visibility: sidebarCollapsed ? 'hidden' : undefined }} className={cn(sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-[222px]', "admin-sidebar hidden h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--surface-default)] md:flex")}>
+      <Link to="/admin" className="admin-brand"><img src="/favicon.png" alt="" width={32} height={32} />启创墨域</Link>
       <nav aria-label="后台业务导航" className="min-h-0 flex-1 overflow-y-auto px-4 pb-5">{navigation()}</nav>
-      <div className="border-t border-[var(--border-default)] px-6 py-4 text-xs text-[var(--text-tertiary)]">{admin.isSuperAdmin ? '超级管理员' : '管理员'} · 管理控制台</div>
+
     </aside>
     <div className="flex min-w-0 flex-1 flex-col">
-      <header className="relative z-40 flex min-h-[64px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--surface-default)] px-4 py-2 md:px-8">
-        <div className="flex items-center gap-2 text-sm"><button type="button" aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => { localStorage.setItem('chevoink-admin-sidebar-collapsed', String(!value)); return !value })} className="hidden h-11 w-11 items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] md:inline-flex">{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button><span className="hidden text-[var(--text-tertiary)] lg:inline">{currentGroup ?? '工作台'} /</span><span className="font-medium">{currentPage.label}</span></div>
-        <div className="flex items-center gap-2">
-          <div className="relative"><TextInput aria-label="搜索后台页面及操作" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSearch('') }} placeholder="搜索页面与操作" leading={<Search size={16} />} className="w-40 bg-[var(--surface-muted)] sm:w-60" />
-            {search ? <div role="region" aria-label="页面搜索结果" className="absolute right-0 top-full z-50 mt-2 max-h-[65dvh] w-[min(320px,90vw)] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">{searchAdminPages(search).length ? searchAdminPages(search).map(item => <Link key={item.to} to={item.to} onClick={() => setSearch('')} className="flex min-h-11 items-center rounded-lg px-3 text-sm hover:bg-[var(--surface-muted)]">{item.label}</Link>) : <p role="status" className="p-3 text-sm">没有匹配页面</p>}</div> : null}
+      <header className="admin-topbar">
+        <div className="flex items-center gap-2 text-sm"><button type="button" aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => { localStorage.setItem('chevoink-admin-sidebar-collapsed', String(!value)); return !value })} className="hidden h-11 w-11 items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] md:inline-flex">{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button></div>
+        <div className="admin-tools">
+          <div className="admin-page-search" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setSearch('')
+          }}><TextInput aria-label="搜索后台页面及操作" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSearch('') }} placeholder="搜索页面与操作" leading={<Search size={16} />} className="w-full" />
+            {search ? <div role="region" aria-label="页面搜索结果" className="absolute left-0 top-full z-50 mt-2 max-h-[65dvh] w-[min(320px,90vw)] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">{searchAdminPages(search).length ? searchAdminPages(search).map(item => <Link key={item.to} to={item.to} onClick={() => setSearch('')} className="flex min-h-11 items-center rounded-lg px-3 text-sm hover:bg-[var(--surface-muted)]">{item.label}</Link>) : <p role="status" className="p-3 text-sm">没有匹配页面</p>}</div> : null}
           </div>
           <Link to="/admin#attention" className="hidden min-h-11 shrink-0 items-center whitespace-nowrap px-3 text-sm sm:flex">待办</Link>
           <AnnouncementBell placement="admin" viewerId={admin.id} />
-          <details className="relative shrink-0"><summary aria-label="管理员账号菜单" className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 text-sm"><span className="max-w-24 truncate">{admin.nickname || '管理员'}</span><ChevronDown size={14} /></summary><div className="absolute right-0 z-50 mt-2 w-44 rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg"><label className="admin-menu-item">主题<select aria-label="主题模式" value={theme} className="ml-auto bg-transparent" onChange={event => setTheme(normalizeTheme(event.target.value))}>{themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><Link to="/" className="admin-menu-item">返回主站</Link><button type="button" className="admin-menu-item" disabled={isLoggingOut} onClick={() => void logout()}>{isLoggingOut ? '正在退出…' : '退出登录'}</button></div></details>
+          <details className="relative shrink-0" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+          }} onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.currentTarget.open = false
+              event.currentTarget.querySelector('summary')?.focus()
+            }
+          }}><summary aria-label="管理员账号菜单" className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 text-sm"><span className="admin-avatar" aria-hidden>{Array.from(admin.nickname || "管")[0]}</span><span className="hidden max-w-24 truncate sm:block">{admin.nickname || '管理员'}</span><ChevronDown size={14} /></summary><div className="absolute right-0 z-50 mt-2 w-44 rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg"><p className="px-3 py-2 text-xs">{admin.nickname} · {admin.isSuperAdmin ? '超级管理员' : '管理员'}</p>
+            <button className="admin-menu-item gap-2" onClick={() => { setPinned(!pinned); localStorage.setItem('chevoink-admin-model-pin', String(!pinned)) }}><Pin size={14}/>{pinned ? '取消固定模型' : '固定模型'}</button>
+            <label className="admin-menu-item">主题<select aria-label="主题模式" value={theme} className="ml-auto bg-transparent" onChange={event => setTheme(normalizeTheme(event.target.value))}>{themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><Link to="/" className="admin-menu-item">返回主站</Link><button type="button" className="admin-menu-item" disabled={isLoggingOut} onClick={() => void logout()}>{isLoggingOut ? '正在退出…' : '退出登录'}</button></div></details>
         </div>
       </header>
-      <main id="admin-main" ref={mainRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><div ref={contentRef} className="mx-auto w-full max-w-[1680px] px-4 pb-[calc(96px+var(--bottom-bar-inset))] pt-6 md:px-8 md:pb-10 md:pt-8"><Suspense fallback={<AdminRouteLoading/>}>{children ?? <Outlet />}</Suspense></div></main>
-      <nav aria-label="手机后台导航" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[var(--border-default)] bg-[var(--surface-default)] pb-[var(--bottom-bar-inset)] md:hidden">{mobileItems.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/admin'} className={({ isActive }) => cn('flex min-h-16 flex-col items-center justify-center gap-1 text-xs', isActive ? 'font-semibold text-[var(--color-brand)]' : 'text-[var(--text-secondary)]')}><item.icon size={20} />{item.label}</NavLink>)}<button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)} className="flex min-h-16 flex-col items-center justify-center gap-1 text-xs"><Menu size={20} />全部</button></nav>
+      <main id="admin-main" ref={mainRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><div ref={contentRef} className="admin-content">
+        {!!related?.tabs.length && <nav className="admin-related" aria-label={related.name}>
+          {related.paths.map((path, index) => <NavLink key={path} to={path}>{related.tabs[index]}</NavLink>)}
+        </nav>}
+        <Suspense fallback={<AdminRouteLoading/>}>{children ?? <Outlet />}</Suspense></div></main>
+      <nav aria-label="手机后台导航" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[var(--border-default)] bg-[var(--surface-default)] pb-[var(--bottom-bar-inset)] md:hidden">{mobileItems.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/admin'} className={({ isActive }) => cn('flex min-h-16 flex-col items-center justify-center gap-1 text-xs', (isActive || sectionPath === item.to) ? 'font-semibold text-[var(--color-brand)]' : 'text-[var(--text-secondary)]')}><item.icon size={20} />{item.label}</NavLink>)}<button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)} className="flex min-h-16 flex-col items-center justify-center gap-1 text-xs"><Menu size={20} />全部</button></nav>
       {moreOpen ? <div ref={mobileDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="全部管理页面" className="fixed inset-0 z-[100] flex flex-col bg-[var(--surface-default)] md:hidden"><div className="flex min-h-16 items-center justify-between border-b border-[var(--border-default)] px-5"><h2 className="text-lg font-semibold">全部管理页面</h2><button type="button" aria-label="关闭全部管理页面" onClick={() => setMoreOpen(false)} className="flex h-11 w-11 items-center justify-center"><X size={20} /></button></div><nav aria-label="全部业务导航" className="overflow-y-auto p-5 pb-[calc(24px+var(--safe-bottom))]">{navigation(true)}</nav></div> : null}
     </div>
   </div>

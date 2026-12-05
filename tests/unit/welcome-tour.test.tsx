@@ -20,13 +20,13 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 it.each([
   ['Windows NT', true, '公测版', '下载 Windows 版', '#windows'],
   ['Android', false, '免费版', '下载 Android 版', '#android'],
-] as const)('shows the current public plan and the matching %s download', async (agent, beta, label, action, section) => {
+] as const)('shows the paid catalogue and the matching %s download', async (agent, beta, label, action, section) => {
   vi.mocked(fetchPublicCreditPolicy).mockResolvedValue({ plan: beta ? 'public_beta' : 'free', planLabel: label, publicBetaRevision: 1, publicBetaEnabled: beta })
   openTour(agent)
   const plans = within(screen.getByRole('region', { name: '开始使用' }))
-  expect(await plans.findByRole('heading', { name: label })).toBeTruthy()
-  expect(plans.getByRole('link', { name: '查看套餐' }).getAttribute('href')).toBe('/account/plan')
-  expect(plans.getByRole('link', { name: '查看我的用量' }).getAttribute('href')).toBe('/login?redirect=%2Faccount%2Fusage')
+  expect(await plans.findByRole('heading', { name: "Plus" })).toBeTruthy()
+  expect(plans.getByRole('link', { name: '获取 Pro' }).getAttribute('href')).toBe('/plan?select=pro69')
+  expect(plans.getByRole('link', { name: '获取 Ultra' }).getAttribute('href')).toBe('/plan?select=ultra')
   const closing = within(screen.getByRole('region', { name: '用启创墨域，写下你的故事' }))
   expect(closing.getByRole('link', { name: action }).getAttribute('href')).toBe('/account/download' + section)
 })
@@ -34,8 +34,8 @@ it.each([
 it('keeps plan details accessible when the public price cannot be loaded', async () => {
   vi.mocked(fetchPublicCreditPolicy).mockRejectedValue(new Error('offline'))
   openTour('iPhone')
-  expect(await screen.findByRole('heading', { name: '创作套餐' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: 'Ultra' })).toBeTruthy()
   expect(screen.queryByText('¥0')).toBeNull()
-  expect(screen.getByRole('link', { name: '查看套餐' }).getAttribute('href')).toBe('/account/plan')
+  expect(screen.getByRole('link', { name: '获取 Pro' }).getAttribute('href')).toBe('/plan?select=pro69')
   expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
 })

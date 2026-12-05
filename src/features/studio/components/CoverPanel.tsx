@@ -178,7 +178,7 @@ export default function CoverPanel({
             </label>
             <span className="text-xs text-[var(--text-secondary)]">{FIXED_NOVEL_COVER_WIDTH} × {FIXED_NOVEL_COVER_HEIGHT} px</span>
           </div>
-          {imageConfig.data?.imageModel && <CoverPrice price={imageConfig.data.imageModel} />}
+          {imageConfig.data?.imageModel && <CoverModelDetails model={imageConfig.data.imageModel} />}
           {imageConfig.isError && <p className="text-sm text-[var(--text-secondary)]">图片价格暂不可用。</p>}
         </section>
 
@@ -280,31 +280,28 @@ export default function CoverPanel({
   ) : panel
 }
 
-function CoverPrice({ price }: { price: NonNullable<GetAiConfigResponse['data']['imageModel']> }) {
-  const base = formatModelPrice(price.basePerCallCredits) + ' Credits / 批'
-  const discounted = Boolean(price.activity?.name && price.basePerCallCredits > price.perCallCredits)
+function CoverModelDetails({ model }: { model: NonNullable<GetAiConfigResponse['data']['imageModel']> }) {
   return (
     <details className="group border-t border-[var(--border-subtle)] text-sm text-[var(--text-secondary)]">
       <summary className={cn(disclosureClass, 'py-2.5')}>
         <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 -rotate-90 group-open:rotate-0" />
         <span className="min-w-0 break-words">
-          {price.label}{price.activity?.name ? ' · ' + price.activity.name : ''} · {discounted ? <><s>{base}</s> → </> : null}
-          当前 {formatModelPrice(price.perCallCredits)} Credits / 批
+          {model.label}{model.activity?.name ? ' · ' + model.activity.name : ''}
         </span>
       </summary>
       <div className="space-y-1.5 pb-2 text-xs leading-5">
-        <p>{price.publicDescription}</p>
-        {price.publicFeatures.map((feature, index) => <p key={index}>{feature}</p>)}
-        <p>基础 {discounted ? <s>{base}</s> : base} · 当前 {formatModelPrice(price.multiplier)}x{price.discountRatio !== null ? ' · 当前 / 基础 ' + formatModelPrice(price.discountRatio) : ''}</p>
-        {price.activity ? (
+        <p>{model.publicDescription}</p>
+        {model.publicFeatures.map((feature, index) => <p key={index}>{feature}</p>)}
+        <p>当前消耗倍率 {formatModelPrice(model.multiplier)}x</p>
+        {model.activity ? (
           <>
-            <p>活动时区 {price.activity.timezone} · 当前 {price.activity.name ?? '无活动'}</p>
-            {price.activity.rules.map((rule, index) => (
+            <p>活动时区 {model.activity.timezone} · 当前 {model.activity.name ?? '无活动'}</p>
+            {model.activity.rules.map((rule, index) => (
               <p key={index}>
                 {rule.name} · {rule.enabled ? '启用' : '停用'} · {rule.startDate ?? '不限开始'} 至 {rule.endDate ? rule.endDate + '（不含）' : '不限结束'} · 周{rule.weekdays.map(day => ['日', '一', '二', '三', '四', '五', '六'][day]).join('、')} · {rule.allDay ? '全天' : rule.startTime + '–' + rule.endTime + (rule.endTime < rule.startTime ? '（跨夜）' : '')} · {formatModelPrice(rule.multiplierBps / 10000)}x
               </p>
             ))}
-            {price.activity.nextSwitchAt ? <p>下次切换 {new Intl.DateTimeFormat('zh-CN', { timeZone: price.activity.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(price.activity.nextSwitchAt))}（{price.activity.timezone}）</p> : null}
+            {model.activity.nextSwitchAt ? <p>下次切换 {new Intl.DateTimeFormat('zh-CN', { timeZone: model.activity.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(model.activity.nextSwitchAt))}（{model.activity.timezone}）</p> : null}
           </>
         ) : null}
       </div>

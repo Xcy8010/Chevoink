@@ -1,0 +1,28 @@
+.commerce.admin-orders { background:transparent; max-width:1080px; margin:auto; padding:16px 4px 60px; font-size:14px }
+.admin-orders nav,.admin-orders form,.admin-order-pages { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:20px 0 }
+.admin-orders nav button,.admin-orders form :is(.admin-order-search,button,select),.admin-order-pages button { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:12px }
+.admin-orders nav button,.admin-orders form :is(button,select),.admin-order-pages button { padding:9px 13px; min-height:42px }
+.admin-orders nav button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
+.admin-orders nav button:last-child { margin-left:auto }
+.admin-orders form .admin-order-search { --admin-field-height:42px; flex:1 1 200px; gap:8px; padding-inline:13px }
+.admin-orders form select { flex:auto; min-width:0 }
+.admin-order-row { display:grid; grid-template-columns:1.4fr 1.2fr .7fr .8fr 18px; width:100%; text-align:left; padding:14px; border-bottom:1px solid var(--line); align-items:center; gap:10px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.admin-order-heading,.admin-order-row:hover { background:var(--chip); border-radius:12px }
+.admin-order-row small { display:block; color:var(--muted); margin-top:3px }
+.admin-order-row [data-state] { color:var(--blue); font-size:13px }
+.admin-order-pages { justify-content:flex-end }
+.admin-order-pages span { margin-right:auto }
+.admin-orders button:disabled { opacity:.5; cursor:not-allowed }
+.admin-orders .order-dialog { width:min(500px,94vw) }
+.admin-orders .bill-pair { margin-top:8px; align-items:start }
+.admin-orders dt { color:var(--muted); flex:none }
+.admin-orders dd { text-align:right; white-space:pre-wrap }
+.admin-orders .refund-track { padding:2px 14px 14px; margin:18px 0; border:1px solid var(--line); border-radius:14px }
+body:has(.admin-orders) .admin-portal [role=dialog] { max-height:90dvh; overflow:auto; overflow-wrap:anywhere }
+@media(max-width:720px){
+ .admin-order-heading { display:none }
+ .admin-order-row { grid-template-columns:1fr auto 14px; padding:12px 2px }
+ .admin-order-row > span:nth-child(2) { grid-area:2/1 }
+ .admin-order-row > [data-state] { grid-area:2/2 }
+ .admin-orders form input { font-size:16px }
+}

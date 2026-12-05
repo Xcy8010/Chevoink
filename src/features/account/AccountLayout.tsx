@@ -19,7 +19,7 @@ import { useShellStore } from '@/store/useShellStore'
 import type { FeedbackKind } from '../../../shared/contracts'
 import { effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
-import { fetchReferral, fetchPublicCreditPolicy } from './credits-api'
+import { fetchReferral, fetchCreditSummary } from './credits-api'
 import InviteCreditsDialog from './InviteCreditsDialog'
 
 export type AccountNavId = 'profile' | 'usage' | 'posts' | 'billing'
@@ -65,8 +65,8 @@ const NAV_CARDS: { id: string; label: string; items: NavCardItem[] }[] = [
     id: 'pricing',
     label: '价格',
     items: [
-      { title: '公测版 · ¥0 / 月', desc: '注册即开通，含每日额度与完整 Agent 能力', to: '/account/plan' },
-      { title: '查看价格页', desc: '当前套餐权益与后续套餐规划说明', to: '/account/plan' },
+      { title: 'Free · ¥0 / 月', desc: '注册即开通，体验小墨创作', to: '/account/plan' },
+      { title: '查看价格页', desc: '比较套餐与月费', to: '/account/plan' },
     ],
   },
   {
@@ -97,10 +97,10 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
   const toast = useToast()
   const siteContent = usePublicSiteContent()
   const supportUrl = effectiveSiteSettings(siteContent.data?.settings).contact.url
-  const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000, refetchInterval: 60_000 })
-  const planLabel = policy.data?.planLabel ?? '—'
-  const navCards = NAV_CARDS.map(card => card.id === 'pricing' ? { ...card, items: card.items.map((item, index) => index === 0 ? { ...item, title: `${planLabel} · ¥0 / 月`, desc: policy.data?.publicBetaEnabled ? '注册即开通，含每日额度与完整 Agent 能力' : '完整 Agent 能力' } : item) } : card)
   const user = useShellStore((state) => state.sessionUser)
+  const summary = useQuery({queryKey:['credits','summary',user?.id],queryFn:fetchCreditSummary, enabled:!!user && !isWebClient(), staleTime:20_000})
+  const planLabel = summary.data?.planLabel ?? '—'
+  const navCards = NAV_CARDS
   const setGuest = useShellStore((state) => state.setGuest)
   const navigate = useNavigate()
   const web = isWebClient()
@@ -182,7 +182,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       <div className="aw-menu-panel">
         <p>{user.email ?? user.phone ?? user.nickname}</p>
         <WebPageLink to="/account/profile">个人设置</WebPageLink>
-        <WebPageLink to="/account/plan">{policy.data ? policy.data.planLabel + '权益' : '套餐定价'}</WebPageLink>
+        <WebPageLink to="/account/plan">套餐定价</WebPageLink>
         <WebPageLink to="/">返回首页</WebPageLink>
         <button type="button" onClick={() => void handleLogout()}>退出登录</button>
       </div>

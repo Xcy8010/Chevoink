@@ -1,3 +1,6 @@
+import { planFamily } from '../../../shared/membership.js'
+import { activePlan } from '../membership-wallet.js'
+import type { PublicPlan } from '../../../shared/contracts/models.js'
 /**
  * 跨域共享的数据转换与校验助手
  * 由 data-access.ts 按域拆分而来（声明顺序与原文件一致）；
@@ -49,7 +52,22 @@ export async function updateActiveVolume(
 }
 
 // 行映射器的最小输入结构：字段以映射器实际访问为准，Prisma 查询结果（含对应 include）天然满足
-export type UserRecord = {
+type AuthorMembership = { creditAccount?: Parameters<typeof activePlan>[0] }
+
+const authorWithMembership = {
+  include: { creditAccount: { select: {
+    membershipPlan: true, subscriptionStartedAt: true, subscriptionEndsAt: true,
+    pendingMembershipPlan: true, pendingSubscriptionEndsAt: true,
+  } } },
+} as const
+
+// Never serialize the wallet or subscription dates with public author records.
+export function publicAuthorPlan(user: AuthorMembership, now = new Date()): PublicPlan | undefined {
+  if (user.creditAccount === undefined) return undefined
+  return planFamily(activePlan(user.creditAccount, now))
+}
+
+export type UserRecord = AuthorMembership & {
   id: string
   nickname: string
   avatarUrl?: string | null
@@ -160,7 +178,7 @@ type CommentRecord = {
   likeCount?: number | null
   replyCount?: number | null
   auditStatus: Comment['auditStatus']
-  author: { id: string; nickname: string; avatarUrl?: string | null }
+  author: AuthorMembership & { id: string; nickname: string; avatarUrl?: string | null }
   createdAt?: Date | string | null
   updatedAt?: Date | string | null
 }
@@ -184,7 +202,7 @@ type PostRecord = {
   commentCount?: number | null
   favoriteCount?: number | null
   auditStatus: Post['auditStatus']
-  author: { id: string; nickname: string; avatarUrl?: string | null }
+  author: AuthorMembership & { id: string; nickname: string; avatarUrl?: string | null }
   createdAt?: Date | string | null
   updatedAt?: Date | string | null
 }
@@ -234,14 +252,14 @@ type CoverAssetRecord = {
 
 
 export const novelInclude = {
-  author: true,
+  author: authorWithMembership,
   coverAsset: true,
 } satisfies Prisma.NovelInclude
 
 
 
 export const postInclude = {
-  author: true,
+  author: authorWithMembership,
   topic: true,
   relatedNovel: {
     include: {
@@ -255,7 +273,7 @@ export const postInclude = {
 
 
 export const commentInclude = {
-  author: true,
+  author: authorWithMembership,
 } satisfies Prisma.CommentInclude
 
 
@@ -391,6 +409,7 @@ export function toUser(user: UserRecord, options: { publicProfile?: boolean } = 
 function toAuthorSummary(user: UserRecord, viewerUserId?: string | null) {
   return {
     ...toUserSummary(user),
+    publicPlan: publicAuthorPlan(user),
     followerCount: user.followerCount ?? 0,
     novelCount: user.novelCount ?? 0,
     isFollowed: Boolean(viewerUserId && viewerUserId !== user.id),
@@ -650,6 +669,7 @@ export function toComment(record: CommentRecord): Comment {
     author: {
       id: record.author.id,
       nickname: record.author.nickname,
+      publicPlan: publicAuthorPlan(record.author),
       avatarUrl: record.author.avatarUrl ?? null,
     },
     createdAt: toIso(record.createdAt) ?? nowIso(),
@@ -699,6 +719,7 @@ export function toPost(record: PostRecord): Post {
     author: {
       id: record.author.id,
       nickname: record.author.nickname,
+      publicPlan: publicAuthorPlan(record.author),
       avatarUrl: record.author.avatarUrl ?? null,
     },
     createdAt: toIso(record.createdAt) ?? nowIso(),

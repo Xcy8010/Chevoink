@@ -1,3 +1,6 @@
+import { getFormalMembershipAt } from './lib/credit-policy.js'
+import { isFormalMembership } from './lib/membership-wallet.js'
+import { omitAgentCreditAmounts } from './lib/public-credit-privacy.js'
 import { publicGovernanceRouter, adminGovernanceCaseRouter } from './routes/governance-cases.js'
 import appReleaseRoutes, { publicAppReleaseRouter } from './routes/app-releases.js'
 import { appReleaseCapabilityGuard } from './lib/app-release-capabilities.js'
@@ -29,6 +32,7 @@ import searchRoutes from './routes/search.js'
 import topicsRoutes from './routes/topics.js'
 import usersRoutes from './routes/users.js'
 import creditsRoutes from './routes/credits.js'
+import { wechatNotify } from './routes/wechat-notify.js'
 import localModelConnectorRoutes from './routes/local-model-connector.js'
 import { env } from './config/env.js'
 import { guardDeviceStreams } from './lib/device-stream-lifetime.js'
@@ -51,6 +55,9 @@ app.use(
 // nginx 反代单跳：让 req.ip 取 X-Forwarded-For 首值，
 // 限流/审计按真实客户端 IP 分桶（否则反代下全站共享 127.0.0.1 同一桶）
 app.set('trust proxy', 1)
+// Verify the original bytes before JSON parsing. This endpoint authenticates WeChat, not a user session.
+app.post(['/api/payments/wechat/notify','/api/payments/wechat/refund-notify'],
+  express.raw({ type: 'application/json', limit: '128kb', inflate: false }), wechatNotify)
 // 发帖最多 9 张 base64 配图，预留到 40mb
 const standardJson = express.json({ limit: '40mb' })
 const standardForm = express.urlencoded({ extended: true, limit: '40mb' })
@@ -119,7 +126,15 @@ app.use('/api/governance', publicGovernanceRouter)
 app.use('/api', accountAccessGuard)
 app.use('/api', appReleaseCapabilityGuard)
 app.get(['/api/agent/runs/:runId/stream', '/api/agent/sessions/:sessionId/goal-events'], guardDeviceStreams)
-app.use('/api/agent', agentRoutes)
+app.use('/api/agent', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const formalAt = await getFormalMembershipAt()
+    const json = res.json.bind(res)
+    res.json = body => isFormalMembership(formalAt)
+      ? res.type('application/json').send(JSON.stringify(body, omitAgentCreditAmounts)) : json(body)
+    next()
+  } catch (error) { next(error) }
+}, agentRoutes)
 app.use('/api/admin/governance', adminGovernanceCaseRouter)
 app.use('/api/admin/site-content', siteContentRoutes)
 app.use('/api/site-content', publicSiteContentRouter)

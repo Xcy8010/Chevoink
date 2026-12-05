@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 
 import { isNativeApp } from '@/lib/native-app'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
@@ -16,8 +16,9 @@ import { getAccountDocs, DOC_GROUPS, type DocEntry } from './docs-content'
 export default function AccountDocsPage() {
   const content = usePublicSiteContent()
   const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000, refetchInterval: 60_000 })
-  const docs = useMemo(() => getAccountDocs(policy.data?.publicBetaEnabled, content.data?.help), [policy.data?.publicBetaEnabled, content.data?.help])
+  const docs = useMemo(() => getAccountDocs(policy.data?.publicBetaEnabled, content.data?.help, policy.data?.formalMembershipEnabled), [policy.data?.formalMembershipEnabled, policy.data?.publicBetaEnabled, content.data?.help])
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigation = useNavigationType()
   const { hash, key: locationKey } = useLocation()
   const [keyword, setKeyword] = useState('')
   const requestedDoc = docs.find((doc) => doc.key === searchParams.get('doc'))
@@ -27,9 +28,9 @@ export default function AccountDocsPage() {
   useEffect(() => {
     if (!activeSectionId) return
     const heading = document.getElementById(`doc-${activeSectionId}`)
-    heading?.scrollIntoView?.({ block: 'start' })
+    heading?.scrollIntoView?.({ block: 'start', behavior: navigation === 'PUSH' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' })
     if (heading?.tabIndex === -1 && heading.hasAttribute('tabindex')) heading.focus({ preventScroll: true })
-  }, [activeDoc.key, activeSectionId, locationKey])
+  }, [activeDoc.key, activeSectionId, locationKey, navigation])
 
   const filteredDocs = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
@@ -47,7 +48,7 @@ export default function AccountDocsPage() {
   }
 
   function jumpTo(sectionId: string) {
-    document.getElementById(`doc-${sectionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    document.getElementById(`doc-${sectionId}`)?.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
   }
 
   if (!isNativeApp() && !isWindowsDesktopApp()) {
@@ -210,7 +211,7 @@ function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy }: {
         </select>
       </nav>
       <div className="help-reader">
-        <article className="help-article">
+        <article key={active.key} className="help-article">
           <header><p className="help-group">{active.group}</p><h1>{active.title}</h1><p className="help-summary">{active.summary}</p></header>
           {active.sections.length ? <nav aria-label="本页目录" className="help-sections">
             <p>本页目录</p>{active.sections.map(section => <Link key={section.id} to={docHref(active.key, section.id)}
@@ -271,7 +272,7 @@ function GuideIndex({ docs }: { docs: DocEntry[] }) {
           onClick={() => filter('topic', group)}>{group || '全部'}</button>)}
       </div>
       {query && <p role="status">{results.length ? `找到 ${results.length} 篇相关文档` : '没有找到匹配的文档，试试更短的关键词。'}</p>}
-      <div className="help-guide-list">{results.map(({doc, section}) =>
+      <div key={topic} className="help-guide-list">{results.map(({doc, section}) =>
         <WebPageLink key={doc.key} to={docHref(doc.key, section?.id)}>
           <span><small>{doc.group}</small><strong>{doc.title}{section && ` · ${section.heading}`}</strong>
             <span className="help-description">{doc.summary}</span></span><ArrowRight size={17} aria-hidden="true" />

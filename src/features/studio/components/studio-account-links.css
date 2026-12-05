@@ -9,9 +9,10 @@
 .studio-mobile-account-panel .studio-account-links { border-top:1px solid var(--border-subtle); padding-top:5px; margin-top:6px; }
 .studio-mobile-account-panel .studio-account-links :is(a,button) { min-height:44px; }
 @media (min-width:640px) and (min-height:420px) {
-  .studio-desktop-rail:has(.studio-help-group > [aria-expanded=true]) { z-index:85; }
+  /* Keep the settings overlay's rail level (205) above its navigation. */
+  .studio-desktop-rail:has(.studio-profile-card:where([data-phase='open'])) { z-index:85; }
   .studio-rail-card.studio-profile-card { overflow:visible; }
-  .studio-profile-card .studio-help-panel { position:absolute; z-index:2; left:100%; bottom:-5px; width:206px; padding:0 0 0 8px; }
+  .studio-profile-card .studio-help-panel { position:absolute; z-index:2; left:calc(100% - 6px); bottom:-5px; width:212px; padding:0 0 0 14px; }
   .studio-profile-card .studio-help-items { padding:5px; background:var(--surface-elevated,var(--surface-default)); border:1px solid var(--border-subtle); border-radius:13px; box-shadow:0 8px 28px #0003; }
 }
 

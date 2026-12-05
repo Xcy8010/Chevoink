@@ -17,9 +17,9 @@ export function testerTopupDelta(balanceMilli: number): number {
   return balanceMilli < TESTER_CREDIT_RULE.thresholdMilli ? TESTER_CREDIT_RULE.targetMilli - balanceMilli : 0
 }
 /** Caller owns one Serializable wallet transaction. Reservations are not consumption. */
-export async function applyTesterCreditFloor(tx: Prisma.TransactionClient, account: CreditAccount, trigger: string): Promise<CreditAccount> {
+export async function applyTesterCreditFloor(tx: Prisma.TransactionClient, account: CreditAccount, trigger: string, planRemainingMilli?: number): Promise<CreditAccount> {
   if (!await isEffectiveTester(tx, account.userId)) return account
-  const balance = Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + Math.max(0, account.bonusBalanceMilli)
+  const balance = (planRemainingMilli ?? Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)) + Math.max(0, account.bonusBalanceMilli)
   const delta = testerTopupDelta(balance)
   if (!delta) return account
   const sequence = account.testerTopupSequence + 1

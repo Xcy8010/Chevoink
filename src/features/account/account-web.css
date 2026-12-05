@@ -48,7 +48,7 @@
 .aw-fill-action { background: var(--aw-ink); color: var(--aw-paper); }
 .aw-fill-action:disabled { opacity: .45; }
 /* Personal information reads as a single column, with settings grouped by spacing. */
-.account-web[data-page="profile"] :is(.ink-mast,.aw-account-bar) { border-color: transparent; }
+.account-web:has(.aw-account-bar) :is(.ink-mast,.aw-account-bar) { border-color: transparent; }
 .account-web .aw-profile { width: min(100%,580px); margin-inline: auto; padding: clamp(36px,5vw,70px) 0 clamp(60px,6vw,90px); }
 .aw-identity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; column-gap: clamp(18px,3vw,30px); }
 .aw-avatar,.aw-avatar > :is(div,span) { width: clamp(65px,7vw,82px); height: clamp(65px,7vw,82px); border-radius: 50%; }

@@ -142,7 +142,10 @@ export interface User extends UserSummary {
   updatedAt: string
 }
 
+export type PublicPlan = 'free' | 'plus' | 'pro' | 'ultra'
+
 export interface AuthorSummary extends UserSummary {
+  publicPlan?: PublicPlan
   followerCount: number
   novelCount: number
   isFollowed: boolean
@@ -336,6 +339,7 @@ export interface NovelCard {
   commentCount?: number
   updatedAt: string
   author: {
+    publicPlan?: PublicPlan
     id: EntityId
     nickname: string
     avatarUrl: string | null
@@ -403,6 +407,7 @@ export interface Comment {
   /** 当前登录用户是否已点赞（未登录时缺省 false） */
   likedByViewer?: boolean
   author: {
+    publicPlan?: PublicPlan
     id: EntityId
     nickname: string
     avatarUrl: string | null
@@ -435,6 +440,7 @@ export interface Post {
   likedByViewer?: boolean
   bookmarkedByViewer?: boolean
   author: {
+    publicPlan?: PublicPlan
     id: EntityId
     nickname: string
     avatarUrl: string | null

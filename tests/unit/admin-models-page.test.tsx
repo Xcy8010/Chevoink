@@ -110,7 +110,7 @@ it('restores and saves builtin protocol declarations without replacing unknown c
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('a', expect.objectContaining({ reasoningParameterMode: 'native', outputTokenParameter: 'max_completion_tokens', thinkingEnabled: false })))
 })
 it('edits Fetch as an independent tool and submits its dedicated endpoint without changing the text catalog', async () => {
-  mocks.get.mockResolvedValue({ models: [{ ...row('fetch', 'speed', 'Fetch tool'), tier: 'tool_fetch', modelKind: 'web_fetch',
+  mocks.get.mockResolvedValue({ webToolBaseMilli: 2000, models: [{ ...row('fetch', 'speed', 'Fetch tool'), tier: 'tool_fetch', modelKind: 'web_fetch',
     provider: 'deepseek', modelName: 'deepseek-fetch', baseUrl: 'https://api.deepseek.com', selectable: false, isDefault: false }], trend: [] })
   mount()
   const title = await screen.findByText('Fetch tool')

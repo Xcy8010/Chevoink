@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, UserRound } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
 import { DesktopDestinationLinks } from '@/components/layout/DesktopNavigation'
 import { creditMeterColor, formatCreditAmount } from '@/features/account/credit-format'
+import AccountDestinationLink from '@/features/account/AccountDestinationLink'
+import { membershipQuota } from '@/features/account/membership-usage'
 import Avatar from '@/features/community/components/Avatar'
 import { useShellStore } from '@/store/useShellStore'
 import { useStudioCredits } from '../hooks/useStudioCredits'
@@ -61,11 +63,12 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
   const autoFollow = useAgentStore(state => state.autoFollow)
   const setAutoFollow = useAgentStore(state => state.setAutoFollow)
   const summary = credits.data
-  const fraction = summary && summary.dailyAllowance > 0
-    ? Math.min(1, Math.max(0, summary.dailyRemaining / summary.dailyAllowance)) : null
-  const percent = fraction === null ? null : fraction === 1 ? 100 : Math.min(99, Math.round(fraction * 100))
-  const balance = summary ? '可用 ' + formatCreditAmount(summary.totalRemaining) + ' Credits'
-    : credits.isError ? '额度暂时无法读取' : '正在读取额度'
+  const quota = membershipQuota(summary)
+  const { fraction, percent } = quota
+  const rewards = summary?.formalMembership?.extraRemaining ?? summary?.formalMembership?.bonusRemaining ?? summary?.bonusRemaining
+  const exhausted = summary?.formalMembership?.walletExhausted
+    ?? (summary?.totalRemaining !== undefined && (summary.balance ?? summary.totalRemaining + (summary.reserved ?? 0)) <= 0)
+  const balanceStatus = credits.isError ? '额度暂时无法读取' : '正在读取额度'
   const [panel, setPanel] = useState<'usage' | 'profile' | 'more' | 'settings' | null>(null)
   const [hint, setHint] = useState<HTMLElement | null>(null)
   const activeTrigger = useRef<HTMLButtonElement | null>(null)
@@ -134,7 +137,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
     }}>
     {hint && hintBox && !panel && <div id={hintId} role="tooltip" className="studio-rail-tip"
       style={{ left: hint.closest('aside')!.getBoundingClientRect().right + 3, top: hintBox.top + hintBox.height / 2 }}>
-      {creditHint ? <>{percent !== null && <span>{summary?.publicBetaEnabled ? '每日' : '基础额度'}剩余 {percent}%</span>}<span>{balance}</span></> : hint.getAttribute('aria-label')}
+      {creditHint ? summary ? <span>{percent === null ? quota.menuLabel : quota.label + '剩余 ' + percent + '%'}</span> : balanceStatus : hint.getAttribute('aria-label')}
     </div>}
     <nav className="studio-rail-navigation studio-rail-links" aria-label={ide ? 'Editor 工作区导航' : '桌面工作区导航'}>
       <DesktopDestinationLinks compact onSelect={navigateFromRail} />
@@ -178,19 +181,27 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
         aria-label="查看剩余额度" aria-expanded={panel === 'usage'} aria-controls={panel === 'usage' ? cardId + '-usage' : undefined}
         onClick={event => toggle('usage', event.currentTarget)}>
         <svg className="studio-credit-ring" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          {summary && (summary.balance ?? summary.totalRemaining + (summary.reserved ?? 0)) <= 0
+          {exhausted
             ? <g fill="#ef4444"><path d="M13 8.8h2l-.25 6.8h-1.5z" /><circle cx="14" cy="18" r="1.15" /></g>
             : <path d="m14 10.5 3.5 3.5-3.5 3.5-3.5-3.5z" fill="currentColor" />}
           <circle className="studio-ring-track" cx="14" cy="14" r="9.5" />
-          {fraction !== null ? <circle className="studio-ring-value" style={{ stroke: creditMeterColor(summary?.dailyRemaining, summary?.dailyAllowance) }} cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray="101 101" strokeDashoffset={fraction === 1 ? 0 : 101 - fraction * 100} transform="rotate(-90 14 14)" /> : null}
+          {fraction !== null ? <circle className="studio-ring-value" style={{ stroke: creditMeterColor(fraction, 1) }} cx="14" cy="14" r="9.5" pathLength="100" strokeDasharray="101 101" strokeDashoffset={fraction === 1 ? 0 : 101 - fraction * 100} transform="rotate(-90 14 14)" /> : null}
         </svg>
       </button>
       <RailCard open={panel === 'usage'} id={cardId + '-usage'} className="studio-credit-card" label="额度概览">
-        <h2>额度来源{summary && ' · ' + summary.planLabel}</h2>
-        {summary ? <dl className="studio-credit-details">
-          <div><dt>每日额度</dt><dd>{percent === null ? '未开通' : '剩余 ' + percent + '%'}</dd></div>
-          <div><dt>奖励额度</dt><dd>{formatCreditAmount(summary.bonusRemaining)} credits</dd></div>
-        </dl> : <div className="studio-credit-details" role="status">{balance}
+        {summary ? <>
+          {exhausted ? <>
+            <h2>你的使用额度已用完{quota.resetLabel && <>，将于 <time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</>}</h2>
+            <p className="studio-credit-note">{quota.addCredits ? '添加额度' : '升级套餐'}可获得更多创作用量，也可以使用自定义模型继续创作。</p>
+            <AccountDestinationLink href={quota.addCredits ? '/packs' : '/plan'} className="studio-credit-cta" onClick={navigateFromRail}>
+              {quota.addCredits ? '添加额度' : '升级套餐'}
+            </AccountDestinationLink>
+          </> : <h2 className="studio-credit-source">额度来源 · {quota.menuLabel}{percent === 0 && (rewards ?? 0) > 0 && ' · 正在使用额度'}</h2>}
+          <dl className="studio-credit-details" data-exhausted={exhausted}>
+            <div title={quota.resetLabel ? quota.resetLabel + ' 重置' : undefined}><dt>{quota.label}</dt><dd>{percent === null ? '未开通' : '剩余 ' + percent + '%'}</dd></div>
+            {rewards !== undefined && <div><dt>额度</dt><dd>{formatCreditAmount(rewards)} Credits</dd></div>}
+          </dl>
+        </> : <div className="studio-credit-details" role="status">{balanceStatus}
           {credits.isError && <button type="button" onClick={() => void credits.refetch()}>重试</button>}
         </div>}
         <button type="button" className="studio-card-action" onClick={() => openSettings('usage')}>管理用量</button>
@@ -202,8 +213,9 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
       </button>
       <RailCard open={panel === 'profile'} id={cardId + '-profile'} className="studio-profile-card" label="个人菜单">
         <div className="studio-profile-identity"><Avatar name={name} src={user?.avatarUrl} size="sm" />
-          <div><strong>{name}</strong>{user?.emailAuthEnabled && user.email && <span title={user.email}>{user.email}</span>}{summary && <small>{summary.planLabel}</small>}</div>
+          <div><strong>{name}</strong>{user?.emailAuthEnabled && user.email && <span title={user.email}>{user.email}</span>}{quota.menuLabel && <small>{quota.menuLabel}</small>}</div>
         </div>
+        <AccountDestinationLink href="/plan" onClick={navigateFromRail}><Sparkles aria-hidden />升级订阅套餐</AccountDestinationLink>
         <button type="button" onClick={() => openSettings('personalization')}>
           <StudioPersonalizationIcon />个性化
         </button>

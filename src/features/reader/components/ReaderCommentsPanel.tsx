@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import ReportAction from '@/features/governance/ReportAction'
 import { useMemo, useState } from 'react'
 import { AlignLeft, Trash2, X } from 'lucide-react'
@@ -152,7 +153,7 @@ export default function ReaderCommentsPanel({ state }: ReaderCommentsPanelProps)
     <div>
       <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-tertiary)]">
         <span className="min-w-0 truncate font-medium text-[var(--text-secondary)]">
-          {getAuthorName(comment.author)}
+          <PlanName name={getAuthorName(comment.author)} plan={comment.author?.publicPlan} />
           {replyToNickname ? <span className="ml-1 font-normal">回复 @{replyToNickname}</span> : null}
         </span>
         {renderActions(comment)}
@@ -262,7 +263,7 @@ export default function ReaderCommentsPanel({ state }: ReaderCommentsPanelProps)
           return (
             <div key={root.id} className="py-3">
               <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-tertiary)]">
-                <span className="font-medium text-[var(--text-secondary)]">{getAuthorName(root.author)}</span>
+                <span className="font-medium text-[var(--text-secondary)]"><PlanName name={getAuthorName(root.author)} plan={root.author?.publicPlan} /></span>
                 {renderActions(root, root.replyCount)}
               </div>
               {/* 段评在总合视图里标注所属段落，点击定位到正文并高亮闪一下 */}

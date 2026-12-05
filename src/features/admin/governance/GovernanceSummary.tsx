@@ -16,9 +16,9 @@ export default function GovernanceSummary() {
   })
   if (query.isError) return <button type="button" className="underline" onClick={() => void query.refetch()}>待办统计读取失败，重试</button>
   return <nav aria-label="治理待办" aria-busy={query.isPending} className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-    {queues.map(({ key, label, to }) => <Link key={key} to={to} aria-label={query.data ? `${label}，${query.data[key]} 件` : `${label}，正在读取`} className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 py-3 transition-colors hover:bg-[var(--surface-muted)]">
-      <span className="block text-xs text-[var(--text-secondary)]">{label}</span>
-      {query.data ? <strong className="mt-1 block text-xl tabular-nums">{query.data[key]}</strong> : <span aria-hidden="true" className="skeleton-shimmer mt-2 block h-5 w-8 rounded"/>}
+    {queues.map(({ key, label, to }) => <Link key={key} to={to} aria-label={query.data ? `${label}，${query.data[key]} 件` : `${label}，正在读取`} className="flex min-h-11 min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-default)] px-3 py-2 transition-colors hover:bg-[var(--surface-muted)]">
+      <span className="text-xs text-[var(--text-secondary)]">{label}</span>
+      {query.data ? <strong className="shrink-0 text-base tabular-nums">{query.data[key]}</strong> : <span aria-hidden="true" className="skeleton-shimmer h-4 w-6 shrink-0 rounded"/>}
     </Link>)}
   </nav>
 }

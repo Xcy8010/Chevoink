@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { resolveCoverImageRuntime, parseCoverImageResponse } from '../../api/lib/ai-service.js'
 import { readWeightedRoutes } from '../../api/lib/model-weighted-config.js'
 import { weightedRoutesInputSchema } from '../../shared/contracts/model-weighted-routes.js'
-import { publicModelPrice, publicImagePrice } from '../../api/lib/billing/public-model-price.js'
+import { imageModelForDisplay, publicModelPrice, publicImagePrice } from '../../api/lib/billing/public-model-price.js'
 
 const m = vi.hoisted(() => ({ runtime: vi.fn() }))
 vi.mock('../../api/lib/tool-model-config.js', async original => ({ ...await original<object>(), getToolModelRuntime: m.runtime }))
@@ -46,6 +46,9 @@ describe('weighted image admission and public projection', () => {
     expect(projection).toMatchObject({ multiplier: 0.125, baseMultiplier: 0.125, publicDescription: '适合构思', publicFeatures: ['长篇'] })
     expect(JSON.stringify(projection)).not.toMatch(/private-|provider|modelName|baseUrl|apiKey/)
     const image = publicImagePrice({ displayName: '插画', enabled: true, multiplierBps: 1250, metadata: { modelName: 'private-model', apiKey: 'private-secret' } })
+    expect(imageModelForDisplay(image)).not.toHaveProperty('perCallCredits')
+    expect(imageModelForDisplay(image)).not.toHaveProperty('basePerCallCredits')
+    expect(imageModelForDisplay(image).multiplier).toBe(0.125)
     expect(image).toMatchObject({ label: '插画', basePerCallCredits: 6, perCallCredits: 6, multiplier: 0.125 })
     expect(JSON.stringify(image)).not.toMatch(/private-|provider|modelName|baseUrl|apiKey|image_call/)
   })

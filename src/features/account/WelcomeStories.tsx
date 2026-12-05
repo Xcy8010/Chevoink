@@ -1,9 +1,10 @@
-import WebPageLink from './WebPageLink'
 import { useQuery } from '@tanstack/react-query'
+import { useShellStore } from '@/store/useShellStore'
+import { fetchCreditSummary } from './credits-api'
+import { plans } from '../../../shared/membership'
+import WebPageLink from './WebPageLink'
 import { ArrowUpRight, BookOpen, BookOpenText, BookPlus, ChevronRight, FileCheck2, GitBranch, Headphones, Image as ImageIcon, Layers, NotebookPen, SquarePen } from 'lucide-react'
 
-import { useShellStore } from '@/store/useShellStore'
-import { fetchPublicCreditPolicy } from './credits-api'
 import discovery from '../../../docs/assets/previews/desktop-discover.png'
 import WelcomeInkFilm from './WelcomeInkFilm'
 import inkFilm from './welcome-assets/ink-tide.mp4'
@@ -46,26 +47,29 @@ const guides = [
 ]
 
 function GettingStarted() {
-  const policy = useQuery({ queryKey: ['credits', 'public-policy'], queryFn: fetchPublicCreditPolicy, staleTime: 20_000 })
-  const user = useShellStore(state => state.sessionUser)
+  const user = useShellStore(s => s.sessionUser)
+  const summary = useQuery({
+    queryKey: ['credits', 'summary', user?.id], queryFn: () => fetchCreditSummary(),
+    enabled: !!user, staleTime: 15_000,
+  })
   return <section className="welcome-plans" id="start" aria-labelledby="welcome-start-title">
-    <header className="tour-title"><h2 id="welcome-start-title">开始使用</h2><p>从当前套餐开始，了解你的创作额度与邀请权益。</p></header>
+    <header className="tour-title"><h2 id="welcome-start-title">开始使用</h2><p>选择适合你写作节奏的套餐，和小墨一起创作。</p></header>
     <div className="welcome-plan-grid">
-      <article>
-        <h3>{policy.data?.planLabel ?? '创作套餐'}</h3><p>用小墨构思大纲、撰写章节，也可以阅读和发布作品。</p>
-        <div className="plan-value">{policy.data ? <>¥0 <small>/ 月</small></> : '套餐详情'}</div>
-        <WebPageLink className="tour-button" to="/account/plan">查看套餐<ChevronRight size={15}/></WebPageLink>
-      </article>
-      <article>
-        <h3>创作额度</h3><p>查看可用余额，以及每项创作任务实际消耗的额度。</p>
-        <div className="plan-value" lang="en">Credits</div>
-        <WebPageLink className="tour-button" to={user ? '/account/usage' : '/login?redirect=%2Faccount%2Fusage'}>查看我的用量<ChevronRight size={15}/></WebPageLink>
-      </article>
-      <article>
-        <h3>邀请奖励</h3><p>邀请好友加入墨域。好友完成验证和首次有效创作后，你们都可获得奖励额度。</p>
-        <div className="plan-value">长期有效</div>
-        <WebPageLink className="tour-button" to="/account/docs?doc=invite">查看邀请规则<ChevronRight size={15}/></WebPageLink>
-      </article>
+      {(['plus','pro69','ultra'] as const).map(base=>{
+        const current = user ? summary.data?.plan : undefined
+        const id = base === 'pro69' && (current === 'pro149' || current === 'pro299') ? current : base
+        const plan=plans[id]
+        const name=base==='pro69'?'Pro':plan.name
+        return <article key={id}>
+          <h3>{name}</h3><p>{plan.description}</p>
+          <div className="plan-value">¥{plan.price}<small> / 月{id==='pro69' && current!==id?'起':''}</small></div>
+          {user && summary.data?.plan === id
+            ? <WebPageLink className="tour-button" to={'/checkout?product='+id} state={{origin:'/welcome#start'}}>续费当前套餐</WebPageLink>
+            : user && summary.isLoading
+              ? <button type="button" className="tour-button" disabled>正在查看套餐…</button>
+              : <WebPageLink className="tour-button" to={'/plan?select='+id}>获取 {name}<ArrowUpRight size={16}/></WebPageLink>}
+        </article>
+      })}
     </div>
   </section>
 }

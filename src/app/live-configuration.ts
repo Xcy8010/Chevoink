@@ -79,13 +79,13 @@ export function useCreditResetRefresh(client: QueryClient, viewerId: string | nu
       let next = Infinity
       let reset = 0
       if (document.visibilityState !== 'hidden') {
-        for (const queryKey of creditKeys) {
-          const query = cache.find({ queryKey, exact: true })
-          if (!query?.isActive()) continue
+        for (const query of creditKeys.flatMap(queryKey => cache.findAll({ queryKey, type: 'active' }))) {
           const data = query.state.data as CreditAccountSummary | { account: CreditAccountSummary } | undefined
           const account = data && 'account' in data ? data.account : data
-          if (!account?.publicBetaEnabled) continue
-          const boundary = Date.parse(account.resetsAt)
+          if (!account) continue
+          const formal = account.formalMembership
+          const resetsAt = formal ? formal.resetsAt ?? formal.subscriptionEndsAt : account.publicBetaEnabled ? account.resetsAt : null
+          const boundary = Date.parse(resetsAt ?? '')
           if (!Number.isFinite(boundary) || boundary <= handledReset) continue
           const serverTime = Date.parse(account.modelPricesAsOf ?? '')
           const due = Number.isFinite(serverTime) ? query.state.dataUpdatedAt + boundary - serverTime : boundary

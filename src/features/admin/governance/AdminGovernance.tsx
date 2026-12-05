@@ -1,5 +1,6 @@
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { Inbox, Mail, ScanSearch, Shield } from 'lucide-react'
+import { AdminPageHeader } from '../AdminLayout'
 import GovernanceMailStatus from '../GovernanceMailStatus'
 import GovernanceReconciliation from '../GovernanceReconciliation'
 import { GovernanceInbox } from './GovernanceInbox'
@@ -22,14 +23,14 @@ export default function AdminGovernance() {
   const location = useLocation()
   const group = groups[section]
   if (!group) return <Navigate replace to="/admin/governance"/>
-  return <div className="space-y-5 text-sm">
-    <header><h1 className="text-2xl font-semibold tracking-tight">治理工作台</h1></header>
-    <GovernanceSummary/>
+  return <div className="space-y-4 text-sm">
+    <AdminPageHeader title="治理工作台" />
     <nav aria-label="治理工作区" className="grid grid-cols-4 border-b border-[var(--border-default)] sm:flex sm:gap-x-2">
       {sections.map(({ id, path, label, icon: Icon }) => <Link key={id} to={path} aria-current={group === id ? 'page' : undefined}
         className={'inline-flex min-h-11 flex-col items-center justify-center gap-1 border-b-2 py-2 text-xs sm:flex-row sm:gap-2 sm:px-4 sm:text-sm ' + (group === id ? 'border-[var(--color-brand)] font-semibold text-[var(--color-brand)]' : 'border-transparent text-[var(--text-secondary)]')}>
         <Icon size={16} aria-hidden="true"/>{label}</Link>)}
     </nav>
+    <GovernanceSummary/>
     {group === 'inbox' && <GovernanceInbox kind={section === 'reports' ? 'report' : section === 'appeals' ? 'appeal' : section === 'usage' ? 'usage' : undefined}/>}
     {group === 'risk' && <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><nav aria-label="核查类型" className="flex gap-2">

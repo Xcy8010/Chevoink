@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import type { CoverAsset } from '../../../shared/contracts/index.js'
 import { DataAccessError, prisma } from '../prisma.js'
+import { creditTransaction } from '../credit-policy.js'
 import { ensureNovelOwner, ensureUserExists, toCoverAsset } from './internal.js'
 import { normalizeCoverImageUrl } from './novel.js'
 
@@ -36,7 +37,7 @@ export async function createCoverAssetsInTransaction(tx: Prisma.TransactionClien
   } })))
 }
 
-export async function createCoverAssetsData(input: CoverAssetInput): Promise<CoverAsset[]> {
+export async function createCoverAssetsData(input: CoverAssetInput, confirmCharge?: (tx: Prisma.TransactionClient) => Promise<void>): Promise<CoverAsset[]> {
   if (!Number.isInteger(input.count) || input.count < 1 || input.count > 4) {
     throw new DataAccessError(400, 'IMAGE_COUNT_INVALID', '每批生成张数必须为 1–4 张。')
   }
@@ -46,11 +47,16 @@ export async function createCoverAssetsData(input: CoverAssetInput): Promise<Cov
   // Persist the original provider result before fallible downloads/storage.
   // imageUrl already supports the raw URL/data fallback; retaining it here
   // allows storage recovery without another paid generation request.
-  const created = await prisma.$transaction(
-    input.imageUrls.slice(0, input.count).map((imageUrl) =>
+  const ids = Array.from({ length: input.count }, () => randomUUID())
+  const created = confirmCharge ? await creditTransaction(async tx => {
+    const assets = await createCoverAssetsInTransaction(tx, input, ids)
+    await confirmCharge(tx)
+    return assets
+  }) : await prisma.$transaction(
+    input.imageUrls.slice(0, input.count).map((imageUrl, index) =>
       prisma.coverAsset.create({
         data: {
-          id: randomUUID(),
+          id: ids[index],
           novelId: input.novelId ?? null,
           ownerUserId: input.userId,
           sourceType: 'ai_generated',

@@ -20,7 +20,7 @@ vi.mock('../../src/features/site-content/announcement-inbox-api', () => ({ useAn
 beforeEach(() => {
   inboxState.query.data = undefined
   inboxState.read.mutate.mockClear()
-  credits.data = { publicBetaEnabled: true, planLabel: '公测版', totalRemaining: 780, dailyRemaining: 378,
+  credits.data = { plan: 'public_beta', publicBetaEnabled: true, planLabel: '公测版', totalRemaining: 780, dailyRemaining: 378,
     dailyAllowance: 450, bonusRemaining: 402, resetsAt: '2026-11-25T16:00:00Z' } as CreditAccountSummary
   credits.isError = false
 })
@@ -34,23 +34,25 @@ function fixture(ide?: ComponentProps<typeof StudioDesktopRail>['ide']) {
   render(<MemoryRouter initialEntries={['/studio/example']}><StudioDesktopRail ide={ide} onOpenSettings={open} onInvite={vi.fn()} /><CurrentPath /></MemoryRouter>)
   return { open, usage: screen.getByRole('button', { name: '查看剩余额度' }), profile: screen.getByRole('button', { name: /^个人菜单/ }) }
 }
-it('shows the actual available balance on hover and focus, with a daily ring independent of bonuses', () => {
+it('shows the daily percentage on hover and focus without exact wallet totals', () => {
   const { open, usage, profile } = fixture()
   expect(usage.nextElementSibling).toBe(profile)
   expect(Number(usage.querySelector('.studio-ring-value')?.getAttribute('stroke-dashoffset'))).toBeCloseTo(17)
   fireEvent.mouseOver(usage)
-  expect(screen.getByRole('tooltip').textContent).toBe('每日剩余 84%可用 780 Credits')
+  expect(screen.getByRole('tooltip').textContent).toBe('每日额度剩余 84%')
   fireEvent.mouseOut(usage)
   expect(screen.queryByRole('tooltip')).toBeNull()
   fireEvent.focus(usage)
   expect(usage.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id)
   fireEvent.click(usage)
   const card = within(screen.getByRole('region', { name: '额度概览' }))
-  expect(card.getByRole('heading', { name: '额度来源 · 公测版' })).toBeTruthy()
+  expect(card.getByRole('heading', { name: /额度来源/ })).toBeTruthy()
   expect(card.getByText('剩余 84%')).toBeTruthy()
-  expect(card.getAllByRole('term').map(item => item.textContent)).toEqual(['每日额度', '奖励额度'])
-  expect(card.getAllByRole('definition').map(item => item.textContent)).toEqual(['剩余 84%', '402 credits'])
-  expect(card.queryByText(/当前可用|780|重置/)).toBeNull()
+  expect(card.getAllByRole('term').map(item => item.textContent)).toEqual(['每日额度', '额度'])
+  expect(card.getAllByRole('definition').map(item => item.textContent)).toEqual(['剩余 84%', '402 Credits'])
+  expect(card.queryByText(/当前可用|780|公测版/)).toBeNull()
+  expect(card.getByTitle(/重置/)).toBeTruthy()
+  expect(card.queryByRole('link', { name: '升级套餐' })).toBeNull()
   fireEvent.click(card.getByRole('button', { name: '管理用量' }))
   expect(open).toHaveBeenCalledWith('usage', usage)
   expect(screen.queryByRole('region', { name: '额度概览' })).toBeNull()
@@ -75,16 +77,16 @@ it('reserves the 100% label for a genuinely full ring', () => {
   expect(dash - Number(circle?.getAttribute('stroke-dashoffset'))).toBeCloseTo(99.9)
 })
 it('keeps free accounts with bonus-only credits meaningful without a fabricated usage percentage', () => {
-  Object.assign(credits.data!, { publicBetaEnabled: false, planLabel: '免费版', totalRemaining: 125, dailyRemaining: 0, dailyAllowance: 0, bonusRemaining: 125 })
+  Object.assign(credits.data!, { plan: 'free', publicBetaEnabled: false, planLabel: '免费版', totalRemaining: 125, dailyRemaining: 0, dailyAllowance: 0, bonusRemaining: 125 })
   const { usage } = fixture()
   fireEvent.focus(usage)
-  expect(screen.getByRole('tooltip').textContent).toBe('可用 125 Credits')
+  expect(screen.getByRole('tooltip').textContent).toBe('免费版')
   expect(usage.querySelector('.studio-ring-value')).toBeNull()
   fireEvent.click(usage)
   expect(screen.getByRole('heading', { name: '额度来源 · 免费版' })).toBeTruthy()
   expect(screen.queryByText(/剩余.*%/)).toBeNull()
   expect(screen.getByText('未开通')).toBeTruthy()
-  expect(screen.getByText('125 credits')).toBeTruthy()
+  expect(screen.getByText('125 Credits')).toBeTruthy()
   expect(screen.queryByText(/重置/)).toBeNull()
 })
 it('restores focus on Escape, switches cards and sends account actions to their corresponding settings', () => {
@@ -97,7 +99,11 @@ it('restores focus on Escape, switches cards and sends account actions to their 
   expect(screen.queryByRole('region', { name: '个人菜单' })).toBeNull()
   for (const [name, section] of [['个人资料', 'profile'], ['创作区设置', 'general'], ['个性化', 'personalization']]) {
     fireEvent.click(profile)
-    expect(screen.getByText('公测版')).toBeTruthy()
+    expect(screen.getByText('Free')).toBeTruthy()
+    const upgrade = screen.getByRole('link', { name: '升级订阅套餐' })
+    expect(upgrade.getAttribute('href')).toBe('/plan')
+    expect(upgrade.hasAttribute('target')).toBe(false)
+    expect(upgrade.nextElementSibling?.textContent).toBe('个性化')
     const account = screen.getByRole('link', { name: '创作账号' })
     expect(account.getAttribute('href')).toBe('/account/profile')
     expect(account.getAttribute('target')).toBe('_blank')
@@ -119,6 +125,35 @@ it('offers a retry on unavailable credits without displaying a zero balance', ()
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(credits.refetch).toHaveBeenCalledOnce()
   expect(screen.queryByText('0')).toBeNull()
+})
+
+it('offers only the external packs CTA in the Ultra meter and keeps the help submenu reachable by mouse and keyboard', async () => {
+  const user = userEvent.setup()
+  Object.assign(credits.data!, { plan: 'ultra', planLabel: 'Ultra', publicBetaEnabled: false,
+    formalMembership: {
+      subscriptionEndsAt: '2026-12-20T07:00:00Z', periodStartedAt: '2026-11-24T07:00:00Z', resetsAt: '2026-12-01T07:00:00Z',
+      awaitingFirstUse: false, remainingPercent: 0, bonusRemaining: 0, walletExhausted: true, spendable: false,
+    },
+  })
+  const { usage, profile } = fixture()
+  await user.click(usage)
+  const meter = within(screen.getByRole('region', { name: '额度概览' }))
+  expect(meter.getByText('每周限额')).toBeTruthy()
+  expect(meter.getByText('剩余 0%')).toBeTruthy()
+  const packs = meter.getByRole('link', { name: '添加额度' })
+  expect([packs.getAttribute('href'), packs.getAttribute('target')]).toEqual(['/packs', '_blank'])
+  expect(meter.queryByRole('link', { name: '升级套餐' })).toBeNull()
+  await user.click(profile)
+  const help = screen.getByRole('button', { name: '帮助' })
+  await user.hover(help)
+  await user.hover(screen.getByRole('link', { name: '用户指南' }))
+  expect(help.getAttribute('aria-expanded')).toBe('true')
+  help.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(screen.getByRole('link', { name: '新功能' })).toBeTruthy()
+  await user.keyboard('{Escape}')
+  expect(document.activeElement).toBe(help)
+  expect(screen.queryByRole('link', { name: '新功能' })).toBeNull()
 })
 
 
@@ -199,7 +234,7 @@ it('exposes every rail icon label on hover and Tab, and restores keyboard focus 
     await user.hover(icon)
     const hint = screen.getByRole('tooltip')
     expect(icon.getAttribute('aria-describedby')).toBe(hint.id)
-    expect(hint.textContent).toContain(icon === usage ? '780 Credits' : icon.getAttribute('aria-label'))
+    expect(hint.textContent).toContain(icon === usage ? '每日额度剩余 84%' : icon.getAttribute('aria-label'))
     await user.unhover(icon)
     expect(screen.queryByRole('tooltip')).toBeNull()
   }

@@ -106,7 +106,7 @@ export default function AdminFeedbackPage() {
 
   return (
     <div>
-      <AdminPageHeader title="用户反馈 / 建议" description="陈列创作区提交的问题反馈与功能建议，可查看联系方式与截图，并标记采纳或忽略" />
+      <AdminPageHeader title="用户反馈 / 建议" />
 
       <AdminCard className="mb-4">
         <div className="flex flex-wrap items-center gap-3">

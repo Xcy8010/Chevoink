@@ -124,15 +124,15 @@ export function getAdminTokenManagement(period: 'today' | 'week' | 'month' = 'to
   return requestJson<AdminTokenManagementPayload>(`/api/admin/token-usage?period=${period}`)
 }
 
-export function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number } = {}): Promise<AdminCreditsManagementPayload> {
-  return requestJson<AdminCreditsManagementPayload>(`/api/admin/credits${buildQueryString({ search, page: paging.page, pageSize: paging.pageSize })}`)
+export function getAdminCreditsManagement(search?: string, paging: { plan?:string; page?: number; pageSize?: number } = {}): Promise<AdminCreditsManagementPayload> {
+  return requestJson<AdminCreditsManagementPayload>(`/api/admin/credits${buildQueryString({ search, plan:paging.plan, page: paging.page, pageSize: paging.pageSize })}`)
 }
 
 export function adjustAdminUserBonusCredits(userId: string, payload: import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentInput & { captchaId: string; captchaAnswer: string; confirmation: string }): Promise<import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentResult> {
   return requestJson(`/api/admin/credits/users/${encodeURIComponent(userId)}/adjust-bonus`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
-export function resetAdminUserCredits(userId: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string }): Promise<{ stoppedRuns: number }> {
+export function resetAdminUserCredits(userId: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string; mode?: 'regular' | 'limited' }): Promise<{ stoppedRuns: number }> {
   return requestJson(`/api/admin/credits/users/${userId}/reset`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
@@ -269,6 +269,7 @@ export function revokeAdminCorpusSource(sourceId: string, reason: string): Promi
 /* ---------------- 用户管理 ---------------- */
 
 export function listAdminUsers(input: {
+  plan?: string
   search?: string
   role?: string
   banned?: 'true' | 'false'

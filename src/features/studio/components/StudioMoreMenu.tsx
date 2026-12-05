@@ -1,14 +1,17 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useQuery } from '@tanstack/react-query'
-import { Bug, ChevronDown, CircleAlert, Gauge, Gift, Lightbulb, MoreHorizontal, Settings } from 'lucide-react'
+import { ExternalLink, Bug, ChevronDown, Gauge, Gift, Lightbulb, MoreHorizontal, Settings } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { creditMeterColor, formatCreditAmount, formatCreditResetLabel } from '@/features/account/credit-format'
-import { fetchCreditSummary, fetchReferral } from '@/features/account/credits-api'
+import { formatCreditAmount } from '@/features/account/credit-format'
+import { fetchReferral } from '@/features/account/credits-api'
+import AccountDestinationLink from '@/features/account/AccountDestinationLink'
+import { membershipQuota } from '@/features/account/membership-usage'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { cn } from '@/lib/utils'
 import type { FeedbackKind } from '../../../../shared/contracts/index.js'
+import { useStudioCredits } from '../hooks/useStudioCredits'
 
 export type StudioSettingsSection = 'general' | 'models' | 'operations' | 'archives'
 
@@ -29,11 +32,11 @@ export default function StudioMoreMenu(props: Props) {
   const menuRef = useRef<HTMLDivElement | null>(null)
   const autoCopyRef = useRef(false)
 
-  const creditQuery = useQuery({ queryKey: ['credits', 'summary'], queryFn: fetchCreditSummary, staleTime: 20_000, refetchInterval: 60_000 })
+  const creditQuery = useStudioCredits(60_000)
   const referralQuery = useQuery({ queryKey: ['credits', 'referral'], queryFn: fetchReferral, staleTime: 60_000, enabled: inviteOpen })
   const summary = creditQuery.data
-  const betaEnabled = summary?.publicBetaEnabled === true
-  const remainingPercent = summary?.dailyAllowance ? Math.max(0, Math.min(100, Math.round(summary.totalRemaining / summary.dailyAllowance * 100))) : 100
+  const quota = membershipQuota(summary)
+  const reward = summary?.formalMembership?.extraRemaining ?? summary?.formalMembership?.bonusRemaining ?? summary?.bonusRemaining
 
   useEffect(() => {
     if (!open) return
@@ -80,31 +83,22 @@ export default function StudioMoreMenu(props: Props) {
         )}
       ><MoreHorizontal className="h-4 w-4" /></button>
       <StudioPresence kind="menu">{open ? <div className="absolute right-0 top-[calc(100%+7px)] z-[70] [--studio-motion-origin:top_right] w-[268px] overflow-hidden rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass p-1.5 shadow-[0_20px_55px_rgba(15,23,42,.22)] motion-safe:origin-top-right motion-safe:animate-[agent-menu-in_150ms_cubic-bezier(.2,.8,.2,1)]">
-        {betaEnabled ? <div className="mb-1 flex items-center gap-2 rounded-[10px] bg-emerald-600 px-3 py-2.5 text-[11px] text-white shadow-[0_5px_16px_rgba(5,150,105,.18)]">
-          <Gift className="h-3.5 w-3.5" />
-          <span className="font-medium">公测期间，每日送 450 Credits！</span>
-        </div> : null}
-        <button type="button" onClick={() => setUsageExpanded((value) => !value)} className={cn(item, 'font-medium')}>
-          {summary && (summary.balance ?? summary.totalRemaining + (summary.reserved ?? 0)) <= 0 ? <CircleAlert aria-hidden="true" className="h-3.5 w-3.5 text-red-500" /> : <Gauge className="h-3.5 w-3.5" />}
+        <button type="button" aria-expanded={usageExpanded} onClick={() => setUsageExpanded((value) => !value)} className={cn(item, 'font-medium')}>
+          <Gauge className="h-3.5 w-3.5" />
           <span className="flex-1">剩余用量</span>
           <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', usageExpanded && 'rotate-180')} />
         </button>
         <StudioPresence kind="fade">{usageExpanded ? <div className="mx-1 mb-1 rounded-[10px] bg-[var(--surface-muted)] px-3 py-2.5 text-[11px]">
-          <div className="flex items-end justify-between">
-            <div>
-              <p className="text-[var(--text-tertiary)]">当前可用</p>
-              {(summary?.reserved ?? 0) > 0 && <p className="text-[10px] text-[var(--text-tertiary)]">另有 {formatCreditAmount(summary?.reserved ?? 0)} Credits 待结算预留</p>}
-              <p className="mt-0.5 text-base font-semibold tabular-nums">{summary ? formatCreditAmount(summary.totalRemaining) : '—'} <span className="text-[10px] font-normal">Credits</span></p>
-            </div>
-            {betaEnabled ? <span className="text-[10px] text-[var(--text-tertiary)]">{remainingPercent}%</span> : null}
+          {summary ? <>
+            <p className="text-sm font-semibold">{quota.menuLabel}</p>
+            <div className="mt-2 flex items-center justify-between"><span>{quota.label}</span><strong>{quota.percent === null ? '未开通' : '剩余 ' + quota.percent + '%'}</strong></div>
+            {quota.resetLabel && <p className="mt-1 text-[var(--text-secondary)]"><time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</p>}
+            {reward !== undefined && <div className="mt-2 flex items-center justify-between"><span>额度</span><strong>{formatCreditAmount(reward)} Credits</strong></div>}
+          </> : <p role="status">{creditQuery.isError ? '额度暂时无法读取' : '正在读取额度'}</p>}
+          <div className="mt-3 flex flex-wrap justify-between gap-2">
+            <AccountDestinationLink href={quota.addCredits ? '/packs' : '/plan'} className="inline-flex items-center gap-1 hover:underline">{quota.addCredits ? '添加额度' : '升级套餐'}{quota.addCredits && <ExternalLink size={12} aria-hidden />}</AccountDestinationLink>
+            <AccountDestinationLink href="/account/usage" className="inline-flex items-center gap-1 hover:underline">管理用量<ExternalLink size={12} aria-hidden /></AccountDestinationLink>
           </div>
-          {betaEnabled ? <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]"><div className="h-full w-full rounded-full bg-emerald-500 origin-left transition-transform duration-500 ease-out motion-reduce:transition-none" style={{ transform: `scaleX(${remainingPercent / 100})`, backgroundColor: creditMeterColor(summary?.totalRemaining, summary?.dailyAllowance) }} /></div> : null}
-          <div className="mt-2 flex justify-between text-[10px] text-[var(--text-tertiary)]">
-            <span>{betaEnabled ? '每日' : '基础额度'} {summary ? formatCreditAmount(summary.dailyAllowance) : '—'} Credits</span>
-            {betaEnabled ? <span>{formatCreditResetLabel(summary?.resetsAt)}</span> : null}
-          </div>
-          {/* 新窗口打开账户页，创作区界面原样保留，看完直接切回来 */}
-          <button type="button" onClick={() => window.open('/account/usage', '_blank', 'noopener,noreferrer')} className="mt-2 text-[10px] font-medium hover:underline">查看详细记录 →</button>
         </div> : null}</StudioPresence>
         <button type="button" onClick={openInvite} className={item}><Gift className="h-3.5 w-3.5" />邀请好友</button>
         {props.onOpenStudioSettings ? <button type="button" onClick={() => { setOpen(false); props.onOpenStudioSettings?.('general') }} className={item}><Settings className="h-3.5 w-3.5" />创作区设置</button> : null}

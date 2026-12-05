@@ -447,3 +447,11 @@ it('confirms one saved SES activity, dispatches its queued snapshot after remova
   expect(rows[0].state).toBe('delivered')
   expect(actions.filter(action => action === 'SendEmail')).toHaveLength(1)
 })
+
+it('combines the paid-plan audience with tester and inactivity filters', () => {
+  const now = new Date('2026-12-05T00:00:00Z')
+  const where = emailCandidateWhere({mode:'filter', filters:{plan:'pro149', tester:'other', inactiveForDays:14}}, now)
+  expect(where.OR).toHaveLength(2)
+  expect(where.AND).toHaveLength(2)
+  expect(JSON.stringify(where.AND)).toContain('"pendingMembershipPlan":"pro149"')
+})

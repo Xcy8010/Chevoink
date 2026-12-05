@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { mockNativeDialog } from '../helpers/test-native-dialog'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -10,6 +11,7 @@ import AccountPlanPage from '../../src/features/account/AccountPlanPage'
 
 const mocks = vi.hoisted(() => ({
   user: null as { id: string; nickname: string; email?: string } | null,
+  summary:vi.fn(async()=>({plan:'plus',planLabel:'Plus'})),
   policy: vi.fn(async () => ({ planLabel: '测试方案', publicBetaEnabled: true })),
   referral: vi.fn(async () => ({ inviteUrl: '/invite/local' })),
 }))
@@ -17,7 +19,7 @@ vi.mock('../../src/features/account/WebMasthead', () => ({ default: () => <heade
 vi.mock('../../src/features/site-content/public-api', () => ({
   usePublicSiteContent: () => ({ data: { settings: { contact: { url: 'https://support.example.test/contact' } } } }),
 }))
-vi.mock('../../src/features/account/credits-api', () => ({ fetchPublicCreditPolicy: mocks.policy, fetchReferral: mocks.referral }))
+vi.mock('../../src/features/account/credits-api', () => ({ fetchCreditSummary:mocks.summary, fetchPublicCreditPolicy: mocks.policy, fetchReferral: mocks.referral }))
 vi.mock('../../src/features/account/InviteCreditsDialog', () => ({ default: ({open}: {open: boolean}) => open && <div role="dialog">合成邀请</div> }))
 vi.mock('../../src/features/feedback/components/FeedbackDialog', () => ({ default: () => null }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
@@ -27,7 +29,7 @@ vi.mock('../../src/store/useShellStore', () => ({
 
 function mount(page: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
-  return render(<QueryClientProvider client={client}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/account/plan']}>{page}</MemoryRouter></QueryClientProvider>)
 }
 
 afterEach(() => {
@@ -39,9 +41,22 @@ afterEach(() => {
 
 it('presents the public policy and login action to a guest without fetching a private referral', async () => {
   mount(<AccountPlanPage/>)
-  expect(await screen.findByRole('heading', { name: '测试方案' })).toBeTruthy()
-  expect(screen.getByRole('link', { name: /登录后开始创作/ }).getAttribute('href')).toBe('/login?redirect=%2Fstudio')
-  expect(screen.queryByText('你当前的订阅计划')).toBeNull()
+  expect(await screen.findByRole('heading', { name: '套餐定价' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '你当前的套餐' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByRole('link', { name: '获取 Ultra' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '查看更多套餐' }))
+  expect(screen.getByRole('link', { name: '获取 Ultra' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '收起更多套餐' }))
+  const restore = mockNativeDialog()
+  try {
+    fireEvent.click(screen.getByRole('link', { name: '获取 Plus' }))
+    const prompt = screen.getByRole('dialog', { name: '登录后继续' })
+    expect(prompt.textContent).toContain('Plus 套餐')
+    fireEvent.click(within(prompt).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally { restore() }
+  expect(screen.getByText('计费规则',{selector:'.commerce a'}).getAttribute('target')).toBe('_blank')
+  expect(screen.getByText(/5 倍 Free/)).toBeTruthy()
   expect(screen.getByRole('link', { name:'登录后反馈' }).getAttribute('href')).toBe('/login?redirect=%2Faccount%2Fprofile')
   const footer = within(screen.getByRole('contentinfo'))
   const policies = within(footer.getByRole('navigation', { name: '条款与政策' }))
@@ -52,14 +67,19 @@ it('presents the public policy and login action to a guest without fetching a pr
   expect(mocks.referral).not.toHaveBeenCalled()
 })
 
-it('keeps plan details unavailable until a failed public policy request succeeds', async () => {
-  mocks.policy.mockRejectedValueOnce(new Error('offline'))
+it('retries failed private summary before identifying the current plan', async () => {
+  mocks.user={id:'u',nickname:'作者'}
+  mocks.summary.mockRejectedValueOnce(new Error('offline'))
   mount(<AccountPlanPage/>)
-  const retry = await screen.findByRole('button', { name: '重新加载' })
-  expect(screen.queryByRole('heading', { name: '包含权益' })).toBeNull()
+  const retry=await screen.findByRole('button',{name:'重试'})
+  expect(screen.queryByText('你当前的套餐')).toBeNull()
   fireEvent.click(retry)
-  expect(await screen.findByRole('heading', { name: '包含权益' })).toBeTruthy()
-  expect(mocks.referral).not.toHaveBeenCalled()
+  const current=await screen.findByText('续费当前套餐')
+  expect(current.getAttribute('href')).toBe('/checkout?product=plus')
+  expect(current.closest('article')?.getAttribute('data-product')).toBe('plus')
+  fireEvent.click(screen.getByRole('button',{name:'Pro 149'}))
+  fireEvent.click(screen.getByRole('link',{name:'获取 Pro 149'}))
+  for(const name of ['微信支付',/支付宝/,'暂未开放付款']) expect(screen.getByRole('button',{name}).hasAttribute('disabled')).toBe(true)
 })
 
 it('exposes all four account pages and opens the existing invite flow', () => {

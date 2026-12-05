@@ -1,3 +1,4 @@
+import { PlanFilter } from '../components/PlanFilter'
 import { useId, useState, type FormEvent } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -376,6 +377,9 @@ export default function AdminEmailPage() {
                 {name:'浅尝创作',filters:{minCreations:1,maxCreations:3}},
                 {name:'近期活跃',filters:{activeWithinDays:7}}, ...(segments.data?.items ?? []),
               ].map((tag,index)=><button type="button" key={index} className="mail-chip" onClick={()=>updateFilter(tag.filters)}>{tag.name}</button>)}</div>
+              <label className="grid gap-1 text-sm">订阅套餐
+                <PlanFilter value={filters.plan ?? ''} onChange={value => updateFilter({ plan: (value || undefined) as Filters['plan'] })}/>
+              </label>
               <label className="text-sm">账号角色
                 <select className={field} value={filters.role ?? ''} onChange={event => updateFilter({ role: (event.target.value || undefined) as Filters['role'] })}>
                   <option value="">全部</option><option value="user">普通用户</option><option value="author">作者</option><option value="admin">管理员</option>

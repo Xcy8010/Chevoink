@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma, DataAccessError } from './prisma.js'
 import { creditTransaction } from './credit-policy.js'
+import { confirmPrechargedMembershipCycleByKey } from './membership-wallet.js'
 import { consumeCreditsInTransaction, recordImageRefundIntentInTransaction, reconcileCreditRefunds } from './credits.js'
 import { createCoverAssetsInTransaction, recoverCoverAssetStorageData } from './data-access.js'
 import { runtimeJson } from './agent/runtime-common.js'
@@ -111,7 +112,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
           const currentGoal = await tx.agentGoal.findUniqueOrThrow({ where: { id: goal.goalId } })
           if (['awaiting_input', 'awaiting_approval'].includes(currentGoal.phase)) throw new DataAccessError(409, 'GOAL_AUTHOR_INPUT_REQUIRED', '目标等待作者决定，不能派发新模型请求。')
         }
-        if (index === 0) await consumeCreditsInTransaction(tx, { userId, amountMilli: work.amountMilli, kind: 'usage', sourceType: 'image_generation', idempotencyKey: key,
+        if (index === 0) await consumeCreditsInTransaction(tx, { userId, amountMilli: work.amountMilli, kind: 'usage', sourceType: 'image_generation', idempotencyKey: key, deferMembershipActivation: true,
           referenceId: operation.id, ...(work.price ? { multiplierBps: work.price.effectiveMultiplierBps } : {}), metadata: { imageOperationId: operation.id, requestHash, routeIndex: index, ...(work.price ? { price: work.price, ...(work.price.activity ? { activity: work.price.activity } : {}) } : {}) } })
         await tx.aiUsageLog.create({ data: { id: work.attempts[index], userId, novelId: request.novelId, agentRunId: goal?.runId, providerType: 'image', providerMode: route.providerMode,
           providerName: route.provider, modelName: route.modelName, action: 'generateCoverImage', targetType: 'imageCharge', targetId: key, durationMs: 0,
@@ -188,6 +189,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       if (goal) await assertGoalFence(tx, goal)
       await createCoverAssetsInTransaction(tx, { userId, ...request, imageUrls: urls, modelName: route.modelName }, work.assetIds)
       await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: { creditChargeMilli: work.amountMilli, billingStatus: 'observed', usageSource: 'fixed_unit', requestTokens: goal ? 0 : null, responseTokens: goal ? 0 : null } })
+      if (work.amountMilli > 0) await confirmPrechargedMembershipCycleByKey(tx, userId, key)
       return tx.imageOperation.update({ where: { id: operation.id }, data: { state: 'assets_saved', result: { assetIds: ids } } })
     })
     if (goal) await syncGoalLegacyUsage(work.attempts[index])

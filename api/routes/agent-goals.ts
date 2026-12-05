@@ -1,3 +1,6 @@
+import { getFormalMembershipAt } from '../lib/credit-policy.js'
+import { isFormalMembership } from '../lib/membership-wallet.js'
+import { omitAgentCreditAmounts } from '../lib/public-credit-privacy.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { env } from '../config/env.js'
@@ -66,13 +69,15 @@ router.get('/sessions/:sessionId/goal-events', async (req, res) => {
     const userId = requireSessionUserId(req), sessionId = String(req.params.sessionId)
     const cursor = parseBody(z.coerce.number().int().nonnegative().max(2_147_483_647), req.headers['last-event-id'] ?? req.query.afterSequence ?? 0, '事件位置无效。')
     // Scope is authenticated before headers. Event IDs never authorize another session.
-    const snapshot = await readAgentGoal(userId, sessionId)
+    const [snapshot, formalAt] = await Promise.all([readAgentGoal(userId, sessionId), getFormalMembershipAt()])
+    const serialize = (data: unknown, at: Date | null) => isFormalMembership(at)
+      ? JSON.stringify(data, omitAgentCreditAmounts) : JSON.stringify(data)
     res.setHeader('Content-Type', 'text/event-stream')
     res.setHeader('Cache-Control', 'no-cache, no-transform')
     res.setHeader('Connection', 'keep-alive')
     res.setHeader('X-Accel-Buffering', 'no')
     res.flushHeaders()
-    res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`)
+    res.write(`event: snapshot\ndata: ${serialize(snapshot, formalAt)}\n\n`)
     let conversationRevision: string | undefined
     let sequence = cursor, closed = false, reading = false, ticks = 0
     let pendingWake = false
@@ -101,14 +106,15 @@ router.get('/sessions/:sessionId/goal-events', async (req, res) => {
           res.write('event: conversation\ndata: changed\n\n')
         }
         const events = await prisma.agentGoalEvent.findMany({ where: { sessionId, sequence: { gt: sequence } }, orderBy: { sequence: 'asc' }, take: 201 })
+        const currentFormalAt = events.length ? await getFormalMembershipAt() : null
         if (events.length > 200) {
           sequence = events[events.length - 1].sequence
-          res.write(`id: ${sequence}\nevent: reset\ndata: ${JSON.stringify(await readAgentGoal(userId, sessionId))}\n\n`)
+          res.write(`id: ${sequence}\nevent: reset\ndata: ${serialize(await readAgentGoal(userId, sessionId), currentFormalAt)}\n\n`)
         } else for (const event of events) {
           if (closed) break
           sequence = event.sequence
-          res.write(`id: ${sequence}\nevent: goal\ndata: ${JSON.stringify({ sequence, goalId: event.goalId, sessionId,
-            stateVersion: event.stateVersion, goalRevision: event.goalRevision, type: event.type, snapshot: event.payload })}\n\n`)
+          res.write(`id: ${sequence}\nevent: goal\ndata: ${serialize({ sequence, goalId: event.goalId, sessionId,
+            stateVersion: event.stateVersion, goalRevision: event.goalRevision, type: event.type, snapshot: event.payload }, currentFormalAt)}\n\n`)
         }
         if (++ticks % 15 === 0 && !closed) res.write(': heartbeat\n\n')
       } catch { close() }

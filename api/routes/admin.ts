@@ -1,6 +1,8 @@
+import { planOrder } from '../../shared/membership.js'
 import { readGovernanceReconciliation } from '../lib/governance-reconciliation.js'
 import { requireAppReleaseCapability } from '../lib/app-releases.js'
 import governanceRestrictionsRouter from './governance-restrictions.js'
+import membershipAdminRouter from './admin-membership.js'
 import { userIdentityUpdateSchema } from '../../shared/contracts/tester.js'
 import { updateUserIdentity } from '../lib/tester-entitlement.js'
 import { modelActivitiesSchema } from '../../shared/model-activity.js'
@@ -128,6 +130,7 @@ import {
 
 const router = Router()
 router.use('/governance', governanceRestrictionsRouter)
+router.use(membershipAdminRouter)
 
 /* ---------------- 请求体校验 schema（文案与历史提示保持一致） ---------------- */
 
@@ -203,6 +206,7 @@ const adminDangerActionSchema = z.object({
   confirmation: nonEmptyText,
 })
 const adminPauseCreditsSchema = adminDangerActionSchema.extend({ paused: z.boolean() })
+const adminUserResetSchema = adminDangerActionSchema.extend({ mode: z.enum(['regular', 'limited']).default('regular') })
 const adminBatchCreditsSchema = adminDangerActionSchema.extend({ userIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200) })
 const adminBatchPauseCreditsSchema = adminBatchCreditsSchema.extend({ paused: z.boolean() })
 const modelReasoningEffortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -531,7 +535,9 @@ router.get('/users', async (req: Request, res: Response): Promise<void> => {
 
   try {
     await requireAdmin(req)
+    const { plan } = parseBody(z.object({ plan: z.enum(planOrder).optional() }), req.query, '会员筛选条件无效。')
     const payload = await listAdminUsersData({
+      plan,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
       role: typeof req.query.role === 'string' ? req.query.role : undefined,
       banned:
@@ -1126,8 +1132,8 @@ router.get('/credits', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
     await requireAdmin(req)
-    const query = parseBody(z.object({ search: z.string().trim().max(160).optional(), page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20) }), req.query, '分页或搜索条件不正确。')
-    res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(query.search, { page: query.page, pageSize: query.pageSize })))
+    const query = parseBody(z.object({ search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(), page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20) }), req.query, '分页或搜索条件不正确。')
+    res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(query.search, { page: query.page, pageSize: query.pageSize, plan: query.plan })))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }
@@ -1152,11 +1158,12 @@ router.post('/credits/users/:userId/reset', async (req: Request, res: Response):
   try {
     const admin = await requireAdmin(req)
     requireSuperAdmin(admin)
-    const body = parseBody(adminDangerActionSchema, req.body, '请完成人机验证并输入确认词。')
+    const body = parseBody(adminUserResetSchema, req.body, '请完成人机验证并输入确认词。')
     verifyAuthCaptchaChallenge(body.captchaId.trim(), body.captchaAnswer.trim())
-    if (body.confirmation.trim() !== 'RESET_USER') throw new DataAccessError(400, 'CONFIRMATION_MISMATCH', '确认词不正确。')
-    const result = await resetAdminUserCredits(req.params.userId, admin.id, body.requestKey)
-    await recordAdminAuditLog({ adminId: admin.id, action: 'credits.reset_user', targetType: 'user', targetId: req.params.userId, detail: result, ip: getRequestIp(req) })
+    const expected = body.mode === 'limited' ? 'LIMITED_RESET_USER' : 'RESET_USER'
+    if (body.confirmation.trim() !== expected) throw new DataAccessError(400, 'CONFIRMATION_MISMATCH', '确认词不正确。')
+    const result = await resetAdminUserCredits(req.params.userId, admin.id, body.requestKey, body.mode)
+    await recordAdminAuditLog({ adminId: admin.id, action: 'credits.reset_user', targetType: 'user', targetId: req.params.userId, detail: { ...result, mode: body.mode }, ip: getRequestIp(req) })
     res.status(200).json(buildSuccess(requestId, result))
   } catch (error) {
     sendRouteError(res, requestId, error)

@@ -1,3 +1,4 @@
+import type { PlanId } from '../membership.js'
 import type { Pagination } from './models.js'
 import type { AgentUIMessage } from './agent-events.js'
 
@@ -11,7 +12,10 @@ export type AdminBriefUser = {
   avatarUrl: string | null
 }
 
+export type AdminMembershipTag = { plan: PlanId; remainingDays: number | null; betaDays: number | null }
+
 export type AdminUserRow = {
+  membership?: AdminMembershipTag
   id: string
   nickname: string
   avatarUrl: string | null
@@ -420,6 +424,7 @@ export type AdminCreditsManagementPayload = {
     globallyPaused: boolean
     publicBetaEnabled: boolean
     publicBetaRevision: number
+    formalMembershipEnabled?: boolean
     users: number
     dailyAllowance: number
     dailyUsed: number
@@ -428,19 +433,21 @@ export type AdminCreditsManagementPayload = {
   }
   users: Array<{
     user: AdminBriefUser
-    planLabel: '公测版' | '免费版'
+    planLabel: string
+    membership?: AdminMembershipTag
     dailyAllowance: number
     dailyUsed: number
     dailyRemaining: number
     bonusBalance: number
     totalRemaining: number
     usedPercent: number
-    resetsAt: string
+    resetsAt: string | null
     suspended: boolean
   }>
 }
 
 export type AdminModelManagementPayload = {
+  webToolBaseMilli?: number
   modelPricesAsOf?: string
   models: Array<{
     revision: number

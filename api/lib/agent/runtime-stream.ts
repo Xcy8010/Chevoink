@@ -1,3 +1,4 @@
+import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
 import { publicAgentProgressEvent } from '../../../shared/agent-progress.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -69,7 +70,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
         if (timing && (timing.activeSince || timing.status === 'finished' || timing.status === 'waiting')) clockObserved = true
         const visible = publicAgentProgressEvent(publicReviewExecution(boundary || activation ? { ...event, durableTiming: timing ?? null } : event))
         if (boundary || activation) sentTiming = true
-        if (!await write(`id: ${visible.seq}\nevent: ${visible.type}\ndata: ${JSON.stringify(visible)}\n\n`)) return
+        if (!await write(`id: ${visible.seq}\nevent: ${visible.type}\ndata: ${JSON.stringify(visible, omitAgentCreditAmounts)}\n\n`)) return
         cursor = event.seq
         if (event.type === 'run.paused' || event.type === 'run.finished' || (event.type === 'error' && !event.recoverable)) return
       }

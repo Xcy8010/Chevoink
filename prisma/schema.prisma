@@ -1221,6 +1221,8 @@ model CoverAsset {
 }
 
 model AiUsageLog {
+  membershipBookedAt DateTime? @map("membership_booked_at")
+  membershipWindowId String? @map("membership_window_id") @db.VarChar(64)
   id                String         @id @default(cuid()) @db.VarChar(64)
   userId            String         @map("user_id") @db.VarChar(64)
   novelId           String?        @map("novel_id") @db.VarChar(64)
@@ -1270,7 +1272,37 @@ model AiUsageLog {
 }
 
 /// 用户额度账户。金额统一使用 milli-credit（1000 milli = 1 Credit），避免浮点误差。
+enum MembershipPlan {
+  free
+  plus
+  pro69
+  pro149
+  pro299
+  ultra
+}
+
+enum BillingPaymentChannel {
+  wechat
+  alipay
+}
+
+enum BillingPaymentStatus {
+  paid
+  refunded
+}
+
 model CreditAccount {
+  membershipRevision  Int @default(0) @map("membership_revision")
+  packBalanceMilli    Int @default(0) @map("pack_balance_milli")
+  membershipPlan      MembershipPlan @default(free) @map("membership_plan")
+  pendingMembershipPlan MembershipPlan? @map("pending_membership_plan")
+  pendingSubscriptionEndsAt DateTime? @map("pending_subscription_ends_at")
+  subscriptionStartedAt DateTime? @map("subscription_started_at")
+  subscriptionAnchorDay Int? @map("subscription_anchor_day")
+  subscriptionEndsAt  DateTime? @map("subscription_ends_at")
+  membershipWindows   MembershipWindow[]
+  billingPayments     BillingPayment[]
+  membershipOrders    MembershipOrder[]
   testerTopupSequence Int @default(0) @map("tester_topup_sequence")
   userId              String    @id @map("user_id") @db.VarChar(64)
   dailyAllowanceMilli Int       @default(450000) @map("daily_allowance_milli")
@@ -1286,7 +1318,156 @@ model CreditAccount {
 
   @@index([periodEndsAt])
   @@index([suspendedAt])
+  @@index([membershipPlan, subscriptionEndsAt])
   @@map("credit_accounts")
+}
+
+/// Separate free and paid cycles preserve usage across membership changes.
+model MembershipWindow {
+  id             String        @id @default(cuid()) @db.VarChar(64)
+  userId         String        @map("user_id") @db.VarChar(64)
+  plan           MembershipPlan
+  startedAt      DateTime      @map("started_at")
+  cycleStartedAt DateTime?     @map("cycle_started_at")
+  closedAt       DateTime?     @map("closed_at")
+  endsAt         DateTime      @map("ends_at")
+  allowanceMilli Int           @map("allowance_milli")
+  usedMilli      Int           @default(0) @map("used_milli")
+  account        CreditAccount @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@unique([userId, startedAt, plan])
+  @@index([userId, endsAt])
+  @@map("membership_windows")
+}
+
+/// Verified historical payments, populated only by a separately authorized payment integration.
+model BillingPayment {
+  id        String                @id @db.VarChar(64)
+  userId    String                @map("user_id") @db.VarChar(64)
+  orderId   String?               @unique @map("order_id") @db.VarChar(64)
+  product   String                @db.VarChar(120)
+  amountFen Int                   @map("amount_fen")
+  paidAt    DateTime              @map("paid_at")
+  channel   BillingPaymentChannel
+  status    BillingPaymentStatus
+  termStartedAt DateTime?         @map("term_started_at")
+  termEndsAt    DateTime?         @map("term_ends_at")
+  entitlementBefore Json?        @map("entitlement_before")
+  entitlementAfter  Json?        @map("entitlement_after")
+  account   CreditAccount         @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  order     MembershipOrder?      @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  refund    BillingPaymentRefund?
+
+  @@index([userId, paidAt])
+  @@map("billing_payments")
+}
+
+enum BillingPaymentRefundStatus {
+  requested
+  processing
+  rejected
+  succeeded
+  review
+}
+
+enum BillingPaymentProviderRefundStatus {
+  SUCCESS
+  PROCESSING
+  CLOSED
+  ABNORMAL
+}
+
+model BillingPaymentRefund {
+  id               String                             @id @db.VarChar(64)
+  paymentId        String                             @unique @map("payment_id") @db.VarChar(64)
+  reason           String                             @db.VarChar(500)
+  status           BillingPaymentRefundStatus         @default(requested)
+  createdAt        DateTime                           @default(now()) @map("created_at")
+  proratedFen      Int?                               @map("prorated_fen")
+  refundFen        Int?                               @map("refund_fen")
+  refundNo         String?                            @unique @map("refund_no") @db.VarChar(64)
+  providerRefundId String?                            @unique @map("provider_refund_id") @db.VarChar(64)
+  providerStatus   BillingPaymentProviderRefundStatus? @map("provider_status")
+  observedAt       DateTime?                          @map("observed_at")
+  lastSubmittedAt  DateTime?                          @map("last_submitted_at")
+  decisionAt       DateTime?                          @map("decision_at")
+  decisionReason   String?                            @map("decision_reason") @db.VarChar(500)
+  decidedById      String?                            @map("decided_by_id") @db.VarChar(64)
+  decidedByName    String?                            @map("decided_by_name") @db.VarChar(64)
+  reviewReason     String?                            @map("review_reason") @db.VarChar(500)
+  completedAt      DateTime?                          @map("completed_at")
+  payment          BillingPayment                     @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt, id])
+  @@index([status, createdAt, id])
+  @@map("billing_payment_refunds")
+}
+
+enum MembershipProduct {
+  plus
+  pro69
+  pro149
+  pro299
+  ultra
+  pack20
+  pack100
+  pack200
+  wechat_test
+}
+
+enum MembershipOrderStatus {
+  pending
+  paid
+  expired
+  cancelled
+  review
+}
+
+enum MembershipPaymentMode {
+  native
+  jsapi
+}
+
+model MembershipOrder {
+  id             String                @id @db.VarChar(64)
+  userId         String                @map("user_id") @db.VarChar(64)
+  productId      MembershipProduct     @map("product_id")
+  product        String                @db.VarChar(120)
+  amountFen      Int                   @map("amount_fen")
+  upgradeFrom    MembershipPlan?       @map("upgrade_from")
+  upgradeEndsAt  DateTime?             @map("upgrade_ends_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  expiresAt      DateTime              @map("expires_at")
+  closedAt       DateTime?             @map("closed_at")
+  status         MembershipOrderStatus @default(pending)
+  account        CreditAccount         @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  attempts       MembershipPaymentAttempt[]
+  payment        BillingPayment?
+
+  // The additive SQL migration also enforces one pending order per account.
+  @@index([userId, status, createdAt])
+  @@index([createdAt, id])
+  @@index([status, createdAt, id])
+  @@map("membership_orders")
+}
+
+model MembershipPaymentAttempt {
+  tradeNo               String                @id @map("trade_no") @db.VarChar(32)
+  orderId               String                @map("order_id") @db.VarChar(64)
+  mode                  MembershipPaymentMode
+  createdAt             DateTime              @default(now()) @map("created_at")
+  expiresAt             DateTime              @map("expires_at")
+  closedAt              DateTime?             @map("closed_at")
+  lastQueriedAt         DateTime?             @map("last_queried_at")
+  payment               Json?
+  verifiedTransactionId String?               @unique @map("verified_transaction_id") @db.VarChar(64)
+  verifiedAmountFen     Int?                  @map("verified_amount_fen")
+  verifiedPaidAt        DateTime?             @map("verified_paid_at")
+  order                 MembershipOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  // The additive SQL migration also enforces one open attempt per order.
+  @@index([orderId])
+  @@map("membership_payment_attempts")
 }
 
 /// Retains the original free entitlement owner after a verified number is released.
@@ -1312,6 +1493,7 @@ model CreditLedgerEntry {
   userId          String   @map("user_id") @db.VarChar(64)
   deltaMilli      Int      @map("delta_milli")
   dailyDeltaMilli Int      @default(0) @map("daily_delta_milli")
+  packDeltaMilli  Int      @default(0) @map("pack_delta_milli")
   bonusDeltaMilli Int      @default(0) @map("bonus_delta_milli")
   kind            String   @db.VarChar(32)
   sourceType      String   @map("source_type") @db.VarChar(40)
@@ -1408,6 +1590,7 @@ model ReferralRedemption {
 
 /// 额度系统全局开关与公测默认值。固定使用 id=global 的单例记录。
 model CreditSystemSetting {
+  formalMembershipAt   DateTime? @map("formal_membership_at")
   id                  String   @id @db.VarChar(32)
   globallyPaused      Boolean  @default(false) @map("globally_paused")
   publicBetaEnabled   Boolean  @default(true) @map("public_beta_enabled")
@@ -2151,6 +2334,9 @@ model AgentChildExecutionGrant {
 }
 
 model AgentProviderAttempt {
+  membershipReservedMilli Int @default(0) @map("membership_reserved_milli")
+  membershipReservationExpiresAt DateTime? @map("membership_reservation_expires_at")
+  membershipWindowId String? @map("membership_window_id") @db.VarChar(64)
   id                 String   @id @db.VarChar(64)
   operationId        String   @map("operation_id") @db.VarChar(64)
   attemptKey         String   @map("attempt_key") @db.VarChar(64)

@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, Headphones, Settings2, Star } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -128,7 +129,7 @@ export default function ReaderCoverPage({
               style={{ opacity: 0.75 }}
             >
               <Avatar name={author.nickname} src={author.avatarUrl} size="sm" className="h-6 w-6 text-[10px]" />
-              <span className="max-w-[9rem] truncate">{author.nickname}</span>
+              <span className="max-w-[9rem] truncate"><PlanName name={author.nickname} plan={author?.publicPlan} /></span>
               <ChevronLeft className="h-3.5 w-3.5 rotate-180" />
             </button>
           ) : null}
@@ -183,7 +184,7 @@ export default function ReaderCoverPage({
                   />
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 text-[11px]" style={{ opacity: 0.55 }}>
-                      <span className="max-w-[8rem] truncate">{comment.author.nickname}</span>
+                      <span className="max-w-[8rem] truncate"><PlanName name={comment.author.nickname} plan={comment.author?.publicPlan} /></span>
                       {typeof comment.rating === 'number' && comment.rating > 0 ? (
                         <span className="inline-flex items-center gap-0.5">
                           <Star className="h-2.5 w-2.5" />

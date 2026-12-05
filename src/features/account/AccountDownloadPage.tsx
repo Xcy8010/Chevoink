@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDownToLine, ArrowUpRight } from 'lucide-react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigationType } from 'react-router-dom'
 
 import { ANDROID_APK_URL, AndroidIcon, WindowsIcon } from '@/app/routes/settings/client-os'
 import { getAndroidDownload } from '@/lib/app-update'
@@ -13,7 +13,8 @@ import './account-download.css'
 
 export default function AccountDownloadPage() {
   const androidFirst = /Android/i.test(navigator.userAgent)
-  const { hash } = useLocation()
+  const { hash, key } = useLocation()
+  const navigation = useNavigationType()
   const installer = useQuery({
     queryKey: ['web', 'windows-download'],
     queryFn: ({ signal }) => getWindowsDownload(signal),
@@ -29,9 +30,9 @@ export default function AccountDownloadPage() {
   const apk = androidInstaller.isError ? undefined : androidInstaller.data
   useEffect(() => {
     if (hash === '#android' || hash === '#windows') {
-      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' })
+      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start', behavior: navigation !== 'POP' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' })
     }
-  }, [hash])
+  }, [hash, key, navigation])
 
   const windows = <section key="windows" className="dl-platform dl-windows" aria-labelledby="windows">
     <div className="dl-copy">
@@ -64,8 +65,8 @@ export default function AccountDownloadPage() {
       <header className="dl-header">
         <h1>下载启创墨域</h1>
         <nav aria-label="选择下载平台">
-          <a href="#windows"><WindowsIcon />Windows</a>
-          <a href="#android"><AndroidIcon />Android</a>
+          <Link to="#windows"><WindowsIcon />Windows</Link>
+          <Link to="#android"><AndroidIcon />Android</Link>
         </nav>
       </header>
       {androidFirst ? [android, windows] : [windows, android]}

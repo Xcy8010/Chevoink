@@ -1,3 +1,4 @@
+import { membershipUserWhere } from './membership-wallet.js'
 import { createHash, createHmac } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { adminEmailPurposeSchema, type AdminEmailCandidate, type AdminEmailExclusion, type AdminEmailSelection } from '../../shared/contracts/admin-email.js'
@@ -18,6 +19,8 @@ export function emailCandidateWhere(selection: AdminEmailSelection, now: Date): 
   const { role, registeredSince, registeredBefore, activeWithinDays, inactiveForDays, tester } = selection.filters
   const inactiveCutoff = inactiveForDays ? new Date(now.getTime() - inactiveForDays * day) : undefined
   const eligibility = effectiveTesterWhere(now)
+  const conditions: Prisma.UserWhereInput[] = tester === 'effective' ? [eligibility] : tester === 'other' ? [{ NOT: eligibility }] : []
+  if (selection.filters.plan) conditions.push(membershipUserWhere(selection.filters.plan, now))
   return {
     role,
     createdAt: registeredSince || registeredBefore ? {
@@ -29,7 +32,7 @@ export function emailCandidateWhere(selection: AdminEmailSelection, now: Date): 
       { lastActiveAt: null, createdAt: { lte: inactiveCutoff } },
     ] : undefined,
     lastActiveAt: activeWithinDays ? { gte: new Date(now.getTime() - activeWithinDays * day) } : undefined,
-    AND: tester === 'effective' ? [eligibility] : tester === 'other' ? [{ NOT: eligibility }] : undefined,
+    AND: conditions.length ? conditions : undefined,
   }
 }
 

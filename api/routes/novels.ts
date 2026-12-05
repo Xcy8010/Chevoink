@@ -55,13 +55,27 @@ import { buildError, buildSuccess, createRequestId, parsePositiveInt } from '../
 import { buildNovelExportZip } from '../lib/export-service.js'
 import { createStoredExport, getStoredExportByToken } from '../lib/export-store.js'
 import { getDurableExport } from '../lib/agent/runtime-export-download.js'
-import { storeNovelCoverDataUrl } from '../lib/novel-cover-storage.js'
+import { readNovelCoverBuffer, storeNovelCoverDataUrl } from '../lib/novel-cover-storage.js'
 import { parseBody } from '../lib/parse-body.js'
 import { sendRouteError } from '../lib/route-error.js'
 import { requireAgent2Feature } from '../lib/agent2-feature-flags.js'
 import { novelExportSchema as exportNovelSchema } from '../../shared/contracts/novel-export.js'
 
 const router = Router()
+
+// The Android shell hands the same public cover to the system browser for saving.
+router.get('/cover-download/:filename', async (req: Request, res: Response): Promise<void> => {
+  const { filename } = req.params
+  const cover = /^[a-f\d-]+\.(?:png|jpg|webp)$/i.test(filename)
+    ? await readNovelCoverBuffer(`/api/uploads/novel-covers/${filename}`)
+    : null
+  if (!cover) {
+    res.status(404).json(buildError(createRequestId(), 'COVER_NOT_FOUND', '未找到封面图片。'))
+    return
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.attachment(`作品封面.${cover.extension}`).send(cover.buffer)
+})
 
 async function handleNovelDetailRequest(req: Request, res: Response, novelId: string): Promise<void> {
   const requestId = createRequestId()

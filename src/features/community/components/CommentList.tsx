@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { Heart, MessageSquareMore, Share2, Trash2 } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { useMemo, useState } from 'react'
@@ -182,7 +183,7 @@ export default function CommentList({ comments, onReplied, onReply }: CommentLis
               to={`/author/${comment.author.id}`}
               className="font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--color-brand)]"
             >
-              {comment.author.nickname}
+              <PlanName name={comment.author.nickname} plan={comment.author?.publicPlan} />
             </Link>
             <span>{formatRelativeTime(comment.createdAt)}</span>
           </div>

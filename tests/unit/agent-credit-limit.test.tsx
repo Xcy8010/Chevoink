@@ -10,28 +10,25 @@ const summary = { publicBetaEnabled: true, dailyAllowance: 450, resetsAt: '2026-
 
 it('renders the actual Shanghai reset time and routes both actions by credited invitation history', () => {
   const onInvite = vi.fn()
-  const onUnavailable = vi.fn()
-  const card = (successfulInvites: number, totalEarned: number) => <AgentCreditLimitCard open summary={summary} referral={{ successfulInvites, totalEarned }} onInvite={onInvite} onUnavailable={onUnavailable} />
+  const card = (successfulInvites: number, totalEarned: number) => <AgentCreditLimitCard open summary={summary} referral={{ successfulInvites, totalEarned }} onInvite={onInvite} />
   const view = render(<>{card(0, 0)}<AgentCreditLimitNotice open summary={summary} /></>)
   expect(screen.getByText('你已达到使用上限。升级套餐或充值额度以继续，或在 2026年12月4日 20:14后重试。')).toBeTruthy()
   expect(screen.getByText(/额度将于 2026年12月4日 20:14 恢复/)).toBeTruthy()
-  expect(screen.getAllByRole('button')).toHaveLength(2)
   fireEvent.click(screen.getByRole('button', { name: '邀请好友' }))
-  fireEvent.click(screen.getByRole('button', { name: '升级套餐' }))
+  const upgrade = screen.getByRole('link', { name: '升级套餐' })
+  expect([upgrade.getAttribute('href'), upgrade.getAttribute('target')]).toEqual(['/plan', null])
   expect(onInvite).toHaveBeenCalledTimes(1)
-  expect(onUnavailable).toHaveBeenCalledTimes(1)
   for (const [invites, earned] of [[1, 0], [0, 300]]) {
     view.rerender(card(invites, earned))
     expect(screen.getByRole('button', { name: '邀请好友' })).toBeTruthy()
   }
   view.rerender(card(1, 300))
-  fireEvent.click(screen.getByRole('button', { name: '购买额度' }))
-  expect(onUnavailable).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('link', { name: '购买额度' }).getAttribute('href')).toBe('/packs')
   expect(screen.queryByRole('button', { name: '邀请好友' })).toBeNull()
 })
 
 it.each([undefined, { ...summary, publicBetaEnabled: false }, { ...summary, dailyAllowance: 0 }, { ...summary, resetsAt: 'invalid' }])('only promises a scheduled retry for accounts with an actual renewal', (account) => {
-  render(<><AgentCreditLimitCard open summary={account} onInvite={vi.fn()} onUnavailable={vi.fn()} /><AgentCreditLimitNotice open summary={account} /></>)
+  render(<><AgentCreditLimitCard open summary={account} onInvite={vi.fn()} /><AgentCreditLimitNotice open summary={account} /></>)
   expect(screen.getByText('你已达到使用上限。升级套餐或充值额度以继续。')).toBeTruthy()
   expect(screen.queryByText(/后重试|额度将于/)).toBeNull()
 })
@@ -71,6 +68,28 @@ it('retains a real rejection across failed refetches, unchanged positive funds, 
   expect(view.result.current.exhausted).toBe(false)
 })
 
+it('recovers a formal account only after a confirmed renewal or top-up makes funds spendable', () => {
+  const formal = {
+    subscriptionEndsAt: '2026-12-25T07:00:00Z', periodStartedAt: '2026-11-24T07:00:00Z', resetsAt: '2026-12-01T07:00:00Z',
+    awaitingFirstUse: false, remainingPercent: 10, bonusRemaining: 0, walletExhausted: false, spendable: true,
+  }
+  const view = renderHook(({ membership, updatedAt }) =>
+    useAgentCreditLimit({ plan: 'ultra', formalMembership: membership }, updatedAt),
+  { initialProps: { membership: formal, updatedAt: 1 } })
+  act(() => view.result.current.reportExhausted())
+  expect(view.result.current.exhausted).toBe(true)
+  view.rerender({ membership: { ...formal, spendable: false }, updatedAt: 2 })
+  view.rerender({ membership: { ...formal, spendable: true }, updatedAt: 3 })
+  expect(view.result.current.exhausted).toBe(true)
+  view.rerender({ membership: { ...formal, bonusRemaining: 200, spendable: false }, updatedAt: 4 })
+  expect(view.result.current.exhausted).toBe(true)
+  view.rerender({ membership: { ...formal, bonusRemaining: 200, spendable: true }, updatedAt: 5 })
+  expect(view.result.current.exhausted).toBe(false)
+  act(() => view.result.current.reportExhausted())
+  view.rerender({ membership: { ...formal, periodStartedAt: '2026-12-01T07:00:00Z', spendable: true }, updatedAt: 6 })
+  expect(view.result.current.exhausted).toBe(false)
+})
+
 it('fades out and removes both surfaces once the account has spendable credit again', () => {
   const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype, 'animate')
   Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: vi.fn() })
@@ -78,7 +97,7 @@ it('fades out and removes both surfaces once the account has spendable credit ag
   try {
     function Panel({ balance }: { balance: number }) {
       const { exhausted } = useAgentCreditLimit({ balance, totalRemaining: balance }, balance + 1)
-      return <><AgentCreditLimitCard open={exhausted} summary={summary} onInvite={() => {}} onUnavailable={() => {}} /><AgentCreditLimitNotice open={exhausted} summary={summary} /></>
+      return <><AgentCreditLimitCard open={exhausted} summary={summary} onInvite={() => {}} /><AgentCreditLimitNotice open={exhausted} summary={summary} /></>
     }
     const view = render(<Panel balance={0} />)
     const status = screen.getByRole('status')

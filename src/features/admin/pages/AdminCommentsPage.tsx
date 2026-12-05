@@ -67,7 +67,7 @@ export default function AdminCommentsPage() {
 
   return (
     <div>
-      <AdminPageHeader title="社区管理" description="检索全站评论（作品评、章节评、帖子评论），对违规内容执行删除" />
+      <AdminPageHeader title="社区管理" />
 
       <AdminCommunityTabs />
 

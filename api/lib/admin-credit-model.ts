@@ -1,3 +1,5 @@
+import type { PlanId } from '../../shared/membership.js'
+import { activePlan, isFormalMembership, resetMembershipWindow, type MembershipResetMode } from './membership-wallet.js'
 import { notifyCreditResetCommitted } from './live-configuration.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
@@ -34,7 +36,7 @@ import type { WeightedRoutesInput } from '../../shared/contracts/model-weighted-
 import { presentWeightedRoutes, saveWeightedRoutes } from './model-weighted-config.js'
 import { ToolModelConfigurationError, clearToolModelRuntimeCache } from './tool-model-config.js'
 import { webToolEndpoint, resolveWebToolProtocol } from './web-tool-provider.js'
-import { webToolChargeMilli } from '../../shared/web-tool-pricing.js'
+import { WEB_TOOL_BASE_MILLI, webToolChargeMilli } from '../../shared/web-tool-pricing.js'
 
 const MILLI = 1000
 
@@ -71,9 +73,15 @@ async function stopCreditRuns(userIds?: string[], capturedIds?: string[], exempt
   return Math.max(localIds.size, stoppedLocal) + stoppedRemote
 }
 
-async function notifyCreditReset(tx: Prisma.TransactionClient, accounts: { userId: string }[]) {
+async function notifyCreditReset(tx: Prisma.TransactionClient, accounts: { userId: string }[], mode?: MembershipResetMode) {
+  const message = mode
+    ? {
+        title: '套餐额度已重置',
+        body: mode === 'limited' ? '管理员已恢复你的周额度。下次实际扣用套餐额度时开始新的七天周期。' : '管理员已恢复你的套餐额度，原重置时间保持不变。',
+      }
+    : { title: '每日额度已重置', body: '管理员已重置你的每日额度，当前周期已使用的每日额度已清零。' }
   if (accounts.length) await tx.userNotification.createMany({ data: accounts.map(({ userId }) => ({
-    userId, title: '每日额度已重置', body: '管理员已重置你的每日额度，当前周期已使用的每日额度已清零。',
+    userId, ...message,
   })) })
 }
 
@@ -91,10 +99,10 @@ async function updateCreditSuspension(tx: Prisma.TransactionClient, paused: bool
 }
 
 async function executeCreditReset(adminId: string, requestKey: string, scope: string[] | 'all',
-  work: (tx: Prisma.TransactionClient) => Promise<number>): Promise<{ users: number; stoppedRuns: number }> {
+  work: (tx: Prisma.TransactionClient) => Promise<number>, mode: MembershipResetMode = 'regular'): Promise<{ users: number; stoppedRuns: number }> {
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey)) throw new DataAccessError(400, 'CREDIT_RESET_KEY_INVALID', '重置请求编号无效。')
   const id = createHash('sha256').update(JSON.stringify(['credit-reset', adminId, requestKey])).digest('hex')
-  const requestHash = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
+  const requestHash = createHash('sha256').update(JSON.stringify(mode === 'regular' ? scope : { scope, mode })).digest('hex')
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const result = await prisma.$transaction(async tx => {
@@ -143,7 +151,7 @@ async function ensureAllPublicBetaAccounts(tx: Prisma.TransactionClient) {
       skipDuplicates: true,
     })
   }
-  if (setting.publicBetaEnabled) await resetCreditWindows(tx, { periodEndsAt: { lte: now } }, setting.dailyAllowanceMilli, window)
+  if (!isFormalMembership(setting.formalMembershipAt, now) && setting.publicBetaEnabled) await resetCreditWindows(tx, { periodEndsAt: { lte: now } }, setting.dailyAllowanceMilli, window)
   return setting
 }
 
@@ -164,23 +172,43 @@ async function resetCreditWindows(
   }
 }
 
-export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number } = {}): Promise<AdminCreditsManagementPayload> {
-  return getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)
+export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number; plan?: PlanId } = {}): Promise<AdminCreditsManagementPayload> {
+  return paging.plan ? getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20, paging.plan)
+    : getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)
 }
 
-export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID()): Promise<{ stoppedRuns: number }> {
-  const result = await resetAdminUsersCredits([userId], adminId, requestKey)
+export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID(), mode: MembershipResetMode = 'regular'): Promise<{ stoppedRuns: number }> {
+  const result = await resetAdminUsersCredits([userId], adminId, requestKey, mode)
   return { stoppedRuns: result.stoppedRuns }
 }
 
-export async function resetAdminUsersCredits(userIds: string[], adminId: string, requestKey: string = randomUUID()): Promise<{ users: number; stoppedRuns: number }> {
+export async function resetAdminUsersCredits(userIds: string[], adminId: string, requestKey: string = randomUUID(), mode: MembershipResetMode = 'regular'): Promise<{ users: number; stoppedRuns: number }> {
   const normalized = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))].sort()
   if (normalized.length > 200) throw new DataAccessError(400, 'VALIDATION_ERROR', '一次最多重置200位用户。')
   if (normalized.length === 0) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择至少一个用户。')
   await Promise.all(normalized.map((userId) => ensureCreditAccount(userId)))
   const result = await executeCreditReset(adminId, requestKey, normalized, async (tx) => {
-    const setting = await tx.creditSystemSetting.findUnique({ where: { id: 'global' } })
-    const window = getCreditWindow(new Date(), setting?.resetHourUtc8 ?? 15)
+    const setting = await lockCreditPolicy(tx)
+    const now = new Date()
+    if (isFormalMembership(setting.formalMembershipAt, now)) {
+      const accounts = await tx.creditAccount.findMany({ where: { userId: { in: normalized } } })
+      if (mode === 'limited' && accounts.some(account => activePlan(account, now) === 'free')) {
+        throw new DataAccessError(409, 'CREDIT_RESET_WEEKLY_REQUIRED', 'Limited reset 仅适用于有周额度的付费套餐。')
+      }
+      for (const account of accounts) {
+        const previous = await resetMembershipWindow(tx, account, now, mode)
+        if (previous && previous.usedMilli > 0) await tx.creditLedgerEntry.create({ data: {
+          id: randomUUID(), userId: account.userId, deltaMilli: previous.usedMilli, dailyDeltaMilli: previous.usedMilli,
+          kind: 'admin_reset', sourceType: mode === 'limited' ? 'admin_reset_limited' : 'admin_reset', referenceId: adminId,
+          idempotencyKey: `admin-reset:${account.userId}:${randomUUID()}`,
+          metadata: { resetMode: mode, previousMembershipWindowId: previous.id },
+        } })
+      }
+      await notifyCreditReset(tx, accounts, mode)
+      return accounts.length
+    }
+    if (mode === 'limited') throw new DataAccessError(409, 'CREDIT_RESET_WEEKLY_REQUIRED', 'Limited reset 仅适用于有周额度的付费套餐。')
+    const window = getCreditWindow(now, setting.resetHourUtc8)
     const accounts = await tx.creditAccount.findMany({ where: { userId: { in: normalized } }, select: { userId: true, dailyUsedMilli: true } })
     await resetCreditWindows(tx, { userId: { in: normalized } }, setting?.dailyAllowanceMilli ?? 450_000, window)
     const charged = accounts.filter((account) => account.dailyUsedMilli > 0)
@@ -193,7 +221,7 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
     }
     await notifyCreditReset(tx, accounts)
     return accounts.length
-  })
+  }, mode)
   return result
 }
 
@@ -214,12 +242,17 @@ export async function setAdminUsersSuspended(userIds: string[], paused: boolean)
 
 export async function resetAllAdminCredits(adminId: string, requestKey: string = randomUUID()): Promise<{ users: number; stoppedRuns: number }> {
   await prisma.creditSystemSetting.upsert({ where: { id: 'global' }, create: { id: 'global', dailyAllowanceMilli: 450_000, resetHourUtc8: 15 }, update: {} })
-  await creditTransaction(tx => ensureAllPublicBetaAccounts(tx))
+  await creditTransaction(async tx => {
+    const setting = await lockCreditPolicy(tx)
+    if (isFormalMembership(setting.formalMembershipAt)) throw new DataAccessError(409, 'PUBLIC_BETA_ENDED', '正式会员额度由个人周期管理。')
+    await ensureAllPublicBetaAccounts(tx)
+  })
   const result = await executeCreditReset(adminId, requestKey, 'all', async (tx) => {
     // Capture the amounts in the same serializable snapshot as the reset and
     // ledger. A pre-transaction read can miss a concurrent paid call and leave
     // the credited ledger amount different from the amount actually cleared.
-    const currentSetting = await tx.creditSystemSetting.findUniqueOrThrow({ where: { id: 'global' } })
+    const currentSetting = await lockCreditPolicy(tx)
+    if (isFormalMembership(currentSetting.formalMembershipAt)) throw new DataAccessError(409, 'PUBLIC_BETA_ENDED', '正式会员额度由个人周期管理。')
     const accounts = await tx.creditAccount.findMany({ select: { userId: true, dailyUsedMilli: true } })
     const window = getCreditWindow(new Date(), currentSetting.resetHourUtc8)
     await resetCreditWindows(tx, {}, currentSetting.dailyAllowanceMilli, window)
@@ -304,6 +337,7 @@ export async function getAdminModelManagement(view: 'active' | 'archived' | 'all
   const modelPricesAt = Date.now()
   return {
     modelPricesAsOf: new Date(modelPricesAt).toISOString(),
+    webToolBaseMilli: WEB_TOOL_BASE_MILLI,
     models: models.sort((left, right) => left.sortOrder - right.sortOrder || left.id.localeCompare(right.id)).map((model) => {
       const row = usageMap.get(model.tier)
       const capabilities = parseModelCapabilities(model.metadata, model.provider)

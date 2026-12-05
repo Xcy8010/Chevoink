@@ -33,7 +33,9 @@ export function getNativeAppVersion(): string | null {
  */
 export function openExternalUrl(url: string): void {
   if (isNativeApp()) {
-    window.location.href = url.replace(/^https:\/\//, 'http://')
+    const target = new URL(url, window.location.href)
+    if (target.origin === window.location.origin && target.protocol === 'https:') target.protocol = 'http:'
+    window.location.href = target.href
     return
   }
   window.open(url, '_blank', 'noopener')

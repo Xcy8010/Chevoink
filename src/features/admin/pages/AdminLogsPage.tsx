@@ -26,7 +26,7 @@ export default function AdminLogsPage() {
   const data = query.data
   const rows = data?.items ?? []
   return <div>
-    <AdminPageHeader title="操作审计" description="管理操作只增不删；详情按字段展示，敏感内容保持隐藏。" />
+    <AdminPageHeader title="操作审计" />
     <AdminCard className="mb-4"><div className="flex flex-wrap items-end gap-3">
       <label className="text-sm">对象类型<select aria-label="对象类型" value={targetType} onChange={event => { setTargetType(event.target.value); setPage(1) }} className="mt-1 block min-h-11 rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] px-3"><option value="">全部对象</option>{Object.entries(TARGET_TYPE_LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label className="text-sm">动作代码<TextInput aria-label="动作代码" value={action} onChange={event => { setAction(event.target.value); setPage(1) }} placeholder="完整动作代码" /></label>

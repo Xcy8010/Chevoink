@@ -6,7 +6,7 @@ import { CheckCircle2, History, LoaderCircle, RefreshCw, Save, Target, X } from 
 import type { AgentGoalSnapshot } from '../../../../../shared/contracts/agent-goal.js'
 import { agentGoalObjectiveSchema, agentGoalPresentation } from '../../../../../shared/contracts/agent-goal.js'
 import type { AgentGoalDetail } from '../../../../../shared/contracts/agent-goal.js'
-import { formatCreditsMicros, formatGoalReason } from './goal-formatters'
+import { formatGoalReason } from './goal-formatters'
 import { useDialogFocusTrap } from '../../components/use-dialog-focus-trap'
 
 export type GoalEditBase = Pick<AgentGoalSnapshot, 'id' | 'sessionId' | 'revision' | 'stateVersion'>
@@ -59,8 +59,8 @@ export function GoalEditorDialog({ open, goal, initialObjective, busy, error, de
   const hasNewVersion = goal && base && goal.id === base.id && goal.stateVersion > base.stateVersion
 
   return createPortal(
-    <div data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')} className="studio-workspace fixed inset-0 z-[160] flex min-h-0 items-center justify-center overflow-hidden bg-[rgba(15,23,42,0.32)] px-3 py-3 backdrop-blur-[2px] sm:px-4 sm:py-6" role="presentation" onClick={onClose}>
-      <section data-studio-motion-panel ref={panel} role="dialog" aria-modal="true" aria-label="编辑目标" tabIndex={-1} className="flex max-h-[calc(100dvh-24px)] min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-[20px] border border-[var(--border-subtle)] bg-[var(--surface-default)] shadow-[0_28px_80px_rgba(15,23,42,0.28)] sm:max-h-[calc(100dvh-48px)]" onClick={event => event.stopPropagation()}>
+    <div data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')} className="studio-workspace studio-viewport-overlay fixed inset-x-0 z-[160] flex min-h-0 items-center justify-center overflow-hidden bg-[rgba(15,23,42,0.32)] px-3 py-3 backdrop-blur-[2px] sm:px-4 sm:py-6" role="presentation" onClick={onClose}>
+      <section data-studio-motion-panel ref={panel} role="dialog" aria-modal="true" aria-label="编辑目标" tabIndex={-1} className="flex max-h-full min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-[20px] border border-[var(--border-subtle)] bg-[var(--surface-default)] shadow-[0_28px_80px_rgba(15,23,42,0.28)]" onClick={event => event.stopPropagation()}>
         <header className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:px-5">
           <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-[var(--surface-muted)] text-[var(--text-secondary)]"><Target aria-hidden="true" className="h-4 w-4" /></span>
           <h2 className="min-w-0 flex-1 text-sm font-semibold text-[var(--text-primary)]">{readOnly ? '目标详情' : goal ? '修改目标' : '新建目标'}</h2>
@@ -85,10 +85,9 @@ export function GoalEditorDialog({ open, goal, initialObjective, busy, error, de
               <div className="border-t border-[var(--border-subtle)] px-3 py-3 text-[11px] text-[var(--text-secondary)]">
                 {detailBusy ? <div className="flex items-center gap-2 py-2"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />正在读取详情…</div> : detail ? (
                   <>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
                       <div><dt className="text-[var(--text-tertiary)]">状态</dt><dd className="mt-0.5 font-medium text-[var(--text-primary)]">{agentGoalPresentation(detail.goal).label}</dd></div>
                       <div><dt className="text-[var(--text-tertiary)]">Token</dt><dd className="mt-0.5 tabular-nums text-[var(--text-primary)]">{detail.goal.tokensUsed}{detail.goal.executionControl?.limits.tokens != null ? `/${detail.goal.executionControl.limits.tokens}` : ''}</dd></div>
-                      <div><dt className="text-[var(--text-tertiary)]">Credits</dt><dd className="mt-0.5 tabular-nums text-[var(--text-primary)]">{formatCreditsMicros(detail.goal.creditsUsedMicros)}</dd></div>
                       <div><dt className="text-[var(--text-tertiary)]">原因</dt><dd className="mt-0.5 text-[var(--text-primary)]">{formatGoalReason(detail.goal.reasonCode)}</dd></div>
                     </dl>
                     {detail.completion.canConfirm && detail.completion.needsAuthorVerification && !readOnly ? (

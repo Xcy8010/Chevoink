@@ -47,7 +47,7 @@ it('leads with Android on Android and reserves the preview message for preview r
   expect(screen.getAllByRole('region')[0].getAttribute('aria-labelledby')).toBe('android')
   expect((await screen.findByRole('link', { name: '下载 Windows x64 版' })).getAttribute('href')).toBe(asset)
   expect(screen.queryByText(/未签名/)).toBeNull()
-  expect(screen.getByRole('link', { name: 'Windows', exact: true }).getAttribute('href')).toBe('#windows')
+  expect(screen.getByRole('link', { name: 'Windows', exact: true }).getAttribute('href')).toBe('/account/download#windows')
 })
 
 it('offers the releases page after validation fails and keeps the Android link available', async () => {

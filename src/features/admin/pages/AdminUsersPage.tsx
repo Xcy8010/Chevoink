@@ -1,3 +1,4 @@
+import { MembershipTag, PlanFilter } from '../components/PlanFilter'
 import { UserRestrictionPanel } from '../governance/GovernanceRestrictionsView'
 import AdminUserIdentityDialog from '../components/AdminUserIdentityDialog'
 import { useAdminNumberQuery } from './admin-page-query'
@@ -6,6 +7,7 @@ import { AdminRowActions } from './AdminPageControls'
 import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
 import TextInput from '../components/AdminTextInput'
@@ -27,6 +29,7 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const [role, setRole] = useAdminQueryState('role', '')
+  const [plan,setPlan]=useAdminQueryState('plan','')
   const [status, setStatus] = useAdminQueryState('status', '')
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [pageSize, setPageSize] = useAdminNumberQuery('pageSize', 10)
@@ -36,12 +39,13 @@ export default function AdminUsersPage() {
   const [tempPassword, setTempPassword] = useState<string | null>(null)
 
   const query = useQuery({
-    queryKey: ['admin', 'users', search, role, status, page, pageSize],
+    queryKey: ['admin', 'users', search, role, status, plan, page, pageSize],
     queryFn: () =>
       listAdminUsers({
         search: search || undefined,
         role: role || undefined,
         banned: status === 'true' ? 'true' : status === 'false' ? 'false' : undefined,
+        plan:plan||undefined,
         online: status === 'online' ? 'true' : undefined,
         page,
         pageSize,
@@ -69,15 +73,23 @@ export default function AdminUsersPage() {
 
   const data = query.data
 
+  function renderUserActions(user: AdminUserRow) {
+    const canManageAccess = user.role !== 'admin' && !user.isSuperAdmin && user.id !== admin?.id
+    return <>
+      <Button size="sm" onClick={() => setIdentityUser(user)}>编辑身份</Button>
+      {canManageAccess && <>
+        <Button size="sm" variant="ghost" onClick={() => setPendingBan(user)}>管理使用限制</Button>
+        {!user.bannedAt && <Button size="sm" variant="ghost" onClick={() => setPendingReset(user)}>重置密码</Button>}
+      </>}
+    </>
+  }
+
   return (
     <div>
-      <AdminPageHeader
-        title="用户管理"
-        description="查看用户、管理身份与测试资格、处理账号状态"
-      />
+      <AdminPageHeader title="用户管理" />
 
       {pendingBan && <UserRestrictionPanel key={pendingBan.id} user={pendingBan} onClose={() => setPendingBan(null)} onSaved={invalidate} />}
-      <AdminCard className="mb-4">
+      <AdminCard>
         <div className="flex flex-wrap items-center gap-3">
           <form
             className="flex w-full max-w-sm gap-2"
@@ -88,6 +100,7 @@ export default function AdminUsersPage() {
             }}
           >
             <TextInput
+              aria-label="搜索用户"
               value={keyword}
               placeholder="昵称 / 手机号 / 邮箱"
               onChange={(event) => setKeyword(event.target.value)}
@@ -97,48 +110,48 @@ export default function AdminUsersPage() {
             </Button>
           </form>
 
-          <select
-            value={role}
-            onChange={(event) => {
-              setRole(event.target.value)
-              setPage(1)
-            }}
-            aria-label="角色筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-          >
-            <option value="">全部角色</option>
-            <option value="user">用户</option>
-            <option value="admin">管理</option>
-          </select>
-
-          <select
-            value={status}
-            onChange={(event) => {
-              setStatus(event.target.value)
-              setPage(1)
-            }}
-            aria-label="状态筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-          >
-            <option value="">全部状态</option>
-            <option value="false">正常</option>
-            <option value="true">已封禁</option>
-            <option value="online">在线</option>
-          </select>
+          <div className="grid w-full grid-cols-3 gap-2 [&>select]:min-w-0 [&>select]:px-1.5 sm:flex sm:w-auto sm:[&>select]:px-3">
+            <PlanFilter value={plan} onChange={id=>{setPlan(id);setPage(1)}}/>
+            <select
+              value={role}
+              onChange={(event) => {
+                setRole(event.target.value)
+                setPage(1)
+              }}
+              aria-label="角色筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
+            >
+              <option value="">全部角色</option>
+              <option value="user">用户</option>
+              <option value="admin">管理</option>
+            </select>
+            <select
+              value={status}
+              onChange={(event) => {
+                setStatus(event.target.value)
+                setPage(1)
+              }}
+              aria-label="状态筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
+            >
+              <option value="">全部状态</option>
+              <option value="false">正常</option>
+              <option value="true">已封禁</option>
+              <option value="online">在线</option>
+            </select>
+          </div>
         </div>
-      </AdminCard>
-
-      <AdminCard>
+        <div className="my-4 border-t border-[var(--border-subtle)]" />
         <AdminPanelState
           state={query.isLoading ? 'loading' : query.isError ? 'error' : data && data.items.length === 0 ? 'empty' : 'ready'}
         >
           {data ? (
             <>
               {/* 手机端：卡片式列表，避免宽表格横向裁切 */}
-              <ul className="space-y-3 md:hidden">
+              <ul className="space-y-2 xl:hidden" aria-label="用户列表">
                 {data.items.map((user) => (
                   <li key={user.id} className="rounded-lg border border-[var(--border-default)] p-3">
                     <div className="flex items-center justify-between gap-2">
                       <Link to={`/admin/users/${user.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="min-w-0 truncate text-sm font-medium hover:underline">
-                        {user.nickname}
+                        {user.nickname}<MembershipTag membership={user.membership}/>
                       </Link>
                       {user.bannedAt ? (
                         <StatusPill tone="danger">已封禁</StatusPill>
@@ -155,27 +168,22 @@ export default function AdminUsersPage() {
                     <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">
                       作品 / 帖子 {user.novelCount} / {user.postCount} · 注册 {formatDateTime(user.createdAt)}
                     </p>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
                       <span className="text-sm text-[var(--text-secondary)]">{user.isSuperAdmin?'超级管理员':user.role === 'admin' ? '管理员' : '用户'}</span>{user.tester?.effective||user.isSuperAdmin?<StatusPill tone="success">测试员</StatusPill>:user.tester?.enabled?<StatusPill>测试已过期</StatusPill>:null}
-                      <AdminRowActions label="用户操作">
-<Link to={"/admin/users/"+user.id} state={{adminReturnTo:location.pathname+location.search}} className="inline-flex items-center rounded-md px-2 text-sm hover:underline">查看</Link><Button size="sm" onClick={()=>setIdentityUser(user)}>编辑身份</Button>
-                        {user.role !== 'admin' && !user.isSuperAdmin && user.id !== admin?.id ? (
-                          <>
-                            <Button size="sm" variant="ghost" onClick={() => setPendingBan(user)}>
-                              管理使用限制
-                            </Button>
-                            {!user.bannedAt && <Button size="sm" variant="ghost" onClick={() => setPendingReset(user)}>
-                              重置密码
-                            </Button>}
-                          </>
-                        ) : null}
-                      </AdminRowActions>
+                      <details className="group relative ml-auto">
+                        <summary aria-label={`${user.nickname}的用户操作`} className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2">
+                          操作<ChevronDown size={14} aria-hidden="true" className="group-open:rotate-180" />
+                        </summary>
+                        <div className="absolute right-0 top-full z-10 grid min-w-max gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">
+                          {renderUserActions(user)}
+                        </div>
+                      </details>
                     </div>
                   </li>
                 ))}
               </ul>
 
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden overflow-x-auto xl:block">
                 <table className="admin-users-table w-full min-w-[960px] text-sm">
                   <thead>
                     <tr className="text-left text-xs text-[var(--text-secondary)]">
@@ -194,7 +202,7 @@ export default function AdminUsersPage() {
                       <tr key={user.id} className="border-t border-[var(--border-default)]">
                         <td className="py-2.5">
                           <Link to={`/admin/users/${user.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="font-medium hover:underline">
-                            {user.nickname}
+                            {user.nickname}<MembershipTag membership={user.membership}/>
                           </Link>
                           <div className="mt-0.5 max-w-64 truncate text-xs text-[var(--text-secondary)]" title={user.email ?? undefined}>
                             {user.email ?? '未绑定邮箱'}
@@ -220,17 +228,7 @@ export default function AdminUsersPage() {
                         <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(user.lastActiveAt)}</td>
                         <td className="py-2.5">
                           <AdminRowActions label="用户操作">
-<Link to={"/admin/users/"+user.id} state={{adminReturnTo:location.pathname+location.search}} className="inline-flex items-center rounded-md px-2 text-sm hover:underline">查看</Link><Button size="sm" onClick={()=>setIdentityUser(user)}>编辑身份</Button>
-                            {user.role !== 'admin' && !user.isSuperAdmin && user.id !== admin?.id ? (
-                              <>
-                                <Button size="sm" variant="ghost" onClick={() => setPendingBan(user)}>
-                                  管理使用限制
-                                </Button>
-                                {!user.bannedAt && <Button size="sm" variant="ghost" onClick={() => setPendingReset(user)}>
-                                  重置密码
-                                </Button>}
-                              </>
-                            ) : null}
+                            {renderUserActions(user)}
                           </AdminRowActions>
                         </td>
                       </tr>

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { Archive, ArrowLeft, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, Search, Settings, Workflow, type LucideProps } from 'lucide-react'
+import { Archive, ArrowLeft, ExternalLink, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, IdCard, ReceiptText, Search, Settings, Sparkles, Workflow, type LucideProps } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
+import AccountDestinationLink from '@/features/account/AccountDestinationLink'
 import { loadStudioSurface } from './load-studio-surface'
 import { StudioPresence } from './StudioPresence'
 import StudioPersonalizationIcon from './StudioPersonalizationIcon'
@@ -45,19 +46,26 @@ export type StudioSettingsProps = {
 }
 
 type NavItem = {
-  id: StudioSettingsSection
   label: string
   keywords: string
   icon: ComponentType<LucideProps>
-}
+} & ({ id: StudioSettingsSection; href?: never } | { id: string; href: string })
 
 const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
-    label: '个人',
+    label: '账户',
+    items: [
+      { id: 'profile', label: '个人资料', keywords: '头像 昵称 简介 作者身份 公开信息 账号', icon: CircleUserRound },
+      { id: 'account', label: '创作账号', keywords: '账户 个人信息 账号', icon: IdCard, href: '/account/profile' },
+      { id: 'billing', label: '账单', keywords: '支付 订单 发票', icon: ReceiptText, href: '/account/billing' },
+      { id: 'usage', label: '使用情况', keywords: '额度 Credits 用量 奖励 Token 重置', icon: Gauge },
+      { id: 'plan', label: '订阅套餐', keywords: '会员 升级 Plus Pro Ultra', icon: Sparkles, href: '/plan' },
+    ],
+  },
+  {
+    label: '偏好',
     items: [
       { id: 'general', label: '通用', keywords: '工作区 基础行为 模式 自动追踪 全屏 账号安全 登录设备 设备管理', icon: Settings },
-      { id: 'profile', label: '个人资料', keywords: '头像 昵称 简介 作者身份 公开信息 账号', icon: CircleUserRound },
-      { id: 'usage', label: '使用情况', keywords: '额度 Credits 余额 用量 奖励 消耗 账单 流水 重置', icon: Gauge },
       { id: 'personalization', label: '个性化', keywords: '自定义指令 回答偏好 风格 语气 全局记忆 权限 自定义规则 Agent', icon: StudioPersonalizationIcon },
       { id: 'appearance', label: '外观', keywords: '主题 浅色 深色 正文 排版 字体 字号 行距 宽度 动画', icon: Eye },
       { id: 'models', label: '模型', keywords: '自定义模型 密钥 API Key DeepSeek GLM 推理', icon: Cpu },
@@ -115,11 +123,18 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
 
   const navButton = (item: NavItem) => {
     const Icon = item.icon
+    if (item.href !== undefined) return <AccountDestinationLink key={item.id} href={item.href} className="studio-settings-nav-item"
+      onClick={() => { if (mobileSettingsNav.current) mobileSettingsNav.current.open = false }}>
+      <Icon size={18} strokeWidth={1.6} aria-hidden />
+      {item.label}
+      {item.href !== '/plan' && <ExternalLink className="studio-settings-nav-external" size={14} aria-hidden />}
+    </AccountDestinationLink>
+    const section = item.id
     return (
       <button key={item.id} type="button" className="studio-settings-nav-item" aria-current={props.section === item.id ? 'page' : undefined}
         onClick={() => {
           if (mobileSettingsNav.current) mobileSettingsNav.current.open = false
-          props.onSectionChange(item.id)
+          props.onSectionChange(section)
         }}>
         <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
         {item.label}

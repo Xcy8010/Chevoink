@@ -126,7 +126,7 @@ export default function AdminSettingsPage() {
 
   return (
     <div>
-      <AdminPageHeader title="管理员安全" description="管理你的登录凭证" />
+      <AdminPageHeader title="管理员安全" />
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-5 md:grid-cols-2">
       <AdminCard className="min-w-0">

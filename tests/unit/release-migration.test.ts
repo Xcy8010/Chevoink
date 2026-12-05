@@ -15,6 +15,7 @@ import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex,
   deviceSessionsMigrationName, deviceSessionsMigrationChecksum,
   verifiedCreditMigrationName, verifiedCreditMigrationChecksum, governanceMigrations, governancePlan,
   assertNextPromptColumn, nextPromptMigrationName, nextPromptMigrationChecksum, emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum,
+  membershipMigrations, membershipPlan,
   storyProfilesMigrationName, storyProfilesMigrationChecksum, readStoryProfilesState, assertStoryProfilesState,
   assertAgentPersonalizationState, readAgentPersonalizationState } from '../../scripts/verify-release-migration.mjs'
 
@@ -157,9 +158,68 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const emailSettingsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const currentSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const emailSettingsSchema = () => currentSchema()
+    .replace(/^(?:enum|model) (?:Membership\w+|BillingPayment\w*) \{\n[\s\S]*?^\}\n\n/gm, '')
+    .replace(/^\/\/\/ (?:Separate free and paid cycles preserve usage across membership changes\.|Verified historical payments, populated only by a separately authorized payment integration\.)\n/gm, '')
+    .replace(/^ {2}(?:membership\w+|pendingMembershipPlan|(?:pendingS|s)ubscription\w+|billingPayments|pack(?:Balance|Delta)Milli|formalMembershipAt)\b[^\n]*\n/gm, '')
+    .replace('  @@index([membershipPlan, subscriptionEndsAt])\n', '')
   const nextPromptSchema = () => emailSettingsSchema().replace(/^ {2}(?:eventKey String\? @unique @map\("event_key"\)|librarySettings Json\? @map\("library_settings"\)|templateSnapshot Json\? @map\("template_snapshot"\))\n/gm, '')
   const withoutNextPromptColumn = (schema: string) => schema.replace(/^ {2}\/\/\/ Optional post-completion suggestion:[^\n]+\n {2}nextPromptSupplement[^\n]+\n/m, '')
+
+  it('requires the exact membership schema pair, four unchanged migrations and API-only deployment', () => {
+    const f = fixture()
+    try {
+      const baseline = emailSettingsSchema()
+      const candidate = currentSchema()
+      const baselineFile = path.join(f.baseline, 'prisma/schema.prisma')
+      const candidateFile = path.join(f.candidate, 'prisma/schema.prisma')
+      writeFileSync(baselineFile, baseline)
+      writeFileSync(candidateFile, candidate)
+      const changedFiles: [string, string][] = [[baselineFile, baseline], [candidateFile, candidate],
+        [path.join(f.candidate, 'prisma/migrations/old/migration.sql'), 'SELECT 1;\n']]
+      for (const [name] of membershipMigrations) {
+        const relative = `prisma/migrations/${name}/migration.sql`
+        const target = path.join(f.candidate, relative)
+        const sql = readFileSync(relative, 'utf8')
+        mkdirSync(path.dirname(target))
+        writeFileSync(target, sql)
+        changedFiles.push([target, sql])
+      }
+      expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(membershipPlan)
+      for (const [filename, value] of changedFiles) {
+        writeFileSync(filename, value + '\n')
+        expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+        writeFileSync(filename, value)
+      }
+      const extra = path.join(f.candidate, 'prisma/migrations/old/extra.sql')
+      writeFileSync(extra, 'SELECT 1;')
+      expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+      const script = readFileSync('deploy/deploy-production.sh', 'utf8')
+      const guard = script.indexOf(`"$MIGRATION_PLAN" == "${membershipPlan}" && "$PUBLICATION" != api-only`)
+      expect(guard).toBeGreaterThan(0)
+      expect(guard).toBeLessThan(script.indexOf('phase preparing'))
+      expect(script.slice(script.indexOf('phase prepared'), script.indexOf('phase migrating'))).toContain(`"$MIGRATION_PLAN" == "${membershipPlan}"`)
+    } finally {
+      rmSync(path.dirname(f.candidate), { recursive: true })
+    }
+  })
+
+  it('requires the complete unchanged migration history and all four approved additions', () => {
+    const historical = { migration_name: 'previous', checksum: 'a'.repeat(64), finished_at: new Date(),
+      rolled_back_at: null, applied_steps_count: 1, historyHash: 'a'.repeat(32) }
+    const additions = membershipMigrations.map(([migration_name, checksum]) => ({ ...historical, migration_name, checksum }))
+    const checksums = [[historical.migration_name, historical.checksum], ...membershipMigrations]
+    const before = [historical]
+    const after = [...before, ...additions]
+    const verify = (rows: typeof before, phase: 'before' | 'after') => assertMigrationState(rows, checksums, phase, phase === 'after' ? before : undefined, membershipPlan)
+    expect(() => verify(before, 'before')).not.toThrow()
+    expect(() => verify(after, 'after')).not.toThrow()
+    expect(() => verify(after, 'before')).toThrow()
+    expect(() => verify(after.slice(0, -1), 'after')).toThrow()
+    expect(() => verify([{ ...historical, historyHash: 'b'.repeat(32) }, ...additions], 'after')).toThrow()
+    expect(() => verify([...before, { ...additions[0], checksum: 'c'.repeat(64) }, ...additions.slice(1)], 'after')).toThrow()
+  })
 
   it('binds the email template migration to its exact predecessor, schema and SQL', () => {
     const f = fixture()

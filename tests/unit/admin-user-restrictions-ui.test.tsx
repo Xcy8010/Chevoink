@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -32,8 +32,16 @@ it.each(['list','detail'])('issues a reasoned restriction from the actual user %
   render(<QueryClientProvider client={client}><ToastContext.Provider value={toast}><MemoryRouter initialEntries={[mode==='list'?'/admin/users':'/admin/users/user-only']}>
     <Routes><Route path="/admin/users" element={<AdminUsersPage/>}/><Route path="/admin/users/:userId" element={<AdminUserDetailPage/>}/></Routes>
   </MemoryRouter></ToastContext.Provider></QueryClientProvider>)
-  const buttons = await screen.findAllByRole('button',{name:'管理使用限制'})
-  fireEvent.click(buttons[0])
+  if (mode === 'list') {
+    const userList = within(await screen.findByRole('list', { name: '用户列表' }))
+    const disclosure = userList.getByText('操作', { selector: 'summary' })
+    expect(disclosure.closest('details')?.open).toBe(false)
+    fireEvent.click(disclosure)
+    expect(disclosure.closest('details')?.open).toBe(true)
+    fireEvent.click(userList.getByRole('button', { name: '管理使用限制' }))
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: '管理使用限制' }))
+  }
   expect(screen.getByRole('heading',{name:'合成账号 的使用限制'})).toBeTruthy()
   expect(screen.getAllByRole('checkbox')).toHaveLength(7)
   const field = screen.getByLabelText('用户 ID') as HTMLInputElement

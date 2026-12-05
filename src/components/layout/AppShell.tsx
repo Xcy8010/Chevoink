@@ -1,3 +1,4 @@
+import { OwnPlanName } from '@/components/PlanName'
 import { isWebClient } from '@/lib/web-client'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
@@ -371,7 +372,7 @@ export default function AppShell({ title, description, children }: AppShellProps
             />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium text-[var(--text-primary)] md:text-[15px]">
-                {sessionUser.nickname}
+                <OwnPlanName name={sessionUser.nickname} id={sessionUser.id} />
               </span>
               {!isCompactInline ? (
                 <span className="block truncate text-xs text-[var(--text-secondary)] md:text-sm">
@@ -662,7 +663,7 @@ export default function AppShell({ title, description, children }: AppShellProps
                           <Avatar name={sessionUser.nickname} src={sessionUser.avatarUrl} size="md" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-medium text-[var(--text-primary)]">
-                              {sessionUser.nickname}
+                              <OwnPlanName name={sessionUser.nickname} id={sessionUser.id} />
                             </span>
                             <span className="block truncate text-[11px] leading-4 text-[var(--text-tertiary)]">
                               {sessionUser.emailAuthEnabled && sessionUser.email ? sessionUser.email : sessionUser.bio?.trim() || '-'}

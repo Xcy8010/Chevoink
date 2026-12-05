@@ -56,3 +56,32 @@ it('refreshes enrolled credit views at the server reset boundary and on a commit
     visible.mockRestore()
   }
 })
+
+it('refreshes a range-specific activity query at the formal boundary without using a legacy daily window', async () => {
+  vi.useFakeTimers()
+  const start = Date.parse('2026-12-03T07:00:00Z')
+  vi.setSystemTime(start)
+  const client = new QueryClient()
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const activityKey = ['credits', 'activity', 30]
+  const before = { account: { publicBetaEnabled: false, modelPricesAsOf: new Date(start).toISOString(),
+    formalMembership: { resetsAt: new Date(start + 1_000).toISOString() } } }
+  const after = { account: { ...before.account, formalMembership: { resetsAt: null } } }
+  const activity = vi.fn(async () => after)
+  client.setQueryData(activityKey, before)
+  const observer = new QueryObserver(client, { queryKey: activityKey, queryFn: activity, staleTime: 20_000 })
+  const dispose = observer.subscribe(() => {})
+  const { unmount } = renderHook(() => useCreditResetRefresh(client, 'author'))
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+    expect(activity).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(activity).toHaveBeenCalledTimes(1)
+    expect(client.getQueryData(activityKey)).toEqual(after)
+  } finally {
+    unmount()
+    dispose()
+    client.clear()
+    visible.mockRestore()
+  }
+})

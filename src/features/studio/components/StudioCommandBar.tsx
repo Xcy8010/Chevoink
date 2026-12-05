@@ -1,3 +1,4 @@
+import { openSitePage } from '@/lib/site-tab'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -167,7 +168,7 @@ export default function StudioCommandBar(props: Props) {
           <button type="button" className={item} onClick={() => { closeMenu(); setFeedbackKind('suggestion') }}><Lightbulb className="h-3.5 w-3.5" />提交建议</button>
           <button type="button" className={item} onClick={() => { closeMenu(); setFeedbackKind('bug') }}><Bug className="h-3.5 w-3.5" />问题反馈</button>
           {/* 帮助文档属账户中心页面：新窗口打开，创作区界面原样保留 */}
-          <button type="button" className={item} onClick={() => { closeMenu(); window.open('/account/docs', '_blank', 'noopener,noreferrer') }}><BookOpen className="h-3.5 w-3.5" />帮助文档</button>
+          <button type="button" className={item} onClick={() => { closeMenu(); openSitePage('/account/docs') }}><BookOpen className="h-3.5 w-3.5" />帮助文档</button>
         </>
       default:
         return null

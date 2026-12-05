@@ -42,9 +42,16 @@ export default function AdminTokenManagementPage() {
   const data = query.data
   return (
     <div>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><AdminPageHeader title="用量与运行" description="按 UTC+8 统计模型输入/输出 Token、联网搜索和生图调用，并下钻到用户创作记录。" /><div className="flex shrink-0 rounded-lg border border-[var(--border-strong)] p-1">{([['today','本日'],['week','本周'],['month','本月']] as const).map(([value,label]) => <button key={value} type="button" onClick={() => setPeriod(value)} className={`rounded-md px-3 py-1.5 text-xs ${period === value ? 'bg-[var(--surface-contrast)] text-[var(--text-contrast)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'}`}>{label}</button>)}</div></div>
+      <AdminPageHeader title="用量与运行" extra={
+        <div role="group" aria-label="统计周期（UTC+8）" className="flex shrink-0 rounded-lg border border-[var(--border-strong)] p-1">
+          {([['today', '本日'], ['week', '本周'], ['month', '本月']] as const).map(([value, label]) =>
+            <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}
+              className={`min-h-11 rounded-md px-3 text-xs ${period === value ? 'bg-[var(--surface-contrast)] text-[var(--text-contrast)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'}`}>{label}</button>
+          )}
+        </div>
+      } />
       <AdminSectionTabs tabs={[{id:'usage',label:'用量'},{id:'calls',label:'调用记录'},{id:'health',label:'健康'},{id:'cost',label:'成本与余额'}]} value={tab} onChange={setTab} label="用量与运行分区" />
-      <p className="mb-4 text-sm text-[var(--text-secondary)]">模型用量、调用与健康观测来自云枢；成本为云枢实际扣费，余额为管理账号范围。用量总览、趋势及用户记录来自墨域本地 · UTC+8。</p>
+      <p className="mb-4 text-xs text-[var(--text-secondary)]">云枢模型用量、调用与健康观测 · 云枢实际扣费与管理账号余额 · 墨域本地用量与趋势均按 UTC+8 统计</p>
       {tab === 'calls' || tab === 'health' || tab === 'cost' ? <>
         <AdminYunshuOperations key={`${tab}:${period}`} period={period} view={tab === 'calls' ? 'records' : tab} />
         <LocalRecords key={tab}>{tab === 'calls' ? <AdminCallRecords /> : tab === 'health' ? <AdminLocalHealth /> : <><SupplierBalances /><AdminAnalytics scope="cost" period={period === 'today' ? 'day' : period} /></>}</LocalRecords>
@@ -53,7 +60,7 @@ export default function AdminTokenManagementPage() {
       {tab === 'usage' ? <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
         {data ? (
           <div className="space-y-4">
-            {tab === 'usage' ? <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <AdminCard className="!py-3"><dl aria-label="墨域本地用量" className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-4">
               {[
                 ['总 Token', formatTokens(data.summary.totalTokens)],
                 ['输入 Token', formatTokens(data.summary.requestTokens)],
@@ -63,12 +70,12 @@ export default function AdminTokenManagementPage() {
                 ['联网搜索', data.summary.webSearchCalls.toLocaleString('zh-CN')],
                 ['生图调用', data.summary.imageCalls.toLocaleString('zh-CN')],
               ].map(([label, value]) => (
-                <AdminCard key={label}>
-                  <p className="text-xs text-[var(--text-secondary)]">{label}</p>
-                  <p className="mt-1 text-xl font-semibold">{value}</p>
-                </AdminCard>
+                <div key={label}>
+                  <dt className="text-xs text-[var(--text-secondary)]">{label}</dt>
+                  <dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd>
+                </div>
               ))}
-            </div> : null}
+            </dl></AdminCard>
 
             {tab === 'usage' && data.trend ? <AdminCard><h2 className="mb-5 text-sm font-semibold">输入 / 输出趋势</h2><TrendLineChart label="Token 输入输出趋势" labels={data.trend.map(item => item.date.slice(5))} series={[{label:'输入 Token',values:data.trend.map(item=>item.requestTokens)},{label:'输出 Token',values:data.trend.map(item=>item.responseTokens)}]} /></AdminCard> : null}
 
@@ -107,9 +114,6 @@ export default function AdminTokenManagementPage() {
                   </div>
                 ))}
               </div>
-              <p className="mt-4 text-xs leading-5 text-[var(--text-secondary)]">
-                长篇正文生成、多轮连续性/人类感检查、重复读取大段上下文通常是主要消耗。当前已通过检查结果复用、单轮自动修订、图谱空置才自动构建和工具参数容错减少无效重试，不缩减有效正文与质量检查。
-              </p>
             </AdminCard> : null}
           </div>
         ) : null}

@@ -3,6 +3,7 @@ import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 
 const mocks = vi.hoisted(() => ({
   getCreditSummary: vi.fn(),
+  settings: vi.fn(),
   creditLedgerFindFirst: vi.fn(),
   creditLedgerFindMany: vi.fn(),
   novelFindMany: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('../../api/lib/prisma.js', () => ({
     }
   },
   prisma: {
+    creditSystemSetting: { findUnique: mocks.settings },
     creditLedgerEntry: {
       findFirst: mocks.creditLedgerFindFirst,
       findMany: mocks.creditLedgerFindMany,
@@ -52,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.getCreditSummary.mockResolvedValue({ totalRemaining: 12.5, models: [] })
   mocks.creditLedgerFindFirst.mockResolvedValue(null)
+  mocks.settings.mockResolvedValue({ formalMembershipAt: null })
   mocks.creditLedgerFindMany.mockResolvedValue([])
   mocks.novelFindMany.mockResolvedValue([])
   mocks.sessionUpdateMany.mockResolvedValue({ count: 1 })
@@ -114,6 +117,13 @@ describe('account agent tools', () => {
       take: 2,
     }))
     expect(JSON.parse(result.output).entries[0]).toMatchObject({ id: 'entry-a', credits: -1.25 })
+  })
+
+  it('omits per-tool credit amounts from formal account history', async () => {
+    mocks.settings.mockResolvedValue({ formalMembershipAt: new Date(0) })
+    mocks.creditLedgerFindMany.mockResolvedValue([{ id: 'entry', deltaMilli: -1250, requestTokens: 12 }])
+    const result = await accountCreditHistoryTool.execute(context(), { limit: 2 })
+    expect(JSON.parse(result.output).entries).toEqual([{ id: 'entry', requestTokens: 12 }])
   })
 
   it('updates only the current user/session/novel and keeps the write scoped', async () => {

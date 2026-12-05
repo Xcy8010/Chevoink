@@ -1,4 +1,7 @@
+import type { PlanId } from '../membership.js'
 import type { CreditModelTier } from './model-tier.js'
+import type { ProductId } from './order.js'
+import type { RefundApplication } from './refunds.js'
 export * from './model-tier.js'
 
 /** OpenAI-compatible providers expose different subsets; the server validates per model. */
@@ -26,27 +29,42 @@ export type CreditModelOption = {
 }
 
 export type CreditAccountSummary = {
-  tester?: { eligible: boolean; pauseExempt: boolean; threshold: number; target: number; balanceBasis: 'ledger' }
-  plan: 'public_beta' | 'free'
+  tester?: { eligible: boolean; pauseExempt: boolean; threshold?: number; target?: number; balanceBasis: 'ledger' }
+  plan: 'public_beta' | PlanId
   publicBetaEnabled: boolean
   publicBetaRevision: number
-  planLabel: '公测版' | '免费版'
-  dailyAllowance: number
-  dailyUsed: number
-  dailyRemaining: number
+  planLabel: string
+  dailyAllowance?: number
+  dailyUsed?: number
+  dailyRemaining?: number
   bonusRemaining: number
-  totalRemaining: number
+  totalRemaining?: number
   /** Available balance excludes temporary reservations; reservations are not charges. */
   reserved?: number
   balance?: number
   usedPercent: number
-  periodStartedAt: string
-  resetsAt: string
+  periodStartedAt?: string
+  resetsAt?: string
   resetTimeZone: 'UTC+8'
   globallyPaused: boolean
   suspended: boolean
   modelPricesAsOf?: string
   archivedModelTiers?: string[]
+  formalMembership?: {
+    extraRemaining?: number
+    /** End of the next term if it starts when the active subscription expires. */
+    renewalEndsAt?: string | null
+    scheduledPlanChange?: boolean
+    newTermEstimate?: { startsAt: string; endsAt: string }
+    subscriptionEndsAt: string | null
+    periodStartedAt: string | null
+    resetsAt: string | null
+    awaitingFirstUse: boolean
+    remainingPercent: number
+    bonusRemaining: number
+    walletExhausted: boolean
+    spendable: boolean
+  }
   models: CreditModelOption[]
 }
 
@@ -58,7 +76,7 @@ export type CreditLedgerItem = {
   /** Original settled price; never today's model configuration. */
   pricing?: { version: 'credits-v2-itemized'; rateCardId: string; inputPerMillion: number; cachePerMillion: number; outputPerMillion: number; v1CeilingMultiplier?: number } | null
   id: string
-  delta: number
+  delta?: number
   kind: string
   sourceType: string
   referenceId: string | null
@@ -85,10 +103,10 @@ export type TaskCreditUsagePayload = {
   runId: string
   asOf: string
   /** Recorded wallet movements only; not a claim that unknown provider cost is zero. */
-  charged: number
-  refunded: number
-  netCharged: number
-  pendingRefund: number
+  charged?: number
+  refunded?: number
+  netCharged?: number
+  pendingRefund?: number
   /** New default-path calls with a frozen price but no completed wallet settlement. */
   pendingModelSettlements?: number
   unresolvedProviderAttempts: number | null
@@ -96,9 +114,13 @@ export type TaskCreditUsagePayload = {
   nextCursor: string | null
 }
 
+export type CreditActivityCount = { label: string; calls: number; tokens: number }
 export type CreditActivityDay = {
+  tokens?: number
+  models?: CreditActivityCount[]
+  functions?: CreditActivityCount[]
   date: string
-  creditsSpent: number
+  creditsSpent?: number
   eventCount: number
 }
 
@@ -106,7 +128,7 @@ export type CreditModelActivity = {
   /** 仅返回产品档位名称，禁止透出供应商或底层模型 ID。 */
   label: string
   calls: number
-  creditsSpent: number
+  creditsSpent?: number
   tokens: number
 }
 
@@ -118,9 +140,9 @@ export type CreditActivityPayload = {
     ledgerStartedAt: string | null
     activityStartedAt: string
     activityEndsAt: string
-    cumulativeSpent: number
-    cumulativeEarned: number
-    peakDailySpent: number
+    cumulativeSpent?: number
+    cumulativeEarned?: number
+    peakDailySpent?: number
     totalTokens: number
     totalModelCalls: number
     agentRuns: number
@@ -130,6 +152,13 @@ export type CreditActivityPayload = {
     cacheHitRate: number | null
     activity: CreditActivityDay[]
     modelUsage: CreditModelActivity[]
+    longestTaskSeconds?: number | null
+    peakDailyTokens?: number
+    peakDailyRequests?: number
+    functionUsage?: CreditActivityCount[]
+    dailyCounts?: Array<{date:string; kind:'tool'|'message'; label:string; calls:number}>
+    toolActivity?: CreditActivityCount[]
+    periodHistory?: Array<{ startedAt: string; endsAt: string; tokens: number; calls: number; remainingPercent: number }>
   }
 }
 
@@ -175,4 +204,18 @@ export type SaveCustomModelRequest = {
 }
 
 /** Public policy only: no account, catalog or administrator information. */
-export type PublicCreditPolicy = Pick<CreditAccountSummary, 'publicBetaEnabled' | 'publicBetaRevision' | 'plan' | 'planLabel'>
+export type PublicCreditPolicy = Pick<CreditAccountSummary, 'publicBetaEnabled' | 'publicBetaRevision' | 'plan' | 'planLabel'> & { formalMembershipEnabled?: boolean }
+
+export type BillingPayment = {
+  id: string
+  orderId?: string
+  productId?: ProductId
+  createdAt?: string
+  product: string
+  amountFen: number
+  paidAt: string
+  channel: 'wechat' | 'alipay'
+  status: 'paid' | 'refunded'
+  refundEligible?: boolean
+  refund?: RefundApplication
+}

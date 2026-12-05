@@ -111,7 +111,7 @@ export async function settleProviderOperation(input: { userId: string; attemptId
           ...(missingCacheConcession ? { cachePricingPolicy: 'unknown-cache-discount-2026-09-09', platformAbsorbsDifference: true } : {}),
           ...(frozenPrice.v1CeilingBps !== undefined ? { v1CeilingBps: frozenPrice.v1CeilingBps } : {}) } : {}),
         attemptId: attempt.id, requestHash: attempt.requestHash, usageRevision: usage.revision, observationHash: usage.observationHash },
-    })
+    }, { windowId: attempt.membershipWindowId, admittedAt: attempt.dispatchedAt ?? attempt.createdAt, attemptId: attempt.id })
     const payload = { operationId: operation.id, attemptId: attempt.id, pricingVersion: frozenPrice.version,
       usageRevision: usage.revision, amountMilli, chargedMilli: charge.chargedMilli, shortfallMilli: amountMilli - charge.chargedMilli }
     if (priorEvent) {
@@ -121,6 +121,8 @@ export async function settleProviderOperation(input: { userId: string; attemptId
       }
     } else {
       await tx.agentProviderUsageReceipt.update({ where: { attemptId: attempt.id }, data: { settlementStatus: 'settled' } })
+      if (attempt.membershipReservedMilli > 0) await tx.agentProviderAttempt.update({ where: { id: attempt.id },
+        data: { membershipReservedMilli: 0, membershipReservationExpiresAt: null } })
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: operation.taskRootId, operationId: operation.id,
         runId: attempt.runId, eventKey, type: 'credit.settled', payload } })
     }

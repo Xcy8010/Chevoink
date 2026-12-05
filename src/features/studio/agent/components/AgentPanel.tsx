@@ -1413,7 +1413,8 @@ export function AgentPanel({
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
   const personalLimit = creditBlock === 'credits_exhausted'
   const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
-  const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
+  const creditSpendable = creditSummaryQuery.data?.formalMembership?.spendable ?? (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
+  const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && creditSpendable
   const stoppedMessage = personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
@@ -2175,7 +2176,7 @@ export function AgentPanel({
       <div data-agent-composer className="px-4 pb-[var(--agent-composer-gap,16px)]">
       {centeredWelcome && <AgentWelcomeTitle novelName={novelName} initializingNovel={initializingNovel} />}
       <AgentCreditLimitCard open={quotaDialogOpen} summary={creditSummaryQuery.data} referral={referralQuery.data}
-        onInvite={() => void openInviteDialog()} onUnavailable={() => toast.info('套餐计划暂未开放，敬请期待！')} />
+        onInvite={() => void openInviteDialog()} />
       {sessionId ? <AgentQueueTray key={sessionId} items={queueQuery.data?.items ?? []} onAction={async (item, action, prompt) => {
         const result = await actOnAgentQueue(sessionId, item.id, action, item.revision, prompt)
         await queueQuery.refetch()

@@ -106,10 +106,15 @@ html[data-desktop-frame="studio"] .desktop-caption {
   text-align: left;
 }
 .studio-credit-card { --credit-divider: color-mix(in srgb, var(--text-primary) 11%, transparent); width: 260px; padding: 0 12px 4px; border-radius: 16px; }
-.studio-credit-card h2 { margin: 0; padding: 10px 0; border-bottom: 1px solid var(--credit-divider); color: var(--text-tertiary); font: inherit; }
+.studio-credit-card h2 { margin:0; padding:12px 0 4px; font:inherit; line-height:1.55; font-weight:550; }
+.studio-credit-note {color:var(--text-secondary);line-height:1.45}
+.studio-credit-card .studio-credit-source {padding:11px 0 9px;color:var(--text-tertiary);font-weight:400;border-bottom:1px solid var(--credit-divider)}
+.studio-credit-details[data-exhausted="true"] > div:first-child { margin-inline:-7px; padding-inline:7px; border-radius:7px; background:var(--credit-divider) }
 .studio-credit-details { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--credit-divider); }
 .studio-credit-details > div { display: flex; min-height: 31px; align-items: center; justify-content: space-between; gap: 10px; }
 .studio-credit-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+.studio-credit-card .studio-credit-cta { display:flex; justify-content:center; align-items:center; margin:10px 0 5px; padding:5px 9px; border:1px solid var(--border-strong); border-radius:999px; font-weight:550; }
+.studio-credit-cta:hover { background: var(--surface-hover, var(--surface-muted)); }
 .studio-card-action { display: block; width: calc(100% + 12px); margin: 3px -6px 0; padding: 7px 6px; border-radius: 8px; text-align: left; }
 .studio-rail-card :is(a, button) svg { flex: none; width: 15px; height: 15px; stroke-width: 1.65; }
 .studio-profile-card { width: 229px; padding: 5px; }
@@ -121,7 +126,7 @@ html[data-desktop-frame="studio"] .desktop-caption {
 .studio-profile-identity span { color: var(--text-secondary); font-size: 11px; }
 :is(.studio-profile-card, .studio-rail-menu) > :is(button, a) { display: flex; width: 100%; min-height: 31px; align-items: center; gap: 10px; padding: 5px 9px; border-radius: 7px; }
 :is(.studio-profile-card, .studio-rail-menu) > :is(button, a):hover, .studio-card-action:hover { background: var(--surface-hover, var(--surface-muted)); }
-.studio-profile-card a svg:last-child { margin-left: auto; width: 12px; }
+.studio-profile-card a svg:last-child:not(:first-child) { margin-left: auto; width: 12px; }
 .studio-more-unread, .studio-inbox-item-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #f43f5e; }
 .studio-more-unread { position: absolute; top: 5px; right: 5px; box-shadow: 0 0 0 2px var(--studio-rail-bg); }
 .studio-inbox-item-dot { margin-left: auto; }

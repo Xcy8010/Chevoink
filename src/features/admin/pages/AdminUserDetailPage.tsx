@@ -1,3 +1,4 @@
+import { MembershipTag } from '../components/PlanFilter'
 import { UserRestrictionPanel } from '../governance/GovernanceRestrictionsView'
 import AdminUserIdentityDialog from '../components/AdminUserIdentityDialog'
 import { AdminRowActions } from './AdminPageControls'
@@ -76,7 +77,7 @@ export default function AdminUserDetailPage() {
                   )}
                   <div>
                     <div className="flex items-center gap-2">
-                      <h1 className="text-lg font-semibold">{user.nickname}</h1>
+                      <h1 className="text-lg font-semibold">{user.nickname}</h1><MembershipTag detail membership={user.membership}/>
                       {user.bannedAt ? (
                         <StatusPill tone="danger">已封禁</StatusPill>
                       ) : (

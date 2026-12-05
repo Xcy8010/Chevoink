@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client'
 import { afterAll, describe, expect, it } from 'vitest'
 import { reserveTokenCredits, getCreditSummary, assertCreditAccess, consumeCredits, consumeCreditsInTransaction, consumeTokenCredits, getCreditWindow, refundCreditCharge,
   recordSearchRefundIntent, recordImageRefundIntent, reconcileCreditRefunds, getSearchRefundState, getTaskCreditUsage, type ConsumeCreditInput } from '../../api/lib/credits.js'
+import { creditTransaction } from '../../api/lib/credit-policy.js'
+import { readMembershipWindow } from '../../api/lib/membership-wallet.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { resetAdminUsersCredits } from '../../api/lib/admin-credit-model.js'
 import { prisma } from '../../api/lib/prisma.js'
@@ -30,6 +32,20 @@ async function fixture(run: (userId: string, input: ConsumeCreditInput) => Promi
 }
 
 describe.skipIf(!dbAvailable)('credit request identity and wallet integrity (isolated PG)', () => {
+  it('serializes concurrent first uses with distinct timestamps and creates one personal cycle', async () => {
+    await fixture(async userId => {
+      const before = new Date()
+      const opened = await Promise.all([0, 1].map(offset => creditTransaction(async tx => {
+        const account = await tx.creditAccount.findUniqueOrThrow({ where: { userId } })
+        return readMembershipWindow(tx, account, new Date(before.getTime() + offset), true)
+      })))
+      expect(opened[0]?.id).toBeDefined()
+      expect(opened.map(window => window?.id)).toEqual([opened[0]?.id, opened[0]?.id])
+      expect(await prisma.membershipWindow.count({ where: { userId } })).toBe(1)
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId } })).toMatchObject({ membershipRevision: 1, dailyUsedMilli: 0 })
+    })
+  })
+
   it('never overbooks concurrent reservations or lets another paid tool spend reserved funds', async () => {
     await fixture(async (userId, payment) => {
       const ids: string[] = []

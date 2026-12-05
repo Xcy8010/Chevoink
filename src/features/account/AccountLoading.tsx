@@ -1,3 +1,5 @@
+import CommerceSkeleton from './CommerceSkeleton'
+import {AccountUsageSkeleton} from './AccountUsageSkeleton'
 import { useEffect, useState } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import './account-loading.css'
@@ -23,16 +25,16 @@ export default function AccountLoading({ page, placement = 'route' }: {
   return <div className={'aw-loading aw-loading--' + placement} data-view={page} data-route-loading={placement === 'route' || undefined} role="status" aria-busy="true" aria-label={titles[page] + '加载中'}>
     {placement === 'route' && <div className="aw-loading-mast" aria-hidden="true"><Skeleton className="h-6 w-24"/><Skeleton className="h-8 w-16 rounded-full"/></div>}
     {placement === 'route' && !publicPage && <div className="aw-loading-nav" aria-hidden="true"><Skeleton className="h-4 w-60 max-w-full"/></div>}
-    <div className="aw-loading-inner" aria-hidden="true">
+    {page==='plan'?<CommerceSkeleton/>:page==='usage'?<AccountUsageSkeleton/>:<div className="aw-loading-inner" aria-hidden="true">
       {placement !== 'list' && <h1>{titles[page]}</h1>}
       {page === 'profile' && <div className="aw-loading-profile"><Skeleton className="size-16 rounded-full"/><Skeleton className="h-5 w-28"/></div>}
-      {(page === 'usage' || page === 'billing' || page === 'plan') && <div className="aw-loading-summary"><div><Skeleton className="h-3 w-16"/><Skeleton className="h-8 w-28"/></div><div><Skeleton className="h-3 w-20"/><Skeleton className="h-6 w-16"/></div></div>}
+      {page === 'billing' && <div className="aw-loading-summary"><div><Skeleton className="h-3 w-16"/><Skeleton className="h-8 w-28"/></div><div><Skeleton className="h-3 w-20"/><Skeleton className="h-6 w-16"/></div></div>}
       {page === 'docs' ? <>
         <Skeleton className="mx-auto mb-10 h-12 max-w-xl rounded-full"/>
         <div className="aw-loading-guides">{[0, 1, 2].map(i => <Skeleton key={i} className="h-32"/>)}</div>
       </> : page === 'download' ? <div className="aw-loading-download">
         <div><Skeleton className="mb-4 h-6 w-32"/><Skeleton className="h-4 w-48"/></div><Skeleton className="aspect-video"/>
       </div> : <div className="aw-loading-rows">{[0, 1, 2].map(row => <div key={row}><Skeleton className="h-4 w-1/3"/><Skeleton className="h-3 w-1/5"/></div>)}</div>}
-    </div>
+    </div>}
   </div>
 }

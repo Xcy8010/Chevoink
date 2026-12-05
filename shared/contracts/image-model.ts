@@ -15,6 +15,6 @@ export type ImageQualityConfig = z.infer<typeof imageQualityConfigSchema>
 
 export type PublicImageModel = {
   label: string; available: boolean; publicDescription: string; publicFeatures: string[]
-  basePerCallCredits: number; perCallCredits: number; baseMultiplier: number; multiplier: number; discountRatio: number | null
+  basePerCallCredits?: number; perCallCredits?: number; baseMultiplier: number; multiplier: number; discountRatio: number | null
   activity: import('./credits.js').CreditModelOption['activity']
 }

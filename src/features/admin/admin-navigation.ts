@@ -1,9 +1,9 @@
 export const adminNavigation = [
   { label: '内容与社区', items: [
     { to: '/admin/governance', label: '治理工作台', keywords: '内容治理 举报与投诉 申诉 案件 安全记录 异常 对账 处罚管理 使用限制 事务通知' },
-    { to: '/admin/content', label: '公告与帮助政策', keywords: '公告 帮助 文档 用户协议 服务条款 隐私政策 发布 草稿' },
+    { to: '/admin/content', label: '公告与帮助政策', keywords: '站点与公告 公告 帮助 文档 用户协议 服务条款 隐私政策 发布 草稿' },
     { to: '/admin/novels', label: '作品管理', keywords: '内容 下架 恢复' },
-    { to: '/admin/posts', label: '社区帖子', keywords: '社区 帖子' },
+    { to: '/admin/posts', label: '社区帖子', keywords: '社区管理 社区 帖子' },
     { to: '/admin/comments', label: '社区评论', keywords: '评论 作品 帖子' },
     { to: '/admin/feedback', label: '用户反馈', keywords: '建议 待处理' },
     { to: '/admin/messages', label: '消息稽核', keywords: '私人消息 稽核' },
@@ -11,6 +11,7 @@ export const adminNavigation = [
   { label: '用户与权益', items: [
     { to: '/admin/users', label: '用户管理', keywords: '角色 身份 测试员 资格 权益 封禁' },
     { to: '/admin/email', label: '定向邮件', keywords: '邮件 模板 选人 抽样 投递 回执' },
+    { to: '/admin/orders', label: '订单管理', keywords: '付款 微信 账单 交易 退款申请 审核' },
     { to: '/admin/credits', label: 'Credits 权益', keywords: '账户 额度 全局政策 暂停 重置 奖励 赠送 扣减 覆盖' },
   ] },
   { label: '创作运营', items: [
@@ -19,7 +20,7 @@ export const adminNavigation = [
     { to: '/admin/craft', label: '合法文笔库', keywords: '授权 来源 审核' },
   ] },
   { label: '模型与资源', items: [
-    { to: '/admin/models', label: '模型中心', keywords: '配置 供应商 渠道 Search Fetch 协议' },
+    { to: '/admin/models', label: '模型中心', keywords: '模型与用量 配置 供应商 渠道 Search Fetch 协议' },
     { to: '/admin/tokens', label: '用量与运行', keywords: 'Token 调用 健康 成本 余额 缓存' },
   ] },
   { label: '系统管理', items: [

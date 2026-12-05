@@ -1,0 +1,58 @@
+:is(.admin-workspace, .admin-portal) {
+  --admin-field-focus: var(--color-brand);
+}
+
+/* Inset outlines stay within the control in compact toolbars and clipped dialogs. */
+:is(.admin-workspace, .admin-portal)
+  :where(input:not([type=checkbox], [type=radio]), select, textarea):focus {
+  outline: 2px solid var(--admin-field-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:is(.admin-workspace, .admin-portal)
+  :where(input[type=checkbox], input[type=radio]):not(.sr-only):focus-visible {
+  outline: 2px solid var(--admin-field-focus);
+  outline-offset: 1px;
+}
+
+.admin-text-input {
+  height: var(--admin-field-height, 36px);
+  min-height: var(--admin-field-height, 36px);
+}
+
+.admin-portal .admin-text-input {
+  --admin-field-height: 44px;
+}
+
+/* Only the text input activates the compound field, not an adjacent action. */
+.admin-text-input:has(> input:focus) {
+  outline: 2px solid var(--admin-field-focus, var(--color-brand));
+  outline-offset: -2px;
+}
+
+:is(.admin-workspace, .admin-portal) .admin-text-input > input:not([type=checkbox]):not([type=radio]) {
+  height: 100%;
+  min-height: 0;
+}
+
+.admin-text-input > input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :is(.admin-workspace, .admin-portal, .admin-text-input) :is(input,textarea,select) {
+    font-size: 16px;
+  }
+  .admin-text-input {
+    height: max(44px, var(--admin-field-height, 36px));
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  :is(.admin-workspace, .admin-portal, .admin-text-input) {
+    --admin-field-focus: Highlight;
+  }
+}

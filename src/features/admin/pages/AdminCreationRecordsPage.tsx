@@ -65,15 +65,11 @@ export default function AdminCreationRecordsPage() {
   if (!userId) {
     return (
       <div>
-        <AdminPageHeader
-          title="创作运行"
-          description={indexTotal > 0 ? `共 ${indexTotal} 位创作者有 Agent 记录` : '按创作者定位执行记录；选择会话后打开只读回看。'}
-        />
+        <AdminPageHeader title="创作运行" />
         <AdminSectionTabs tabs={[{id:'tasks',label:'任务记录'},{id:'creators',label:'创作者'},{id:'tools',label:'工具与导入'},{id:'stats',label:'统计'}]} value={tab} onChange={setTab} label="创作运行分区" />
         {tab === 'tools' || tab === 'stats' ? <AdminAnalytics scope="creation" view={tab === 'tools' ? 'tools' : 'stats'} /> : null}
         {tab === 'tasks' ? <AdminRunRecords /> : null}
         {tab === 'creators' ? <>
-        <p className="mb-4 text-sm text-[var(--text-secondary)]">按创作者进入会话详情，选择会话后打开只读回看。</p>
         <form
           className="mb-4 flex max-w-md gap-2"
           onSubmit={(event) => {
@@ -88,6 +84,7 @@ export default function AdminCreationRecordsPage() {
             搜索
           </Button>
         </form>
+        {indexTotal > 0 ? <p className="mb-2 text-xs text-[var(--text-secondary)]">{indexTotal} 位创作者有 Agent 记录</p> : null}
 
         <AdminPanelState state={searchQuery.isLoading && page === 1 ? 'loading' : searchQuery.isError ? 'error' : indexItems.length === 0 ? 'empty' : 'ready'}>
           <AdminCard>

@@ -19,7 +19,8 @@ function renderLayout(initialEntries = ['/admin'], title = '示例') {
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={initialEntries}><AdminLayout><h1>{title}</h1></AdminLayout></MemoryRouter></QueryClientProvider>)
 }
 it('maps management routes and searches only page/action definitions', () => {
-  expect(adminPages).toHaveLength(20)
+  expect(adminPages).toHaveLength(21)
+  expect(searchAdminPages('退款').map(page => page.to)).toEqual(['/admin/orders'])
   expect(new Set(adminPages.map(page => page.to)).size).toBe(adminPages.length)
   expect(adminPages.some(page => page.to === '/admin/testers')).toBe(false)
   expect(searchAdminPages('测试员').map(page => page.to)).toContain('/admin/users')
@@ -51,6 +52,13 @@ it('opens the shared governance workspace from the desktop and mobile menus on a
     expect(link.getAttribute('href')).toBe('/admin/governance')
     expect(link.getAttribute('aria-current')).toBe('page')
   }
+})
+it('keeps the combined model entry active on usage deep links', () => {
+  renderLayout(['/admin/tokens'])
+  const sidebar = within(screen.getByRole('navigation', { name: '后台业务导航' }))
+  expect(sidebar.getByRole('link', { name: '模型与用量' }).getAttribute('aria-current')).toBe('page')
+  const tabs = within(screen.getByRole('navigation', { name: '模型与用量' }))
+  expect(tabs.getByRole('link', { name: '模型配置' }).getAttribute('href')).toBe('/admin/models')
 })
 function QueryProbe() {
   const [search, setSearch] = useAdminQueryState('q', '')

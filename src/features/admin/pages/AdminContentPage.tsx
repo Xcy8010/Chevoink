@@ -127,7 +127,7 @@ export default function AdminContentPage({settingsOnly=false}:{settingsOnly?:boo
   const title=(row:ContentRow)=>'title' in row.payload?row.payload.title:row.payload.name
   const visible=rows.filter(row=>(filter==='all'||row.kind===filter)&&(row.key+' '+title(row)).toLowerCase().includes(search.toLowerCase()))
   return <>
-    <AdminPageHeader title={settingsOnly?'站点设置':'公告与帮助政策'} description={settingsOnly?'维护站点公开资料与联系入口。':'维护公告、帮助文档、服务条款和隐私政策。'} extra={settingsOnly?<Button variant="primary" disabled={busy||query.isLoading||query.isError||publicQuery.isLoading&&!settingsRow} onClick={()=>choose(settingsRow??null,'settings')}>编辑站点资料</Button>:undefined}/>
+    <AdminPageHeader title={settingsOnly?'站点设置':'公告与帮助政策'} extra={settingsOnly?<Button variant="primary" disabled={busy||query.isLoading||query.isError||publicQuery.isLoading&&!settingsRow} onClick={()=>choose(settingsRow??null,'settings')}>编辑站点资料</Button>:undefined}/>
     {!settingsOnly?<div className="admin-toolbar admin-content-toolbar">
       <><input aria-label="搜索内容" placeholder="搜索标题或编号" className={inputClass} value={search} onChange={event=>setSearch(event.target.value)}/><select aria-label="内容类型" className={inputClass} value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部类型</option>{(['announcement','help','terms','privacy'] as const).map(kind=><option key={kind} value={kind}>{labels[kind]}</option>)}</select></>
       <div className="flex flex-wrap gap-2 md:ml-auto">{(['announcement','help','terms','privacy'] as const).map(kind=><Button key={kind} disabled={busy} onClick={()=>choose(null,kind)}>新建{labels[kind]}</Button>)}</div>

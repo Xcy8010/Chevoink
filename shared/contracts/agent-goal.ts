@@ -42,7 +42,7 @@ export interface AgentGoalSnapshot {
   objective: string; revision: number; pendingRevision: number | null
   status: AgentGoalStatus; phase: AgentGoalPhase; stateVersion: number
   currentRunId: string | null; reasonCode: string | null
-  tokenLimit: string; tokensUsed: string; tokensReserved: string; creditsUsedMicros: string
+  tokenLimit: string; tokensUsed: string; tokensReserved: string; creditsUsedMicros?: string
   activeTimeMs: string; activeTimeLimitMs: string; activeSince: string | null
   /** Absent only in immutable historical events/receipts. Storage limits are not effective caps. */
   executionControl?: { version: 3; controlPolicy: 'until_completion'; origin: 'system_default' | 'unknown_legacy' | 'user';

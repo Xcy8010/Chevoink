@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { CornerDownRight, Heart, LoaderCircle, MessageSquare, Pencil, Send, Star, Trash2, X } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { useState } from 'react'
@@ -216,7 +217,7 @@ export default function NovelComments({ state }: NovelCommentsProps) {
                 <Avatar name={getAuthorName(comment.author)} src={comment.author.avatarUrl ?? null} size="sm" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-[var(--text-primary)]">
-                    {getAuthorName(comment.author)}
+                    <PlanName name={getAuthorName(comment.author)} plan={comment.author?.publicPlan} />
                   </p>
                   <p className="text-xs text-[var(--text-tertiary)]">{formatRelativeTime(comment.createdAt)}</p>
                 </div>

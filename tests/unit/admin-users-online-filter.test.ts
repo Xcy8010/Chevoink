@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ count: vi.fn(), findMany: vi.fn() }))
+const mocks = vi.hoisted(() => ({ count: vi.fn(), findMany: vi.fn(), findPolicy: vi.fn() }))
 
 /** 状态筛选落在 prisma.user.count/findMany 的 where 构造上：替换为桩，保留其余真实导出 */
 vi.mock('../../api/lib/prisma.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/lib/prisma.js')>()
   return {
     ...actual,
-    prisma: { ...actual.prisma, user: { count: mocks.count, findMany: mocks.findMany } },
+    prisma: { ...actual.prisma, user: { count: mocks.count, findMany: mocks.findMany }, creditSystemSetting: { findUnique: mocks.findPolicy } },
   }
 })
 
@@ -43,6 +43,7 @@ function capturedWhere(): Record<string, unknown> {
 beforeEach(() => {
   mocks.count.mockReset().mockResolvedValue(0)
   mocks.findMany.mockReset().mockResolvedValue([])
+  mocks.findPolicy.mockReset().mockResolvedValue(null)
 })
 
 afterEach(() => {
@@ -92,4 +93,22 @@ it('shares ID/nickname/phone/email search while retaining role, status, sorting 
       { phone: { contains: 'user_1' } }, { email: { contains: 'user_1', mode: 'insensitive' } },
     ], role: 'user', bannedAt: null, accountRestrictions:{none:expect.objectContaining({scope:'platform',revokedAt:null})} }, orderBy: { createdAt: 'desc' }, skip: 20, take: 10,
   }))
+})
+
+it('filters active and scheduled plan terms alongside account status and projects beta calendar days', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+  const expires = new Date(NOW + 86_400_000)
+  const starts = new Date(NOW - 86_400_000)
+  mocks.findPolicy.mockResolvedValue({ formalMembershipAt: new Date(NOW) })
+  mocks.findMany.mockResolvedValue([baseRecord({ createdAt: starts, creditAccount: {
+    membershipPlan: 'pro149', subscriptionEndsAt: new Date(NOW), pendingMembershipPlan: 'plus', pendingSubscriptionEndsAt: expires,
+  } })])
+  const result = await listAdminUsersData({ plan: 'plus', online: true, page: 1, pageSize: 20 })
+  expect(capturedWhere()).toMatchObject({ bannedAt: null, AND: [{ OR: [
+    { creditAccount: { membershipPlan: 'plus', subscriptionEndsAt: { gt: new Date(NOW) } } },
+    { creditAccount: { pendingMembershipPlan: 'plus', subscriptionEndsAt: { lte: new Date(NOW) },
+      pendingSubscriptionEndsAt: { gt: new Date(NOW) } } },
+  ] }] })
+  expect(result.items[0].membership).toEqual({ plan: 'plus', remainingDays: 1, betaDays: 2 })
 })

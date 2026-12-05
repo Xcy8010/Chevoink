@@ -1,16 +1,17 @@
+html[data-desktop-frame="studio"] .studio-tool-overlay,
+html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) .studio-tool-overlay {
+  inset-block-start: var(--studio-viewport-top);
+}
+
 @media (min-width: 1024px) {
   .studio-tool-overlay {
     display: grid;
-    inset: 0;
     place-items: center;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     width: auto;
     padding: clamp(16px, 2.5vmin, 28px);
     background: rgb(0 0 0 / 35%);
     backdrop-filter: blur(2px);
-  }
-  html[data-desktop-frame="studio"] .studio-tool-overlay {
-    inset-block-start: var(--caption-height, 36px);
   }
   .studio-tool-overlay > [role="dialog"] { max-height: 100%; }
   .studio-tool-overlay > .studio-tool-dialog {

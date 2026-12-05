@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { isFormalMembership, membershipLabel } from './membership-wallet.js'
 import { DataAccessError, prisma } from './prisma.js'
 
 /** Must run on the caller's actual transaction connection, held until commit. */
@@ -42,7 +43,7 @@ export async function setPublicBetaEnabled(adminId: string, enabled: boolean, ex
     const actor = await tx.user.findUnique({ where: { id: adminId }, select: { role: true, isSuperAdmin: true, bannedAt: true } })
     if (!actor || actor.role !== 'admin' || !actor.isSuperAdmin || actor.bannedAt) throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '该操作仅限超级管理员。')
     // UPDATE acquires the exclusive row lock; a stale snapshot aborts the whole TX.
-    const changed = await tx.creditSystemSetting.updateMany({ where: { id: 'global', publicBetaRevision: expectedRevision, publicBetaEnabled: !enabled },
+    const changed = await tx.creditSystemSetting.updateMany({ where: { id: 'global', OR: [{ formalMembershipAt: null }, { formalMembershipAt: { gt: new Date() } }], publicBetaRevision: expectedRevision, publicBetaEnabled: !enabled },
       data: { publicBetaEnabled: enabled, publicBetaRevision: { increment: 1 } } })
     if (changed.count !== 1) throw new DataAccessError(409, 'PUBLIC_BETA_CONFLICT', '公测状态已变化，请刷新后重试。')
     const setting = await tx.creditSystemSetting.findUniqueOrThrow({ where: { id: 'global' } })
@@ -52,8 +53,14 @@ export async function setPublicBetaEnabled(adminId: string, enabled: boolean, ex
   })
 }
 
+export async function getFormalMembershipAt(db: Prisma.TransactionClient = prisma) {
+  return (await db.creditSystemSetting.findUnique({ where: { id: 'global' }, select: { formalMembershipAt: true } }))?.formalMembershipAt ?? null
+}
+
 export async function getPublicCreditPolicy(): Promise<import('../../shared/contracts/credits.js').PublicCreditPolicy> {
-  const setting = await prisma.creditSystemSetting.findUnique({ where: { id: 'global' }, select: { publicBetaEnabled: true, publicBetaRevision: true } })
-  const publicBetaEnabled = setting?.publicBetaEnabled ?? true
-  return { publicBetaEnabled, publicBetaRevision: setting?.publicBetaRevision ?? 0, plan: publicBetaEnabled ? 'public_beta' : 'free', planLabel: publicBetaEnabled ? '公测版' : '免费版' }
+  const setting = await prisma.creditSystemSetting.findUnique({ where: { id: 'global' }, select: { publicBetaEnabled: true, publicBetaRevision: true, formalMembershipAt: true } })
+  const formal = isFormalMembership(setting?.formalMembershipAt)
+  const publicBetaEnabled = !formal && (setting?.publicBetaEnabled ?? true)
+  return { publicBetaEnabled, publicBetaRevision: setting?.publicBetaRevision ?? 0, plan: publicBetaEnabled ? 'public_beta' : 'free',
+    planLabel: formal ? membershipLabel('free') : publicBetaEnabled ? '公测版' : '免费版', ...(formal ? { formalMembershipEnabled: true } : {}) }
 }

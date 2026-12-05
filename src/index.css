@@ -48,6 +48,7 @@ html.dark .app-bottom-nav .app-bottom-link.is-selected { color: #fff; }
      沉浸式全屏时 env 恒为 0，由 lib/safe-area.ts 探测后注入状态栏高度兑底值 */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --studio-viewport-top: max(var(--caption-height, 0px), var(--safe-top));
   /* Fixed bars include this space in their own background, independent of page padding. */
   --bottom-bar-inset: var(--safe-bottom);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -280,6 +281,17 @@ html:not([data-desktop-frame]) :is(.studio-web-caption, .studio-skeleton-command
 html:not([data-desktop-frame]) .studio-web-caption[data-surface-open] {
   height: 36px;
   z-index: 270;
+}
+html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) {
+  --studio-viewport-top: max(36px, var(--safe-top));
+}
+.studio-viewport-overlay {
+  inset-block-start: var(--studio-viewport-top);
+  inset-block-end: var(--safe-bottom);
+}
+.studio-image-lightbox {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding-inline: max(1rem, var(--safe-left)) max(1rem, var(--safe-right));
 }
 html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) .studio-settings-page {
   top: 36px;

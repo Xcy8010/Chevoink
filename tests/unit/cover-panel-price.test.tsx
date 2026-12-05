@@ -23,13 +23,13 @@ function fixture(perCallCredits = 0) {
   return { client, props }
 }
 
-it.each([0, 0.125])('shows the server image activity and struck original six Credits with current %s Credits', perCallCredits => {
+it.each([0, 0.125])('shows the live image model and activity while hiding the per-tool Credit deduction of %s', perCallCredits => {
   const { client, props } = fixture(perCallCredits)
   render(<QueryClientProvider client={client}><CoverPanel {...props} /></QueryClientProvider>)
   const summary = screen.getByText(/封面绘制/).closest('summary')!
   expect(summary.textContent).toContain('封面限时优惠')
-  expect(summary.querySelector('s')?.textContent).toBe('6 Credits / 批')
-  expect(summary.textContent).toContain('当前 ' + perCallCredits + ' Credits / 批')
+  expect(summary.closest('details')?.textContent).not.toMatch(/Credits|每批/)
+  expect(summary.closest('details')?.textContent).toContain('当前消耗倍率')
   fireEvent.click(summary)
   expect(props.onGenerateImages).not.toHaveBeenCalled()
 })

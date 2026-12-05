@@ -1,8 +1,13 @@
+import { buildApiUrl } from '@/app/api-base'
+import { isMobileClientPlatform } from '@/lib/desktop-app'
+import { isNativeApp, openExternalUrl } from '@/lib/native-app'
+
 import {
   FIXED_NOVEL_COVER_HEIGHT,
   FIXED_NOVEL_COVER_WIDTH,
   MAX_MANUAL_NOVEL_COVER_BYTES,
 } from '../../../shared/contracts/index.js'
+import { triggerBlobDownload, triggerFileDownload } from './lib/export-download'
 
 const SUPPORTED_COVER_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 export const COVER_PREVIEW_WIDTH = 240
@@ -125,19 +130,31 @@ export async function buildFixedNovelCoverDataUrl(
   return canvas.toDataURL('image/jpeg', 0.85)
 }
 
+const coverDownloadExtensions = new Map([
+  ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'],
+  ['image/gif', 'gif'], ['image/avif', 'avif'], ['image/bmp', 'bmp'],
+])
+
+export const coverDownloadError = '图片下载失败，请稍后重试。'
+export const mobileCoverSaveHint = '若下载未开始，可以长按原图保存。'
+
 export async function downloadCoverAssetImage(imageUrl: string, filename: string) {
-  try {
-    const response = await fetch(imageUrl)
-    const blob = await response.blob()
-    const objectUrl = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = objectUrl
-    anchor.download = filename
-    document.body.append(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(objectUrl)
-  } catch {
-    window.open(imageUrl, '_blank', 'noopener,noreferrer')
+  const url = new URL(imageUrl, window.location.href)
+  const managedCover = url.origin === window.location.origin
+    ? /^\/api\/uploads\/novel-covers\/([a-f\d-]+\.(png|jpg|webp))$/i.exec(url.pathname)
+    : null
+  const name = filename.replace(/\.[^.]+$/, '')
+  if (managedCover) {
+    const attachmentUrl = buildApiUrl(`/api/novels/cover-download/${managedCover[1]}`)
+    if (isNativeApp()) openExternalUrl(attachmentUrl)
+    else triggerFileDownload(isMobileClientPlatform() ? attachmentUrl : url.href, `${name}.${managedCover[2].toLowerCase()}`)
+    return
   }
+
+  const response = await fetch(imageUrl)
+  if (!response.ok) throw new Error(coverDownloadError)
+  const blob = await response.blob()
+  const extension = coverDownloadExtensions.get(blob.type)
+  if (!blob.size || !extension) throw new Error(coverDownloadError)
+  triggerBlobDownload(blob, `${name}.${extension}`)
 }

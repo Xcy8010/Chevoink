@@ -79,3 +79,19 @@
   .help-sections { margin-top: 23px; }
   .help-article > section { padding-top: 28px; }
 }
+
+.account-help :is(a,button):active {opacity:.78}
+@media (prefers-reduced-motion:no-preference) {
+  @keyframes guide-enter {from {opacity:0;translate:0 7px} to {opacity:1;translate:none}}
+  .help-hero,.help-featured,.help-article,.help-guide-list {animation:guide-enter .28s cubic-bezier(.2,.75,.3,1)}
+  .help-featured {animation-delay:45ms;animation-fill-mode:backwards}
+  .account-help :is(a,button) {transition:color .2s,background-color .2s,opacity .16s,scale .17s ease-out}
+  .account-help :is(a,button):active {scale:.98;transition-duration:65ms}
+  .help-search {transition:box-shadow .2s}
+  .help-search:focus-within {box-shadow:0 0 0 5px color-mix(in srgb,var(--help-accent) 12%,transparent)}
+  .help-featured img,.help-featured svg,.help-guide-list svg {transition:transform .28s cubic-bezier(.2,.75,.3,1)}
+  @media (hover:hover) {
+    .help-featured a:hover img {transform:scale(1.045)}
+    .help-featured a:hover svg,.help-guide-list a:hover svg {transform:translateX(3px)}
+  }
+}

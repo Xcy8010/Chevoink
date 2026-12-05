@@ -1,3 +1,6 @@
+import { getFormalMembershipAt } from '../credit-policy.js'
+import { isFormalMembership } from '../membership-wallet.js'
+import { formalPotentialPlanRemaining, reservedDurableCredits } from '../credits.js'
 import { weightedRouteSelectionSchema, type WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
 import { resolveWeightedModelRuntime } from '../model-weighted-routing.js'
 import { createHash } from 'node:crypto'
@@ -208,8 +211,13 @@ async function enoughCredit(tx: Prisma.TransactionClient, subject: Subject, quot
   await tx.$queryRaw`SELECT user_id FROM credit_accounts WHERE user_id = ${subject.userId} FOR UPDATE`
   const account = await tx.creditAccount.findUnique({ where: { userId: subject.userId } })
   const held = await tx.aiUsageLog.aggregate({ where: { userId: subject.userId, reservedCreditMilli: { gt: 0 } }, _sum: { reservedCreditMilli: true } })
-  if (!account || account.suspendedAt || ![account.dailyAllowanceMilli, account.dailyUsedMilli, account.bonusBalanceMilli].every(Number.isSafeInteger)
-    || Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli) + account.bonusBalanceMilli - (held._sum.reservedCreditMilli ?? 0) < quote) reject('当前真实可用额度不足，原未知预留与预算保留。')
+  if (!account || account.suspendedAt) reject('当前真实可用额度不足，原未知预留与预算保留。')
+  const now = new Date()
+  const formal = isFormalMembership(await getFormalMembershipAt(tx), now)
+  const limit = formal ? await formalPotentialPlanRemaining(tx, account, now) + account.packBalanceMilli - await reservedDurableCredits(tx, subject.userId)
+    : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
+  const available = limit + account.bonusBalanceMilli - (held._sum.reservedCreditMilli ?? 0)
+  if (!Number.isSafeInteger(available) || available < quote) reject('当前真实可用额度不足，原未知预留与预算保留。')
 }
 
 /** Called only after the server verifies the authenticated actor and signed

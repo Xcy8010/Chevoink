@@ -40,7 +40,7 @@ export const DOCS: DocEntry[] = [
         id: 'workspaces',
         heading: '阅读与个人账户',
         paragraphs: [
-          '想找书时打开「发现」或「榜单」，从作品目录进入阅读器。「社区」用于发帖和交流；账户中心可查看个人资料、我的发布和 Credits 用量。',
+          '想找书时打开「发现」或「榜单」，从作品目录进入阅读器。「社区」用于发帖和交流；账户中心可查看个人资料、我的发布和创作活动。',
         ],
       },
     ],
@@ -388,35 +388,35 @@ export const DOCS: DocEntry[] = [
   {
     key: 'credits',
     group: '账户与额度',
-    title: 'Credits 额度',
-    summary: '查看可用 Credits、奖励额度和每笔用量记录。',
+    title: '创作额度与计费',
+    summary: '了解套餐周期、创作活动和付款记录。',
     sections: [
       {
         id: 'what',
-        heading: '什么是 Credits',
+        heading: '创作额度',
         paragraphs: [
-          'Credits 用于记录平台功能的额度消耗。打开账户中心的用量明细，可以查看余额与具体调用记录。',
+          '小墨使用平台模型时会消耗创作额度。账户中心和创作区设置中的「使用情况」会显示套餐剩余比例，以及奖励与已购额度的合计余额。',
         ],
       },
       {
         id: 'reset',
         heading: '每日额度',
         paragraphs: [
-          '公测额度的下一次重置时间显示在用量页；奖励额度单独列出。',
+          '公测额度的下一次重置时间显示在用量页；奖励与已购额度合并列出。',
         ],
       },
       {
         id: 'records',
         heading: '记录查询',
         paragraphs: [
-          '在「用量明细」按已使用或已获得筛选记录，对照发生时间、用途与额度变化。模型用量和其他操作在列表中分别标注。',
+          '打开「分析」查看近期创作活动。Token 反映模型处理的文本量，不能直接换算成套餐剩余比例。',
         ],
       },
       {
         id: 'billing',
-        heading: '月度账单',
+        heading: '计费规则',
         paragraphs: [
-          '打开「我的账单」，按月份核对已使用和已获得的额度。需要核对单笔记录时，返回用量明细按发生时间查找。',
+          '平台根据模型、输入、缓存命中和输出的实际用量结算，任务开始时可能暂时预留额度。自定义模型费用由服务商收取。打开「我的账单」可核对付款时间、方式和金额。',
         ],
       },
     ],
@@ -438,7 +438,7 @@ export const DOCS: DocEntry[] = [
         id: 'reward',
         heading: '核对奖励',
         paragraphs: [
-          '在「用量明细」选择「已获得」，按好友注册时间查找邀请奖励。',
+          '在「使用情况」查看奖励与已购额度的合计余额。在邀请页面核对邀请进度。',
         ],
       },
     ],
@@ -453,7 +453,7 @@ export const DOCS: DocEntry[] = [
         id: 'beta',
         heading: '公测版套餐',
         paragraphs: [
-          '打开套餐页面核对当前权益。用量页列出本账户的可用额度、奖励额度和使用记录。',
+          '打开套餐页面核对当前权益。用量页列出本账户的套餐剩余比例、额度和使用记录。',
         ],
       },
       {
@@ -586,7 +586,7 @@ export const DOCS: DocEntry[] = [
         id: 'model-choose',
         heading: '如何选择模型',
         paragraphs: [
-          '在任务的模型菜单查看可用模型和当前选择。更换前可在用量页面查看最近同类任务的消耗，比较实际写作效果。',
+          '在任务的模型菜单查看可用模型和当前选择。更换前可在用量页面查看近期创作活动，比较实际写作效果。',
         ],
       },
       {
@@ -619,16 +619,16 @@ export const DOCS: DocEntry[] = [
         bullets: [
           '阅读器新增听书能力，支持连续章节播放。',
           '账户中心改版：个人信息、用量明细、我的发布（讨论 / 作品 / 技能）、我的账单、价格与文档同屏可达，侧栏支持折叠。',
-          'Credits 记录按模型档位展示名称，账单按自然月汇总。',
+          '在使用情况中查看创作活动，在账单中查看付款记录。',
           '社区新增话题页与互动消息汇总。',
         ],
       },
       {
         id: 'v1',
-        heading: '公测上线',
+        heading: '开放注册',
         bullets: [
           '创作中心、阅读器、社区与账户中心上线。',
-          '公测版套餐开放，注册即享每日额度。',
+          '提供免费创作套餐。',
         ],
       },
     ],
@@ -641,10 +641,11 @@ export const DOC_GROUPS = DOCS.reduce<string[]>((groups, doc) => {
 }, [])
 
 /** Current policy claims are conditional; historical release notes stay intact. */
-export function getAccountDocs(publicBetaEnabled: boolean | undefined, overrides: Record<string, HelpDocument> = {}): DocEntry[] {
+export function getAccountDocs(publicBetaEnabled: boolean | undefined, overrides: Record<string, HelpDocument> = {}, formal = false): DocEntry[] {
   const protectedSections = policyProtectedHelpSections
   const docs = DOCS.map(doc => {
     const override = overrides[doc.key]
+    if (formal && (['credits','plan','invite'].includes(doc.key) || /公测|每日额度|[0-9][,0-9.]*\s*credits/i.test(JSON.stringify(override) ?? ''))) return doc
     if (!override) return doc
     // Live policy facts continue to come from the product policy below.
     const protectedIds = protectedSections[doc.key] ?? []
@@ -656,16 +657,53 @@ export function getAccountDocs(publicBetaEnabled: boolean | undefined, overrides
       sections: doc.sections.filter(section => !protectedSections[doc.key]?.includes(section.id)),
     }))
   }
-  if (publicBetaEnabled) return docs
+  if (publicBetaEnabled && !formal) return docs
+  const membershipTerms = {
+    paragraphs: [
+      '新账户默认使用 Free。Plus、Pro 和 Ultra 均按月订阅。付费套餐到期时，如果没有已安排的下一期，账户会回到 Free。',
+      '每期按北京时间计算，取起算时间的下月同日与满 30 天中较晚的时间。如果下个月没有同一天，先按当月最后一天计算。比如从 2027 年 1 月 31 日 10:00 起算一期，会在 3 月 2 日 10:00 到期。',
+    ],
+    bullets: [
+      '新购与到期后重购。付款确认后立即启用所选套餐，到期时间从本次付款时刻起算。新套餐提供完整周额度，首次实际扣用套餐额度的请求确认后开启周周期。',
+      '升级。按新套餐全价收费。付款确认后立即切换到更高档，原套餐在升级时结束，剩余时间不叠加，已付订阅费不自动抵扣或退回。新套餐从本次付款时刻起算，周额度恢复至新套餐的 100%。如果重新计算会缩短已预付的有效期，需先核对原期限。奖励与已购额度可以继续使用。',
+      '同档续费。可随时多次续费，包括到期前的最后 15 分钟。到期前付清，从当前到期时间顺延一期，保留本周剩余用量和原重置时间。到期时或之后付清，按重新购买计算。以微信确认的付款时间为准。',
+      '降档。当前套餐可用到原到期时刻，较低档位从该时刻生效，并按同一规则计算到期时间。若先续费当前套餐，已安排的降档会随到期时间顺延。已有待生效的套餐变更时，先核对原订单。',
+    ],
+  }
   return docs.map(doc => ({
     ...doc,
-    sections: doc.sections.filter(section => !(doc.key === 'credits' && section.id === 'reset')).map(section => {
+    sections: doc.sections.filter(section => !( !formal && doc.key === 'credits' && section.id === 'reset')).map(section => {
+      if (formal && doc.key === 'credits' && section.id === 'billing') return {
+        ...section, paragraphs: [...membershipTerms.paragraphs, ...(section.paragraphs ?? [])], bullets: membershipTerms.bullets,
+      }
+      if (formal && doc.key === 'credits' && section.id === 'reset') return {
+        ...section,
+        heading: '额度周期',
+        paragraphs: [
+          'Free 额度按自然月更新。付费套餐的周额度在首次实际扣用套餐额度后确认开启，从该次请求发起时刻起算七天。打开页面、使用自定义模型，或请求失败且未扣用套餐额度，都不启动周周期。未用完的套餐额度不结转，重置时间以「使用情况」为准。',
+          '管理员常规重置会恢复本期套餐额度，保留原重置时间。Limited reset 适用于付费套餐，恢复周额度后，下一次实际扣用套餐额度时重新开始七天周期。订阅到期时间仍按已付期限计算。',
+          '套餐限额用完后，自动先使用奖励，再使用已购额度。只要还有可用额度，平台模型就可以继续使用。「额度」显示奖励与已购额度的合计余额，两者均独立于套餐周期。',
+        ],
+      }
+      if (formal && doc.key === 'plan' && section.id === 'beta') return {
+        ...section,
+        heading: '套餐与订阅规则',
+        paragraphs: [...membershipTerms.paragraphs,
+          '付款详情可查看预计生效和到期时间。查看付款详情不会扣款，以页面显示的可用付款方式为准。',
+          '微信支付开放后，电脑网页和桌面客户端可用手机微信扫码。微信内打开网页可调用微信收银台。手机浏览器或 App 可复制账单链接，在微信打开并登录同一账号。支付宝暂未开放。',
+          '点击「购买」后，请在 15 分钟内付款。可在「我的账单」继续付款或确认取消。再次购买同一商品并确认前往付款，原订单重新计时 15 分钟。更换商品需先确认取消原订单。',
+          '已取消或超时未付款的订单会从账单移除。如提示正在核对，请勿重复付款。需要帮助时，可在付款详情点击「联系客服」并提供墨域订单号。',
+          '申请退款。打开「我的账单」，选择已付款记录，点击「申请退款」。勾选一个或多个原因，或选「其他」填写说明。核对订单后提交。我们会在 24 小时内处理申请。打开原账单，点击「查看退款申请进度」。显示「已退款」或「退款失败」后，点击「查看退款申请结果」查看退款金额或失败原因。审核通过后原路退款，到账时间以支付渠道为准。',
+          '退款金额。管理员可审核全额退款，或按本笔套餐实付金额乘以申请时本期剩余时间占比计算，四舍五入到分。退款成功后撤销本笔对应权益。额度包、期限不明或涉及其他已购权益的订单需人工核对。',
+        ],
+        bullets: membershipTerms.bullets,
+      }
       if (doc.key === 'quick-start' && section.id === 'register') return {
         ...section, paragraphs: ['在登录或注册页面选择可用的验证方式。注册成功后自动开通免费版套餐，可在账户中心核对权益。'],
       }
       if (doc.key === 'plan' && section.id === 'beta') return { ...section, heading: '免费版套餐' }
       if (doc.key === 'faq' && section.id === 'credits-out') return {
-        ...section, paragraphs: ['打开用量明细查看可用额度和奖励记录，额度可用后回到原任务继续。'],
+        ...section, paragraphs: ['打开用量明细查看套餐剩余比例和奖励与已购额度的合计余额，额度可用后回到原任务继续。'],
       }
       return section
     }),

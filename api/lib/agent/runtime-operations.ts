@@ -1,3 +1,5 @@
+import { estimateChatMessagesTokens } from './context-budget.js'
+import { tokenPriceSchema } from '../billing/token-price.js'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { databaseNow, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
@@ -342,7 +344,17 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
     const dispatchedAt = await databaseNow(tx)
     if (historicalReviewDeadline !== undefined && dispatchedAt.getTime() >= historicalReviewDeadline)
       return runtimeError('AI_PROVIDER_TIMEOUT', '原检查的派发时限已过，未追加付费请求。')
-    const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt } })
+    const input = (operation.inputSnapshot as { input?: { billing?: unknown } } | null)?.input
+    const price = input?.billing === undefined ? null : tokenPriceSchema.safeParse(input.billing)
+    const request = (attempt.requestSnapshot as { request?: Parameters<typeof providerRequestOutputLimit>[0] }).request
+    const output = providerRequestOutputLimit(request)
+    const reservation = price?.success && price.data.modelTier !== 'custom'
+      && (price.data.version !== 'credits-v1-exact' || price.data.multiplierBps > 0)
+      ? await (await import('../credits.js')).getFormalProviderWallet(tx, token.userId, dispatchedAt, price.data,
+        estimateChatMessagesTokens([{ role: 'user', content: JSON.stringify(request) }]),
+        typeof output === 'number' && Number.isSafeInteger(output) && output > 0 ? output : 32768)
+      : undefined
+    const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt, ...reservation } })
     await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'dispatched' } })
     return { dispatchGranted: true, attempt: updated }
 }

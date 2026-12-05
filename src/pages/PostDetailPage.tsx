@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, MessageSquareMore, Send, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
@@ -208,7 +209,7 @@ export default function PostDetailPage() {
                       {post.excerpt}
                     </p>
                     <p className="mt-1.5 flex items-center gap-2 text-xs text-[var(--text-tertiary)]">
-                      <span className="truncate">{post.author.nickname}</span>
+                      <span className="truncate"><PlanName name={post.author.nickname} plan={post.author?.publicPlan} /></span>
                       <span className="shrink-0">{formatCompactCount(post.commentCount)} 评论</span>
                       <span className="ml-auto shrink-0">{formatRelativeTime(post.createdAt)}</span>
                     </p>

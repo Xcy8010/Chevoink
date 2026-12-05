@@ -28,12 +28,13 @@ import { useAutoHideScrollbars } from '@/hooks/useAutoHideScrollbars'
 import { updateShelfCover } from '@/features/home/local-shelf'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { parseTagsText } from '@/lib/novel-tags'
+import { isMobileClientPlatform } from '@/lib/desktop-app'
 import { cn } from '@/lib/utils'
 import { DEFAULT_AGENT2_FEATURE_FLAGS } from '../../../shared/contracts/index.js'
 import type { AgentSession, AgentStreamEvent, AgentUIMessage, Chapter, CoverAsset, FeedbackKind, Novel, StudioPayload, UserMePayload, Visibility } from '../../../shared/contracts/index.js'
 import { getMissingNovelPublishFields, isNovelPublicationTransition, NOVEL_PUBLISH_FIELDS, NOVEL_PUBLISH_METADATA_REQUIRED, type NovelPublishField } from '../../../shared/contracts/novel-publish.js'
 import { createWritingAgentSession, createNovelWorkspace, createChapterDraft, deleteNovelWorkspace, deleteChapterDraft, getChapterContent, getStudioPayload, getWritingAgentSessionHistory, listNovelPlanFiles, listWritingAgentSessions, publishNovelWorkspace, updateChapterDraft, updateWritingAgentSession, updateNovelMeta } from './api'
-import { downloadCoverAssetImage } from './cover-image'
+import { coverDownloadError, downloadCoverAssetImage } from './cover-image'
 import { getMe } from '../community/api'
 import ChapterSettingsPanel from './components/ChapterSettingsPanel'
 import VolumeSettingsDialog from './components/VolumeSettingsDialog'
@@ -2926,6 +2927,9 @@ export default function StudioWorkspace() {
     const baseTitle = (currentNovel?.title ?? '作品').replace(/[\\/:*?"<>|]+/g, '').trim() || '作品'
     const suffix = asset.createdAt ? new Date(asset.createdAt).toISOString().slice(0, 10) : 'cover'
     void downloadCoverAssetImage(asset.imageUrl, `${baseTitle}-封面-${suffix}.jpg`)
+      .then(() => {
+        if (isMobileClientPlatform()) toast.info('若下载未开始，可放大封面并长按保存。')
+      }, () => toast.error(isMobileClientPlatform() ? '下载未能启动，可放大封面并长按保存。' : coverDownloadError))
   }
 
   function guardUnsavedChanges(callback: () => void) {
@@ -4632,7 +4636,10 @@ export default function StudioWorkspace() {
             onCreateNovel={handleCreateWorkspaceNovel}
             creatingNovel={createNovelMutation.isPending}
             onOpenSettings={() => openStudioSettings()}
-            accountCard={<StudioMobileAccountCard />}
+            accountCard={<StudioMobileAccountCard onManageUsage={() => {
+              setMobileMoreOpen(false)
+              openStudioSettings('usage')
+            }} />}
           >
             {search => <StudioMobileMenu
               currentNovel={currentNovel}

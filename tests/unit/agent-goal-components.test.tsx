@@ -154,7 +154,7 @@ it('shows usage, evidence and revision history in goal details', () => {
   render(<GoalEditorDialog open goal={goal} detail={detail} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
   expect(screen.getByText('1200')).toBeTruthy()
   expect(screen.queryByText('1200/50000')).toBeNull()
-  expect(screen.getByText('0.003')).toBeTruthy()
+  expect(screen.queryByText('0.003')).toBeNull()
   expect(screen.getByText('版本历史')).toBeTruthy()
   expect(screen.getByText('前三章已完成')).toBeTruthy()
   expect(screen.queryByRole('button', { name: '确认目标完成' })).toBeNull()

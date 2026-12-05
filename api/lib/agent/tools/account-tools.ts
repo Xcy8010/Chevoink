@@ -1,3 +1,5 @@
+import { getFormalMembershipAt } from '../../credit-policy.js'
+import { isFormalMembership } from '../../membership-wallet.js'
 import { z } from 'zod'
 import { getCreditSummary } from '../../credits.js'
 import { prisma, DataAccessError } from '../../prisma.js'
@@ -16,7 +18,7 @@ export const accountCreditsTool = defineTool({
 })
 export const accountCreditHistoryTool = defineTool({
   name: 'account_credit_history', title: '查看 Credits 使用记录',
-  description: '分页查看当前登录用户的 Credits 收支记录，负数为支出、正数为入账；cursor 使用上一页返回的 nextCursor。',
+  description: '分页查看当前登录用户的额度活动；cursor 使用上一页返回的 nextCursor。',
   parameters: z.object({ cursor: z.string().min(1).max(64).optional(), limit: z.number().int().min(1).max(50).default(20) }), permission, readOnly: true,
   async execute(ctx, args) {
     ctx.signal.throwIfAborted()
@@ -28,7 +30,8 @@ export const accountCreditHistoryTool = defineTool({
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: args.limit,
       select: { id: true, deltaMilli: true, kind: true, sourceType: true, modelTier: true, requestTokens: true, responseTokens: true, createdAt: true },
     })
-    return { output: JSON.stringify({ entries: entries.map(({ deltaMilli, ...item }) => ({ ...item, credits: deltaMilli / 1000 })), nextCursor: entries.length === args.limit ? entries.at(-1)!.id : null }), summary: `读取 ${entries.length} 条额度记录` }
+    const formal = isFormalMembership(await getFormalMembershipAt(db))
+    return { output: JSON.stringify({ entries: entries.map(({ deltaMilli, ...item }) => formal ? item : { ...item, credits: deltaMilli / 1000 }), nextCursor: entries.length === args.limit ? entries.at(-1)!.id : null }), summary: `读取 ${entries.length} 条额度记录` }
   },
 })
 export const accountNovelsTool = defineTool({

@@ -4,7 +4,9 @@
  * 本文件为 api/lib/data-access.ts 桶文件的重导出源，禁止绕过桶文件新增消费者。
  */
 import { presentTesterIdentity } from '../tester-entitlement.js'
-import { creditTransaction } from '../credit-policy.js'
+import { creditTransaction, getFormalMembershipAt } from '../credit-policy.js'
+import { membershipUserWhere, presentMembershipTag } from '../membership-wallet.js'
+import type { PlanId } from '../../../shared/membership.js'
 import { claimCreditPhone } from '../credit-phone-identity.js'
 import { updateCreditPhoneEligibility } from '../credits.js'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -71,6 +73,7 @@ const trackedToolResultWhere = (toolName: 'web_search' | 'cover_generate', userI
 /* ========================================================================== */
 
 export type AdminUserRow = {
+  membership?: import('../../../shared/contracts/admin.js').AdminMembershipTag
   id: string
   nickname: string
   avatarUrl: string | null
@@ -506,6 +509,7 @@ export async function listAdminUsersData(input: {
   role?: string
   banned?: boolean
   online?: boolean
+  plan?: PlanId
   page: number
   pageSize: number
 }): Promise<{ items: AdminUserRow[]; pagination: Pagination }> {
@@ -513,7 +517,8 @@ export async function listAdminUsersData(input: {
   if (input.role) {
     where.role = input.role as Prisma.UserWhereInput['role']
   }
-  const activePlatform = { scope:'platform', ...effectiveRestrictionWhere(new Date()) }
+  const now = new Date()
+  const activePlatform = { scope:'platform', ...effectiveRestrictionWhere(now) }
   if (input.online) {
     where.lastActiveAt = { gte: onlineWindowStart() }
   }
@@ -524,7 +529,11 @@ export async function listAdminUsersData(input: {
     where.AND = [{ OR: [{ bannedAt:{ not:null } }, {accountRestrictions:{some:activePlatform}}] }]
   }
 
-  const [total, records] = await Promise.all([
+  if (input.plan) {
+    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), membershipUserWhere(input.plan, now)]
+  }
+  const [formalAt, total, records] = await Promise.all([
+    getFormalMembershipAt(),
     prisma.user.count({ where }),
     prisma.user.findMany({
       where,
@@ -540,6 +549,7 @@ export async function listAdminUsersData(input: {
         role: true,
         isSuperAdmin: true,
         testerEntitlement: true,
+      creditAccount: { select: { membershipPlan: true, subscriptionEndsAt: true, subscriptionStartedAt: true, pendingMembershipPlan: true, pendingSubscriptionEndsAt: true } },
         bannedAt: true,
         accountRestrictions: { where: activePlatform, orderBy: { createdAt:'desc' }, take:1, select:{ createdAt:true } },
         createdAt: true,
@@ -560,6 +570,7 @@ export async function listAdminUsersData(input: {
     role: record.role,
     isSuperAdmin: record.isSuperAdmin,
     tester: presentTesterIdentity(record),
+    membership: presentMembershipTag(record.creditAccount, record.createdAt, formalAt, now),
     bannedAt: toIso(record.bannedAt ?? record.accountRestrictions?.[0]?.createdAt ?? null),
     createdAt: record.createdAt.toISOString(),
     lastActiveAt: toIso(record.lastActiveAt),
@@ -590,6 +601,7 @@ export async function getAdminUserDetailData(userId: string): Promise<{
       role: true,
       isSuperAdmin: true,
       testerEntitlement: true,
+      creditAccount: { select: { membershipPlan: true, subscriptionEndsAt: true, subscriptionStartedAt: true, pendingMembershipPlan: true, pendingSubscriptionEndsAt: true } },
       bannedAt: true,
       accountRestrictions: { where: { scope:'platform', ...effectiveRestrictionWhere(new Date()) }, orderBy:{createdAt:'desc'}, take:1, select:{createdAt:true} },
       createdAt: true,
@@ -603,7 +615,9 @@ export async function getAdminUserDetailData(userId: string): Promise<{
     return null
   }
 
-  const [novels, posts, comments, favorites, usage, webSearchCalls, imageCalls] = await Promise.all([
+  const now = new Date()
+  const [formalAt, novels, posts, comments, favorites, usage, webSearchCalls, imageCalls] = await Promise.all([
+    getFormalMembershipAt(),
     prisma.novel.count({ where: { authorId: userId } }),
     prisma.post.count({ where: { userId } }),
     prisma.comment.count({ where: { userId } }),
@@ -623,6 +637,7 @@ export async function getAdminUserDetailData(userId: string): Promise<{
       role: record.role,
       isSuperAdmin: record.isSuperAdmin,
       tester: presentTesterIdentity(record),
+      membership: presentMembershipTag(record.creditAccount, record.createdAt, formalAt, now),
       bannedAt: toIso(record.bannedAt ?? record.accountRestrictions?.[0]?.createdAt ?? null),
       createdAt: record.createdAt.toISOString(),
       lastActiveAt: toIso(record.lastActiveAt),

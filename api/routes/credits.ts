@@ -1,4 +1,6 @@
+import type { BillingPayment } from '../../shared/contracts/credits.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
+import { packOrder, planOrder } from '../../shared/membership.js'
 import { getPublicCreditPolicy } from '../lib/credit-policy.js'
 import { randomUUID } from 'node:crypto'
 
@@ -18,8 +20,26 @@ import { isLocalModelProvider, normalizeLocalModelUrl } from '../../shared/local
 import { connectorKey, newConnectorToken } from '../lib/local-model-transport.js'
 import { localModelBroker } from '../lib/local-model-broker.js'
 import { claimAdminReturnReward } from '../lib/admin-return-reward.js'
+import { authorizeMembershipOrder, cancelMembershipOrder, changeMembershipOrder, getMembershipOrders, payMembershipOrder } from '../lib/membership-orders.js'
+import { presentMembershipRefund, reconcileOwnerMembershipRefund, requestMembershipRefund } from '../lib/membership-refunds.js'
+import { wechatTestProduct } from '../../shared/contracts/order.js'
 
 const router = Router()
+const orderId = z.string().regex(/^Q[A-Z0-9]{19}$/)
+const expectedExpiresAt = z.iso.datetime({ precision: 3 })
+const orderChange = z.strictObject({
+  productId: z.enum([...planOrder.filter(plan => plan !== 'free'), ...packOrder, wechatTestProduct.id]),
+  replaceId: orderId.optional(),
+  resumeId: orderId.optional(),
+  expectedExpiresAt: expectedExpiresAt.optional(),
+}).refine(({ replaceId, resumeId, expectedExpiresAt }) =>
+  !(replaceId && resumeId) && Boolean(replaceId || resumeId) === Boolean(expectedExpiresAt))
+const orderVersion = z.strictObject({ expectedExpiresAt })
+const refundRequest = z.strictObject({ reason: z.string().trim().min(2).max(500) })
+const orderPay = z.strictObject({
+  mode: z.enum(['native', 'jsapi']), expectedExpiresAt, oauthCode: z.string().min(1).max(512).optional(),
+  oauthState: z.string().min(1).max(128).optional(),
+}).refine(({ mode, oauthCode, oauthState }) => mode === 'jsapi' ? Boolean(oauthCode) === Boolean(oauthState) : !oauthCode && !oauthState)
 
 const modelReasoningEffortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
@@ -102,10 +122,90 @@ router.get('/activity', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
     const userId = requireSessionUserId(req)
-    res.status(200).json(buildSuccess(requestId, await getCreditActivity(userId)))
+    const query = parseBody(z.object({ days: z.enum(['7', '30']).optional() }), req.query, '用量统计周期无效。')
+    const days = query.days === '7' ? 7 : query.days === '30' ? 30 : undefined
+    res.status(200).json(buildSuccess(requestId, await getCreditActivity(userId, new Date(), days)))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }
+})
+
+router.get('/billing', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    await reconcileOwnerMembershipRefund(userId)
+    const rows = await prisma.billingPayment.findMany({
+      where: { userId }, orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, product: true, amountFen: true, paidAt: true, channel: true, status: true,
+        termStartedAt: true, termEndsAt: true, refund: true,
+        order: { select: { id: true, productId: true, createdAt: true } } },
+    })
+    const payments: BillingPayment[] = rows.map(({ order, refund, termStartedAt, termEndsAt, ...row }) => ({
+      ...row, paidAt: row.paidAt.toISOString(), refundEligible: row.status === 'paid' && !refund && order?.productId !== wechatTestProduct.id,
+      ...(order ? { orderId: order.id, productId: order.productId, createdAt: order.createdAt.toISOString() } : {}),
+      ...(refund ? { refund: presentMembershipRefund(refund, { amountFen: row.amountFen, termStartedAt, termEndsAt }) } : {}),
+    }))
+    res.json(buildSuccess(requestId, { payments }))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/billing/:paymentId/refund', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const paymentId = parseBody(z.string().trim().min(1).max(64), req.params.paymentId, '付款记录编号无效。')
+    const { reason } = parseBody(refundRequest, req.body, '退款理由须为 2–500 字。')
+    res.json(buildSuccess(requestId, await requestMembershipRefund(userId, paymentId, reason)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.get('/orders', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { id } = parseBody(z.strictObject({ id: orderId.optional() }), req.query, '订单编号无效。')
+    res.json(buildSuccess(requestId, await getMembershipOrders(userId, id)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/orders', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const input = parseBody(orderChange, req.body, '商品或确认信息无效。')
+    res.json(buildSuccess(requestId, await changeMembershipOrder(userId, input)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/orders/:id/cancel', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const id = parseBody(orderId, req.params.id, '订单编号无效。')
+    const input = parseBody(orderVersion, req.body, '订单时间无效。')
+    res.json(buildSuccess(requestId, await cancelMembershipOrder(userId, id, input.expectedExpiresAt)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/orders/:id/pay', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const id = parseBody(orderId, req.params.id, '订单编号无效。')
+    const input = parseBody(orderPay, req.body, '付款信息无效。')
+    res.json(buildSuccess(requestId, await payMembershipOrder(userId, id, input)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/orders/:id/authorize', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const id = parseBody(orderId, req.params.id, '订单编号无效。')
+    const input = parseBody(orderVersion, req.body, '订单时间无效。')
+    res.json(buildSuccess(requestId, await authorizeMembershipOrder(userId, id, input.expectedExpiresAt)))
+  } catch (error) { sendRouteError(res, requestId, error) }
 })
 
 router.get('/referral', async (req: Request, res: Response): Promise<void> => {

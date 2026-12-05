@@ -21,6 +21,10 @@ export function fetchCreditActivity({ signal }: { signal?: AbortSignal } = {}): 
   return requestJson<CreditActivityPayload>('/api/credits/activity', { signal })
 }
 
+export function fetchUsageAnalytics(days: 7 | 30, signal: AbortSignal): Promise<CreditActivityPayload> {
+  return requestJson<CreditActivityPayload>(`/api/credits/activity?days=${days}`, { signal })
+}
+
 export function fetchTaskCreditUsage(runId: string, cursor?: string): Promise<TaskCreditUsagePayload> {
   const query = new URLSearchParams({ take: '30' })
   if (cursor) query.set('cursor', cursor)

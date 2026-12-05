@@ -32,3 +32,13 @@ export function publicImagePrice(model: { displayName: string; enabled: boolean;
     basePerCallCredits: 6, perCallCredits: price.amountMilli / 1000,
     baseMultiplier: fields.baseMultiplier, multiplier: fields.multiplier, discountRatio: fields.discountRatio, activity: fields.activity }
 }
+
+/** Public clients receive relative prices only. Admin and admission keep the full snapshot. */
+export function imageModelForDisplay(image: PublicImageModel): PublicImageModel {
+  return {
+    label: image.label, available: image.available,
+    publicDescription: image.publicDescription, publicFeatures: image.publicFeatures,
+    baseMultiplier: image.baseMultiplier, multiplier: image.multiplier,
+    discountRatio: image.discountRatio, activity: image.activity,
+  }
+}

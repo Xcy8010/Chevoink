@@ -32,16 +32,19 @@ function parseDownloadFileName(disposition: string | null): string | null {
   return plainMatch ? plainMatch[1].trim() : null
 }
 
-/** 触发浏览器保存 Blob 文件 */
-export function triggerBlobDownload(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob)
+export function triggerFileDownload(url: string, fileName: string) {
   const anchor = document.createElement('a')
-
   anchor.href = url
   anchor.download = fileName
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
+}
+
+/** 触发浏览器保存 Blob 文件 */
+export function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob)
+  triggerFileDownload(url, fileName)
   // 下载已发起后再回收 Blob URL，留 1 秒余量兼容慢盘
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

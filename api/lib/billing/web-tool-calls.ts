@@ -5,6 +5,7 @@ import { consumeCreditsInTransaction, reconcileCreditRefunds } from '../credits.
 import { creditTransaction } from '../credit-policy.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { withoutGoalEffects } from '../agent/goal-context.js'
+import { confirmPrechargedMembershipCycle, confirmPrechargedMembershipCycleByKey } from '../membership-wallet.js'
 import type { ToolContext } from '../agent/tools/types.js'
 
 type Kind = 'search' | 'fetch'
@@ -46,12 +47,15 @@ export async function saveWebToolCacheOutcome(ctx: Scope, kind: Kind, request: u
 
 /** Look up logical identity before cache/configuration. Old calls cannot acquire today's price. */
 export async function findWebToolCallOutcome<T>(ctx: Scope, kind: Kind, request: unknown): Promise<T | null> {
-  return prisma.$transaction(async tx => {
+  return creditTransaction(async tx => {
     const saved = await readBoundWebToolCall(tx, ctx, kind, request)
     if (!saved) return null
     if (saved.status === 'dispatched') throw pending()
     if (saved.status === 'failed') throw new DataAccessError(409, 'CREDIT_WEB_TOOL_FAILED', '原联网调用已失败并记录退款义务，未重复请求或扣费。')
     if (saved.status !== 'completed' || saved.outcome === null) throw pending()
+    // A saved paid result can outlive the original worker's final confirmation.
+    // The helper checks the owned debit and any refund obligation.
+    if (saved.amountMilli > 0) await confirmPrechargedMembershipCycleByKey(tx, ctx.userId, key(ctx, kind))
     return saved.outcome as T
   })
 }
@@ -114,7 +118,7 @@ export async function executeWebToolCall<T>(ctx: ToolContext, kind: Kind, reques
     let amountMilli: number
     try { amountMilli = included ? 0 : paidProvider ? webToolChargeMilli(multiplierBps) : 0 }
     catch { throw new DataAccessError(409, 'CREDIT_WEB_TOOL_PRICE_INVALID', '网页工具倍率无效，未请求供应商。') }
-    await consumeCreditsInTransaction(tx, { userId: ctx.userId, amountMilli, kind: 'usage', sourceType: `web_${kind}`,
+    await consumeCreditsInTransaction(tx, { userId: ctx.userId, amountMilli, kind: 'usage', sourceType: `web_${kind}`, deferMembershipActivation: true,
       idempotencyKey: key(ctx, kind), referenceId: ctx.runId, multiplierBps,
       metadata: { webToolCallId: id, requestHash: digest(request), baseMilli: included ? 0 : 2000,
         ...(included ? { tariff: included.work.searchTariff, parentOperationId: included.parent.id, parentInputHash: included.parent.inputHash, ordinal: ctx.includedDossierSearch!.ordinal } : {}) } })
@@ -126,7 +130,7 @@ export async function executeWebToolCall<T>(ctx: ToolContext, kind: Kind, reques
   })
   const finish = async (result: T | null, outcome: 'billable' | 'empty' | 'fallback' | 'failed' | 'aborted') => {
     // Preserve delivery/refund evidence after cancellation; this cannot dispatch or write author content.
-    await withoutGoalEffects(() => creditTransaction(async tx => {
+    const debit = await withoutGoalEffects(() => creditTransaction(async tx => {
       const receipt = await tx.webToolCall.findUniqueOrThrow({ where: { id } })
       if (receipt.status !== 'dispatched') throw pending()
       const debit = await tx.creditLedgerEntry.findUniqueOrThrow({ where: { idempotencyKey: key(ctx, kind) } })
@@ -135,8 +139,10 @@ export async function executeWebToolCall<T>(ctx: ToolContext, kind: Kind, reques
       } })
       await tx.webToolCall.update({ where: { id }, data: { status: result === null ? 'failed' : 'completed',
         outcome: result === null ? Prisma.DbNull : jsonOutcome(result) } })
+      return debit
     })).catch(() => { throw pending() })
     if (outcome !== 'billable') await withoutGoalEffects(() => reconcileCreditRefunds({ userId: ctx.userId, limit: 10 })).catch(() => undefined)
+    return debit
   }
   const preserveUnknown = async (result: T | null) => {
     // A user refund is not evidence that the supplier did not process a request.
@@ -166,10 +172,13 @@ export async function executeWebToolCall<T>(ctx: ToolContext, kind: Kind, reques
   const classified = classify(result)
   if (classified === 'unknown') { await preserveUnknown(result); throw pending() }
   // A cancelled delivery is free even if the supplier returned a result.
-  await finish(result, ctx.signal.aborted ? 'aborted' : classified)
+  const debit = await finish(result, ctx.signal.aborted ? 'aborted' : classified)
   // Cancellation can arrive while the completion transaction is committing.
   // Keep its already-saved result, but do not retain the cancelled user's fee.
   if (ctx.signal.aborted) await refundCancelledWebToolCall(ctx, kind, request)
   ctx.signal.throwIfAborted()
+  if (classified === 'billable' && debit.dailyDeltaMilli < 0) {
+    await withoutGoalEffects(() => creditTransaction(tx => confirmPrechargedMembershipCycle(tx, debit))).catch(() => { throw pending() })
+  }
   return result
 }

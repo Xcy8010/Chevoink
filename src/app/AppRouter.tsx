@@ -1,3 +1,4 @@
+import { registerSiteTab } from '@/lib/site-tab'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType, type Location } from 'react-router-dom'
@@ -30,6 +31,7 @@ const defaultRouteFallback = (
 
 export function AppRoutes() {
   const location = useLocation()
+  useEffect(() => registerSiteTab(location.pathname), [location.pathname])
   const navigate = useNavigate()
   const navigationType = useNavigationType()
   const previousPage = useRef<Location | null>(null)

@@ -1,0 +1,104 @@
+.membership-usage {
+  --usage-line: var(--border-subtle);
+  --usage-muted: var(--text-secondary);
+  --usage-card: var(--studio-inset-bg, var(--surface-elevated, var(--surface-default)));
+  --usage-fill: var(--surface-muted);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.membership-usage-section + .membership-usage-section { margin-top: 38px; }
+.membership-usage-section h2 { font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+.membership-usage-switch,.membership-usage-toggle { display: flex; gap: 3px; width: fit-content; padding: 3px; border-radius: 10px; background: var(--usage-fill); }
+.membership-usage-switch { margin-bottom: 30px; }
+.membership-usage-switch button,.membership-usage-toggle button,.membership-usage-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 12px; border-radius: 7px; font-size: 13px; font-weight: 550;
+}
+.membership-usage-switch button,.membership-usage-toggle button { color: var(--usage-muted); }
+.membership-usage-switch button[aria-pressed='true'],.membership-usage-toggle button[aria-pressed='true'] {
+  background: var(--usage-card); color: var(--text-primary); box-shadow: 0 1px 3px #0001;
+}
+.membership-usage-action { flex-shrink: 0; background: var(--usage-fill); }
+.membership-usage-action:hover,.membership-usage-switch button:hover,.membership-usage-toggle button:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 8%, var(--usage-card)); }
+.membership-usage-plan,.membership-usage-packs,.membership-usage-row,.membership-usage-error,.membership-usage-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.membership-usage-plan { margin-top: 12px; padding: 15px 0 0; border-top: 1px solid var(--usage-line); }
+.membership-usage-plan strong { font-size: 15px; font-weight: 650; }
+.membership-usage-plan p,.membership-usage-row,.membership-usage-heading > span,.membership-usage-list p {
+  color: var(--usage-muted); font-size: 12px;
+}
+.membership-usage-plan p,.membership-usage-list p { margin-top: 4px; }
+.membership-usage-row strong,.membership-usage-list strong { white-space: nowrap; color: var(--text-primary); }
+.membership-usage-row h2 { color: var(--text-primary); }
+.membership-usage-limits { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+.membership-usage-card { padding: 16px; border: 1px solid var(--usage-line); border-radius: 14px; background: var(--usage-card); }
+.membership-usage-limit-label,.membership-usage-packs > span { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 600; }
+.membership-usage-limit-label svg { color: var(--usage-muted); }
+.membership-usage-limit-label + .membership-usage-row { margin-top: 12px; }
+.membership-usage-meter { height: 5px; margin-top: 10px; overflow: hidden; border-radius: 5px; background: var(--usage-line); }
+.membership-usage-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); }
+.membership-usage-packs { margin-top: 30px; padding: 16px 0; border-top: 1px solid var(--usage-line); }
+.membership-usage-error { padding-block: 10px; color: var(--usage-muted); font-size: 13px; }
+.membership-usage-skeleton { display: grid; gap: 12px; padding-top: 12px; }
+.membership-usage-heading { flex-wrap: wrap; margin-bottom: 12px; }
+.membership-usage-chart-head { align-items: flex-start; }
+.membership-usage-chart-head strong { font-size: 25px; font-weight: 650; }
+.membership-usage-chart-head small { color: var(--usage-muted); font-size: 12px; font-weight: 400; }
+.membership-usage-group select { min-height: 34px; padding: 3px 7px; border: 1px solid var(--usage-line); border-radius: 7px; background: var(--usage-card); color: var(--text-primary); font-size: 13px; }
+.membership-usage-bars {
+  display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column;
+  gap: 2px; margin: 16px 0 0; min-height: 145px;
+  background: repeating-linear-gradient(to bottom, var(--usage-line) 0 1px, transparent 1px 40px) 0 0 / 100% 121px no-repeat;
+}
+.membership-usage-bar { display: grid; min-width: 0; grid-template-rows: 120px 20px; justify-items: center; border-radius: 4px; }
+.membership-usage-bar:hover,.membership-usage-bar[aria-pressed='true'] { background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.membership-usage-bar-stack { display: block; align-self: end; width: min(68%, 44px); border-radius: 4px 4px 0 0; }
+/* A single opaque vertical edge stays the same color across every stop,
+   including when display scaling resamples the silhouette. */
+.membership-usage-bar-stack { box-sizing: border-box; border-inline: 1px solid #89939e; }
+@media (min-resolution: 2dppx) { .membership-usage-bar-stack { border-inline-width: .5px; } }
+.membership-usage-bar-date { overflow: visible; padding-top: 4px; font-size: 10px; color: var(--usage-muted); white-space: nowrap; }
+.membership-usage-chart-detail,.membership-usage-empty { padding: 7px 0; font-size: 12px; color: var(--usage-muted); }
+.membership-usage-empty { padding-block: 18px; }
+.membership-usage-key { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; margin-top: 8px; }
+.membership-usage-key li { display: grid; min-width: 0; gap: 1px; padding-left: 8px; border-left: 3px solid; font-size: 12px; overflow-wrap: anywhere; }
+.membership-usage-key strong { font-size: 15px; }
+.membership-usage-list { margin-top: 11px; border-top: 1px solid var(--usage-line); font-size: 13px; }
+.membership-usage-list li { padding: 12px 0; border-bottom: 1px solid var(--usage-line); overflow-wrap: anywhere; }
+.membership-usage-invite { margin-top: 22px; }
+@media (max-width: 540px) {
+  .membership-usage-limits { grid-template-columns: 1fr; }
+  .membership-usage-card { padding: 13px; }
+  .membership-usage-switch { margin-bottom: 24px; }
+  .membership-usage-section + .membership-usage-section { margin-top: 28px; }
+  .membership-usage-action,.membership-usage-switch button,.membership-usage-toggle button { min-height: 38px; }
+}
+
+.membership-usage { --usage-card: color-mix(in srgb,var(--text-primary) 5%,transparent); --usage-fill: color-mix(in srgb,var(--text-primary) 7%,transparent); --usage-line:color-mix(in srgb,var(--text-primary) 12%,transparent) }
+.membership-usage .usage-intro, .trend > p {color:var(--usage-muted);font-size:14px}
+.membership-usage-switch,.membership-usage-toggle {background:transparent;padding:0}
+.membership-usage-switch {margin:22px 0 32px}
+.membership-usage-limits {grid-template-columns:1fr}
+.membership-usage-limits .membership-usage-card:last-child {border:0;background:none;padding:12px 0}
+.membership-usage .membership-usage-chart {background:none;border:0;border-top:1px solid var(--usage-line);border-radius:0;padding:16px 0 0}
+.membership-usage .trend {margin-top:42px}
+.trend-total {border-top:1px solid var(--usage-line);margin:14px 0 20px;padding-top:16px;color:var(--usage-muted);font-size:13px}
+.trend-total strong {display:block;font-size:24px;font-weight:550;color:var(--text-primary)}
+.trend-grid {display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;color:var(--usage-muted);font-size:12px}
+.trend-scale,.trend-dates {display:flex;justify-content:space-between}
+.trend-scale {flex-direction:column;text-align:right;line-height:1;margin-block:-6px}
+.trend-dates {grid-column:2}
+.trend-area {position:relative;height:148px}
+.trend-area svg {width:100%;height:100%;overflow:visible}
+.trend-area input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:crosshair}
+.trend-area:has(:focus-visible) {outline:2px solid #379df4}
+.trend-tip {pointer-events:none;position:absolute;bottom:55%;background:var(--surface-elevated);color:var(--text-primary);border:1px solid var(--usage-line);padding:8px 12px;border-radius:10px;box-shadow:0 3px 16px #0002;line-height:1.7;max-width:55%;overflow-wrap:anywhere}
+.trend-key,.trend-key li {display:flex;align-items:center;gap:8px}
+.trend-key {flex-wrap:wrap;gap:10px 22px;font-size:13px;margin-top:20px}
+.trend-key i {width:9px;height:9px;border-radius:50%}
+
+.account-web[data-page="usage"] .aw-page-head h1 {font-size:clamp(25px,2vw,29px);letter-spacing:-.025em;margin-bottom:6px}
+
+.membership-usage-bar {grid-template-columns:minmax(0,1fr)}
+.membership-usage-bar:first-child .membership-usage-bar-date {justify-self:start}
+.membership-usage-bar:last-child .membership-usage-bar-date {justify-self:end}

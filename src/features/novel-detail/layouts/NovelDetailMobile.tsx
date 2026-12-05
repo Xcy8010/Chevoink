@@ -1,3 +1,4 @@
+import { PlanName } from '@/components/PlanName'
 import { ChevronLeft, ChevronRight, PenLine } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -138,11 +139,11 @@ export default function NovelDetailMobile({ state }: NovelDetailMobileProps) {
                   size="sm"
                   className="h-6 w-6 border-white/25"
                 />
-                <span className="truncate text-sm text-white/90">{authorName}</span>
+                <span className="truncate text-sm text-white/90"><PlanName name={authorName} plan={detail.novel.author?.publicPlan} /></span>
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/60" />
               </Link>
             ) : (
-              <p className="mt-1.5 text-sm text-white/85">{authorName}</p>
+              <p className="mt-1.5 text-sm text-white/85"><PlanName name={authorName} plan={detail.novel.author?.publicPlan} /></p>
             )}
             <p className="mt-2 text-xs text-white/70">
               {detail.novel.categoryName} · {novelStatusMap[detail.novel.status]}

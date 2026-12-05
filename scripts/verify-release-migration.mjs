@@ -61,6 +61,15 @@ const governanceCandidateSchema = 'a5bf90a4cce94a9cf2e0d0098e2d75e93d79919d7bd96
 export const emailTemplateSettingsMigrationName = '20261202010000_email_template_settings'
 export const emailTemplateSettingsChecksum = 'b5063bb940fc34b77eb013000ff5c88a15433b2b69c8a7c7fe8c13dd2c9219f2'
 const emailTemplateSettingsSchema = 'f93de80e06ae4cd5f6c92fbcd112030615830dcc1dc22c7ea125b1ff783ee9da'
+export const membershipPlan = '20261205_membership'
+export const membershipMigrations = [
+  ['20261204090000_formal_membership', '96634f3d65f6c04ba972a3369a85c6ffb738fe463d5c1e0a6a8e36e0a60f2394'],
+  ['20261204100000_membership_cycle_activation', '9b8ccec035d8ca1eaa73b0512ced07e69ea58397c5d6f9fba06d18eebfbcf737'],
+  ['20261205100000_membership_orders', '742f0bdfe88996825218fab4413172df67960a12219a3d5e6c2c192b61ac7c57'],
+  ['20261205110000_membership_refunds', 'f6728351cd43660c1580ce403a76688e77696a41312a0a69cde308e1b233561a'],
+]
+// Baseline: 743fb64ac3b9a5dddc524ebd64c8ffcee91c9285.
+const membershipCandidateSchema = '07773302b30f52d3d5a267d54aa44a55e571303afe26986b7e94817256832280'
 export const nextPromptMigrationName = '20261129032000_agent_next_prompt_supplement'
 export const nextPromptMigrationChecksum = 'ac9d555653350c0e2e71382e3002f3e5a193dad33aad7c839ee753bd608823be'
 const nextPromptCandidateSchema = '3ccd5bb7e840bc6509a8f500f2f8d5e5ade473d0f1062f388a5728a04c151c0c'
@@ -93,6 +102,7 @@ reviewed.set(directedEmailPlan, createHash('sha256').update(JSON.stringify(direc
 reviewed.set(verifiedCreditMigrationName, verifiedCreditMigrationChecksum)
 reviewed.set(governancePlan, createHash('sha256').update(JSON.stringify(governanceMigrations)).digest('hex'))
 reviewed.set(emailTemplateSettingsMigrationName, emailTemplateSettingsChecksum)
+reviewed.set(membershipPlan, createHash('sha256').update(JSON.stringify(membershipMigrations)).digest('hex'))
 reviewed.set(nextPromptMigrationName, nextPromptMigrationChecksum)
 reviewed.set(storyProfilesMigrationName, storyProfilesMigrationChecksum)
 const fullHistoryPlans = new Set([adminExperiencePlan, appReleaseRetentionMigrationName, announcementReadsMigrationName, userNotificationsMigrationName, emailAccountMigrationName, agentPersonalizationMigrationName, personalizationRulesMigrationName, personalizationRuleTextsMigrationName, storyProfilesMigrationName, deviceSessionsMigrationName])
@@ -102,6 +112,7 @@ fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
 fullHistoryPlans.add(nextPromptMigrationName)
 fullHistoryPlans.add(emailTemplateSettingsMigrationName)
+fullHistoryPlans.add(membershipPlan)
 const newIndex = 'quality_findings_report_source_signal_span_key'
 const oldDeclaration = '@@unique([reportId, source, signal, evidenceHash])'
 const newDeclaration = '@@unique([reportId, source, signal, startOffset, endOffset, evidenceHash], map: "quality_findings_report_source_signal_span_key")'
@@ -124,6 +135,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const membershipTargets = new Map(membershipMigrations.map(([name, sum]) => [`${name}/migration.sql`, sum]))
+  if (digest(previous.replaceAll('\r\n', '\n')) === emailTemplateSettingsSchema
+    && digest(next.replaceAll('\r\n', '\n')) === membershipCandidateSchema
+    && !oldFiles.some(([name]) => membershipTargets.has(name))
+    && JSON.stringify(currentFiles.filter(([name]) => !membershipTargets.has(name))) === JSON.stringify(oldFiles)
+    && [...membershipTargets].every(([name, sum]) => currentFiles.find(([file]) => file === name)?.[1] === sum)) return membershipPlan
   const emailSettingsTarget = `${emailTemplateSettingsMigrationName}/migration.sql`
   if (digest(previous.replaceAll('\r\n', '\n')) === nextPromptCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === emailTemplateSettingsSchema
@@ -244,6 +261,7 @@ export function assertMigrationState(rows, checksums, phase, before, plan = migr
   const expected = new Map(checksums)
   const additions = plan === adminExperiencePlan ? new Map(adminExperienceMigrations)
     : plan === governancePlan ? new Map(governanceMigrations)
+    : plan === membershipPlan ? new Map(membershipMigrations)
     : plan === directedEmailPlan ? new Map(directedEmailMigrations) : new Map([[plan, reviewed.get(plan)]])
   for (const [name, hash] of additions) {
     if (checksums.find(([key]) => key === name)?.[1] !== hash) throw Error('Approved migration files are missing or changed')
@@ -1340,6 +1358,98 @@ export function assertNextPromptColumn(rows, phase) {
   }
 }
 
+const membershipExistingColumns = {
+  agent_provider_attempts: ['membership_window_id', 'membership_reserved_milli', 'membership_reservation_expires_at'],
+  ai_usage_logs: ['membership_window_id', 'membership_booked_at'],
+  credit_accounts: ['membership_plan', 'subscription_ends_at', 'subscription_started_at', 'pending_membership_plan',
+    'pending_subscription_ends_at', 'subscription_anchor_day', 'membership_revision', 'pack_balance_milli'],
+  credit_ledger_entries: ['pack_delta_milli'],
+  credit_system_settings: ['formal_membership_at'],
+}
+const membershipNewTables = ['billing_payment_refunds', 'billing_payments', 'membership_orders',
+  'membership_payment_attempts', 'membership_windows']
+const membershipTypes = ['BillingPaymentChannel', 'BillingPaymentProviderRefundStatus', 'BillingPaymentRefundStatus',
+  'BillingPaymentStatus', 'MembershipOrderStatus', 'MembershipPaymentMode', 'MembershipPlan', 'MembershipProduct']
+const membershipExistingConstraints = ['agent_provider_attempts_membership_reserved_milli_check',
+  'credit_accounts_pack_balance_milli_check', 'credit_accounts_pending_membership_check', 'credit_accounts_subscription_anchor_day_check']
+const membershipIndexes = ['agent_provider_membership_reservation_idx', 'credit_accounts_membership_plan_subscription_ends_at_idx',
+  'billing_payment_refunds_pkey', 'billing_payment_refunds_payment_id_key', 'billing_payment_refunds_refund_no_key',
+  'billing_payment_refunds_provider_refund_id_key', 'billing_payment_refunds_created_at_id_idx', 'billing_payment_refunds_status_created_at_id_idx',
+  'billing_payments_pkey', 'billing_payments_user_id_paid_at_idx', 'billing_payments_order_id_key',
+  'membership_orders_pkey', 'membership_orders_user_id_status_created_at_idx', 'membership_orders_one_pending',
+  'membership_orders_one_paid_wechat_test', 'membership_orders_created_at_id_idx', 'membership_orders_status_created_at_id_idx',
+  'membership_payment_attempts_pkey', 'membership_payment_attempts_order_id_idx', 'membership_payment_attempts_one_open',
+  'membership_payment_attempts_verified_transaction_id_key', 'membership_windows_pkey',
+  'membership_windows_user_id_started_at_plan_key', 'membership_windows_user_id_ends_at_idx']
+
+/** Read only catalog metadata and whether any of the newly created tables is populated. */
+export async function readMembershipCatalog(tx, phase) {
+  const rows = await tx.$queryRawUnsafe(`WITH local_relations AS (
+      SELECT c.oid, c.relname, c.relkind FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema()
+    ), scoped AS (
+      SELECT oid, relname, relkind, relname::text = ANY($1::text[]) AS added FROM local_relations
+      WHERE relname::text = ANY($1::text[]) OR $2::jsonb ? relname::text
+    ), objects AS (
+      SELECT 'relations' AS kind, jsonb_build_array(relname, relkind) AS fields FROM scoped
+      UNION ALL
+      SELECT 'columns', jsonb_build_array(c.relname, a.attname, format_type(a.atttypid,a.atttypmod),
+        a.attnotnull, pg_get_expr(d.adbin,d.adrelid), a.attgenerated, a.attidentity)
+      FROM scoped c JOIN pg_attribute a ON a.attrelid=c.oid
+      LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+      WHERE a.attnum>0 AND NOT a.attisdropped AND (c.added OR ($2::jsonb -> c.relname::text) ? a.attname::text)
+      UNION ALL
+      SELECT 'constraints', jsonb_build_array(c.relname, k.conname, k.contype, k.convalidated, pg_get_constraintdef(k.oid))
+      FROM scoped c JOIN pg_constraint k ON k.conrelid=c.oid
+      WHERE k.contype <> 'n' AND (c.added OR k.conname::text = ANY($3::text[]))
+      UNION ALL
+      SELECT 'indexes', jsonb_build_array(i.relname, t.relname, x.indisunique, x.indisvalid, x.indisready,
+        replace(pg_get_indexdef(i.oid), ' ON ' || quote_ident(current_schema()) || '.', ' ON '))
+      FROM local_relations i LEFT JOIN pg_index x ON x.indexrelid=i.oid
+      LEFT JOIN local_relations t ON t.oid=x.indrelid
+      WHERE i.relname::text = ANY($4::text[]) OR t.relname::text = ANY($1::text[])
+      UNION ALL
+      SELECT 'types', jsonb_build_array(t.typname, t.typtype,
+        ARRAY(SELECT e.enumlabel FROM pg_enum e WHERE e.enumtypid=t.oid ORDER BY e.enumsortorder))
+      FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+      WHERE n.nspname=current_schema() AND t.typname::text = ANY($5::text[])
+    ) SELECT kind, fields FROM objects ORDER BY kind COLLATE "C", fields::text COLLATE "C"`,
+  membershipNewTables, JSON.stringify(membershipExistingColumns), membershipExistingConstraints, membershipIndexes, membershipTypes)
+  const catalog = { relations: [], columns: [], constraints: [], indexes: [], types: [], populated: [] }
+  for (const { kind, fields } of rows) catalog[kind].push(fields)
+  if (phase === 'after') {
+    for (const table of membershipNewTables) {
+      if (!catalog.relations.some(([name, kind]) => name === table && kind === 'r')) continue
+      const [result] = await tx.$queryRawUnsafe(`SELECT EXISTS (SELECT 1 FROM "${table}") AS populated`)
+      if (result.populated) catalog.populated.push(table)
+    }
+  }
+  return catalog
+}
+
+// Reviewed PostgreSQL 16 catalog after the four pinned migrations. This binds
+// nullable, default-free activation timestamps and the partial order indexes.
+const membershipCatalogHashes = {
+  columns: '6e73fad24b5db87cf32782b8a0c27ef7d2d6c90a54ece3012cb6e63b5a2ac839',
+  constraints: 'e8e27508b16802cce38d4eec78eceb478ddbd564a8296f4ef2c8271dee622cfc',
+  indexes: '9058691b7ff88c7fa57125f5710c521169a81b44fc57ba6068b69b135a5f9724',
+  types: 'dfbe9f9afcf873ccf1e564dbf4d77823176bd9834eed10cde13dfd265d8415c9',
+}
+
+export function assertMembershipCatalog(catalog, phase) {
+  if (phase !== 'before' && phase !== 'after') throw Error('Invalid membership migration phase')
+  const after = phase === 'after'
+  const relations = [...Object.keys(membershipExistingColumns), ...(after ? membershipNewTables : [])].sort()
+    .map(name => [name, 'r'])
+  if (JSON.stringify(catalog.relations) !== JSON.stringify(relations) || catalog.populated.length) {
+    throw Error('Membership migration relations or initial rows mismatch')
+  }
+  for (const [kind, expected] of Object.entries(membershipCatalogHashes)) {
+    const matches = after ? digest(JSON.stringify(catalog[kind])) === expected : catalog[kind].length === 0
+    if (!matches) throw Error('Membership migration catalog mismatch: ' + kind)
+  }
+}
+
 async function main() {
   const [phase, candidate, baseline, receipt] = process.argv.slice(2)
   const plan = releaseMigrationPlan(candidate, baseline)
@@ -1371,6 +1481,12 @@ async function main() {
       if (before && (before.migration !== plan || before.checksum !== reviewed.get(plan) || before.phase !== 'before')) throw Error('Migration preflight receipt mismatch')
       if (before) assertDatabaseIdentity(database, before.database)
       assertMigrationState(rows, checksums, phase, before?.migrations, plan)
+      if (plan === membershipPlan) {
+        const catalog = await readMembershipCatalog(tx, phase)
+        assertMembershipCatalog(catalog, phase)
+        if (before) assertMembershipCatalog(before.catalog, 'before')
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
+      }
       if (plan === emailTemplateSettingsMigrationName) {
         const columns = await tx.$queryRawUnsafe(`SELECT table_name, column_name, data_type, is_nullable, column_default
           FROM information_schema.columns WHERE table_schema = current_schema() AND
