@@ -7,12 +7,14 @@ describe('生产 nginx 安全响应头', () => {
 
   it('强制执行 CSP，不再停留在无服务端收集端点的 Report-Only 状态', () => {
     expect(config).not.toContain('Content-Security-Policy-Report-Only')
-    expect(config.match(/add_header Content-Security-Policy /g)).toHaveLength(4)
+    expect(config.match(/add_header Content-Security-Policy /g)).toHaveLength(5)
   })
 
   it('仅离线语音 worker 获得 WASM 权限，页面不放宽脚本策略', () => {
     const policies = [...config.matchAll(/add_header Content-Security-Policy "([^"]+)"/g)].map((match) => match[1])
-    expect(policies.filter((policy) => policy.includes("script-src 'self';"))).toHaveLength(2)
+    const pages = policies.filter((policy) => policy.includes("script-src 'self';"))
+    expect(pages).toHaveLength(3)
+    expect(new Set(pages).size).toBe(1)
     expect(policies.filter((policy) => policy.includes("'wasm-unsafe-eval'"))).toEqual([
       ...Array<string>(2).fill("default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'none'"),
     ])
@@ -39,5 +41,16 @@ describe('生产 nginx 安全响应头', () => {
     expect(config).toContain("frame-ancestors 'none'")
     expect(config).toContain("base-uri 'self'")
     expect(config).toContain("form-action 'self'")
+  })
+
+  it('保护微信授权回跳的来源信息并保留账单页原安全响应头', () => {
+    const billing = /location = \/account\/billing \{([\s\S]+?)\r?\n {2}\}/.exec(config)?.[1]
+    expect(billing).toContain('add_header Referrer-Policy "no-referrer" always;')
+    expect(billing).toContain('add_header Content-Security-Policy ')
+    expect(billing).toContain('add_header Cache-Control "no-cache, must-revalidate";')
+    expect(billing).toContain('try_files /index.html =404;')
+    const format = /log_format chevoink_path ([^;]+);/.exec(config)?.[1]
+    expect(format).toContain('$chevoink_log_path')
+    expect(format).not.toMatch(/\$(?:request|request_uri|args|query_string|http_referer)\b/)
   })
 })
