@@ -31,7 +31,7 @@ import { usePurchase } from './purchase-orders'
 import OrderBill from './OrderBill'
 import { BillDialog, SupportButton } from './BillComponents'
 import { PaymentLoading } from './PaymentLoading'
-import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts } from '../../../shared/contracts/order'
+import { isWechatTestProduct } from '../../../shared/contracts/order'
 import wechatPay from './payment-assets/wechat-pay.svg'
 import alipay from './payment-assets/alipay.svg'
 import './commerce.css'
@@ -324,7 +324,7 @@ function Checkout() {
   const navigate = useNavigate()
   const location = useLocation()
   const item = query.get('product')
-  const id = isWechatTestProduct(item) || isPlan(item) ? item : packOrder.find((p) => p === item)
+  const id = isPlan(item) ? item : packOrder.find((p) => p === item)
   const user = useShellStore(s => s.sessionUser)
   const purchase = usePurchase(user?.id, id === 'free' ? undefined : id)
   const paid = location.state?.paidCheckout
@@ -343,12 +343,11 @@ function Checkout() {
   if (!id || id === 'free')
     return (
       <div className="offers-header">
-        该商品不可购买。<Link to="/plan">返回套餐</Link>
+        {isWechatTestProduct(item) ? <>微信实测入口已关闭。<Link to="/account/billing">我的账单</Link></>
+          : <>该商品不可购买。<Link to="/plan">返回套餐</Link></>}
       </div>
     )
-  const testPayment = isWechatTestProduct(id)
-  const jsapiOnly = id === wechatJsapiTestProduct.id
-  const product = testPayment ? { name: wechatTestProducts[id].name, price: wechatTestProducts[id].amountFen / 100 } : isPlan(id) ? plans[id] : packs[id]
+  const product = isPlan(id) ? plans[id] : packs[id]
   const currentPrice = isPlan(current) ? plans[current].price : undefined
   const downgrade = isPlan(id) && currentPrice !== undefined && product.price < currentPrice
   const upgrade = isPlan(id) && currentPrice !== undefined && currentPrice > 0 && product.price > currentPrice
@@ -385,12 +384,11 @@ function Checkout() {
           <p>
             <LockKeyhole size={16} />
             {purchase.enabled ? '下单后请在 15 分钟内付款，也可在「我的账单」继续付款。'
-              : jsapiOnly ? '请在手机微信内打开此页，并使用获准实测的账号登录。' : '支付暂未开放，不会创建订单或扣款。'}
+              : '支付暂未开放，不会创建订单或扣款。'}
           </p>
         </section>
         <section className="checkout-summary">
           <h2>启创墨域 {product.name}</h2>
-          {testPayment ? <p>此订单会实际扣款 ¥0.01，用于核验微信到账和账单。付款后套餐与额度维持原状。</p> : <>
           <p>{isPlan(id) ? plans[id].description : packs[id].amount.toLocaleString('en-US') + ' Credits'}</p>
           <button type="button" className="checkout-more" aria-expanded={expanded} aria-controls="checkout-benefits"
             onClick={() => setExpanded(!expanded)}>
@@ -402,9 +400,8 @@ function Checkout() {
             {renewal && renewalDays !== null && ` · 延长 ${renewalDays} 天`}
             <span>¥{product.price.toFixed(2)}</span>
           </div>
-          </>}
           <div className="checkout-price">
-            {testPayment ? '实测金额' : upgrade ? '升级全款' : isPlan(id) ? '套餐月费' : '商品合计'}
+            {upgrade ? '升级全款' : isPlan(id) ? '套餐月费' : '商品合计'}
             <strong>¥{product.price.toFixed(2)}</strong>
           </div>
           {renewal ? <>
@@ -437,7 +434,7 @@ function Checkout() {
           <button disabled={!!completedId || !purchase.enabled || purchase.busy || requiresTermReview
             || (isPlan(id) && !term) || (downgrade && !!term?.scheduledPlanChange)}
             onClick={() => void purchase.buy()}>
-            {completedId ? '已完成支付' : !purchase.enabled ? '暂未开放付款' : purchase.busy ? <PaymentLoading>正在核对订单</PaymentLoading> : testPayment ? '开始实测' : '购买'}
+            {completedId ? '已完成支付' : !purchase.enabled ? '暂未开放付款' : purchase.busy ? <PaymentLoading>正在核对订单</PaymentLoading> : '购买'}
           </button>
           {purchase.error}
           </section>

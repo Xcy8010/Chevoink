@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authorizeMembershipOrder, changeMembershipOrder, getMembershipOrders, payMembershipOrder, receiveWechatTrade } from '../../api/lib/membership-orders.js'
 import { MAX_CREDIT_STORAGE_INT } from '../../api/lib/billing/pricing.js'
-import { approveMembershipRefund, reconcileMembershipRefund, requestMembershipRefund } from '../../api/lib/membership-refunds.js'
+import { ensureCreditAccount } from '../../api/lib/credits.js'
+import { approveMembershipRefund, receiveWechatRefund, reconcileMembershipRefund, rejectMembershipRefund, requestMembershipRefund } from '../../api/lib/membership-refunds.js'
+import { readMembershipWindow } from '../../api/lib/membership-wallet.js'
 import { refundConfirmation } from '../../shared/contracts/refunds.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { handleTestDatabaseUnavailable } from '../support/database-availability.js'
@@ -32,7 +34,7 @@ vi.mock('../../api/lib/credit-policy.js', async importOriginal => {
 
 const dbAvailable = await prisma.$queryRaw`SELECT 1`.then(() => true).catch(handleTestDatabaseUnavailable)
 afterAll(async () => { await prisma.$disconnect() })
-afterEach(() => { vi.unstubAllEnvs() })
+afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -43,6 +45,103 @@ beforeEach(() => {
 })
 
 describe.runIf(dbAvailable)('membership order persistence and settlement', () => {
+  async function settleNative(userId: string, productId: 'plus' | 'pro69', amountFen: number) {
+    const { pending: order } = await changeMembershipOrder(userId, { productId })
+    expect(order).toMatchObject({ productId, amountFen })
+    await payMembershipOrder(userId, order!.id, { mode: 'native', expectedExpiresAt: order!.expiresAt })
+    const { tradeNo } = gateway.prepay.mock.lastCall![0]
+    const transactionId = randomUUID()
+    await receiveWechatTrade({ status: 'paid', tradeNo, transactionId, amountFen, paidAt: new Date() })
+    return prisma.billingPayment.findUniqueOrThrow({ where: { id: transactionId } })
+  }
+
+  const catalogue = [
+    ['plus', 2_900, 0], ['pro69', 6_900, 0], ['pro149', 14_900, 0], ['pro299', 29_900, 0], ['ultra', 49_900, 0],
+    ['pack20', 2_000, 1_200_000], ['pack100', 10_000, 6_500_000], ['pack200', 20_000, 14_000_000],
+  ] as const
+
+  it.each(catalogue.flatMap(([productId, amountFen, packBalanceMilli]) =>
+    (['native', 'jsapi'] as const).map(mode => ({ productId, amountFen, packBalanceMilli, mode })),
+  ))('settles $productId once through $mode with formal purchases enabled', async ({ productId, amountFen, packBalanceMilli, mode }) => {
+    vi.stubEnv('WECHAT_PAY_TEST_ENABLED', 'false')
+    vi.stubEnv('WECHAT_PAY_JSAPI_ENABLED', 'true')
+    const user = await prisma.user.create({ data: { nickname: 'formal-catalogue-fixture', passwordHash: 'fixture' } })
+    try {
+      await expect(getMembershipOrders(user.id)).resolves.toMatchObject({ enabled: true, jsapi: true, testPayment: false })
+      for (const pilot of ['wechat_test', 'wechat_jsapi_test'] as const) {
+        await expect(changeMembershipOrder(user.id, { productId: pilot })).rejects.toMatchObject({ code: 'MEMBERSHIP_UNAVAILABLE' })
+      }
+      const { pending: order } = await changeMembershipOrder(user.id, { productId })
+      expect(order).toMatchObject({ productId, amountFen })
+      await prisma.creditAccount.update({ where: { userId: user.id }, data: { bonusBalanceMilli: 12_345 } })
+      const oauth = mode === 'jsapi' ? { oauthCode: 'fixture-code', oauthState: 'fixture-state' } : {}
+      if (mode === 'jsapi') {
+        gateway.authorize.mockReturnValue('https://open.weixin.qq.com/connect/oauth2/authorize')
+        gateway.resolveOpenid.mockResolvedValue('formal-fixture-openid')
+        gateway.prepay.mockResolvedValue({ kind: 'jsapi', params: { appId: 'fixture' } })
+        await expect(authorizeMembershipOrder(user.id, order!.id, order!.expiresAt)).resolves.toMatchObject({ url: expect.any(String) })
+        expect(gateway.authorize).toHaveBeenCalledWith(user.id, order!.id, false)
+      }
+      await expect(payMembershipOrder(user.id, order!.id, { mode, expectedExpiresAt: order!.expiresAt, ...oauth }))
+        .resolves.toMatchObject({ payment: { kind: mode } })
+      expect(gateway.prepay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ amountFen, mode, testPayment: false }))
+      const { tradeNo } = gateway.prepay.mock.calls[0][0]
+      const receipt = { status: 'paid', tradeNo, transactionId: randomUUID(), amountFen, paidAt: new Date() } as const
+      await Promise.all([receiveWechatTrade(receipt), receiveWechatTrade(receipt)])
+      expect(await prisma.billingPayment.findMany({ where: { userId: user.id } })).toMatchObject([
+        { id: receipt.transactionId, amountFen, status: 'paid', orderId: order!.id },
+      ])
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({
+        membershipPlan: packBalanceMilli ? 'free' : productId,
+        packBalanceMilli,
+        bonusBalanceMilli: 12_345,
+      })
+      expect(await prisma.creditLedgerEntry.count({ where: { userId: user.id, kind: 'membership_purchase' } })).toBe(1)
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
+  it('opens Free calendar-month windows without consuming beta usage or changing either extra balance', async () => {
+    const user = await prisma.user.create({ data: { nickname: 'free-cutover-fixture', passwordHash: 'fixture' } })
+    try {
+      await ensureCreditAccount(user.id)
+      const account = await prisma.creditAccount.update({ where: { userId: user.id }, data: {
+        freeDailyWithheld: false, dailyUsedMilli: 450_000, bonusBalanceMilli: 12_345, packBalanceMilli: 2_000,
+      } })
+      const firstAt = new Date('2027-01-31T12:00:00+08:00')
+      const nextAt = new Date('2027-02-28T12:00:00+08:00')
+      const first = await prisma.$transaction(tx => readMembershipWindow(tx, account, firstAt, true))
+      expect(first).toMatchObject({ plan: 'free', startedAt: firstAt, cycleStartedAt: firstAt, endsAt: nextAt, allowanceMilli: 450_000, usedMilli: 0 })
+      await prisma.membershipWindow.update({ where: { id: first!.id }, data: { usedMilli: 450_000 } })
+      const next = await prisma.$transaction(tx => readMembershipWindow(tx, account, nextAt, true))
+      expect(next).toMatchObject({ plan: 'free', startedAt: nextAt, usedMilli: 0, endsAt: new Date('2027-03-28T12:00:00+08:00') })
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({
+        membershipPlan: 'free', dailyUsedMilli: 450_000, bonusBalanceMilli: 12_345, packBalanceMilli: 2_000,
+      })
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
+  it('closes the provider attempt and expires the bill during ordinary polling after timeout', async () => {
+    const user = await prisma.user.create({ data: { nickname: 'formal-expiry-fixture', passwordHash: 'fixture' } })
+    try {
+      const { pending: order } = await changeMembershipOrder(user.id, { productId: 'pack20' })
+      await payMembershipOrder(user.id, order!.id, { mode: 'native', expectedExpiresAt: order!.expiresAt })
+      const { tradeNo } = gateway.prepay.mock.calls[0][0]
+      const expired = new Date(Date.now() - 60_000)
+      await prisma.membershipOrder.update({ where: { id: order!.id }, data: { expiresAt: expired } })
+      await prisma.membershipPaymentAttempt.update({ where: { tradeNo }, data: { expiresAt: expired } })
+      const state = await getMembershipOrders(user.id, order!.id)
+      expect(state).toMatchObject({ pending: null, order: { status: 'expired' } })
+      expect(gateway.close).toHaveBeenCalledExactlyOnceWith(tradeNo)
+      expect(await prisma.billingPayment.count({ where: { userId: user.id } })).toBe(0)
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
   it('limits live test admission to the assigned owner and records one fen without changing their entitlements', async () => {
     const user = await prisma.user.create({ data: { nickname: 'pilot-payer-fixture', passwordHash: 'fixture' } })
     const other = await prisma.user.create({ data: { nickname: 'pilot-other-fixture', passwordHash: 'fixture' } })
@@ -199,6 +298,74 @@ describe.runIf(dbAvailable)('membership order persistence and settlement', () =>
       expect(await prisma.billingPayment.count({ where: { userId: user.id } })).toBe(0)
       expect(await prisma.creditAccount.findUnique({ where: { userId: user.id } })).toMatchObject({ packBalanceMilli: MAX_CREDIT_STORAGE_INT })
     } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
+  it('charges full price on upgrade, extends same-tier renewal and schedules downgrade at the paid boundary', async () => {
+    const user = await prisma.user.create({ data: { nickname: 'formal-tier-changes-fixture', passwordHash: 'fixture' } })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2027-01-05T12:00:00+08:00'))
+      await settleNative(user.id, 'plus', 2_900)
+      const upgradeAt = new Date('2027-01-06T12:00:00+08:00')
+      vi.setSystemTime(upgradeAt)
+      const upgrade = await settleNative(user.id, 'pro69', 6_900)
+      expect(upgrade.termStartedAt).toEqual(upgradeAt)
+      expect(upgrade.entitlementBefore).toMatchObject({ membershipPlan: 'plus' })
+      expect(upgrade.entitlementAfter).toMatchObject({ membershipPlan: 'pro69' })
+      const renewal = await settleNative(user.id, 'pro69', 6_900)
+      expect(renewal.termStartedAt).toEqual(upgrade.termEndsAt)
+      expect(renewal.termEndsAt).toEqual(new Date('2027-03-08T12:00:00+08:00'))
+      const downgrade = await settleNative(user.id, 'plus', 2_900)
+      expect(downgrade.termStartedAt).toEqual(renewal.termEndsAt)
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({
+        membershipPlan: 'pro69', subscriptionEndsAt: renewal.termEndsAt,
+        pendingMembershipPlan: 'plus', pendingSubscriptionEndsAt: downgrade.termEndsAt,
+      })
+      expect(await prisma.billingPayment.count({ where: { userId: user.id } })).toBe(4)
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
+  it.each(['prorated', 'reject'] as const)('handles %s review without changing rewards or prematurely reversing entitlement', async (decision) => {
+    const user = await prisma.user.create({ data: { nickname: 'formal-refund-review-fixture', passwordHash: 'fixture' } })
+    const admin = { id: randomUUID(), nickname: 'Refund fixture admin', ip: null }
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2027-01-06T12:00:00+08:00'))
+      const payment = await settleNative(user.id, 'plus', 2_900)
+      await prisma.creditAccount.update({ where: { userId: user.id }, data: { bonusBalanceMilli: 12_345 } })
+      vi.setSystemTime(new Date((+payment.termStartedAt! + +payment.termEndsAt!) / 2))
+      const application = await requestMembershipRefund(user.id, payment.id, 'Purchased by mistake')
+      expect(application.quote).toMatchObject({ fullFen: 2_900, proratedFen: 1_450 })
+      if (decision === 'reject') {
+        await rejectMembershipRefund(application.id, admin, 'Fixture rejection')
+        await rejectMembershipRefund(application.id, admin, 'Must not replace original decision')
+        expect(await prisma.billingPaymentRefund.findUniqueOrThrow({ where: { id: application.id } })).toMatchObject({
+          status: 'rejected', decisionReason: 'Fixture rejection', refundNo: null,
+        })
+        expect(gateway.submitRefund).not.toHaveBeenCalled()
+        expect(await prisma.billingPayment.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'paid' })
+        expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({ membershipPlan: 'plus', bonusBalanceMilli: 12_345 })
+        return
+      }
+      gateway.submitRefund.mockImplementation(async command => ({ ...command, status: 'PROCESSING', refundId: 'fixture-prorated' }))
+      await approveMembershipRefund(application.id, admin, 'prorated', refundConfirmation('prorated', application.id, 1_450))
+      const [command] = gateway.submitRefund.mock.lastCall!
+      expect(command).toMatchObject({ transactionId: payment.id, totalFen: 2_900, refundFen: 1_450 })
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({ membershipPlan: 'plus', bonusBalanceMilli: 12_345 })
+      vi.setSystemTime(new Date(Date.now() + 60_000))
+      gateway.queryRefund.mockResolvedValue({ ...command, status: 'SUCCESS', refundId: 'fixture-prorated' })
+      await receiveWechatRefund(command.refundNo, payment.id)
+      await receiveWechatRefund(command.refundNo, payment.id)
+      expect(gateway.queryRefund).toHaveBeenCalledOnce()
+      expect(await prisma.billingPayment.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'refunded' })
+      expect(await prisma.billingPaymentRefund.findUniqueOrThrow({ where: { id: application.id } })).toMatchObject({ status: 'succeeded', refundFen: 1_450 })
+      expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId: user.id } })).toMatchObject({ membershipPlan: 'free', bonusBalanceMilli: 12_345 })
+    } finally {
+      await prisma.adminAuditLog.deleteMany({ where: { adminId: admin.id } })
       await prisma.user.delete({ where: { id: user.id } })
     }
   })

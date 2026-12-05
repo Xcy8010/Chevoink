@@ -4,7 +4,7 @@ import { useAdminQueryState } from '../admin-query-state'
 import { AdminRowActions } from './AdminPageControls'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pause, Play, RefreshCcw, ShieldAlert } from 'lucide-react'
+import { Pause, Play, RefreshCcw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import Button from '@/components/ui/Button'
@@ -21,7 +21,6 @@ import {
   resetAllAdminCredits,
   resetSelectedAdminCredits,
   setAdminCreditsPaused,
-  setAdminPublicBeta,
   setAdminUserCreditsPaused,
   setSelectedAdminCreditsPaused,
 } from '../api'
@@ -31,7 +30,6 @@ type PendingAction =
   | { kind: 'pause-user'; userId: string; name: string; paused: boolean }
   | { kind: 'reset-selected'; userIds: string[]; formal?: boolean }
   | { kind: 'pause-selected'; userIds: string[]; paused: boolean }
-  | { kind: 'beta'; enabled: boolean; expectedRevision: number }
   | { kind: 'reset-all' }
   | { kind: 'pause-all'; paused: boolean }
   | null
@@ -60,7 +58,6 @@ export default function AdminCreditsManagementPage() {
       if (!pending) return
       if (resetRequest.current?.action !== pending) resetRequest.current = { action: pending, key: crypto.randomUUID() }
       const resetPayload = { ...payload, requestKey: resetRequest.current.key }
-      if (pending.kind === 'beta') return setAdminPublicBeta({ ...payload, enabled: pending.enabled, expectedRevision: pending.expectedRevision })
       if (pending.kind === 'reset-user') return resetAdminUserCredits(pending.userId, { ...resetPayload, ...(pending.mode ? { mode: pending.mode } : {}) })
       if (pending.kind === 'pause-user') return setAdminUserCreditsPaused(pending.userId, { ...payload, paused: pending.paused })
       if (pending.kind === 'reset-selected') return resetSelectedAdminCredits({ ...resetPayload, userIds: pending.userIds })
@@ -78,9 +75,6 @@ export default function AdminCreditsManagementPage() {
   })
   const copy = useMemo(() => {
     if (!pending) return null
-    if (pending.kind === 'beta') return pending.enabled
-      ? { title: '恢复公测', description: '恢复每日额度自动重置。', confirmation: 'RESUME_BETA' }
-      : { title: '停止公测', description: '停止每日额度自动重置。', confirmation: 'STOP_BETA' }
     if (pending.kind === 'reset-user') {
       if (pending.mode === 'limited') return {
         title: `Limited reset · ${pending.name}`,
@@ -129,7 +123,7 @@ export default function AdminCreditsManagementPage() {
       <PlanFilter value={plan} onChange={id=>{setPlan(id);setPage(1);setSelected(new Set())}}/><Button type="submit">搜索</Button><Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); setSelected(new Set()) }}>清空</Button>
     </form></AdminCard> : null}
     <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
-      {data ? <div className="space-y-4">{tab === 'policy' && !data.summary.formalMembershipEnabled ? <AdminCard><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-semibold">{data.summary.publicBetaEnabled ? '公测已开启' : '公测已停止'}</h2><Button className={data.summary.publicBetaEnabled ? 'min-h-11 bg-rose-700 text-white hover:bg-rose-800' : 'min-h-11'} disabled={mutation.isPending} onClick={() => setPending({ kind: 'beta', enabled: !data.summary.publicBetaEnabled, expectedRevision: data.summary.publicBetaRevision })}>{data.summary.publicBetaEnabled ? <ShieldAlert className="h-4 w-4" /> : <Play className="h-4 w-4" />}{data.summary.publicBetaEnabled ? '停止公测' : '恢复公测'}</Button></div></AdminCard> : null}
+      {data ? <div className="space-y-4">
         <AdminCard className="!py-3">
           <dl aria-label="全局额度摘要" className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
             {[[data.summary.publicBetaEnabled ? '公测用户' : '账户数', data.summary.users], [data.summary.publicBetaEnabled ? '每日总额度' : '基础总额度', data.summary.dailyAllowance], [data.summary.publicBetaEnabled ? '今日已用' : '已用额度', data.summary.dailyUsed], ['奖励余额', data.summary.bonusBalance], ['已耗尽用户', data.summary.exhaustedUsers]].map(([label, value]) => <div key={label}>

@@ -472,10 +472,6 @@ export function createAdminModel(payload: Parameters<typeof updateAdminModel>[1]
 export function reorderAdminModels(order: string[], expectedOrder: string[]): Promise<{ ok: true }> {
   return requestJson('/api/admin/models/reorder', { method: 'POST', body: JSON.stringify({ order, expectedOrder }) })
 }
-export function setAdminPublicBeta(payload: { enabled: boolean; expectedRevision: number; captchaId: string; captchaAnswer: string; confirmation: string }): Promise<{ publicBetaEnabled: boolean; publicBetaRevision: number }> {
-  return requestJson('/api/admin/credits/public-beta', { method: 'POST', body: JSON.stringify(payload) })
-}
-
 export function getAdminModelLifecyclePreview(modelId: string): Promise<import('../../../shared/contracts/admin-model-lifecycle').AdminModelLifecyclePreview> {
   return requestJson(`/api/admin/models/${encodeURIComponent(modelId)}/lifecycle`)
 }

@@ -2,8 +2,8 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ApiClientError, requestJson } from '@/app/api-client'
-import { isPlan, packs, plans } from '../../../shared/membership'
-import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts, type OrderState, type ProductId, type PurchaseOrder } from '../../../shared/contracts/order'
+import { isPlan, packs, plans, type PackId, type PlanId } from '../../../shared/membership'
+import type { OrderState, PurchaseOrder } from '../../../shared/contracts/order'
 import { BillDialog } from './BillComponents'
 import { PaymentLoading } from './PaymentLoading'
 
@@ -52,21 +52,18 @@ export function useOrders(owner: string | undefined, id = '', watch = false) {
   })
 }
 
-export function usePurchase(owner: string | undefined, productId?: ProductId) {
+export function usePurchase(owner: string | undefined, productId?: Exclude<PlanId, 'free'> | PackId) {
   const client = useQueryClient()
   const [selectedId, setSelectedId] = useState('')
-  const orders = useOrders(owner)
+  const orders = useOrders(productId ? owner : undefined)
   const [conflict, setConflict] = useState<PurchaseOrder>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const same = conflict?.productId === productId
-  const testPayment = isWechatTestProduct(productId)
-  const product = testPayment ? { name: wechatTestProducts[productId].name, price: wechatTestProducts[productId].amountFen / 100 }
-    : productId && (isPlan(productId) ? plans[productId] : packs[productId])
-  const channelReady = productId !== wechatJsapiTestProduct.id || (!!orders.data?.jsapi && isWechatBrowser())
-  const enabled = !!(testPayment ? orders.data?.testPayment : orders.data?.enabled) && channelReady
+  const product = productId && (isPlan(productId) ? plans[productId] : packs[productId])
+  const enabled = orders.data?.enabled === true
   async function buy() {
-    if (!owner || !productId || busy || !channelReady) return
+    if (!owner || !productId || busy || !enabled) return
     setBusy(true)
     setError('')
     try {

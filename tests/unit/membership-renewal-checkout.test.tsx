@@ -80,7 +80,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function renderCheckout(product: 'plus' | 'pro69') {
+function renderCheckout(product: 'plus' | 'pro69' | 'wechat_test' | 'wechat_jsapi_test') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const view = render(
     <QueryClientProvider client={client}>
@@ -94,6 +94,14 @@ function renderCheckout(product: 'plus' | 'pro69') {
     client.clear()
   }
 }
+
+it.each(['wechat_test', 'wechat_jsapi_test'] as const)('closes the %s checkout while keeping the bill history link', product => {
+  const close = renderCheckout(product)
+  expect(screen.getByText('微信实测入口已关闭。')).toBeTruthy()
+  expect(screen.getByRole('link', { name: '我的账单' }).getAttribute('href')).toBe('/account/billing')
+  expect(screen.queryByRole('button', { name: /实测|购买/ })).toBeNull()
+  close()
+})
 
 it('shows the exact date that three early renewals will settle at in Beijing time', async () => {
   const paidAt = new Date('2027-01-05T10:00:00+08:00')

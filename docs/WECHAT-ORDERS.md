@@ -10,6 +10,8 @@
 | --- | --- |
 | `WECHAT_PAY_ENABLED` | 主开关，显式设为 `true` 且正式会员已开放才允许下单 / Orders gate |
 | `WECHAT_PAY_JSAPI_ENABLED` | JSAPI 开关，显式设为 `true` 才开放 / JSAPI gate |
+| `WECHAT_PAY_TEST_ENABLED` | 正式环境设为 `false`，同时关闭 Native 和 JSAPI 的一分实测下单；已有实测账单仍可查看 / Set to `false` in production to close both one-fen pilots while keeping their bills |
+| `WECHAT_PAY_REFUNDS_ENABLED` | 启用超级管理员审核通过、向微信提交和恢复已核实缺失的退款指令 / Enables approved refund submissions and recovery of verified missing requests |
 | `WECHAT_PAY_MCHID` | `mchid` |
 | `WECHAT_PAY_APPID` | `native_appid`，开通 JSAPI 时须与 `jsapi_appid_optional` 一致 |
 | `WECHAT_PAY_PUBLIC_KEY_ID` | `wechatpay_public_key_id` |
@@ -24,6 +26,7 @@
 - 同一账户最多一张待付账单。20 位墨域订单号关联多次付款尝试，每次微信下单预留唯一 28 位商户订单号。已建立微信交易时先查单、关单，再改单或重开倒计时。微信交易号由微信返回。
 - 只有验签查单或验签解密通知可确认付款。核对中禁止重复支付。人工核对时，凭墨域订单号查询关联的微信商户订单号、微信交易号、金额、付款时间和权益流水。不要直接重放权益发放。停收新单时仍须保留到账通知、验签密钥和对账能力。
 - 到期后微信限制付款，服务端在读取或变更订单时核对并关闭超时交易。当前没有后台定时对账任务或自动退款。正式收款前需要建立商户日常对账与异常处理流程。
+- 每日按微信商户交易账单和退款账单逐笔核对订单管理。对照商户订单号、微信交易号、实收或退款金额和时间，以及站内账单状态和权益流水。分开跟进仍在处理、回执不符和结果未知的记录。查明原交易后再继续处理，保留原操作编号与核对结果。
 
 ## 退款与异常处理
 
@@ -46,6 +49,8 @@
 Refunds require separate authorization and the server switch above. Superadmins approve the original amount or unused time for the purchased period at application time, rounded to the nearest fen. Keep signed notifications and status queries available when submissions are paused. Reconcile an interrupted request before recovery. Only a verified missing request may be resumed with the same reference and amount. Escalate uncertain results to merchant support. Never issue another refund to fix missing entitlement reversal.
 
 All switches default to off. Obtain separate approval for migrations, rollout, payments and deployment. Verify isolated PostgreSQL migrations and concurrency tests, complete same-commit CI and merchant/device acceptance before collecting funds. Mount the files above only on the server, verify the merchant certificate serial and restart after rotation. Both channels share the bound service account. Only public-key verification is supported.
+
+For daily reconciliation, compare the merchant's trade and refund statements against order management. Match the merchant order and WeChat transaction numbers, paid or refunded amount and time, local bill status, and entitlement ledger. Track processing records, mismatched receipts and unknown outcomes until the original transaction is confirmed. Preserve the original operation reference and reconciliation result.
 
 Use the authorization domain, directory and callback above. Redact OAuth parameters in logs. Forward callback bytes and signature headers unchanged. A bill may have several attempts. Verify provider receipts, amounts and account ledger before resolving discrepancies. Keep notification verification and reconciliation available while new orders are paused. Expiry reconciliation runs on order access. Daily reconciliation and refunds require merchant operations.
 

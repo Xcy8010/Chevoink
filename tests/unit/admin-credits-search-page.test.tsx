@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 const mocks = vi.hoisted(() => ({ credits: vi.fn(), reset: vi.fn(), pause: vi.fn(), batch: vi.fn(), captcha: vi.fn() }))
 vi.mock('../../src/features/admin/api', () => ({ getAdminCreditsManagement: mocks.credits, resetAdminUserCredits: mocks.reset,
   setAdminUserCreditsPaused: mocks.pause, resetSelectedAdminCredits: mocks.batch, setSelectedAdminCreditsPaused: mocks.batch,
-  resetAllAdminCredits: vi.fn(), setAdminCreditsPaused: vi.fn(), setAdminPublicBeta: vi.fn(), getAdminCaptcha: mocks.captcha }))
+  resetAllAdminCredits: vi.fn(), setAdminCreditsPaused: vi.fn(), getAdminCaptcha: mocks.captcha }))
 vi.mock('../../src/features/admin/components/AdminAnalytics', () => ({ default: () => null }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 import AdminCreditsManagementPage from '../../src/features/admin/pages/AdminCreditsManagementPage'
