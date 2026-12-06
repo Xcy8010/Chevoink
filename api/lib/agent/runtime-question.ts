@@ -225,6 +225,23 @@ async function readOriginalQuestion(tx: RuntimeTx, request: OriginalQuestion) {
   return { question: question.data, operation }
 }
 
+/** A settled author mailbox answer may authorize the next cover tool only
+ * after checking its original request, operation and submission identity. */
+export async function readLatestOwnedQuestionAnswer(tx: RuntimeTx, lease: RunLeaseToken, since?: Date) {
+  const event = await tx.agentExecutionOutbox.findFirst({ where: {
+    taskRootId: lease.taskRootId, type: { in: ['question.answered', 'question.cancelled'] },
+    ...(since ? { createdAt: { gt: since } } : {}),
+  }, orderBy: { sequence: 'desc' } })
+  if (!event || event.type !== 'question.answered') return null
+  const decision = decisionReceipt.safeParse(event.payload)
+  if (!decision.success || !('answer' in decision.data) || decision.data.userId !== lease.userId) return null
+  const request = await tx.agentExecutionOutbox.findFirst({ where: { id: decision.data.requestId, taskRootId: lease.taskRootId, type: 'question.requested' } })
+  if (!request || request.operationId !== event.operationId || request.sequence >= event.sequence
+    || event.eventKey !== `question-answer:${request.id}` || runtimeJson(request.payload).hash !== decision.data.requestHash) return null
+  const { question } = await readOriginalQuestion(tx, request)
+  return { id: event.id, question: question.question, answer: decision.data.answer }
+}
+
 async function readQuestionPause(tx: RuntimeTx, rootId: string, runId: string) {
   const pause = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: rootId, type: 'run.paused' }, orderBy: { sequence: 'desc' } })
   const proof = durablePauseSchema.safeParse(pause?.payload)

@@ -103,6 +103,7 @@ type TextCompletionOptions = {
   /** 每次调用的输出 token 上限：仅在显式传入时随请求下发 max_tokens；不传则保持历史行为（交由供应商默认）。 */
   maxOutputTokens?: number
   /** 有界评审调用（critic/独立复核）。网关可按模型特性收紧采样：输出契约不变，仅影响过程开销。 */
+  localStudioStream?: boolean
   boundedReview?: boolean
   /** Server-only consent-bound request. Never deserialize this from tool args. */
   authorizedRequest?: {
@@ -608,6 +609,7 @@ export type ChatCompletionResult = {
 
 type ProviderReasoningInput = {
   reviewReasoning?: ReviewReasoning
+  localStudioStream?: boolean
   boundedReview?: boolean
   thinkingEnabled?: boolean
   reasoningParameterMode?: 'native' | 'omit'
@@ -823,6 +825,7 @@ export type ChatWithToolsParams = {
   /** Internal structured auxiliary response contract, frozen with its route. */
   responseFormat?: ReviewResponseFormat
   /** Internal critic/repair calls only; main creative turns retain author effort. */
+  localStudioStream?: boolean
   boundedReview?: boolean
   /** A short tool-free answer inside an active run, before resuming its work. */
   briefAuthorReply?: true

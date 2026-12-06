@@ -1,3 +1,4 @@
+import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { z } from 'zod'
 import { NEXT_PROMPT_MODEL_TIMEOUT_MS, NEXT_PROMPT_OBSERVE_MS, offerSchema, pendingNextPromptSupplement, supplementAdmission, supplementedNextPrompt } from './next-prompt-offer.js'
 import { modelReasoningEffortSchema } from '../../../shared/contracts/agent-model-assignments.js'
@@ -68,7 +69,7 @@ export async function observeRunNextPrompt(userId: string, sessionId: string, ru
 async function generateSupplement(userId: string, sessionId: string, runId: string): Promise<string | null> {
   const subject = {userId, sessionId, runId}
   const run = await prisma.agentRun.findFirst({ where: ownedRun(subject), select: {
-    status: true, nextPromptSupplement: true, novelId: true, startRequest: true, modelTier: true, customModelId: true, reasoningEffort: true,
+    taskSpec: true, status: true, nextPromptSupplement: true, novelId: true, startRequest: true, modelTier: true, customModelId: true, reasoningEffort: true,
   } })
   if (!run) throw new DataAccessError(404, 'NOT_FOUND', '任务不存在。')
   if (run.status !== 'completed' || !await isLatest(subject)) return null
@@ -141,7 +142,7 @@ async function generateSupplement(userId: string, sessionId: string, runId: stri
     return null
   })
   const text = result && !result.nextPromptSuppressed && !isFullContentRefusal(result.content) && result.finishReason === 'stop' && !result.toolCalls.length ? readPlainNextPrompt(result.content) : undefined
-  const publishText = text && await isLatest(subject) ? text : null
+  const publishText = text && !(route.skipCover && agentReviewReadbackEnabled((run.taskSpec as {scope?:{agentReviewReadback?:1}} | null)?.scope) && /封面|书封|\bcover\b/iu.test(text)) && await isLatest(subject) ? text : null
   const published = await prisma.agentRun.updateMany({ where: { id: runId, userId, sessionId, status: 'completed', nextPromptSupplement: { equals: claim } },
     data: { nextPromptSupplement: publishText ? { state: 'ready', text: publishText } : { state: 'unavailable' } } })
   return published.count ? publishText : null

@@ -242,6 +242,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
         '授权章节已实际完成；先沿用原 id 同步既有待办，不能重做正文、检查或提交。') }
     }
     const originalScope = originalSpec.scope
+    const readback = agentReviewReadbackEnabled(originalScope)
     if (historicalWriter) tool = { ...tool, parameters: coordinatedWriterParameters(tool, originalScope) }
     if (call.name === 'web_read' && originalSpec.researchNavigation?.version === 1 && originalSpec.intent === 'research_analysis') {
       tool = checkedAdapter(webReadNavigationTool)
@@ -263,7 +264,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     catch { return { reject: { cursor, callId: call.id } } }
     if (!historicalWriter && current.frame.state.phase !== 'awaiting_operation' && hasRetiredNativeArguments(call.name, raw)) return { reject: { cursor, callId: call.id, tool } }
     const frozenArgs = await readPreparedLiteraryArguments(tx, lease, { action: call.name, callId: call.id, rawArguments: call.arguments, cursor })
-    const normalized = normalizeToolInput(tool, frozenArgs ?? raw)
+    const normalized = normalizeToolInput(tool, frozenArgs ?? raw, readback)
     if (call.name === 'memory_save' || call.name === 'memory_search') {
       const fields = published.function.parameters.properties as Record<string, unknown>
       const isSave = call.name === 'memory_save'
@@ -293,7 +294,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
         ? { publicWebSearchQuestion: originalSpec.publicWebQuestion } : {}),
       qualityMode: current.configuration.qualityMode, protectedChapterIds: new Set(current.configuration.protectedChapterIds),
       chapterReviewWorkflowEnabled: chapterReviewWorkflowEnabled(originalSpec),
-      agentReviewReadbackEnabled: agentReviewReadbackEnabled(originalScope),
+      agentReviewReadbackEnabled: readback,
       sequentialWritingEnabled: sequentialWritingEnabled(originalSpec),
       clientTimeZone: originalSpec.scope.clientTimeZone,
       toolAuthority: new Map(effective.toolAuthority.map(item => [item.name, item])), signal, emit: () => {},
@@ -453,7 +454,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
   signal.throwIfAborted()
   if (selected.needsApproval) {
     const normalize = (raw: unknown) => {
-      const parsed = selected.tool.parameters.parse(normalizeToolInput(selected.tool, raw)) as Record<string, unknown>
+      const parsed = selected.tool.parameters.parse(normalizeToolInput(selected.tool, raw, selected.ctx.agentReviewReadbackEnabled)) as Record<string, unknown>
       return Object.fromEntries(Object.entries({ ...routedPlanSaveArgs(parsed, selected.ctx.durablePlan?.saveRoute),
         ...(selected.ctx.durableContent ? { chapterId: selected.ctx.durableContent.chapterId } : {}),
         ...(selected.ctx.durableCreate ? { title: String(parsed.title).trim() } : {}),

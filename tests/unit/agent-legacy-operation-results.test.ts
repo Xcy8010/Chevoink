@@ -24,7 +24,7 @@ import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { taskSendTool, taskSpawnTool } from '../../api/lib/agent/tools/task-orchestration-tools.js'
 
 const context = (): ToolContext => ({ userId: 'author', novelId: 'novel', sessionId: 'parent', runId: 'run', chapterId: null,
-  callId: 'call', mode: 'build', creativeFreedom: 'stable', qualityMode: 'premium', emit: vi.fn(), signal: new AbortController().signal })
+  callId: 'call', mode: 'build', creativeFreedom: 'stable', qualityMode: 'premium', coverGenerationAuthority: { kind: 'unchanged' }, emit: vi.fn(), signal: new AbortController().signal })
 const spawnArgs = (count = 1) => taskSpawnTool.parameters.parse({ tasks: Array.from({ length: count }, (_, index) => ({
   title: `窗口${index + 1}`, brief: '按作者指定分工完成当前章节，并提交自包含的实际交付摘要。',
 })) })
@@ -49,6 +49,25 @@ beforeEach(() => {
 })
 
 describe('legacy cover generation result truth', () => {
+  it('blocks declined generation before the image service', async () => {
+    const ctx = { ...context(), coverGenerationAuthority: { kind: 'denied' as const } }
+    expect(await coverGenerateTool.execute(ctx, { prompt: '书封提示词' })).toMatchObject({ outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' })
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
+  it('binds one short-reply image to its source across tool call IDs', async () => {
+    const ctx = { ...context(), coverGenerationAuthority: { kind: 'one' as const, sourceMessageId: 'author-confirmation' } }
+    await coverGenerateTool.execute(ctx, { prompt: '书封提示词', count: 2 })
+    await coverGenerateTool.execute({ ...ctx, callId: 'duplicate' }, { prompt: '第二个封面提示词', count: 2 })
+    const [first, replay] = mocks.generate.mock.calls.map(([, input]) => input)
+    expect(first).toMatchObject({ operationId: expect.stringMatching(/^reply-cover:/u), count: 1 })
+    expect(replay).toMatchObject({ operationId: first.operationId, count: 1 })
+  })
+  it('keeps the stable legacy request size and key without reading candidate consent', async () => {
+    const ctx = { ...context(), agentReviewReadbackEnabled: false, coverGenerationAuthority: { kind: 'denied' as const } }
+    await coverGenerateTool.execute(ctx, { prompt: '书封提示词', count: 2 })
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith('author', expect.objectContaining({ operationId: expect.stringMatching(/^legacy-cover:/u), count: 2 }), { signal: ctx.signal })
+    expect(mocks.message).not.toHaveBeenCalled()
+  })
   it('fails before dispatch when the owned novel is absent', async () => {
     mocks.novel.mockResolvedValue(null)
     expect(await coverGenerateTool.execute(context(), { prompt: '书封提示词' })).toMatchObject({ outcome: 'failed', failureCode: 'NOVEL_NOT_FOUND' })

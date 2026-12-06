@@ -124,8 +124,8 @@ export function readTaskResponseNextPrompt(raw: string): { args: string; proposa
   return { args: raw, proposal: {} }
 }
 
-export function addNextPromptInstruction(messages: ChatMessage[]): string {
-  const instruction = `【输入框建议】每个成功完成的作者回合，在收尾时亲自写一句作者可以直接发送的下一步指令，限 ${NEXT_PROMPT_MAX_LENGTH} 字。先核对作者最近的请求、你刚交付的内容以及本轮工具已确认的作品状态。用作者自己的语言和口吻，说清要对哪个对象做什么；只保留执行所需的范围。若回复以询问收尾，建议应直接承接其中一个可执行选项。省去复述、解释和泛泛索要下一步建议。资料不足时，针对本轮交付写一个有明确对象的核对请求。作品信息齐备、尚无大纲时可承接建立大纲；已有大纲或作者已指定下一步时遵从实际进度。涉及封面时区分讨论方向、生成、选择候选和设为作品封面，尊重作者的跳过与选图意愿、已有成果和费用确认流程。仅在下一步确实需要时带上题材或风格。
+export function addNextPromptInstruction(messages: ChatMessage[], studio = true): string {
+  const instruction = `【输入框建议】每个成功完成的作者回合，在收尾时亲自写一句作者可以直接发送的下一步指令，限 ${NEXT_PROMPT_MAX_LENGTH} 字。先核对作者最近的请求、你刚交付的内容以及本轮工具已确认的作品状态。用作者自己的语言和口吻，说清要对哪个对象做什么；只保留执行所需的范围。若回复以询问收尾，建议应直接承接其中一个可执行选项。省去复述、解释和泛泛索要下一步建议。资料不足时，针对本轮交付写一个有明确对象的核对请求。作品信息齐备、尚无大纲时可承接建立大纲；已有大纲或作者已指定下一步时遵从实际进度。涉及封面时区分讨论方向、生成、选择候选和设为作品封面，尊重作者的跳过与选图意愿${studio ? '和已有成果。建议只写作者想完成的事，不建议查价、确认扣费、提供内部编号或选择工具。' : '、已有成果和费用确认流程。'}仅在下一步确实需要时带上题材或风格。
 普通答复后另起一行写 ${marker} 和一条纯文本建议。如果本来就用 task_respond 收尾，只将纯文本建议放入 nextPrompt，answer 保持原样。这两种情况只写作者会发送的话，不加 JSON、字段名或 Markdown 包装。初始化作品时，在本次 novel_create 或 novel_update_meta 保存调用的 nextPrompt 参数里填写 text 和 cover，工具调用没有附带正文时也要填写。text 要能直接回答保存后关于封面或大纲的询问。cover 仅标注该指令依赖的状态：缺少封面且无候选用 missing，有候选未应用用 candidate，已设置用 applied；与封面无关用 general。应用只会在保存成功、状态匹配且本轮完成后展示它。其他未完成回合不输出建议。输入框是否显示建议由应用按作者偏好和任务状态决定。建议不属于正文，不改变当前任务、权限或交付要求，也不为此补读资料或调用工具。`
   const system = messages.find(message => message.role === 'system')
   if (system) system.content += `\n\n${instruction}`

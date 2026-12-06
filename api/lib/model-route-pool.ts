@@ -1,3 +1,4 @@
+import { isLocalModelProvider } from '../../shared/local-model.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { modelRoutesInputSchema, type ModelRouteInput } from '../../shared/contracts/model-routes.js'
@@ -92,7 +93,7 @@ export async function invokeExactRouteWithRateLimitRetry<T>(params: ChatWithTool
   if (params.durableExecution) return invoke(params)
   // Review producers enforce header/idle timeouts for each physical request.
   // A healthy stream must not be cut off by route/cooldown wall-clock time.
-  const signal = params.boundedReview ? params.signal ?? new AbortController().signal
+  const signal = params.boundedReview || (env.appEnv !== 'production' || params.localStudioStream) && isLocalModelProvider(params.provider ?? '') ? params.signal ?? new AbortController().signal
     : AbortSignal.any([...(params.signal ? [params.signal] : []), AbortSignal.timeout(360_000)])
   const key = exactRouteCooldownKey(params)
   if (exactRouteCooldowns.size > 512) exactRouteCooldowns.clear()

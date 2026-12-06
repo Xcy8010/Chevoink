@@ -54,7 +54,7 @@ function parseChapterNumber(raw: string): number | null {
 
 /** 从章节标题提取作者自带的「第N章」序号，用于和实际排位比对，
  * 揭示「作者删过章导致排位与标题错位」的情况 */
-function extractTitleChapterNumber(title: string): number | null {
+export function extractTitleChapterNumber(title: string): number | null {
   const match = /^第\s*([0-9０-９零一二两三四五六七八九十百千]+)\s*[章回节]/.exec(title.trim())
   return match ? parseChapterNumber(match[1]) : null
 }

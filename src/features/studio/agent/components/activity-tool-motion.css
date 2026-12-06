@@ -50,15 +50,13 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .agent-reply-ink {
-    display: inline-block;
-    transform-origin: center 70%;
     animation: agent-reply-ink 165ms cubic-bezier(.18,.65,.28,1) backwards;
   }
 }
 
 @keyframes agent-reply-ink {
-  from { background-position: 100% 0; opacity: .7; filter: blur(.65px); transform: scale(1.09); }
-  to { background-position: 0% 0; opacity: 1; filter: none; transform: none; }
+  from { background-position: 100% 0; opacity: .7; }
+  to { background-position: 0% 0; opacity: 1; }
 }
 
 @media (forced-colors: active) {

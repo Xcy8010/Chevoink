@@ -105,6 +105,18 @@ it('uses a neutral label for an unavailable dynamic built-in model', () => {
   expect(screen.getByLabelText('模型档位').textContent).not.toContain('极速')
 })
 
+it.each(['添加内容', '创作模式', '模型档位'])('closes %s only on an outside click', label => {
+  render(<AgentComposer {...props()} />)
+  const summary = screen.getByLabelText(label)
+  const menu = summary.closest('details')!
+  fireEvent.click(summary)
+  expect(menu.open).toBe(true)
+  fireEvent.click(menu.querySelector(':scope > div')!)
+  expect(menu.open).toBe(true)
+  fireEvent.click(editor())
+  expect(menu.open).toBe(false)
+})
+
 describe('composer slash menu', () => {
   it('matches plus entries, wording and capability gating, within a bounded full-width card', () => {
     const input = { ...props(), goalCreationEnabled: true, skills: [skill()] }

@@ -73,7 +73,13 @@ vi.mock('../../api/lib/agent/tools/todo-tools.js', async (importOriginal) => {
   }
 })
 
+vi.mock('../../api/lib/ai-service.js', async original => ({
+  ...await original<typeof import('../../api/lib/ai-service.js')>(),
+  resolveCoverImageRuntime: vi.fn(async () => { throw new Error('no fixture cover model') }),
+}))
+
 const { prisma } = await import('../../api/lib/prisma.js')
+const { resolveCoverImageRuntime } = await import('../../api/lib/ai-service.js')
 const { searchStoryMemory } = await import('../../api/lib/agent/story-memory.js')
 const { assembleContext, insertSubagentCatalog, partsToPlainText } = await import('../../api/lib/agent/context.js')
 const { estimateChatMessagesTokens, resolveAgentContextBudget } = await import('../../api/lib/agent/context-budget.js')
@@ -530,6 +536,60 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     const legacy = await assembleContext({ ...input, includeCurrentRunHistory: true })
     expect(legacy.skillRoute?.routerVersion).toBe('4.1.0')
     expect(legacy.skillRoute?.selected.map(skill => skill.id)).toContain('cn-webfiction-draft.v3')
+  })
+
+  it('keeps stable tasks on their original cover guidance without quote lookup', async () => {
+    mockState()
+    const rollout = await import('../../api/lib/agent/chapter-review-rollout.js')
+    const gate = vi.spyOn(rollout, 'agentReviewReadbackEnabled').mockReturnValue(false)
+    vi.mocked(resolveCoverImageRuntime).mockClear()
+    try {
+      const result = await assembleContext(interpretedInput('制作封面，先核对价格'))
+      expect(resolveCoverImageRuntime).not.toHaveBeenCalled()
+      expect(result.messages[0].content).not.toContain('不把查价或费用确认列成选项')
+    } finally { gate.mockRestore() }
+  })
+
+  it('adds the current cover quote only to the fresh workspace snapshot', async () => {
+    mockState()
+    vi.mocked(resolveCoverImageRuntime).mockResolvedValueOnce({ price: { amountMilli: 6000 } } as Awaited<ReturnType<typeof resolveCoverImageRuntime>>)
+    const result = await assembleContext(interpretedInput('制作封面，先核对价格'))
+    const snapshot = result.messages.find(message => String(message.content).startsWith('[当前作品上下文快照]'))
+    expect(String(snapshot?.content)).toContain('每次生成请求 6 Credits')
+    expect(result.messages[0].content).not.toContain('封面工坊当前价目')
+  })
+
+  it.each(['帮我制作一个封面', '好的', '沿用上次方案'])('keeps pricing out of ordinary cover requests: %s', async reply => {
+    mockState()
+    vi.mocked(resolveCoverImageRuntime).mockClear()
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue([
+      { id: 'offer', role: 'assistant', parts: [{ type: 'text', text: '要不要按这个方案生成一张封面？' }] },
+    ] as never)
+    const { messages } = await assembleContext(interpretedInput(reply))
+    const text = messages.map(message => String(message.content)).join(' ')
+    expect(resolveCoverImageRuntime).not.toHaveBeenCalled()
+    expect(text).not.toContain('封面工坊当前价目')
+    expect(text).toContain('直接调用 cover_generate')
+    expect(text).toContain('不把查价或费用确认列成选项')
+    expect(text).toContain('不让作者提供内部编号')
+  })
+
+  it('answers an explicit follow-up price question without treating it as a generation request', async () => {
+    mockState()
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue([
+      { id: 'offer', role: 'assistant', parts: [{ type: 'text', text: '要生成一张封面吗？' }] },
+    ] as never)
+    vi.mocked(resolveCoverImageRuntime).mockResolvedValueOnce({ price: { amountMilli: 8000 } } as Awaited<ReturnType<typeof resolveCoverImageRuntime>>)
+    const { messages } = await assembleContext(interpretedInput('多少钱？'))
+    const text = messages.map(message => String(message.content)).join(' ')
+    expect(text).toContain('每次生成请求 8 Credits')
+    expect(text).toContain('不代表授权生成')
+  })
+
+  it('guides chapter writing in the author language without a second review', async () => {
+    mockState()
+    const { messages } = await assembleContext(interpretedInput('帮我制作第一章第一节'))
+    expect(messages.map(message => String(message.content)).join(' ')).toContain('保留专名、引文和作者要求的混语')
   })
 
   it('provides truthful cover state and optional next-step boundaries without putting changing facts into system', async () => {

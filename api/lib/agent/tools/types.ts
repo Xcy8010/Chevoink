@@ -25,6 +25,8 @@ export type ToolContext = {
   sequentialWritingEnabled?: boolean
   /** Server-resolved input allowance after reserving the model's output and safety margin. */
   attachmentInputBudgetTokens?: number
+  /** Authenticated cover intent computed by the server before entering the tool. */
+  coverGenerationAuthority?: import('../cover-generation-authority.js').CoverGenerationAuthority
   /** Exact public question supplied separately by the authenticated author. */
   publicWebSearchQuestion?: string
   /** A verified server step must preserve a sent but unobserved Search. */
@@ -57,7 +59,7 @@ export type ToolContext = {
   /** Same execution’s observed content+link version; never populated from tool arguments. */
   planSemanticHashes?: Map<string, string>
   /** Actual answers from this execution’s question mailbox, never model arguments. */
-  authorQuestionAnswers?: Map<string, { userId: string; novelId: string; runId: string; question: string; answer: string; purpose?: 'novel_direction' }>
+  authorQuestionAnswers?: Map<string, { userId: string; novelId: string; runId: string; question: string; answer: string; answeredAt?: Date; purpose?: 'novel_direction' }>
   /** 作者明确要求“已有/前文保持不变”时，本轮启动前已存在的章节集合。 */
   protectedChapterIds?: ReadonlySet<string>
   /** Current server admission ceiling; inline children must inherit and intersect it. */
@@ -218,7 +220,7 @@ export type AgentTool<Args = unknown> = {
   alwaysConfirm?: boolean
   /** 校验前参数兜底修复：把模型小概率毛病（null 当未传、参数嵌套、别名键、超长标题等）
    * 修成 schema 可接受形态，返回修复后的参数对象；不改变合法参数的语义 */
-  coerceArgs?: (raw: unknown) => unknown
+  coerceArgs?: (raw: unknown, readbackEnabled?: boolean) => unknown
   execute: (ctx: ToolContext, args: Args) => Promise<ToolResult>
 }
 

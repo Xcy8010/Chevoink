@@ -78,3 +78,55 @@ html[data-studio-reduced-motion='true'] [data-studio-surface]::backdrop { transi
     }
   }
 }
+
+/* Composer disclosures use a shared light motion in both directions. */
+[data-composer-toolbar] {
+  --composer-menu-duration: 140ms;
+  --composer-menu-easing: cubic-bezier(.2, .75, .25, 1);
+}
+
+/* A switch shows only the new card, while an outside dismissal can fade out. */
+[data-composer-toolbar]:has([data-composer-toolbar-menu][open])
+  [data-composer-toolbar-menu]:not([open]) > summary + div { visibility: hidden; }
+
+/* The model menu stays anchored while entering and leaving the top layer. */
+[data-composer-model-card][popover] {
+  position: fixed;
+  inset: auto auto var(--composer-model-bottom) var(--composer-model-left);
+  margin: 0;
+}
+[data-composer-model-card][popover]:not(:popover-open) { pointer-events: none; }
+[data-composer-model-card][popover][data-model-flyout-right] [data-composer-model-options] {
+  right: auto;
+  left: calc(100% - 1px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-studio-reduced-motion='true']) [data-composer-toolbar-menu]::details-content {
+    transition: opacity var(--composer-menu-duration) var(--composer-menu-easing), content-visibility var(--composer-menu-duration) allow-discrete;
+  }
+  html:not([data-studio-reduced-motion='true']) [data-composer-toolbar-menu] > summary + div {
+    translate: 0 2px;
+    transition: translate var(--composer-menu-duration) var(--composer-menu-easing);
+  }
+  html:not([data-studio-reduced-motion='true']) [data-composer-toolbar-menu][open] > summary + div {
+    translate: none;
+  }
+  html:not([data-studio-reduced-motion='true']) [data-composer-model-card][popover] {
+    opacity: 0;
+    translate: 0 2px;
+    transition: opacity var(--composer-menu-duration) var(--composer-menu-easing),
+      translate var(--composer-menu-duration) var(--composer-menu-easing),
+      display var(--composer-menu-duration) allow-discrete, overlay var(--composer-menu-duration) allow-discrete;
+  }
+  html:not([data-studio-reduced-motion='true']) [data-composer-model-card]:popover-open {
+    opacity: 1;
+    translate: none;
+  }
+  @starting-style {
+    html:not([data-studio-reduced-motion='true']) [data-composer-model-card]:popover-open {
+      opacity: 0;
+      translate: 0 2px;
+    }
+  }
+}

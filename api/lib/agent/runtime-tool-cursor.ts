@@ -1,3 +1,4 @@
+import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { readEffectiveNativeTooling, readNativeToolAdmission } from './native-tool-policy.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { incompleteWriteGuidance, writeCutoffCounts, writeFamily } from './write-sections.js'
@@ -162,7 +163,7 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
         // An exception is an implementation fault, not proof of invalid user/model data.
         // Leave it for recovery instead of recording a deterministic schema rejection.
         const actualValidator = toolWithNativeView(validator, published)
-        const normalized = normalizeToolInput(validator, parsed)
+        const normalized = normalizeToolInput(validator, parsed, agentReviewReadbackEnabled(scope))
         const validated = validateToolInput(actualValidator, normalized)
         if (!validated.success) {
           code = 'TOOL_SCHEMA_INVALID'
@@ -331,7 +332,7 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
       // Decode the same supported representations as live dispatch before
       // validating the actual published contract. Do not use the adapter's
       // final parse here: it may strip custom fields before they are checked.
-      const sourceNormalized = sourceTool ? normalizeToolInput(sourceTool, raw) : raw
+      const sourceNormalized = sourceTool ? normalizeToolInput(sourceTool, raw, agentReviewReadbackEnabled(originalTask.scope)) : raw
       if (!definition || hasRetiredNativeArguments(input.action, raw)
         || !z.fromJSONSchema(effectToolParameters(input.action, definition.function.parameters)).safeParse(sourceNormalized).success)
         return runtimeError('RUNTIME_INPUT_INVALID', '工具参数不符合产生本轮助手的实际工具视图，未执行。')

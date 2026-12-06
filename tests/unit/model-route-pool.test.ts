@@ -186,6 +186,25 @@ describe('built-in route pools', () => {
     expect(invoke.mock.calls[0][0].signal).toBe(invoke.mock.calls[1][0].signal)
   })
 
+  it('keeps a healthy local model stream on the caller signal past six minutes', async () => {
+    vi.useFakeTimers()
+    findFirst.mockResolvedValue(null)
+    const controller = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const invoke = vi.fn(async ({ signal }: ChatWithToolsParams) => {
+      await new Promise(resolve => setTimeout(resolve, 420_000))
+      signal!.throwIfAborted()
+      return 'complete review'
+    })
+    const pending = withModelRoutePool({ ...params, provider: 'local-openai', signal: controller.signal,
+      usageLog: { ...params.usageLog, userId: 'local-stream' } }, invoke)
+    await vi.advanceTimersByTimeAsync(420_000)
+    expect(await pending).toBe('complete review')
+    expect(timeout).not.toHaveBeenCalled()
+    expect(invoke).toHaveBeenCalledOnce()
+    expect(invoke.mock.calls[0][0].signal).toBe(controller.signal)
+  })
+
   it.each([false, true])('lets an active review finish after six minutes on a %s pooled route', async pooled => {
     vi.useFakeTimers()
     if (!pooled) findFirst.mockResolvedValue(null)

@@ -261,7 +261,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     const catalog = await (await import('./productivity.js')).renderSubagentCatalog(userId, run.novelId, input.pinnedSubagentId)
     insertSubagentCatalog(assembled.messages, catalog, 'system')
   }
-  const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(assembled.messages) : undefined
+  const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(assembled.messages, env.appEnv !== 'production' || spec.scope.agentReviewReadback === 1) : undefined
   await initializeDurableTask({ userId, runId, sourceMessageId: original.id, tokenBudget: input.tokenBudget })
   const lease = deviceLease ?? await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
   try {

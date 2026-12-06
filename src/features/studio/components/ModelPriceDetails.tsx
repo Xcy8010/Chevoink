@@ -171,6 +171,6 @@ export function ModelPriceDetails({ model, children, className = '', reasoningEf
           return <p key={index}>{days} {hours}（{zoneLabel}）{dates ? <span className="block">{dates}</span> : null}</p>
         })}
       </div> : null}
-    </div>, anchor.current?.closest('dialog') ?? document.fullscreenElement ?? document.body)}
+    </div>, anchor.current?.closest('[data-composer-model-card][popover], dialog') ?? document.fullscreenElement ?? document.body)}
   </div>
 }

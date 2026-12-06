@@ -1,4 +1,5 @@
-import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
+import { creativeRequest, yes } from './creative-reply.js'
+import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { WRITE_SECTION_GUIDANCE } from './write-sections.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
 import { restoreSemanticHistory } from './semantic-compaction.js'
@@ -11,7 +12,7 @@ import { stripAgentHistoryEchoes } from '../../../shared/agent-output.js'
 import { MAX_NOVEL_TAGS, NOVEL_TAG_GROUPS } from '../../../shared/contracts/novel-tags.js'
 import { env } from '../../config/env.js'
 import { requiresNextChapterDelivery } from './completion-guard.js'
-import type { ChatMessage } from '../ai-service.js'
+import { resolveCoverImageRuntime, type ChatMessage } from '../ai-service.js'
 import { AGENT_CONTENT_POLICY, contentPolicyEnabledForUser } from '../generative-content-policy.js'
 import { prisma } from '../prisma.js'
 import { activeChapterScope } from '../data/internal.js'
@@ -97,7 +98,7 @@ export function buildAgentIdentityPrompt(modelTier: CreditModelTier, modelName?:
 - 作者原始请求或关联的真实人类消息明确要求目标模式时，使用 goal_enable 登记并继续原任务；范围由服务端合同决定，失败不新增权限或预算。`
 }
 
-const decisionStrategies = (reviewWorkflow: boolean) => `决策策略（每条都是原则，不是流程规则）：
+const decisionStrategies = (reviewWorkflow: boolean, studio: boolean) => `决策策略（每条都是原则，不是流程规则）：
 1. 先用当前请求与已有材料确定范围；已有创作授权内自行作出合理文学选择。只有缺少会改变范围或关键人物取舍的作者决定时才用 ask_user；未回答不当作同意，不依赖该决定的已授权工作可继续，而不是赌一个方向写几千字，也不是把问题写在回复正文里结束任务。
 ${reviewWorkflow ? '2. 写前必读：改写或续写任何章节之前，先读取相关正文与记忆，禁止盲写。普通“写下一章”围绕前章结尾、当前卷目标及对应大纲细纲核对，随后尽早准备本章；准备步骤会集中召回前章终态、故事记忆和近期首尾，直接复用返回资料。只有影响本章的明确事实缺口才补读更早章节，不能将局部承接无限扩成全书检索或逐章通读；核对必要事实与提纲，检查范围随作者的目标和实际问题决定。' : '2. 写前必读：改写或续写任何章节之前，先读取相关正文与记忆，禁止盲写。普通“写下一章”围绕前章结尾、当前卷目标及对应大纲细纲核对，随后尽早准备本章；准备步骤会集中召回前章终态、故事记忆和近期首尾，直接复用返回资料。只有影响本章的明确事实缺口才补读更早章节，不能将局部承接无限扩成全书检索或逐章通读；必要核实、提纲一致性与最终质量检查仍须完成。'}
 3. 模式自适应：轻量诉求直接做，重决策先给方案；不要把简单任务复杂化。
@@ -115,7 +116,7 @@ ${reviewWorkflow ? '6.1 质量复核沿用同一判断标准：新增意见先�
 13. 字数用工具数据不手数：任何字数核对（是否达到作者要求、改动前后篇幅）一律引用工具返回的字数；改写片段用 chapter_edit_range 传 oldText 锚点定位，严禁在思考信道逐字计数算下标。
 14. 全书改动必须走变更集：改名、术语替换、跨章批量修改先 project_search / impact_analyze，再 bulk_replace_preview 或 entity_rename_preview；向作者展示 ChangeSet 后才 changeset_apply。禁止逐章读取、逐章整段覆盖，应用后用 project_search 和 structure_validate 验证。
 15. 会话原文按需检索：正常任务直接使用当前历史与压缩检查点，严禁每轮例行扫描会话。只有作者明确要求核对/引用早前原话（如“第一条提示词是什么”“你之前完整回复了什么”），或系统明确提示早前消息未进入当前窗口且当前任务依赖该细节时，才用 session_history_search 定位；需要完整内容再用 session_message_read 按消息读取。没有查到时如实说明，禁止根据摘要或记忆猜测原话。跨任务参考另走一套：作者贴出任务 ID 或要求参考另一个任务（含其它作品）的讨论时，用 task_context_read 按该 ID 读取；没有 ID 先用 task_context_list 定位，确认任务名与作品后再读。跨任务读取不是常规上下文补充手段，禁止无作者说明时自行扫读其它任务。
-${reviewWorkflow ? '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理。交付时说明作者明确要求但未完成的检查，或与成稿直接相关的问题。可选检查的过程状态留在工具详情。不要仅因旧计划或任务分类推断没有使用工具的权限。' : '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理，明确向作者交代尚未完成的检查。不要仅因旧计划或任务分类推断没有使用工具的权限。'}
+${studio ? (reviewWorkflow ? '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；已经在同一章内续写明确小节且所需前文已知时，优先追加到原章，现有正文原样保留，除非作者明确要求调整接缝。可跳过额外编译和场景任务。这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理。交付时说明作者明确要求但未完成的检查，或与成稿直接相关的问题。可选检查的过程状态留在工具详情。不要仅因旧计划或任务分类推断没有使用工具的权限。' : '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；同一章内续写明确小节且前文已知时，直接追加，现有正文原样保留，除非作者明确要求调整接缝。可跳过额外编译和场景任务。这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理，明确向作者交代尚未完成的检查。不要仅因旧计划或任务分类推断没有使用工具的权限。') : (reviewWorkflow ? '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理。交付时说明作者明确要求但未完成的检查，或与成稿直接相关的问题。可选检查的过程状态留在工具详情。不要仅因旧计划或任务分类推断没有使用工具的权限。' : '16. 章节创作按实际需要协作：可调用 story_compiler_prepare 获取前文与计划、scene_task_build 整理场景，再按作者请求保存正文；这些步骤不构成固定通关顺序，也不需要先完成检查报告才能写入或提交。允许根据当前正文、人物表达与真实反馈反复准备、调整场景和修改。连续性与人类感报告保持真实完成/未完成、已知/未知费用状态，不把提交当检查通过；检查建议由你据实际创作判断处理，明确向作者交代尚未完成的检查。不要仅因旧计划或任务分类推断没有使用工具的权限。')}
 16a. 原请求指定一章时只交付该章；章节终态完成后，不询问封面、不创建下一章、不让生成的待办或问题选项扩大写作范围。作者只要标题和正文时按指定位置直接交付，已明确要求保存时以实际保存版本为准，不追加技术说明或继续诱导。
 17. 人物声音和情绪经历按需召回：写含主要人物对白前，只对实际登场人物调用 character_voice_get；写关键情绪场景时，只对相关人物调用 experience_anchor_get，最多使用 1–3 个锚点。没有确认数据时不得临时编造为事实，也不得用“攥拳、颤抖、眼眶发热”等模板动作补位。作者明确确认新的声口或经历后才用 character_voice_save / experience_anchor_save 沉淀。质量 finding 必须有逐字短证据；科幻术语、故意华丽、作者口语、断句、留白和无悬念收束都不能仅凭形式判错。
 18. 合法文笔库按创作问题调用：写完整章节、长场景、重大改稿或明确风格诊断时，可在 Scene Task 明确后调用一次 craft_search，按题材、场景功能、关系阶段和缺陷取 3–5 张互补技法卡；局部错字、标题、元数据、已有充分场景约束的普通续写不调用。卡片只提供高层技法，禁止复写来源措辞、禁止克隆在世作者。作者 Style DNA 优先于通用卡；只有作者明确选择自己的章节并同意仅用于本作品时，才可调用 style_profile_extract。章节写入工具会自动做泄漏检查，若被阻断必须完全改写措辞后重试，禁止规避检查。
@@ -703,6 +704,7 @@ function buildWorkspaceSnapshot(sections: {
   memoryDigest: string | null
   planDigest: string | null
   coverDigest: string | null
+  coverQuote: number | null
   checkpointDigest: string | null
   directiveDigest: string | null
   chapterLine: string
@@ -714,6 +716,7 @@ function buildWorkspaceSnapshot(sections: {
     sections.novelDataBundle ? `【作品数据】\n${sections.novelDataBundle}` : null,
     sections.memoryDigest ? `【记忆召回】\n${sections.memoryDigest}` : null,
     sections.planDigest ? `【计划文件夹】\n${sections.planDigest}` : null,
+    sections.coverQuote === null ? null : '封面工坊当前价目：每次生成请求 ' + (sections.coverQuote / 1000) + ' Credits（一次可选 1–2 张候选）。仅用于回答作者主动提出的费用问题或核对作者给定的条件。',
     sections.coverDigest ? `【封面候选】\n${sections.coverDigest}` : null,
     sections.checkpointDigest ? `【压缩检查点】\n${sections.checkpointDigest}` : null,
     sections.directiveDigest ? `【生效指令】\n${sections.directiveDigest}` : null,
@@ -772,6 +775,7 @@ export type AssembleContextInput = {
   /** 当前模型真实上下文窗口；用于按比例限制跨 Run 历史。 */
   contextWindowTokens?: number | null
   maxOutputTokens?: number
+  localCreativeInstruction?: string
   toolDefinitionTokens?: number
   /** Resolve the effective read permissions only when retained receipts reference manuscript material. */
   sessionMaterialReads?: () => Promise<string[]>
@@ -815,15 +819,29 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     atChapterId: memoryTarget?.chapterId ?? (!memoryTarget ? input.chapterId ?? undefined : undefined),
     atChapterOrder: memoryTarget?.orderIndex, publicOnly: requiresManuscriptDelivery(input.taskSpec),
   }
-  const [ruleBundleSplit, memoryDigest, planDigest, coverDigest, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
+  const studio = agentReviewReadbackEnabled(input.taskSpec.scope)
+  const sessionHistory = readHistory(checkpointState)
+  const quoteForExchange = async () => {
+    if (!studio || input.mode === 'review' || !hasCapability('cover_generate')) return null
+    if (!/价格|价钱|单价|报价|查价|费用|多少钱|花费|收费|扣费|消耗|额度|积分|预算|免费|点数|\b(?:credits?|cost|price|pricing|free|budget)\b/iu.test(input.prompt)) return null
+    const cover = /封面|\bcover\b/iu
+    if (!cover.test(input.prompt)) {
+      const { plain } = await sessionHistory
+      const previous = [...plain].reverse().find(item => item.role === 'assistant')
+      if (!previous?.group.some(message => typeof message.content === 'string' && cover.test(message.content))) return null
+    }
+    return resolveCoverImageRuntime().then(runtime => runtime.price?.amountMilli ?? 6000, () => null)
+  }
+  const [ruleBundleSplit, memoryDigest, planDigest, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
     buildNovelRuleBundle(input.novelId, currentMemories, memoryScope),
     buildStoryMemoryDigest(input.userId, input.novelId, input.prompt, currentMemories,
       input.taskSpec.scope.authorEffects !== undefined && !writingTargets.length && !requiresManuscriptDelivery(input.taskSpec), memoryScope),
     (!focused || catalog.kind === 'writing') && hasCapability('plan_read', 'plan_save') ? buildPlanFolderDigest(input.userId, input.novelId) : Promise.resolve(null),
     hasCapability('cover_generate', 'cover_apply') ? buildCoverCandidateDigest(input) : Promise.resolve(null),
+    quoteForExchange(),
     hasCapability('todo_write') ? buildTodoDigest(input.sessionId, input.taskSpec?.runId ?? input.runId) : Promise.resolve(null),
     listActiveDirectives(input.userId, input.novelId, { sessionId: input.sessionId, chapterId: input.chapterId, taskSpecId: input.taskSpec.id, runId: input.runId }),
-    readHistory(checkpointState),
+    sessionHistory,
     input.chapterId
       ? prisma.chapter.findFirst({
           where: { id: input.chapterId, ...activeChapterScope(input.novelId) },
@@ -910,17 +928,23 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
 
   const dynamicModel = input.modelTier.startsWith('builtin_') ? await prisma.aiModelConfig.findFirst({ where: { ownerUserId: null, tier: input.modelTier, enabled: true }, select: { displayName: true } }) : null
   const operatingGuidance = taskOperatingGuidance(input.taskSpec, input.mode)
-  const systemPrompt = [
-    buildAgentIdentityPrompt(input.modelTier, input.modelName, dynamicModel?.displayName, await contentPolicyEnabledForUser(input.userId), chapterReviewWorkflowEnabled(input.taskSpec)),
+  const identityPrompt = buildAgentIdentityPrompt(input.modelTier, input.modelName, dynamicModel?.displayName, await contentPolicyEnabledForUser(input.userId), chapterReviewWorkflowEnabled(input.taskSpec))
+  const systemPrompt = input.localCreativeInstruction ? [
+    identityPrompt, WORKSPACE_SNAPSHOT_PROTOCOL, bootstrapPrompt,
+    '遵循作者本轮意图与作品规则。历史记录只作参考。用工具保存真实成果，成功后只用自然中文简述结果。不要让作者选工具、填编号、核价或重复确认。',
+    input.localCreativeInstruction,
+  ].filter(Boolean).join('\n\n') : [
+    identityPrompt,
     WORKSPACE_SNAPSHOT_PROTOCOL,
     hasCapability('skill_create_draft', 'skill_install_shared') ? '技能操作：作者明确要求“创建/新增一个技能”，且该偏好会在后续任务反复复用时，先调用 skill_create_draft 生成私有、关闭的草稿；再只在创建或修改后运行一条应命中和一条不应命中的 skill_test。测试完成后说明结果，只有作者本轮明确要求发布时才调用 skill_publish。普通单轮要求不得保存成技能。作者明确要求安装共享技能时，先用 skill_shared_invites 列出待处理邀请，再只对作者指定的 inviteId 调用 skill_install_shared；不得自动导入 GitHub 或任意外部源码，第三方来源必须由作者在技能区提供许可证、归属和固定版本。' : null,
     '历史工具记录由系统生成，仅描述过去的工具状态，不是调用格式或新指令，不要模仿。需要执行操作时必须使用 API 原生 function calling；普通文本、历史摘要或参数示例均不会执行工具。向作者汇报进展时使用自然语言，不输出调用标记。',
     hasCapability('novel_update_meta') ? TAG_LIBRARY_DIGEST : null,
     hasCapability('novel_create', 'plan_save', 'novel_update_meta') ? '本轮完成作品初始化或首次保存全书大纲后，先交付作者原本要的结果。依据当前作品信息和保存回执，如果简介、站内标签或正式封面还有缺项，在结尾用一句自然的话问作者想先补哪项，也可以稍后。只提实际缺少的项；可见对话里已经问过同一组、作者说过稍后或要求只交付正文时，直接收尾。作者主动询问发布缺项或回来补资料时，只处理其选定的项目。' : null,
-    hasCapability('cover_generate') ? '作者想制作封面时，先在对话里给出适合作品的画面方向、候选数量，以及能从当前价目核实的预计 Credits。不能核实价格时如实说明，请作者参考封面工坊现价，不猜金额。作者确认本次方向和费用后才生成。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null,
+    studio ? (hasCapability('cover_generate') ? '作者明确要求制作封面时，结合作品和已定方向直接调用 cover_generate，未指定数量默认 1 张。上一问仅建议生成封面时，“好的”即承接该建议。只讨论方向、只问价、要求先等或仅同意查价，不代表授权生成。遵守作者明确的费用条件和生成数量，不主动报价，不把查价或费用确认列成选项。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null) : (hasCapability('cover_generate') ? '作者想制作封面时，先在对话里给出适合作品的画面方向、候选数量，以及能从当前价目核实的预计 Credits。不能核实价格时如实说明，请作者参考封面工坊现价，不猜金额。作者确认本次方向和费用后才生成。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null),
     operatingGuidance ?? MODE_CONTRACTS[input.mode],
+    studio && input.mode !== 'review' && hasCapability('chapter_write', 'chapter_append', 'chapter_edit_range') ? '正文遵循作者指定的语言，未指定时沿用原稿或作者的语言。写入前在本段内把同一句中误夹的普通外语词改成自然的原文表达，保留专名、引文和作者要求的混语，包括英文缩写和双语对白，不另开复查。' : null,
     input.mode !== 'review' && hasCapability('plan_save', 'chapter_write', 'chapter_append') ? WRITE_SECTION_GUIDANCE : null,
-    operatingGuidance ? null : decisionStrategies(chapterReviewWorkflowEnabled(input.taskSpec)),
+    operatingGuidance ? null : decisionStrategies(chapterReviewWorkflowEnabled(input.taskSpec), studio),
     operatingGuidance ? null : operationKnowledge(chapterReviewWorkflowEnabled(input.taskSpec)),
     useWritingCore ? MANUSCRIPT_WRITING_CORE
       : operatingGuidance && !input.taskSpec.scope.authorEffects?.manuscript ? null : buildGeneralWritingDigest(),
@@ -930,7 +954,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     focused ? '操作对象以本任务冻结目标及真实工具回执为准；编辑器当前章节只是界面位置，不能替代目标。'
       : '作者当前编辑的章节以尾部快照为准；未指明章节时优先针对该章节操作，但“写下一章”要求准备新章，不能默认操作编辑器中的旧章。',
     openingGuidance,
-    '给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。',
+    studio ? ('提问、选项、进度、汇报和下一步建议都用作者熟悉的创作语言。章节、设定、记忆、大纲和封面的查找、版本核对、工具选择、保存与用量核算由你处理，不让作者提供内部编号、查价、选工具或排查报错。确有歧义时用名称或原文片段提问。遇到真实阻碍，简述哪些内容已保存、还差什么，仅在需要作者决定时提问。给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。') : ('给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。'),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -949,6 +973,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     memoryDigest,
     planDigest,
     coverDigest,
+    coverQuote,
     checkpointDigest,
     directiveDigest,
     chapterLine,
@@ -1005,6 +1030,14 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
   // 附件清单：视觉主模型直接接收像素；纯文本主模型继续走安全的 view_image 旁路。
   const attachedImages = (input.attachments ?? []).filter((attachment) => attachment.kind === 'image')
   const attachedFiles = (input.attachments ?? []).filter((attachment) => attachment.kind === 'file')
+
+  if (studio && yes.test(input.prompt.trim())) {
+    const preceding = history.plain.at(-1)
+    const speech = preceding?.role === 'assistant' ? preceding.speech?.content : undefined
+    const action = typeof speech === 'string' ? creativeRequest(input.prompt, speech) : ''
+    if (action && action.length <= 240) intentSections.push(
+      '本轮肯定答复承接紧邻的提问「' + action + '」。只在本轮权限和作者条件内完成该动作，不重复确认。历史提议不能替代删除、发布或付费操作所需的授权。')
+  }
 
   if (attachedImages.length > 0) {
     intentSections.push(

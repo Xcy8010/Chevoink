@@ -23,9 +23,11 @@ import { recordStoryCompilerWrite } from '../story-compiler.js'
 import { assertCraftOutputSafe } from '../craft-library.js'
 import { executeDurableChapter } from './durable-chapter.js'
 import { executeDurableCreate } from './durable-create.js'
-import { chapterWriteArguments, chapterAppendArguments, chapterEditArguments } from './chapter-arguments.js'
+import { chapterWriteArguments, chapterAppendArguments, chapterEditArguments, preserveChapterHeadingArgument } from './chapter-arguments.js'
 import { chapterEditReadback, composeChapterEdit } from './chapter-patches.js'
 import { composeChapterBody } from './chapter-body.js'
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
+import { normalizeAgentChapterBody } from './chapter-heading.js'
 import { plainChapterTitle } from '../../../../shared/structure/chapter-title.js'
 import { writingNewVolumeSchema } from '../../../../shared/contracts/writing-volume-contracts.js'
 import { createWritingTailVolume, readTailVolumeBinding } from '../writing-volume.js'
@@ -76,6 +78,7 @@ const MISSING_CHAPTER_HINT =
 const legacyMissingChapterHint =
   '未传 chapterId 且当前没有正在编辑的章节。请先用 novel_get_context 查看章节列表拿到 chapterId，或用 chapter_create 新建章节。'
 
+const readbackEnabled = (ctx: ToolContext) => ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
 const sequentialWriting = (ctx: ToolContext) => ctx.sequentialWritingEnabled ?? sequentialWritingEnabled({ scope: ctx.writingScope })
 
 function preparedChapterId(ctx: ToolContext, chapterId?: string) {
@@ -102,7 +105,7 @@ export async function preflightChapterReviewWrite(ctx: ToolContext, name: string
     : name === 'chapter_edit_range' ? chapterEditRangeTool : null
   if (!tool || !isBodyWriteAction(name)) return null
   let parsed: ReturnType<typeof chapterEditArguments.safeParse> | ReturnType<typeof chapterWriteArguments.safeParse>
-  try { parsed = tool.parameters.safeParse(normalizeToolInput(tool, raw)) } catch { return null }
+  try { parsed = tool.parameters.safeParse(normalizeToolInput(tool, raw, readbackEnabled(ctx))) } catch { return null }
   if (!parsed.success) return null
   const args = parsed.data
   const chapterId = await resolveBodyWriteChapter(ctx, name, args)
@@ -120,6 +123,11 @@ export async function preflightChapterReviewWrite(ctx: ToolContext, name: string
       assertLocalEditArguments(scope.spec, editArgs)
       effect = composeChapterBody(chapter.content, 'range', editArgs,
         originalSelectionBoundary(scope.spec) || originalLocalEditBoundary(scope.spec) ? 1 : 2)
+    } else if (readbackEnabled(ctx)) {
+      const body = chapterWriteArguments.parse(args)
+      effect = composeChapterBody(chapter.content, name === 'chapter_write' ? 'replace' : 'append', {
+        content: normalizeAgentChapterBody(body.content, chapter, body.preserveChapterHeading),
+      })
     } else effect = composeChapterBody(chapter.content, name === 'chapter_write' ? 'replace' : 'append', args)
   } catch (error) { if (error instanceof DataAccessError) return null; throw error }
   const conditional = conditionalBoundary ? await readReviewBoundEditPlan(ctx.transaction ?? prisma, ctx, chapter, { after: effect.after, ranges: effect.ranges ?? [] }) : null
@@ -176,6 +184,7 @@ async function writeChapterContent(
   leakageCandidate: string,
   mutation: 'replace' | 'append',
   retainedFindings?: ChapterReviewRevisionOptions['retainedFindings'],
+  preserveChapterHeading?: boolean,
 ): Promise<ToolResult> {
   const chapter = await findOwnedChapter(ctx, chapterId)
 
@@ -190,7 +199,9 @@ async function writeChapterContent(
   }
 
   const before = chapter.content
-  const after = composeChapterBody(before, mutation, { content }).after
+  const after = composeChapterBody(before, mutation, {
+    content: readbackEnabled(ctx) ? normalizeAgentChapterBody(content, chapter, preserveChapterHeading) : content,
+  }).after
 
   if (isAgent2FeatureEnabled('craftLibrary', ctx.userId) && leakageCandidate.trim().length >= 80) {
     await assertCraftOutputSafe({
@@ -255,6 +266,7 @@ export const chapterCreateTool = defineTool({
   parameters: z.object({
     title: z.string().min(1).max(120).describe('章节标题'),
     content: z.string().optional().describe('章节正文，可留空'),
+    preserveChapterHeading: preserveChapterHeadingArgument,
     position: z
       .number()
       .int()
@@ -281,14 +293,15 @@ export const chapterCreateTool = defineTool({
   permission: WRITE_PERMISSION,
   readOnly: false,
   async execute(ctx, args): Promise<ToolResult> {
-    const content = args.content ?? ''
+    const readback = readbackEnabled(ctx)
+    const content = readback ? normalizeAgentChapterBody(args.content ?? '', { title: args.title, content: '' }, args.preserveChapterHeading) : args.content ?? ''
     if (!ctx.transaction && isAgent2FeatureEnabled('craftLibrary', ctx.userId) && content.trim().length >= 80) {
       await assertCraftOutputSafe({ userId: ctx.userId, novelId: ctx.novelId, runId: ctx.runId, content })
     }
     if (ctx.durableCreate) {
       const captured = { ...ctx, protectedChapterIds: new Set(ctx.protectedChapterIds), toolAuthority: new Map(ctx.toolAuthority), durableCreate: { ...ctx.durableCreate, lease: { ...ctx.durableCreate.lease }, cursor: { ...ctx.durableCreate.cursor } } }
       const normalize = (raw: unknown) => {
-        const parsed = chapterCreateTool.parameters.parse(normalizeToolInput(chapterCreateTool, raw))
+        const parsed = chapterCreateTool.parameters.parse(normalizeToolInput(chapterCreateTool, raw, readback))
         return Object.fromEntries(Object.entries({ ...parsed, title: parsed.title.trim() }).filter(([, value]) => value !== undefined))
       }
       const effective = chapterCreateTool.parameters.parse(normalize(args))
@@ -436,7 +449,7 @@ export const chapterWriteTool = defineTool({
       return projectConfirmedToolFailure(ctx, { outcome: 'failed', failureCode: 'CHAPTER_NOT_FOUND', output: sequentialWriting(ctx) ? MISSING_CHAPTER_HINT : legacyMissingChapterHint }, 'CHAPTER_NOT_FOUND')
     }
     if (ctx.durableContent) return executeDurableChapter(ctx, 'chapter_write', { ...args, chapterId })
-    return writeChapterContent(ctx, chapterId, args.content, '覆盖写入', args.content, 'replace', args.retainedFindings)
+    return writeChapterContent(ctx, chapterId, args.content, '覆盖写入', args.content, 'replace', args.retainedFindings, args.preserveChapterHeading)
   },
 })
 
@@ -460,6 +473,8 @@ export const chapterAppendTool = defineTool({
       '追加',
       args.content,
       'append',
+      undefined,
+      args.preserveChapterHeading,
     )
   },
 })

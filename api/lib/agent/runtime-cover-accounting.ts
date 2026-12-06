@@ -15,7 +15,7 @@ export async function readCoverAdmission(tx: RuntimeTx, attemptId: string) {
   if (operation.kind !== 'provider' || operation.action !== 'cover_generate_image' || !parent || parent.kind !== 'tool' || parent.action !== 'cover_generate'
     || parent.taskRootId !== operation.taskRootId || operation.attempts.length !== 1 || attempt.attemptKey !== '1'
     || runtimeJson(parent.inputSnapshot).hash !== parent.inputHash || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return null
-  const original = z.object({ input: z.object({ work: coverWorkSchema, novelId: z.string(), callId: z.string(), args: z.object({ prompt: z.string(), count: z.number().optional() }),
+  const original = z.object({ input: z.object({ work: coverWorkSchema, novelId: z.string(), callId: z.string(), coverConsentSource: z.string().min(1).max(200).optional(), args: z.object({ prompt: z.string(), count: z.number().optional() }),
     normalization: z.object({ normalizedArgsHash: z.string(), sourceRevision: z.number().int().nonnegative(), sourceSnapshotHash: z.string(), rawArguments: z.string() }) }) }).safeParse(parent.inputSnapshot)
   const child = z.object({ input: coverChildSchema }).safeParse(operation.inputSnapshot)
   if (!original.success || !child.success) return null
@@ -24,7 +24,10 @@ export async function readCoverAdmission(tx: RuntimeTx, attemptId: string) {
   if (routeIndex > (work.fallbackRoutes?.length ?? 0) || operation.operationKey !== `cover:${parent.id}:${routeIndex}`) return null
   const routeWork = coverRouteWork(work, routeIndex)
   await (await import('./runtime-tool-cursor.js')).readToolOperationSource(tx, parent)
-  if (work.novelId !== original.data.input.novelId || work.novelId !== operation.taskRoot.novelId || work.count !== (original.data.input.args.count ?? 1)
+  // The source-bound short confirmation caps only the actual image count.
+  // The original tool parameters and approval identity keep their own hashes.
+  const count = original.data.input.coverConsentSource ? 1 : original.data.input.args.count ?? 1
+  if (work.novelId !== original.data.input.novelId || work.novelId !== operation.taskRoot.novelId || work.count !== count
     || runtimeJson(original.data.input.args).hash !== original.data.input.normalization.normalizedArgsHash
     || input.parentInputHash !== parent.inputHash || input.workHash !== runtimeJson(work).hash || input.chargeKey !== coverChargeKey(parent.id, routeIndex)
     || input.usageLogId !== createHash('sha256').update(`cover:${parent.id}:${routeIndex}`).digest('hex')

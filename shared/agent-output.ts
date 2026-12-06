@@ -49,6 +49,10 @@ const PROTOCOL_INVOCATION_PATTERNS = [
   /^\s*\[(?:tool[_ -]?calls?|function[_ -]?calls?|invoke)\]\s*$/im,
 ]
 
+export function isTemplateToolCall({ name, arguments: args }: { name: string; arguments: string }): boolean {
+  return (name === '...' || name === 'function_name') && (!args.trim() || /^\{\s*\}$/u.test(args.trim()))
+}
+
 export type RecoveredAgentToolCall = {
   name: string
   arguments: string

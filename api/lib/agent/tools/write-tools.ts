@@ -1,3 +1,4 @@
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import { writeBatchFields } from '../write-sections.js'
 import { memorySaveParameters } from '../memory-tool-parameters.js'
 import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
@@ -118,7 +119,7 @@ export const planSaveTool = defineTool({
   }),
   // 校验前兜底修复：plan_save 是「参数校验失败」小概率事故的高发工具（长上下文下模型偶发
   // planId:null、标题超长/非字符串、参数嵌套一层、别名键），修好再进 zod，避免整次写入作废
-  coerceArgs(raw: unknown): unknown {
+  coerceArgs(raw: unknown, readback = agentReviewReadbackEnabled()): unknown {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return raw
     }
@@ -207,6 +208,11 @@ export const planSaveTool = defineTool({
       result.planId = result.planId.trim()
     }
 
+    // XML/DSML fallback can preserve indentation around enum values.
+    if (readback) for (const key of ['planKind', 'mode'] as const) {
+      if (typeof result[key] === 'string') result[key] = result[key].trim()
+    }
+
     // content 段落数组拼成全文
     if (Array.isArray(result.content)) {
       result.content = result.content
@@ -241,7 +247,7 @@ export const planSaveTool = defineTool({
       const routedId = ctx.durablePlan.saveRoute?.id
       const planId = routedId === undefined ? capturedArgs.planId : routedId ?? undefined
       return executeDurablePlanSave(capturedCtx, capturedArgs,
-        raw => Object.fromEntries(Object.entries(planSaveTool.parameters.parse(planSaveTool.coerceArgs!(raw))).filter(([, value]) => value !== undefined)),
+        raw => Object.fromEntries(Object.entries(planSaveTool.parameters.parse(planSaveTool.coerceArgs!(raw, ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)))).filter(([, value]) => value !== undefined)),
         (tx, verifiedContentHash, legacyCreationReplay, verifiedPlanHash) => {
           return planSaveTool.execute({ ...capturedCtx, durablePlan: undefined, transaction: tx, legacyPlanCreationReplay: legacyCreationReplay,
             planSaveTargetResolved: true,

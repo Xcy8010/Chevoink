@@ -8,6 +8,8 @@ import { prisma } from '../../prisma.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { defineTool } from './types.js'
 import { applyCoverSelection, prepareCoverSelection } from './cover-application.js'
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
+import { coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
 
 const WRITE_PERMISSION = { plan: 'deny', build: 'allow', review: 'deny' } as const
 
@@ -28,6 +30,10 @@ export const coverGenerateTool = defineTool({
   permission: WRITE_PERMISSION,
   readOnly: false,
   async execute(ctx, args) {
+    const authority = (ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled())
+      ? ctx.coverGenerationAuthority ?? await readCoverGenerationAuthority(prisma, ctx) : undefined
+    if (authority?.kind === 'denied') return { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED', output: coverGenerationDeniedMessage }
+    if (authority) ctx.signal.throwIfAborted()
     const novel = await prisma.novel.findFirst({
       where: { id: ctx.novelId, authorId: ctx.userId },
       select: { title: true, displayTitle: true },
@@ -40,11 +46,14 @@ export const coverGenerateTool = defineTool({
     // 服务端强制保险：清洗「无文字」类负向短语，并确保提示词要求封面带书名标题文字
     const finalPrompt = enforceCoverTitleInPrompt(args.prompt.trim(), novel.title, novel.displayTitle)
 
+    const operationId = authority?.kind === 'one'
+      ? 'reply-cover:' + createHash('sha256').update(authority.sourceMessageId).digest('hex')
+      : 'legacy-cover:' + createHash('sha256').update(String(ctx.runId) + ':' + String(ctx.callId)).digest('hex')
     const { images } = await generateCoverImageData(ctx.userId, {
-      operationId: 'legacy-cover:' + createHash('sha256').update(String(ctx.runId) + ':' + String(ctx.callId)).digest('hex'),
+      operationId,
       prompt: finalPrompt,
       size: FIXED_NOVEL_COVER_SIZE,
-      count: args.count ?? 1,
+      count: authority?.kind === 'one' ? 1 : args.count ?? 1,
       novelId: ctx.novelId,
     }, { signal: ctx.signal })
 

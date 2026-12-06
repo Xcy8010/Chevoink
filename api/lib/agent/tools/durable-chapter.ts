@@ -16,7 +16,9 @@ import { updateOwnedChapterAtRevision } from './chapter-mutation.js'
 import { activeChapterScope, recalculateNovelStats } from '../../data/internal.js'
 import { assertAgentManuscriptCurrent } from '../manuscript-scope.js'
 import type { ToolContext, ToolResult, AgentTool } from './types.js'
-import { chapterWriteArguments, chapterAppendArguments, chapterEditArguments } from './chapter-arguments.js'
+import { chapterWriteArguments, chapterAppendArguments, chapterEditArguments, chapterInputForReadback, preserveChapterHeadingArgument } from './chapter-arguments.js'
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
+import { normalizeAgentChapterBody } from './chapter-heading.js'
 import { chapterPatchSchema, chapterTargetOrderIndex, retainedFindingSchema } from './chapter-arguments.js'
 import { composeChapterBody } from './chapter-body.js'
 import { chapterEditReadback } from './chapter-patches.js'
@@ -74,7 +76,7 @@ export async function executeDurableChapterRename(ctx: ToolContext, tool: AgentT
 }
 const argsSchema = z.object({ chapterId: z.string().min(1).max(64), content: z.string().min(1).optional(), targetOrderIndex: chapterTargetOrderIndex,
   oldText: z.string().optional(), start: z.number().int().nonnegative().optional(), end: z.number().int().nonnegative().optional(), newText: z.string().optional(), patches: z.array(chapterPatchSchema).min(1).max(8).optional(), retainedFindings: z.array(retainedFindingSchema).max(40).optional() }).strict()
-const batchArgsSchema = argsSchema.extend(writeBatchFields)
+const batchArgsSchema = argsSchema.extend({ ...writeBatchFields, preserveChapterHeading: preserveChapterHeadingArgument })
 const resultSchema = z.object({
   toolResult: z.object({ output: z.string(), summary: z.string(), display: z.object({ kind: z.literal('chapterDiff'), chapterId: z.string(),
     chapterTitle: z.string(), before: z.string(), after: z.string(), appliedDirectly: z.literal(true), revision: z.number().int().positive() }),
@@ -95,7 +97,8 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
   if (ctx.mode !== 'build' || !grant || grant.permission === 'deny'
     || (!capability.cursor && (grant.permission !== 'allow' || grant.alwaysConfirm))) runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '正文写入需要有效的服务端授权。')
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) runtimeError('RUNTIME_INPUT_INVALID', '缺少原始章节版本。')
-  const parsed = (action === 'chapter_edit_range' ? argsSchema : batchArgsSchema).safeParse(input)
+  const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
+  const parsed = (action === 'chapter_edit_range' ? argsSchema : batchArgsSchema).safeParse(chapterInputForReadback(action, input, readback))
   if (!parsed.success) return runtimeError('RUNTIME_INPUT_INVALID', '正文工具参数无效。')
   const args = parsed.data
   if (args.chapterId !== capability.chapterId) runtimeError('RUNTIME_SCOPE_MISMATCH', '正文目标与冻结的执行授权不一致。')
@@ -109,7 +112,7 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
   const effectiveArgs = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined))
   // Old operations keep exact-only semantics and their original hash. A fresh
   // edit freezes the formatting locator version into its immutable input.
-  const prior = action === 'chapter_edit_range' ? await prisma.agentOperation.findUnique({
+  const prior = action === 'chapter_edit_range' || readback ? await prisma.agentOperation.findUnique({
     where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: capability.operationKey } }, select: { inputSnapshot: true },
   }) : null
   const priorInput = prior?.inputSnapshot && typeof prior.inputSnapshot === 'object' && !Array.isArray(prior.inputSnapshot)
@@ -125,13 +128,15 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
     return originalSelectionBoundary(spec) || originalLocalEditBoundary(spec)
   })
   const anchorProtocol = prior ? priorProtocol === 2 ? 2 : 1 : selection ? 1 : 2
+  const normalizeBody = readback && action !== 'chapter_edit_range' && (!prior || (priorInput && typeof priorInput === 'object' && !Array.isArray(priorInput) && priorInput.chapterBodyFormat === 1))
   const operationInput = runtimeJson({ callId: ctx.callId, novelId: ctx.novelId, chapterId: args.chapterId, expectedRevision, args: effectiveArgs,
+    ...(normalizeBody ? { chapterBodyFormat: 1 } : {}),
     ...(action === 'chapter_edit_range' && (anchorProtocol === 2 || priorProtocol !== undefined || !prior && selection) ? { anchorProtocol } : {}) }).value
   const prepared = capability.cursor ? await prepareToolCursorOperation(lease, capability.cursor, { key: capability.operationKey, action,
     requireApproval: grant!.permission === 'ask' || grant!.alwaysConfirm,
     callId: ctx.callId, targetId: args.chapterId, operationInput, effectiveArgs, normalize: raw => {
       const schema = action === 'chapter_write' ? chapterWriteArguments : action === 'chapter_append' ? chapterAppendArguments : chapterEditArguments
-      const parsed = schema.parse(raw)
+      const parsed = schema.parse(chapterInputForReadback(action, raw, readback))
       return Object.fromEntries(Object.entries({ ...parsed, chapterId: capability.chapterId }).filter(([, value]) => value !== undefined))
     } }).catch(async error => {
       if (!(error instanceof DataAccessError) || !['RUNTIME_APPROVAL_DENIED', 'RUNTIME_APPROVAL_EXPIRED'].includes(error.code)) throw error
@@ -151,7 +156,7 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
     return runtimeError('RUNTIME_STATE_CONFLICT', '设备正文与原章节操作身份不匹配。')
   }
   const receipt = await commitOperationEffect(lease, operation.id, operation.inputHash,
-    tx => applyDurableChapterBody(ctx, tx, { taskRootId: lease.taskRootId, action, args, expectedRevision, anchorProtocol, deviceChapter })).catch(async error => {
+    tx => applyDurableChapterBody(ctx, tx, { taskRootId: lease.taskRootId, action, args, expectedRevision, anchorProtocol, normalizeBody: !!normalizeBody, deviceChapter })).catch(async error => {
     if (!prepared || !(error instanceof DataAccessError) || ![...PLAN_FAILURE_CODES, 'TASK_SCOPE_REQUIRED', 'AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHAPTER_REVISION_CONFLICT', 'CHAPTER_ANCHOR_CONFLICT', 'AUTHOR_CHAPTER_SCOPE', 'SCOPE_NEEDS_INPUT', 'RUNTIME_SCOPE_MISMATCH', 'RUNTIME_PARENT_LEASE_LOST', 'REVIEW_AUTOMATION_STOPPED', 'REPAIR_NOT_AUTHORIZED', 'REVIEW_REPAIR_RECHECK_REQUIRED', 'REVIEW_MERGED_REVISION_REQUIRED', 'REVIEW_CYCLE_DECISION_REQUIRED'].includes(error.code)) throw error
     const anchorConflict = error.code === 'CHAPTER_ANCHOR_CONFLICT'
     return recordToolFailure(lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code,
@@ -178,7 +183,8 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
 /** Shared DB-only body effect for a real writer or its authenticated service
  * child. It never admits/reduces a cursor, dispatches HTTP or certifies review. */
 export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, input: {
-  taskRootId: string; action: Action; args: z.infer<typeof argsSchema>; expectedRevision: number; anchorProtocol: 1 | 2
+  taskRootId: string; action: Action; args: z.infer<typeof argsSchema> & { preserveChapterHeading?: boolean }; expectedRevision: number; anchorProtocol: 1 | 2
+  normalizeBody?: boolean
   deviceChapter?: ToolContext['deviceChapter']
 }, sourceReadScope?: ChapterReviewReadScope) {
   const readScope = sourceReadScope ?? createChapterReviewReadScope()
@@ -193,8 +199,10 @@ export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, i
   if (!chapter) return runtimeError('CHAPTER_REVISION_CONFLICT', '章节已归档、不存在或不属于当前作品，请重新读取当前章节。')
   if (chapter.revision !== expectedRevision) runtimeError('CHAPTER_REVISION_CONFLICT', '章节已被修改，请重新读取后建立新操作，不能覆盖用户修改。')
   const before = chapter.content
+  const bodyArgs = input.normalizeBody && args.content !== undefined
+    ? { ...args, content: normalizeAgentChapterBody(args.content, chapter, args.preserveChapterHeading) } : args
   const { after: verified, ranges: editRanges } = composeChapterBody(before,
-    action === 'chapter_write' ? 'replace' : action === 'chapter_append' ? 'append' : 'range', args, anchorProtocol)
+    action === 'chapter_write' ? 'replace' : action === 'chapter_append' ? 'append' : 'range', bodyArgs, anchorProtocol)
   if (input.deviceChapter && input.deviceChapter.after !== verified) {
     return runtimeError('RUNTIME_STATE_CONFLICT', '设备计算结果与当前章节及原来的写入参数不一致。')
   }

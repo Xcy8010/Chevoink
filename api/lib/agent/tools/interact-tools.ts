@@ -5,6 +5,7 @@ import { agentQuestionOptionSchema, agentQuestionPromptsSchema } from '../../../
 
 import { env } from '../../../config/env.js'
 import { DataAccessError, prisma } from '../../prisma.js'
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import { recordWritingClarification } from '../writing-clarification.js'
 import { waitForQuestionAnswer } from '../permissions.js'
 import { defineTool } from './types.js'
@@ -45,6 +46,12 @@ export const previousBatchAskUserParameters = legacyAskUserParameters.extend({ q
     .min(2).max(4).describe('首项为推荐选项，界面会显示推荐标记。作者可自行输入回答，无需提供其他选项。'),
 })).min(1).max(3).optional()
   .describe('一次向作者确认 1–3 个相关问题。使用 questions 时无需另传 question 或 options。') })
+export function adaptSingleQuestionToLegacy(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || !('questions' in input) || !Array.isArray(input.questions) || input.questions.length !== 1) return input
+  const { questions, ...single } = input
+  return { ...single, question: questions[0]?.question, options: questions[0]?.options }
+}
+
 const askUserParameters = previousBatchAskUserParameters.extend({
   options: legacyAskUserParameters.shape.options.element.extend({ coverAssetId: agentQuestionOptionSchema.shape.coverAssetId })
     .array().min(2).max(4).describe('提供 2–3 个选项，把推荐方案排在首位。界面另有自定义回答入口。'),
@@ -143,7 +150,8 @@ export const askUserTool = defineTool({
   readOnly: true,
   async execute(ctx, args) {
     const { question, options, questions } = args
-    if ((questions ?? [args]).some(prompt => prompt.options.length > QUESTION_OPTION_LIMIT)) {
+    const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
+    if (!readback && (questions ?? [args]).some(prompt => prompt.options.length > QUESTION_OPTION_LIMIT)) {
       return { outcome: 'failed', failureCode: 'TOOL_SCHEMA_INVALID', summary: '提问未发送', output: '每题请提供 2–3 个候选选项，作者另有自定义回答入口。' }
     }
     const coverFailure = await checkQuestionCoverOptions(prisma, ctx, args)
@@ -165,6 +173,7 @@ export const askUserTool = defineTool({
     )
     if (!ctx.signal.aborted) ctx.publishQuestion?.()
     const result = await pending
+    const answeredAt = (ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled()) ? new Date() : undefined
 
     ctx.signal.throwIfAborted()
     const resumed = await prisma.agentRun.updateMany({ where: { id: ctx.runId, userId: ctx.userId, novelId: ctx.novelId,
@@ -192,7 +201,7 @@ export const askUserTool = defineTool({
     const { answer, answers } = result
     const clarification = await prisma.$transaction(tx => recordWritingClarification(tx, ctx,
       { callId: ctx.callId, question, options, answer, source: 'legacy_question' }))
-    ctx.authorQuestionAnswers?.set(ctx.callId, { userId: ctx.userId, novelId: ctx.novelId, runId: ctx.runId, question: question + '\n' + options.map(option => option.label + ' ' + (option.detail ?? '')).join('\n'), answer, purpose: args.purpose })
+    ctx.authorQuestionAnswers?.set(ctx.callId, { userId: ctx.userId, novelId: ctx.novelId, runId: ctx.runId, question: question + '\n' + options.map(option => option.label + ' ' + (option.detail ?? '')).join('\n'), answer, ...(answeredAt ? { answeredAt } : {}), purpose: args.purpose })
     const output = questions && answers ? formatAuthorQuestionAnswers(questions, answers) : formatAuthorQuestionAnswer(options, answer)
     return {
       ...(clarification ? { semanticTransition: clarification } : {}),

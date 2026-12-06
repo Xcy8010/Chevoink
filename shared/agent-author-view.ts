@@ -31,6 +31,52 @@ const scopeFailureLabels: Record<string, string> = {
 // valid even if the same paragraph later continues with a tool parameter.
 const plainSentencePrefix = /^[\p{Script=Han}\p{Nd} \t，、；《》「」『』“”‘’（）｜·—…。！？]*[。！？]/u
 
+
+// Some OpenAI-compatible streams return tool-format deliberation as ordinary
+// content. These lines describe serializing the call, not doing the task.
+const toolNarrationStarts = [
+  "I'll output:", "I will output:", "Then the function call", "But note: the </function>",
+  "Let me write the response now", "I'll make sure the tool call is valid",
+  "Let me draft the tool call parameters mentally", "No, the system expects the exact format",
+  "I'll follow: first line <activity-title>",
+].map(text => text.toLowerCase())
+const toolTemplateOpening = '... but with parameters.'
+function isToolTemplateDraft(text: string): boolean {
+  return /^\s*\.\.\. but with parameters\.\s+I'll output:\s+[` ]*<activity-title>/iu.test(text)
+}
+const activityProtocolLine = /^[ \t]{0,3}(?:<activity-title>[^<>\r\n]*(?:<\/activity-title>)?|<\/activity-title>)[ \t]*$/iu
+const parameterNarrationLine = /^[ \t]*(?:[-*+] +)?(?:planKind|title|content|arguments|toolName|function_call)[ \t]*:/u
+const toolFormatNarration = /\b(?:function call|tool call|parameters|platform|system expects)\b/iu
+
+function isToolNarrationLine(line: string): boolean {
+  const trimmed = line.trimStart()
+  const lower = trimmed.toLowerCase()
+  return toolNarrationStarts.some(prefix => lower.startsWith(prefix))
+    || trimmed.includes('<activity-title>') && toolFormatNarration.test(trimmed)
+}
+
+function stripLeakedToolNarration(text: string): string {
+  if (!/<\/?activity-title|function call|tool call|<\/function>|I'll output:|I will output:|let me write the response now|system expects/iu.test(text)) return text
+  // An explicitly quoted tag or standalone literal is still a valid answer.
+  const keepStandalone = activityProtocolLine.test(text.trimEnd())
+  let inParameters = false
+  let seenProtocol = false
+  return mapAgentVisibleProse(text, prose => prose.replace(/^[^\r\n]*\r?(?:\n|$)/gm, line => {
+    const value = line.trimEnd()
+    if (!value) { inParameters = false; return line }
+    if (isToolNarrationLine(value)) {
+      inParameters = /parameters mentally\s*:?\s*$/iu.test(value)
+      seenProtocol = true
+      return ''
+    }
+    if (inParameters && parameterNarrationLine.test(value)) return ''
+    inParameters = false
+    if (!keepStandalone && activityProtocolLine.test(value)) { seenProtocol = true; return '' }
+    if (seenProtocol && /^[ \t]*(?:then|but wait|if not)\b/iu.test(value) && toolFormatNarration.test(value)) return ''
+    return line
+  }))
+}
+
 function isOperational(text: string): boolean {
   // Markdown list/heading syntax is structure, not part of the statement.
   // Quoted blocks remain author/source quotations and are never normalized.
@@ -97,7 +143,11 @@ function authorQuoteRanges(text: string): Array<{ start: number; end: number }> 
   return ranges
 }
 
-export function projectAgentAuthorText(text: string): string {
+const defaultStudio = typeof window !== 'undefined' || typeof process === 'undefined'
+  || process.env.APP_ENV !== 'production' && process.env.NODE_ENV !== 'production'
+export function projectAgentAuthorText(text: string, studio = defaultStudio): string {
+  if (studio && isToolTemplateDraft(text)) return ''
+  if (studio) text = stripLeakedToolNarration(text)
   const protocolClean = containsAgentProtocolArtifact(text)
     && (isOperational(text) || /^\s*<(?:invoke|tool[_-]?call|function[_-]?call|\|\|DSML)/im.test(text))
     ? stripAgentProtocolArtifacts(text) : text
@@ -134,7 +184,8 @@ export function projectAgentAuthorText(text: string): string {
 
 /** Publish ordinary prose immediately. Ambiguous operation prefixes, quotations
  * and structured payloads retain their paragraph context until classified. */
-export function createAgentAuthorTextStream(options?: { filterLegacyActivityHeader?: boolean }) {
+export function createAgentAuthorTextStream(options?: { filterLegacyActivityHeader?: boolean; studio?: boolean }) {
+  const studio = options?.studio ?? defaultStudio
   // Replayed events from older APIs may still carry a split header.
   const activityText = options?.filterLegacyActivityHeader ? createAgentActivityTextStream() : undefined
   let pending = ''
@@ -143,7 +194,10 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
     const start = pending.trimStart().replace(/^(?:(?:[-*+] |\d+[.)、] |#{1,6} )\s*)+/, '')
     const introductions = ['现在', '接下来', '正在', '已经', '然后', '我', '我们', '调用', '工具参数', '调用参数', '参数', '编译', '校验', '重新发起', '落库', '协议', '执行', '提交', '读取', '写入', '进入', '拿到', '正文完成', '正文已完成']
     const remainder = start.replace(/^(?:(?:现在|接下来|正在|已经|然后|我(?:将|会|先|需要|已)?|我们(?:将|会|先|需要|已)?)\s*)+/, '')
+    const lower = start.toLowerCase()
+    if (studio && toolTemplateOpening.startsWith(lower) || studio && lower.startsWith(toolTemplateOpening) && !pending.includes('\n')) return ''
     if (!remainder || introductions.some(prefix => prefix.startsWith(remainder)) || isOperational(pending)
+      || studio && (toolNarrationStarts.some(prefix => prefix.startsWith(lower)) || isToolNarrationLine(start))
       || /^(?:I|We)\b/.test(start) || /[`~<>[\]{}"“”「」『』‘’\n]/.test(pending)) {
       const plain = plainSentencePrefix.exec(pending)?.[0] ?? ''
       const increment = plain.slice(published)
@@ -153,7 +207,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
     // A trailing ASCII token may still become a tool name or identifier.
     const metadata = pending.search(authorMetadataStart)
     const stable = (metadata < 0 ? pending : pending.slice(0, metadata)).replace(/[A-Za-z0-9_]+$/, '').trimEnd()
-    const visible = projectAgentAuthorText(stable)
+    const visible = projectAgentAuthorText(stable, studio)
     const increment = visible.slice(published)
     published = visible.length
     return increment
@@ -161,6 +215,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
   return {
     push(delta: string): string {
       pending += activityText ? activityText.push(delta) : delta
+      if (studio && isToolTemplateDraft(pending)) return ''
       const boundary = [...pending.matchAll(/\n[\t ]*\n/g)].at(-1)
       if (!boundary) return ordinaryIncrement()
       const end = boundary.index + boundary[0].length
@@ -179,13 +234,13 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
         || /<[^>]*$/.test(complete)
         || /^(?: {0,3})(?:`{3,}|~{3,})/m.test(complete)) return ''
       pending = pending.slice(end)
-      const increment = projectAgentAuthorText(complete).slice(published)
+      const increment = projectAgentAuthorText(complete, studio).slice(published)
       published = 0
       return increment + ordinaryIncrement()
     },
     finish(): string {
       if (activityText) pending += activityText.finish(false)
-      const text = projectAgentAuthorText(pending).slice(published)
+      const text = projectAgentAuthorText(pending, studio).slice(published)
       pending = ''
       published = 0
       return text

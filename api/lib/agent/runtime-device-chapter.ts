@@ -8,12 +8,16 @@ import { withManuscriptRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { assertCurrentToolPolicy } from './runtime-operations.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
 import { assertWritingTarget } from './writing-scope.js'
+import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
+import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
+import { normalizeAgentChapterBody } from './tools/chapter-heading.js'
 
 const chapterInput = z.object({
   novelId: z.string(), chapterId: z.string(), expectedRevision: z.number().int().positive(),
+  chapterBodyFormat: z.literal(1).optional(),
   anchorProtocol: z.union([z.literal(1), z.literal(2)]).optional(),
   args: z.object({
-    chapterId: z.string(), content: z.string().optional(),
+    chapterId: z.string(), content: z.string().optional(), preserveChapterHeading: z.boolean().optional(),
     patches: z.array(z.object({ oldText: z.string(), newText: z.string() })).optional(),
     oldText: z.string().optional(), newText: z.string().optional(),
     start: z.number().int().optional(), end: z.number().int().optional(),
@@ -24,7 +28,7 @@ const chapterInput = z.object({
  * supplied chapter ID or replacement can become part of this read. */
 export function readDeviceChapterWork(lease: RunLeaseToken, operationId: string): Promise<DeviceChapterWork> {
   return withManuscriptRunLease(lease, async tx => {
-    const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const { frame, originalSpec } = await readExecutionStateInTransaction(tx, lease.taskRootId)
     if (frame.state.pendingOperationId !== operationId) return runtimeError('RUNTIME_STATE_CONFLICT', '原章节执行位置已经改变。')
     const operation = await tx.agentOperation.findFirst({ where: {
       id: operationId, taskRootId: lease.taskRootId, kind: 'tool', status: 'prepared', action: { in: [...deviceChapterActions] },
@@ -34,7 +38,9 @@ export function readDeviceChapterWork(lease: RunLeaseToken, operationId: string)
     }
     const envelope = z.object({ input: chapterInput }).safeParse(operation.inputSnapshot)
     if (!envelope.success) return runtimeError('RUNTIME_RECEIPT_INVALID', '原章节操作缺少冻结的输入。')
-    const { novelId, chapterId, expectedRevision, anchorProtocol, args } = envelope.data.input
+    const { novelId, chapterId, expectedRevision, anchorProtocol, chapterBodyFormat } = envelope.data.input
+    const { preserveChapterHeading, ...args } = envelope.data.input.args
+    const normalizeBody = chapterBodyFormat === 1 && agentReviewReadbackEnabled(taskSpecSchema.parse(originalSpec).scope)
     const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId }, select: { novelId: true, sessionId: true } })
     if (args.chapterId !== chapterId || novelId !== root.novelId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '章节输入与原任务不匹配。')
     const subject = { userId: lease.userId, runId: lease.runId, novelId, sessionId: root.sessionId }
@@ -54,8 +60,10 @@ export function readDeviceChapterWork(lease: RunLeaseToken, operationId: string)
     }
     const row = await tx.chapter.findFirst({
       where: { id: chapterId, ...activeChapterScope(novelId), authorId: lease.userId, revision: expectedRevision },
-      select: { content: true },
+      select: { content: true, ...(normalizeBody ? { title: true } : {}) },
     })
-    return { ...request, before: row?.content ?? null, args: row ? args : {} }
+    const body = row && normalizeBody && typeof row.title === 'string' && args.content !== undefined
+      ? { ...args, content: normalizeAgentChapterBody(args.content, { title: row.title, content: row.content }, preserveChapterHeading) } : args
+    return { ...request, before: row?.content ?? null, args: row ? body : {} }
   })
 }

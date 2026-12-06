@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { env } from '../../api/config/env.js'
 import { toOpenAIParameters, toOpenAIToolPresentation, withObjectType, originalToolParameterSchemas } from '../../api/lib/agent/tool-schema.js'
 import { getToolByName, getToolsForMode, toOpenAITools } from '../../api/lib/agent/tools/registry.js'
 import { novelImportArguments } from '../../api/lib/agent/tools/import-tools.js'
@@ -50,7 +51,10 @@ it('adds the true memory hit type to the display while retaining frozen argument
   } finally { search.mockRestore() }
 })
 
-it('advertises two to three options and a cover asset ID while retaining exact frozen question schemas', () => {
+it('advertises two to three options and a cover asset ID while retaining exact frozen question schemas', ({ onTestFinished }) => {
+  const previous = env.appEnv
+  env.appEnv = 'production'
+  onTestFinished(() => { env.appEnv = previous })
   const scope: TaskSpec['scope'] = { novelId: 'novel', novelDirectionRequired: true, agentQuestionProtocol: 1 }
   const current = toOpenAIToolPresentation(askUserTool, scope).parameters
   expect(current).toMatchObject({ type: 'object', required: ['purpose'],
@@ -87,7 +91,10 @@ it('advertises two to three options and a cover asset ID while retaining exact f
   expect(formatAuthorQuestionAnswer([cover, { label: '候选一（冷色调）' }], '候选一（冷色调）')).toBe('作者的回答：候选一（冷色调）')
 })
 
-it('presents a single-question tool to clients without the batch protocol', () => {
+it('presents a single-question tool to clients without the batch protocol', ({ onTestFinished }) => {
+  const previous = env.appEnv
+  env.appEnv = 'production'
+  onTestFinished(() => { env.appEnv = previous })
   const scope: TaskSpec['scope'] = { novelId: 'novel', novelDirectionRequired: true }
   const { description, parameters } = toOpenAIToolPresentation(askUserTool, scope)
   const properties = parameters.properties as Record<string, unknown>

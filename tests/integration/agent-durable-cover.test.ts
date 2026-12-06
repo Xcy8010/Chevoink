@@ -6,6 +6,7 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { z } from 'zod'
+import { env } from '../../api/config/env.js'
 import { FIXED_NOVEL_COVER_SIZE } from '../../shared/contracts/index.js'
 import * as ai from '../../api/lib/ai-service.js'
 import * as credits from '../../api/lib/credits.js'
@@ -18,6 +19,9 @@ import { prisma } from '../../api/lib/prisma.js'
 import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
 import { adoptCoverGoalAccounting, readCoverAdmission, readCoverUnit } from '../../api/lib/agent/runtime-cover-accounting.js'
 import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
+import { askUserTool } from '../../api/lib/agent/tools/interact-tools.js'
+import { resolveDurableQuestion } from '../../api/lib/agent/runtime-question.js'
+import { readCoverGenerationAuthority } from '../../api/lib/agent/cover-generation-authority.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { executeDurableToolStep, getDurableToolAdapterNames } from '../../api/lib/agent/runtime-tool-step.js'
 import { readTaskBudget, readTaskBudgetInTransaction } from '../../api/lib/agent/runtime-budget.js'
@@ -40,6 +44,109 @@ async function resumeOriginalPause(lease: Awaited<ReturnType<typeof claim>>) {
 }
 
 describe.runIf(available)('fixed-price cover generation genuine PG admission and recovery', () => {
+  it('records an explicit cover refusal without resolving a model or preparing a paid attempt', () => fixture(async f => {
+    const lease = await claim(f)
+    const tool = coverGenerateTool
+    const userText = '先不要生成。用一句话推荐一个末日封面方案，最后问我要不要生成。'
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'balanced',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
+      toolAuthority: [{ name: tool.name, permission: 'allow', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
+    snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
+      messages: [{ role: 'user', content: userText }, { role: 'assistant', content: null, toolCalls: [
+        { id: 'declined-cover', name: tool.name, arguments: JSON.stringify({ prompt: '末日车站，清晰书名', count: 2 }) },
+      ] }] } })
+    const route = vi.spyOn(ai, 'resolveCoverImageRuntime').mockRejectedValue(new Error('Must not resolve a paid model'))
+    const transport = vi.spyOn(ai, 'requestCoverImages').mockRejectedValue(new Error('Must not dispatch a paid image'))
+    const result = await executeDurableToolStep(lease, controller().signal)
+    expect(result).toMatchObject({ kind: 'tool', result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+    expect(route).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+    expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: f.rootId, action: 'cover_generate_image' } } })).toBe(0)
+    expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
+  }, undefined, '先不要生成。用一句话推荐一个末日封面方案，最后问我要不要生成。'))
+
+  it.each(['我撤回了。不要生成封面。', '是否不要生成封面？', '帮我生成封面的提示词。'])(
+    'lets a newer same-root instruction supersede an older cover request and question answer for %s', message => fixture(async f => {
+    const lease = await claim(f), tool = askUserTool
+    const question = '要不要生成一张封面？'
+    const first = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
+      creativeFreedom: 'balanced', qualityMode: 'balanced', model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
+      toolAuthority: [{ name: tool.name, permission: 'allow', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
+    snapshot: { version: 1, turn: 0, nextOperationSequence: 0, phase: 'idle', checkpointIndex: 0, pendingOperationId: null, successfulToolSignatures: [],
+      messages: [{ role: 'user', content: '先问我要不要生成封面。' }, { role: 'assistant', content: null, toolCalls: [
+        { id: 'ask-cover', name: tool.name, arguments: JSON.stringify({ question, options: [{ label: '生成' }, { label: '暂不' }] }) },
+      ] }] } })
+    const pending = await executeDurableToolStep(lease, controller().signal)
+    if (pending.kind !== 'waiting_question' || !pending.requestId) throw new Error('Expected a real cover question')
+    await resolveDurableQuestion({ userId: f.userId, runId: f.runId, callId: 'ask-cover', requestId: pending.requestId, answer: '好的' })
+    const authority = () => prisma.$transaction(tx => readCoverGenerationAuthority(tx, { ...f, durableCover: {
+      lease, operationKey: 'exec:0', cursor: { expectedRevision: first.frame.revision, expectedHash: first.frame.snapshotHash },
+    } }))
+    expect(await authority()).toMatchObject({ kind: 'one', offer: question })
+    const later = await prisma.agentRun.create({ data: { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId, mode: 'act',
+      action: 'workspaceAgent', agentType: 'writingOrchestrator', engine: 'loop', status: 'completed', taskRootId: f.rootId, runtimeProtocolVersion: 1 } })
+    await prisma.agentMessage.create({ data: { runId: later.id, sessionId: f.sessionId, role: 'user',
+      createdAt: new Date(Date.now() + 1000), parts: [{ type: 'text', text: message }] } })
+    expect(await authority()).toEqual({ kind: 'denied' })
+  }, undefined, '生成一张封面。'))
+
+  it.each([['好的', false], ['只生成一张封面。', false], ['只生成一张封面。', true]] as const)(
+    'spends the single-image authorization once for %s (recover with rollout off: %s)', (userText, recovery) => fixture(async f => {
+    const tool = coverGenerateTool
+    let lease = await claim(f)
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'chevoink-cover-pg-'))
+    if (path.dirname(directory) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith('chevoink-cover-pg-')) throw Error('Unexpected fixture cleanup target')
+    vi.stubEnv('AGENT_IMAGE_RESPONSE_DIR', directory)
+    try {
+      const previous = await prisma.agentRun.create({ data: { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId, mode: 'act',
+        action: 'workspaceAgent', agentType: 'writingOrchestrator', engine: 'loop', status: 'completed', createdAt: new Date(0) } })
+      const offer = '要不要按这个方案生成一张封面？'
+      await prisma.agentMessage.create({ data: { runId: previous.id, sessionId: f.sessionId, role: 'assistant',
+        createdAt: new Date(0), parts: [{ type: 'text', text: offer }] } })
+      const window = getCreditWindow()
+      await createToolFixtureCreditAccount({ data: { userId: f.userId, dailyAllowanceMilli: 20000,
+        periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+      await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'balanced',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
+        toolAuthority: [{ name: tool.name, permission: 'allow', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, phase: 'idle', checkpointIndex: 0, pendingOperationId: null, successfulToolSignatures: [],
+        messages: [{ role: 'assistant', content: offer }, { role: 'user', content: userText }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'cover-first', name: tool.name, arguments: JSON.stringify({ count: 2, prompt: '冷色调的末日车站与书名' }) },
+          { id: 'cover-second', name: tool.name, arguments: JSON.stringify({ count: 2, prompt: '重复构图与另一个候选' }) },
+        ] }] } })
+      vi.spyOn(ai, 'resolveCoverImageRuntime').mockResolvedValue(runtime)
+      vi.spyOn(novelData, 'normalizeCoverImageUrl').mockResolvedValue('/api/uploads/novel-covers/single-fixture.png')
+      const transport = vi.spyOn(ai, 'requestCoverImages').mockImplementation(async (_selected, input) => {
+        expect(input.count).toBe(1)
+        return new Response(JSON.stringify({ data: [{ url: 'https://images.invalid/one.png' }] })) as unknown as Awaited<ReturnType<typeof ai.requestCoverImages>>
+      })
+      const step = () => executeDurableToolStep(lease, controller().signal)
+      if (recovery) {
+        vi.spyOn(operations, 'commitOperationEffect').mockRejectedValueOnce(Error('projection interrupted'))
+        await expect(step()).rejects.toThrow('projection interrupted')
+        lease = await resumeOriginalPause(lease)
+        expect(f.spec.scope.agentReviewReadback).toBeUndefined()
+      }
+      const previousEnv = env.appEnv
+      if (recovery) env.appEnv = 'production'
+      try {
+        await expect(step()).resolves.toMatchObject({ kind: 'tool',
+          result: { display: { kind: 'coverImages', images: [expect.any(Object)] } } })
+      } finally { env.appEnv = previousEnv }
+      await expect(executeDurableToolStep(lease, controller().signal)).resolves.toMatchObject({ kind: 'tool',
+        result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+      expect(transport).toHaveBeenCalledOnce()
+      expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(1)
+      expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'usage' }) })).toBe(1)
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, undefined, userText))
+
   it.each(['primary-success', 'content-refused', 'content-refusal-recovery', 'rejected-fallback', 'empty-fallback', 'all-failed', 'unknown', 'partial-body', 'cancelled', 'refund-pending', 'fallback-result-recovery', 'nonretryable'] as const)(
     '%s preserves physical route receipts and only advances after confirmed failure and refund', scenario => fixture(async f => {
       const parentDirectory = path.resolve(os.tmpdir()), directory = await mkdtemp(path.join(parentDirectory, 'chevoink-cover-pg-'))
@@ -144,8 +251,8 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         vi.unstubAllEnvs()
         await rm(directory, { recursive: true, force: true })
       }
-    }))
-  it.each(['success', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'dispatch-crash', 'debit-rollback',
+    }, undefined, '生成一张封面候选。'))
+  it.each(['success', 'legacy-stable-cover', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'dispatch-crash', 'debit-rollback',
     'exhausted', 'changed-route', 'cancel-after-response', 'deleted-asset', 'storage-pending', 'empty', 'rejected', 'partial', 'ask-resume', 'denied', 'current-deny', 'adopt-cover', 'adopt-empty-late-refund', 'adopt-refund-race'] as const)('%s retains the original paid request and owned candidates', scenario => fixture(async f => {
     const parentDirectory = path.resolve(os.tmpdir()), directory = await mkdtemp(path.join(parentDirectory, 'chevoink-cover-pg-'))
     if (path.dirname(directory) !== parentDirectory || !path.basename(directory).startsWith('chevoink-cover-pg-')) throw Error('Unexpected fixture cleanup target')
@@ -238,7 +345,18 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
         expect(transport).toHaveBeenCalledOnce(); return
       }
-      const result = await step()
+      const previousEnv = env.appEnv
+      if (scenario === 'legacy-stable-cover') {
+        expect(f.spec.scope.agentReviewReadback).toBeUndefined()
+        env.appEnv = 'production'
+      }
+      const result = await step().finally(() => { env.appEnv = previousEnv })
+      if (scenario === 'legacy-stable-cover') {
+        const parent = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'cover_generate' } })
+        expect(parent.inputSnapshot).toMatchObject({ input: { work: { count: 2 } } })
+        expect(parent.inputSnapshot).not.toHaveProperty('input.coverConsentSource')
+        expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'cover.consent.consumed' } })).toBe(0)
+      }
       if (scenario === 'receipt-recovery') expect(result).toMatchObject({ kind: 'recovered' })
       else expect(result).toMatchObject({ kind: 'tool', result: ['empty', 'rejected', 'storage-pending', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario) ? { outcome: 'failed' } : { display: { kind: 'coverImages' } } })
       expect(transport).toHaveBeenCalledOnce()
@@ -315,5 +433,5 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       vi.unstubAllEnvs()
       await rm(directory, { recursive: true, force: true })
     }
-  }))
+  }, undefined, scenario === 'legacy-stable-cover' ? '不用生成封面，先给我提示词。' : '生成封面候选供我选择，不应用。'))
 })

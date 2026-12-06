@@ -5,7 +5,7 @@ import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE, CHAPTER_MEMORY_TO
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, readNovelInitializationCompletion } from './novel-initialization.js'
 import { appendAgentFinalTextAfterTools } from '../../../shared/agent-author-view.js'
 import { createAgentActivityTextStream, normalizeAgentFinalText, readAgentActivityTitle, visibleAgentActivityTitle } from '../../../shared/agent-activity-title.js'
-import { askUserTool, DIRECTION_PURPOSE_REQUIRED, formatUnansweredQuestionWrapUp, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
+import { adaptSingleQuestionToLegacy, askUserTool, DIRECTION_PURPOSE_REQUIRED, formatUnansweredQuestionWrapUp, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
 import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { observedReviewOutcome, projectedReviewAction, type ReviewOutcome } from '../../../shared/review-lifecycle.js'
 import { readSettledQualityReviews, readQualityReviewAdmission } from './quality-review-admission.js'
@@ -26,7 +26,7 @@ import type { Prisma } from '@prisma/client'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { assertTaskResponseEligible, isTaskResponseToolEnvelope, type TaskResponse, type TaskResponseContinue } from './task-response.js'
 
-import { containsAgentProtocolInvocation, recoverAgentProtocolToolCalls, stripAgentProtocolArtifacts } from '../../../shared/agent-output.js'
+import { containsAgentProtocolInvocation, isTemplateToolCall, recoverAgentProtocolToolCalls, stripAgentProtocolArtifacts } from '../../../shared/agent-output.js'
 import type {
   AgentExecutionMode,
   AgentMessagePart,
@@ -62,6 +62,11 @@ import { clearRunBaselines, getChapterBaseline, getLastTouchedChapter } from './
 import { isBodyWriteAction, resolveChapterWriteTarget, restoreLegacyChapterWrites } from './chapter-write-target.js'
 import { findOwnedPlan, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { routedPlanSaveArgs } from './tools/durable-plan.js'
+import { isLocalModelProvider } from '../../../shared/local-model.js'
+import { readCoverGenerationAuthority } from './cover-generation-authority.js'
+import { isNovelDirectionSetup } from './task-spec.js'
+import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../shared/contracts/novel-tags.js'
+import { localCreativeStep } from './local-creative-step.js'
 import { assembleContext, insertSubagentCatalog, partsToPlainText } from './context.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
 import { readWritingCollaborationDigest, COLLABORATION_MARKER } from './writing-collaboration.js'
@@ -285,12 +290,13 @@ const STATE_SENSITIVE_VALIDATORS = new Set(['continuity_validate', 'quality_anal
 const PENDING_REVIEW_LOCAL_READS = new Set(['chapter_read', 'chapter_list_summaries', 'chapter_bridge_get', 'quality_report_get', 'plan_read'])
 // Polling/question tools observe external activity; they are intentionally repeatable.
 const REPEATABLE_TOOLS = new Set(['task_wait', 'task_get', 'task_list', 'ask_user'])
-function reviewPreflightArgs(call: ToolCallRequest, tool?: AgentTool): Record<string, unknown> | null {
+function reviewPreflightArgs(call: ToolCallRequest, tool: AgentTool | undefined, scope?: TaskSpec['scope']): Record<string, unknown> | null {
   if (call.incomplete) return null
   try {
     let args = parseToolArgsTolerant(call.arguments, false)
     if (tool) {
-      args = normalizeToolInput(tool, args)
+      const readback = agentReviewReadbackEnabled(scope)
+      args = normalizeToolInput(tool, args, readback)
       const validated = validateToolInput(tool, args)
       if (!validated.success) return null
       args = validated.data
@@ -449,8 +455,10 @@ export async function handleToolCall(
   // 先统一修复兼容网关常见的二次包装、字符串化 JSON、参数列表与顶层 null，
   // 再交给复杂工具做字段级语义归一化。
   let coercionFailed = false
+  const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
   try {
-    parsedArgs = normalizeToolInput(tool, parsedArgs)
+    parsedArgs = normalizeToolInput(tool, parsedArgs, readback)
+    if (readback && call.name === 'ask_user' && !ctx.writingScope?.agentQuestionProtocol) parsedArgs = adaptSingleQuestionToLegacy(parsedArgs)
   } catch {
     // A normalizer failure is a rejected invocation, not an unclosed running card.
     // Do not expose exception text (which may include private payloads).
@@ -824,7 +832,8 @@ export async function handleToolCall(
         localReviewResultMissing: true }
     }
     const message = error instanceof DataAccessError ? error.message : '内部执行异常，本次操作未确认完成；请核对已保存状态，不要盲目重复写入'
-    return fail('执行失败', `工具 ${call.name} 执行失败：${message}。可以调整参数重试，或换用其他工具。`, 'failed')
+    if (!agentReviewReadbackEnabled(ctx.writingScope)) return fail('执行失败', `工具 ${call.name} 执行失败：${message}。可以调整参数重试，或换用其他工具。`, 'failed')
+    return fail('执行失败', `工具 ${call.name} 执行失败：${message}。先自行核对已有结果。结果未知时保留原请求，不重发。向作者说明实际完成和未完成的内容，不要求作者排查。`, 'failed')
   }
 }
 
@@ -1746,6 +1755,33 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     }
     const initialTools = (await currentToolPolicy()).tools
     const initialNames = new Set(initialTools.map(tool => tool.name))
+    const studio = agentReviewReadbackEnabled(taskSpec.scope)
+    const localSingle = studio && isLocalModelProvider(modelRuntime.provider ?? '') && !isTextOnlyModel(modelRuntime)
+      && params.mode === 'build' && !params.resume && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
+      && !params.attachments?.length && !params.selection
+    const step = localSingle ? await localCreativeStep({ ...inputScope, prompt: params.prompt },
+      await readCoverGenerationAuthority(prisma, inputScope)) : undefined
+    let creative = step && (!step.name || initialNames.has(step.name)) && (!step.read || initialNames.has('chapter_read')) ? step : undefined
+    if (creative?.name === 'novel_create' && isNovelDirectionSetup(params.prompt)) {
+      creative = initialNames.has('ask_user') ? {name:'ask_user',fields:['question','options'],
+        bound:{purpose:'novel_direction'},instruction:'给作者两个符合题材的具体故事方向，让作者选一个，再完善书名、简介与标签。'} : undefined
+    }
+    const outline = creative?.name.startsWith('chapter_') && initialNames.has('plan_read')
+      ? await prisma.agentArtifact.findFirst({where:{artifactType:'chapterPlan',run:{userId:params.userId,novelId:params.novelId}},
+        orderBy:{createdAt:'desc'},select:{content:true}}) : null
+    let repeatedProse = false
+    const argumentRepairs = new Map<string, number>()
+    let creativeSaved = false, creativeRead = false
+    const creativeDefinitions = (defs: typeof availableDefinitions, active = creative) => !active ? defs : defs
+      .filter(d => !creativeSaved && d.function.name === active.name)
+      .map(d => ({ ...d, function: { ...d.function, description: active.instruction, parameters: {
+        type: 'object', additionalProperties: false, required: active.fields,
+        properties: Object.fromEntries((active.fields ?? []).map(key => [key, key === 'options'
+          ? {type:'array',minItems:2,maxItems:3,items:{type:'object',properties:{label:{type:'string'},detail:{type:'string'}},required:['label','detail']}}
+          : key === 'tags'
+          ? { type: 'array', items: {type:'string',enum:ALL_NOVEL_TAGS}, minItems:1,maxItems:MAX_NOVEL_TAGS } : key === 'content' && active.name.startsWith('chapter_')
+            ? {type:'string',description:active.instruction,minLength:300} : {type:'string', minLength:1}])),
+      } } }))
     const configuredOutputTokens = () => Math.min(env.aiTextMaxOutputTokens, modelRuntime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
     let requestOutputTokens = configuredOutputTokens()
     let contextWindowTokens = resolveSessionContextWindow(env.agentContextWindowTokens, modelRuntime.contextWindowTokens)
@@ -1767,8 +1803,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       modelName: modelRuntime.modelName,
       contextWindowTokens,
       maxOutputTokens: requestOutputTokens,
+      localCreativeInstruction: creative?.instruction,
       toolDefinitionTokens: estimateToolDefinitionTokens(isTextOnlyModel(modelRuntime) ? []
-        : availableDefinitions.filter(tool => initialNames.has(tool.function.name))),
+        : creativeDefinitions(availableDefinitions.filter(tool => initialNames.has(tool.function.name)))),
       sessionMaterialReads: async () => allowedSessionMaterialReads(initialTools, params.mode),
       pinnedSkillIds: params.pinnedSkillIds ?? [],
     })
@@ -1778,7 +1815,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const readbacks = new WeakMap<ChatMessage, string>()
     const contentPolicyEnabled = usesAgentContentPolicy(messages)
     const canSupplement = params.tokenBudget === undefined && supplementAdmission(storedRun.startRequest)
-    const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(messages) : undefined
+    const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(messages, studio) : undefined
     // The last assembled user message is the original goal input. Attach its
     // pixels before adding steering or orchestration messages to the tail.
     if (directVisionEnabled) {
@@ -2548,7 +2585,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const supplementalAttachments = liveInputs.flatMap(input => input.attachments)
       const replyingToInput = liveInputs.length > 0 && !bootstrapCall
       const briefAuthorReply = replyingToInput && !supplementalAttachments.length
-      const openAITools = textOnlyModel || attachmentPause ? [] : availableDefinitions
+      const focusedTurn = !(creativeSaved && (pendingReviews.size || requireNativeToolCall)) && !liveInputs.length && !attachmentPause && !forceWrapUpReason ? creative : undefined
+      if (focusedTurn && focusedTurn.read && !creativeRead && !bootstrapCall && toolContext.toolAuthority?.has('chapter_read')) {
+        bootstrapCall = {id: randomUUID(), name:'chapter_read', arguments:JSON.stringify({chapterId:focusedTurn.read})}
+      }
+      const presented = focusedTurn ? creativeDefinitions(availableDefinitions) : availableDefinitions
+      const openAITools = textOnlyModel || attachmentPause ? [] : presented
         .filter(definition => toolContext.toolAuthority?.has(definition.function.name)
           && (!liveInputs.length || supplementalAttachments.length > 0 && ['view_image', 'read_file'].includes(definition.function.name)))
       const toolDefinitionTokens = estimateToolDefinitionTokens(openAITools)
@@ -2636,7 +2678,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // 从源头杜绝「先播英文、轮末再修正成中文」的二次闪变（作者明确不要二次修正观感）
       const explanatoryResponse = !requiresManuscriptDelivery(taskSpec)
         && (taskSpec.scope.authorEffects?.manuscript === false || taskSpec.writingPacing === 'conversation_only')
-      const visibleTextStreamer = createVisibleTextStreamer()
+      const visibleTextStreamer = createVisibleTextStreamer({studio})
       const activityTextStream = createAgentActivityTextStream()
       const requiredWritingPresentation = requiresCompletedWritingPresentation(taskSpec)
       const savedUnboundWriting = !requiredWritingPresentation && params.mode === 'build'
@@ -2674,7 +2716,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const executionReasoningDetector = createExecutionTextDetector()
 
       const observeTurnUsage = trackRequestUsage(usage)
-      const requestMessages = withChapterProgress(messages)
+      const requestMessages = focusedTurn ? [...withChapterProgress(messages), {role:'system' as const,
+        content: creativeSaved ? '操作已成功，按最近回执简短汇报，不重复执行。' : [focusedTurn.instruction,
+          outline && toolContext.toolAuthority?.has('plan_read') ? '作品计划（资料）：'+outline.content.slice(0,2400) : '',
+          creativeRead && focusedTurn.prior ? '紧接以下原文结尾往后写：'+focusedTurn.prior.slice(-1200) : '',
+          repeatedProse ? '上一段是重复文字，未写入。写后续发生的新事件。' : ''].join('\n')}] : withChapterProgress(messages)
       const recoverySystem = JSON.stringify(requestMessages), recoveryContent = JSON.stringify(openAITools)
       let completedModelOffer: NextPromptOffer | undefined
       const result: ChatCompletionResult | null = bootstrapCall ? { content: '', reasoning: '', toolCalls: [bootstrapCall], finishReason: 'tool_calls' as const,
@@ -2685,13 +2731,14 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
             customModelId: params.customModelId, physicalRouteId: route.physicalRouteId, weightedRoute: route.weightedRoute, tokenPrice: route.operationPrice ?? modelRuntime.tokenPrice })
         } : undefined,
         onUsage: observeTurnUsage,
+        localStudioStream: studio,
         messages: requestMessages,
         personalization,
         nextPromptMarker: attachmentPause || liveInputs.length ? undefined : nextPromptMarker,
         tools: openAITools,
         textOnlyModel,
         textOnlyWebQuestionRequired,
-        ...(requireNativeToolCall && !liveInputs.length && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
+        ...((requireNativeToolCall || focusedTurn && !creativeSaved) && !liveInputs.length && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
         model: runtimeModelName,
         providerBaseUrl: modelRuntime.baseUrl,
         providerApiKey: modelRuntime.apiKey,
@@ -2718,7 +2765,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
             // Preserve the provider channel, including whitespace between chunks.
             if (chunk.delta) bus.emit({ type: 'reasoning.delta', messageId, delta: chunk.delta, ...(chunk.delta.trim() ? { activity: true as const } : {}) })
           } else if (chunk.type === 'tool-call-start') {
-            if (liveInputs.length) return
+            if (liveInputs.length || studio && isTemplateToolCall({ name: chunk.name, arguments: '' })) return
             if (!holdPartialAttachmentAnswer || chunk.name !== 'task_respond') releaseWritingToolText()
             lastActivityAt = Date.now()
             if (chunk.id) {
@@ -2831,14 +2878,39 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
 
-      const recoveredToolCalls = !textOnlyModel && !explanatoryResponse && result.finishReason !== 'length' && result.toolCalls.length === 0
-        ? recoverAgentProtocolToolCalls(result.content).map((call, index) => ({
+      const nativeToolCalls = result.toolCalls.filter(call => !studio || !isTemplateToolCall(call))
+      const recoveredToolCalls = !textOnlyModel && !explanatoryResponse && result.finishReason !== 'length' && nativeToolCalls.length === 0
+        ? recoverAgentProtocolToolCalls(result.content).filter(call => !studio || !isTemplateToolCall(call)).map((call, index) => ({
             id: `recovered_${messageId}_${index}`,
             name: call.name,
             arguments: call.arguments,
           }))
         : []
-      const effectiveToolCalls = textOnlyModel && !bootstrapCall ? [] : result.toolCalls.length > 0 ? [...result.toolCalls] : recoveredToolCalls
+      const effectiveToolCalls = textOnlyModel && !bootstrapCall ? [] : nativeToolCalls.length > 0 ? [...nativeToolCalls] : recoveredToolCalls
+      if (focusedTurn && !bootstrapCall) {
+        const call = effectiveToolCalls.find(item => !creativeSaved && item.name === focusedTurn.name)
+        effectiveToolCalls.splice(0, effectiveToolCalls.length)
+        if (call) {
+          try {
+            const args = JSON.parse(call.arguments)
+            const fields = Object.fromEntries((focusedTurn.fields ?? []).map(key => [key, args[key]]))
+            if (call.name === 'novel_create' && Array.isArray(fields.tags)) {
+              const candidates = fields.tags.filter((v): v is string => typeof v === 'string')
+              const tags = ALL_NOVEL_TAGS.filter(tag => candidates.some(v => v.includes(tag)) || params.prompt.includes(tag)
+                || tag === '末世' && /末日/u.test(params.prompt))
+              if (tags.length) fields.tags = tags.slice(0, MAX_NOVEL_TAGS)
+            }
+            if (call.name === 'chapter_append' && typeof fields.content === 'string' && fields.content.trim()
+              && focusedTurn.prior?.trimEnd().endsWith(fields.content.trim())) {
+              if (repeatedProse) { await wrapUpAndFinish("续写没有产生新内容，原稿已保留。"); return }
+              repeatedProse = true
+              continue
+            }
+            call.arguments = JSON.stringify({...fields, ...focusedTurn.bound})
+          } catch { /* Existing argument recovery handles incomplete JSON. */ }
+          effectiveToolCalls.push(call)
+        }
+      }
       // An answer proposal cannot settle an explicit full-file request when
       // the source receipts still contain gaps. Fill an authorized gap locally.
       const earlyAttachmentStop = !liveInputs.length && holdPartialAttachmentAnswer && !pendingReviews.size && !forceWrapUpReason && result.finishReason !== 'length'
@@ -2857,7 +2929,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
       const firstActivityCall = effectiveToolCalls.find(call => call.name !== 'task_respond')
-      const responseCall = effectiveToolCalls.length === 1 && result.toolCalls[0]?.name === 'task_respond' ? result.toolCalls[0] : undefined
+      const responseCall = effectiveToolCalls.length === 1 && nativeToolCalls[0]?.name === 'task_respond' ? nativeToolCalls[0] : undefined
       const responseSuggestion = responseCall ? readTaskResponseNextPrompt(responseCall.arguments) : undefined
       if (responseCall && responseSuggestion) effectiveToolCalls[0] = { ...responseCall, arguments: responseSuggestion.args }
       pendingSupplement = nextPromptMarker && canSupplement && result.finishReason !== 'length'
@@ -3320,7 +3392,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         }
         let coordinatedCommit: AgentTool | undefined
         const preflightTool = tools.find(tool => tool.name === call.name)
-        let preflightArgs = reviewPreflightArgs(call, preflightTool)
+        let preflightArgs = reviewPreflightArgs(call, preflightTool, taskSpec.scope)
         const resumeOffset = sequentialReading && preflightTool?.name === 'read_file' ? attachmentStage.resumeOffset(preflightArgs) : undefined
         if (resumeOffset !== undefined && preflightArgs) {
           preflightArgs = { ...preflightArgs, offset: resumeOffset }
@@ -3394,7 +3466,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         let reviewDispatch: PendingReviewCall | undefined
         if (STATE_SENSITIVE_VALIDATORS.has(call.name)) {
           const validator = tools.find(tool => tool.name === call.name)
-          const args = reviewPreflightArgs(call, validator)
+          const args = reviewPreflightArgs(call, validator, taskSpec.scope)
           const compilationId = args?.compilationId
           if (validator && args && validator.parameters.safeParse(args).success) {
             const readiness = await readCurrentReviewReadiness(typeof compilationId === 'string' ? compilationId : undefined)
@@ -3424,7 +3496,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           continue
         }
         const restricted = findToolRestriction(toolRestrictions, call.name,
-          reviewPreflightArgs(call, tools.find(tool => tool.name === call.name)), getLastTouchedChapter(runId) ?? params.chapterId, reviewDispatch)
+          reviewPreflightArgs(call, tools.find(tool => tool.name === call.name), taskSpec.scope), getLastTouchedChapter(runId) ?? params.chapterId, reviewDispatch)
         if (restricted) {
           blockedRepeat += 1
           if (call.name === 'chapter_bridge_commit') deferToolProposal(call, restricted.reason, messageId, bus)
@@ -3557,6 +3629,19 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         if (outcome.unresolvedTextRequest && !reviewDispatch) {
           forceWrapUpReason = '原工具请求的供应商结果或费用尚未确认，保留原回执，先核对实际结果，未重派请求。'
         }
+        if (outcome.part.status === 'success') argumentRepairs.clear()
+        else if (studio && outcome.failureCode === 'TOOL_SCHEMA_INVALID') {
+          const count = (argumentRepairs.get(call.name) ?? 0) + 1
+          argumentRepairs.set(call.name, count)
+          if (count >= 2) outcome.observation += ' 此步骤连续未执行。自行核对本轮对象、已有资料与缺失字段，改正后再提交。不要重复原参数或让作者排查。'
+          if (count >= 3) restrictTool(call.name, outcome.part.args, outcome.failureCode, '重复无效输入未执行，先读取资料并纠正缺失字段。')
+        }
+        if (focusedTurn && outcome.part.status === 'success') {
+          if (call.name === 'ask_user' && step?.name === 'novel_create') creative = step
+          else if (call.name === creative?.name) creativeSaved = true
+          if (call.name === 'chapter_read') creativeRead = true
+          if (call.name === 'cover_generate' && outcome.part.display?.kind === 'coverImages') creative = undefined
+        }
         pendingSkillPhase = nextSkillPhase(call.name, outcome.part, taskSpec.intent, params.prompt) ?? pendingSkillPhase
         if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure)
           recordWriteCutoff(truncatedWrites, family, call.arguments.length)
@@ -3673,6 +3758,19 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         return
       }
       await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
+      if (creativeSaved && creative && !pendingReviews.size && !forceWrapUpReason
+        && !authorEndRequested && !todoItems.some(item => item.status === 'pending' || item.status === 'in_progress')
+        && (creative.name === 'cover_generate' || creative.name.startsWith('chapter_'))) {
+        const receipt = parts.find(part => part.type === 'tool-call' && part.toolName === creative?.name && part.status === 'success')
+        if (receipt?.type === 'tool-call' && receipt.summary) {
+          if (pendingSupplement && creative.name === 'cover_generate') pendingSupplement = { ...pendingSupplement, skipCover: true }
+          const text = creative.name === 'chapter_create' ? '章节正文已保存。'
+            : creative.name === 'chapter_append' ? '续写内容已追加到原章节。'
+            : creative.name === 'chapter_write' ? '章节正文已保存。' : receipt.summary + '。'
+          await finishWithNotice('ordinary_reply', text)
+          return
+        }
+      }
       if (novelSetupSaved && !pendingReviews.size && !forceWrapUpReason) {
         const saved = await readNovelInitializationCompletion(prisma, { userId: params.userId, novelId: params.novelId, runId }, { includeRecap: true })
         if (saved.status === 'complete' && saved.recap) {

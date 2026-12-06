@@ -24,6 +24,7 @@ export function toOpenAIParameters(parameters: z.ZodType): Record<string, unknow
 const LEGACY_QUALITY_REVIEW_DESCRIPTION = 'Humanity Quality Gate 的 CHECK 步骤。用于评估整章或完整长场景的人类感质量：当作者明确要求判断「有没有 AI 味 / 像不像 AI 写的」「文风是否自然、像真人」「要不要通篇精修润色」，或在整章写完要求深度审阅、或 Story Compiler 进入 CHECK 时，都必须调用本工具，而不是自己只读正文下结论。服务端先运行确定性统计，再启动与 Writer 隔离的 Critic；每条模型意见必须逐字定位正文才能保存。严谨创作可在本任务可写范围内有界自动修订。作者只要求完整评估、不允许改正文时传 readOnly=true。复查按报告修订的局部，只用 chapter_read 回读改动处和受影响前文一次；作者明确要求再次完整评估才再跑本工具。平衡创作与大胆创作只展示报告。标题、元数据、局部错字、单句润色、纯剧情/设定/写作建议等普通问答禁止触发。不得把科幻术语、华丽文风、口语或无悬念结尾按词表误判。'
 
 const previousReadbackDescriptions: Record<string, Array<[string, string]>> = {
+  scene_task_build: [['在 story_compiler_prepare 已返回本任务的编译后保存或更新本章场景记录。未准备且本次可以直接续写小节时，直接写正文，无需调用本工具。', '保存或更新本章场景记录，用于辅助写作；']],
   quality_analyze: [
     ['独立检查只生成报告且不改正文时传 readOnly=true。复查后的局部修改用 chapter_read 核对一次，仅作者要求独立检查终稿时再次调用。', '只看不改或改后只读复核传 readOnly=true。'],
     ['作者只要求完整评估、不允许改正文时传 readOnly=true。复查按报告修订的局部，只用 chapter_read 回读改动处和受影响前文一次；作者明确要求再次完整评估才再跑本工具。', '只看不改或改后只读复核传 readOnly=true。'],
@@ -55,8 +56,9 @@ export function toOpenAIToolPresentation(tool: Pick<AgentTool, 'name' | 'descrip
   if (tool.name === 'quality_analyze' && !chapterReviewWorkflowEnabled({ scope })) {
     tool = { ...tool, description: LEGACY_QUALITY_REVIEW_DESCRIPTION }
   }
+  const readback = agentReviewReadbackEnabled(scope)
   const previousDescriptions = previousReadbackDescriptions[tool.name]
-  if (previousDescriptions && !agentReviewReadbackEnabled(scope)) {
+  if (previousDescriptions && !readback) {
     const description = previousDescriptions.reduce((current, [updated, previous]) => current.replace(updated, previous), tool.description)
     tool = { ...tool, description }
   }
@@ -65,23 +67,31 @@ export function toOpenAIToolPresentation(tool: Pick<AgentTool, 'name' | 'descrip
   // Chat defaults to non-strict; Responses may normalize an omitted strict
   // flag and make optional fields required. Keep our existing omission-based
   // input contract explicit across compatible API gateways.
-  const base = baseParameters ?? toOpenAIParameters(tool.parameters)
+  const supplied = baseParameters ?? toOpenAIParameters(tool.parameters)
+  const base = !readback && ['chapter_create', 'chapter_write', 'chapter_append'].includes(tool.name)
+    ? withoutChapterHeadingOption(supplied) : supplied
   const parameters = !sequential && (tool.name === 'chapter_write' || tool.name === 'chapter_append')
     ? previousChapterBody(tool.name, base) : base
   if (tool.name === 'ask_user' && !scope?.agentQuestionProtocol) {
-    const legacy = toOpenAIParameters(legacyAskUserParameters)
-    const properties = legacy.properties as Record<string, Record<string, unknown>>
-    const single = { ...legacy, properties: { ...properties, options: { ...properties.options, maxItems: QUESTION_OPTION_LIMIT,
-      description: '提供 2–3 个文字选项，首项为推荐。界面另提供自定义回答。' } } }
-    return { strict: false, ...toolPresentation({
-      ...tool,
-      description: '仅在确实需要作者决定时提问。一次发一道题，使用 question 和 options，提供 2–3 个文字选项。收到回答后继续处理原任务。',
-    }, single, scope) }
+    return { strict: false, ...singleQuestionPresentation(tool, scope, readback ? 4 : QUESTION_OPTION_LIMIT) }
   }
-  return { strict: false, ...toolPresentation(tool, parameters, scope) }
+  const questionLimit = readback ? 4 : QUESTION_OPTION_LIMIT
+  if (readback && tool.name === 'ask_user') tool = { ...tool, description: tool.description.replace('每题提供 2–3 个', '每题提供 2–4 个') }
+  return { strict: false, ...toolPresentation(tool, parameters, scope, questionLimit) }
 }
 
-function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, parameters: Record<string, unknown>, scope?: TaskSpec['scope']): { description: string; parameters: Record<string, unknown> } {
+function singleQuestionPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, scope: TaskSpec['scope'] | undefined, maxItems: number) {
+  const legacy = toOpenAIParameters(legacyAskUserParameters)
+  const properties = legacy.properties as Record<string, Record<string, unknown>>
+  const optionRange = '2–' + maxItems
+  const single = { ...legacy, properties: { ...properties, options: { ...properties.options, maxItems,
+    description: '提供 ' + optionRange + ' 个文字选项，首项为推荐。界面另提供自定义回答。' } } }
+  return toolPresentation({ ...tool,
+    description: '仅在确实需要作者决定时提问。一次发一道题，使用 question 和 options，提供 ' + optionRange + ' 个文字选项。收到回答后继续处理原任务。',
+  }, single, scope, maxItems)
+}
+
+function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, parameters: Record<string, unknown>, scope?: TaskSpec['scope'], questionLimit = QUESTION_OPTION_LIMIT): { description: string; parameters: Record<string, unknown> } {
   if (tool.name === 'novel_import' && tool.parameters === novelImportArguments) {
     return { description: tool.description, parameters: structuredClone(importModelParameters) }
   }
@@ -110,8 +120,10 @@ function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parame
       const question = properties.questions.items as { properties?: Record<string, Record<string, unknown>> } | undefined
       const currentOptions = properties.options?.items as { properties?: Record<string, unknown> } | undefined
       const presented = currentOptions?.properties?.coverAssetId && question?.properties?.options ? { ...properties,
-        options: { ...properties.options, maxItems: QUESTION_OPTION_LIMIT }, questions: { ...properties.questions,
-          items: { ...question, properties: { ...question.properties, options: { ...question.properties.options, maxItems: QUESTION_OPTION_LIMIT } } } },
+        options: { ...properties.options, maxItems: questionLimit,
+          ...(questionLimit !== QUESTION_OPTION_LIMIT && typeof properties.options.description === 'string'
+            ? { description: properties.options.description.replace('2–3', '2–4') } : {}) }, questions: { ...properties.questions,
+          items: { ...question, properties: { ...question.properties, options: { ...question.properties.options, maxItems: questionLimit } } } },
       } : properties
       return { description: tool.description, parameters: { ...parameters, properties: presented,
         required: required.filter(field => field !== 'question' && field !== 'options'),
@@ -127,15 +139,29 @@ function withPreBatchWriteSchemas(schemas: Record<string, unknown>[]) {
     Object.entries(schema.properties as Record<string, unknown>).filter(([key]) => key !== 'writeBatchId' && key !== 'writeBatchFinal')) }))]
 }
 
+function withoutChapterHeadingOption(schema: Record<string, unknown>): Record<string, unknown> {
+  const fields = schema.properties as Record<string, unknown> | undefined
+  if (!fields || !('preserveChapterHeading' in fields)) return schema
+  const { preserveChapterHeading: _preserveChapterHeading, ...properties } = fields
+  return { ...schema, properties }
+}
+
+function chapterWriteSchemaHistory(schemas: Record<string, unknown>[], readback: boolean) {
+  const previous = withPreBatchWriteSchemas(schemas.map(withoutChapterHeadingOption))
+  return readback ? [...schemas, ...previous] : previous
+}
+
 /** Exact alternatives for immutable legacy or server-frozen presentations.
  * Callers must supply scope from the verified original task, never model input. */
 export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, scope: TaskSpec['scope']): Record<string, unknown>[] {
+  const readback = agentReviewReadbackEnabled(scope)
   const hasChapterPosition = tool.name === 'chapter_write' || tool.name === 'chapter_append'
   if (scope.writingCoordinationProtocol && coordinatedWriterActions.some(name => name === tool.name)) {
     const original = [toOpenAIParameters(tool.parameters), toOpenAIParameters(coordinatedWriterParameters(tool, scope))]
-    return hasChapterPosition ? withPreBatchWriteSchemas([...original, ...original.map(schema => previousChapterBody(tool.name, schema))]) : original
+    return hasChapterPosition ? chapterWriteSchemaHistory([...original, ...original.map(schema => previousChapterBody(tool.name, schema))], readback) : original
   }
-  const current = toOpenAIParameters(tool.parameters)
+  const raw = toOpenAIParameters(tool.parameters)
+  const current = tool.name === 'chapter_create' && !readback ? withoutChapterHeadingOption(raw) : raw
   if (tool.name === 'volume_create') {
     const properties = current.properties as Record<string, unknown>
     const { properties: oldFields } = toOpenAIParameters(z.object({ boundary: writingVolumeBoundarySchema })) as { properties: Record<string, unknown> }
@@ -148,7 +174,7 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
       Object.entries(current.properties as Record<string, unknown>).filter(([key]) => key !== 'title')) }] : []
     return [current, nextPromptToolParameters(tool.name, current, true), ...historical]
   }
-  if (hasChapterPosition) return withPreBatchWriteSchemas([current, previousChapterBody(tool.name, current)])
+  if (hasChapterPosition) return chapterWriteSchemaHistory([current, previousChapterBody(tool.name, current)], readback)
   if (tool.name === 'plan_save') return withPreBatchWriteSchemas([current])
   if (tool.name === 'memory_search') return [current, toOpenAIParameters(legacyMemorySearchParameters)]
   if (tool.name === 'memory_save') {
@@ -169,6 +195,7 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     const previousBatch = toOpenAIParameters(previousBatchAskUserParameters)
     const legacyProperties = legacy.properties as Record<string, unknown>
     return [current, toolPresentation(tool, current, scope).parameters, toOpenAIToolPresentation(tool, scope, current).parameters,
+      ...(readback && !scope.agentQuestionProtocol ? [singleQuestionPresentation(tool, scope, QUESTION_OPTION_LIMIT).parameters] : []),
       previousBatch, toolPresentation(tool, previousBatch, scope).parameters,
       legacy, toolPresentation(tool, legacy, scope).parameters,
       { ...legacy, properties: Object.fromEntries(Object.entries(legacyProperties).filter(([key]) => key !== 'purpose')) }]
@@ -196,7 +223,10 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     ? { ...current, properties: Object.fromEntries(Object.entries(properties).filter(([key]) => key !== 'terminalPatch')) } : null
   const oldTerminal = previousTerminal && previousPatch ? { ...previousTerminal,
     properties: Object.fromEntries(Object.entries(previousTerminal.properties).filter(([key]) => key !== 'terminalPatch')) } : null
-  return [current, toolPresentation(tool, current, scope).parameters, ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
+  const chapterCreateHistory = tool.name === 'chapter_create' && readback ? [withoutChapterHeadingOption(current),
+    toolPresentation(tool, withoutChapterHeadingOption(current), scope).parameters,
+    ...(legacy ? [withoutChapterHeadingOption(legacy)] : [])] : []
+  return [current, toolPresentation(tool, current, scope).parameters, ...chapterCreateHistory, ...(previousConfiguration ? [previousConfiguration] : []), ...(legacy ? [legacy] : []), ...(previousPrepare ? [previousPrepare] : []),
     ...(previousPatch ? [previousPatch, withoutTopLevelProofs(previousPatch), ...(oldTerminal ? [oldTerminal, withoutTopLevelProofs(oldTerminal)] : [])] : []),
     ...(previousProofSelection.length ? previousProofSelection : previousTerminal ? [previousTerminal] : []), ...(previousResearch ? [previousResearch] : [])]
 }

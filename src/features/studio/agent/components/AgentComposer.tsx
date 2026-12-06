@@ -348,15 +348,17 @@ export function AgentComposer({
   const [slashIndex, setSlashIndex] = useState(0)
   const slashListId = useId()
   const nextPromptId = useId()
+  const toolbarMenuGroup = useId()
   const [composing, setComposing] = useState(false)
   const slashSignature = useRef('')
   const dismissedSlash = useRef<string | null>(null)
   const composingRef = useRef(false)
   const slashCardRef = useRef<HTMLDivElement | null>(null)
   const slashReturnCaret = useRef<{ offset: number; preceding: string[] } | null>(null)
-  // 手机端模型二级列表改为受控视图：触屏没有 hover，靠 focus-within 显示会残留/溢出，
-  // 点击「模型」行进入模型列表、返回或选中后回到根视图；桌面端仍走 hover/focus 行为完全不变
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false)
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const [modelFlyoutRight, setModelFlyoutRight] = useState(false)
+  const desktopModelPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
   const [mobileModelSheetOpen, setMobileModelSheetOpen] = useState(false)
   const openSettingsAfterSheet = useRef(false)
   const { info: voiceNotice } = useToast()
@@ -366,6 +368,7 @@ export function AgentComposer({
   const creativeModeRef = useRef<HTMLDetailsElement | null>(null)
   const attachmentMenuRef = useRef<HTMLDetailsElement | null>(null)
   const modelMenuRef = useRef<HTMLDetailsElement | null>(null)
+  const modelCardRef = useRef<HTMLDivElement | null>(null)
   const voiceBookmark = useRef<{ scope: string; signature: string; offset: number; preceding: string[] } | null>(null)
   const [pendingVoice, setPendingVoice] = useState<{ scope: string; text: string } | null>(null)
   const voiceUndo = useRef<{ scope: string; after: string; draft: string; references: ComposerReference[] } | null>(null)
@@ -400,6 +403,54 @@ export function AgentComposer({
     for (const element of [ruler, glass, leftControls, rightControls]) observer?.observe(element)
     return () => observer?.disconnect()
   }, [centered])
+  useLayoutEffect(() => {
+    const card = modelCardRef.current
+    const anchor = modelMenuRef.current
+    if (!desktopModelPopover || !card || !anchor) return
+    card.setAttribute('popover', 'manual')
+    if (!modelMenuOpen || !anchor.open) return
+
+    const place = () => {
+      const rect = anchor.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const viewportLeft = viewport?.offsetLeft ?? 0
+      const viewportWidth = viewport?.width ?? window.innerWidth
+      const cardWidth = card.offsetWidth || 248
+      const left = Math.max(viewportLeft + 8, Math.min(rect.right - cardWidth, viewportLeft + viewportWidth - cardWidth - 8))
+      card.style.setProperty('--composer-model-left', left + 'px')
+      card.style.setProperty('--composer-model-bottom', window.innerHeight - rect.top + 8 + 'px')
+      // Keep the original left flyout unless it would leave the viewport.
+      setModelFlyoutRight(left - viewportLeft < 248)
+    }
+    card.showPopover()
+    place()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    const pane = anchor.closest('[data-work-conversation]') ?? toolbarRef.current
+    if (pane) observer?.observe(pane)
+    observer?.observe(anchor)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    window.visualViewport?.addEventListener('resize', place)
+    window.visualViewport?.addEventListener('scroll', place)
+    return () => {
+      card.hidePopover()
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      window.visualViewport?.removeEventListener('resize', place)
+      window.visualViewport?.removeEventListener('scroll', place)
+    }
+  }, [desktopModelPopover, modelMenuOpen])
+  useEffect(() => {
+    const closeOutside = (event: globalThis.MouseEvent) => {
+      if (!(event.target instanceof Node)) return
+      for (const { current } of [attachmentMenuRef, creativeModeRef, modelMenuRef]) {
+        if (current?.open && !current.contains(event.target)) current.open = false
+      }
+    }
+    document.addEventListener('click', closeOutside, true)
+    return () => document.removeEventListener('click', closeOutside, true)
+  }, [])
   const publicSearch = publicSearchDraft && sameComposerDraftScope(publicSearchDraft.scope, scope) ? publicSearchDraft : null
   const voice = useVoiceInput({
     scopeKey: scope,
@@ -1134,6 +1185,14 @@ export function AgentComposer({
 
   const compact = centered && !expanded && (!hardBreak && (blankDraft || !draftWraps)) && !attachments.length && !references.length && !pinnedSkills.length && !pinnedSubagent && !goalMode && !publicSearch && !attachError && !voiceActive && !pendingVoice && !uploading
   const composerRef = useComposerHeight<HTMLDivElement>(expanded ? 'expanded' : compact ? 'inline' : multiline ? 'multiline' : 'standard')
+  function openToolbarMenu(event: MouseEvent<HTMLElement>, disabledMenu = false) {
+    if (disabledMenu) { event.preventDefault(); return }
+    for (const { current } of [attachmentMenuRef, creativeModeRef, modelMenuRef]) {
+      if (current && current !== event.currentTarget.parentElement) current.open = false
+    }
+    setSlashToken(null)
+    setSlashSubmenu(null)
+  }
   const activeCreativeMode = CREATIVE_MODES.find(mode => mode.value === creativeFreedom)
   const CreativeModeIcon = activeCreativeMode?.icon ?? Feather
   return <div className="agent-composer-halo relative z-[80]">
@@ -1322,9 +1381,9 @@ export function AgentComposer({
             className="hidden"
             onChange={(event) => void handlePickFiles(event)}
           />
-          <details data-studio-disclosure ref={attachmentMenuRef} className="group/attach relative" data-disabled={disabled || undefined}>
+          <details data-studio-disclosure data-composer-toolbar-menu name={toolbarMenuGroup} ref={attachmentMenuRef} className="group/attach relative" data-disabled={disabled || undefined}>
             <summary
-              onClick={(event) => { if (disabled) event.preventDefault(); else { setSlashToken(null); setSlashSubmenu(null) } }}
+              onClick={event => openToolbarMenu(event, disabled)}
               className={cn('flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-muted)] group-data-[disabled=true]/attach:pointer-events-none group-data-[disabled=true]/attach:opacity-40 [&::-webkit-details-marker]:hidden',
                 disabled || modelLoading ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}
               aria-label="添加内容"
@@ -1336,9 +1395,9 @@ export function AgentComposer({
               {renderToolMenu(false)}
             </div>
           </details>
-          <details data-studio-disclosure ref={creativeModeRef} className="group/mode relative" data-disabled={disabled || undefined}>
+          <details data-studio-disclosure data-composer-toolbar-menu name={toolbarMenuGroup} ref={creativeModeRef} className="group/mode relative" data-disabled={disabled || undefined}>
             <summary
-              onClick={(event) => { if (disabled) event.preventDefault() }}
+              onClick={event => openToolbarMenu(event, disabled)}
               aria-label="创作模式"
               title={activeCreativeMode?.description}
               data-composer-mode-label={!centered ? true : undefined}
@@ -1369,10 +1428,15 @@ export function AgentComposer({
           {canUseGoalEntry ? <GoalModeChip active={goalActive} draft={goalMode} busy={sending || voiceActive || disabled} onOpen={() => onGoalOpen?.()} onCancel={() => setGoalMode(false)} /> : null}
         </div>
         <div className="ml-auto flex min-w-0 items-center gap-1">
-          <details data-studio-disclosure ref={modelMenuRef} className="group/model relative z-[120] ml-auto min-w-0" data-disabled={(disabled || modelLoading) || undefined} onToggle={(event) => { if (!(event.currentTarget as HTMLDetailsElement).open) { setMobileModelsOpen(false) } }}>
+          <details data-studio-disclosure data-composer-toolbar-menu name={toolbarMenuGroup} ref={modelMenuRef} className="group/model relative z-[120] ml-auto min-w-0" data-disabled={(disabled || modelLoading) || undefined} onToggle={event => {
+            const open = event.currentTarget.open
+            setModelMenuOpen(open)
+            if (!open) setMobileModelsOpen(false)
+          }}>
             <summary
               onClick={(event) => {
-                if (disabled || modelLoading) { event.preventDefault(); return }
+                openToolbarMenu(event, disabled || modelLoading)
+                if (event.defaultPrevented) return
                 if (window.innerWidth < 768) {
                   event.preventDefault()
                   editorRef.current?.blur()
@@ -1395,10 +1459,12 @@ export function AgentComposer({
               </>}
               <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open/model:rotate-180" />
             </summary>
-            <div className={cn('absolute bottom-full right-0 z-[140] mb-2 w-[248px] overflow-visible rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass [--model-menu-padding:0.375rem] p-[var(--model-menu-padding)] shadow-[0_18px_46px_rgba(15,23,42,0.18)] motion-safe:origin-bottom-right', mobileModelsOpen && 'mobile:invisible mobile:pointer-events-none')}>
+            <div ref={modelCardRef} data-composer-model-card data-model-flyout-right={modelFlyoutRight || undefined}
+              className="absolute bottom-full right-0 z-[140] mb-2 w-[248px] overflow-visible border-0 bg-transparent p-0 text-inherit motion-safe:origin-bottom-right">
+              <div className={cn('rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass [--model-menu-padding:0.375rem] p-[var(--model-menu-padding)] shadow-[0_18px_46px_rgba(15,23,42,0.18)]', mobileModelsOpen && 'mobile:invisible mobile:pointer-events-none')}>
               <div className="group/models relative">
                 <button type="button" onClick={() => setMobileModelsOpen(true)} className="flex h-9 w-full items-center justify-between rounded-[9px] px-2.5 text-xs hover:bg-[var(--surface-muted)]"><span className="font-medium text-[var(--text-primary)]">模型</span><span className="inline-flex max-w-36 items-center gap-1 truncate text-[var(--text-secondary)]">{activeModelLabel}<ChevronRight className="h-3 w-3" /></span></button>
-                <div className={cn('invisible absolute right-[calc(100%-1px)] z-[150] w-60 translate-x-1 rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass p-1.5 opacity-0 shadow-[0_18px_46px_rgba(15,23,42,0.2)] transition-[opacity,transform,visibility] duration-150 ease-out group-hover/models:visible group-hover/models:translate-x-0 group-hover/models:opacity-100 group-focus-within/models:visible group-focus-within/models:translate-x-0 group-focus-within/models:opacity-100 group-has-[[data-model-price-open]]/models:visible group-has-[[data-model-price-open]]/models:translate-x-0 group-has-[[data-model-price-open]]/models:opacity-100 mobile:left-0 mobile:right-0 mobile:w-auto mobile:translate-x-0 mobile:overflow-y-auto mobile:max-h-72 mobile:transition-none mobile:pointer-events-auto', centered ? 'top-[calc(-1px-var(--model-menu-padding))] max-h-[min(26rem,45dvh)] overflow-y-auto overscroll-contain mobile:top-0' : 'bottom-0', mobileModelsOpen ? 'mobile:visible mobile:opacity-100' : 'mobile:hidden')}>
+                <div data-composer-model-options className={cn('invisible absolute right-[calc(100%-1px)] z-[150] w-60 translate-x-1 rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass p-1.5 opacity-0 shadow-[0_18px_46px_rgba(15,23,42,0.2)] transition-[opacity,transform,visibility] duration-150 ease-out group-hover/models:visible group-hover/models:translate-x-0 group-hover/models:opacity-100 group-focus-within/models:visible group-focus-within/models:translate-x-0 group-focus-within/models:opacity-100 group-has-[[data-model-price-open]]/models:visible group-has-[[data-model-price-open]]/models:translate-x-0 group-has-[[data-model-price-open]]/models:opacity-100 mobile:left-0 mobile:right-0 mobile:w-auto mobile:translate-x-0 mobile:overflow-y-auto mobile:max-h-72 mobile:transition-none mobile:pointer-events-auto', centered ? 'top-[calc(-1px-var(--model-menu-padding))] max-h-[min(26rem,45dvh)] overflow-y-auto overscroll-contain mobile:top-0' : 'bottom-0', mobileModelsOpen ? 'mobile:visible mobile:opacity-100' : 'mobile:hidden')}>
                   <button type="button" onClick={(event) => { event.currentTarget.blur(); setMobileModelsOpen(false) }} className="mb-1 hidden h-8 w-full items-center gap-1.5 rounded-[8px] px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] mobile:flex" aria-label="返回模型菜单"><ChevronRight className="h-3.5 w-3.5 rotate-180" />返回</button>
                   <p className="px-2 pb-1 pt-1 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-tertiary)]">可用内置模型</p>
                   {modelOptions.filter(option => option.available).map(option => {
@@ -1434,6 +1500,7 @@ export function AgentComposer({
               >
                 <Settings2 className="h-4 w-4 text-[var(--text-tertiary)]" /> 配置自定义模型
               </button>
+              </div>
             </div>
           </details>
         <button type="button" disabled={voice.disabled} onPointerDown={captureVoiceBookmark} onClick={(event) => { if (requestStudioPhoneVerification()) return; if (event.detail === 0 || !voiceBookmark.current || voiceBookmark.current.scope !== scope) captureVoiceBookmark(); void voice.start() }} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 disabled:opacity-35 mobile:h-11 mobile:w-11" aria-label="语音输入" title="语音输入 · 本机离线转写"><Mic className="h-5 w-5" /></button>

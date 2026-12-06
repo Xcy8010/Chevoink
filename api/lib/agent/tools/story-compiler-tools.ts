@@ -1,3 +1,4 @@
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import { renderWritingPlanContext } from '../writing-plan-context.js'
 import { reviewContinuity } from '../continuity-review.js'
 import { readWritingContinuityReference, renderWritingContinuityReference } from '../writing-continuity-reference.js'
@@ -262,7 +263,7 @@ export const sceneTaskBuildTool = defineTool({
   name: 'scene_task_build',
   title: '构建场景任务',
   description:
-    '保存或更新本章场景记录，用于辅助写作；场景数量和使用顺序由Agent按原请求决定。状态字段只填变化，省略未变化字段。cost记录实际后果，不额外强加损失。最小原生参数示例：{"tasks":[{"purpose":"概述本场景作用","goal":"人物当前目标","obstacle":"本场景阻力","choice":"人物本场景选择","cost":"已设定代价或本次实际结果","turn":"本场景状态变化"}]}',
+    '在 story_compiler_prepare 已返回本任务的编译后保存或更新本章场景记录。未准备且本次可以直接续写小节时，直接写正文，无需调用本工具。场景数量和使用顺序由Agent按原请求决定。状态字段只填变化，省略未变化字段。cost记录实际后果，不额外强加损失。最小原生参数示例：{"tasks":[{"purpose":"概述本场景作用","goal":"人物当前目标","obstacle":"本场景阻力","choice":"人物本场景选择","cost":"已设定代价或本次实际结果","turn":"本场景状态变化"}]}',
   parameters: z.object({
     compilationId: z.string().min(1).optional(),
     tasks: z.array(sceneTaskInputSchema.extend({
@@ -394,7 +395,12 @@ export const sceneTaskBuildTool = defineTool({
       take: 6,
     })
     const compilation = candidates[0]
-    if (!compilation) return { outcome: 'failed' as const, failureCode: 'COMPILATION_NOT_FOUND', output: `未找到本任务指定的 compilationId，章节编号与编译编号不可混用。${await missingCompilationGuidance(db, ctx, scope)}`, summary: '未找到场景编译记录' }
+    if (!compilation) {
+      const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
+      const reason = readback ? '本任务没有可保存场景的编译。' : '未找到本任务指定的 compilationId，章节编号与编译编号不可混用。'
+      return { outcome: 'failed' as const, failureCode: 'COMPILATION_NOT_FOUND',
+        output: reason + await missingCompilationGuidance(db, ctx, scope), summary: '未找到场景编译记录' }
+    }
     const saved = await saveSceneTasksWithMilestone({ userId: ctx.userId, novelId: ctx.novelId, runId: ctx.runId, compilationId: compilation.id, tasks: args.tasks, alternatives: args.alternatives }, ctx.transaction)
     const { tasks } = saved
     return {
