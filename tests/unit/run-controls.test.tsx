@@ -35,7 +35,7 @@ it('deduplicates concurrent resume clicks and connects once', async () => {
   act(() => { first = result.current.handleContinue(); second = result.current.handleContinue() })
   expect(mocks.resume).toHaveBeenCalledTimes(1)
   await act(async () => { finish({ runId: 'resumed', eventStartSeq: 12704 }); await Promise.all([first, second]) })
-  expect(connect).toHaveBeenCalledExactlyOnceWith('resumed', 12704, undefined)
+  expect(connect).toHaveBeenCalledExactlyOnceWith('resumed', 12704, undefined, undefined)
   expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('resumed', 'a', undefined, 12704)
   expect(mocks.begin).not.toHaveBeenCalled()
 })
@@ -107,14 +107,17 @@ it('a decision confirmed after leaving the session clears its own draft without 
   expect(connect).not.toHaveBeenCalled()
 })
 
-it('one Continue restores the original task and connects directly using the current model', async () => {
-  mocks.resume.mockResolvedValue({ runId: 'run', status: 'running', eventStartSeq: 100, connectionStopToken: 'resumed-connection-owner' })
+it.each([
+  { connectionStopToken: 'resumed-connection-owner', observerIndependent: undefined },
+  { connectionStopToken: undefined, observerIndependent: true },
+])('one Continue preserves the original task and observation policy ($observerIndependent)', async observation => {
+  mocks.resume.mockResolvedValue({ runId: 'run', status: 'running', eventStartSeq: 100, ...observation })
   const selectedModelRef = { current: { modelTier: 'standard' as const, reasoningEffort: 'medium' as const } }
   const { result, connect, setActionError } = fixture(selectedModelRef)
   await act(async () => { await result.current.handleContinue() })
   expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', selectedModelRef.current)
   expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('run', 'a', undefined, 100)
-  expect(connect).toHaveBeenCalledExactlyOnceWith('run', 100, 'resumed-connection-owner')
+  expect(connect).toHaveBeenCalledExactlyOnceWith('run', 100, observation.connectionStopToken, observation.observerIndependent)
   expect(setActionError).toHaveBeenCalledExactlyOnceWith(null)
 })
 

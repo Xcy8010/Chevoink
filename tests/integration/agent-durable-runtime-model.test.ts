@@ -179,7 +179,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
           await expect(resolveDurableApproval(decision)).rejects.toMatchObject({ code: 'RUNTIME_APPROVAL_NOT_PENDING' })
           expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('原文')
           const output: string[] = []
-          const response = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, writeHead: vi.fn(),
+          const response = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, writeHead: vi.fn(), flushHeaders: vi.fn(),
             write: (chunk: string) => { output.push(chunk); return output.length !== 1 }, end: vi.fn() })
           const streaming = streamLoopRun(f.userId, f.runId, 0, response as unknown as import('express').Response)
           try {
@@ -188,6 +188,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
             // by another connection and does not depend on the stalled socket.
             const replay = await loadDurableEvents(f.userId, f.runId, 0, 2)
             expect(replay.map(event => event.seq)).toEqual([1, 2])
+            expect(response.flushHeaders).toHaveBeenCalledOnce()
             expect(output).toHaveLength(1)
             expect(response.end).not.toHaveBeenCalled()
             response.emit('drain')

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { AGENT_TOOL_GOVERNANCE } from '../../api/lib/agent/tools/governance.js'
 import { allTools, getAgentToolManifest } from '../../api/lib/agent/tools/registry.js'
+import { executionContextReadTool } from '../../api/lib/agent/tools/task-context-tools.js'
 import { agentToolResourceKey } from '../../api/lib/agent/tools/contract.js'
 import { getAgentToolPresentation, registeredAgentToolPresentationNames } from '../../shared/agent-tool-presentation.js'
 
@@ -10,7 +11,8 @@ describe('Agent 工具治理清单', () => {
     const manifest = getAgentToolManifest()
     expect(manifest).toHaveLength(allTools.length)
     expect(new Set(manifest.map(tool => tool.name)).size).toBe(allTools.length)
-    expect(new Set(registeredAgentToolPresentationNames())).toEqual(new Set(allTools.map(tool => tool.name)))
+    expect(new Set(registeredAgentToolPresentationNames())).toEqual(new Set([...allTools.map(tool => tool.name), executionContextReadTool.name]))
+    expect(getAgentToolPresentation(executionContextReadTool.name)).toEqual({ label: '查看任务记录', phase: 'read' })
     for (const [index, entry] of manifest.entries()) {
       expect(entry.permission).toEqual(allTools[index].permission)
       expect(entry.contract.author.label).toMatch(/^[\u4e00-\u9fff]+$/)

@@ -265,7 +265,7 @@ describe.skipIf(!dbAvailable)('Agent 2.0 P4 故事记忆与混合召回（需 DB
     const run = await prisma.agentRun.create({ data: { userId, novelId, sessionId: session.id, mode: 'act', action: 'workspaceAgent',
       agentType: 'writingOrchestrator', status: 'queued', engine: 'loop', manuscriptRevision } })
     const ctx: ToolContext = { userId, novelId, sessionId: session.id, runId: run.id, chapterId: null, callId: 'recover-section',
-      mode: 'build', creativeFreedom: 'balanced', qualityMode: 'balanced', signal: new AbortController().signal, emit: () => {} }
+      agentReviewReadbackEnabled: false, mode: 'build', creativeFreedom: 'balanced', qualityMode: 'balanced', signal: new AbortController().signal, emit: () => {} }
     const save = (args: Record<string, unknown>) => memorySaveTool.execute(ctx, memorySaveTool.parameters.parse(normalizeToolInput(memorySaveTool, args)))
     const title = '紫晶钥匙原卡'
     const memoryType = 'itemCard'
