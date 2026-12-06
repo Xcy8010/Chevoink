@@ -45,6 +45,7 @@ import type {
   PendingAgentQuestion,
   StoryCompilerMode,
 } from '../../../../../shared/contracts/index.js'
+import { readCreditResetCardCommand } from '../../../../../shared/credit-reset-card-command.js'
 import { fetchCustomModels, fetchReferral } from '@/features/account/credits-api'
 import { useModelCreditSummary } from '@/features/account/use-model-prices'
 import type { NovelImportModelSelection } from '../../../../../shared/contracts/novel-import.js'
@@ -1268,13 +1269,15 @@ export function AgentPanel({
       const sendingState = useAgentStore.getState()
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
+      const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
       const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
       try {
-        if (!targetRunId && !inheritMain && creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier)) throw new Error('原模型已归档，请明确重新选择后发送；输入草稿已保留。')
+        if (cardCommand) queueRetry.current = { signature: retryKey, id: clientRequestId }
+        if (!cardCommand && !targetRunId && !inheritMain && creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier)) throw new Error('原模型已归档，请明确重新选择后发送；输入草稿已保留。')
         await windowConfiguration.ready()
         if (!ensuredSessionId) {
           ensuredSessionId = await ensureSession()
@@ -1326,7 +1329,7 @@ export function AgentPanel({
           }
           const current = useAgentStore.getState()
           if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(true)
-          if ((queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
+          if (!cardCommand && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.
@@ -1353,6 +1356,10 @@ export function AgentPanel({
           }
         }
         if (!result) { useOutgoingMessages.getState().remove(outgoingId); return }
+        if (cardCommand) {
+          queueRetry.current = null
+          if (cardCommand === 'use') void refetchCredits()
+        }
         if (result.resumed) {
           useOutgoingMessages.getState().remove(outgoingId)
           const observed = useAgentStore.getState()

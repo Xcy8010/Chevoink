@@ -1,6 +1,7 @@
 import type { BillingPayment } from '../../shared/contracts/credits.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { packOrder, planOrder } from '../../shared/membership.js'
+import { changeCreditResetCardPreference, getCreditResetCardInventory, listCreditResetCardHistory, redeemCreditResetCard } from '../lib/credit-reset-cards.js'
 import { getPublicCreditPolicy } from '../lib/credit-policy.js'
 import { randomUUID } from 'node:crypto'
 
@@ -95,6 +96,40 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   } catch (error) {
     sendRouteError(res, requestId, error)
   }
+})
+
+router.get('/reset-cards', async (req, res) => {
+  const requestId = createRequestId()
+  try { res.json(buildSuccess(requestId, await getCreditResetCardInventory(requireSessionUserId(req)))) }
+  catch (error) { sendRouteError(res, requestId, error) }
+})
+
+const creditResetCardId = z.string().min(1).max(64)
+router.get('/reset-cards/history', async (req, res) => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { take, cursor } = parseBody(z.strictObject({ take: z.coerce.number().int().min(1).max(100).default(50), cursor: creditResetCardId.optional() }), req.query, '重置卡记录分页无效。')
+    res.json(buildSuccess(requestId, await listCreditResetCardHistory(userId, take, cursor)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.patch('/reset-cards/preference', async (req, res) => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { agentEnabled } = parseBody(z.strictObject({ agentEnabled: z.boolean() }), req.body, '重置卡授权设置无效。')
+    res.json(buildSuccess(requestId, await changeCreditResetCardPreference(userId, agentEnabled)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+
+router.post('/reset-cards/use', async (req, res) => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const { requestKey, expectedCardId } = parseBody(z.strictObject({ requestKey: z.uuid(), expectedCardId: creditResetCardId }), req.body, '请重新确认使用重置卡。')
+    res.json(buildSuccess(requestId, await redeemCreditResetCard(userId, requestKey, expectedCardId)))
+  } catch (error) { sendRouteError(res, requestId, error) }
 })
 
 router.get('/usage', async (req: Request, res: Response): Promise<void> => {

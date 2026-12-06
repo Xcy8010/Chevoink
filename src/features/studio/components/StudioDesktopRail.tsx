@@ -1,3 +1,4 @@
+import { ResetCardButton } from '@/features/account/ResetCards'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
@@ -193,6 +194,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
           {exhausted ? <>
             <h2>你的使用额度已用完{quota.resetLabel && <>，将于 <time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</>}</h2>
             <p className="studio-credit-note">{quota.addCredits ? '添加额度' : '升级套餐'}可获得更多创作用量，也可以使用自定义模型继续创作。</p>
+            {!!summary?.resetCards?.availableCount && <ResetCardButton wide />}
             <AccountDestinationLink href={quota.addCredits ? '/packs' : '/plan'} className="studio-credit-cta" onClick={navigateFromRail}>
               {quota.addCredits ? '添加额度' : '升级套餐'}
             </AccountDestinationLink>

@@ -28,7 +28,30 @@ export type CreditModelOption = {
   visionEnabled: boolean
 }
 
+export type CreditResetCardInventory = {
+  availableCount: number
+  nextCardId: string | null
+  nextExpiresAt: string | null
+  expiryGroups: Array<{ expiresAt: string; count: number }>
+  agentEnabled: boolean
+}
+
+export type CreditResetCardHistory = {
+  items: Array<{ cardId: string; grantedAt: string; expiresAt: string; usedAt: string | null; status: 'available' | 'expired' | 'used' }>
+  nextCursor: string | null
+}
+
+export type CreditResetCardUse = {
+  cardId: string
+  usedAt: string
+  expiresAt: string
+  plan: PlanId
+  periodStartedAt: string
+  resetsAt: string
+}
+
 export type CreditAccountSummary = {
+  resetCards?: CreditResetCardInventory
   tester?: { eligible: boolean; pauseExempt: boolean; threshold?: number; target?: number; balanceBasis: 'ledger' }
   plan: 'public_beta' | PlanId
   publicBetaEnabled: boolean

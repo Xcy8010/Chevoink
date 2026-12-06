@@ -345,6 +345,7 @@ async function toCreditSummary(
         walletExhausted: balance <= 0, spendable: availability.totalMilli > 0 },
       bonusRemaining, usedPercent: 100 - remainingPercent, resetTimeZone: 'UTC+8', globallyPaused: setting.globallyPaused,
       suspended: Boolean(account.suspendedAt) && !tester, tester: { eligible: tester, pauseExempt: tester, balanceBasis: TESTER_CREDIT_RULE.balanceBasis },
+      resetCards: await (await import('./credit-reset-cards.js')).getCreditResetCardInventory(account.userId, db, now, account.agentCreditResetCardsEnabled),
       modelPricesAsOf: now.toISOString(), models,
       archivedModelTiers: (await prisma.aiModelConfig.findMany({ where: { ownerUserId: null, archivedAt: { not: null } }, select: { tier: true } })).flatMap(row => row.tier ? [row.tier] : []),
     }

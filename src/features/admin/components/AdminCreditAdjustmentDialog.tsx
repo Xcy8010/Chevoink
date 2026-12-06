@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Gift, Minus, Replace, X } from 'lucide-react'
 import Button from '@/components/ui/Button'
-import { formatAdminCredits as formatCreditAmount } from '../admin-credit-format'
+import { formatAdminCredits as formatCreditAmount, parseAdminCreditAmount } from '../admin-credit-format'
 import { MAX_CREDIT_MILLI, type AdminCreditAdjustmentInput, type AdminCreditAdjustmentResult } from '../../../../shared/contracts/admin-credit-adjustment'
 import { adjustAdminUserBonusCredits } from '../api'
 import { useAdminDialog } from '../admin-dialog'
@@ -14,14 +14,6 @@ const modes = [
   { value: 'subtract', label: '减少 Credits', icon: Minus },
   { value: 'set', label: '覆盖余额', icon: Replace },
 ] as const
-
-/** Parse the entered decimal once into the wallet's exact integer milli unit. */
-function parseAmount(value: string): number | null {
-  if (!/^\d{1,7}(?:\.\d{1,3})?$/.test(value.trim())) return null
-  const [whole, fraction = ''] = value.trim().split('.')
-  const milli = Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))
-  return milli <= MAX_CREDIT_MILLI ? milli : null
-}
 
 export default function AdminCreditAdjustmentDialog({ user, bonusBalance, onClose, onApplied }: {
   user: { id: string; nickname: string }
@@ -35,7 +27,7 @@ export default function AdminCreditAdjustmentDialog({ user, bonusBalance, onClos
   const [prepared, setPrepared] = useState<AdminCreditAdjustmentInput | null>(null)
   const dialogRef = useAdminDialog<HTMLElement>(!prepared, onClose)
   const before = Math.round(bonusBalance * 1000)
-  const amountMilli = parseAmount(amount)
+  const amountMilli = parseAdminCreditAmount(amount)
   const after = amountMilli === null ? null : mode === 'set' ? amountMilli : before + (mode === 'add' ? amountMilli : -amountMilli)
   const invalidAmount = amount.trim() && (amountMilli === null || (mode !== 'set' && amountMilli === 0))
   const invalidBalance = after !== null && (after < 0 || after > MAX_CREDIT_MILLI)

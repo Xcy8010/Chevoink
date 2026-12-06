@@ -141,6 +141,25 @@ export function resetAdminUserCredits(userId: string, payload: { captchaId: stri
   return requestJson(`/api/admin/credits/users/${userId}/reset`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
+export function previewAdminCreditBatch(
+  selection: import('../../../shared/contracts/admin-credit-batch.js').AdminCreditBatchSelection,
+  action: import('../../../shared/contracts/admin-credit-batch.js').AdminCreditBatchAction,
+): Promise<import('../../../shared/contracts/admin-credit-batch.js').AdminCreditBatchPreview> {
+  return requestJson('/api/admin/credits/batches', { method: 'POST', body: JSON.stringify({ selection, action }) })
+}
+
+export function listPendingAdminCreditBatches(): Promise<import('../../../shared/contracts/admin-credit-batch.js').PendingAdminCreditBatch[]> {
+  return requestJson('/api/admin/credits/batches/pending')
+}
+
+export function confirmAdminCreditBatch(id: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string }): Promise<{ id: string }> {
+  return requestJson(`/api/admin/credits/batches/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function stepAdminCreditBatch(id: string): Promise<import('../../../shared/contracts/admin-credit-batch.js').AdminCreditBatchProgress> {
+  return requestJson(`/api/admin/credits/batches/${encodeURIComponent(id)}/step`, { method: 'POST' })
+}
+
 export function resetAllAdminCredits(payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string }): Promise<{ users: number; stoppedRuns: number }> {
   return requestJson('/api/admin/credits/reset-all', { method: 'POST', body: JSON.stringify(payload) })
 }

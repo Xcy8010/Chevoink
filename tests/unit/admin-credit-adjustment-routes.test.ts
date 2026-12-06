@@ -3,11 +3,15 @@ import express from 'express'
 import request from 'supertest'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { DataAccessError } from '../../api/lib/prisma.js'
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), captcha: vi.fn(), adjust: vi.fn(), changePlan: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), captcha: vi.fn(), adjust: vi.fn(), changePlan: vi.fn(), batchPreview: vi.fn(), batchConfirm: vi.fn(), batchStep: vi.fn() }))
 vi.mock('../../api/lib/admin-auth.js', async original => ({ ...await original<object>(), requireAdmin: mocks.auth }))
 vi.mock('../../api/lib/auth-captcha.js', async original => ({ ...await original<object>(), verifyAuthCaptchaChallenge: mocks.captcha }))
 vi.mock('../../api/lib/admin-credit-adjustment.js', () => ({ adjustAdminBonusCredits: mocks.adjust }))
 vi.mock('../../api/lib/admin-membership-plan.js', () => ({ changeAdminMembershipPlan: mocks.changePlan }))
+vi.mock('../../api/lib/admin-credit-batch.js', () => ({
+  previewAdminCreditBatch: mocks.batchPreview, confirmAdminCreditBatch: mocks.batchConfirm, stepAdminCreditBatch: mocks.batchStep,
+  listPendingAdminCreditBatches: vi.fn(),
+}))
 import router from '../../api/routes/admin.js'
 const app = express().use(express.json()).use('/api/admin', router)
 const payload = () => ({ mode: 'add', amountMilli: 1000, expectedBonusBalanceMilli: 0, reason: ' 客服补偿 ', requestKey: randomUUID(), captchaId: 'test-captcha', captchaAnswer: 'abcd', confirmation: 'ADJUST_CREDITS' })
@@ -51,4 +55,29 @@ it('requires a super admin, an exact plan snapshot, confirmation and captcha bef
   mocks.changePlan.mockResolvedValueOnce({ plan: 'pro149', revision: 3, subscriptionEndsAt: body.current.subscriptionEndsAt, resetsAt: null })
   expect((await request(app).post(path).send(body)).status).toBe(200)
   expect(mocks.changePlan).toHaveBeenCalledExactlyOnceWith('admin', 'sample-user', { ...body, reason: '核实后调整' }, expect.anything())
+})
+
+it('requires a reason, exact confirmation and captcha for new admin reset and grant batches', async () => {
+  const base = '/api/admin/credits/batches', id = randomUUID()
+  const selection = { kind: 'filtered', plan: 'plus', search: ' synthetic ', excludedUserIds: [] }
+  const reset = { kind: 'reset', mode: 'restart', reason: '  已核对周期  ' }
+  mocks.auth.mockResolvedValueOnce({ id: 'admin', isSuperAdmin: false })
+  expect((await request(app).post(base).send({ selection, action: reset })).status).toBe(403)
+  expect((await request(app).post(base).send({ selection, action: { ...reset, reason: '' } })).status).toBe(400)
+  const grant = { kind: 'grant', quantity: 0, expiresAt: '2099-01-01T00:00:00.000Z', reason: '待核实' }
+  expect((await request(app).post(base).send({ selection, action: grant })).status).toBe(400)
+  expect(mocks.batchPreview).not.toHaveBeenCalled()
+  mocks.batchPreview.mockResolvedValueOnce({ id, targetCount: 41 })
+  expect((await request(app).post(base).send({ selection, action: reset })).status).toBe(200)
+  expect(mocks.batchPreview).toHaveBeenCalledWith('admin', { ...selection, search: 'synthetic' }, { ...reset, reason: '已核对周期' }, expect.anything())
+  const proof = { captchaId: 'test-captcha', captchaAnswer: 'abcd', confirmation: 'APPLY_CREDITS' }
+  expect((await request(app).post(`${base}/${id}/confirm`).send({ ...proof, confirmation: 'RESET_USER' })).status).toBe(400)
+  mocks.captcha.mockImplementationOnce(() => { throw new DataAccessError(400, 'CAPTCHA_INVALID', '验证码错误') })
+  expect((await request(app).post(`${base}/${id}/confirm`).send(proof)).status).toBe(400)
+  expect(mocks.batchConfirm).not.toHaveBeenCalled()
+  expect((await request(app).post(`${base}/${id}/confirm`).send(proof)).status).toBe(200)
+  expect(mocks.batchConfirm).toHaveBeenCalledExactlyOnceWith('admin', id)
+  mocks.auth.mockResolvedValueOnce({ id: 'admin', isSuperAdmin: false })
+  expect((await request(app).post(`${base}/${id}/step`)).status).toBe(403)
+  expect(mocks.batchStep).not.toHaveBeenCalled()
 })

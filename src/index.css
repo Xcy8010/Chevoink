@@ -167,6 +167,7 @@ html.dark {
 
 /* Studio 2.0 采用中性、低反差的桌面工作区色板；只覆盖创作区，避免影响阅读与社区。 */
 body:has([data-studio-route]),
+.reset-dialog,
 .studio-workspace {
   --studio-rail-bg: #f2f2f1;
   --studio-sidebar-bg: #f7f7f6;
@@ -202,6 +203,7 @@ body:has([data-studio-route]),
 html.dark body:has(.admin-workspace),
 html.dark .admin-workspace,
 html.dark body:has([data-studio-route]),
+html.dark .reset-dialog,
 html.dark .studio-workspace {
   --studio-rail-bg: #000000;
   --studio-rail-rule: #262626;

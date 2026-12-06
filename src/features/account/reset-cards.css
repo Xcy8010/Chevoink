@@ -1,0 +1,222 @@
+.reset-white,
+.reset-ticket button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 9px 16px;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+button.reset-white {
+  background: white;
+  color: #161616;
+  border: 1px solid #dcdcdc;
+}
+button.reset-white:hover {
+  background: #f3f3f3;
+}
+.reset-wide {
+  width: 100%;
+  margin: 8px auto 4px;
+}
+.reset-section p,
+.reset-dialog p,
+.reset-row span,
+.reset-meter-label span {
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.reset-section p,
+.reset-dialog p {
+  margin: 5px 0 0;
+  line-height: 1.65;
+}
+.reset-permission,
+.reset-row,
+.reset-meter-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.reset-permission {
+  margin-bottom: 32px;
+}
+.reset-switch {
+  width: 38px;
+  height: 23px;
+  padding: 3px;
+  flex: none;
+  background: var(--border-strong);
+  border-radius: 16px;
+}
+.reset-switch:before {
+  content: '';
+  display: block;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px #0002;
+  transition: transform 0.16s;
+}
+.reset-switch[aria-checked='true'] {
+  background: #217ae4;
+}
+.reset-switch[aria-checked='true']:before {
+  transform: translateX(15px);
+}
+.reset-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 12px 0;
+  margin: 16px 0 8px;
+  border-block: 1px solid var(--border-subtle);
+}
+.reset-tabs button {
+  padding: 5px 10px;
+  color: var(--text-secondary);
+  border-radius: 10px;
+}
+.reset-tabs button[aria-pressed='true'] {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.reset-row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 14px;
+}
+.reset-row span {
+  text-align: right;
+}
+.reset-row small,
+.reset-ticket small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.reset-dialog {
+  margin: auto;
+  width: min(522px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow: auto;
+  padding: clamp(18px, 4vw, 28px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 24px;
+  border-color: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 12px 36px #0002;
+}
+.reset-dialog::backdrop {
+  background: #1116;
+  backdrop-filter: blur(2px);
+}
+.reset-dialog h2 {
+  text-wrap: balance;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.reset-ticket {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0;
+  padding: 20px 16px;
+  background: var(--studio-composer-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+}
+.reset-ticket button {
+  margin-left: auto;
+  background: var(--text-primary);
+  color: var(--surface-elevated);
+}
+.reset-ticket svg {
+  flex: none;
+}
+.reset-dialog > .reset-white {
+  display: flex;
+  min-width: 104px;
+  margin: 26px auto 0;
+}
+.reset-meter-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.reset-digit {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+  vertical-align: -0.1em;
+  font-variant-numeric: tabular-nums;
+}
+.reset-digit span {
+  display: block;
+  line-height: 1;
+}
+.reset-track {
+  margin-top: 10px;
+  height: 7px;
+  background: var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.reset-track div {
+  height: 100%;
+  transform-origin: left;
+  background: var(--text-primary);
+  border-radius: inherit;
+}
+@media (max-width: 410px) {
+  .reset-ticket > svg {
+    display: none;
+  }
+  .reset-ticket {
+    padding: 16px 12px;
+    gap: 8px;
+  }
+  .reset-ticket button {
+    padding: 8px 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reset-switch:before {
+    transition: none;
+  }
+}
+
+.reset-ticket button {
+  flex: 0 0 104px;
+  height: 38px;
+  padding: 0;
+  border-radius: 6px;
+  transition: transform 145ms ease-out, filter 145ms ease-out;
+}
+.reset-ticket button:enabled:active {
+  transform: scale(0.965);
+  filter: brightness(0.91);
+  transition-duration: 0s;
+}
+.reset-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  animation: reset-label-appear 125ms ease-out;
+}
+@keyframes reset-label-appear {
+  from { opacity: 0.68; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reset-label { animation: none; }
+  .reset-ticket button { transition: none; }
+  .reset-ticket button:enabled:active { transform: none; }
+}

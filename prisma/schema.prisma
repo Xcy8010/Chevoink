@@ -443,6 +443,7 @@ model User {
   aiUsageLogs                AiUsageLog[]
   creditAccount              CreditAccount?
   creditLedgerEntries        CreditLedgerEntry[]
+  creditResetCards           CreditResetCard[]
   referralCode               ReferralCode?
   sentReferralRedemptions    ReferralRedemption[]    @relation("ReferralInviter")
   receivedReferralRedemption ReferralRedemption?     @relation("ReferralInvitee")
@@ -1292,6 +1293,7 @@ enum BillingPaymentStatus {
 }
 
 model CreditAccount {
+  agentCreditResetCardsEnabled Boolean @default(false) @map("agent_credit_reset_cards_enabled")
   membershipRevision  Int @default(0) @map("membership_revision")
   packBalanceMilli    Int @default(0) @map("pack_balance_milli")
   membershipPlan      MembershipPlan @default(free) @map("membership_plan")
@@ -1320,6 +1322,29 @@ model CreditAccount {
   @@index([suspendedAt])
   @@index([membershipPlan, subscriptionEndsAt])
   @@map("credit_accounts")
+}
+
+model CreditResetCard {
+  id               String          @id @default(cuid()) @db.VarChar(64)
+  userId           String          @map("user_id") @db.VarChar(64)
+  grantKey         String          @map("grant_key") @db.VarChar(160)
+  grantIndex       Int             @map("grant_index")
+  grantedByAdminId String          @map("granted_by_admin_id") @db.VarChar(64)
+  grantedAt        DateTime        @default(now()) @map("granted_at")
+  expiresAt        DateTime        @map("expires_at")
+  usedAt           DateTime?       @map("used_at")
+  useKey           String?         @map("use_key") @db.VarChar(160)
+  usedPlan         MembershipPlan? @map("used_plan")
+  usedResetsAt     DateTime?       @map("used_resets_at")
+  usedWindowId     String?         @map("used_window_id") @db.VarChar(64)
+  previousWindowId String?         @map("previous_window_id") @db.VarChar(64)
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade, map: "credit_reset_cards_owner_fkey")
+
+  @@unique([userId, grantKey, grantIndex], map: "credit_reset_cards_grant_key")
+  @@unique([userId, useKey], map: "credit_reset_cards_use_key")
+  @@index([userId, usedAt, expiresAt, grantedAt, id], map: "credit_reset_cards_available_idx")
+  @@index([userId, grantedAt, id], map: "credit_reset_cards_history_idx")
+  @@map("credit_reset_cards")
 }
 
 /// Separate free and paid cycles preserve usage across membership changes.

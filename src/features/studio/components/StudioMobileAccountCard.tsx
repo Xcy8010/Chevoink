@@ -1,3 +1,4 @@
+import { ResetCardButton } from '@/features/account/ResetCards'
 import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, ChevronRight, Gift, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -71,6 +72,7 @@ export default function StudioMobileAccountCard({ onManageUsage }: { onManageUsa
         <div className="h-full w-full rounded-full bg-emerald-500 origin-left transition-transform duration-500 ease-out motion-reduce:transition-none" style={{ transform: `scaleX(${quota.fraction})`, backgroundColor: creditMeterColor(quota.fraction, 1) }} />
       </div> : null}
       {quota.resetLabel && <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]"><time dateTime={quota.resetsAt ?? undefined}>{quota.resetLabel}</time> 重置</p>}
+      {summary?.formalMembership?.walletExhausted && !!summary.resetCards?.availableCount && <ResetCardButton wide />}
       <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-tertiary)]">
         <span>{reward === undefined ? null : '额度 ' + formatCreditAmount(reward) + ' Credits'}</span>
         {onManageUsage ? <button type="button" onClick={onManageUsage} className="-mr-1 inline-flex min-h-[36px] shrink-0 items-center px-1 font-medium text-[var(--text-secondary)]">管理用量</button>

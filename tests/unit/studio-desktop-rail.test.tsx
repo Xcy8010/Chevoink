@@ -293,3 +293,19 @@ it.each(['work', 'ide'])('keeps the unread indication from public and personal i
     expect(more.hasAttribute('aria-description')).toBe(false)
   } finally { cleanup(); restoreDialog() }
 })
+
+it.each([
+  [100, 0, 1, false],
+  [0, 1, 1, false],
+  [0, 0, 0, false],
+  [0, 0, 1, true],
+] as const)('offers the reset shortcut for %s%% and %s Credits with %s cards: %s', async (remainingPercent, extraRemaining, availableCount, visible) => {
+  Object.assign(credits.data!, {
+    plan: 'free', publicBetaEnabled: false, resetCards: { availableCount },
+    formalMembership: { remainingPercent, extraRemaining, walletExhausted: !remainingPercent && !extraRemaining },
+  })
+  const { usage } = fixture()
+  await userEvent.setup().click(usage)
+  const meter = within(screen.getByRole('region', { name: '额度概览' }))
+  expect(Boolean(meter.queryByRole('button', { name: '使用重置卡' }))).toBe(visible)
+})

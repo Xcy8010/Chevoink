@@ -1,0 +1,58 @@
+.credit-actions-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  white-space: nowrap;
+}
+.credit-actions-trigger[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.credit-actions-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 100;
+  width: min(205px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 6px;
+  text-align: left;
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 10px 36px #0003;
+}
+.credit-actions-panel strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 7px 10px 10px;
+  margin-bottom: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.credit-actions-panel > button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.credit-actions-trigger:is(:hover, [aria-expanded='true']),
+.credit-actions-panel > button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+}

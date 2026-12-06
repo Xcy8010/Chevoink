@@ -12,8 +12,9 @@ export const accountCreditsTool = defineTool({
   parameters: z.object({}).strict(), permission, readOnly: true,
   async execute(ctx) {
     ctx.signal.throwIfAborted()
-    const { models: _models, ...account } = await getCreditSummary(ctx.userId, ctx.transaction ?? prisma)
-    return { output: JSON.stringify(account), summary: '已读取当前账户额度' }
+    const { models: _models, resetCards, ...account } = await getCreditSummary(ctx.userId, ctx.transaction ?? prisma)
+    const cardCounts = resetCards && { availableCount: resetCards.availableCount, expiryGroups: resetCards.expiryGroups, agentEnabled: resetCards.agentEnabled }
+    return { output: JSON.stringify({ ...account, ...(cardCounts ? { resetCards: cardCounts } : {}) }), summary: '已读取当前账户额度' }
   },
 })
 export const accountCreditHistoryTool = defineTool({

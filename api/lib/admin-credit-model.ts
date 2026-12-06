@@ -1,5 +1,5 @@
 import type { PlanId } from '../../shared/membership.js'
-import { activePlan, isFormalMembership, resetMembershipWindow, type MembershipResetMode } from './membership-wallet.js'
+import { activePlan, isFormalMembership, resetMembershipWindow, restartMembershipWindow, type MembershipResetMode } from './membership-wallet.js'
 import { notifyCreditResetCommitted } from './live-configuration.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
@@ -24,6 +24,7 @@ import { getActiveRun, getActiveRunUserIds, stopAgentRun, stopActiveRunsByUser, 
 import { env } from '../config/env.js'
 import { DataAccessError, prisma } from './prisma.js'
 import { getPagedAdminCreditAccounts } from './admin-credit-accounts.js'
+import { assertAdminCreditMutationActor, type AssertAdminCreditTarget } from './admin-credit-adjustment.js'
 import { adminModelKind, captureAdminModelVersion } from './model-lifecycle.js'
 import { adminModelChangeDetail } from './admin-model-audit.js'
 import type { AdminModelKind } from '../../shared/contracts/admin-model-lifecycle.js'
@@ -63,7 +64,10 @@ async function stopCreditRuns(userIds?: string[], capturedIds?: string[], exempt
     }
   } finally {
     // Preserve the existing local abort behavior, including non-loop engines.
-    if (exemptTesters) {
+    if (exemptTesters && capturedIds) {
+      for (const run of runs) if (!await isEffectiveTester(prisma, run.userId)) stoppedLocal += Number(stopAgentRun(run.id))
+    }
+    else if (exemptTesters) {
       for (const userId of new Set(userIds ?? getActiveRunUserIds())) if (!await isEffectiveTester(prisma, userId)) stoppedLocal += stopActiveRunsByUser(userId)
     }
     else if (capturedIds) for (const runId of capturedIds) stoppedLocal += Number(stopAgentRun(runId))
@@ -73,13 +77,17 @@ async function stopCreditRuns(userIds?: string[], capturedIds?: string[], exempt
   return Math.max(localIds.size, stoppedLocal) + stoppedRemote
 }
 
-async function notifyCreditReset(tx: Prisma.TransactionClient, accounts: { userId: string }[], mode?: MembershipResetMode) {
+type AdminMembershipResetMode = MembershipResetMode | 'restart'
+
+async function notifyCreditReset(tx: Prisma.TransactionClient, accounts: { userId: string }[], mode?: AdminMembershipResetMode) {
   const message = mode
     ? {
         title: '套餐额度已重置',
-        body: mode === 'limited' ? '管理员已恢复你的周额度。下次实际扣用套餐额度时开始新的七天周期。' : '管理员已恢复你的套餐额度，原重置时间保持不变。',
+        body: mode === 'restart' ? '你的套餐额度已恢复，新周期已从重置时开始。'
+          : mode === 'limited' ? '你的周额度已恢复。下次使用套餐额度时开始新的七天周期。'
+            : '你的本期套餐额度已恢复，原重置时间保持不变。',
       }
-    : { title: '每日额度已重置', body: '管理员已重置你的每日额度，当前周期已使用的每日额度已清零。' }
+    : { title: '每日额度已重置', body: '你的本期每日已用额度已清零。' }
   if (accounts.length) await tx.userNotification.createMany({ data: accounts.map(({ userId }) => ({
     userId, ...message,
   })) })
@@ -94,18 +102,21 @@ async function updateCreditSuspension(tx: Prisma.TransactionClient, paused: bool
   if (changed.length) await tx.userNotification.createMany({ data: changed.map(({ userId }) => ({
     userId,
     title: paused ? '账户额度已暂停' : '账户额度已恢复',
-    body: paused ? '管理员已暂停你的账户额度。' : '管理员已恢复你的账户额度。',
+    body: paused ? '你的账户额度暂时无法使用。' : '你的账户额度已恢复使用。',
   })) })
 }
 
 async function executeCreditReset(adminId: string, requestKey: string, scope: string[] | 'all',
-  work: (tx: Prisma.TransactionClient) => Promise<number>, mode: MembershipResetMode = 'regular'): Promise<{ users: number; stoppedRuns: number }> {
+  work: (tx: Prisma.TransactionClient) => Promise<number>, mode: AdminMembershipResetMode = 'regular',
+  authority?: { assertTarget?: AssertAdminCreditTarget }): Promise<{ users: number; stoppedRuns: number }> {
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey)) throw new DataAccessError(400, 'CREDIT_RESET_KEY_INVALID', '重置请求编号无效。')
   const id = createHash('sha256').update(JSON.stringify(['credit-reset', adminId, requestKey])).digest('hex')
   const requestHash = createHash('sha256').update(JSON.stringify(mode === 'regular' ? scope : { scope, mode })).digest('hex')
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const result = await prisma.$transaction(async tx => {
+        if (authority) await assertAdminCreditMutationActor(tx, adminId)
+        await authority?.assertTarget?.(tx)
         const receipt = await tx.adminAuditLog.findUnique({ where: { id } })
         if (receipt) {
           const detail = receipt.detail as Prisma.JsonObject
@@ -177,26 +188,38 @@ export async function getAdminCreditsManagement(search?: string, paging: { page?
     : getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)
 }
 
-export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID(), mode: MembershipResetMode = 'regular'): Promise<{ stoppedRuns: number }> {
+export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID(), mode: AdminMembershipResetMode = 'regular'): Promise<{ stoppedRuns: number }> {
   const result = await resetAdminUsersCredits([userId], adminId, requestKey, mode)
   return { stoppedRuns: result.stoppedRuns }
 }
 
-export async function resetAdminUsersCredits(userIds: string[], adminId: string, requestKey: string = randomUUID(), mode: MembershipResetMode = 'regular'): Promise<{ users: number; stoppedRuns: number }> {
+export async function resetAdminUsersCredits(userIds: string[], adminId: string, requestKey: string = randomUUID(), mode: AdminMembershipResetMode = 'regular',
+  batch?: { formal: boolean; assertTarget: AssertAdminCreditTarget }): Promise<{ users: number; stoppedRuns: number }> {
   const normalized = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))].sort()
   if (normalized.length > 200) throw new DataAccessError(400, 'VALIDATION_ERROR', '一次最多重置200位用户。')
   if (normalized.length === 0) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择至少一个用户。')
-  await Promise.all(normalized.map((userId) => ensureCreditAccount(userId)))
+  const authority = batch || mode === 'restart' ? { assertTarget: batch?.assertTarget } : undefined
+  if (!authority) await Promise.all(normalized.map(userId => ensureCreditAccount(userId)))
   const result = await executeCreditReset(adminId, requestKey, normalized, async (tx) => {
+    if (authority) for (const userId of normalized) await ensureCreditAccount(userId, new Date(), tx)
     const setting = await lockCreditPolicy(tx)
     const now = new Date()
-    if (isFormalMembership(setting.formalMembershipAt, now)) {
+    const formal = isFormalMembership(setting.formalMembershipAt, now)
+    if (batch && formal !== batch.formal) throw new DataAccessError(409, 'CREDIT_RESTART_UNAVAILABLE', '额度规则已变化，请重新确认。')
+    if (formal) {
       const accounts = await tx.creditAccount.findMany({ where: { userId: { in: normalized } } })
       if (mode === 'limited' && accounts.some(account => activePlan(account, now) === 'free')) {
         throw new DataAccessError(409, 'CREDIT_RESET_WEEKLY_REQUIRED', 'Limited reset 仅适用于有周额度的付费套餐。')
       }
       for (const account of accounts) {
-        const previous = await resetMembershipWindow(tx, account, now, mode)
+        let previous
+        if (mode === 'restart') {
+          const restarted = await restartMembershipWindow(tx, account, now)
+          if (!restarted) throw new DataAccessError(409, 'CREDIT_RESTART_UNAVAILABLE', '该账户暂时无法开启新周期。')
+          previous = restarted.previous
+        } else {
+          previous = await resetMembershipWindow(tx, account, now, mode)
+        }
         if (previous && previous.usedMilli > 0) await tx.creditLedgerEntry.create({ data: {
           id: randomUUID(), userId: account.userId, deltaMilli: previous.usedMilli, dailyDeltaMilli: previous.usedMilli,
           kind: 'admin_reset', sourceType: mode === 'limited' ? 'admin_reset_limited' : 'admin_reset', referenceId: adminId,
@@ -207,6 +230,7 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
       await notifyCreditReset(tx, accounts, mode)
       return accounts.length
     }
+    if (mode === 'restart') throw new DataAccessError(409, 'CREDIT_RESTART_UNAVAILABLE', '当前额度按每日规则重置。')
     if (mode === 'limited') throw new DataAccessError(409, 'CREDIT_RESET_WEEKLY_REQUIRED', 'Limited reset 仅适用于有周额度的付费套餐。')
     const window = getCreditWindow(now, setting.resetHourUtc8)
     const accounts = await tx.creditAccount.findMany({ where: { userId: { in: normalized } }, select: { userId: true, dailyUsedMilli: true } })
@@ -221,13 +245,33 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
     }
     await notifyCreditReset(tx, accounts)
     return accounts.length
-  }, mode)
+  }, mode, authority)
   return result
 }
 
-export async function setAdminUsersSuspended(userIds: string[], paused: boolean): Promise<{ users: number; paused: boolean; stoppedRuns: number }> {
+export async function setAdminUsersSuspended(userIds: string[], paused: boolean, receiptKey?: { adminId: string; id: string; assertTarget: AssertAdminCreditTarget }): Promise<{ users: number; paused: boolean; stoppedRuns: number }> {
   const normalized = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))].slice(0, 200)
   if (normalized.length === 0) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择至少一个用户。')
+  if (receiptKey) {
+    // Capture the pre-mutation runs. Replaying the same operation must never stop
+    // work started after its suspension change already committed.
+    const { adminId, id } = receiptKey
+    const receipt = await creditTransaction(async tx => {
+      await assertAdminCreditMutationActor(tx, adminId)
+      await receiptKey.assertTarget(tx)
+      const existing = await tx.adminAuditLog.findUnique({ where: { id } })
+      if (existing) return z.object({ users: z.number(), runIds: z.array(z.string()) }).parse(existing.detail)
+      for (const userId of normalized) await ensureCreditAccount(userId, new Date(), tx)
+      const runs = paused ? await tx.agentRun.findMany({ where: { userId: { in: normalized },
+        status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { id: true } }) : []
+      await updateCreditSuspension(tx, paused, normalized)
+      const detail = { users: normalized.length, runIds: runs.map(run => run.id) }
+      await tx.adminAuditLog.create({ data: { id, adminId, action: paused ? 'credits.pause_user' : 'credits.resume_user',
+        targetType: 'user', targetId: normalized[0], detail } })
+      return detail
+    })
+    return { users: receipt.users, paused, stoppedRuns: paused ? await stopCreditRuns(undefined, receipt.runIds, true) : 0 }
+  }
   await Promise.all(normalized.map((userId) => ensureCreditAccount(userId)))
   const users = await creditTransaction(async tx => {
     await updateCreditSuspension(tx, paused, normalized)

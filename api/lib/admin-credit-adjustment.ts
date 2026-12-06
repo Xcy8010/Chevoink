@@ -8,22 +8,34 @@ import { DataAccessError } from './prisma.js'
 export async function notifyBonusCreditChange(tx: Prisma.TransactionClient, userId: string, deltaMilli: number, balance: number, source: 'administrator' | 'creator_return') {
   if (!deltaMilli) return
   const format = (milli: number) => (milli / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
-  const action = source === 'creator_return' ? '你已领取回归活动的' : deltaMilli > 0 ? '管理员已发放' : '管理员已扣减'
+  const amount = format(Math.abs(deltaMilli))
+  const change = deltaMilli > 0 ? `你收到 ${amount} 奖励 Credits。` : `你的奖励 Credits 减少了 ${amount}。`
   await tx.userNotification.create({ data: {
     userId, title: deltaMilli > 0 ? '你收到了奖励额度' : '奖励额度已调整',
-    body: `${action} ${format(Math.abs(deltaMilli))} 奖励额度。操作完成时的奖励额度余额为 ${format(balance)}。`,
+    body: source === 'creator_return' ? `你已领取回归活动的 ${amount} 奖励额度。操作完成时的奖励额度余额为 ${format(balance)}。`
+      : `${change}调整后，你的奖励 Credits 余额为 ${format(balance)}。`,
   } })
 }
 
+export type AssertAdminCreditTarget = (tx: Prisma.TransactionClient) => Promise<void>
+
+export async function assertAdminCreditMutationActor(tx: Prisma.TransactionClient, adminId: string) {
+  const actor = await tx.user.findUnique({ where: { id: adminId }, select: { role: true, isSuperAdmin: true, bannedAt: true } })
+  if (!actor || actor.role !== 'admin' || !actor.isSuperAdmin || actor.bannedAt) {
+    throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '该操作仅限超级管理员。')
+  }
+}
+
 /** Reward adjustment shares invitation rewards' balance, never the daily counter. */
-export async function adjustAdminBonusCredits(adminId: string, userId: string, input: AdminCreditAdjustmentInput, ip: string | null = null): Promise<AdminCreditAdjustmentResult> {
+export async function adjustAdminBonusCredits(adminId: string, userId: string, input: AdminCreditAdjustmentInput, ip: string | null = null,
+  assertTarget?: AssertAdminCreditTarget): Promise<AdminCreditAdjustmentResult> {
   const id = createHash('sha256').update(JSON.stringify(['credit-adjustment', adminId, input.requestKey])).digest('hex')
   const requestHash = createHash('sha256').update(JSON.stringify([userId, input.mode, input.amountMilli, input.expectedBonusBalanceMilli, input.reason])).digest('hex')
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await creditTransaction(async tx => {
-        const actor = await tx.user.findUnique({ where: { id: adminId }, select: { role: true, isSuperAdmin: true, bannedAt: true } })
-        if (!actor || actor.role !== 'admin' || !actor.isSuperAdmin || actor.bannedAt) throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '该操作仅限超级管理员。')
+        await assertAdminCreditMutationActor(tx, adminId)
+        await assertTarget?.(tx)
         const receipt = await tx.adminAuditLog.findUnique({ where: { id } })
         if (receipt) {
           const detail = receipt.detail as Prisma.JsonObject

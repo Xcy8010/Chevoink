@@ -16,6 +16,8 @@ import { createRateCard, transitionRateCard, listRateCards, rateCardEvidenceSche
 import { itemizedTokenPriceSchema } from '../lib/billing/token-price.js'
 import { z } from 'zod'
 import { adminCreditAdjustmentSchema } from '../../shared/contracts/admin-credit-adjustment.js'
+import { adminCreditBatchConfirmation, adminCreditBatchPreviewSchema } from '../../shared/contracts/admin-credit-batch.js'
+import { confirmAdminCreditBatch, listPendingAdminCreditBatches, previewAdminCreditBatch, stepAdminCreditBatch } from '../lib/admin-credit-batch.js'
 import { adjustAdminBonusCredits } from '../lib/admin-credit-adjustment.js'
 import { adminMembershipPlanChangeSchema } from '../../shared/contracts/admin-membership-plan.js'
 import { changeAdminMembershipPlan } from '../lib/admin-membership-plan.js'
@@ -1136,6 +1138,57 @@ router.get('/credits', async (req: Request, res: Response): Promise<void> => {
     await requireAdmin(req)
     const query = parseBody(z.object({ search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(), page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20) }), req.query, '分页或搜索条件不正确。')
     res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(query.search, { page: query.page, pageSize: query.pageSize, plan: query.plan })))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.get('/credits/batches/pending', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const admin = await requireAdmin(req)
+    requireSuperAdmin(admin)
+    res.status(200).json(buildSuccess(requestId, await listPendingAdminCreditBatches(admin.id)))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.post('/credits/batches', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const admin = await requireAdmin(req)
+    requireSuperAdmin(admin)
+    const body = parseBody(adminCreditBatchPreviewSchema, req.body, '请选择用户并填写完整的操作信息。')
+    const preview = await previewAdminCreditBatch(admin.id, body.selection, body.action, getRequestIp(req))
+    res.status(200).json(buildSuccess(requestId, preview))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.post('/credits/batches/:id/confirm', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const admin = await requireAdmin(req)
+    requireSuperAdmin(admin)
+    const id = parseBody(z.string().uuid(), req.params.id, '操作编号无效。')
+    const body = parseBody(adminDangerActionSchema.extend({ confirmation: z.literal(adminCreditBatchConfirmation) }).strict(), req.body, '请完成人机验证并输入确认词。')
+    verifyAuthCaptchaChallenge(body.captchaId.trim(), body.captchaAnswer.trim())
+    await confirmAdminCreditBatch(admin.id, id)
+    res.status(200).json(buildSuccess(requestId, { id }))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.post('/credits/batches/:id/step', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const admin = await requireAdmin(req)
+    requireSuperAdmin(admin)
+    const id = parseBody(z.string().uuid(), req.params.id, '操作编号无效。')
+    res.status(200).json(buildSuccess(requestId, await stepAdminCreditBatch(admin.id, id)))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }

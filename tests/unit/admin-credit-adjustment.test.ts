@@ -25,7 +25,7 @@ it('credits the invitation reward bucket with an atomic matching ledger and dura
   expect(await adjustAdminBonusCredits('admin', 'user', payload)).toMatchObject({ previousBonusBalanceMilli: 5000, bonusBalanceMilli: 6250, deltaMilli: 1250 })
   expect(mocks.creditAccount.update).toHaveBeenCalledWith({ where: { userId: 'user' }, data: { bonusBalanceMilli: 6250 } })
   expect(mocks.userNotification.create).toHaveBeenCalledWith({ data: {
-    userId: 'user', title: '你收到了奖励额度', body: '管理员已发放 1.25 奖励额度。操作完成时的奖励额度余额为 6.25。',
+    userId: 'user', title: '你收到了奖励额度', body: '你收到 1.25 奖励 Credits。调整后，你的奖励 Credits 余额为 6.25。',
   } })
   expect(mocks.creditLedgerEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ deltaMilli: 1250, bonusDeltaMilli: 1250, dailyDeltaMilli: 0, kind: 'admin_adjustment', sourceType: 'admin_bonus_adjustment' }) })
   expect(mocks.adminAuditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ adminId: 'admin', action: 'credits.adjust_bonus', detail: expect.objectContaining({ reason: '客服补偿', ...payload, bonusBalanceMilli: 6250 }) }) })

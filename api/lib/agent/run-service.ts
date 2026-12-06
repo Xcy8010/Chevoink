@@ -455,6 +455,12 @@ export async function startLoopRunLocked(
 ): Promise<StartAgentLoopRunResponse> {
   await assertGovernanceAllowed(userId, 'agent')
   input = persistedStartSchema.parse(JSON.parse(JSON.stringify(input)))
+  if (options.humanOrigin === 'http' && !options.goal && !options.queuedRequest && !options.completedQuestion
+    && !options.schedule && options.concurrencyScope !== 'orchestration') {
+    const { tryRunCreditResetCardCommand } = await import('./credit-reset-card-command.js')
+    const command = await tryRunCreditResetCardCommand(userId, input, 'author')
+    if (command) return command
+  }
   if (!input.chapterId?.trim() && input.selection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
   if (!options.goal && !options.completedQuestion && !options.schedule) {

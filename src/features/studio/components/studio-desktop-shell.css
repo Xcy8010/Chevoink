@@ -113,7 +113,7 @@ html[data-desktop-frame="studio"] .desktop-caption {
 .studio-credit-details { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--credit-divider); }
 .studio-credit-details > div { display: flex; min-height: 31px; align-items: center; justify-content: space-between; gap: 10px; }
 .studio-credit-details dd { margin: 0; font-variant-numeric: tabular-nums; }
-.studio-credit-card .studio-credit-cta { display:flex; justify-content:center; align-items:center; margin:10px 0 5px; padding:5px 9px; border:1px solid var(--border-strong); border-radius:999px; font-weight:550; }
+.studio-credit-card :is(.studio-credit-cta, .reset-wide) { font-size:inherit; line-height:inherit; display:flex; justify-content:center; align-items:center; margin:10px 0 5px; padding:5px 9px; border:1px solid var(--border-strong); border-radius:999px; font-weight:550; }
 .studio-credit-cta:hover { background: var(--surface-hover, var(--surface-muted)); }
 .studio-card-action { display: block; width: calc(100% + 12px); margin: 3px -6px 0; padding: 7px 6px; border-radius: 8px; text-align: left; }
 .studio-rail-card :is(a, button) svg { flex: none; width: 15px; height: 15px; stroke-width: 1.65; }

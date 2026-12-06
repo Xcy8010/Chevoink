@@ -374,6 +374,9 @@ export async function runDueAgentSchedules(now = new Date()) {
     let candidate: boolean | undefined
     try {
       if (await recoverRecordedScheduleTrigger(schedule, now)) continue
+      const { tryRunCreditResetCardCommand } = await import('./credit-reset-card-command.js')
+      if (await tryRunCreditResetCardCommand(schedule.userId, { sessionId: schedule.sessionId, novelId: schedule.novelId,
+        mode: 'build', prompt: schedule.prompt }, { id: schedule.id, scheduledAt: schedule.nextRunAt, lockedAt: now })) continue
       candidate = await hasAgentDeviceRuntimeCapability(schedule.userId, prisma)
         || await hasAgentCloudObserverLifetimeCapability(schedule.userId, prisma)
       const tier = schedule.modelConfigId

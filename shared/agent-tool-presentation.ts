@@ -1,3 +1,5 @@
+import { creditResetCardCommandTool } from './credit-reset-card-command.js'
+
 /** Author activity vocabulary. No model output or tool arguments choose a label.
  * This read-only catalog never grants a capability or certifies an effect. */
 export type AgentAuthorPhase = 'read' | 'plan' | 'write' | 'revise' | 'review' | 'save' | 'other'
@@ -67,7 +69,13 @@ for (const [phase, label, names] of groups) {
 }
 const fallback = Object.freeze({ label: '推进创作', phase: 'other' as const })
 export const hasAgentToolPresentation = (name: string): boolean => catalog.has(name)
-export const getAgentToolPresentation = (name: string): AgentToolPresentation => catalog.get(name) ?? fallback
+const serverCommandPresentations = new Map<string, AgentToolPresentation>([
+  [creditResetCardCommandTool.query, { phase: 'read', label: '查询重置卡' }],
+  [creditResetCardCommandTool.history, { phase: 'read', label: '查询重置卡使用记录' }],
+  [creditResetCardCommandTool.use, { phase: 'other', label: '使用重置卡' }],
+])
+
+export const getAgentToolPresentation = (name: string): AgentToolPresentation => catalog.get(name) ?? serverCommandPresentations.get(name) ?? fallback
 export const registeredAgentToolPresentationNames = (): string[] => [...catalog.keys()]
 
 export function sameAgentToolStage(left: AgentToolPresentation, right: AgentToolPresentation): boolean {

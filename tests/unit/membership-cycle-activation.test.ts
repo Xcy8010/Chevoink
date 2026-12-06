@@ -27,7 +27,7 @@ let refunds: Set<string>
 beforeEach(() => {
   account = {
     userId, membershipPlan: 'plus', subscriptionStartedAt: date(5), subscriptionEndsAt: new Date('2027-01-05T20:00:00+08:00'),
-    dailyAllowanceMilli: 0, dailyUsedMilli: 0, bonusBalanceMilli: 120_000, packBalanceMilli: 3_000,
+    dailyAllowanceMilli: 0, dailyUsedMilli: 0, bonusBalanceMilli: 120_000, packBalanceMilli: 3_000, agentCreditResetCardsEnabled: false,
   } as CreditAccount
   windows = []
   ledger = []
@@ -36,12 +36,14 @@ beforeEach(() => {
     $queryRaw: async () => [],
     user: { findFirst: async () => null },
     creditAccount: { upsert: async () => account, update: async () => account },
+    creditResetCard: { findFirst: async () => null, groupBy: async () => [] },
     membershipWindow: {
-      findFirst: async ({ where }: { where: { startedAt: { gte?: Date; lte?: Date }; OR: [{ cycleStartedAt: null }, { endsAt: { gt: Date } }] } }) => {
+      findFirst: async ({ where }: { where: { startedAt?: { gte?: Date }; AND?: [{ OR: [{ startedAt: { lte: Date } }] }]; OR: [{ cycleStartedAt: null }, { endsAt: { gt: Date } }] } }) => {
         const at = where.OR[1].endsAt.gt
+        const visibleAt = where.AND?.[0].OR[0].startedAt.lte
         return [...windows].reverse().find(row => !row.closedAt && (!row.cycleStartedAt || row.endsAt > at)
-          && (!where.startedAt.gte || row.startedAt >= where.startedAt.gte)
-          && (!where.startedAt.lte || row.startedAt <= where.startedAt.lte)) ?? null
+          && (!where.startedAt?.gte || row.startedAt >= where.startedAt.gte)
+          && (!visibleAt || row.startedAt <= visibleAt || Boolean(row.cycleStartedAt && row.cycleStartedAt <= visibleAt))) ?? null
       },
       findFirstOrThrow: async ({ where }: { where: { id: string } }) => windows.find(row => row.id === where.id)!,
       create: async ({ data }: { data: MembershipWindow }) => {

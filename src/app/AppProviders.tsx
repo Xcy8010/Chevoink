@@ -1,3 +1,4 @@
+import { ResetCardHost } from '@/features/account/ResetCards'
 import { useDeviceAgentExecution } from '@/features/studio/agent/useDeviceAgentExecution'
 import { PropsWithChildren, useEffect, useLayoutEffect } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -240,6 +241,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
       <ToastProvider>
         <QueryClientProvider key={generation} client={queryClient}>
           {children}
+          <ResetCardHost />
         </QueryClientProvider>
         <UpdateBanner />
       </ToastProvider>

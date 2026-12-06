@@ -5,6 +5,24 @@ import type { AdminCreditsManagementPayload } from '../../shared/contracts/index
 import { creditTransaction, lockCreditPolicy } from './credit-policy.js'
 import { getCreditWindow } from './credits.js'
 
+export function adminCreditEffectiveTerm(now: Date) {
+  const timestamp = Prisma.sql`${now.toISOString()}::timestamp`
+  const activeTerm = Prisma.sql`a.subscription_ends_at > ${timestamp} AND (a.subscription_started_at IS NULL OR a.subscription_started_at <= ${timestamp})`
+  const pendingTerm = Prisma.sql`a.subscription_ends_at <= ${timestamp} AND a.pending_subscription_ends_at > ${timestamp}`
+  const activePlan = Prisma.sql`CASE WHEN ${activeTerm} THEN a.membership_plan
+    WHEN ${pendingTerm} THEN a.pending_membership_plan ELSE 'free'::"MembershipPlan" END`
+  return { timestamp, activeTerm, pendingTerm, activePlan }
+}
+
+export function adminCreditAccountFilters(search?: string, plan?: PlanId) {
+  const keyword = search?.trim()
+  const pattern = `%${keyword ?? ''}%`
+  return [
+    ...(keyword ? [Prisma.sql`(id ILIKE ${pattern} OR nickname ILIKE ${pattern} OR email ILIKE ${pattern} OR phone ILIKE ${pattern})`] : []),
+    ...(plan ? [Prisma.sql`membership_plan = ${plan}::"MembershipPlan"`] : []),
+  ]
+}
+
 type AccountRow = { id: string; nickname: string; avatarUrl: string | null; dailyAllowanceMilli: number; dailyUsedMilli: number; bonusBalanceMilli: number; packBalanceMilli: number; resetsAt: Date | null; suspended: boolean; membershipPlan: PlanId; membershipRevision: number; subscriptionEndsAt: Date | null; createdAt: Date }
 type Totals = { users: bigint; dailyAllowance: bigint; dailyUsed: bigint; bonusBalance: bigint; exhaustedUsers: bigint }
 
@@ -16,11 +34,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
     const now = new Date()
     const window = getCreditWindow(now, setting.resetHourUtc8)
     const formal = isFormalMembership(setting.formalMembershipAt, now)
-    const timestamp = Prisma.sql`${now.toISOString()}::timestamp`
-    const activeTerm = Prisma.sql`a.subscription_ends_at > ${timestamp} AND (a.subscription_started_at IS NULL OR a.subscription_started_at <= ${timestamp})`
-    const pendingTerm = Prisma.sql`a.subscription_ends_at <= ${timestamp} AND a.pending_subscription_ends_at > ${timestamp}`
-    const activePlan = Prisma.sql`CASE WHEN ${activeTerm} THEN a.membership_plan
-      WHEN ${pendingTerm} THEN a.pending_membership_plan ELSE 'free'::"MembershipPlan" END`
+    const { timestamp, activeTerm, pendingTerm, activePlan } = adminCreditEffectiveTerm(now)
     const activeStart = Prisma.sql`CASE WHEN ${activeTerm} THEN a.subscription_started_at WHEN ${pendingTerm} THEN a.subscription_ends_at END`
     const activeEnd = Prisma.sql`CASE WHEN ${activeTerm} THEN a.subscription_ends_at WHEN ${pendingTerm} THEN a.pending_subscription_ends_at END`
     const expired = Prisma.sql`(a.user_id IS NULL OR (${setting.publicBetaEnabled} AND a.period_ends_at <= ${timestamp}))`
@@ -49,12 +63,7 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
         CASE WHEN a.user_id IS NULL THEN ${setting.globallyPaused} ELSE a.suspended_at IS NOT NULL END AS suspended
       FROM users u LEFT JOIN credit_accounts a ON a.user_id = u.id ${currentWindow}
     )`
-    const keyword = search?.trim()
-    const pattern = `%${keyword ?? ''}%`
-    const filters = [
-      ...(keyword ? [Prisma.sql`(id ILIKE ${pattern} OR nickname ILIKE ${pattern} OR email ILIKE ${pattern} OR phone ILIKE ${pattern})`] : []),
-      ...(plan ? [Prisma.sql`membership_plan = ${plan}::"MembershipPlan"`] : []),
-    ]
+    const filters = adminCreditAccountFilters(search, plan)
     const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}` : Prisma.empty
     const [totals] = await tx.$queryRaw<Totals[]>(Prisma.sql`${projection}
       SELECT count(*)::bigint AS users, COALESCE(sum(allowance),0)::bigint AS "dailyAllowance",

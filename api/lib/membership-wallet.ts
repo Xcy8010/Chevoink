@@ -88,7 +88,10 @@ export async function readMembershipWindow(tx: Prisma.TransactionClient, account
     // Windows are created only at admission. A concurrent winner can have a
     // later timestamp than this request's frozen clock when its transaction retries.
     userId: account.userId, plan, closedAt: null,
-    startedAt: { ...(!open ? { lte: now } : {}), ...(plan === 'free' || !startedAt ? {} : { gte: startedAt }) },
+    ...(plan === 'free' || !startedAt ? {} : { startedAt: { gte: startedAt } }),
+    // A restarted window's ordering key can be one millisecond ahead when
+    // the previous window already used the exact current timestamp.
+    ...(!open ? { AND: [{ OR: [{ startedAt: { lte: now } }, { cycleStartedAt: { lte: now } }] }] } : {}),
     OR: [{ cycleStartedAt: null }, { endsAt: { gt: now } }],
   }
   const current = await tx.membershipWindow.findFirst({ where, orderBy: { startedAt: 'desc' } })
@@ -126,6 +129,23 @@ export async function resetMembershipWindow(
     } })
   }
   return window
+}
+
+/** Restart the live plan's allowance; any outstanding usage and refunds still address the old ID. */
+export async function restartMembershipWindow(
+  tx: Prisma.TransactionClient, account: CreditAccount, now: Date, previous?: MembershipWindow | null,
+) {
+  const plan = activePlan(account, now)
+  if (plan === 'free' && account.freeDailyWithheld) return null
+  if (previous === undefined) previous = await readMembershipWindow(tx, account, now)
+  await tx.creditAccount.update({ where: { userId: account.userId }, data: { membershipRevision: { increment: 1 } } })
+  if (previous) await tx.membershipWindow.update({ where: { id: previous.id }, data: { closedAt: now } })
+  // The historical tuple is unique, including when two resets arrive in one millisecond.
+  const latest = await tx.membershipWindow.findFirst({ where: { userId: account.userId, plan }, orderBy: { startedAt: 'desc' }, select: { startedAt: true } })
+  const startedAt = new Date(Math.max(now.getTime(), (latest?.startedAt.getTime() ?? -1) + 1))
+  const window = await tx.membershipWindow.create({ data: { userId: account.userId, plan, startedAt, cycleStartedAt: now,
+    endsAt: membershipWindowEndsAt(now, plan), allowanceMilli: membershipAllowanceMilli[plan] } })
+  return { previous, window }
 }
 
 /** The fixed-price debit keeps spending fenced, but a usable result is what starts the cycle. */

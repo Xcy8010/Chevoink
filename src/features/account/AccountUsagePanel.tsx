@@ -1,3 +1,4 @@
+import { ResetCardSection } from '@/features/account/ResetCards'
 import ActivityTrend from './ActivityTrend'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -54,6 +55,7 @@ function Balance({ account }: { account: CreditAccountSummary }) {
         </div>
       </div>
     </section>
+    {account.resetCards && <ResetCardSection cards={account.resetCards} />}
   </>
 }
 
