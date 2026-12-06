@@ -109,7 +109,6 @@ html[data-desktop-frame="studio"] .desktop-caption {
 .studio-credit-card h2 { margin:0; padding:12px 0 4px; font:inherit; line-height:1.55; font-weight:550; }
 .studio-credit-note {color:var(--text-secondary);line-height:1.45}
 .studio-credit-card .studio-credit-source {padding:11px 0 9px;color:var(--text-tertiary);font-weight:400;border-bottom:1px solid var(--credit-divider)}
-.studio-credit-details[data-exhausted="true"] > div:first-child { margin-inline:-7px; padding-inline:7px; border-radius:7px; background:var(--credit-divider) }
 .studio-credit-details { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--credit-divider); }
 .studio-credit-details > div { display: flex; min-height: 31px; align-items: center; justify-content: space-between; gap: 10px; }
 .studio-credit-details dd { margin: 0; font-variant-numeric: tabular-nums; }
