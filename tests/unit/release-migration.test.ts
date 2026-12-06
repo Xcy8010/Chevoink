@@ -161,7 +161,7 @@ function fixture() {
 describe('exact reviewed production migration', () => {
   const resetCardsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
   const agentDeviceSchema = () => resetCardsSchema()
-    .replace(/^  (?:creditResetCards|agentCreditResetCardsEnabled)\b[^\n]*\n/gm, '')
+    .replace(/^ {2}(?:creditResetCards|agentCreditResetCardsEnabled)\b[^\n]*\n/gm, '')
     .replace(/^model CreditResetCard \{\n[\s\S]*?^\}\n\n/gm, '')
 
   it('admits the exact reset card migration through API-only deployment', () => {
