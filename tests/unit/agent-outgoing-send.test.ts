@@ -1,3 +1,4 @@
+import { readCreditResetCardCommand } from '../../shared/credit-reset-card-command.js'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -21,7 +22,7 @@ function loadCallback(name: string, context: Record<string, unknown>) {
   function visit(node: ts.Node) { if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer && ts.isCallExpression(node.initializer)) callback = node.initializer.arguments[0].getText(source); ts.forEachChild(node, visit) }
   visit(source)
   const code = ts.transpileModule(`const callback = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
-  return new Function(...Object.keys(context), `${code}; return callback`)(...Object.values(context)) as (...args: unknown[]) => Promise<void> | void
+  return new Function('readCreditResetCardCommand', ...Object.keys(context), `${code}; return callback`)(readCreditResetCardCommand, ...Object.values(context)) as (...args: unknown[]) => Promise<void> | void
 }
 function sending(overrides: Record<string, unknown> = {}) {
   const context = {

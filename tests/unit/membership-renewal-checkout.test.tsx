@@ -29,9 +29,11 @@ const fixture = vi.hoisted(() => {
   }
   const tx = {
     creditAccount: {
+      findUnique: vi.fn(async () => account),
       upsert: vi.fn(async () => account),
       update: vi.fn(async ({ data }) => Object.assign(account, data)),
     },
+    creditResetCard: { findMany: vi.fn(async () => []) },
     membershipWindow: { findFirst: vi.fn<(query: Prisma.MembershipWindowFindFirstArgs) => Promise<MembershipWindow | null>>(async () => null) },
     billingPayment: { findUnique: vi.fn(async () => null), create: vi.fn() },
     creditLedgerEntry: { findUnique: vi.fn(async () => null), create: vi.fn() },
