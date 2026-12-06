@@ -99,6 +99,10 @@ const adminExperienceCandidateSchema = '47366b5ecb5d6cd6f4029b9134c8164812349b54
 const lifecycleCandidateSchema = 'da62c9651530ce93646848e7be0f0634787ef397317a1e4d321e3242ffca265f'
 const billingBaselineSchema = 'e7752d3afe61d9e6172404cf5ea93cec78087dab274743804f3a90fd2b01d774'
 const billingCandidateSchema = 'f981e01401a19d5a18e0c28556a12cb2fb0b35eefe6a9be2975980da2ddf5afa'
+const resetCardsMigrationName = '20261207090000_credit_reset_cards'
+const resetCardsMigrationChecksum = '540d1de60cec56013b55c95373844b9634e90f30525f2d02608dcf1a19097d6f'
+const resetCardsBaselineSchema = '3449137ee9baec394b15a85f57cd05f61d888c9e94d73063fe71c80a97894654'
+const resetCardsCandidateSchema = '7105ac1f429d2aa33fe5cf395330cb266df13371972c4ad57bdab06fa3c5fac1'
 const reviewed = new Map([[migrationName, migrationChecksum], [fetchMigrationName, fetchMigrationChecksum],
   [webToolBillingMigrationName, webToolBillingMigrationChecksum], [adminModelLifecycleMigrationName, adminModelLifecycleMigrationChecksum]])
 reviewed.set(adminExperiencePlan, createHash('sha256').update(JSON.stringify(adminExperienceMigrations)).digest('hex'))
@@ -124,6 +128,8 @@ const oldIndex = 'quality_findings_report_id_source_signal_evidence_hash_key'
 fullHistoryPlans.add(directedEmailPlan)
 fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
+reviewed.set(resetCardsMigrationName, resetCardsMigrationChecksum)
+fullHistoryPlans.add(resetCardsMigrationName)
 fullHistoryPlans.add(nextPromptMigrationName)
 fullHistoryPlans.add(emailTemplateSettingsMigrationName)
 fullHistoryPlans.add(membershipPlan)
@@ -151,6 +157,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const resetCardsTarget = `${resetCardsMigrationName}/migration.sql`
+  if (digest(previous.replaceAll('\r\n', '\n')) === resetCardsBaselineSchema
+    && digest(next.replaceAll('\r\n', '\n')) === resetCardsCandidateSchema
+    && !oldFiles.some(([name]) => name === resetCardsTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== resetCardsTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === resetCardsTarget)?.[1] === resetCardsMigrationChecksum) return resetCardsMigrationName
   const agentDeviceTargets = new Map(agentDeviceExecutionMigrations.map(([name, hash]) => [name + '/migration.sql', hash]))
   if (digest(previous.replaceAll('\r\n', '\n')) === membershipJsapiCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === agentDeviceExecutionSchema
@@ -1587,6 +1599,29 @@ async function main() {
           throw Error('Email template settings do not match the reviewed migration')
         }
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, columns, indexes }
+      }
+      if (plan === resetCardsMigrationName) {
+        const [catalog] = await tx.$queryRawUnsafe(`SELECT
+          to_regclass('credit_reset_cards') IS NOT NULL AS "cardsExist",
+          (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = current_schema()
+            AND table_name = 'credit_reset_cards') AS "cardColumns",
+          (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = current_schema()
+            AND table_name = 'credit_accounts' AND column_name = 'agent_credit_reset_cards_enabled') AS "preferenceColumns",
+          EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+            AND table_name = 'credit_accounts' AND column_name = 'agent_credit_reset_cards_enabled'
+            AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false') AS "preferenceValid",
+          (SELECT count(*)::int FROM pg_constraint WHERE conrelid = to_regclass('credit_reset_cards') AND convalidated
+            AND conname IN ('credit_reset_cards_pkey','credit_reset_cards_owner_fkey',
+              'credit_reset_cards_grant_check','credit_reset_cards_use_check')) AS "constraints",
+          (SELECT count(*)::int FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE i.indrelid = to_regclass('credit_reset_cards') AND i.indisvalid AND i.indisready
+            AND ((c.relname IN ('credit_reset_cards_grant_key','credit_reset_cards_use_key') AND i.indisunique)
+              OR c.relname IN ('credit_reset_cards_available_idx','credit_reset_cards_history_idx'))) AS "indexes"`)
+        const beforeMatches = !catalog.cardsExist && catalog.preferenceColumns === 0
+        const afterMatches = catalog.cardsExist && catalog.cardColumns === 13 && catalog.preferenceValid
+          && catalog.constraints === 4 && catalog.indexes === 4
+        if (phase === 'before' ? !beforeMatches : !afterMatches) throw Error('Quota reset card schema does not match the reviewed migration')
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
       }
       if (plan === nextPromptMigrationName) {
         const catalog = await tx.$queryRawUnsafe(`SELECT c.relkind::text AS kind,

@@ -159,7 +159,26 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const agentDeviceSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const resetCardsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const agentDeviceSchema = () => resetCardsSchema()
+    .replace(/^  (?:creditResetCards|agentCreditResetCardsEnabled)\b[^\n]*\n/gm, '')
+    .replace(/^model CreditResetCard \{\n[\s\S]*?^\}\n\n/gm, '')
+
+  it('admits the exact reset card migration through API-only deployment', () => {
+    const f = fixture()
+    const name = '20261207090000_credit_reset_cards'
+    const sql = `prisma/migrations/${name}/migration.sql`
+    writeFileSync(path.join(f.baseline, 'prisma/schema.prisma'), agentDeviceSchema())
+    writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), resetCardsSchema())
+    const target = path.join(f.candidate, sql)
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, readFileSync(sql))
+    expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(name)
+    expect(readFileSync('deploy/deploy-production.sh', 'utf8')).toContain('quota reset card migration requires API-only deployment')
+    writeFileSync(target, 'SELECT 1;')
+    expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+  })
+
   const currentSchema = () => agentDeviceSchema()
     .replace(/^ {2}(?:executionLocation|placementProtocolVersion|deviceEffectActive|deviceEffectSequence|lastDeviceEffectState)\b[^\n]*\n/gm, '')
   const nativeMembershipSchema = () => currentSchema().replace('  wechat_jsapi_test\n', '')
