@@ -73,6 +73,17 @@ describe.runIf(available)('reset cards against PostgreSQL', () => {
     await expect(listCreditResetCardHistory((await fixture()).userId, 2, first.nextCursor!)).rejects.toMatchObject({ code: 'RESET_CARD_CURSOR_INVALID' })
   })
 
+  it('redeems the explicitly selected card and keeps the earlier card available', async () => {
+    const f = await fixture()
+    await f.grant(14)
+    await f.grant(1)
+    const before = await getCreditResetCardInventory(f.userId)
+    const selected = before.availableCards[1].id
+    const receipt = await redeemCreditResetCard(f.userId, randomUUID(), selected)
+    expect(receipt.cardId).toBe(selected)
+    expect((await getCreditResetCardInventory(f.userId)).availableCards).toEqual(before.availableCards.slice(0, 1))
+  })
+
   it('takes the earliest card once for simultaneous retries and preserves purchases and old refund linkage', async () => {
     const f = await fixture()
     await f.grant(14)

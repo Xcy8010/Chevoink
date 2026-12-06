@@ -32,15 +32,17 @@ export async function getCreditResetCardInventory(userId: string, db: Prisma.Tra
   now = new Date(), agentEnabled?: boolean): Promise<CreditResetCardInventory> {
   if (db === prisma) return creditTransaction(tx => getCreditResetCardInventory(userId, tx, now, agentEnabled))
   const where = { userId, usedAt: null, expiresAt: { gt: now } }
-  const [next, groups, enabled] = await Promise.all([
-    db.creditResetCard.findFirst({ where, orderBy: nextCardOrder, select: { id: true, expiresAt: true } }),
-    db.creditResetCard.groupBy({ by: ['expiresAt'], where, orderBy: { expiresAt: 'asc' }, _count: { _all: true } }),
+  const [rows, enabled] = await Promise.all([
+    db.creditResetCard.findMany({ where, orderBy: nextCardOrder, select: { id: true, expiresAt: true } }),
     agentEnabled ?? db.creditAccount.findUnique({ where: { userId }, select: { agentCreditResetCardsEnabled: true } })
       .then(account => account?.agentCreditResetCardsEnabled ?? false),
   ])
-  return { availableCount: groups.reduce((total, group) => total + group._count._all, 0), nextCardId: next?.id ?? null,
-    nextExpiresAt: next?.expiresAt.toISOString() ?? null, agentEnabled: enabled,
-    expiryGroups: groups.map(group => ({ expiresAt: group.expiresAt.toISOString(), count: group._count._all })) }
+  const availableCards = rows.map(row => ({ id: row.id, expiresAt: row.expiresAt.toISOString() }))
+  const grouped = new Map<string, number>()
+  for (const { expiresAt } of availableCards) grouped.set(expiresAt, (grouped.get(expiresAt) ?? 0) + 1)
+  return { availableCards, availableCount: availableCards.length, nextCardId: availableCards[0]?.id ?? null,
+    nextExpiresAt: availableCards[0]?.expiresAt ?? null, agentEnabled: enabled,
+    expiryGroups: Array.from(grouped, ([expiresAt, count]) => ({ expiresAt, count })) }
 }
 
 export async function listCreditResetCardHistory(userId: string, take: number, cursor?: string, now = new Date()): Promise<CreditResetCardHistory> {
@@ -107,11 +109,12 @@ export async function redeemCreditResetCardInTransaction(tx: Prisma.TransactionC
   if (input.source === 'agent' && (allowance - (previous?.usedMilli ?? 0)) * 10 >= allowance) {
     throw new DataAccessError(409, 'RESET_CARD_AGENT_THRESHOLD', '本期套餐额度剩余不足 10% 时，Agent 才能使用重置卡。')
   }
-  const card = await tx.creditResetCard.findFirst({ where: { userId, usedAt: null, expiresAt: { gt: now } }, orderBy: nextCardOrder })
-  if (!card) throw new DataAccessError(409, 'RESET_CARD_UNAVAILABLE', '当前没有仍在有效期内的重置卡。')
-  if (input.source === 'manual' && card.id !== input.expectedCardId) {
-    throw new DataAccessError(409, 'RESET_CARD_CHANGED', '即将使用的重置卡已变化，请刷新后重新确认。')
+  const card = await tx.creditResetCard.findFirst({ where: { userId, usedAt: null, expiresAt: { gt: now },
+    ...(input.source === 'manual' ? { id: input.expectedCardId } : {}) }, orderBy: nextCardOrder })
+  if (!card && input.source === 'manual') {
+    throw new DataAccessError(409, 'RESET_CARD_CHANGED', '这张重置卡已不可用，请重新选择。')
   }
+  if (!card) throw new DataAccessError(409, 'RESET_CARD_UNAVAILABLE', '当前没有可用的重置卡。')
   const restarted = await restartMembershipWindow(tx, account, now, previous)
   if (!restarted) throw new DataAccessError(409, 'RESET_CARD_ALLOWANCE_UNAVAILABLE', '当前账户尚未取得本期套餐额度。')
   const { window } = restarted

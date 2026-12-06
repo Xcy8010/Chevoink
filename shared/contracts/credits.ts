@@ -29,6 +29,7 @@ export type CreditModelOption = {
 }
 
 export type CreditResetCardInventory = {
+  availableCards: Array<{ id: string; expiresAt: string }>
   availableCount: number
   nextCardId: string | null
   nextExpiresAt: string | null

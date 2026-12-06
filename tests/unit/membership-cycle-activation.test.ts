@@ -36,7 +36,7 @@ beforeEach(() => {
     $queryRaw: async () => [],
     user: { findFirst: async () => null },
     creditAccount: { upsert: async () => account, update: async () => account },
-    creditResetCard: { findFirst: async () => null, groupBy: async () => [] },
+    creditResetCard: { findMany: async () => [] },
     membershipWindow: {
       findFirst: async ({ where }: { where: { startedAt?: { gte?: Date }; AND?: [{ OR: [{ startedAt: { lte: Date } }] }]; OR: [{ cycleStartedAt: null }, { endsAt: { gt: Date } }] } }) => {
         const at = where.OR[1].endsAt.gt

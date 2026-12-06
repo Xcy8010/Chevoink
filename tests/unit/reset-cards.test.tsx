@@ -12,6 +12,7 @@ vi.mock('@/app/api-client', async (importOriginal) => ({
 }))
 const expiry = '2027-01-02T12:00:00Z'
 const cards = {
+  availableCards: [{ id: "first", expiresAt: expiry }, { id: "second", expiresAt: expiry }],
   availableCount: 2,
   nextCardId: 'first',
   nextExpiresAt: expiry,
@@ -57,12 +58,12 @@ it('confirms only the reviewed card and reuses the request identity after a lost
   )
   const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
   expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
-  click('使用重置卡')
+  fireEvent.click(screen.getAllByRole('button', { name: '使用重置卡' })[1])
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '使用重置卡' }))
   expect(request).not.toHaveBeenCalled()
   click('取消')
   expect(request).not.toHaveBeenCalled()
-  click('使用重置卡')
+  fireEvent.click(screen.getAllByRole('button', { name: '使用重置卡' })[1])
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '使用重置卡' }))
   expect(request).not.toHaveBeenCalled()
   click('确认重置')
@@ -70,5 +71,5 @@ it('confirms only the reviewed card and reuses the request identity after a lost
   click('确认重置')
   await waitFor(() => expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('100'))
   expect(request.mock.calls[0]).toEqual(request.mock.calls[1])
-  expect(request.mock.calls[0][1]?.body).toContain('first')
+  expect(request.mock.calls[0][1]?.body).toContain('second')
 })

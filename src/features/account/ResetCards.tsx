@@ -26,12 +26,12 @@ const date = (s: string) =>
   })
 const message = (e: unknown) => (e instanceof Error ? e.message : '暂时无法连接，请稍后重试。')
 
-export function ResetCardButton({ wide = false }: { wide?: boolean }) {
+export function ResetCardButton({ wide = false, cardId }: { wide?: boolean; cardId?: string }) {
   return (
     <button
       type="button"
       className={'reset-white' + (wide ? ' reset-wide' : '')}
-      onClick={() => window.dispatchEvent(new Event(eventName))}
+      onClick={() => window.dispatchEvent(new CustomEvent(eventName, { detail: cardId }))}
     >
       使用重置卡
     </button>
@@ -124,7 +124,7 @@ export function ResetCardSection({ cards }: { cards: Inventory }) {
       </div>
       {error && <p role="alert">{error}</p>}
       <h2>使用重置卡</h2>
-      <p>每次使用 1 张，恢复当前套餐的全部额度，并从使用时重新计算周期。优先使用最早到期的卡。</p>
+      <p>每次使用 1 张，恢复当前套餐的全部额度，并从使用时重新计算周期。</p>
       <div className="reset-tabs">
         <button type="button" aria-pressed={!history} onClick={() => setHistory(false)}>
           可用 {cards.availableCount}
@@ -136,13 +136,13 @@ export function ResetCardSection({ cards }: { cards: Inventory }) {
       {history ? (
         <CardHistory />
       ) : cards.availableCount ? (
-        cards.expiryGroups.map((group, i) => (
-          <div className="reset-row" key={group.expiresAt}>
+        cards.availableCards.map((card) => (
+          <div className="reset-row" key={card.id}>
             <div>
-              <strong>额度重置卡 × {group.count}</strong>
-              <small>{date(group.expiresAt)} 到期</small>
+              <strong>额度重置卡</strong>
+              <small>{date(card.expiresAt)} 到期</small>
             </div>
-            {i === 0 && <ResetCardButton />}
+            <ResetCardButton cardId={card.id} />
           </div>
         ))
       ) : (
@@ -203,10 +203,9 @@ function RefillMeter({ start, done, label }: { start: number; done: boolean; lab
   )
 }
 
-function ResetDialog({ account, close }: { account: CreditAccountSummary; close: () => void }) {
+function ResetDialog({ account, card, close }: { account: CreditAccountSummary; card: Inventory["availableCards"][number]; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const client = useQueryClient()
-  const cards = account.resetCards
   const quota = membershipQuota(account)
   const [key] = useState(() => crypto.randomUUID())
   const [armed, setArmed] = useState(false)
@@ -224,7 +223,7 @@ function ResetDialog({ account, close }: { account: CreditAccountSummary; close:
     try {
       const receipt = await requestJson<CreditResetCardUse>(endpoint + '/use', {
         method: 'POST',
-        body: JSON.stringify({ requestKey: key, expectedCardId: cards?.nextCardId }),
+        body: JSON.stringify({ requestKey: key, expectedCardId: card.id }),
       })
       setReset(receipt.resetsAt)
     } catch (e) {
@@ -256,7 +255,7 @@ function ResetDialog({ account, close }: { account: CreditAccountSummary; close:
         <RotateCcw size={21} aria-hidden="true" />
         <div>
           <strong>额度重置卡</strong>
-          <small>{cards?.nextExpiresAt && date(cards.nextExpiresAt) + ' 到期'}</small>
+          <small>{date(card.expiresAt) + ' 到期'}</small>
         </div>
         <button
           type="button"
@@ -288,14 +287,17 @@ function ResetDialog({ account, close }: { account: CreditAccountSummary; close:
 
 export function ResetCardHost() {
   const client = useQueryClient()
-  const [account, setAccount] = useState<CreditAccountSummary>()
+  const [account, setAccount] = useState<{account: CreditAccountSummary; card: Inventory["availableCards"][number]}>()
   useEffect(() => {
-    const open = () => {
+    const open = (event: Event) => {
       const current = client.getQueryData<CreditAccountSummary>(summaryKey)
-      if (current?.resetCards?.nextCardId) setAccount(current)
+      const cardId = (event as CustomEvent<string | undefined>).detail
+      const cards = current?.resetCards?.availableCards
+      const card = cardId ? cards?.find(item => item.id === cardId) : cards?.[0]
+      if (current && card) setAccount({ account: current, card })
     }
     window.addEventListener(eventName, open)
     return () => window.removeEventListener(eventName, open)
   }, [client])
-  return account ? <ResetDialog account={account} close={() => setAccount(undefined)} /> : null
+  return account ? <ResetDialog {...account} close={() => setAccount(undefined)} /> : null
 }
