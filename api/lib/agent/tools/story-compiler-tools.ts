@@ -453,7 +453,7 @@ ${renderWritingContinuityReference(continuityReference) ?? ''}
 
 export const continuityValidateTool = defineTool({
   name: 'continuity_validate', title: '检查章节连续性',
-  description: '检查指定已保存章节及真实前文，返回完整连续性报告。严谨创作可在原授权范围内按已定位问题自动局部修订。只看不改或改后只读复核传 readOnly=true。报告完成与问题已解决分别说明。',
+  description: '检查指定已保存章节及真实前文，返回完整连续性报告。严谨创作可在原授权范围内按已定位问题自动局部修订。独立检查只生成报告且不改正文时传 readOnly=true。按报告局部修改后，用 chapter_read 核对改动位置与受影响前文。仅作者要求独立检查终稿时再次调用。报告完成与问题已解决分别说明。',
   parameters: z.object({ chapterId: z.string().min(1).optional(), compilationId: z.string().min(1).optional(), focus: z.string().max(500).optional(),
     readOnly: z.boolean().optional().describe('只保存检查报告，不执行正文修订') }).passthrough(),
   permission: ALL_READ, readOnly: true,
@@ -475,7 +475,7 @@ export const continuityValidateTool = defineTool({
 
 export const chapterBridgeCommitTool = defineTool({
   name: 'chapter_bridge_commit', title: '提交章节',
-  description: '提交本任务当前已保存的章节版本。检查工具可根据作者请求独立调用；报告缺失、不完整或含建议不会阻止保存和提交，报告状态仍须如实说明，不能把提交称为检查通过。',
+  description: '提交前先确认本任务已有真实章节桥。通过普通正文工具保存的结果已有独立回执，按原任务判断是否需要提交章节桥。检查工具可根据作者请求独立调用；报告缺失、不完整或含建议不会阻止保存和提交，报告状态仍须如实说明，不能把提交称为检查通过。',
   parameters: z.object({ compilationId: z.string().min(1).optional(), chapterSummary: z.string().max(2000).optional(), retainedFindings }).passthrough(),
   permission: { plan: 'deny', build: 'allow', review: 'deny' } as const, readOnly: false,
   async execute(ctx, args): Promise<ToolResult> {

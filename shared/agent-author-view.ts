@@ -229,6 +229,8 @@ export function projectAgentAuthorParts(parts: readonly AgentMessagePart[], stre
   for (const part of parts) {
     // Argument generation is a model stage, not an execution witness.
     if (part.type === 'tool-call' && part.preparing && !options?.includePreparing) continue
+    if (part.type === 'tool-call' && part.toolName === 'execution_context_read'
+      && (part.preparing || (part.args && typeof part.args === 'object' && 'toolNames' in part.args))) continue
     const projected = projectAuthorPart(part, streamingReasoning)
     if (projected) visible.push(projected)
   }

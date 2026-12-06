@@ -4,11 +4,27 @@ import {
   driveDeviceRun, waitForDeviceWork, type DeviceEffectRequest, type DeviceExecutionPort, type DeviceRunGrant,
 } from './device-execution-driver'
 
+import type { DeviceStopIntent } from './device-execution-client'
+
 const scope = self as unknown as DedicatedWorkerGlobalScope
 
 type Start = { type: 'start'; base: string; headers: Record<string, string> }
-type WorkerMessage = Start | { type: 'tick' }
-let wakeDiscovery: (() => void) | undefined
+type WorkerMessage = Start | { type: 'tick' | 'wake' } | ({ type: 'stop-intent' } & DeviceStopIntent)
+let wakeDiscovery: ((urgent: boolean) => void) | undefined
+let discoveryRequested = false
+const stopIntents = new Map<string, { result: Promise<boolean>; resolve: (stopped: boolean) => void }>()
+
+async function waitForStopDecision(runId: string, signal: AbortSignal) {
+  const intent = stopIntents.get(runId)
+  if (!intent) return
+  signal.throwIfAborted()
+  let onAbort!: () => void
+  const aborted = new Promise<boolean>(resolve => { onAbort = () => resolve(true) })
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    if (await Promise.race([intent.result, aborted])) throw new DOMException('Device run stopped', 'AbortError')
+  } finally { signal.removeEventListener('abort', onAbort) }
+}
 type RequestEnvelope<T> = { success: true; data: T } | { success: false; error: { code: string } }
 
 async function run({ base, headers }: Start) {
@@ -36,7 +52,10 @@ async function run({ base, headers }: Start) {
 
   const port: DeviceExecutionPort = {
     claim: (runId, claimId, signal) => request('/' + encodeURIComponent(runId) + '/claim', signal, { claimId }, 120_000),
-    advance: (grant, effect, signal) => send(grant, 'advance', signal, { ...effect, streamReceipt: true }),
+    advance: async (grant, effect, signal) => {
+      await waitForStopDecision(grant.runId, signal)
+      return send(grant, 'advance', signal, { ...effect, streamReceipt: true })
+    },
     readChapter: ({ runId, claimId, epoch }, operationId, signal) => request('/' + encodeURIComponent(runId) + '/lease',
       signal, { claimId, epoch, action: 'read-chapter', operationId }),
     readModelWork: ({ runId, claimId, epoch }, cursor, signal) => request('/' + encodeURIComponent(runId) + '/lease',
@@ -46,6 +65,7 @@ async function run({ base, headers }: Start) {
   }
 
   while (!shutdown.signal.aborted) {
+    discoveryRequested = false
     const started = performance.now()
     try {
       const { runs } = await request<{ runs: string[] }>('', shutdown.signal)
@@ -60,9 +80,10 @@ async function run({ base, headers }: Start) {
     } catch {
       // Offline discovery has no effect on the journal or admitted provider requests.
     }
+    if (discoveryRequested) continue
     const wake = new AbortController()
-    wakeDiscovery = () => {
-      if (performance.now() - started >= 3_000) wake.abort()
+    wakeDiscovery = urgent => {
+      if (urgent || performance.now() - started >= 3_000) wake.abort()
     }
     await waitForDeviceWork(3_000, AbortSignal.any([shutdown.signal, wake.signal])).catch(() => {})
     wakeDiscovery = undefined
@@ -71,9 +92,23 @@ async function run({ base, headers }: Start) {
 
 let started = false
 scope.addEventListener('message', ({ data }: MessageEvent<WorkerMessage>) => {
-  if (data.type === 'tick') {
-    wakeDiscovery?.()
-  } else if (!started) {
+  if (data.type === 'stop-intent') {
+    if (data.state === 'pending') {
+      if (!stopIntents.has(data.runId)) {
+        let resolve!: (stopped: boolean) => void
+        const result = new Promise<boolean>(settle => { resolve = settle })
+        stopIntents.set(data.runId, { result, resolve })
+      }
+    } else {
+      stopIntents.get(data.runId)?.resolve(data.state === 'stopped')
+      stopIntents.delete(data.runId)
+    }
+  } else if (data.type === 'wake') {
+    discoveryRequested = true
+    wakeDiscovery?.(true)
+  } else if (data.type === 'tick') {
+    wakeDiscovery?.(false)
+  } else if (data.type === 'start' && !started) {
     started = true
     void run(data)
   }

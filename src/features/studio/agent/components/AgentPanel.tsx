@@ -143,6 +143,7 @@ type AgentPanelProps = {
   voiceScopeKey?: string
   voiceDisabled?: boolean
   mobileScrollbar?: boolean
+  layoutIdentity?: string
   /** 未建会话时为 null，首次发送前通过 ensureSession 懒创建 */
   sessionId: EntityId | null
   novelId: EntityId
@@ -226,6 +227,7 @@ export function AgentPanel({
   voiceScopeKey,
   voiceDisabled = false,
   mobileScrollbar = false,
+  layoutIdentity,
   sessionId,
   novelId,
   novelName,
@@ -547,7 +549,7 @@ export function AgentPanel({
       if (payload.activeRunId) {
         // A continued run keeps its id. Replaying a previous pause would close the new subscription.
         const cursor = Math.max(payload.activeRunReplayAfterSeq ?? 0, lastTerminal.current?.runId === payload.activeRunId ? lastTerminal.current.seq : 0)
-        restoreActiveRunHistory(history, payload.activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq)
+        restoreActiveRunHistory(history, payload.activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq, payload.activeRunHistoryThroughSeq)
         connect(payload.activeRunId, cursor, undefined, payload.observerIndependent)
       } else {
         now.restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt,
@@ -756,8 +758,11 @@ export function AgentPanel({
   const panelPhase = selectAgentPanelPhase(goalView, phase)
   const waitingQuestion = pendingQuestion && 'runId' in pendingQuestion && pendingQuestion.state === 'waiting' ? pendingQuestion : null
   const active = isRunActive(panelPhase) || Boolean(waitingQuestion)
+  const stoppingCurrentRun = stoppingRunId !== null && (stoppingRunId === runId || stoppingRunId === waitingQuestion?.runId)
+  const observingInterrupted = Boolean(runId && runId === reconnectingRunId)
+  const livePresentationRun = active && !stoppingCurrentRun && !observingInterrupted ? runId : null
   const recordedContinuation = queueQuery.data?.latestRunId === runId ? queueQuery.data?.liveInputContinuationId : undefined
-  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, active ? runId : null, pendingApproval?.callId, liveToolReceiptIds,
+  const presentation = useActivityPresentation(displayedMessages, textRevealTargets, livePresentationRun, pendingApproval?.callId, liveToolReceiptIds,
     phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined, recordedContinuation ?? acceptedContinuation)
   const presentedRevealTargets = presentation.revealTargets
   useEffect(() => {
@@ -782,7 +787,7 @@ export function AgentPanel({
   const { isExpanded: isBlockExpanded, toggle: toggleBlock } = useMessageBlockExpansion({
     sessionId, messages, blocks: blockInfoById, goalView, phase: panelPhase, runId: runId ?? resumeableRunId,
   })
-  const activityRunActive = selectAgentActivityRunActive(goalView, phase)
+  const activityRunActive = !stoppingCurrentRun && !observingInterrupted && selectAgentActivityRunActive(goalView, phase)
   const working = activityRunActive && (panelPhase === 'starting' || panelPhase === 'running') && !pendingApproval && !pendingQuestion
   const showResumeThinking = Boolean(continuingRunId) || working && resumeAwaitingOutput
   const liveInputWaiting = useMemo(() => {
@@ -805,7 +810,7 @@ export function AgentPanel({
     }
   }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
   const showThinkingAfterRun = showResumeThinking && !liveInputWaiting
-  const toolMotion = showThinkingAfterRun || liveInputWaiting
+  const toolMotion = showThinkingAfterRun || liveInputWaiting || stoppingCurrentRun || observingInterrupted
     ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
@@ -1219,7 +1224,7 @@ export function AgentPanel({
         if (payload.historyHead) appliedHistory.current = historyRevisionKey(sessionId, payload.historyHead)
         if (activeRunId) {
           // Keep saved tools and changes; a legacy live bus may replay only this attempt.
-          restoreActiveRunHistory(history, activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq)
+          restoreActiveRunHistory(history, activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq, payload.activeRunHistoryThroughSeq)
           connect(activeRunId, payload.activeRunReplayAfterSeq ?? 0, undefined, payload.observerIndependent)
         } else {
           useAgentStore.getState().restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt, undefined, payload.pendingNextPromptRunId)
@@ -1700,8 +1705,8 @@ export function AgentPanel({
 
   useLayoutEffect(() => {
     const node = scrollRef.current
-    if (!workConversation.collapsed && node && !pinnedToBottomRef.current) node.scrollTop = lastScrollTopRef.current
-  }, [workConversation.collapsed, scrollRef, pinnedToBottomRef, lastScrollTopRef])
+    if (!workConversation.collapsed && node) node.scrollTop = pinnedToBottomRef.current ? node.scrollHeight : lastScrollTopRef.current
+  }, [layoutIdentity, workConversation.collapsed, scrollRef, pinnedToBottomRef, lastScrollTopRef])
   useEffect(() => {
     if (workConversation.collapsed && (pendingApproval || pendingQuestion || combinedError || stoppedMessage || quotaDialogOpen)) workConversation.expand()
   }, [workConversation, pendingApproval, pendingQuestion, combinedError, stoppedMessage, quotaDialogOpen])
@@ -1994,7 +1999,7 @@ export function AgentPanel({
               const block = blockInfoById.get(message.id)
               const isBlockFirst = block?.firstId === message.id
               const isBlockLast = block?.lastId === message.id
-              const messageRunActive = active && (message.runTiming?.sourceRunId ?? message.runId) === runId
+              const messageRunActive = (message.runTiming?.sourceRunId ?? message.runId) === livePresentationRun
               const blockRunActive = active && runId !== null && Boolean(block?.runIds?.includes(runId))
               const messageActivities = activityGroups.byMessage.get(message.id)
               const hasActivity = message.parts.some(part => part.type === 'context-compaction') || messageActivities && [...messageActivities.values()].some(group => group.messageId === message.id)
@@ -2110,7 +2115,7 @@ export function AgentPanel({
             showSuggestions={showEmptySuggestions}
           />
         )}
-        {active && runId && runId === reconnectingRunId && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
+        {active && observingInterrupted && !stoppingCurrentRun && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
         {stoppedMessage && <AgentInterruptionNotice code={errorCode} message={stoppedMessage} at={interruptionAt}
           identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
         <AgentCreditLimitNotice open={quotaDialogOpen && personalLimit} summary={creditSummaryQuery.data} />
@@ -2241,7 +2246,7 @@ export function AgentPanel({
             if (goalView.canPauseOwnedRun) void handleGoalAction('pause')
             else void handleStop()
           }}
-          stopping={(stoppingRunId !== null && (stoppingRunId === runId || stoppingRunId === waitingQuestion?.runId)) || (goalBusy && goalView.ownedRun)}
+          stopping={stoppingCurrentRun || (goalBusy && goalView.ownedRun)}
           goalActive={Boolean(goalView.goal && !goalView.terminal)}
           goalBusy={goalBusy}
           onGoalOpen={handleGoalOpen}

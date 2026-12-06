@@ -128,7 +128,7 @@ it('freezes sequential writing from the effective release and scopes the plan AP
  env.appEnv = 'production'
  try {
   release('stable-version')
-  release('test-version', ['chapterReviewWorkflow', 'sequentialWriting'])
+  release('test-version', ['chapterReviewWorkflow', 'sequentialWriting', 'agentReviewReadback'])
   channel('stable', 'stable-version')
   channel('test', 'test-version')
   state.testers.add('tester')
@@ -142,7 +142,11 @@ it('freezes sequential writing from the effective release and scopes the plan AP
   const ordinary = { scope: { ...existing.scope, ...await readAdmittedWritingWorkflows('ordinary', tx) } }
   const tester = { scope: { ...existing.scope, ...await readAdmittedWritingWorkflows('tester', tx) } }
   expect(ordinary.scope).not.toHaveProperty('sequentialWriting')
-  expect(tester.scope).toMatchObject({ sequentialWriting: 1, chapterReviewWorkflow: 1 })
+  expect(ordinary.scope).not.toHaveProperty('agentReviewReadback')
+  expect(tester.scope).toMatchObject({ sequentialWriting: 1, chapterReviewWorkflow: 1, agentReviewReadback: 1 })
+  const approval = { name: 'chapter_bridge_commit', description: '提交前先确认本任务已有真实章节桥。通过普通正文工具保存的结果已有独立回执，按原任务判断是否需要提交章节桥。', parameters: chapterWriteArguments }
+  expect(toOpenAIToolPresentation(approval, ordinary.scope).description).toBe('提交本任务当前已保存的章节版本。')
+  expect(toOpenAIToolPresentation(approval, tester.scope).description).toBe(approval.description)
   const writer = { name: 'chapter_write', description: '连写多章按绑定写入', parameters: chapterWriteArguments }
   expect(toOpenAIToolPresentation(writer, ordinary.scope).parameters).not.toHaveProperty('properties.targetOrderIndex')
   expect(toOpenAIToolPresentation(writer, tester.scope).parameters).toHaveProperty('properties.targetOrderIndex')

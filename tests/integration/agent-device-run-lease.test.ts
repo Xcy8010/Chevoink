@@ -3,6 +3,10 @@ import { nextDeviceEffect, type DeviceEffectCursor } from '../../shared/contract
 import { composeDeviceChapter } from '../../shared/contracts/agent-device-chapter.js'
 import { buildSessionTokens } from '../../api/lib/auth-session.js'
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
+import { chapterBridgeCommitTool } from '../../api/lib/agent/tools/story-compiler-tools.js'
+import { env } from '../../api/config/env.js'
+import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
+import { readDeviceEffectCursor } from '../../api/lib/agent/runtime-device-effects.js'
 import { initializeExecutionState as initializeWithModel, saveExecutionState as saveWithModel } from '../support/native-tool-test-state.js'
 import { chapterAppendTool } from '../../api/lib/agent/tools/chapter-tools.js'
 import { toOpenAIParameters } from '../../api/lib/agent/tool-schema.js'
@@ -37,6 +41,64 @@ async function expireRunLease(runId: string) {
 }
 
 describe.runIf(available)('device execution leases (real isolated PG)', () => {
+  it.each(['device', 'cloud'] as const)('recovers an unavailable bridge on the original production %s task only when enabled', async placement => {
+    const { default: app } = await import('../../api/app.js')
+    await fixture(async f => {
+      const identity = placement === 'device' ? await deviceFor(f.userId) : null
+      if (identity) await setDevicePlacement(f.rootId)
+      const lease = identity ? await acquireDeviceRunLease(identity, { runId: f.runId, claimId: randomUUID() }) : await claim(f)
+      const tools = [chapterBridgeCommitTool, chapterReadTool]
+      await initializeWithModel(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
+        creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'low', routeRevision: 'a'.repeat(64) },
+        tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: toOpenAIParameters(tool.parameters) } })),
+        toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })),
+        protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        successfulToolSignatures: [], messages: [{ role: 'user', content: '核对本章' },
+          { role: 'assistant', content: null, toolCalls: [
+            { id: 'no-bridge', name: 'chapter_bridge_commit', arguments: '{}' },
+            { id: 'read-saved', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+          ] }] } })
+      const original = await loadExecutionState(f.userId, f.runId)
+      const chapter = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId }, select: { revision: true, content: true } })
+      const attempts = await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })
+      expect(f.spec.scope.agentReviewReadback).toBeUndefined()
+      const appEnv = env.appEnv
+      try {
+        env.appEnv = 'production'
+        if (identity) {
+          const token = buildSessionTokens(identity.userId, identity.tokenVersion, identity.deviceId).accessToken
+          const advance = (sequence: number, before: DeviceEffectCursor) => request(app).post(`/api/agent/device-runs/${f.runId}/lease`)
+            .set('Authorization', 'Bearer ' + token).set('X-Chevoink-Device', identity.deviceId)
+            .send({ action: 'advance', claimId: lease.claimId, epoch: lease.epoch.toString(), sequence,
+              cursor: { revision: before.revision, snapshotHash: before.snapshotHash }, intent: nextDeviceEffect(before.turn) })
+          const raw = await readDeviceEffectCursor(lease)
+          const deferred = await advance(1, raw)
+          expect(deferred.body).toMatchObject({ success: true, data: { state: 'progress', cursor: { revision: raw.revision + 1 } } })
+          const continued = await advance(2, deferred.body.data.cursor)
+          expect(continued.body).toMatchObject({ success: true, data: { state: 'progress' } })
+          expect(await prisma.agentRunLease.findUniqueOrThrow({ where: { runId: f.runId } }))
+            .toMatchObject({ epoch: lease.epoch, deviceEffectSequence: 2, lastDeviceEffectState: 'progress' })
+          expect(await prisma.agentExecutionOutbox.findMany({ where: { taskRootId: f.rootId, type: 'review.proposal.deferred' } }))
+            .toEqual([expect.objectContaining({ runId: f.runId, payload: expect.objectContaining({ callId: 'no-bridge', toolName: 'chapter_bridge_commit' }) })])
+        } else {
+          await expect(executeDurableToolStep(lease, new AbortController().signal, 'no-bridge'))
+            .rejects.toMatchObject({ code: 'COMPILATION_NOT_FOUND' })
+          expect((await loadExecutionState(f.userId, f.runId)).frame).toMatchObject({ revision: original.frame.revision, snapshotHash: original.frame.snapshotHash })
+          expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'review.proposal.deferred' } })).toBe(0)
+        }
+      } finally { env.appEnv = appEnv }
+      const current = await loadExecutionState(f.userId, f.runId)
+      expect(current.originalSpec).toEqual(original.originalSpec)
+      expect(current.originalRequest).toEqual(original.originalRequest)
+      expect(current.configuration).toEqual(original.configuration)
+      expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_bridge_commit' } })).toBe(0)
+      expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(attempts)
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId }, select: { revision: true, content: true } })).toEqual(chapter)
+    })
+  }, 25_000)
+
   it('rejects the wrong placement and prevents an authenticated device from claiming another author’s run', async () => {
     await fixture(async f => {
       const identity = await deviceFor(f.userId)

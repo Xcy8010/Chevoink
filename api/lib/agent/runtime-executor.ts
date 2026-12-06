@@ -496,7 +496,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   }
   const effectiveTools = prepared ? null : await withRunLease(lease, async tx => {
     const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
-    return { ...allowed, requested: toolWindow ? await readRequestedDeviceTools(tx, lease.taskRootId, frame) : [] }
+    return { ...allowed, requested: toolWindow ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : [] }
   })
   const personalization = !lease.parent && effectiveTools?.personalizationEnabled ? await loadPersonalizationContext(lease.userId, originalSpec.goals.join('\n'), lease.runId) : undefined
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'

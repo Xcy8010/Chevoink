@@ -8,7 +8,7 @@ const groups: Array<[AgentAuthorPhase, string, readonly string[]]> = [
   ['read', '查看创作设定', ['directive_list', 'memory_review_list', 'story_charter_get', 'character_voice_get', 'experience_anchor_get', 'style_profile_get']],
   ['read', '查看创作资料', ['plan_read', 'research_report_read', 'research_dossier_get', 'first_three_prototype_get', 'craft_search', 'retrieval_trace_read', 'skill_catalog', 'skill_load', 'skill_run_explain', 'skill_shared_invites']],
   ['read', '查看参考资料', ['web_search', 'web_read', 'platform_novel_search', 'platform_novel_read', 'read_file', 'view_image']],
-  ['read', '查看任务记录', ['session_history_search', 'session_message_read', 'task_context_list', 'task_context_read', 'task_wait', 'goal_read']],
+  ['read', '查看任务记录', ['session_history_search', 'session_message_read', 'task_context_list', 'task_context_read', 'execution_context_read', 'task_wait', 'goal_read']],
   ['read', '查看作品结构', ['volume_list', 'structure_outline']],
   ['read', '查看我的作品', ['account_novels']],
   ['read', '查看额度', ['account_credits', 'account_credit_history']],

@@ -14,7 +14,7 @@ const sourceSchema = z.discriminatedUnion('version', [
   z.object({ version: z.literal(2), origin: z.literal('http'), envelope: envelopeSchema,
     continuityReportProtocol: z.literal(5), writingCoordinationProtocol: z.literal(2) }).strict(),
   z.object({ version: z.literal(3), origin: z.literal('http'), envelope: envelopeSchema,
-    continuityReportProtocol: z.literal(5), writingCoordinationProtocol: z.literal(2), placementProtocolVersion: z.literal(1) }).strict(),
+    continuityReportProtocol: z.literal(5), writingCoordinationProtocol: z.literal(2), placementProtocolVersion: z.literal(1), agentReviewReadback: z.literal(1).optional() }).strict(),
 ])
 const object = (raw: Prisma.JsonValue) => raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
 
@@ -54,7 +54,7 @@ export async function readFreshGoalSource(tx: Prisma.TransactionClient, goal: Ag
   return { objective: body.objective, options: body.options,
     ...(parsed.data.version !== 1 ? { continuityReportProtocol: parsed.data.continuityReportProtocol,
       writingCoordinationProtocol: parsed.data.writingCoordinationProtocol } : {}),
-    ...(parsed.data.version === 3 ? { placementProtocolVersion: parsed.data.placementProtocolVersion } : {}) }
+    ...(parsed.data.version === 3 ? { placementProtocolVersion: parsed.data.placementProtocolVersion, agentReviewReadback: parsed.data.agentReviewReadback } : {}) }
 }
 
 /** Historical reader: a later goal revision must not invalidate old event
@@ -81,7 +81,7 @@ export async function readFreshGoalBootstrapSource(tx: Prisma.TransactionClient,
   }
   assertFreshGoalOptions(saved.data, original.options)
   const spec = taskSpecSchema.safeParse(run.taskSpec)
-  if (!spec.success || (original.continuityReportProtocol === 5
+  if (!spec.success || spec.data.scope.agentReviewReadback !== original.agentReviewReadback || (original.continuityReportProtocol === 5
     ? spec.data.scope.continuityReportProtocol !== 5
     : spec.data.scope.continuityReportProtocol !== undefined || spec.data.scope.writingCoordinationProtocol === 2)) {
     return runtimeError('RUNTIME_BOOTSTRAP_SOURCE_REQUIRED', '目标创建时的写作合同与已冻结执行不一致，未升级或降级原合同。')

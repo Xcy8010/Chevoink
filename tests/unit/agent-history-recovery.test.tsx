@@ -93,6 +93,27 @@ it('merges full seq0 replay without removing settled tools or duplicating saved 
   expect(useAgentStore.getState().lastSeq).toBe(9)
 })
 
+it('keeps the durable journal in place while applying only unsaved text after its watermark', () => {
+  const saved = history()
+  saved[1].parts.push({ type: 'text', text: '已核对。', afterTools: true })
+  const hook = renderHook(() => useAgentStream())
+  act(() => { restoreActiveRunHistory(saved, 'run-a', 'session-a', null, null, 9, 8); hook.result.current.connect('run-a', 0) })
+  const text = () => useAgentStore.getState().messages.find(message => message.id === 'saved-a')!.parts.flatMap(part => part.type === 'text' ? [part.text] : [])
+  act(() => {
+    const stream = Source.opened[0]
+    stream.send(start(1))
+    stream.send({ ...base, seq: 2, type: 'message.start', role: 'assistant', messageId: 'saved-a' })
+    stream.send({ ...base, seq: 5, type: 'text.final', messageId: 'saved-a', text: '已有结果。\n\n', asReasoning: false })
+    stream.send(result(6))
+    stream.send({ ...base, seq: 8, type: 'text.final', messageId: 'saved-a', text: '已核对。', afterTools: true, asReasoning: false })
+  })
+  expect(text()).toEqual(['已有结果。\n\n', '已核对。'])
+  act(() => Source.opened[0].send({ ...base, seq: 9, type: 'text.final', messageId: 'saved-a', text: '新回执。', afterTools: true, asReasoning: false }))
+  expect(text()).toEqual(['已有结果。\n\n', '已核对。', '新回执。'])
+  expect(activityIds()).toEqual(['old-write', 'old-plan'])
+  expect(useAgentStore.getState().lastSeq).toBe(9)
+})
+
 it('anchors the first visible final before restored tools and keeps another turn’s final separate', () => {
   const saved = history()
   saved[1].parts = saved[1].parts.filter(part => part.type !== 'text')

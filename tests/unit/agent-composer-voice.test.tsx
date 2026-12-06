@@ -172,11 +172,24 @@ describe('Agent voice draft integration', () => {
     fireEvent.click(play)
     fireEvent.click(play)
     expect(onContinue).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: '正在继续运行' }).getAttribute('disabled')).not.toBeNull()
+    const continuing = screen.getByRole('button', { name: '正在继续运行' })
+    expect(continuing.getAttribute('disabled')).not.toBeNull()
+    expect(continuing.querySelector('.animate-spin')).toBeNull()
     expect(screen.queryByRole('button', { name: '发送' })).toBeNull()
     await act(async () => finish())
     rerender(<AgentComposer {...input} running />)
     expect(screen.getByRole('button', { name: '停止运行' })).toBeTruthy()
+  })
+  it('freezes the stop control without an extra saving hint while confirmation is pending', () => {
+    useAgentStore.setState({ composerDraft: '' })
+    const input = { ...props(), running: true, onStop: vi.fn() }
+    const { rerender } = render(<AgentComposer {...input} />)
+    fireEvent.click(screen.getByRole('button', { name: '停止运行' }))
+    rerender(<AgentComposer {...input} stopping />)
+    const pending = screen.getByRole('button', { name: '正在停止运行' })
+    expect(input.onStop).toHaveBeenCalledOnce()
+    expect(pending.getAttribute('title')).toBe('停止运行')
+    expect(pending.querySelector('.animate-spin')).toBeNull()
   })
   it('a new draft takes priority over resume and is never discarded', async () => {
     const input = { ...props(), onContinue: vi.fn(async () => {}) }

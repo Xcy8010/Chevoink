@@ -9,10 +9,11 @@ export function sequentialWritingEnabled(spec?: unknown): boolean {
 export async function readAdmittedWritingWorkflows(userId: string, tx: Prisma.TransactionClient) {
   const availability = env.appEnv === 'production'
     ? await (await import('../app-releases.js')).readWritingWorkflowCapabilities(userId, tx)
-    : { chapterReviewWorkflow: true, sequentialWriting: true }
+    : { chapterReviewWorkflow: true, sequentialWriting: true, agentReviewReadback: true }
   return {
     ...(availability.chapterReviewWorkflow ? { chapterReviewWorkflow: 1 as const } : {}),
     ...(availability.sequentialWriting ? { sequentialWriting: 1 as const } : {}),
+    ...(availability.agentReviewReadback ? { agentReviewReadback: 1 as const } : {}),
   }
 }
 

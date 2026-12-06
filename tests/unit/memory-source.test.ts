@@ -37,8 +37,20 @@ it.each([
   const evidence = await resolveMemorySource(ctx, { sourceChapterId: 'c', sourceQuote })
   expect(evidence).toEqual({ sourceType: 'artifact', sourceId: 'r', confidence: 0.5 })
 })
+it('rebinds a stale revision only when its original quote is still uniquely evidenced', async () => {
+  vi.mocked(prisma.chapter.findFirst).mockResolvedValue({ id: 'c', revision: 2, content: '夜里。钥匙交给顾棠。' } as never)
+  await expect(resolveMemorySource(ctx, { sourceChapterId: 'c', revision: 1, sourceQuote: '钥匙交给顾棠' }))
+    .resolves.toMatchObject({ sourceType: 'chapter', revision: 2, span: { start: 3 } })
+  vi.mocked(prisma.chapter.findFirst).mockResolvedValue({ id: 'c', revision: 2, content: '钥匙交给顾棠。钥匙交给顾棠。' } as never)
+  await expect(resolveMemorySource(ctx, { sourceChapterId: 'c', revision: 1, sourceQuote: '钥匙交给顾棠' }))
+    .rejects.toMatchObject({ code: 'MEMORY_SOURCE_REQUIRED' })
+})
+
 it('rejects cross-work and stale chapter revisions', async () => {
-  await expect(resolveMemorySource(ctx, { sourceChapterId: 'c', revision: 1 })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_REQUIRED' })
+  await expect(resolveMemorySource(ctx, { sourceChapterId: 'c', revision: 1 })).rejects.toMatchObject({
+    code: 'MEMORY_SOURCE_REQUIRED', message: expect.stringContaining('传入 r1，当前为 r2'),
+  })
+  await expect(resolveMemorySource(ctx, { sourceChapterId: 'c', revision: 2 })).resolves.toMatchObject({ sourceType: 'chapter', revision: 2 })
   vi.mocked(prisma.chapter.findFirst).mockResolvedValue(null)
   await expect(resolveMemorySource(ctx, { sourceChapterId: 'other' })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_REQUIRED' })
   expect(saveStoryMemory).not.toHaveBeenCalled()

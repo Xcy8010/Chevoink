@@ -1,4 +1,4 @@
-import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
+import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { z } from 'zod'
 import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters } from './memory-tool-parameters.js'
@@ -21,7 +21,17 @@ export function toOpenAIParameters(parameters: z.ZodType): Record<string, unknow
   return withObjectType(z.toJSONSchema(parameters, { io: 'input' }) as Record<string, unknown>)
 }
 
-const LEGACY_QUALITY_REVIEW_DESCRIPTION = 'Humanity Quality Gate 的 CHECK 步骤。用于评估整章或完整长场景的人类感质量：当作者明确要求判断「有没有 AI 味 / 像不像 AI 写的」「文风是否自然、像真人」「要不要通篇精修润色」，或在整章写完要求深度审阅、或 Story Compiler 进入 CHECK 时，都必须调用本工具，而不是自己只读正文下结论。服务端先运行确定性统计，再启动与 Writer 隔离的 Critic；每条模型意见必须逐字定位正文才能保存。严谨创作可在本任务可写范围内有界自动修订。只看不改或改后只读复核传 readOnly=true。平衡创作与大胆创作只展示报告。标题、元数据、局部错字、单句润色、纯剧情/设定/写作建议等普通问答禁止触发。不得把科幻术语、华丽文风、口语或无悬念结尾按词表误判。'
+const LEGACY_QUALITY_REVIEW_DESCRIPTION = 'Humanity Quality Gate 的 CHECK 步骤。用于评估整章或完整长场景的人类感质量：当作者明确要求判断「有没有 AI 味 / 像不像 AI 写的」「文风是否自然、像真人」「要不要通篇精修润色」，或在整章写完要求深度审阅、或 Story Compiler 进入 CHECK 时，都必须调用本工具，而不是自己只读正文下结论。服务端先运行确定性统计，再启动与 Writer 隔离的 Critic；每条模型意见必须逐字定位正文才能保存。严谨创作可在本任务可写范围内有界自动修订。作者只要求完整评估、不允许改正文时传 readOnly=true。复查按报告修订的局部，只用 chapter_read 回读改动处和受影响前文一次；作者明确要求再次完整评估才再跑本工具。平衡创作与大胆创作只展示报告。标题、元数据、局部错字、单句润色、纯剧情/设定/写作建议等普通问答禁止触发。不得把科幻术语、华丽文风、口语或无悬念结尾按词表误判。'
+
+const previousReadbackDescriptions: Record<string, Array<[string, string]>> = {
+  quality_analyze: [
+    ['独立检查只生成报告且不改正文时传 readOnly=true。复查后的局部修改用 chapter_read 核对一次，仅作者要求独立检查终稿时再次调用。', '只看不改或改后只读复核传 readOnly=true。'],
+    ['作者只要求完整评估、不允许改正文时传 readOnly=true。复查按报告修订的局部，只用 chapter_read 回读改动处和受影响前文一次；作者明确要求再次完整评估才再跑本工具。', '只看不改或改后只读复核传 readOnly=true。'],
+  ],
+  continuity_validate: [['独立检查只生成报告且不改正文时传 readOnly=true。按报告局部修改后，用 chapter_read 核对改动位置与受影响前文。仅作者要求独立检查终稿时再次调用。', '只看不改或改后只读复核传 readOnly=true。']],
+  chapter_bridge_commit: [['提交前先确认本任务已有真实章节桥。通过普通正文工具保存的结果已有独立回执，按原任务判断是否需要提交章节桥。', '提交本任务当前已保存的章节版本。']],
+  memory_save: [['标明正文来源章节。章节改动后，先用 chapter_read 核对最新正文，同一来源章的多张卡共用本次回读得到的 revision，优先附能在正文唯一定位的逐字 sourceQuote。不要沿用早于最近一次写入的版本。必要时另标起效章。', '标明正文来源章节，必要时另标起效章。']],
+}
 
 const importModelParameters = toOpenAIParameters(novelImportModelArguments)
 const previousWritingDescriptions: Record<string, string> = {
@@ -44,6 +54,11 @@ function previousChapterBody(name: string, schema: Record<string, unknown>) {
 export function toOpenAIToolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, scope?: TaskSpec['scope'], baseParameters?: Record<string, unknown>): { strict: false; description: string; parameters: Record<string, unknown> } {
   if (tool.name === 'quality_analyze' && !chapterReviewWorkflowEnabled({ scope })) {
     tool = { ...tool, description: LEGACY_QUALITY_REVIEW_DESCRIPTION }
+  }
+  const previousDescriptions = previousReadbackDescriptions[tool.name]
+  if (previousDescriptions && !agentReviewReadbackEnabled(scope)) {
+    const description = previousDescriptions.reduce((current, [updated, previous]) => current.replace(updated, previous), tool.description)
+    tool = { ...tool, description }
   }
   const sequential = sequentialWritingEnabled({ scope })
   if (!sequential && previousWritingDescriptions[tool.name]) tool = { ...tool, description: previousWritingDescriptions[tool.name] }

@@ -1444,9 +1444,9 @@ export function AgentComposer({
             disabled={stopping}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 mobile:h-11 mobile:w-11"
             aria-label={stopping ? '正在停止运行' : '停止运行'}
-            title={stopping ? '正在取消请求并保存进度…' : '停止运行'}
+            title="停止运行"
           >
-            {stopping ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+            <Square className="h-3.5 w-3.5 fill-current" />
           </button>
         ) : (
           <button
@@ -1457,7 +1457,7 @@ export function AgentComposer({
             aria-label={running ? '发送到当前任务' : showContinue ? sending ? '正在继续运行' : continueLabel : '发送'}
             title={running ? '发送到当前任务' : showContinue ? sending ? '正在继续运行' : continueLabel : '发送'}
           >
-            {sending ? <LoaderCircle className="h-5 w-5 animate-spin" /> : showContinue && !running ? <Play className="h-5 w-5 fill-current" /> : <ArrowUp className="h-5 w-5" />}
+            {submitting ? <LoaderCircle className="h-5 w-5 animate-spin" /> : showContinue && !running ? <Play className="h-5 w-5 fill-current" /> : <ArrowUp className="h-5 w-5" />}
           </button>
         )}
         </div>

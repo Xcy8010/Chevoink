@@ -532,7 +532,7 @@ export const chapterEditRangeTool = defineTool({
 
     return projectChapterBodyResult(ctx, {
       output: `已一次合并改写《${chapter.title}》${edit.ranges.length} 处，当前正文 ${after.length} 字。` + (ctx.chapterReviewWorkflowEnabled && after !== before
-        ? chapterEditReadback(chapter.id, updated.revision, edit.ranges) : '写入回执仅证明实际文本变化，不代表全部意见已解决或新版已复核。'),
+        ? chapterEditReadback(chapter.id, updated.revision, edit.ranges, ctx.agentReviewReadbackEnabled) : '写入回执仅证明实际文本变化，不代表全部意见已解决或新版已复核。'),
       summary: `改写《${chapter.title}》${edit.ranges.length} 处`,
       display: {
         kind: 'chapterDiff',

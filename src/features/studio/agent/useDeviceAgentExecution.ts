@@ -5,7 +5,7 @@ import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { appReleaseSupports } from '../../app-releases/bootstrap'
 import type { DeviceRunGrant } from './device-execution-driver'
-import { DEVICE_EXECUTION_WAKE_EVENT } from './device-execution-client'
+import { DEVICE_EXECUTION_STOP_EVENT, DEVICE_EXECUTION_WAKE_EVENT, type DeviceStopIntent } from './device-execution-client'
 
 const desktopTick = 'chevoink:desktop-device-agent-tick'
 const desktopStop = 'chevoink:desktop-device-agent-stop'
@@ -46,6 +46,8 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
       try { android?.postMessage(event) } catch { /* The Capacitor document may have detached. */ }
     }
     const wake = () => worker?.postMessage({ type: 'tick' })
+    const wakeForAdmission = () => worker?.postMessage({ type: 'wake' })
+    const onStopIntent = (event: Event) => worker?.postMessage({ type: 'stop-intent', ...(event as CustomEvent<DeviceStopIntent>).detail })
     const onAndroidMessage = ({ data }: MessageEvent<string>) => {
       if (data === 'tick') {
         sendAndroid('ack')
@@ -97,7 +99,7 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
     }
 
     function startIfAvailable() {
-      if (worker) { wake(); return }
+      if (worker) { wakeForAdmission(); return }
       if (disposed || hostExited || !pageUsable || probing) return
       if (enableNewDeviceTasks) { start(); return }
       probing = true
@@ -126,6 +128,7 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
 
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('pageshow', onPageShow)
+    window.addEventListener(DEVICE_EXECUTION_STOP_EVENT, onStopIntent)
     window.addEventListener(DEVICE_EXECUTION_WAKE_EVENT, startIfAvailable)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener(desktopTick, wake)
@@ -137,6 +140,7 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
       window.removeEventListener(desktopStop, stopHost)
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pageshow', onPageShow)
+      window.removeEventListener(DEVICE_EXECUTION_STOP_EVENT, onStopIntent)
       window.removeEventListener(DEVICE_EXECUTION_WAKE_EVENT, startIfAvailable)
       document.removeEventListener('visibilitychange', onVisibility)
       close()

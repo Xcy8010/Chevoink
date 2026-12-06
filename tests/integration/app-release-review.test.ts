@@ -13,7 +13,7 @@ import { buildSessionTokens, createSession } from '../../api/lib/auth-session.js
 import type { AppReleaseCapability } from '../../shared/contracts/app-release.js'
 import type { MembershipPlan } from '@prisma/client'
 import { chooseNewExecutionPlacement, devicePlacement } from '../../api/lib/agent/execution-placement.js'
-import { executeAppRelease, previewAppRelease, reconcileAppRelease } from '../../api/lib/app-releases.js'
+import { executeAppRelease, previewAppRelease, readWritingWorkflowCapabilities, reconcileAppRelease } from '../../api/lib/app-releases.js'
 import { assertStudioAccountAccess } from '../../api/lib/account-access.js'
 import { initializeNewUserCredits } from '../../api/lib/credits.js'
 import { getAdminModelLifecyclePreview } from '../../api/lib/admin-model-lifecycle.js'
@@ -50,7 +50,7 @@ beforeAll(async()=>{
  const response={append:()=>response} as unknown as Response
  token=(await createSession(adminId,response)).accessToken
  await integrationLegalConsent()
- await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification','pendingPhoneCreditDisplay','agentCloudObserverLifetime','agentDeviceRuntime'])
+ await artifact(ids[0]);await artifact(ids[1],['siteContent','legacyEmailBinding','platformGovernance','studioPhoneVerification','pendingPhoneCreditDisplay','agentCloudObserverLifetime','agentDeviceRuntime','agentReviewReadback'])
  await prisma.appReleaseChannel.create({data:{channel:'stable',releaseId:ids[0],revision:1,enabled:true}})
 })
 afterAll(async()=>{
@@ -75,6 +75,7 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
   const later = new Date(Date.now() + 3600_000)
   const cloud = { executionLocation: 'cloud', placementProtocolVersion: 1 }
   const placement = () => prisma.$transaction(tx => chooseNewExecutionPlacement(tx, user.id))
+  const readbackAvailable = async () => (await readWritingWorkflowCapabilities(user.id)).agentReviewReadback
   const entitle = (membershipPlan: MembershipPlan, subscriptionStartedAt: Date | null, subscriptionEndsAt: Date | null,
     pendingMembershipPlan: MembershipPlan | null = null, pendingSubscriptionEndsAt: Date | null = null) =>
     prisma.creditAccount.update({ where: { userId: user.id }, data: {
@@ -86,7 +87,9 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
    expect(await placement()).toBeUndefined()
    await prisma.appReleaseChannel.create({ data: { channel: 'test', releaseId: ids[1], revision: 1, enabled: true } })
    expect(await placement()).toBeUndefined()
+   expect(await readbackAvailable()).toBe(false)
    await prisma.testerEntitlement.create({ data: { userId: user.id, enabled: true, reason: 'Synthetic tester', grantedById: adminId } })
+   expect(await readbackAvailable()).toBe(true)
    for (const plan of ['free', 'plus', 'pro69', 'pro149', 'pro299', 'ultra'] as const) {
     await entitle(plan, earlier, later)
     expect(await placement(), plan).toEqual(plan === 'free' || plan === 'plus' ? devicePlacement : cloud)
@@ -103,6 +106,7 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
    expect(await placement()).toEqual(devicePlacement)
    await prisma.testerEntitlement.update({ where: { userId: user.id }, data: { enabled: false } })
    expect(await placement()).toBeUndefined()
+   expect(await readbackAvailable()).toBe(false)
    // A later explicit stable assignment carries its own verified capabilities.
    await prisma.appReleaseChannel.update({ where: { channel: 'stable' }, data: { releaseId: ids[1] } })
    expect(await placement()).toEqual(devicePlacement)

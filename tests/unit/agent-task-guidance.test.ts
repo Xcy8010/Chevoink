@@ -3,6 +3,10 @@ import { env } from '../../api/config/env.js'
 import { COMPLETED_WORK_FOLLOWUP_GUIDANCE, SAVED_WORK_CLOSING_GUIDANCE, taskOperatingGuidance } from '../../api/lib/agent/task-guidance.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { enableAgentWritingScope } from '../../api/lib/agent/agent-writing-scope.js'
+import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
+import { chapterEditReadback } from '../../api/lib/agent/tools/chapter-patches.js'
+import { continuityValidateTool } from '../../api/lib/agent/tools/story-compiler-tools.js'
+import { qualityAnalyzeTool } from '../../api/lib/agent/tools/humanity-quality-tools.js'
 
 function task(prompt: string) {
   return buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'chapter', prompt, authorWritingProtocol: 2 })
@@ -51,6 +55,17 @@ it('uses saved prose for review and scoped readback without blocking delivery on
   expect(text).toContain('只有作者要求独立检查最终版本')
   expect(text).toContain('优先用已获准的 chapter_review_batch')
   expect(text).not.toMatch(/重试 2 次|预算 3 次|只落盘一次/)
+})
+
+it('presents local readback after a review edit without advertising another independent review', () => {
+  const scope = { ...task('写下一章。').scope, chapterReviewWorkflow: 1 as const }
+  for (const tool of [continuityValidateTool, qualityAnalyzeTool]) {
+    const presentation = toOpenAIToolPresentation(tool, scope)
+    expect(presentation.description).toContain('chapter_read')
+    expect(presentation.description).toContain('作者要求独立检查终稿时再次调用')
+    expect(presentation.description).not.toContain('改后只读复核传 readOnly=true')
+  }
+  expect(chapterEditReadback('chapter', 12, [{ start: 2, end: 4, newText: '新句' }])).toContain('回读这些位置及邻文一次')
 })
 
 it('uses the frozen review workflow only for admitted production tasks', () => {

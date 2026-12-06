@@ -101,11 +101,12 @@ export async function hasChapterReviewWorkflowCapability(userId:string,tx:Transa
 }
 export async function readWritingWorkflowCapabilities(userId:string,tx:Transaction=prisma){
  const {selected}=await selectAccountAssignment(tx,userId)
- if(!selected)return {chapterReviewWorkflow:false,sequentialWriting:false}
+ if(!selected)return {chapterReviewWorkflow:false,sequentialWriting:false,agentReviewReadback:false}
  const {manifest}=await readVerifiedRelease(tx,selected.releaseId)
  return {
   chapterReviewWorkflow:manifest.capabilities.includes('chapterReviewWorkflow'),
   sequentialWriting:manifest.capabilities.includes('sequentialWriting'),
+  agentReviewReadback:manifest.capabilities.includes('agentReviewReadback'),
  }
 }
 async function selectAssignedRelease(tx:Transaction,selected:AppReleaseChannel,channel:'stable'|'test'):Promise<AppReleaseBootstrap>{

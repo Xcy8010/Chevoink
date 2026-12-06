@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import WorkPerspective from '../../src/features/studio/components/WorkPerspective'
-import { useWorkConversation } from '../../src/features/studio/components/work-conversation-context'
+import { defaultWorkConversation, useDesktopConversationHost, useWorkConversation, WorkConversationContext } from '../../src/features/studio/components/work-conversation-context'
 import { openWorkDocument } from '../../src/features/studio/components/work-viewer-events'
 
 function Conversation() {
@@ -31,6 +32,33 @@ function move(root: Element, x: number) {
   act(() => vi.advanceTimersByTime(16))
   act(() => vi.advanceTimersByTime(240))
 }
+it('moves one mounted Agent conversation between Work and IDE slots', () => {
+  const connect = vi.fn()
+  const disconnect = vi.fn()
+  function LiveConversation() {
+    useEffect(() => { connect(); return () => { disconnect() } }, [])
+    return <Conversation />
+  }
+  function Layout({ work }: { work: boolean }) {
+    const { host, attach } = useDesktopConversationHost()
+    const [layout, setLayout] = useState(defaultWorkConversation)
+    return <>{work ? <WorkPerspective {...props()} onConversationLayout={setLayout} conversation={<div ref={attach} />} />
+      : <section aria-label="IDE"><div ref={attach} /></section>}
+      {host && createPortal(<WorkConversationContext.Provider value={work ? layout : defaultWorkConversation}><LiveConversation /></WorkConversationContext.Provider>, host)}
+    </>
+  }
+  const view = render(<Layout work />)
+  const input = screen.getByRole('textbox', { name: '草稿' }) as HTMLInputElement
+  fireEvent.change(input, { target: { value: '切换时保留的草稿' } })
+  view.rerender(<Layout work={false} />)
+  expect(screen.getByRole('region', { name: 'IDE' }).contains(input)).toBe(true)
+  view.rerender(<Layout work />)
+  expect(screen.getByRole('textbox', { name: '草稿' })).toBe(input)
+  expect(input.value).toBe('切换时保留的草稿')
+  expect(connect).toHaveBeenCalledOnce()
+  expect(disconnect).not.toHaveBeenCalled()
+})
+
 it('keeps the activity dock beside the scrollbar without narrowing the conversation pane', () => {
   const view = render(<WorkPerspective {...props()} viewer={undefined} inspectorWidth={320} />)
   act(() => vi.advanceTimersByTime(240))

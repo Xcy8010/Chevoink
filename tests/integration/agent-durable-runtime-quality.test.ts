@@ -56,6 +56,36 @@ const selectedRuntime: NonNullable<ToolContext['modelRuntime']> = { tier: 'speed
   baseUrl: 'https://provider.invalid/v1', apiKey: 'fixture-not-real', reasoningEffort: 'high', reasoningEfforts: ['none', 'low', 'high'],
   reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null }
 
+describe.runIf(available)('chapter commit suggestions without an owned bridge', () => {
+  it.each([false, true])('records the unprepared commit as not dispatched and reads the saved chapter (explicit ID: %s)', async explicit => fixture(async f => {
+    const lease = await claim(f)
+    const chapter = await prisma.chapter.update({ where: { id: f.chapterId }, data: { content: '保存的正文', wordCount: 5 } })
+    const tools = [chapterBridgeCommitTool, chapterReadTool]
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
+      creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })),
+      protectedChapterIds: [], pinnedSkillVersions: [] },
+    snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+      successfulToolSignatures: [], messages: [{ role: 'user', content: '修改本章并核对。' },
+        { role: 'assistant', content: null, toolCalls: [
+          { id: 'no-bridge', name: 'chapter_bridge_commit', arguments: JSON.stringify(explicit ? { compilationId: randomUUID() } : {}) },
+          { id: 'read-saved', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+        ] }] } })
+    const attempts = await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })
+    const signal = new AbortController().signal
+    expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'context' })
+    expect(await prisma.agentOperation.count({ where: { originRunId: f.runId, action: 'chapter_bridge_commit' } })).toBe(0)
+    expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'tool' })
+    expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(attempts)
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ revision: chapter.revision, content: chapter.content })
+    expect(await publishDurableEvents(f.userId, f.runId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'tool.deferred', callId: 'no-bridge', execution: 'not_dispatched' }),
+    ]))
+  }))
+})
+
 describe.runIf(available)('native paid failed quality response and limited delivery proof', () => {
   const missingScenarios = ['missing-optional-receipt', 'missing-read-then-write', 'missing-required-receipt', 'missing-independent-prefix'] as const
   const reportedScenarios = ['continuity-complete', 'continuity-capped', 'response-outbox', 'settlement', 'usage-observation', 'charge-association', 'continuity-error', 'protocol-marker', 'critic-marker', 'unknown-work-version'] as const

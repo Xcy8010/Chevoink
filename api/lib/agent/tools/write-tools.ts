@@ -26,7 +26,7 @@ export const memorySaveTool = defineTool({
   name: 'memory_save',
   title: '沉淀创作记忆',
   description:
-    '每个人物、物品、地点、具体场景和故事线分别建档。续写后先查原卡，有卡用 memoryId 与 section 只更新变化的小节并保持卡名，确认缺卡才新建。名称确有变化时用 renameTo。仅在作者明确要求纠正误名、原名有依据时用 restoreTitle。人物卡用 Markdown 写一段小传交代身份、来历和愿望，在「## 人物设定」写已有依据的外貌、习惯、性格或行事底线，后续更新「当前处境」或「关键经历」。物品记录「持有人」，故事线记录「当前进展」，同一故事线跨章沿用原卡。标明正文来源章节，必要时另标起效章。仅作者知情的段落传 knownBy=[]，揭晓后更新。试写和待定情节保持原本范围。',
+    '每个人物、物品、地点、具体场景和故事线分别建档。续写后先查原卡，有卡用 memoryId 与 section 只更新变化的小节并保持卡名，确认缺卡才新建。名称确有变化时用 renameTo。仅在作者明确要求纠正误名、原名有依据时用 restoreTitle。人物卡用 Markdown 写一段小传交代身份、来历和愿望，在「## 人物设定」写已有依据的外貌、习惯、性格或行事底线，后续更新「当前处境」或「关键经历」。物品记录「持有人」，故事线记录「当前进展」，同一故事线跨章沿用原卡。标明正文来源章节。章节改动后，先用 chapter_read 核对最新正文，同一来源章的多张卡共用本次回读得到的 revision，优先附能在正文唯一定位的逐字 sourceQuote。不要沿用早于最近一次写入的版本。必要时另标起效章。仅作者知情的段落传 knownBy=[]，揭晓后更新。试写和待定情节保持原本范围。',
   parameters: memorySaveParameters,
   coerceArgs(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw

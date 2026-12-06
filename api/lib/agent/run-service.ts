@@ -710,6 +710,8 @@ export async function startLoopRunLocked(
         novelInitializationTarget: isEmptyNovelMetadata(manuscript) ? 'empty' : 'existing', volumeCreationProtocol: 1, volumeCreateIntent, creativeFreedom, qualityMode: input.qualityMode })
       if (options.humanOrigin === 'http' && !options.goal && !options.completedQuestion) {
         fresh = { ...fresh, scope: { ...fresh.scope, ...await readAdmittedWritingWorkflows(userId, tx) } }
+      } else if (freshGoal?.agentReviewReadback || scheduled && (await readAdmittedWritingWorkflows(userId, tx)).agentReviewReadback) {
+        fresh = { ...fresh, scope: { ...fresh.scope, agentReviewReadback: 1 } }
       }
       if (networkAdmission && input.publicWebQuestion) fresh = { ...fresh, publicWebQuestion: input.publicWebQuestion }
       if (networkAdmission && input.agentQuestionProtocol) {

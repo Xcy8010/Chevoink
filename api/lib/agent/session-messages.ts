@@ -231,6 +231,8 @@ export async function listLoopSessionMessages(
   observerIndependent?: true
   /** Presentation watermark. Clients still replay every event to rebuild tool state. */
   activeRunLastSeq?: number
+  /** For durable observation, the visible journal includes committed messages through this sequence. */
+  activeRunHistoryThroughSeq?: number
   /** The previous execution ended at this sequence when a legacy run was continued in place. */
   activeRunReplayAfterSeq?: number
   /** 服务端确认 activeRunId 的目标归属；普通运行或无活跃 run 为 null。 */
@@ -281,6 +283,8 @@ export async function listLoopSessionMessages(
     const historyHead = !options.beforeRunStartedAt && (latestLoop || !hasMore) ? sessionHistoryHead(session.updatedAt, latestLoop) : undefined
     const pageRuns = runs.slice(0, runLimit)
     await synchronizeDurableHistory(userId, pageRuns)
+    const journalRun = !options.beforeRunStartedAt && pageRuns[0]?.runtimeProtocolVersion === 1 ? pageRuns[0] : null
+    const journalThroughSeq = journalRun ? await activeRunLastSeq(journalRun.id) : undefined
     const pageRunIds = pageRuns.map((run) => run.id)
     const pageRootIds = pageRuns.flatMap(run => run.runtimeProtocolVersion === 1 && run.taskRootId ? [run.taskRootId] : [])
     const records = pageRunIds.length
@@ -326,6 +330,7 @@ export async function listLoopSessionMessages(
       messages: pagedMessages,
       ...(historyHead && { historyHead }),
       ...runState,
+      ...(runState.observerIndependent && journalRun?.id === runState.activeRunId ? { activeRunHistoryThroughSeq: journalThroughSeq } : {}),
       todoSnapshot,
       pagination: {
         hasMore,

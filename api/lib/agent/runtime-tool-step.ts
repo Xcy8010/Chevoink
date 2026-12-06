@@ -44,7 +44,7 @@ import { executeDurableExport } from './tools/durable-export.js'
 import { novelExportTool } from './tools/export-tools.js'
 import { executeDurableCreative } from './tools/durable-creative.js'
 import { chapterReviewBatchTool } from './tools/durable-batch-review.js'
-import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
+import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { platformNovelReadTool, platformNovelSearchTool } from './tools/platform-tools.js'
 import { durablePlanTargetSchema, executeDurablePlanSave, routedPlanSaveArgs } from './tools/durable-plan.js'
@@ -293,6 +293,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
         ? { publicWebSearchQuestion: originalSpec.publicWebQuestion } : {}),
       qualityMode: current.configuration.qualityMode, protectedChapterIds: new Set(current.configuration.protectedChapterIds),
       chapterReviewWorkflowEnabled: chapterReviewWorkflowEnabled(originalSpec),
+      agentReviewReadbackEnabled: agentReviewReadbackEnabled(originalScope),
       sequentialWritingEnabled: sequentialWritingEnabled(originalSpec),
       clientTimeZone: originalSpec.scope.clientTimeZone,
       toolAuthority: new Map(effective.toolAuthority.map(item => [item.name, item])), signal, emit: () => {},
@@ -409,8 +410,16 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     }
     let serviceConfirmation = false
     if (call.name === 'chapter_bridge_commit' && current.frame.state.phase === 'idle') {
-      const review = await readCommitReviewApproval(tx, lease, ctx, typeof args.compilationId === 'string' ? args.compilationId : undefined)
-      serviceConfirmation = review.confirmations.length > 0
+      try {
+        const review = await readCommitReviewApproval(tx, lease, ctx, typeof args.compilationId === 'string' ? args.compilationId : undefined)
+        serviceConfirmation = review.confirmations.length > 0
+      } catch (error) {
+        // An original device lease can recover this unreserved proposal without enabling the new review protocol.
+        if (!(error instanceof DataAccessError) || error.code !== 'COMPILATION_NOT_FOUND'
+          || (!lease.device && !ctx.agentReviewReadbackEnabled)) throw error
+        return { deferred: await deferReviewProposalInTransaction(tx, lease, frame, call,
+          '本任务没有与本次提议匹配的章节桥，未提交。若已普通保存或修改，以对应成功回执为准。用 chapter_read 核对相关改动，按原任务处理仍需交付的事项。只有原任务确需提交接续状态时，才核实本任务的实际章节桥。') }
+      }
     }
     // Every validated prepared tool already owns its original idle source.
     // The adapter/effect rechecks that exact approval and current policy; a

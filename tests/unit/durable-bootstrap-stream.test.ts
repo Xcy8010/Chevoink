@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { Response } from 'express'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../api/lib/agent/runtime-event-projection.js', () => ({ publishDurableEvents: vi.fn(async () => []), loadDurableEvents: vi.fn(), isDurablePauseResumed: vi.fn() }))
+vi.mock('../../api/lib/prisma.js', () => ({ prisma: { agentRun: { findFirst: vi.fn(async () => null) }, agentRunEvent: { findUnique: vi.fn(async () => ({ id: 'cursor' })) } } }))
 import { streamDurableRun } from '../../api/lib/agent/runtime-stream.js'
 import { loadDurableEvents, isDurablePauseResumed, publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
 import type { AgentStreamEvent } from '../../shared/contracts/index.js'
@@ -11,6 +12,7 @@ class StreamResponse extends EventEmitter {
   destroyed = false
   chunks: string[] = []
   writeHead = vi.fn()
+  flushHeaders = vi.fn()
   write(chunk: string) { this.chunks.push(chunk); return true }
   end() { this.writableEnded = true }
   destroy() { this.destroyed = true }
@@ -21,6 +23,21 @@ const resumed: AgentStreamEvent = { type: 'run.started', agent: { type: 'orchest
 afterEach(() => vi.clearAllMocks())
 
 describe('same-run bootstrap stream resume', () => {
+  it('opens the authorized observation while projection is waiting, then delivers its original tail', async () => {
+    let releaseProjection!: () => void
+    vi.mocked(publishDurableEvents).mockImplementationOnce(() => new Promise(resolve => {
+      releaseProjection = () => resolve([])
+    }))
+    vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
+    vi.mocked(loadDurableEvents).mockResolvedValue([paused])
+    const response = new StreamResponse()
+    const pending = streamDurableRun('owner', 'run', 0, response as unknown as Response, 'session')
+    try {
+      expect(response.flushHeaders).toHaveBeenCalledOnce()
+      expect(response.chunks).toEqual([])
+    } finally { releaseProjection(); await pending }
+    expect(response.chunks.join('')).toContain('id: 1\nevent: run.paused')
+  })
   it('shares concurrent projection work across devices while each reads its own cursor', async () => {
     vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
     vi.mocked(loadDurableEvents).mockResolvedValue([paused])

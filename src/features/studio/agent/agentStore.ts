@@ -35,7 +35,7 @@ import type {
 // Private, run-scoped pending prose never enters author messages or caches.
 // A hydrated message remains visible while its stream replays. Only a real
 // replayed start switches subsequent deltas from append to cumulative replacement.
-type MessageReplay = { started: boolean; text: string; reasoning: string; afterCallId: string | null; reasoningSlot: number; lastPart: 'text' | 'reasoning' | 'tool' | null; seenCalls: Set<string> }
+type MessageReplay = { journalThrough?: number; started: boolean; text: string; reasoning: string; afterCallId: string | null; reasoningSlot: number; lastPart: 'text' | 'reasoning' | 'tool' | null; seenCalls: Set<string> }
 const restoredMessageReplay = new Map<string, MessageReplay>()
 const authorTextStreams = new Map<string, ReturnType<typeof createAgentAuthorTextStream>>()
 
@@ -321,7 +321,7 @@ type AgentStoreState = {
   mergeLiveInputs: (sessionId: string, messages: AgentUIMessage[]) => void
   beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null) => void
   /** 续接服务端仍在进行的 run（刷新后恢复）：不追加用户消息，从 seq 0 重放事件重建直播 */
-  resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
+  resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; journalThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
   /** 记录刷新后从服务端派生的可续跑 run（拉历史消息时写入，续跑成功后清空） */
   noteResumeableRun: (runId: string | null, interruption?: AgentInterruption) => void
@@ -855,7 +855,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }) : state.messages
       restoredMessageReplay.clear()
       for (const message of messages) if (messageBelongsToRun(message, runId) && message.role === 'assistant') {
-        restoredMessageReplay.set(`${runId}:${message.id}`, { started: false, text: '', reasoning: '', afterCallId: null, reasoningSlot: -1, lastPart: null, seenCalls: new Set() })
+        restoredMessageReplay.set(`${runId}:${message.id}`, { journalThrough: typeof motionBoundary === 'object' ? motionBoundary.journalThrough : undefined,
+          started: false, text: '', reasoning: '', afterCallId: null, reasoningSlot: -1, lastPart: null, seenCalls: new Set() })
       }
       return ({
       messages,
@@ -1471,6 +1472,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           authorTextStreams.delete(`${event.runId}:${event.messageId}`)
           const text = event.asReasoning ? '' : projectAgentAuthorText(normalizeAgentFinalText(event.text))
           const replay = restoredMessageReplay.get(`${event.runId}:${event.messageId}`)
+          if (replay?.journalThrough !== undefined && event.seq <= replay.journalThrough) return base
           const messages = updateMessageParts(text ? owned : state.messages, event.messageId, parts =>
             event.afterTools ? appendAgentFinalTextAfterTools(parts, text) : replaceAuthorText(parts, text, replay?.seenCalls))
           const revealedText = event.afterTools
@@ -1504,6 +1506,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           if (!isRunActive(state.phase)) return base
           const key = `${event.runId}:${event.messageId}`
           const replay = restoredMessageReplay.get(key)
+          if (replay?.journalThrough !== undefined && event.seq <= replay.journalThrough) return base
           if (replay?.started && replay.lastPart !== 'reasoning') {
             replay.reasoning = ''
             replay.reasoningSlot++
@@ -1849,10 +1852,10 @@ export function isRunActive(phase: AgentRunPhase): boolean {
 }
 
 /** API history is a saved journal, never disposable scaffolding for SSE replay. */
-export function restoreActiveRunHistory(messages: AgentUIMessage[], runId: string, sessionId: string, todoSnapshot?: AgentTodoSnapshot | null, runGoalId?: string | null, activeRunLastSeq?: number) {
+export function restoreActiveRunHistory(messages: AgentUIMessage[], runId: string, sessionId: string, todoSnapshot?: AgentTodoSnapshot | null, runGoalId?: string | null, activeRunLastSeq?: number, activeRunHistoryThroughSeq?: number) {
   const store = useAgentStore.getState()
   store.restoreMessages(messages, sessionId, todoSnapshot)
-  store.resumeRun(runId, sessionId, runGoalId, activeRunLastSeq === undefined ? undefined : { historyThrough: activeRunLastSeq })
+  store.resumeRun(runId, sessionId, runGoalId, activeRunLastSeq === undefined ? undefined : { historyThrough: activeRunHistoryThroughSeq ?? activeRunLastSeq, journalThrough: activeRunHistoryThroughSeq })
 }
 
 /** A failed older HTTP read cannot discard a newer run or a same-session journal. */

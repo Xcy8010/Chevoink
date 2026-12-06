@@ -209,7 +209,7 @@ export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, i
   const memoryJobId = changed && isAgent2FeatureEnabled('memory2', ctx.userId)
     ? await enqueueChapterMemoryExtraction({ novelId: ctx.novelId, chapterId: chapter.id, chapterRevision: revision, before, after }, tx) : null
   ctx.signal.throwIfAborted()
-  const readback = changed && ctx.chapterReviewWorkflowEnabled && editRanges ? chapterEditReadback(chapter.id, revision, editRanges) : ''
+  const readback = changed && ctx.chapterReviewWorkflowEnabled && editRanges ? chapterEditReadback(chapter.id, revision, editRanges, ctx.agentReviewReadbackEnabled) : ''
   return { toolResult: { output: changed ? `已更新章节《${chapter.title}》，当前正文 ${after.length} 字。${readback}` : `章节《${chapter.title}》正文未变化。`,
     summary: `${changed ? '更新' : '未变化'}《${chapter.title}》 · ${after.length} 字`,
     display: { kind: 'chapterDiff' as const, chapterId: chapter.id, chapterTitle: chapter.title, before, after, appliedDirectly: true as const, revision },

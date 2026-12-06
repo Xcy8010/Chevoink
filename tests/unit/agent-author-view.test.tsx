@@ -24,6 +24,14 @@ it.each(['accepted', 'needs_input', 'unanswered', 'legacy'] as const)('distingui
   else if (state === 'unanswered') expect(screen.getByText('尚未收到回答')).toBeTruthy()
   else expect(view.container.textContent).not.toMatch(/目标已确认|目标仍待确认/)
 })
+it('keeps internal tool selection out of author progress and shows real history lookups', () => {
+  const catalog: AgentMessagePart = { type: 'tool-call', callId: 'catalog', toolName: 'execution_context_read',
+    title: '推进创作', status: 'success', args: { toolNames: ['chapter_read'] } }
+  const historyRead: AgentMessagePart = { ...catalog, callId: 'history', args: { operationId: 'saved-operation' } }
+  expect(projectAgentAuthorParts([catalog, historyRead], false, { includePreparing: true }))
+    .toEqual([{ ...historyRead, title: '查看任务记录' }])
+})
+
 it('explains scope failures without exposing internal codes in status prose', () => {
   const visible = projectAgentAuthorText('Both edits were rejected with AUTHOR_CHAPTER_SCOPE. 正文未改动。')
   expect(visible).not.toContain('AUTHOR_CHAPTER_SCOPE')

@@ -1,6 +1,13 @@
 import { useShellStore } from '@/store/useShellStore'
 import { appReleaseSupports } from '../../app-releases/bootstrap'
 
+export type DeviceStopIntent = { runId: string; state: 'pending' | 'stopped' | 'released' }
+export const DEVICE_EXECUTION_STOP_EVENT = 'chevoink:device-execution-stop-intent'
+
+export function notifyDeviceStop(intent: DeviceStopIntent) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(DEVICE_EXECUTION_STOP_EVENT, { detail: intent }))
+}
+
 export const DEVICE_EXECUTION_WAKE_EVENT = 'chevoink:device-execution-wake'
 
 export function deviceExecutionClientHeaders() {

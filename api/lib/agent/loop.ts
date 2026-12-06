@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
+import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, readNovelInitializationCompletion } from './novel-initialization.js'
@@ -2107,6 +2107,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const toolContext: ToolContext = {
       contentPolicyEnabled,
       chapterReviewWorkflowEnabled: chapterReviewWorkflowEnabled(taskSpec),
+      agentReviewReadbackEnabled: agentReviewReadbackEnabled(taskSpec.scope),
       sequentialWritingEnabled: sequentialWritingEnabled(taskSpec),
       get attachmentInputBudgetTokens() { return contextBudget.hardRequestTokens },
       publicWebSearchQuestion: taskSpec.networkAccess !== 'denied' && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId

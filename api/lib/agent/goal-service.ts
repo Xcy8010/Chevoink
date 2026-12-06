@@ -76,13 +76,15 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
     const control = body.limits && Object.keys(body.limits).length ? verifiedUserExecutionControl({ tokens: body.limits.tokenLimit === undefined ? null : BigInt(body.limits.tokenLimit),
       turns: null, activeTimeMs: body.limits.activeTimeLimitMs === undefined ? null : BigInt(body.limits.activeTimeLimitMs) }) : untilCompletionControl()
     let placementEligible = false
+    let agentReviewReadback = false
     if (authorSource?.authenticatedHttp && authorSource.clientPlacementProtocol === 1) {
       const releases = await import('../app-releases.js')
       placementEligible = await releases.hasAgentDeviceRuntimeCapability(userId, tx) || await releases.hasAgentCloudObserverLifetimeCapability(userId, tx)
+      if (placementEligible) agentReviewReadback = (await releases.readWritingWorkflowCapabilities(userId, tx)).agentReviewReadback
     }
     const nativeAdmission = authorSource?.authenticatedHttp
       && (placementEligible || (await import('./fresh-durable-rollout.js')).isFreshDurableAdmissionEnabled(userId))
-      ? { ...(placementEligible ? { version: 3, placementProtocolVersion: 1 } : { version: 2 }),
+      ? { ...(placementEligible ? { version: 3, placementProtocolVersion: 1, ...(agentReviewReadback ? { agentReviewReadback: 1 } : {}) } : { version: 2 }),
         origin: 'http', continuityReportProtocol: 5, writingCoordinationProtocol: 2,
         envelope: { operation: 'create', target, body } } : undefined
     const request = runtimeJson({ ...body.options, ...(nativeAdmission ? { nativeAdmission } : {}), executionControl: serializeExecutionControl(control), ...(control.origin === 'user'

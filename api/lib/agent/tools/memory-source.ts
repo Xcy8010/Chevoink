@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { DataAccessError, prisma } from '../../prisma.js'
+import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import type { ToolContext } from './types.js'
 
 /** Formatting-only fallback. Preserve Latin/number word boundaries and map
@@ -19,9 +20,9 @@ function normalizeQuoteLayout(text: string) {
   return { value, offsets }
 }
 
-function locateQuote(content: string, quote: string): { start: number; end: number } | null {
+function locateQuote(content: string, quote: string, requireUnique: boolean): { start: number; end: number } | null {
   const exact = content.indexOf(quote)
-  if (exact >= 0) return { start: exact, end: exact + quote.length }
+  if (exact >= 0) return !requireUnique || content.indexOf(quote, exact + 1) === -1 ? { start: exact, end: exact + quote.length } : null
   const needle = normalizeQuoteLayout(quote).value
   if (!needle) return null
   const source = normalizeQuoteLayout(content)
@@ -40,11 +41,18 @@ export async function resolveMemorySource(ctx: ToolContext, args: { sourceChapte
     where: { id: args.sourceChapterId, novelId: ctx.novelId, authorId: ctx.userId },
     select: { id: true, revision: true, content: true },
   })
-  if (!chapter || (args.revision !== undefined && chapter.revision !== args.revision)) {
+  const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled()
+  if (!readback && (!chapter || args.revision !== undefined && chapter.revision !== args.revision)) {
     throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', '来源章节不存在或版本已变化，请重新读取，未写入记忆。')
   }
+  if (!chapter) {
+    throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', '当前作品中找不到可核对的来源章节，请重新读取，未写入记忆。')
+  }
   const quote = args.sourceQuote?.trim()
-  const span = quote ? locateQuote(chapter.content, quote) : null
+  const span = quote ? locateQuote(chapter.content, quote, readback) : null
+  if (args.revision !== undefined && chapter.revision !== args.revision && !span) {
+    throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', `来源章节传入 r${args.revision}，当前为 r${chapter.revision}。先用 chapter_read 回读当前来源，一次核对同章的所有候选记忆，再使用读取到的版本保存。本次未写入。`)
+  }
   if (quote && !span) return { sourceType: 'artifact' as const, sourceId: ctx.runId, confidence: 0.5 }
   return { sourceType: 'chapter' as const, sourceId: chapter.id, revision: chapter.revision, confidence: 0.8,
     ...(span ? { span: { ...span, quoteHash: createHash('sha256').update(chapter.content.slice(span.start, span.end)).digest('hex') } } : {}) }

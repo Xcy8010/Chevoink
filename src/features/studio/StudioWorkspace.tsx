@@ -2,6 +2,8 @@ import { takeGuestDraft } from './guest-composer-draft'
 import { useStudioPresence } from './components/use-studio-presence'
 import { appReleaseSupports } from '@/features/app-releases/bootstrap'
 import { StudioPresence } from './components/StudioPresence'
+import { createPortal } from 'react-dom'
+import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
@@ -1195,6 +1197,8 @@ export default function StudioWorkspace() {
   }, [activeNovelId, queryClient, selectedChapterId, workPanelReady])
 
   const workDesktop = desktopLayout && workspacePerspective === 'work'
+  const [workConversation, setWorkConversation] = useState(defaultWorkConversation)
+  const { host: desktopConversationHost, attach: attachDesktopConversation } = useDesktopConversationHost()
   const browsingChapters = desktopLayout
     ? (workDesktop ? workRightOpen && workInspectorTab === 'work' : ideTreeOpen && ideSidebarTab === 'work')
     : mobileView === 'chapters'
@@ -1523,6 +1527,7 @@ export default function StudioWorkspace() {
       if (!isWorkspaceStreamOwnerCurrent({ origin: chapterStreamOwner, current: chapterStreamOwnerRef.current,
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
+      const journalReplay = !live.trackLocalRequestTiming && live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
         if (agentRefreshTimerRef.current !== null) {
@@ -1537,7 +1542,7 @@ export default function StudioWorkspace() {
         setAgentTaskWindows(current => current.map(item => item.sessionId === renamed.sessionId ? { ...item, title: renamed.title, customNamed: true } : item))
         void queryClient.invalidateQueries({ queryKey: ['agent', 'sessions'] })
       }
-      if (event.type === 'tool.delta' && event.draft?.kind === 'chapter') {
+      if (!journalReplay && event.type === 'tool.delta' && event.draft?.kind === 'chapter') {
         const targetId = event.draft.targetId
           ?? (event.draft.toolName === 'chapter_create' ? null : selectedChapterIdStateRef.current)
         if (targetId) agentFollowChapterRef.current(targetId)
@@ -1626,8 +1631,10 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        setActiveAgentArtifactId(planArtifact.id)
-        setSelectedTreeItemId(`plan:server-${display.artifactId}`)
+        if (!journalReplay) {
+          setActiveAgentArtifactId(planArtifact.id)
+          setSelectedTreeItemId(`plan:server-${display.artifactId}`)
+        }
         // 同步写入云端副本，切换任务窗口/刷新后仍可见
         setServerPlanFiles((current) => {
           const previous = current.find(plan => plan.backendArtifactId === display.artifactId)
@@ -1695,8 +1702,10 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        setActiveAgentArtifactId(planArtifact.id)
-        setSelectedTreeItemId(`plan:server-${display.artifactId}`)
+        if (!journalReplay) {
+          setActiveAgentArtifactId(planArtifact.id)
+          setSelectedTreeItemId(`plan:server-${display.artifactId}`)
+        }
         setServerPlanFiles((current) => {
           const previous = current.find(plan => plan.backendArtifactId === display.artifactId)
           if (previous?.localDraft) return current
@@ -1789,7 +1798,7 @@ export default function StudioWorkspace() {
         if (display && typeof display.chapterId === 'string') {
           agentChangedChapterIdsRef.current.add(display.chapterId)
           // 自动追踪模式：跳转到 Agent 正在写的章节
-          agentFollowChapterRef.current(display.chapterId)
+          if (!journalReplay) agentFollowChapterRef.current(display.chapterId)
         }
 
         captureAgentChapterReview(event)
@@ -4293,6 +4302,7 @@ export default function StudioWorkspace() {
           onImportModelSelection={handleImportModelSelection}
           voiceScopeKey={taskUiScope}
           mobileScrollbar={!desktopLayout}
+          layoutIdentity={desktopLayout ? workspacePerspective : 'mobile'}
           voiceDisabled={studioSettingsOpen || studioQuery.isPlaceholderData}
           sessionId={agentSessionId}
           sessionResolving={agentSessionsResolving}
@@ -4807,7 +4817,8 @@ export default function StudioWorkspace() {
             {featureFlags.dualWorkspace && workspacePerspective === 'work' ? (
               <WorkPerspective
                 conversationRail={<AgentConversationRail conversations={agentConversationRailItems} onSelectConversation={(messageId) => window.dispatchEvent(new CustomEvent('chevoink:agent-conversation-navigate', { detail: { messageId } }))} />}
-                conversation={<div className="work-agent-frame h-full min-h-0 w-full pb-2">{renderWritingAgent(undefined, false)}</div>}
+                conversation={<div ref={attachDesktopConversation} className="work-agent-frame h-full min-h-0 w-full pb-2" />}
+                onConversationLayout={setWorkConversation}
                 activityDockId={taskDockId}
                 activityDockExpanded={taskStatusExpanded}
                 activityDock={hasTaskStatus ? <div className="flex h-full min-h-0 flex-col"><div className="studio-popover-glass rounded-[20px] p-3"><p className="px-2 pb-1 pt-1 text-sm font-semibold text-[var(--text-secondary)]">任务状态</p><AgentActivityBar
@@ -4979,7 +4990,7 @@ export default function StudioWorkspace() {
                     ideAgentOpen ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-2 opacity-0',
                   )}
                 >
-                  {renderWritingAgent(() => setIdeAgentOpen(false))}
+                  <div ref={attachDesktopConversation} className="h-full min-h-0" />
                 </div>
                 <button
                   type="button"
@@ -5001,6 +5012,11 @@ export default function StudioWorkspace() {
             </StudioDesktopContent>
           </div>
         </div>}
+        {desktopLayout && desktopConversationHost && createPortal(
+          <WorkConversationContext.Provider value={workDesktop ? workConversation : defaultWorkConversation}>
+            {renderWritingAgent(workDesktop ? undefined : () => setIdeAgentOpen(false), !workDesktop)}
+          </WorkConversationContext.Provider>, desktopConversationHost,
+        )}
         <StudioDesktopInvite open={studioSurface?.kind === 'invite'} autoCopy={navigationType === 'PUSH'} onClose={closeStudioSurface} />
         <StudioSettingsDialog
           open={studioSettingsOpen}

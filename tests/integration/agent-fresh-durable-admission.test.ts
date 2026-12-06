@@ -59,6 +59,7 @@ class StreamResponse extends EventEmitter {
   destroyed = false
   chunks: string[] = []
   writeHead = vi.fn()
+  flushHeaders = vi.fn()
   write(chunk: string) { this.chunks.push(chunk); return true }
   end() { this.writableEnded = true }
   destroy() { this.destroyed = true }
@@ -201,6 +202,8 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       env.agentGoalEnabled = true
       await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
       vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+      const assignment = vi.spyOn(appReleases, 'readWritingWorkflowCapabilities')
+        .mockResolvedValue({ chapterReviewWorkflow: true, sequentialWriting: true, agentReviewReadback: true })
       const endpoint = newWindow ? '/api/agent/goals' : '/api/agent/sessions/' + f.sessionId + '/goals'
       const cookie = 'chevoink_session=' + buildSessionTokens(f.userId, 0).accessToken
       const body = { requestId: randomUUID(), objective: '请核对作品设置。', options: { mode: 'build' },
@@ -213,17 +216,20 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       const result = await create(compatible)
       expect(result.status).toBe(200)
       const { id, sessionId } = result.body.data
+      assignment.mockResolvedValue({ chapterReviewWorkflow: false, sequentialWriting: false, agentReviewReadback: false })
       const retry = await create(!compatible)
       expect(retry.status).toBe(200)
       expect(retry.body.data.id).toBe(id)
       const original = await prisma.agentGoalRevision.findUniqueOrThrow({ where: { goalId_revision: { goalId: id, revision: 1 } } })
-      if (compatible) expect(original.request).toMatchObject({ nativeAdmission: { version: 3, placementProtocolVersion: 1 } })
+      if (compatible) expect(original.request).toMatchObject({ nativeAdmission: { version: 3, placementProtocolVersion: 1, agentReviewReadback: 1 } })
       else expect(original.request).not.toHaveProperty('nativeAdmission')
       await superviseAgentGoal(f.userId, sessionId, id)
       const target = await prisma.agentGoal.findUniqueOrThrow({ where: { id } })
       const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: target.currentRunId! }, include: { taskRoot: true } })
-      if (compatible) expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
-      else expect(run.taskRoot).toBeNull()
+      if (compatible) {
+        expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+        expect(taskSpecSchema.parse(run.taskSpec).scope.agentReviewReadback).toBe(1)
+      } else expect(run.taskRoot).toBeNull()
       expect(fetch).not.toHaveBeenCalled()
     }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
 
@@ -342,10 +348,72 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     // Provider-local tool IDs can repeat across separate model requests.
     expect(await executor.advanceDeviceExecution(lease, { kind: 'tool', callId: 'open-authorized-tool' }, signal)).toBe('progress')
     const third = await plan()
-    expect(third.work.requested).toEqual(['structure_outline'])
+    expect(third.work.requested).toEqual(['structure_outline', 'volume_list'])
+    expect(third.choice.names).toEqual(expect.arrayContaining(['structure_outline', 'volume_list']))
     expect((await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })).inputHash).toBe(original.inputHash)
     expect(providerRequests).toHaveLength(2)
   }), 35_000)
+
+  it('finishes the same device task after deferring a missing chapter bridge and handing it to another device', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    async function createDevice() {
+      const id = 'bridge-' + randomUUID()
+      await prisma.accountDeviceSession.create({ data: { id, userId: f.userId, tokenVersion, deviceName: 'bridge fixture', expiresAt: new Date(Date.now() + 3600_000) } })
+      return { deviceId: id, userId: f.userId, tokenVersion }
+    }
+    const [a, b] = await Promise.all([createDevice(), createDevice()])
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, chapterId: f.chapterId, mode: 'build', prompt: '你好' },
+      { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const firstLease = await acquireDeviceRunLease(a, { runId, claimId: randomUUID() })
+    await runService.activatePersistedDeviceRun(firstLease)
+    const chapter = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+    const calls = [[{ id: 'open-bridge', name: 'execution_context_read', arguments: JSON.stringify({ toolNames: ['chapter_bridge_commit', 'chapter_read'] }) }],
+      [{ id: 'bridge', name: 'chapter_bridge_commit', arguments: '{}' }, { id: 'chapter', name: 'chapter_read', arguments: JSON.stringify({ chapterId: chapter.id }) }]]
+    let supplierCall = 0
+    const supplier = vi.fn(async (_url: unknown, init: RequestInit) => {
+      const tools = (JSON.parse(String(init.body)).tools ?? []) as Array<{ function: { name: string } }>
+      const planned = calls[supplierCall++]
+      for (const call of planned ?? []) expect(tools.some(tool => tool.function.name === call.name)).toBe(true)
+      const delta = planned ? { tool_calls: planned.map((call, index) => ({ index, id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })) }
+        : { content: '已读取合成章节。' }
+      const payload = { choices: [{ delta, finish_reason: planned ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 35, completion_tokens: 10 } }
+      return new Response('data: ' + JSON.stringify(payload) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    })
+    vi.stubGlobal('fetch', supplier)
+    const signal = new AbortController().signal
+    async function step(lease: typeof firstLease) {
+      const cursor = await readDeviceEffectCursor(lease)
+      const intent = nextDeviceEffect(cursor.turn)
+      const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+      const state = await executor.advanceDeviceExecution(lease, intent, signal, undefined, work ? chooseDeviceToolWindow(work) : undefined)
+      return { intent, state }
+    }
+    let deferred = false
+    for (let index = 0; index < 12 && !deferred; index++) {
+      const result = await step(firstLease)
+      expect(result.state).toBe('progress')
+      deferred = result.intent.kind === 'tool' && result.intent.callId === 'bridge'
+    }
+    expect(deferred).toBe(true)
+    await publishDurableEvents(f.userId, runId)
+    const beforeTakeover = (await loadDurableEvents(f.userId, runId, 0)).at(-1)!.seq
+    await releaseRunLease(firstLease)
+    const secondLease = await acquireDeviceRunLease(b, { runId, claimId: randomUUID() })
+    expect(secondLease.epoch).toBeGreaterThan(firstLease.epoch)
+    await expect(readDeviceEffectCursor(firstLease)).rejects.toMatchObject({ code: 'RUNTIME_LEASE_LOST' })
+    let stopped = false
+    for (let index = 0; index < 8 && !stopped; index++) stopped = (await step(secondLease)).state === 'stopped'
+    expect(stopped).toBe(true)
+    await publishDurableEvents(f.userId, runId)
+    const events = await loadDurableEvents(f.userId, runId, beforeTakeover)
+    expect(events.filter(event => event.type === 'run.finished')).toEqual([expect.objectContaining({ runId, status: 'succeeded' })])
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: 'completed', taskRootId: firstLease.taskRootId })
+    expect(await prisma.agentOperation.count({ where: { taskRootId: firstLease.taskRootId, action: 'chapter_bridge_commit' } })).toBe(0)
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toMatchObject({ revision: chapter.revision, content: chapter.content })
+    expect(supplier).toHaveBeenCalledTimes(3)
+  }), 55_000)
 
   it('replays real device ink in order and keeps a bound manuscript request open without a write receipt', () => fixture(async f => {
     await ready(f)
@@ -470,6 +538,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: queued.lastRunId! }, include: { taskRoot: true } })
     expect(run.status).toBe('queued')
     expect(run.taskRoot).toMatchObject({ executionLocation: 'device', placementProtocolVersion: 1 })
+    expect(taskSpecSchema.parse(run.taskSpec).scope.agentReviewReadback).toBe(1)
     const event = await prisma.agentExecutionOutbox.findUniqueOrThrow({ where: { eventKey: scheduleTriggerKey(schedule.id, originalDueAt) } })
     expect(event).toMatchObject({ runId: run.id, type: 'execution.schedule.triggered', payload: { scheduledAt: originalDueAt.toISOString() } })
     expect(await prisma.agentRun.count({ where: { id: { not: f.runId }, userId: f.userId } })).toBe(1)

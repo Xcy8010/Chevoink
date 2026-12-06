@@ -63,8 +63,9 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     setStoppingRunId(stoppableRunId)
     await command(`stop:${stoppableRunId}`, () => stopAgentLoopRun(stoppableRunId), () => {
       refreshPendingQuestion?.()
+      refreshHistory?.()
     }, '停止失败，请稍后再试。', () => setStoppingRunId(null))
-  }, [stoppableRunId, stoppingRunId, command, refreshPendingQuestion])
+  }, [stoppableRunId, stoppingRunId, command, refreshPendingQuestion, refreshHistory])
 
   const handleContinue = useCallback(async () => {
     const target = runId ?? resumeableRunId
@@ -76,7 +77,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     }, (result) => {
       setContinuingRunId(null)
       useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
-      connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken)
+      connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken, result.observerIndependent)
     }, '刚才没有继续成功，请稍后再试。', error => {
       setContinuingRunId(null)
       if (onCreditExhausted && error instanceof AgentApiError && error.code === 'CREDITS_EXHAUSTED') {

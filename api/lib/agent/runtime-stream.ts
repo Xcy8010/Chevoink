@@ -6,6 +6,7 @@ import type { Response } from 'express'
 import { publishDurableEvents, loadDurableEvents, isDurablePauseResumed } from './runtime-event-projection.js'
 import { loadMessageTimings } from './message-timing.js'
 import { prisma } from '../prisma.js'
+import { runtimeError } from './runtime-common.js'
 import type { AgentRunTiming } from '../../../shared/contracts/index.js'
 
 const publishing = new Map<string, ReturnType<typeof publishDurableEvents>>()
@@ -20,10 +21,18 @@ function publishForReaders(userId: string, runId: string) {
 
 /** DB-backed live/replay; no process-local bus or synthetic failure fallback. */
 export async function streamDurableRun(userId: string, runId: string, sinceSeq: number, res: Response, sessionId?: string): Promise<void> {
-  // Validate ownership/protocol/cursor before sending response headers.
-  await publishForReaders(userId, runId)
-  let page = await loadDurableEvents(userId, runId, sinceSeq)
+  // Ordinary callers supply the session after authenticating the run. Confirm
+  // its cursor without waiting behind the projection lock just to open SSE.
+  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) return runtimeError('RUNTIME_INPUT_INVALID', '事件游标无效。')
+  if (sessionId && sinceSeq > 0 && !await prisma.agentRunEvent.findUnique({
+    where: { runId_seq: { runId, seq: sinceSeq } }, select: { id: true },
+  })) return runtimeError('RUNTIME_EVENT_CURSOR_AHEAD', '事件游标超过已保存位置，请重新同步当前任务。')
+  const verifiedPage = sessionId ? undefined : await readPage()
   const session = sessionId ?? (await prisma.agentRun.findFirst({ where: { id: runId, userId }, select: { sessionId: true } }))?.sessionId
+  async function readPage() {
+    await publishForReaders(userId, runId)
+    return loadDurableEvents(userId, runId, sinceSeq)
+  }
   const readTiming = async (): Promise<AgentRunTiming | null> => {
     const timings = session ? await loadMessageTimings(userId, session, [runId]).catch(() => null) : null
     const timing = timings?.get(runId)
@@ -33,6 +42,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
   const closed = () => controller.abort()
   res.once('close', closed)
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
+  res.flushHeaders()
   const write = async (data: string) => {
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return false
     if (!res.write(data)) {
@@ -52,6 +62,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
   let cursor = sinceSeq, lastPing = Date.now()
   let clockObserved = false
   try {
+    let page = verifiedPage ?? await readPage()
     while (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
       if (page.length === 0 && cursor > 0) {
         const previous = (await loadDurableEvents(userId, runId, cursor - 1, 1))[0]

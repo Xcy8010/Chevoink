@@ -4,13 +4,13 @@ import { cn } from '@/lib/utils'
 import type { WorkInspectorTab } from './WorkInspector'
 import { WORK_ACTIVITY_DOCK_WIDTH, WORK_ACTIVITY_DOCK_EDGE_GAP, shouldShowWorkActivityDock } from './work-layout'
 import { advanceWorkSplitGesture, fitWorkSplit, resizeWorkSplit, WORK_SPLIT, type WorkSplit, type WorkSplitGesture } from './work-split'
-import { WorkConversationContext, type ConversationLoadPhase } from './work-conversation-context'
+import { WorkConversationContext, type ConversationLoadPhase, type WorkConversation } from './work-conversation-context'
 import { StudioTaskStatusSkeleton } from '@/components/ui/Skeleton'
 import { useWorkSplitMotion } from './use-work-split-motion'
 import { WORK_OPEN_DOCUMENT } from './work-viewer-events'
 
 type Props = {
-  conversationRail: ReactNode; conversation: ReactNode; activityDock?: ReactNode; activityDockId?: string; activityDockExpanded?: boolean
+  conversationRail: ReactNode; conversation: ReactNode; onConversationLayout?: (layout: WorkConversation) => void; activityDock?: ReactNode; activityDockId?: string; activityDockExpanded?: boolean
   inspector: ReactNode; viewer?: ReactNode; viewerIdentity?: string | null; scopeKey?: string
   rightOpen: boolean; inspectorWidth: number; viewerWidth: number
   onToggleRight: () => void; inspectorTab: WorkInspectorTab; onSelectInspectorTab: (tab: WorkInspectorTab) => void
@@ -33,7 +33,7 @@ function restoreSplit(scope: string | undefined, fallback: WorkSplit): WorkSplit
 }
 type Gesture = WorkSplitGesture & { pointer: number }
 
-export default function WorkPerspective({ conversationRail, conversation, activityDock, activityDockId, activityDockExpanded = true, inspector, viewer, scopeKey, rightOpen, inspectorWidth, viewerWidth, onToggleRight, onSelectInspectorTab }: Props) {
+export default function WorkPerspective({ conversationRail, conversation, onConversationLayout, activityDock, activityDockId, activityDockExpanded = true, inspector, viewer, scopeKey, rightOpen, inspectorWidth, viewerWidth, onToggleRight, onSelectInspectorTab }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const contentHandle = useRef<HTMLDivElement>(null)
   const restoreSeparatorFocus = useRef(false)
@@ -75,6 +75,7 @@ export default function WorkPerspective({ conversationRail, conversation, activi
   }, [])
   const expand = useCallback(() => update({ ...splitRef.current, chatCollapsed: false, viewerCollapsed: true, inspectorCollapsed: true }), [update])
   const context = useMemo(() => ({ collapsed: geometry.chatCollapsed, expand, activityDock: dockState, setConversationLoadPhase } as const), [geometry.chatCollapsed, expand, dockState])
+  useLayoutEffect(() => { onConversationLayout?.(context) }, [context, onConversationLayout])
   useEffect(() => {
     const openDocument = (event: Event) => {
       if (!scopeKey || (event as CustomEvent<{ scope?: string }>).detail?.scope !== scopeKey) return
