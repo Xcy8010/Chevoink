@@ -3634,7 +3634,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           const count = (argumentRepairs.get(call.name) ?? 0) + 1
           argumentRepairs.set(call.name, count)
           if (count >= 2) outcome.observation += ' 此步骤连续未执行。自行核对本轮对象、已有资料与缺失字段，改正后再提交。不要重复原参数或让作者排查。'
-          if (count >= 3) restrictTool(call.name, outcome.part.args, outcome.failureCode, '重复无效输入未执行，先读取资料并纠正缺失字段。')
         }
         if (focusedTurn && outcome.part.status === 'success') {
           if (call.name === 'ask_user' && step?.name === 'novel_create') creative = step
