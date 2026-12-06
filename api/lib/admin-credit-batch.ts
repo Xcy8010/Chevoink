@@ -42,7 +42,7 @@ export async function previewAdminCreditBatch(adminId: string, selection: AdminC
     if (!formal && action.kind === 'reset' && action.mode === 'restart') throw new DataAccessError(409, 'CREDIT_RESTART_UNAVAILABLE', '当前额度按每日规则重置。')
     if (action.kind === 'grant' && action.expiresAt && Date.parse(action.expiresAt) <= now.getTime()) throw new DataAccessError(400, 'CREDIT_CARD_EXPIRY_INVALID', '到期时间须晚于现在。')
     const { activePlan } = adminCreditEffectiveTerm(now)
-    const filters = selection.kind === 'filtered' ? adminCreditAccountFilters(selection.search, selection.plan) : []
+    const filters = selection.kind === 'filtered' ? adminCreditAccountFilters(selection.search, selection.plan, selection, now) : []
     if (selection.kind === 'filtered' && selection.excludedUserIds.length) {
       filters.push(Prisma.sql`id NOT IN (${Prisma.join([...new Set(selection.excludedUserIds)])})`)
     }
@@ -53,7 +53,7 @@ export async function previewAdminCreditBatch(adminId: string, selection: AdminC
       const targets = await tx.$queryRaw<BatchTarget[]>(Prisma.sql`
         SELECT id, balance FROM (
           SELECT u.id, COALESCE(a.bonus_balance_milli, 0) AS balance, (${activePlan}) AS membership_plan,
-            u.nickname, u.email, u.phone
+            u.nickname, u.email, u.phone, u.created_at, u.last_active_at
           FROM users u LEFT JOIN credit_accounts a ON a.user_id = u.id
           WHERE u.id > ${after}
         ) matching

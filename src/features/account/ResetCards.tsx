@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, Check } from 'lucide-react'
+import { ChevronDown, Gem, Plus, X } from 'lucide-react'
 import { requestJson } from '@/app/api-client'
 import type {
   CreditAccountSummary,
   CreditResetCardHistory as History,
   CreditResetCardUse,
 } from '../../../shared/contracts/credits'
+import AccountDestinationLink from './AccountDestinationLink'
+import { formatCreditAmount } from './credit-format'
 import { membershipQuota } from './membership-usage'
 import './reset-cards.css'
 
@@ -170,14 +172,17 @@ function RefillMeter({ start, done, label }: { start: number; done: boolean; lab
   }, [done, start])
   return (
     <div
+      className="reset-meter"
       role="meter"
       aria-label={label + '剩余'}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.floor(value)}
     >
+      <div className="reset-track">
+        <div style={{ transform: 'scaleX(' + value / 100 + ')' }} />
+      </div>
       <div className="reset-meter-label">
-        {label}
         <span aria-hidden="true">
           剩余{' '}
           {[100, 10, 1].map((place) => {
@@ -196,108 +201,184 @@ function RefillMeter({ start, done, label }: { start: number; done: boolean; lab
           %
         </span>
       </div>
-      <div className="reset-track">
-        <div style={{ transform: 'scaleX(' + value / 100 + ')' }} />
-      </div>
     </div>
   )
 }
 
-function ResetDialog({ account, card, close }: { account: CreditAccountSummary; card: Inventory["availableCards"][number]; close: () => void }) {
+type AvailableCard = Inventory['availableCards'][number]
+type CardAttempt = { cardId: string; requestKey: string }
+
+function ResetDialog({
+  account,
+  selectedCardId,
+  close,
+}: {
+  account: CreditAccountSummary
+  selectedCardId?: string
+  close: () => void
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const listId = useId()
   const client = useQueryClient()
   const quota = membershipQuota(account)
-  const [key] = useState(() => crypto.randomUUID())
-  const [armed, setArmed] = useState(false)
+  const extra =
+    account.formalMembership?.extraRemaining ?? account.formalMembership?.bonusRemaining ?? account.bonusRemaining
+  const [expanded, setExpanded] = useState(false)
+  const [attempt, setAttempt] = useState<CardAttempt>()
+  const [used, setUsed] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [reset, setReset] = useState('')
   const [error, setError] = useState('')
+  const cards = (account.resetCards?.availableCards ?? []).filter((card) => !used.includes(card.id))
+
   useEffect(() => {
     const node = dialog.current!
     node.showModal()
     return () => node.close()
   }, [])
-  async function confirm() {
+
+  async function confirm(current: CardAttempt) {
     setBusy(true)
     setError('')
     try {
       const receipt = await requestJson<CreditResetCardUse>(endpoint + '/use', {
         method: 'POST',
-        body: JSON.stringify({ requestKey: key, expectedCardId: card.id }),
+        body: JSON.stringify({ requestKey: current.requestKey, expectedCardId: current.cardId }),
       })
       setReset(receipt.resetsAt)
-    } catch (e) {
-      setError(message(e))
+      setUsed((previous) => [...previous, current.cardId])
+      setAttempt(undefined)
+    } catch (cause) {
+      setError(message(cause))
     } finally {
       setBusy(false)
       void client.invalidateQueries({ queryKey: ['credits'] })
     }
   }
+
+  function choose(card: AvailableCard, detail: number) {
+    if (busy) return
+    if (attempt?.cardId === card.id) {
+      if (detail < 2) void confirm(attempt)
+    } else {
+      setError('')
+      setAttempt({ cardId: card.id, requestKey: crypto.randomUUID() })
+    }
+  }
+
+  const resetLabel = reset
+    ? '将于 ' + date(reset) + ' 重置'
+    : quota.resetLabel
+      ? '将于 ' + quota.resetLabel + ' 重置'
+      : quota.startsOnUse
+        ? '首次用量产生后起算'
+        : undefined
+
   return (
     <dialog
       ref={dialog}
       className="reset-dialog studio-popover-glass"
       aria-labelledby="reset-heading"
-      onCancel={(e) => {
-        e.preventDefault()
+      onCancel={(event) => {
+        event.preventDefault()
         if (!busy) close()
       }}
     >
-      <h2 id="reset-heading">{reset ? '套餐额度已重置' : '是否使用 1 张重置卡重置当前额度？'}</h2>
-      <p role="status">
-        {reset
-          ? '下次重置时间为 ' + date(reset) + '。'
-          : quota.percent === 100
-            ? '当前额度已满。继续会消耗 1 张卡，重新计算周期，额度不会叠加。'
-            : '用量周期将从现在重新计算，奖励与已购额度不变。'}
-      </p>
-      <div className="reset-ticket">
-        <RotateCcw size={21} aria-hidden="true" />
-        <div>
-          <strong>额度重置卡</strong>
-          <small>{date(card.expiresAt) + ' 到期'}</small>
+      <header className="reset-dialog-header">
+        <h2 id="reset-heading">使用重置卡</h2>
+        <button type="button" className="reset-close" aria-label="关闭" autoFocus disabled={busy} onClick={close}>
+          <X size={16} aria-hidden />
+        </button>
+      </header>
+      <div className="reset-overview">
+        <div className="reset-overview-row">
+          <div>
+            <strong>{quota.label}</strong>
+            {resetLabel && <small>{resetLabel}</small>}
+          </div>
+          {quota.percent !== null && <RefillMeter start={quota.percent} done={!!reset} label={quota.label} />}
         </div>
+        <div className="reset-overview-row">
+          <strong>额度</strong>
+          <span>{formatCreditAmount(extra ?? 0)} Credits</span>
+        </div>
+      </div>
+      <section className="reset-inventory" aria-label="重置卡">
         <button
           type="button"
-          disabled={busy || !!reset}
-          onKeyDown={(event) => {
-            if (event.repeat) event.preventDefault()
-          }}
-          onClick={(event) => {
-            if (!armed) setArmed(true)
-            else if (event.detail < 2) void confirm()
-          }}
+          className="reset-inventory-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          disabled={busy}
+          onClick={() => setExpanded((value) => !value)}
         >
-          <span aria-live="polite">
-            <span className="reset-label" key={reset ? 'done' : busy ? 'busy' : armed ? 'confirm' : 'use'}>
-              {reset && <Check size={15} aria-hidden="true" />}
-              {reset ? '已重置' : busy ? '重置中…' : armed ? '确认重置' : '使用重置卡'}
-            </span>
-          </span>
+          <strong>使用重置卡</strong>
+          <span className="reset-count">可用 {cards.length} 张</span>
+          <ChevronDown size={15} aria-hidden />
         </button>
+        <div id={listId} className="reset-disclosure" aria-hidden={!expanded}>
+          <div className="reset-disclosure-content">
+            {cards.map((card) => {
+              const armed = attempt?.cardId === card.id
+              return (
+                <div className="reset-ticket" key={card.id} data-selected={selectedCardId === card.id || undefined}>
+                  <div>
+                    <strong>额度重置卡</strong>
+                    <small>将于 {date(card.expiresAt)} 到期</small>
+                  </div>
+                  <button
+                    type="button"
+                    tabIndex={expanded ? undefined : -1}
+                    disabled={busy || !expanded}
+                    onKeyDown={(event) => {
+                      if (event.repeat) event.preventDefault()
+                    }}
+                    onClick={(event) => choose(card, event.detail)}
+                  >
+                    <span className="reset-label" key={armed ? 'confirm' : 'use'}>
+                      {armed ? (busy ? '重置中…' : '确认重置') : '使用重置卡'}
+                    </span>
+                  </button>
+                </div>
+              )
+            })}
+            {cards.length === 0 && <p className="reset-empty">暂无可用重置卡</p>}
+          </div>
+        </div>
+      </section>
+      {error && (
+        <p className="reset-feedback" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="reset-more-label">获取更多额度</div>
+      <div className="reset-more-actions" data-single={quota.addCredits || undefined}>
+        {!quota.addCredits && (
+          <AccountDestinationLink href="/plan" onClick={close}>
+            <Gem size={20} aria-hidden />
+            升级套餐
+          </AccountDestinationLink>
+        )}
+        <AccountDestinationLink href="/packs" onClick={close}>
+          <Plus size={21} aria-hidden />
+          {quota.addCredits ? '添加额度' : '购买额度'}
+        </AccountDestinationLink>
       </div>
-      <RefillMeter start={quota.percent ?? 0} done={!!reset} label={quota.planLabel + ' · ' + quota.label} />
-      {error && <p role="alert">{error}</p>}
-      <button autoFocus type="button" disabled={busy} className="reset-white" onClick={close}>
-        取消
-      </button>
     </dialog>
   )
 }
 
 export function ResetCardHost() {
   const client = useQueryClient()
-  const [account, setAccount] = useState<{account: CreditAccountSummary; card: Inventory["availableCards"][number]}>()
+  const [opening, setOpening] = useState<{ account: CreditAccountSummary; selectedCardId?: string }>()
   useEffect(() => {
     const open = (event: Event) => {
-      const current = client.getQueryData<CreditAccountSummary>(summaryKey)
-      const cardId = (event as CustomEvent<string | undefined>).detail
-      const cards = current?.resetCards?.availableCards
-      const card = cardId ? cards?.find(item => item.id === cardId) : cards?.[0]
-      if (current && card) setAccount({ account: current, card })
+      const account = client.getQueryData<CreditAccountSummary>(summaryKey)
+      if (!account?.resetCards?.availableCount) return
+      setOpening({ account, selectedCardId: (event as CustomEvent<string | undefined>).detail })
     }
     window.addEventListener(eventName, open)
     return () => window.removeEventListener(eventName, open)
   }, [client])
-  return account ? <ResetDialog {...account} close={() => setAccount(undefined)} /> : null
+  return opening ? <ResetDialog {...opening} close={() => setOpening(undefined)} /> : null
 }

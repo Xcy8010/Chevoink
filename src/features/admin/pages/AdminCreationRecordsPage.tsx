@@ -10,6 +10,8 @@ import Button from '@/components/ui/Button'
 import AdminAnalytics from '../components/AdminAnalytics'
 import { AdminRunRecords } from '../components/AdminOperationsLists'
 import TextInput from '../components/AdminTextInput'
+import AdminUserTimeFields from '../components/AdminUserTimeFields'
+import { ADMIN_USER_TIME_ERROR, useAdminUserTimeQuery } from '../admin-user-time-query'
 import { AdminCard, AdminPageHeader, AdminPanelState, AdminSectionTabs, StatusPill } from '../AdminLayout'
 import { formatReplayTime } from '../admin-shared'
 import { AdminCreationReplay } from '../components/AdminCreationReplay'
@@ -21,6 +23,7 @@ export default function AdminCreationRecordsPage() {
   const sessionId = params.get('session')
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
+  const time = useAdminUserTimeQuery()
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [tab, setTab] = useAdminQueryState('tab', 'tasks')
   const [indexItems, setIndexItems] = useState<AdminCreationRecordsIndexRow[]>([])
@@ -35,10 +38,9 @@ export default function AdminCreationRecordsPage() {
 
   // 无 userId：默认分页列出有 Agent 会话记录的创作者，无需先搜索；输入关键词时可即时过滤
   const searchQuery = useQuery({
-    queryKey: ['admin', 'creation-records', 'index', search, page],
-    queryFn: () => getAdminCreationRecordsIndex(search || undefined, page),
-    enabled: !userId && tab === 'creators',
-    placeholderData: (previous) => previous,
+    queryKey: ['admin', 'creation-records', 'index', search, page, time.applied.data],
+    queryFn: () => getAdminCreationRecordsIndex(search || undefined, page, 24, time.applied.data),
+    enabled: !userId && tab === 'creators' && time.applied.success,
   })
 
   // 分页结果增量合并进列表：第 1 页重置，后续页追加
@@ -71,22 +73,26 @@ export default function AdminCreationRecordsPage() {
         {tab === 'tasks' ? <AdminRunRecords /> : null}
         {tab === 'creators' ? <>
         <form
-          className="mb-4 flex max-w-md gap-2"
+          className="mb-4 grid gap-2"
           onSubmit={(event) => {
             event.preventDefault()
-            setIndexItems([])
+            if (!time.apply()) return
             setPage(1)
             setSearch(keyword.trim())
           }}
         >
-          <TextInput value={keyword} placeholder="昵称 / 手机号 / 邮箱（留空显示全部）" onChange={(event) => setKeyword(event.target.value)} />
-          <Button type="submit" variant="primary">
-            搜索
-          </Button>
+          <div className="flex w-full max-w-md gap-2">
+            <TextInput value={keyword} placeholder="昵称 / 手机号 / 邮箱（留空显示全部）" onChange={event => setKeyword(event.target.value)} />
+            <Button type="submit" variant="primary" disabled={!time.draftValid}>搜索</Button>
+          </div>
+          <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+          {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
+          {Object.values(time.draft).some(Boolean) || Object.keys(time.applied.data ?? {}).length > 0
+            ? <Button type="button" size="sm" className="justify-self-start" onClick={() => { time.clear(); setPage(1) }}>清空时间条件</Button> : null}
         </form>
-        {indexTotal > 0 ? <p className="mb-2 text-xs text-[var(--text-secondary)]">{indexTotal} 位创作者有 Agent 记录</p> : null}
+        {time.applied.success && indexTotal > 0 ? <p className="mb-2 text-xs text-[var(--text-secondary)]">{indexTotal} 位创作者有 Agent 记录</p> : null}
 
-        <AdminPanelState state={searchQuery.isLoading && page === 1 ? 'loading' : searchQuery.isError ? 'error' : indexItems.length === 0 ? 'empty' : 'ready'}>
+        <AdminPanelState state={searchQuery.isLoading && page === 1 ? 'loading' : searchQuery.isError || !time.applied.success ? 'error' : indexItems.length === 0 ? 'empty' : 'ready'}>
           <AdminCard>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {indexItems.map((user) => (

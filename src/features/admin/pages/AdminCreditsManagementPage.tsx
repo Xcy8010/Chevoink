@@ -9,6 +9,8 @@ import { Link } from 'react-router-dom'
 
 import Button from '@/components/ui/Button'
 import TextInput from '../components/AdminTextInput'
+import AdminUserTimeFields from '../components/AdminUserTimeFields'
+import { ADMIN_USER_TIME_ERROR, useAdminUserTimeQuery } from '../admin-user-time-query'
 import AdminAnalytics from '../components/AdminAnalytics'
 import AdminCreditAdjustmentDialog from '../components/AdminCreditAdjustmentDialog'
 import AdminMembershipPlanDialog from '../components/AdminMembershipPlanDialog'
@@ -48,10 +50,16 @@ export default function AdminCreditsManagementPage() {
   const [plan,setPlan]=useAdminQueryState('plan','')
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
+  const time = useAdminUserTimeQuery()
+  const { activeWithinDays, registeredSince, registeredBefore } = time.applied.data ?? {}
   const [tab, setTab] = useAdminQueryState('tab', 'accounts')
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const pageSize = 20
-  const query = useQuery({ queryKey: ['admin', 'credits', search, plan, page, pageSize], queryFn: () => getAdminCreditsManagement(search || undefined, { page, pageSize,...(plan?{plan}:{}) }) })
+  const query = useQuery({
+    queryKey: ['admin', 'credits', search, plan, page, pageSize, time.applied.data],
+    enabled: time.applied.success,
+    queryFn: () => getAdminCreditsManagement(search || undefined, { page, pageSize, ...(plan ? { plan } : {}), ...time.applied.data }),
+  })
   const pendingBatches = useQuery({ queryKey: ['admin', 'credits', 'pending-batches'],
     queryFn: listPendingAdminCreditBatches, enabled: Boolean(admin?.isSuperAdmin) })
   const [pending, setPending] = useState<PendingAction>(null)
@@ -114,7 +122,7 @@ export default function AdminCreditsManagementPage() {
   useEffect(() => {
     setSelection({ allFiltered: false, ids: new Set() })
     setKeyword(search)
-  }, [search, plan])
+  }, [search, plan, activeWithinDays, registeredSince, registeredBefore])
   const isSelected = (userId: string) => selection.allFiltered !== selection.ids.has(userId)
   const visibleIds = visibleUsers.map(item => item.user.id)
   const allSelected = visibleIds.length > 0 && visibleIds.every(isSelected)
@@ -123,7 +131,7 @@ export default function AdminCreditsManagementPage() {
   function openBatch(draft: CreditBatchDraft, recipient?: { id: string; nickname: string }) {
     const targets: AdminCreditBatchSelection = recipient ? { kind: 'users', userIds: [recipient.id] } :
       selection.allFiltered ? { kind: 'filtered', search: search || undefined, plan: (plan || undefined) as PlanId | undefined,
-        excludedUserIds: [...selection.ids] } : { kind: 'users', userIds: [...selection.ids] }
+        ...time.applied.data, excludedUserIds: [...selection.ids] } : { kind: 'users', userIds: [...selection.ids] }
     setBatchResult(null)
     setBatch({ selection: targets, draft, formal: data?.summary.formalMembershipEnabled === true, recipientName: recipient?.nickname })
   }
@@ -141,11 +149,25 @@ export default function AdminCreditsManagementPage() {
     <AdminSectionTabs tabs={[{ id: 'accounts', label: '用户账户' }, { id: 'policy', label: '全局政策' }]} value={tab} onChange={setTab} label="Credits 分区" />
     <p className="mb-3 text-xs text-[var(--text-secondary)]">个人、批量及全局高危操作均需人机验证与二次确认。</p>
     {tab === 'policy' ? <AdminAnalytics scope="credits" /> : null}
-    {tab !== 'policy' ? <AdminCard className="mb-3 min-w-0"><form className="flex w-full min-w-0 flex-wrap items-center gap-2" onSubmit={event => {
-      event.preventDefault(); setPage(1); setSearch(keyword.trim()); clearSelection()
-    }}><TextInput className="min-w-0 flex-[1_1_15rem] sm:max-w-sm" type="search" aria-label="搜索用户" placeholder="用户 ID / 昵称 / 手机号 / 邮箱" value={keyword} onChange={event => setKeyword(event.target.value)} />
-      <PlanFilter value={plan} onChange={id=>{setPlan(id);setPage(1);clearSelection()}}/><Button type="submit">搜索</Button><Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); clearSelection() }}>清空</Button>
-    </form></AdminCard> : null}
+    {tab !== 'policy' ? <AdminCard className="mb-3 min-w-0">
+      <form className="grid gap-2" onSubmit={event => {
+        event.preventDefault()
+        if (!time.apply()) return
+        setPage(1)
+        setSearch(keyword.trim())
+        clearSelection()
+      }}>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <TextInput className="min-w-0 flex-[1_1_15rem] sm:max-w-sm" type="search" aria-label="搜索用户"
+            placeholder="用户 ID / 昵称 / 手机号 / 邮箱" value={keyword} onChange={event => setKeyword(event.target.value)} />
+          <PlanFilter value={plan} onChange={id => { setPlan(id); setPage(1); clearSelection() }} />
+          <Button type="submit" disabled={!time.draftValid}>搜索</Button>
+          <Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); time.clear(); clearSelection() }}>清空</Button>
+        </div>
+        <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+        {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
+      </form>
+    </AdminCard> : null}
     <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
       {data ? <div className="space-y-4">
         <AdminCard className="!py-3">

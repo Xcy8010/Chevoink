@@ -1,5 +1,6 @@
 import { planOrder } from '../membership.js'
 import { z } from 'zod'
+import { adminUserTimeFilterFields, orderedAdminRegistrationDates } from './admin-user-time-filters.js'
 import { MAX_CREDIT_MILLI } from './admin-credit-adjustment.js'
 import { emailLibraryEntryFields, emailVariables, hasValidEmailVariables } from './email-library.js'
 
@@ -33,16 +34,14 @@ export type AdminEmailMode = z.infer<typeof adminEmailModeSchema>
 export const adminEmailId = z.uuid()
 
 const filters = z.object({
+  ...adminUserTimeFilterFields,
   role: z.enum(['user', 'author', 'admin']).optional(),
   plan: z.enum(planOrder).optional(),
-  registeredSince: z.iso.date().optional(),
-  registeredBefore: z.iso.date().optional(),
   inactiveForDays: z.number().int().min(1).max(36500).optional(),
   minCreations: z.number().int().nonnegative().max(1000000).optional(),
   maxCreations: z.number().int().nonnegative().max(1000000).optional(),
-  activeWithinDays: z.number().int().min(1).max(365).optional(),
   tester: z.enum(['effective', 'other']).optional(),
-}).strict().refine(value => !value.registeredSince || !value.registeredBefore || value.registeredSince <= value.registeredBefore, '注册日期范围无效')
+}).strict().refine(orderedAdminRegistrationDates, '注册日期范围无效')
   .refine(value => (value.minCreations ?? 0) <= (value.maxCreations ?? Infinity), '创作次数范围无效')
 
 export const adminEmailSelectionSchema = z.discriminatedUnion('mode', [

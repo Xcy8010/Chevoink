@@ -34,3 +34,16 @@ it('encodes search and server pagination and supports clearing search',async()=>
  expect(mocks.request).toHaveBeenLastCalledWith('/api/admin/credits?'+new URLSearchParams({search:'邮箱+tag@example.invalid & 名字',page:'3',pageSize:'20'}).toString())
  await fetchCredits();expect(mocks.request).toHaveBeenLastCalledWith('/api/admin/credits')
 })
+
+it('passes only valid temporal filters from the Credits route to the exact account projection', async () => {
+  const app = express().use('/api/admin', adminRouter)
+  const time = { activeWithinDays: 19, registeredSince: '2026-11-01', registeredBefore: '2026-11-20' }
+  const found = await request(app).get('/api/admin/credits').query({ ...time, search: 'author', plan: 'plus' })
+  expect(found.status).toBe(200)
+  expect(mocks.accounts).toHaveBeenCalledWith('author', 1, 20, 'plus', time)
+  mocks.accounts.mockClear()
+  for (const invalid of [{ ...time, activeWithinDays: '1e2' }, { ...time, registeredBefore: '2026-10-31' }]) {
+    expect((await request(app).get('/api/admin/credits').query(invalid)).status).toBe(400)
+  }
+  expect(mocks.accounts).not.toHaveBeenCalled()
+})

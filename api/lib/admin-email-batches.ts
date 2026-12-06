@@ -6,6 +6,8 @@ import {
   type AdminEmailBatch, type AdminEmailBatchDetail, type AdminEmailCandidate, type AdminEmailExclusion,
   type AdminEmailMode, type AdminEmailPreviewCandidates, type AdminEmailSelection,
 } from '../../shared/contracts/admin-email.js'
+import type { AdminUserTimeFilters } from '../../shared/contracts/admin-user-time-filters.js'
+import { adminUserTimeWhere } from './admin-user-time-filters.js'
 import { isMembershipMailTemplateId } from '../../shared/contracts/membership-email.js'
 import { DataAccessError, prisma } from './prisma.js'
 import {
@@ -76,13 +78,16 @@ async function lockEmailAdmin(tx: Prisma.TransactionClient, adminId: string) {
   if (!actor.length) throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '定向邮件仅限超级管理员。')
 }
 
-export async function listEmailCandidates(search: string, page: number, delivery = mockAdminEmailDelivery, _purpose?: string) {
+export async function listEmailCandidates(search: string, page: number, delivery = mockAdminEmailDelivery, _purpose?: string, time: AdminUserTimeFilters = {}) {
   const pageSize = 20
-  const where: Prisma.UserWhereInput = search ? { OR: [
-    { id: { contains: search, mode: 'insensitive' } },
-    { nickname: { contains: search, mode: 'insensitive' } },
-    { email: { contains: search, mode: 'insensitive' } },
-  ] } : {}
+  const where: Prisma.UserWhereInput = {
+    ...adminUserTimeWhere(time, new Date()),
+    ...(search ? { OR: [
+      { id: { contains: search, mode: 'insensitive' } },
+      { nickname: { contains: search, mode: 'insensitive' } },
+      { email: { contains: search, mode: 'insensitive' } },
+    ] } : {}),
+  }
   const users = await prisma.user.findMany({
     where, select: emailCandidateSelect, orderBy: { id: 'asc' }, skip: (page - 1) * pageSize, take: pageSize + 1,
   })

@@ -1,3 +1,5 @@
+import type { AdminUserTimeFilters } from '../../shared/contracts/admin-user-time-filters.js'
+import { adminUserTimeBounds } from './admin-user-time-filters.js'
 import type { PlanId } from '../../shared/membership.js'
 import { isFormalMembership, membershipAllowanceMilli, membershipLabel, presentMembershipTag } from './membership-wallet.js'
 import { Prisma } from '@prisma/client'
@@ -14,12 +16,16 @@ export function adminCreditEffectiveTerm(now: Date) {
   return { timestamp, activeTerm, pendingTerm, activePlan }
 }
 
-export function adminCreditAccountFilters(search?: string, plan?: PlanId) {
+export function adminCreditAccountFilters(search: string | undefined, plan: PlanId | undefined, time: AdminUserTimeFilters, now: Date) {
   const keyword = search?.trim()
   const pattern = `%${keyword ?? ''}%`
+  const { registeredStart, registeredEnd, activeSince } = adminUserTimeBounds(time, now)
   return [
     ...(keyword ? [Prisma.sql`(id ILIKE ${pattern} OR nickname ILIKE ${pattern} OR email ILIKE ${pattern} OR phone ILIKE ${pattern})`] : []),
     ...(plan ? [Prisma.sql`membership_plan = ${plan}::"MembershipPlan"`] : []),
+    ...(registeredStart ? [Prisma.sql`created_at >= ${registeredStart.toISOString()}::timestamp`] : []),
+    ...(registeredEnd ? [Prisma.sql`created_at < ${registeredEnd.toISOString()}::timestamp`] : []),
+    ...(activeSince ? [Prisma.sql`last_active_at >= ${activeSince.toISOString()}::timestamp`] : []),
   ]
 }
 
@@ -28,7 +34,7 @@ type Totals = { users: bigint; dailyAllowance: bigint; dailyUsed: bigint; bonusB
 
 /** Bounded, read-only projection of the same daily-window policy used on admission.
  * Viewing an account never resets it or creates every user's account. */
-export async function getPagedAdminCreditAccounts(search: string | undefined, page: number, pageSize: number, plan?: PlanId): Promise<AdminCreditsManagementPayload> {
+export async function getPagedAdminCreditAccounts(search: string | undefined, page: number, pageSize: number, plan?: PlanId, time: AdminUserTimeFilters = {}): Promise<AdminCreditsManagementPayload> {
   return creditTransaction(async tx => {
     const setting = await lockCreditPolicy(tx)
     const now = new Date()
@@ -56,14 +62,14 @@ export async function getPagedAdminCreditAccounts(search: string | undefined, pa
       ORDER BY mw.started_at DESC LIMIT 1
     ) w ON true` : Prisma.empty
     const projection = Prisma.sql`WITH effective AS (
-      SELECT u.id, u.nickname, u.avatar_url, u.email, u.phone, u.created_at,
+      SELECT u.id, u.nickname, u.avatar_url, u.email, u.phone, u.created_at, u.last_active_at,
         (${activePlan}) AS membership_plan, (${activeEnd}) AS subscription_ends_at, COALESCE(a.membership_revision, 0) AS membership_revision,
         (${allowance})::integer AS allowance, (${used})::integer AS used,
         COALESCE(a.bonus_balance_milli, 0) AS bonus, CASE WHEN ${formal} THEN COALESCE(a.pack_balance_milli, 0) ELSE 0 END AS packs, ${resetsAt} AS resets_at,
         CASE WHEN a.user_id IS NULL THEN ${setting.globallyPaused} ELSE a.suspended_at IS NOT NULL END AS suspended
       FROM users u LEFT JOIN credit_accounts a ON a.user_id = u.id ${currentWindow}
     )`
-    const filters = adminCreditAccountFilters(search, plan)
+    const filters = adminCreditAccountFilters(search, plan, time, now)
     const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}` : Prisma.empty
     const [totals] = await tx.$queryRaw<Totals[]>(Prisma.sql`${projection}
       SELECT count(*)::bigint AS users, COALESCE(sum(allowance),0)::bigint AS "dailyAllowance",

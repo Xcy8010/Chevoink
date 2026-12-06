@@ -15,6 +15,7 @@ import { modelPromotionSchema } from '../../shared/model-promotion.js'
 import { createRateCard, transitionRateCard, listRateCards, rateCardEvidenceSchema } from '../lib/billing/rate-cards.js'
 import { itemizedTokenPriceSchema } from '../lib/billing/token-price.js'
 import { z } from 'zod'
+import { adminUserTimeFilterQuery } from '../../shared/contracts/admin-user-time-filters.js'
 import { adminCreditAdjustmentSchema } from '../../shared/contracts/admin-credit-adjustment.js'
 import { adminCreditBatchConfirmation, adminCreditBatchPreviewSchema } from '../../shared/contracts/admin-credit-batch.js'
 import { confirmAdminCreditBatch, listPendingAdminCreditBatches, previewAdminCreditBatch, stepAdminCreditBatch } from '../lib/admin-credit-batch.js'
@@ -539,8 +540,9 @@ router.get('/users', async (req: Request, res: Response): Promise<void> => {
 
   try {
     await requireAdmin(req)
-    const { plan } = parseBody(z.object({ plan: z.enum(planOrder).optional() }), req.query, '会员筛选条件无效。')
+    const { plan, ...time } = parseBody(adminUserTimeFilterQuery.safeExtend({ plan: z.enum(planOrder).optional() }), req.query, '用户筛选条件无效。')
     const payload = await listAdminUsersData({
+      ...time,
       plan,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
       role: typeof req.query.role === 'string' ? req.query.role : undefined,
@@ -672,9 +674,12 @@ router.get('/creation-records', async (req: Request, res: Response): Promise<voi
 
   try {
     await requireAdmin(req)
-    const search = typeof req.query.search === 'string' ? req.query.search : undefined
+    const { search, ...time } = parseBody(adminUserTimeFilterQuery.safeExtend({
+      search: z.string().trim().max(160).optional(),
+    }), req.query, '创作者筛选条件无效。')
     const payload = await getAdminCreationRecordsIndexData({
       search,
+      ...time,
       page: parsePositiveInt(req.query.page, 1),
       pageSize: parsePositiveInt(req.query.pageSize, 24),
     })
@@ -1136,8 +1141,13 @@ router.get('/credits', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
     await requireAdmin(req)
-    const query = parseBody(z.object({ search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(), page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20) }), req.query, '分页或搜索条件不正确。')
-    res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(query.search, { page: query.page, pageSize: query.pageSize, plan: query.plan })))
+    const { search, page, pageSize, plan, ...time } = parseBody(adminUserTimeFilterQuery.safeExtend({
+      search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(),
+      page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    }), req.query, '分页或搜索条件不正确。')
+    res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(search, {
+      page, pageSize, plan, ...(Object.keys(time).length ? { time } : {}),
+    })))
   } catch (error) {
     sendRouteError(res, requestId, error)
   }

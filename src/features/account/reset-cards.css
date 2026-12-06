@@ -25,8 +25,7 @@ button.reset-white:hover {
 }
 .reset-section p,
 .reset-dialog p,
-.reset-row span,
-.reset-meter-label span {
+.reset-row span {
   color: var(--text-secondary);
   font-size: 14px;
 }
@@ -36,8 +35,7 @@ button.reset-white:hover {
   line-height: 1.65;
 }
 .reset-permission,
-.reset-row,
-.reset-meter-label {
+.reset-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -107,55 +105,89 @@ button.reset-white:hover {
   width: min(522px, calc(100vw - 24px));
   max-height: 90dvh;
   overflow: auto;
-  padding: clamp(18px, 4vw, 28px);
-  border: 1px solid var(--border-subtle);
-  border-radius: 24px;
-  border-color: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  padding: 20px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+  border-radius: 20px;
   color: var(--text-primary);
+  font-size: 14px;
   box-shadow: 0 12px 36px #0002;
 }
 .reset-dialog::backdrop {
   background: #1116;
   backdrop-filter: blur(2px);
 }
-.reset-dialog h2 {
-  text-wrap: balance;
-  font-size: 18px;
-  font-weight: 650;
-  line-height: 1.5;
-}
+.reset-dialog-header,
+.reset-overview-row,
+.reset-inventory-toggle,
 .reset-ticket {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  margin: 22px 0;
-  padding: 20px 16px;
-  background: var(--studio-composer-bg);
+}
+.reset-dialog-header {
+  margin-bottom: 15px;
+}
+.reset-dialog-header h2 {
+  font-size: 20px;
+  font-weight: 650;
+}
+.reset-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--text-secondary);
+  border-radius: 8px;
+}
+.reset-close:hover {
+  background: var(--surface-muted);
+}
+.reset-overview,
+.reset-inventory {
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
+  border-radius: 15px;
 }
-.reset-ticket button {
-  margin-left: auto;
-  background: var(--text-primary);
-  color: var(--surface-elevated);
+.reset-inventory {
+  margin-top: 15px;
 }
-.reset-ticket svg {
-  flex: none;
+.reset-overview-row,
+.reset-ticket {
+  padding: 13px 15px;
 }
-.reset-dialog > .reset-white {
+.reset-overview-row + .reset-overview-row,
+.reset-ticket + .reset-ticket {
+  border-top: 1px solid var(--border-subtle);
+}
+.reset-overview-row strong,
+.reset-ticket strong {
+  display: block;
+}
+.reset-overview-row small,
+.reset-ticket small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.reset-meter {
   display: flex;
-  min-width: 104px;
-  margin: 26px auto 0;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  flex: 0 1 52%;
 }
 .reset-meter-label {
-  font-size: 14px;
-  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .reset-digit {
   display: inline-block;
   height: 1em;
   overflow: hidden;
-  vertical-align: -0.1em;
+  vertical-align: -0.07em;
   font-variant-numeric: tabular-nums;
 }
 .reset-digit span {
@@ -163,10 +195,11 @@ button.reset-white:hover {
   line-height: 1;
 }
 .reset-track {
-  margin-top: 10px;
+  flex: 1;
+  min-width: 30px;
   height: 7px;
   background: var(--border-strong);
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
 }
 .reset-track div {
@@ -175,30 +208,69 @@ button.reset-white:hover {
   background: var(--text-primary);
   border-radius: inherit;
 }
-@media (max-width: 410px) {
-  .reset-ticket > svg {
-    display: none;
-  }
-  .reset-ticket {
-    padding: 16px 12px;
-    gap: 8px;
-  }
-  .reset-ticket button {
-    padding: 8px 11px;
-  }
+.reset-inventory-toggle {
+  width: 100%;
+  text-align: left;
+  padding: 12px 15px;
+  min-height: 47px;
+  border-radius: 15px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .reset-switch:before {
-    transition: none;
-  }
+.reset-inventory-toggle:hover:enabled {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
-
+.reset-inventory-toggle svg {
+  flex: none;
+  color: var(--text-secondary);
+  transition: transform 210ms ease;
+}
+.reset-inventory-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.reset-count {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #075930;
+  background: #ddf6e7;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+}
+html.dark .reset-count {
+  color: #e0ffed;
+  background: #115333;
+}
+.reset-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 210ms ease,
+    opacity 180ms ease;
+}
+.reset-disclosure[aria-hidden='false'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.reset-disclosure-content {
+  min-height: 0;
+  overflow: hidden;
+}
+.reset-ticket[data-selected] {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
 .reset-ticket button {
+  margin-left: auto;
+  background: var(--text-primary);
+  color: var(--surface-elevated);
+  width: 104px;
   flex: 0 0 104px;
-  height: 38px;
+  height: 35px;
   padding: 0;
-  border-radius: 6px;
-  transition: transform 145ms ease-out, filter 145ms ease-out;
+  border-radius: 9px;
+  transition:
+    transform 145ms ease-out,
+    filter 145ms ease-out;
 }
 .reset-ticket button:enabled:active {
   transform: scale(0.965);
@@ -206,17 +278,86 @@ button.reset-white:hover {
   transition-duration: 0s;
 }
 .reset-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   animation: reset-label-appear 125ms ease-out;
 }
 @keyframes reset-label-appear {
-  from { opacity: 0.68; }
-  to { opacity: 1; }
+  from {
+    opacity: 0.68;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.reset-dialog .reset-empty,
+.reset-dialog .reset-feedback {
+  padding: 0 15px 12px;
+  font-size: 12px;
+}
+.reset-dialog .reset-feedback {
+  padding: 0;
+}
+.reset-more-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.reset-more-label::before,
+.reset-more-label::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: var(--border-subtle);
+}
+.reset-more-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+}
+.reset-more-actions[data-single] {
+  grid-template-columns: 1fr;
+}
+.reset-more-actions a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 72px;
+  padding: 10px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+  font-weight: 650;
+}
+.reset-more-actions a:hover {
+  background: color-mix(in srgb, var(--text-primary) 11%, transparent);
+}
+@media (max-width: 410px) {
+  .reset-meter { flex-basis: 44%; }
+  .reset-overview-row small { text-wrap: pretty; }
+  .reset-dialog {
+    padding: 15px;
+  }
+  .reset-overview-row,
+  .reset-ticket,
+  .reset-inventory-toggle {
+    padding-inline: 11px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .reset-label { animation: none; }
-  .reset-ticket button { transition: none; }
-  .reset-ticket button:enabled:active { transform: none; }
+  .reset-switch:before,
+  .reset-label,
+  .reset-inventory-toggle svg,
+  .reset-disclosure,
+  .reset-ticket button {
+    animation: none;
+    transition: none;
+  }
+  .reset-ticket button:enabled:active {
+    transform: none;
+  }
 }

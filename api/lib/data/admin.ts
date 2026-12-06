@@ -37,6 +37,8 @@ import { effectiveRestrictionWhere } from '../governance-access.js'
 import { governanceAvailableFor, holdRestrictedAgentWork, lockGovernanceAccount, stopRestrictedAgentWork } from '../governance-restrictions.js'
 import { queueGovernanceMail } from '../governance-mail.js'
 import { presentAdminAuditDetail } from '../admin-audit-detail.js'
+import type { AdminUserTimeFilters } from '../../../shared/contracts/admin-user-time-filters.js'
+import { adminUserTimeWhere } from '../admin-user-time-filters.js'
 import { adminUserSearchWhere } from '../admin-user-search.js'
 import { buildPagination, excerptContent, isUserOnline, onlineWindowStart, toIso } from './internal.js'
 
@@ -512,12 +514,12 @@ export async function listAdminUsersData(input: {
   plan?: PlanId
   page: number
   pageSize: number
-}): Promise<{ items: AdminUserRow[]; pagination: Pagination }> {
-  const where: Prisma.UserWhereInput = adminUserSearchWhere(input.search)
+} & AdminUserTimeFilters): Promise<{ items: AdminUserRow[]; pagination: Pagination }> {
+  const now = new Date()
+  const where: Prisma.UserWhereInput = { ...adminUserSearchWhere(input.search), ...adminUserTimeWhere(input, now) }
   if (input.role) {
     where.role = input.role as Prisma.UserWhereInput['role']
   }
-  const now = new Date()
   const activePlatform = { scope:'platform', ...effectiveRestrictionWhere(now) }
   if (input.online) {
     where.lastActiveAt = { gte: onlineWindowStart() }
@@ -754,36 +756,25 @@ export async function getAdminCreationRecordsIndexData(input: {
   search?: string
   page?: number
   pageSize?: number
-}): Promise<AdminCreationRecordsIndexPayload> {
+} & AdminUserTimeFilters): Promise<AdminCreationRecordsIndexPayload> {
   const page = Math.max(1, input.page ?? 1)
   const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 24))
-
-  const sessionGroups = await prisma.agentSession.groupBy({
+  const keyword = input.search?.trim()
+  const user: Prisma.UserWhereInput = {
+    ...adminUserTimeWhere(input, new Date()),
+    ...(keyword ? { OR: [
+      { nickname: { contains: keyword, mode: 'insensitive' } },
+      { phone: { contains: keyword } },
+      { email: { contains: keyword, mode: 'insensitive' } },
+    ] } : {}),
+  }
+  const groups = await prisma.agentSession.groupBy({
     by: ['userId'],
+    ...(Object.keys(user).length ? { where: { user } } : {}),
     _max: { updatedAt: true },
     _count: { _all: true },
+    orderBy: [{ _max: { updatedAt: 'desc' } }, { userId: 'asc' }],
   })
-
-  let groups = sessionGroups
-  const keyword = input.search?.trim()
-  if (keyword) {
-    const matched = await prisma.user.findMany({
-      where: {
-        OR: [
-          { nickname: { contains: keyword, mode: 'insensitive' } },
-          { phone: { contains: keyword } },
-          { email: { contains: keyword, mode: 'insensitive' } },
-        ],
-      },
-      select: { id: true },
-    })
-    const matchedIds = new Set(matched.map((user) => user.id))
-    groups = sessionGroups.filter((group) => matchedIds.has(group.userId))
-  }
-
-  groups.sort(
-    (a, b) => (b._max.updatedAt ?? new Date(0)).getTime() - (a._max.updatedAt ?? new Date(0)).getTime(),
-  )
   const total = groups.length
   const pageGroups = groups.slice((page - 1) * pageSize, page * pageSize)
 

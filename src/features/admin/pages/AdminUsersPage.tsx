@@ -11,6 +11,8 @@ import { ChevronDown } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
 import TextInput from '../components/AdminTextInput'
+import AdminUserTimeFields from '../components/AdminUserTimeFields'
+import { ADMIN_USER_TIME_ERROR, useAdminUserTimeQuery } from '../admin-user-time-query'
 import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import type { AdminUserRow } from '../../../../shared/contracts/index.js'
@@ -28,6 +30,7 @@ export default function AdminUsersPage() {
   const { admin } = useAdminSession()
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
+  const time = useAdminUserTimeQuery()
   const [role, setRole] = useAdminQueryState('role', '')
   const [plan,setPlan]=useAdminQueryState('plan','')
   const [status, setStatus] = useAdminQueryState('status', '')
@@ -39,9 +42,11 @@ export default function AdminUsersPage() {
   const [tempPassword, setTempPassword] = useState<string | null>(null)
 
   const query = useQuery({
-    queryKey: ['admin', 'users', search, role, status, plan, page, pageSize],
+    queryKey: ['admin', 'users', search, role, status, plan, page, pageSize, time.applied.data],
+    enabled: time.applied.success,
     queryFn: () =>
       listAdminUsers({
+        ...time.applied.data,
         search: search || undefined,
         role: role || undefined,
         banned: status === 'true' ? 'true' : status === 'false' ? 'false' : undefined,
@@ -92,22 +97,23 @@ export default function AdminUsersPage() {
       <AdminCard>
         <div className="flex flex-wrap items-center gap-3">
           <form
-            className="flex w-full max-w-sm gap-2"
+            className="grid w-full gap-2"
             onSubmit={(event) => {
               event.preventDefault()
+              if (!time.apply()) return
               setSearch(keyword.trim())
               setPage(1)
             }}
           >
-            <TextInput
-              aria-label="搜索用户"
-              value={keyword}
-              placeholder="昵称 / 手机号 / 邮箱"
-              onChange={(event) => setKeyword(event.target.value)}
-            />
-            <Button type="submit" variant="primary">
-              搜索
-            </Button>
+            <div className="flex w-full max-w-sm gap-2">
+              <TextInput aria-label="搜索用户" value={keyword} placeholder="昵称 / 手机号 / 邮箱"
+                onChange={(event) => setKeyword(event.target.value)} />
+              <Button type="submit" variant="primary" disabled={!time.draftValid}>搜索</Button>
+            </div>
+            <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+            {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
+            {Object.values(time.draft).some(Boolean) || Object.keys(time.applied.data ?? {}).length > 0
+              ? <Button type="button" size="sm" className="justify-self-start" onClick={() => { time.clear(); setPage(1) }}>清空时间条件</Button> : null}
           </form>
 
           <div className="grid w-full grid-cols-3 gap-2 [&>select]:min-w-0 [&>select]:px-1.5 sm:flex sm:w-auto sm:[&>select]:px-3">

@@ -2,6 +2,7 @@ import { membershipUserWhere } from './membership-wallet.js'
 import { createHash, createHmac } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { adminEmailPurposeSchema, type AdminEmailCandidate, type AdminEmailExclusion, type AdminEmailSelection } from '../../shared/contracts/admin-email.js'
+import { adminUserTimeWhere } from './admin-user-time-filters.js'
 import { effectiveTesterWhere } from './tester-entitlement.js'
 
 const day = 24 * 60 * 60 * 1000
@@ -16,22 +17,18 @@ type Suppression = 'unsubscribed' | 'hard_bounce' | 'complained'
 export function emailCandidateWhere(selection: AdminEmailSelection, now: Date): Prisma.UserWhereInput {
   if (selection.mode === 'manual') return { id: { in: selection.userIds } }
   if (selection.mode === 'emails') return { email: { in: selection.emails, mode: 'insensitive' } }
-  const { role, registeredSince, registeredBefore, activeWithinDays, inactiveForDays, tester } = selection.filters
+  const { role, inactiveForDays, tester } = selection.filters
   const inactiveCutoff = inactiveForDays ? new Date(now.getTime() - inactiveForDays * day) : undefined
   const eligibility = effectiveTesterWhere(now)
   const conditions: Prisma.UserWhereInput[] = tester === 'effective' ? [eligibility] : tester === 'other' ? [{ NOT: eligibility }] : []
   if (selection.filters.plan) conditions.push(membershipUserWhere(selection.filters.plan, now))
   return {
     role,
-    createdAt: registeredSince || registeredBefore ? {
-      gte: registeredSince ? new Date(`${registeredSince}T00:00:00+08:00`) : undefined,
-      lt: registeredBefore ? new Date(new Date(`${registeredBefore}T00:00:00+08:00`).getTime() + day) : undefined,
-    } : undefined,
+    ...adminUserTimeWhere(selection.filters, now),
     OR: inactiveCutoff ? [
       { lastActiveAt: { lte: inactiveCutoff } },
       { lastActiveAt: null, createdAt: { lte: inactiveCutoff } },
     ] : undefined,
-    lastActiveAt: activeWithinDays ? { gte: new Date(now.getTime() - activeWithinDays * day) } : undefined,
     AND: conditions.length ? conditions : undefined,
   }
 }

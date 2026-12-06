@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { adminUserTimeFilterQuery } from '../../shared/contracts/admin-user-time-filters.js'
 import {
   ADMIN_EMAIL_BATCH_LIMIT, ADMIN_EMAIL_PURPOSE, ADMIN_EMAIL_TEMPLATE,
   adminEmailPurposeSchema, adminEmailSelectionSchema, adminEmailConfirmSchema, adminEmailId, adminEmailPreviewSchema, type AdminEmailInfo, type AdminEmailMode,
@@ -20,7 +21,9 @@ import { sendRouteError } from '../lib/route-error.js'
 
 const router = Router()
 const candidatePage = z.coerce.number().int().min(1).max(10_000).default(1)
-const candidateQuery = z.object({ purpose: adminEmailPurposeSchema.default(ADMIN_EMAIL_PURPOSE), search: z.string().trim().max(100).default(''), page: candidatePage })
+const candidateQuery = adminUserTimeFilterQuery.safeExtend({
+  purpose: adminEmailPurposeSchema.default(ADMIN_EMAIL_PURPOSE), search: z.string().trim().max(100).default(''), page: candidatePage,
+})
 const previewCandidateQuery = z.object({ page: candidatePage })
 
 function adminAction(handler: (req: Request, adminId: string) => unknown) {
@@ -143,8 +146,8 @@ router.get('/settings', emailAction((_, __, delivery): AdminEmailInfo => ({
   mode: delivery.mode, template: ADMIN_EMAIL_TEMPLATE, purpose: ADMIN_EMAIL_PURPOSE, batchLimit: ADMIN_EMAIL_BATCH_LIMIT,
 })))
 router.get('/candidates', emailAction((req, _, delivery) => {
-  const { search, page, purpose } = parseBody(candidateQuery, req.query, '收件人搜索条件无效。')
-  return listEmailCandidates(search, page, delivery, purpose)
+  const { search, page, purpose, ...time } = parseBody(candidateQuery, req.query, '收件人搜索条件无效。')
+  return listEmailCandidates(search, page, delivery, purpose, time)
 }))
 router.get('/batches', emailAction((_, adminId, delivery) => listEmailBatches(adminId, delivery.mode)))
 router.post('/previews', emailAction((req, adminId, delivery) => {

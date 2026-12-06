@@ -1,3 +1,4 @@
+import type { AdminUserTimeFilters } from '../../shared/contracts/admin-user-time-filters.js'
 import type { PlanId } from '../../shared/membership.js'
 import { activePlan, isFormalMembership, resetMembershipWindow, restartMembershipWindow, type MembershipResetMode } from './membership-wallet.js'
 import { notifyCreditResetCommitted } from './live-configuration.js'
@@ -183,7 +184,8 @@ async function resetCreditWindows(
   }
 }
 
-export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number; plan?: PlanId } = {}): Promise<AdminCreditsManagementPayload> {
+export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number; plan?: PlanId; time?: AdminUserTimeFilters } = {}): Promise<AdminCreditsManagementPayload> {
+  if (paging.time) return getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20, paging.plan, paging.time)
   return paging.plan ? getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20, paging.plan)
     : getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)
 }

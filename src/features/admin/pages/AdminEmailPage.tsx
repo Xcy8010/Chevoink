@@ -1,3 +1,9 @@
+import AdminUserTimeFields from '../components/AdminUserTimeFields'
+import {
+  ADMIN_USER_TIME_ERROR, EMPTY_ADMIN_USER_TIME_DRAFT, adminUserTimeDraft, parseAdminUserTimeDraft,
+  type AdminUserTimeDraft,
+} from '../admin-user-time-query'
+import type { AdminUserTimeFilters } from '../../../../shared/contracts/admin-user-time-filters'
 import { PlanFilter } from '../components/PlanFilter'
 import { useId, useState, type FormEvent } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
@@ -153,9 +159,14 @@ export default function AdminEmailPage() {
   const [mode, setMode] = useState<AdminEmailSelection['mode']>('manual')
   const [draftSearch, setDraftSearch] = useState('')
   const [search, setSearch] = useState('')
+  const [manualTimeDraft, setManualTimeDraft] = useState(EMPTY_ADMIN_USER_TIME_DRAFT)
+  const [manualTime, setManualTime] = useState<AdminUserTimeFilters>({})
+  const manualTimeValid = parseAdminUserTimeDraft(manualTimeDraft).success
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Record<string, AdminEmailCandidate>>({})
   const [filters, setFilters] = useState<Filters>({})
+  const audienceTime = adminUserTimeDraft(filters)
+  const audienceTimeValid = parseAdminUserTimeDraft(audienceTime).success
   const [sampleSize, setSampleSize] = useState(10)
   const [weighting, setWeighting] = useState<'equal' | 'recent_activity'>('equal')
   const [formChanged, setFormChanged] = useState(false)
@@ -197,8 +208,12 @@ export default function AdminEmailPage() {
   const batchKey = (id: string | null) => [...cacheScope, 'batch', id] as const
   const listKey = [...cacheScope, 'batches'] as const
   const candidates = useQuery({
-    queryKey: [...cacheScope, 'candidates', purpose, search, page],
-    queryFn: () => requestJson<CandidatePage>(`${endpoint}/candidates?${new URLSearchParams({ search, page: String(page), purpose })}`),
+    queryKey: [...cacheScope, 'candidates', purpose, search, page, manualTime],
+    queryFn: () => {
+      const params = new URLSearchParams({ search, page: String(page), purpose })
+      for (const [key, value] of Object.entries(manualTime)) if (value !== undefined) params.set(key, String(value))
+      return requestJson<CandidatePage>(`${endpoint}/candidates?${params}`)
+    },
     enabled: ready && mode === 'manual',
   })
   const history = useQuery({
@@ -270,13 +285,28 @@ export default function AdminEmailPage() {
   }
 
   function searchCandidates() {
+    const result = parseAdminUserTimeDraft(manualTimeDraft)
+    if (!result.success) return
+    setManualTime(result.data)
     setSearch(draftSearch.trim())
     setPage(1)
+  }
+
+  function updateAudienceTime(draft: AdminUserTimeDraft) {
+    updateFilter({
+      activeWithinDays: draft.activeWithinDays === '' ? undefined : Number(draft.activeWithinDays),
+      registeredSince: draft.registeredSince || undefined,
+      registeredBefore: draft.registeredBefore || undefined,
+    })
   }
 
   function generatePreview(event: FormEvent) {
     event.preventDefault()
     if (!deliveryMode) return
+    if ((mode === 'filter' || mode === 'sample') && !audienceTimeValid) {
+      setProblem(ADMIN_USER_TIME_ERROR)
+      return
+    }
     confirm.reset()
     const emails = [...new Set(addresses.toLowerCase().split(/[\s,;，；]+/u).filter(Boolean))]
     if (mode==='emails' && (!emails.length || emails.length>100 || emails.some(address=>!/^\S+@[^\s@]+\.[^\s@]+$/.test(address)))) {
@@ -345,8 +375,14 @@ export default function AdminEmailPage() {
                   <input type="search" maxLength={100} className={field} value={draftSearch} onChange={event => setDraftSearch(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); searchCandidates() } }} placeholder="账号 ID、昵称或邮箱" />
                 </label>
-                <Button type="button" onClick={searchCandidates}>搜索</Button>
+                <Button type="button" disabled={!manualTimeValid} onClick={searchCandidates}>搜索</Button>
               </div>
+              <div onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); searchCandidates() } }}>
+                <AdminUserTimeFields value={manualTimeDraft} onChange={setManualTimeDraft} fieldClass={field} />
+              </div>
+              {!manualTimeValid ? <p role="alert">{ADMIN_USER_TIME_ERROR}</p> : null}
+              {Object.values(manualTimeDraft).some(Boolean) || Object.keys(manualTime).length > 0
+                ? <Button type="button" size="sm" onClick={() => { setManualTimeDraft(EMPTY_ADMIN_USER_TIME_DRAFT); setManualTime({}); setPage(1) }}>清空时间条件</Button> : null}
               <p className="text-sm">已选 {selectedCount} / {ADMIN_EMAIL_BATCH_LIMIT}</p>
               {!!selectedCount && <ul className="flex flex-wrap gap-1" aria-label="已选账号">
                 {Object.values(selected).map(candidate => <li key={candidate.id}>
@@ -373,7 +409,7 @@ export default function AdminEmailPage() {
               </>}
             </> : <div className="grid gap-3 sm:grid-cols-2">
               <div className="mail-tags sm:col-span-2"><small>分群标签</small>{[
-                {name:'沉默老用户',filters:{registeredBefore:new Date(Date.now()-90*86400000).toISOString().slice(0,10),inactiveForDays:30}},
+                {name:'沉默老用户',filters:{registeredBefore:new Date(Date.now() - 90 * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10),inactiveForDays:30}},
                 {name:'浅尝创作',filters:{minCreations:1,maxCreations:3}},
                 {name:'近期活跃',filters:{activeWithinDays:7}}, ...(segments.data?.items ?? []),
               ].map((tag,index)=><button type="button" key={index} className="mail-chip" onClick={()=>updateFilter(tag.filters)}>{tag.name}</button>)}</div>
@@ -390,17 +426,13 @@ export default function AdminEmailPage() {
                   <option value="">全部</option><option value="effective">有效测试员</option><option value="other">其他账号</option>
                 </select>
               </label>
-              <label className="text-sm">注册日期起点（北京时间）
-                <input type="date" className={field} value={filters.registeredSince ?? ''} onChange={event => updateFilter({ registeredSince: event.target.value || undefined })} />
-              </label>
-              <label className="text-sm">最近活跃天数
-                <input type="number" min={1} max={365} className={field} value={filters.activeWithinDays ?? ''}
-                  onChange={event => updateFilter({ activeWithinDays: event.target.value === '' ? undefined : Number(event.target.value) })} />
-              </label>
-              <label>注册日期上限（含当日）<input type="date" className={field} value={filters.registeredBefore ?? ''} onChange={e=>updateFilter({registeredBefore:e.target.value||undefined})}/></label>
+              <div className="sm:col-span-2">
+                <AdminUserTimeFields value={audienceTime} onChange={updateAudienceTime} fieldClass={field} />
+                {!audienceTimeValid ? <p role="alert">{ADMIN_USER_TIME_ERROR}</p> : null}
+              </div>
               <label>至少未活跃天数<input type="number" min={1} className={field} value={filters.inactiveForDays ?? ''} onChange={e=>updateFilter({inactiveForDays:e.target.value?Number(e.target.value):undefined})}/></label>
               {(['minCreations','maxCreations'] as const).map((key,index)=><label key={key}>{index?'最多完成创作次数':'最少完成创作次数'}<input className={field} type="number" min={0} value={filters[key]??''} onChange={e=>updateFilter({[key]:e.target.value?Number(e.target.value):undefined})}/></label>)}
-              <div className="mail-actions sm:col-span-2"><input aria-label="自定义分群标签名称" placeholder="自定义分群标签名称" maxLength={48} value={segmentName} onChange={e=>setSegmentName(e.target.value)}/><button type="button" className="mail-secondary" disabled={!segmentName.trim()||saveSegment.isPending} onClick={()=>saveSegment.mutate()}>保存当前条件</button><button type="button" className="mail-secondary" onClick={()=>{clearPreview();setFilters({})}}>清空条件</button></div>
+              <div className="mail-actions sm:col-span-2"><input aria-label="自定义分群标签名称" placeholder="自定义分群标签名称" maxLength={48} value={segmentName} onChange={e=>setSegmentName(e.target.value)}/><button type="button" className="mail-secondary" disabled={!segmentName.trim() || !audienceTimeValid || saveSegment.isPending} onClick={()=>saveSegment.mutate()}>保存当前条件</button><button type="button" className="mail-secondary" onClick={()=>{clearPreview();setFilters({})}}>清空条件</button></div>
               {saveSegment.isError && <p role="alert">{errorMessage(saveSegment.error)}</p>}{segments.isError && <p role="alert">{errorMessage(segments.error)}</p>}
               {mode === 'sample' && <>
                 <label className="text-sm">抽样人数

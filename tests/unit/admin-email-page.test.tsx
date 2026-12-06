@@ -329,3 +329,29 @@ it('keeps saved verification and governance bindings in their event workflows', 
   const menu = screen.getByLabelText('选择模板') as HTMLSelectElement
   for (const item of items) expect(Array.from(menu.options, option => Number(option.value))).not.toContain(item.id)
 })
+
+it('uses the same dates in manual candidate filtering and automatic audience previews', async () => {
+  mount()
+  fireEvent.change(await screen.findByLabelText('选择模板'), { target: { value: '0' } })
+  fireEvent.click(screen.getByText('选择收件人', { selector: 'button[type=submit]' }))
+  await screen.findByRole('checkbox', { name: /作者甲/ })
+  function fillTime() {
+    fireEvent.change(screen.getByLabelText('最近活跃天数'), { target: { value: '12' } })
+    fireEvent.change(screen.getByLabelText('注册开始日期（北京时间）'), { target: { value: '2026-11-01' } })
+    fireEvent.change(screen.getByLabelText('注册结束日期（含当日）'), { target: { value: '2026-11-20' } })
+  }
+  const time = { activeWithinDays: 12, registeredSince: '2026-11-01', registeredBefore: '2026-11-20' }
+  fillTime()
+  fireEvent.click(screen.getByRole('button', { name: '搜索', exact: true }))
+  await waitFor(() => expect(mocks.request.mock.calls.some(([path]) => {
+    if (!path.startsWith(`${endpoint}/candidates?`)) return false
+    const params = new URLSearchParams(path.split('?')[1])
+    return Object.entries(time).every(([key, value]) => params.get(key) === String(value))
+  })).toBe(true))
+  fireEvent.change(screen.getByLabelText('选择方式'), { target: { value: 'filter' } })
+  fillTime()
+  fireEvent.click(screen.getByRole('button', { name: '生成发送预览' }))
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(`${endpoint}/previews`, {
+    method: 'POST', body: JSON.stringify({ mode: 'mock', selection: { mode: 'filter', filters: time } }),
+  }))
+})

@@ -1,3 +1,4 @@
+import type { AdminUserTimeFilters } from '../../../shared/contracts/admin-user-time-filters.js'
 import type {
   AdminAgentEvalResults,
   AdminAgentEvalSuiteRow,
@@ -125,8 +126,8 @@ export function getAdminTokenManagement(period: 'today' | 'week' | 'month' = 'to
   return requestJson<AdminTokenManagementPayload>(`/api/admin/token-usage?period=${period}`)
 }
 
-export function getAdminCreditsManagement(search?: string, paging: { plan?:string; page?: number; pageSize?: number } = {}): Promise<AdminCreditsManagementPayload> {
-  return requestJson<AdminCreditsManagementPayload>(`/api/admin/credits${buildQueryString({ search, plan:paging.plan, page: paging.page, pageSize: paging.pageSize })}`)
+export function getAdminCreditsManagement(search?: string, paging: { plan?: string; page?: number; pageSize?: number } & AdminUserTimeFilters = {}): Promise<AdminCreditsManagementPayload> {
+  return requestJson<AdminCreditsManagementPayload>(`/api/admin/credits${buildQueryString({ search, ...paging })}`)
 }
 
 export function adjustAdminUserBonusCredits(userId: string, payload: import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentInput & { captchaId: string; captchaAnswer: string; confirmation: string }): Promise<import('../../../shared/contracts/admin-credit-adjustment.js').AdminCreditAdjustmentResult> {
@@ -292,7 +293,7 @@ export function revokeAdminCorpusSource(sourceId: string, reason: string): Promi
 
 /* ---------------- 用户管理 ---------------- */
 
-export function listAdminUsers(input: {
+export function listAdminUsers(input: AdminUserTimeFilters & {
   plan?: string
   search?: string
   role?: string
@@ -329,9 +330,10 @@ export function getAdminCreationRecordsIndex(
   search?: string,
   page = 1,
   pageSize = 24,
+  time: AdminUserTimeFilters = {},
 ): Promise<AdminCreationRecordsIndexPayload> {
   return requestJson<AdminCreationRecordsIndexPayload>(
-    `/api/admin/creation-records${buildQueryString({ search, page, pageSize })}`,
+    `/api/admin/creation-records${buildQueryString({ search, page, pageSize, ...time })}`,
   )
 }
 

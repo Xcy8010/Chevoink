@@ -180,3 +180,19 @@ it('keeps checked users across pages and supports all filtered with exclusions',
   }))
   expect(mocks.confirmBatch).not.toHaveBeenCalled()
 })
+
+it('applies temporal filters to list queries and the exact all-filtered batch preview', async () => {
+  mount()
+  await screen.findByRole('link', { name: '首页作者' })
+  fireEvent.change(screen.getByLabelText('最近活跃天数'), { target: { value: '19' } })
+  fireEvent.change(screen.getByLabelText('注册开始日期（北京时间）'), { target: { value: '2026-11-01' } })
+  fireEvent.change(screen.getByLabelText('注册结束日期（含当日）'), { target: { value: '2026-11-20' } })
+  fireEvent.click(screen.getByRole('button', { name: '搜索', exact: true }))
+  const time = { activeWithinDays: 19, registeredSince: '2026-11-01', registeredBefore: '2026-11-20' }
+  await waitFor(() => expect(mocks.credits).toHaveBeenLastCalledWith(undefined, { page: 1, pageSize: 20, ...time }))
+  fireEvent.click(await screen.findByRole('button', { name: '选择全部筛选结果（2 位）' }))
+  fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+  fireEvent.click(screen.getByRole('button', { name: '批量暂停' }))
+  fireEvent.click(screen.getByRole('button', { name: '预览并确认' }))
+  await waitFor(() => expect(mocks.batch).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'filtered', ...time }), { kind: 'pause', paused: true }))
+})
