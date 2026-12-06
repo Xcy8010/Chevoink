@@ -151,7 +151,7 @@ export const askUserTool = defineTool({
   async execute(ctx, args) {
     const { question, options, questions } = args
     const readback = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)
-    if (!readback && (questions ?? [args]).some(prompt => prompt.options.length > QUESTION_OPTION_LIMIT)) {
+    if ((questions ?? [args]).some(prompt => prompt.options.length > QUESTION_OPTION_LIMIT && (!readback || prompt.options.some(option => option.coverAssetId)))) {
       return { outcome: 'failed', failureCode: 'TOOL_SCHEMA_INVALID', summary: '提问未发送', output: '每题请提供 2–3 个候选选项，作者另有自定义回答入口。' }
     }
     const coverFailure = await checkQuestionCoverOptions(prisma, ctx, args)
