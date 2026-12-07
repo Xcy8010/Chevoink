@@ -78,7 +78,9 @@ describe.skipIf(!ready)('announcement inbox with isolated PostgreSQL', () => {
         { id: adminId, nickname: '合成管理员', passwordHash: 'unusable', role: 'admin', isSuperAdmin: true },
       ] })
       const gift = { mode: 'add' as const, amountMilli: 500_000, expectedBonusBalanceMilli: 0, reason: '仅供后台测试的内部备注', requestKey: randomUUID() }
-      await Promise.all([adjustAdminBonusCredits(adminId, userId, gift), adjustAdminBonusCredits(adminId, userId, gift)])
+      const [first, concurrent] = await Promise.all([adjustAdminBonusCredits(adminId, userId, gift), adjustAdminBonusCredits(adminId, userId, gift)])
+      expect(concurrent).toEqual(first)
+      expect(first).toMatchObject({ previousBonusBalanceMilli: 0, bonusBalanceMilli: gift.amountMilli, deltaMilli: gift.amountMilli })
       const reset = randomUUID()
       await resetAdminUsersCredits([userId], adminId, reset)
       await resetAdminUsersCredits([userId], adminId, reset)

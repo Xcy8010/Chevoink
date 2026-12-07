@@ -31,20 +31,25 @@ export async function adjustAdminBonusCredits(adminId: string, userId: string, i
   assertTarget?: AssertAdminCreditTarget): Promise<AdminCreditAdjustmentResult> {
   const id = createHash('sha256').update(JSON.stringify(['credit-adjustment', adminId, input.requestKey])).digest('hex')
   const requestHash = createHash('sha256').update(JSON.stringify([userId, input.mode, input.amountMilli, input.expectedBonusBalanceMilli, input.reason])).digest('hex')
+  const readReceipt = async (tx: Prisma.TransactionClient): Promise<AdminCreditAdjustmentResult | null> => {
+    const receipt = await tx.adminAuditLog.findUnique({ where: { id } })
+    if (receipt) {
+      const detail = receipt.detail as Prisma.JsonObject
+      if (receipt.adminId !== adminId || receipt.action !== 'credits.adjust_bonus' || receipt.targetId !== userId || detail.requestHash !== requestHash) {
+        throw new DataAccessError(409, 'CREDIT_ADJUSTMENT_IDENTITY_CONFLICT', '同一请求的目标或调整内容已改变。')
+      }
+      return { userId, mode: input.mode, amountMilli: input.amountMilli, requestKey: input.requestKey,
+        previousBonusBalanceMilli: Number(detail.previousBonusBalanceMilli), bonusBalanceMilli: Number(detail.bonusBalanceMilli), deltaMilli: Number(detail.deltaMilli) }
+    }
+    return null
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await creditTransaction(async tx => {
         await assertAdminCreditMutationActor(tx, adminId)
         await assertTarget?.(tx)
-        const receipt = await tx.adminAuditLog.findUnique({ where: { id } })
-        if (receipt) {
-          const detail = receipt.detail as Prisma.JsonObject
-          if (receipt.adminId !== adminId || receipt.action !== 'credits.adjust_bonus' || receipt.targetId !== userId || detail.requestHash !== requestHash) {
-            throw new DataAccessError(409, 'CREDIT_ADJUSTMENT_IDENTITY_CONFLICT', '同一请求的目标或调整内容已改变。')
-          }
-          return { userId, mode: input.mode, amountMilli: input.amountMilli, requestKey: input.requestKey,
-            previousBonusBalanceMilli: Number(detail.previousBonusBalanceMilli), bonusBalanceMilli: Number(detail.bonusBalanceMilli), deltaMilli: Number(detail.deltaMilli) }
-        }
+        const replay = await readReceipt(tx)
+        if (replay) return replay
         const target = await tx.user.findUnique({ where: { id: userId }, select: { id: true } })
         if (!target) throw new DataAccessError(404, 'NOT_FOUND', '用户不存在。')
         const setting = await lockCreditPolicy(tx)
@@ -73,6 +78,14 @@ export async function adjustAdminBonusCredits(adminId: string, userId: string, i
       // Concurrent copies may race on the unique durable receipt. Re-read it;
       // all losing transaction effects have rolled back before this retry.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && attempt < 2) continue
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        const replay = await creditTransaction(async tx => {
+          await assertAdminCreditMutationActor(tx, adminId)
+          await assertTarget?.(tx)
+          return readReceipt(tx)
+        })
+        if (replay) return replay
+      }
       throw error
     }
   }

@@ -338,7 +338,7 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
     expect(body).not.toHaveProperty('tools')
     expect(mocks.begin.mock.calls[0][0].request).toMatchObject({ body })
     expect(mocks.begin.mock.calls[0][0].action).toBe(step)
-    expect(mocks.runtime).toHaveBeenCalledWith('custom', 'owner', 'owned-model', 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: runtime.provider, modelName: runtime.modelName }))
+    expect(mocks.runtime).toHaveBeenCalledWith('custom', 'owner', 'owned-model', 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: runtime.provider, modelName: runtime.modelName }), false, price)
     expect(fetch).toHaveBeenCalledOnce()
     expect(request.route.reasoningEffort).toBe('high')
   })
@@ -449,7 +449,7 @@ describe('durable reviewer reasoning compatibility without rewriting old paid re
     expect(body).not.toHaveProperty('temperature')
     expect(mocks.begin.mock.calls[0][0].request).toMatchObject({ body })
     expect(mocks.begin.mock.calls[0][0].price).toEqual(selectedPrice)
-    expect(mocks.runtime).toHaveBeenCalledWith(selected.tier, lease.userId, null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: selected.provider, modelName: selected.modelName }))
+    expect(mocks.runtime).toHaveBeenCalledWith(selected.tier, lease.userId, null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: selected.provider, modelName: selected.modelName }), false, selectedPrice)
     expect(fetch).toHaveBeenCalledOnce()
   })
 
@@ -491,7 +491,7 @@ describe('selected paid review model through resolution, frozen route and actual
     expect(route.model).toBe(env.aiTextModel)
     const selectedPrice = { version: 'credits-v1-exact' as const, modelTier: 'speed' as const, multiplierBps: 10000 }
     await callDurableAuxiliary({ ...input('quality_critic'), route, price: selectedPrice })
-    expect(mocks.runtime).toHaveBeenLastCalledWith('speed', 'owner', null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: admittedRuntime.provider, modelName: env.aiTextModel }))
+    expect(mocks.runtime).toHaveBeenLastCalledWith('speed', 'owner', null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: admittedRuntime.provider, modelName: env.aiTextModel }), false, selectedPrice)
     expect(mocks.begin).toHaveBeenCalledOnce()
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))
     expect(body).toMatchObject({ model: env.aiTextModel, thinking: { type: 'disabled' } })
@@ -532,7 +532,7 @@ describe('selected paid review model through resolution, frozen route and actual
       expect(body.reasoning_effort ?? 'none').toBe('none')
       expect(body[chosen.outputTokenParameter]).toBe(1024)
       expect(vi.mocked(fetch).mock.calls[0][0]).toBe(chosen.baseUrl + '/chat/completions')
-      expect(mocks.runtime).toHaveBeenLastCalledWith(chosen.tier, 'owner', null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: chosen.provider, modelName: chosen.modelName }))
+      expect(mocks.runtime).toHaveBeenLastCalledWith(chosen.tier, 'owner', null, 'high', expect.objectContaining({ userId: lease.userId, runId: lease.runId, provider: chosen.provider, modelName: chosen.modelName }), false, selectedPrice)
       expect(mocks.begin.mock.calls[0][0]).toMatchObject({ provider: chosen.provider, model: chosen.modelName,
         price: selectedPrice, request: { body: { model: chosen.modelName } } })
       expect(fetch).toHaveBeenCalledOnce()
@@ -600,7 +600,7 @@ describe('new child model identity and auxiliary tariff ownership', () => {
     await callDurableAuxiliary({ ...input(task === 'quality' ? 'quality_critic' : 'continuity_critic'),
       route: auxiliaryRouteForRuntime(resolved.runtime, resolved.selection, 1024), price: resolved.selection.tokenPrice! })
     expect(mocks.runtime).toHaveBeenLastCalledWith(childRuntime.tier, lease.userId, null, 'high', expect.objectContaining({
-      userId: lease.userId, runId: lease.runId, modelConfigId: 'child-model-B', modelConfigRevision: 3, provider: childRuntime.provider, modelName: childRuntime.modelName }))
+      userId: lease.userId, runId: lease.runId, modelConfigId: 'child-model-B', modelConfigRevision: 3, provider: childRuntime.provider, modelName: childRuntime.modelName }), false, childPrice)
     expect(mocks.begin.mock.calls[0][0]).toMatchObject({ provider: childRuntime.provider, model: childRuntime.modelName, price: childPrice })
     expect(fetch).toHaveBeenCalledOnce()
   })

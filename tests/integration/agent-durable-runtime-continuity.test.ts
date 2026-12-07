@@ -97,8 +97,9 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
       const window = getCreditWindow()
       await createToolFixtureCreditAccount({ data: { userId: f.userId, dailyAllowanceMilli: 10000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
       const runtime = vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ ...legacyReviewRuntime, reasoningEffort: 'high', reasoningEfforts: ['none', 'low', 'high'] })
-      vi.spyOn(tokenPrices, 'resolveDurableTokenPrice').mockResolvedValue({ version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
-        rateCardId: 'continuity-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
+      const price: DurableTokenPrice = { version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
+        rateCardId: 'continuity-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } }
+      vi.spyOn(tokenPrices, 'resolveDurableTokenPrice').mockResolvedValue(price)
       const table = buildQualityEvidenceSources({ userId: f.userId, novelId: f.novelId, chapterId: f.chapterId, chapterRevision: chapter.revision }, before)
       const currentId = (relocated ? table.entries.find(entry => entry.text.includes('唯一引用。'))! : table.entries[0]).id.slice(0, 13)
       const previousId = previous && buildQualityEvidenceSources({ userId: f.userId, novelId: f.novelId, chapterId: previous.id,
@@ -114,7 +115,7 @@ describe.runIf(available)('durable continuity actual tool chain', () => {
         expect(body.max_tokens).toBe(16_384)
         expect(body.tools).toBeUndefined()
         expect(body.reasoning_effort).toBe('none')
-        expect(credits.getModelTierRuntime).toHaveBeenCalledWith('speed', f.userId, null, 'high', expect.objectContaining({ userId: f.userId, runId: f.runId, provider: 'fixture', modelName: 'fixture' }))
+        expect(credits.getModelTierRuntime).toHaveBeenCalledWith('speed', f.userId, null, 'high', expect.objectContaining({ userId: f.userId, runId: f.runId, provider: 'fixture', modelName: 'fixture' }), false, price)
         expect(body.messages.map((item: { role: string }) => item.role)).toEqual(['system', 'user'])
         const repair = system.includes('只替换列出的本章原文片段'), correction = system.startsWith('只为原意见'), format = system.includes('只纠正这份原回复')
         if (!repair && !correction && !format) {
@@ -497,7 +498,7 @@ describe.runIf(available)('auxiliary model route inheritance (isolated PG)', () 
       expect(result).toMatchObject({ content: '{"findings":[]}', billing: { status: 'settled', chargedMilli: 0 } })
       expect(runtimeSpy).toHaveBeenCalledWith(runtime.tier, f.userId, selection.customModelId, 'low', expect.objectContaining({
         userId: f.userId, runId: f.runId, provider: runtime.provider, modelName: runtime.modelName,
-      }))
+      }), false, price)
       expect(fetchMock).toHaveBeenCalledOnce()
       const requestBody = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))
       expect(requestBody).toMatchObject({ reasoning_effort: 'none', max_completion_tokens: 1024 })
