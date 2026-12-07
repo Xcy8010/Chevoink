@@ -5,6 +5,7 @@ import type { Prisma } from '@prisma/client'
 import { env } from '../config/env.js'
 import type { EmailTemplateEvent } from '../../shared/contracts/email-library.js'
 import { governanceMailTemplates, isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
+import { isCreditMailTemplateId } from '../../shared/contracts/credit-email.js'
 import { DataAccessError } from './prisma.js'
 import { emailCodeConfig } from './tencent-ses.js'
 import { readApprovedSesTemplate } from './tencent-ses-template.js'
@@ -59,7 +60,7 @@ export async function inspectTransactionalTemplate(event: EmailTemplateEvent, id
   const verification = event === 'verification'
   const from = verification ? env.emailTencentFromAddress : governanceFrom
   const variables = requiredVariables[event]
-  if ([env.emailTencentTemplateId, env.adminEmailTencentTemplateId, env.adminEmailTencentReturnTemplateId, 237702].includes(id) || isGovernanceMailTemplateId(id)) {
+  if ([env.emailTencentTemplateId, env.adminEmailTencentTemplateId, env.adminEmailTencentReturnTemplateId, 237702].includes(id) || isGovernanceMailTemplateId(id) || isCreditMailTemplateId(id)) {
     throw new DataAccessError(409, 'EMAIL_TEMPLATE_RESERVED', '该模板已绑定系统用途，请选择新模板 ID。')
   }
   const mock = verification ? env.adminEmailMockEnabled : config.GOVERNANCE_MAIL_MODE === 'mock'

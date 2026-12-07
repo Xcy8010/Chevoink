@@ -1,3 +1,5 @@
+import { isCreditMailTemplateId } from '../../shared/contracts/credit-email.js'
+import { creditEmailActor, creditEmailStart, loadCreditEmailTemplate } from './credit-email.js'
 import { isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
 import { isMembershipMailTemplateId, membershipMailTemplates } from '../../shared/contracts/membership-email.js'
 import { randomUUID } from 'node:crypto'
@@ -38,9 +40,9 @@ async function suppressRecipient(tx: Prisma.TransactionClient, item: QueuedEmail
 }
 
 async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, clock: () => Date,
-  currentTemplateHash: string, membershipEmailStart: Date | null) {
+  currentTemplateHash: string, membershipEmailStart: Date | null, verifiedCreditTemplate?: AdminEmailTemplateSnapshot) {
   const key = { batchId: item.batchId, userId: item.userId }
-  const template = item.batch.template as AdminEmailTemplateSnapshot & { membershipEvent?: unknown }
+  const template = verifiedCreditTemplate ?? item.batch.template as AdminEmailTemplateSnapshot & { membershipEvent?: unknown }
   const rewardLink = item.batch.purpose === ADMIN_RETURN_EMAIL_PURPOSE && template.campaign && item.userId !== customMockRecipientKey(item.email)
     ? createRewardLink(delivery.mode) : null
   const attemptId = rewardLink?.attemptId ?? randomUUID()
@@ -63,7 +65,7 @@ async function sendQueuedEmail(delivery: AdminEmailDelivery, item: QueuedEmail, 
         ? await customMockAddressExclusion(tx, item.email)
         : excludeCandidate(user ?? undefined, permissions)
     if (!blocked && item.batch.adminId === membershipEmailActor) {
-      const event = membershipEmailEvent.safeParse(template.membershipEvent)
+      const event = membershipEmailEvent.safeParse((template as { membershipEvent?: unknown }).membershipEvent)
       const valid = event.success && event.data.userId === item.userId
         && membershipMailTemplates[event.data.kind].id === template.providerTemplateId
         && membershipEmailBatchId(delivery.mode, event.data) === item.batchId
@@ -190,8 +192,11 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
   })
   for (const item of feedback) await reconcileDueEmail(delivery.provider, item, now, clock)
 
+  const creditStart = creditEmailStart()
+  const disabledActors = [!membershipEmailStart && membershipEmailActor, (!creditStart || now < creditStart) && creditEmailActor]
+    .filter(actor => typeof actor === 'string')
   const queued = await prisma.adminEmailRecipient.findMany({
-    where: { batch: { ...batchScope.batch, ...(!membershipEmailStart && { adminId: { not: membershipEmailActor } }) },
+    where: { batch: { ...batchScope.batch, adminId: { notIn: disabledActors } },
       state: 'queued', OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] },
     orderBy: { updatedAt: 'asc' }, take: 10, include: queuedEmailInclude,
   })
@@ -199,6 +204,8 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
   const batchHashes = new Map<string, string | null>()
   for (const item of queued) {
     const template = item.batch.template as AdminEmailTemplateSnapshot
+    const creditNotice = item.batch.adminId === creditEmailActor
+    let verifiedCreditTemplate: AdminEmailTemplateSnapshot | undefined
     let hash = batchHashes.get(item.batchId)
     if (hash === null) continue
     if (!hash) {
@@ -210,10 +217,18 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
           && (isMembershipMailTemplateId(template.providerTemplateId) || isMembershipMailTemplateId(template.customTemplate?.id))) {
           throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的会员或退款事件发送。')
         }
-        hash = template.campaign || template.customTemplate
-          ? adminEmailTemplateHash(await delivery.loadTemplate(template.campaign, template.customTemplate))
-          : (invitationHash ??= adminEmailTemplateHash(await delivery.loadTemplate()))
-        batchHashes.set(item.batchId, hash)
+        if (creditNotice) {
+          hash = adminEmailTemplateHash(template)
+          if (hash === item.batch.templateHash) verifiedCreditTemplate = await loadCreditEmailTemplate(delivery, template)
+        } else {
+          if (isCreditMailTemplateId(template.providerTemplateId) || isCreditMailTemplateId(template.customTemplate?.id)) {
+            throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的额度事件发送。')
+          }
+          hash = template.campaign || template.customTemplate
+            ? adminEmailTemplateHash(await delivery.loadTemplate(template.campaign, template.customTemplate))
+            : (invitationHash ??= adminEmailTemplateHash(await delivery.loadTemplate()))
+        }
+        if (!creditNotice) batchHashes.set(item.batchId, hash)
       } catch (error) {
         const changed = error instanceof DataAccessError && error.status === 409 &&
           ['ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', 'CAMPAIGN_MOCK_ONLY'].includes(error.code)
@@ -224,7 +239,7 @@ export async function processAdminEmailQueue(delivery: AdminEmailDelivery, clock
         continue
       }
     }
-    await sendQueuedEmail(delivery, item, clock, hash, membershipEmailStart)
+    await sendQueuedEmail(delivery, item, clock, hash, membershipEmailStart, verifiedCreditTemplate)
   }
 
   // Expired unconfirmed snapshots have no audit or provider receipts.

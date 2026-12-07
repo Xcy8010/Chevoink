@@ -9,6 +9,7 @@ import {
 import { adjustAdminBonusCredits, assertAdminCreditMutationActor, type AssertAdminCreditTarget } from './admin-credit-adjustment.js'
 import { adminCreditAccountFilters, adminCreditEffectiveTerm } from './admin-credit-accounts.js'
 import { resetAdminUsersCredits, setAdminUsersSuspended } from './admin-credit-model.js'
+import { queueCreditEmail } from './credit-email.js'
 import { grantCreditResetCards } from './credit-reset-cards.js'
 import { isFormalMembership } from './membership-wallet.js'
 import { DataAccessError, prisma } from './prisma.js'
@@ -138,6 +139,9 @@ async function grantCards(adminId: string, userId: string, grantKey: string, act
         body: `想继续创作时，可以在「用量明细」里恢复套餐额度。请在 ${until}前使用。` } })
       await tx.adminAuditLog.create({ data: { id: grantKey, adminId, action: 'credits.grant_reset_cards',
         targetType: 'user', targetId: userId, detail: { ...result, reason: action.reason }, ip } })
+      await queueCreditEmail(tx, userId, grantKey, { kind: 'grant', values: {
+        count: String(result.grantedCount), reason: '管理员向您的账户发放了套餐额度重置卡。',
+      } })
     })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'

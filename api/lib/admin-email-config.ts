@@ -1,3 +1,4 @@
+import { isCreditMailTemplateId } from '../../shared/contracts/credit-email.js'
 import { isGovernanceMailTemplateId } from '../../shared/contracts/governance-mail.js'
 import { z } from 'zod'
 import { env } from '../config/env.js'
@@ -35,7 +36,7 @@ export function configuredAdminEmailDelivery() {
   })
   if (!parsed.success || (parsed.data.recipientScope === 'consented' ? env.appEnv !== 'production' : !parsed.data.recipients.length)
     || (parsed.data.templateId !== undefined && parsed.data.templateId === parsed.data.returnTemplateId) || parsed.data.from === env.emailTencentFromAddress?.toLowerCase()
-    || [parsed.data.templateId, parsed.data.returnTemplateId].some(id => id && (id === env.emailTencentTemplateId || isGovernanceMailTemplateId(id)))
+    || [parsed.data.templateId, parsed.data.returnTemplateId].some(id => id && (id === env.emailTencentTemplateId || isGovernanceMailTemplateId(id) || isCreditMailTemplateId(id)))
     || (!useAccountEmail && parsed.data.secretId === env.emailTencentSecretId)) {
     throw invalid()
   }

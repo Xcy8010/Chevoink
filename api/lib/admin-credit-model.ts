@@ -8,6 +8,7 @@ import { assertImageActivityConfiguration } from './billing/image-price.js'
 import { assertAppReleaseModelCapabilities } from './app-release-model-capabilities.js'
 import { isEffectiveTester, effectiveTesterIds } from './tester-entitlement.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { creditResetNotice, queueCreditEmail } from './credit-email.js'
 
 import { Prisma, type AiModelConfig } from '@prisma/client'
 import { z } from 'zod'
@@ -109,7 +110,7 @@ async function updateCreditSuspension(tx: Prisma.TransactionClient, paused: bool
 }
 
 async function executeCreditReset(adminId: string, requestKey: string, scope: string[] | 'all',
-  work: (tx: Prisma.TransactionClient) => Promise<number>, mode: AdminMembershipResetMode = 'regular',
+  work: (tx: Prisma.TransactionClient, receiptId: string) => Promise<number>, mode: AdminMembershipResetMode = 'regular',
   authority?: { assertTarget?: AssertAdminCreditTarget }): Promise<{ users: number; stoppedRuns: number }> {
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey)) throw new DataAccessError(400, 'CREDIT_RESET_KEY_INVALID', '重置请求编号无效。')
   const id = createHash('sha256').update(JSON.stringify(['credit-reset', adminId, requestKey])).digest('hex')
@@ -133,7 +134,7 @@ async function executeCreditReset(adminId: string, requestKey: string, scope: st
         const runs = await tx.agentRun.findMany({ where: { status: { in: ['queued', 'running', 'awaiting_approval'] },
           ...(scope === 'all' ? {} : { userId: { in: scope } }) }, select: { id: true } })
         const runIds = runs.map(run => run.id)
-        const users = await work(tx)
+        const users = await work(tx, id)
         await tx.adminAuditLog.create({ data: { id, adminId, action: 'credits.reset_receipt', targetType: 'creditSystem',
           detail: { requestHash, users, runIds } } })
         return { users, runIds, committed: true }
@@ -203,7 +204,7 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
   if (normalized.length === 0) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择至少一个用户。')
   const authority = batch || mode === 'restart' ? { assertTarget: batch?.assertTarget } : undefined
   if (!authority) await Promise.all(normalized.map(userId => ensureCreditAccount(userId)))
-  const result = await executeCreditReset(adminId, requestKey, normalized, async (tx) => {
+  const result = await executeCreditReset(adminId, requestKey, normalized, async (tx, receiptId) => {
     if (authority) for (const userId of normalized) await ensureCreditAccount(userId, new Date(), tx)
     const setting = await lockCreditPolicy(tx)
     const now = new Date()
@@ -216,12 +217,19 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
       }
       for (const account of accounts) {
         let previous
+        let resetEndsAt: Date | undefined
         if (mode === 'restart') {
           const restarted = await restartMembershipWindow(tx, account, now)
           if (!restarted) throw new DataAccessError(409, 'CREDIT_RESTART_UNAVAILABLE', '该账户暂时无法开启新周期。')
           previous = restarted.previous
+          resetEndsAt = restarted.window.endsAt
         } else {
           previous = await resetMembershipWindow(tx, account, now, mode)
+          resetEndsAt = previous?.cycleStartedAt ? previous.endsAt : undefined
+        }
+        const plan = activePlan(account, now)
+        if (plan !== 'free' || !account.freeDailyWithheld) {
+          await queueCreditEmail(tx, account.userId, receiptId, creditResetNotice(plan, mode, resetEndsAt), now)
         }
         if (previous && previous.usedMilli > 0) await tx.creditLedgerEntry.create({ data: {
           id: randomUUID(), userId: account.userId, deltaMilli: previous.usedMilli, dailyDeltaMilli: previous.usedMilli,

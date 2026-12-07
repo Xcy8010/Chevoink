@@ -8,6 +8,7 @@ import {
 } from '../../shared/contracts/admin-email.js'
 import type { AdminUserTimeFilters } from '../../shared/contracts/admin-user-time-filters.js'
 import { adminUserTimeWhere } from './admin-user-time-filters.js'
+import { isCreditMailTemplateId } from '../../shared/contracts/credit-email.js'
 import { isMembershipMailTemplateId } from '../../shared/contracts/membership-email.js'
 import { DataAccessError, prisma } from './prisma.js'
 import {
@@ -208,6 +209,9 @@ export async function createEmailPreview(
   { now = new Date(), replaces, campaign, customTemplate, delivery = mockAdminEmailDelivery }: { now?: Date; campaign?: AdminEmailCampaign; customTemplate?: AdminCustomEmailTemplate; replaces?: string; delivery?: AdminEmailDelivery } = {},
 ) {
   const purpose = campaign ? ADMIN_RETURN_EMAIL_PURPOSE : customTemplate ? ADMIN_CUSTOM_EMAIL_PURPOSE : ADMIN_EMAIL_PURPOSE
+  if (isCreditMailTemplateId(customTemplate?.id)) {
+    throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的额度事件发送。')
+  }
   if (isMembershipMailTemplateId(customTemplate?.id)) {
     throw new DataAccessError(409, 'ADMIN_EMAIL_TEMPLATE_UNAVAILABLE', '此模板由对应的会员或退款事件发送。')
   }

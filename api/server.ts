@@ -18,6 +18,7 @@ import { drainNovelImportEffects } from './lib/novel-import-effects.js'
 import { closeConfigurationStreams } from './lib/live-configuration.js'
 import { configuredAdminEmailDelivery } from './lib/admin-email-config.js'
 import { processAdminEmailQueue } from './lib/admin-email-queue.js'
+import { creditEmailStart, queueCompletedCreditCycles } from './lib/credit-email.js'
 import { parseMembershipEmailStart } from './lib/membership-email-events.js'
 import { queueMembershipEmails } from './lib/membership-email.js'
 
@@ -91,6 +92,7 @@ styleTimer.unref()
 let emailQueueRunning = false
 const membershipEmailStart = parseMembershipEmailStart(process.env.MEMBERSHIP_EMAIL_START_AT)
 let nextMembershipScan = 0
+let nextCreditCycleScan = 0
 const adminEmailTimer = (env.adminEmailMockEnabled || env.adminEmailTencentEnabled) ? setInterval(() => {
   if (emailQueueRunning) return
   emailQueueRunning = true
@@ -101,6 +103,11 @@ const adminEmailTimer = (env.adminEmailMockEnabled || env.adminEmailTencentEnabl
     if (membershipEmailStart && now.getTime() >= nextMembershipScan) {
       nextMembershipScan = now.getTime() + 60_000
       await queueMembershipEmails(delivery, membershipEmailStart, now)
+    }
+    const creditStart = creditEmailStart()
+    if (creditStart && now.getTime() >= nextCreditCycleScan) {
+      nextCreditCycleScan = now.getTime() + 60_000
+      await queueCompletedCreditCycles(creditStart, now)
     }
   }).catch(() => {
     console.error('[admin-email] 邮件队列暂时不可用，投递记录已保留')

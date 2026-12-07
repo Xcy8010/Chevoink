@@ -205,6 +205,12 @@ StudioWorkspace and AgentPanel remain substantial orchestration components. Deco
 
 ## 3. Current and candidate Credits formulas
 
+### Credit notifications
+
+Credit email is disabled by default. With the existing directed email queue enabled, `CREDIT_EMAIL_START_AT` accepts an ISO timestamp with a time zone. Bonus balance changes use 241323, manual and natural plan allowance resets use 241324, and reset card grants use 241325. Legacy beta daily resets use in-app notifications. Admin changes and their queue records commit in the same transaction. Natural resets are deduplicated by user, plan and actual deadline.
+
+Delivery requires an eligible verified email address and honors unsubscribes, hard bounces and complaints. Internal audit reasons stay in the audit log. Messages use standard reasons for each operation. Hong Kong SES must return the approved visible copy, links, variables and alternative text. The queue preserves unknown delivery outcomes without automatically submitting the same message again.
+
 ### 3.1 Production V1
 
 The pre-discount baseline on 2026-09-08 used `credits-v1-exact`; historical operations retain this price. The approved V2 release below is enabled through audited active rate cards.

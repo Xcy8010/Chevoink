@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import { MAX_CREDIT_MILLI, type AdminCreditAdjustmentInput, type AdminCreditAdjustmentResult } from '../../shared/contracts/admin-credit-adjustment.js'
 import { creditTransaction, lockCreditPolicy } from './credit-policy.js'
 import { buildNewCreditAccountData, getCreditWindow } from './credits.js'
+import { queueBonusCreditEmail } from './credit-email.js'
 import { DataAccessError } from './prisma.js'
 
 export async function notifyBonusCreditChange(tx: Prisma.TransactionClient, userId: string, deltaMilli: number, balance: number, source: 'administrator' | 'creator_return') {
@@ -72,6 +73,7 @@ export async function adjustAdminBonusCredits(adminId: string, userId: string, i
         await tx.adminAuditLog.create({ data: { id, adminId, action: 'credits.adjust_bonus', targetType: 'user', targetId: userId, ip,
           detail: { ...result, expectedBonusBalanceMilli: input.expectedBonusBalanceMilli, reason: input.reason, requestHash } } })
         await notifyBonusCreditChange(tx, userId, deltaMilli, balance, 'administrator')
+        if (deltaMilli) await queueBonusCreditEmail(tx, userId, id, deltaMilli, balance)
         return result
       })
     } catch (error) {
