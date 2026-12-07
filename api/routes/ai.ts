@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 
 import { FIXED_NOVEL_COVER_SIZE } from '../../shared/contracts/index.js'
-import { requireSessionUserId } from '../lib/auth-session.js'
+import { getSessionUserId, requireSessionUserId } from '../lib/auth-session.js'
 import {
   generateCoverImageData,
   generateCoverPromptData,
@@ -42,11 +42,12 @@ const ttsSynthesizeSchema = z.object({
   batchIndex: z.number().int().min(0),
 })
 
-router.get('/config', async (_req: Request, res: Response): Promise<void> => {
+router.get('/config', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
   try {
-    const payload = await getAiConfigPayload()
+    res.set('Cache-Control', 'private, no-store')
+    const payload = await getAiConfigPayload(getSessionUserId(req) ?? undefined)
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)

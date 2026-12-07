@@ -1,5 +1,6 @@
 import { evaluateModelActivity, readModelActivities } from './model-activity.js'
 import { z } from 'zod'
+import type { PlanId } from './membership.js'
 
 export const modelPromotionSchema = z.object({
   endsAt: z.string().datetime({ offset: true }),
@@ -24,7 +25,7 @@ export function baseModelMultiplier(model: { multiplierBps: number; metadata?: u
 }
 
 /** New admissions only. Existing operations always read their frozen price. */
-export function effectiveModelMultiplier(model: { multiplierBps: number; metadata?: unknown }, now = Date.now()): number {
+export function effectiveModelMultiplier(model: { multiplierBps: number; metadata?: unknown }, now = Date.now(), plan: PlanId = 'free'): number {
   const base = baseModelMultiplier(model, now), activities = readModelActivities(model.metadata)
-  return activities ? evaluateModelActivity(activities, base, now).effectiveMultiplierBps : base
+  return activities ? evaluateModelActivity(activities, base, now, plan).effectiveMultiplierBps : base
 }

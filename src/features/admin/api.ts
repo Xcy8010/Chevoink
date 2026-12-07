@@ -189,6 +189,7 @@ export function updateAdminModel(modelId: string, payload: {
   expectedRevision?: number
   webToolProtocol?: import('../../../shared/contracts/web-tool').WebToolProtocol
   imageQuality?: import('../../../shared/contracts/image-model').ImageQualityConfig
+  allowedPlans?: import('../../../shared/membership').PlanId[] | null
   activities?: import('../../../shared/model-activity').ModelActivities | null
   publicDescription?: string
   publicFeatures?: string[]

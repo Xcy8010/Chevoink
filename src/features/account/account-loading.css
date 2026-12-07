@@ -3,6 +3,10 @@
 .aw-loading-mast { height: 68px; padding-inline: clamp(16px, 3.2vw, 64px); border-bottom: 1px solid var(--border-subtle); }
 .aw-loading-nav, .aw-loading--route .aw-loading-inner { width: min(calc(100% - 2 * clamp(18px, 4vw, 52px)), 980px); margin-inline: auto; }
 .aw-loading-nav { height: 57px; display: flex; align-items: center; }
+.aw-loading--route[data-view="plan"] { height:100%; min-height:0; overflow-y:auto; }
+.aw-loading--route[data-view="plan"] .aw-loading-mast:not([data-native-plan]) { box-sizing:content-box; height:68px; }
+.aw-loading--route[data-view="plan"] .aw-loading-mast[data-native-plan] { height:65px; }
+@media (max-width:920px) { .aw-loading--route[data-view="plan"] .aw-loading-mast:not([data-native-plan]) { height:60px; } }
 .aw-loading-inner { padding-block: clamp(38px, 5vw, 72px); }
 .aw-loading-inner h1 { margin: 0 0 30px; font-size: clamp(30px, 3.3vw, 48px); font-weight: 600; line-height: 1.17; letter-spacing: -.05em; }
 .aw-loading:is([data-view="download"],[data-view="plan"],[data-view="docs"]) h1 { text-align: center; }

@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { PlanId } from './membership.js'
+import { modelPlanScopeSchema } from './model-plan-scope.js'
 
 export const ACTIVITY_TIMEZONES = ['Asia/Shanghai', 'UTC'] as const
 const dayMs = 86_400_000
@@ -14,6 +16,7 @@ export const activityRuleSchema = z.object({
   weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7).refine(value => new Set(value).size === value.length),
   allDay: z.boolean(), startTime: timeSchema, endTime: timeSchema,
   multiplierBps: z.number().int().min(0).max(1_000_000),
+  allowedPlans: modelPlanScopeSchema.optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.startDate && value.endDate && value.startDate >= value.endDate) ctx.addIssue({ code: 'custom', path: ['endDate'], message: '结束日期（不含）须晚于开始日期' })
   if (!value.allDay && value.startTime === value.endTime) ctx.addIssue({ code: 'custom', path: ['endTime'], message: '相同起止时间请使用全天' })
@@ -43,6 +46,7 @@ export function findActivityConflict(config: Pick<ModelActivities, 'timezone' | 
   const rules = config.rules.filter(rule => rule.enabled)
   for (let i = 0; i < rules.length; i++) for (let j = i + 1; j < rules.length; j++) {
     const a = rules[i], b = rules[j], ab = bounds(a), bb = bounds(b)
+    if (a.allowedPlans && b.allowedPlans && !a.allowedPlans.some(plan => b.allowedPlans!.includes(plan))) continue
     for (const shift of [-1, 0, 1]) {
       const low = Math.max(ab.low, bb.low - shift), high = Math.min(ab.high, bb.high - shift)
       for (let delta = 0; delta < 7 && low + delta < high; delta++) {
@@ -70,10 +74,14 @@ export const frozenActivitySchema = z.object({ baseMultiplierBps: z.number().int
   revision: z.number().int().nonnegative(), timezone: z.enum(ACTIVITY_TIMEZONES), admittedAt: z.string().datetime(), activityId: z.string().nullable(), activityName: z.string().nullable(),
 }).strict()
 export type FrozenModelActivity = z.infer<typeof frozenActivitySchema>
-export function evaluateModelActivity(config: ModelActivities, baseMultiplierBps: number, now = Date.now()) {
+export function modelActivitiesForPlan(config: ModelActivities, plan: PlanId) {
+  return config.rules.filter(rule => !rule.allowedPlans || rule.allowedPlans.includes(plan))
+}
+
+export function evaluateModelActivity(config: ModelActivities, baseMultiplierBps: number, now = Date.now(), plan: PlanId = 'free') {
   const localMinute = (now / minuteMs) + offset(config.timezone), today = Math.floor(localMinute / 1440)
   let active: ModelActivityRule | undefined, next = Infinity
-  for (const rule of config.rules.filter(rule => rule.enabled)) {
+  for (const rule of modelActivitiesForPlan(config, plan).filter(rule => rule.enabled)) {
     for (const day of [today - 1, today]) {
       const occurrence = interval(rule, day)
       if (occurrence && localMinute >= occurrence.start && localMinute < occurrence.end) active = rule

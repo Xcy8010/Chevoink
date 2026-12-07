@@ -122,7 +122,7 @@ export async function startLegacyRuntimeRun(userId: string, runId: string, resum
           status: resume ? { in: ['paused', 'failed'] } : 'queued' },
         data: { status: 'running', ...(!resume ? { startedAt: new Date() } : {}), errorMessage: null },
         select: { taskSpec: true, taskRootId: true, runtimeProtocolVersion: true, usage: true, currentTurn: true, startedAt: true, startRequest: true,
-          modelTier: true, customModelId: true, reasoningEffort: true, modelConfigId: true, modelConfigRevision: true,
+          modelTier: true, customModelId: true, reasoningEffort: true, modelConfigId: true, modelConfigRevision: true, modelPriceSnapshot: true,
           events: { where: { type: { in: ['run.started', 'run.paused', 'run.finished'] } }, orderBy: { seq: 'asc' }, select: { type: true, createdAt: true } } },
       })
       if (startup) {

@@ -1,5 +1,6 @@
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../../../shared/agent-context-window'
 import { modelActivitiesSchema, type ModelActivities } from '../../../../shared/model-activity'
+import type { PlanId } from '../../../../shared/membership'
 import { isBuiltInModelTier } from '../../../../shared/contracts/model-tier'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -37,6 +38,7 @@ const diagnosticsClient = { start: startAdminModelDiagnostic, get: getAdminModel
 export type ModelRow = NonNullable<ReturnType<typeof getAdminModelManagement> extends Promise<infer T> ? T : never>['models'][number]
 const emptyForm = {
     webToolProtocol: '' as '' | WebToolProtocol,
+    allowedPlans: null as PlanId[] | null,
     publicDescription: '', publicFeatures: [] as string[], activities: { revision: 0, timezone: 'Asia/Shanghai', rules: [] } as ModelActivities,
     provider: '', displayName: '', modelName: '', baseUrl: '', apiKey: '', multiplier: '1',
     imageQuality: undefined as ImageQualityConfig | undefined, imageQualityCustomValues: '',
@@ -88,6 +90,7 @@ export default function AdminModelsPage() {
     const baseMultiplier = promotionEnded ? promotion.afterMultiplier : editing.baseMultiplier ?? editing.multiplier
     const initial = {
       webToolProtocol: editing.webToolProtocol ?? (editing.provider.trim().toLowerCase() === 'deepseek' ? 'deepseek' : editing.provider.trim().toLowerCase() === 'bocha' ? 'bocha' : ''),
+      allowedPlans: editing.allowedPlans ?? null,
       publicDescription: editing.publicDescription ?? '', publicFeatures: editing.publicFeatures ?? [], activities: editing.activities ?? { revision: 0, timezone: 'Asia/Shanghai', rules: [] },
       provider: editing.provider, displayName: editing.displayName, modelName: editing.modelName,
       imageQuality: editing.imageQuality,
@@ -136,7 +139,7 @@ export default function AdminModelsPage() {
       const expires = Date.parse(form.freeUntil)
       if (limitedFree && (!Number.isFinite(expires) || expires <= Date.now())) throw new Error('请选择未来的截止时间')
       const { limitedFree: _limited, freeUntil: _until, afterMultiplier: _after, imageQualityCustomValues: _customQuality, ...fields } = form
-      const payload = { ...fields, testerSelectable: editingKind === 'text' && form.enabled && !form.selectable && form.testerSelectable, selectable: editingKind === 'text' ? form.selectable : false, isDefault: editingKind === 'text' ? form.isDefault : false, visionEnabled: editingKind === 'vision' ? true : form.visionEnabled, expectedRevision: editing.id ? editing.revision : undefined, webToolProtocol: (editingKind === 'web_search' || editingKind === 'web_fetch') && form.webToolProtocol ? form.webToolProtocol : undefined, publicFeatures: form.publicFeatures.map(value => value.trim()).filter(Boolean), activities: (editingKind === 'text' || editingKind === 'image_generation') && (editing.activities || form.activities.rules.length) ? form.activities : undefined, weightedRoutes: (editingKind === 'text' || editingKind === 'image_generation') && (editing.weightedRoutes || form.weightedRoutes.candidates.length) ? form.weightedRoutes : undefined, imageQuality: editingKind === 'image_generation' ? form.imageQuality : undefined, baseUrl: form.baseUrl || null, apiKey: form.apiKey || undefined, multiplier: Number(form.multiplier),
+      const payload = { ...fields, allowedPlans: (editingKind === 'text' || editingKind === 'image_generation') ? form.allowedPlans : undefined, testerSelectable: editingKind === 'text' && form.enabled && !form.selectable && form.testerSelectable, selectable: editingKind === 'text' ? form.selectable : false, isDefault: editingKind === 'text' ? form.isDefault : false, visionEnabled: editingKind === 'vision' ? true : form.visionEnabled, expectedRevision: editing.id ? editing.revision : undefined, webToolProtocol: (editingKind === 'web_search' || editingKind === 'web_fetch') && form.webToolProtocol ? form.webToolProtocol : undefined, publicFeatures: form.publicFeatures.map(value => value.trim()).filter(Boolean), activities: (editingKind === 'text' || editingKind === 'image_generation') && (editing.activities || form.activities.rules.length) ? form.activities : undefined, weightedRoutes: (editingKind === 'text' || editingKind === 'image_generation') && (editing.weightedRoutes || form.weightedRoutes.candidates.length) ? form.weightedRoutes : undefined, imageQuality: editingKind === 'image_generation' ? form.imageQuality : undefined, baseUrl: form.baseUrl || null, apiKey: form.apiKey || undefined, multiplier: Number(form.multiplier),
         reasoningParameterMode: editingKind === 'text' ? form.reasoningParameterMode || null : undefined,
         outputTokenParameter: editingKind === 'text' ? form.outputTokenParameter || null : undefined,
         thinkingEnabled: editingKind === 'text' ? form.thinkingEnabled === '' ? null : form.thinkingEnabled === 'enabled' : undefined,

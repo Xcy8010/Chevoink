@@ -5,7 +5,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fingerprint, Plus, X } from 'lucide-react'
 import type { StudioPayload, StyleSampleRequest } from '../../../../shared/contracts'
 import { STYLE_DIMENSIONS, type ChangeStyleLearning, type StyleLearningView, type StyleModelSelection } from '../../../../shared/contracts/style-learning'
-import { fetchCreditSummary, fetchCustomModels } from '@/features/account/credits-api'
+import { fetchCustomModels } from '@/features/account/credits-api'
+import { useModelCreditSummary } from '@/features/account/use-model-prices'
+import { modelPriceOptionText } from '../../../../shared/model-price-format'
 import { extractAuthorStyleProfileApi, revokeAuthorStyleSourceApi } from '../api'
 import { changeStyleLearningApi, getStyleSamples, getStyleWorkspace, startStyleLearningApi } from '../style-learning-api'
 import StyleDnaDialog from './StyleDnaDialog'
@@ -52,7 +54,7 @@ export default function StyleLearningDialog({ novelId, chapters = [], initialMod
   const [error, setError] = useState('')
   const request = useRef<{ key: string; id: string } | null>(null)
   const workspace = useQuery({ queryKey: ['studio', novelId, 'style-learning'], queryFn: () => getStyleWorkspace(novelId), retry: false, refetchInterval: query => query.state.data?.jobs.some(job => ['queued', 'processing', 'analyzing'].includes(job.status)) ? 2000 : false })
-  const credits = useQuery({ queryKey: ['credits', 'summary'], queryFn: fetchCreditSummary })
+  const credits = useModelCreditSummary()
   const custom = useQuery({ queryKey: ['credits', 'custom-models'], queryFn: fetchCustomModels })
   const sample = workspace.data?.samples.find(item => item.id === selectedId) ?? workspace.data?.samples[0]
   const activeStyle = workspace.data?.jobs.find(job => job.enabled)
@@ -68,7 +70,8 @@ export default function StyleLearningDialog({ novelId, chapters = [], initialMod
     node.showModal()
     return () => { node.close(); document.body.style.overflow = overflow; previous?.focus({ preventScroll: true }) }
   }, [])
-  const selectedModel = model?.modelTier === 'custom' ? custom.data?.models.find(item => item.id === model.customModelId) : credits.data?.models.find(item => item.tier === model?.modelTier)
+  const selectedBuiltin = credits.data?.models.find(item => item.tier === model?.modelTier)
+  const selectedModel = model?.modelTier === 'custom' ? custom.data?.models.find(item => item.id === model.customModelId) : selectedBuiltin
   const efforts = selectedModel?.reasoningEfforts ?? []
   const modelLabel = model?.modelTier === 'custom' ? custom.data?.models.find(item => item.id === model.customModelId)?.displayName : credits.data?.models.find(item => item.tier === model?.modelTier)?.label
   const busy = mutation.isPending
@@ -107,11 +110,11 @@ export default function StyleLearningDialog({ novelId, chapters = [], initialMod
             {!sample.canLearn ? <p className="text-sm text-[var(--text-secondary)]">这是旧版统计画像，历史片段不等于完整文件。请重新添加样章后学习；不会自动发送旧样章。</p> : <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] p-4">
               <h3 className="text-sm font-medium">让 Agent 学习此样章</h3><p className="text-xs text-[var(--text-secondary)]">学习方面：{STYLE_DIMENSIONS.join('、')}。没有原文依据的方面不会生成规则。</p>
               {credits.error || custom.error ? <div role="alert" className="text-xs">部分模型列表读取失败。<button className="min-h-11 px-2 underline" onClick={() => { void credits.refetch(); void custom.refetch() }}>重新加载模型</button></div> : null}
-              <label className="block text-xs">分析模型<select aria-label="分析模型" value={model ? model.modelTier === 'custom' ? `custom:${model.customModelId}` : model.modelTier : ''} className="mt-2 h-11 w-full rounded-lg bg-[var(--surface-muted)] px-2" onChange={event => { const value = event.target.value; const customId = value.startsWith('custom:') ? value.slice(7) : null; const option = customId ? custom.data?.models.find(item => item.id === customId) : credits.data?.models.find(item => item.tier === value); setModel({ modelTier: customId ? 'custom' : value as StyleModelSelection['modelTier'], customModelId: customId, reasoningEffort: option?.defaultReasoningEffort ?? 'high' }); setConsent(false) }}><option value="" disabled>请选择模型</option>{credits.data?.models.filter(item => item.available && item.tier !== 'basic').map(item => <option key={item.tier} value={item.tier}>{item.label}</option>)}{custom.data?.models.filter(item => item.enabled).map(item => <option key={item.id} value={`custom:${item.id}`}>{item.displayName}（自定义）</option>)}</select></label>
+              <label className="block text-xs">分析模型<select aria-label="分析模型" value={model ? model.modelTier === 'custom' ? `custom:${model.customModelId}` : model.modelTier : ''} className="mt-2 h-11 w-full rounded-lg bg-[var(--surface-muted)] px-2" onChange={event => { const value = event.target.value; const customId = value.startsWith('custom:') ? value.slice(7) : null; const option = customId ? custom.data?.models.find(item => item.id === customId) : credits.data?.models.find(item => item.tier === value); setModel({ modelTier: customId ? 'custom' : value as StyleModelSelection['modelTier'], customModelId: customId, reasoningEffort: option?.defaultReasoningEffort ?? 'high' }); setConsent(false) }}><option value="" disabled>请选择模型</option>{credits.data?.models.filter(item => (item.available || item.planRestricted) && item.tier !== 'basic').map(item => <option key={item.tier} value={item.tier} disabled={!item.available}>{item.label}{item.planRestricted ? ' · ' + modelPriceOptionText(item) + ' 🔒' : ''}{item.membershipOnly ? ' · 仅限会员' : ''}</option>)}{custom.data?.models.filter(item => item.enabled).map(item => <option key={item.id} value={`custom:${item.id}`}>{item.displayName}（自定义）</option>)}</select></label>
               {model ? <label className="block text-xs">推理强度<select className="ml-2 min-h-11 rounded-lg bg-[var(--surface-muted)] px-2" value={model.reasoningEffort} onChange={event => { setModel({ ...model, reasoningEffort: event.target.value as StyleModelSelection['reasoningEffort'] }); setConsent(false) }}>{efforts.map(effort => <option key={effort}>{effort}</option>)}</select></label> : null}
               <p className="text-xs text-[var(--text-secondary)]">使用 {modelLabel ?? '所选模型'}，分段发送样章（每段最多 6000 字符）。{model?.modelTier === 'custom' ? '内容发送至你配置的第三方服务，由该服务计费。' : '使用当前套餐额度。'} 不向其他作品或公共语料库共享。</p>
               <label className="flex items-start gap-2 text-xs leading-5"><input className="mt-1" type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />我有权使用这些样章，同意发送给所选模型供应商进行分析，并承担相应调用费用。</label>
-              <button className={`${button} bg-[var(--surface-contrast)] text-[var(--text-contrast)]`} disabled={busy || !consent || !model || !selectedModel || !efforts.includes(model.reasoningEffort) || !workspace.data.privateStyleEnabled || workspace.data.jobs.some(job => ['queued', 'processing', 'analyzing'].includes(job.status))} onClick={start}>开始分段学习</button>
+              <button className={`${button} bg-[var(--surface-contrast)] text-[var(--text-contrast)]`} disabled={busy || !consent || !model || !selectedModel || selectedBuiltin?.planRestricted || !efforts.includes(model.reasoningEffort) || !workspace.data.privateStyleEnabled || workspace.data.jobs.some(job => ['queued', 'processing', 'analyzing'].includes(job.status))} onClick={start}>开始分段学习</button>
             </section>}
           </> : null}
         </>}

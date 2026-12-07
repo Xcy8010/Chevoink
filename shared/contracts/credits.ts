@@ -22,6 +22,8 @@ export type CreditModelOption = {
   label: string
   multiplier: number
   available: boolean
+  membershipOnly?: boolean
+  planRestricted?: boolean
   selectedByDefault: boolean
   reasoningEfforts: ModelReasoningEffort[]
   defaultReasoningEffort: ModelReasoningEffort

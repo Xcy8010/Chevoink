@@ -54,7 +54,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       return old
     }
     await assertGovernanceAllowed(userId, 'agent', tx)
-    const runtime = await resolveCoverImageRuntime()
+    const runtime = await resolveCoverImageRuntime(undefined, userId)
     const routes = [runtime, ...(runtime.fallbackRuntimes ?? [])].map(value => publicRoute(value.route))
     const contentPolicy = await contentPolicyEnabledForUser(userId, tx)
     const snapshot = snapshotSchema.parse({ version: 1, request, routes, ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),

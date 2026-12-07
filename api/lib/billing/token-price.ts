@@ -35,6 +35,12 @@ export function frozenEffectiveMultiplier(price: TokenPrice): number {
 
 /** Usage keeps a route's nominal multiplier for legacy V2 cards; activity explicitly
  * owns the effective multiplier. Itemized rates remain the frozen billing source. */
+/** Legacy configuration changes could leave a previous tier's price on the run. */
+export function readBoundModelPrice(modelTier: string, snapshot: unknown) {
+  const price = tokenPriceSchema.safeParse(snapshot)
+  return price.success && price.data.modelTier === modelTier ? price.data : undefined
+}
+
 export function operationModelMultiplier(price: TokenPrice, selectedMultiplierBps: number): number {
   return price.activity?.effectiveMultiplierBps ?? (price.version === V2_PRICING_VERSION ? selectedMultiplierBps : price.multiplierBps)
 }

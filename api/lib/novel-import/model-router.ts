@@ -12,10 +12,10 @@ import type { NovelImportModelSelection } from '../../../shared/contracts/novel-
 export const storedImportModelSchema = z.union([novelImportModelSchema, z.object({ kind: z.literal('basic'),
   modelConfigId: z.string().min(1).max(64), modelConfigRevision: z.number().int().positive(), resolvedTier: serverModelTierSchema }).strict()])
 export type ImportModelSelection = z.infer<typeof storedImportModelSchema>
-export async function freezeBasicImportSelection(selection: NovelImportModelSelection): Promise<ImportModelSelection> {
+export async function freezeBasicImportSelection(selection: NovelImportModelSelection, userId?: string): Promise<ImportModelSelection> {
   if (selection.kind !== 'basic') return selection
   try {
-    const runtime = await getModelTierRuntime('basic', undefined, undefined, 'low')
+    const runtime = await getModelTierRuntime('basic', userId, undefined, 'low')
     return runtime.modelConfigId && runtime.modelConfigRevision && runtime.tier !== 'custom'
       ? { kind: 'basic', modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision, resolvedTier: runtime.tier } : selection
   } catch (error) {

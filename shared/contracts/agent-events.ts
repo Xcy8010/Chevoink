@@ -692,6 +692,7 @@ export interface AgentReviewReceiptWait {
 }
 
 export interface StartAgentLoopRunResponse {
+  executionLocation?: 'device' | 'cloud'
   connectionStopToken?: string
   /** Losing this observer cannot stop the admitted execution. */
   observerIndependent?: true

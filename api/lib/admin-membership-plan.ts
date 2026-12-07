@@ -5,6 +5,7 @@ import {
   type AdminMembershipPlanChangeResult,
 } from '../../shared/contracts/admin-membership-plan.js'
 import { planOrder } from '../../shared/membership.js'
+import { notifyMembershipCommitted } from './live-configuration.js'
 import { creditTransaction } from './credit-policy.js'
 import { ensureCreditAccount } from './credits.js'
 import { snapshotMembershipEntitlement } from './membership-entitlement-snapshot.js'
@@ -22,13 +23,13 @@ function hash(values: readonly unknown[]) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex')
 }
 
-export function changeAdminMembershipPlan(
+export async function changeAdminMembershipPlan(
   adminId: string, userId: string, input: AdminMembershipPlanChange, ip: string | null = null,
 ): Promise<AdminMembershipPlanChangeResult> {
   const { plan, cycle, current, reason, requestKey } = input
   const receiptId = hash([action, adminId, requestKey])
   const requestHash = hash([userId, plan, cycle, current.plan, current.subscriptionEndsAt, current.revision, reason])
-  return creditTransaction(async tx => {
+  const result = await creditTransaction(async tx => {
     await lockAccountOrders(tx, userId)
     const admin = await tx.user.findUnique({ where: { id: adminId }, select: { role: true, isSuperAdmin: true, bannedAt: true } })
     if (admin?.role !== 'admin' || !admin.isSuperAdmin || admin.bannedAt) {
@@ -129,4 +130,6 @@ export function changeAdminMembershipPlan(
     } })
     return result
   })
+  notifyMembershipCommitted(userId)
+  return result
 }

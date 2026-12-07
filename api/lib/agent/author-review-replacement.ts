@@ -189,7 +189,7 @@ async function current(tx: Prisma.TransactionClient, input: AuthorReviewReplacem
     const runtime = resolveWeightedModelRuntime(await getModelTierRuntime(model.tier, subject.userId, model.customModelId, model.reasoningEffort), model.weightedRoute)
     const liveModel: Model = { ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: runtime.tier, customModelId: model.customModelId, reasoningEffort: runtime.reasoningEffort,
       provider: runtime.provider, modelName: runtime.modelName ?? env.aiTextModel, multiplierBps: runtime.multiplierBps }
-    if (hash(liveModel) !== hash(model) || hash(tokenPriceConfiguration(await resolveTokenPrice(model.tier, model.multiplierBps))) !== hash(tokenPriceConfiguration(input.expected.price))) reject('当前模型选择、配置或冻结费率已变化。')
+    if (hash(liveModel) !== hash(model) || hash(tokenPriceConfiguration(runtime.tokenPrice ?? await resolveTokenPrice(model.tier, model.multiplierBps, { freshOperation: true, userId: subject.userId }))) !== hash(tokenPriceConfiguration(input.expected.price))) reject('当前模型选择、配置或冻结费率已变化。')
   }
   const deterministic = analyzeDeterministicQuality(bundle.chapter.content, bundle.recentChapters.map(item => item.content))
   const sources = buildQualityEvidenceSources({ userId: subject.userId, novelId: subject.novelId, chapterId: pending.chapterId, chapterRevision: input.expected.currentRevision }, bundle.chapter.content)

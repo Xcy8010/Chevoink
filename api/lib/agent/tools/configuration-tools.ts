@@ -122,7 +122,10 @@ export async function configureAgent(ctx: ToolContext, args: ConfigureArgs) {
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: current.taskRootId, runId: current.id, operationId: state.frame.state.pendingOperationId,
         eventKey: `configuration:${current.id}:${ctx.callId}`, type: 'configuration.changed', payload: { callId: ctx.callId, requestHash, configuration: response } } })
     }
-    if (appliesToRun) await tx.agentRun.update({ where: { id: current.id }, data: { modelTier: response.modelTier, customModelId: response.customModelId, reasoningEffort: response.reasoningEffort } })
+    if (appliesToRun) await tx.agentRun.update({ where: { id: current.id }, data: {
+      modelTier: response.modelTier, customModelId: response.customModelId, reasoningEffort: response.reasoningEffort,
+      ...(chosen ? { modelConfigId: chosen.runtime.modelConfigId ?? null, modelConfigRevision: chosen.runtime.modelConfigRevision ?? null } : {}),
+    } })
     await tx.agentConfigurationChange.create({ data: { runId: ctx.runId, callId: ctx.callId, requestHash, response } })
     ctx.signal.throwIfAborted()
     return response

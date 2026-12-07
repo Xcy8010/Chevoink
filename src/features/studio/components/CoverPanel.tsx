@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, Download, ImagePlus, LoaderCircle, PenLine, Sparkles, Upload, X } from 'lucide-react'
+import { Check, ChevronDown, Download, ImagePlus, LoaderCircle, LockKeyhole, PenLine, Sparkles, Upload, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 
 import { requestJson } from '@/app/api-client'
@@ -254,7 +254,7 @@ export default function CoverPanel({
           <Button onClick={() => uploadInputRef.current?.click()} variant="secondary" className={controlClass}>
             <Upload aria-hidden="true" className="h-4 w-4" />本地上传封面
           </Button>
-          <Button onClick={onGenerateImages} variant="primary" disabled={generatingImage} className={controlClass}>
+          <Button onClick={onGenerateImages} variant="primary" disabled={generatingImage || Boolean(imageModel?.planRestricted)} className={controlClass}>
             {generatingImage ? <LoaderCircle aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" /> : <ImagePlus aria-hidden="true" className="h-4 w-4" />}
             生成封面
           </Button>
@@ -286,13 +286,15 @@ function CoverModelDetails({ model }: { model: NonNullable<GetAiConfigResponse['
       <summary className={cn(disclosureClass, 'py-2.5')}>
         <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 -rotate-90 group-open:rotate-0" />
         <span className="min-w-0 break-words">
-          {model.label}{model.activity?.name ? ' · ' + model.activity.name : ''}
+          {model.label}{model.membershipOnly ? ' · 仅限会员' : ''}{model.activity?.name ? ' · ' + model.activity.name : ''}
         </span>
       </summary>
       <div className="space-y-1.5 pb-2 text-xs leading-5">
         <p>{model.publicDescription}</p>
         {model.publicFeatures.map((feature, index) => <p key={index}>{feature}</p>)}
-        <p>当前消耗倍率 {formatModelPrice(model.multiplier)}x</p>
+        <p className="flex items-center gap-1">当前消耗倍率 {formatModelPrice(model.multiplier)}x
+          {model.planRestricted ? <LockKeyhole role="img" aria-label="当前套餐不可用" className="h-3 w-3 shrink-0" /> : null}
+        </p>
         {model.activity ? (
           <>
             <p>活动时区 {model.activity.timezone} · 当前 {model.activity.name ?? '无活动'}</p>

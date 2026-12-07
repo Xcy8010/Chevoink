@@ -11,6 +11,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 
 import { Prisma, type AiModelConfig } from '@prisma/client'
 import { z } from 'zod'
+import { readModelPlanScope } from '../../shared/model-plan-scope.js'
 import { readModelActivities, modelActivitiesSchema, type ModelActivities } from '../../shared/model-activity.js'
 import { publicModelPrice, publicImagePrice } from './billing/public-model-price.js'
 import { baseModelMultiplier, effectiveModelMultiplier, readModelPromotion, modelPromotionSchema } from '../../shared/model-promotion.js'
@@ -406,6 +407,7 @@ export async function getAdminModelManagement(view: 'active' | 'archived' | 'all
         baseMultiplier: model.multiplierBps / 10000,
         ...modelPublicCopy(modelKind === 'text' ? model.tier : null, metadata),
         activities: readModelActivities(model.metadata),
+        allowedPlans: readModelPlanScope(model.metadata),
         activityStatus: imagePrice ? imagePrice.activity : model.tier && isServerModelTier(model.tier) ? publicModelPrice(model, model.tier, prices.get(model.tier), modelPricesAt).activity : null,
         freePromotion: readModelPromotion(model.metadata),
         ...(imagePrice ? { perCallCredits: imagePrice.perCallCredits } : {}),
@@ -433,6 +435,7 @@ export type UpdateAdminModelInput = {
   webToolProtocol?: import('../../shared/contracts/web-tool.js').WebToolProtocol
   imageQuality?: ImageQualityConfig
   activities?: ModelActivities | null
+  allowedPlans?: import('../../shared/membership.js').PlanId[] | null
   publicDescription?: string
   publicFeatures?: string[]
   freePromotion?: import('../../shared/model-promotion.js').ModelPromotion | null
@@ -489,6 +492,8 @@ async function updateAdminModelWithTx(tx: Prisma.TransactionClient, modelId: str
     const reasoningEfforts = input.reasoningEfforts ?? currentCapabilities.reasoningEfforts
     const defaultReasoningEffort = input.defaultReasoningEffort ?? currentCapabilities.defaultReasoningEffort
     const imageModel = adminModelKind(model.metadata) === 'image_generation'
+    if (input.allowedPlans != null && !imageModel && adminModelKind(model.metadata) !== 'text')
+      throw new DataAccessError(400, 'MODEL_PLAN_SCOPE_INVALID', '套餐开放范围仅适用于内置文本和图片生成。')
     if (imageModel) assertImageActivityConfiguration(Math.round((input.multiplier ?? model.multiplierBps / 10000) * 10000), input.activities === undefined ? readModelActivities(model.metadata) : input.activities)
     const routes = saveModelRoutes(input.routes ?? presentModelRoutes(model.metadata).map(({ apiKeyConfigured: _configured, ...route }) => route), model.metadata, imageModel ? [] : reasoningEfforts,
       imageModel ? undefined : { visionEnabled: input.visionEnabled ?? currentCapabilities.visionEnabled })
@@ -544,6 +549,7 @@ async function updateAdminModelWithTx(tx: Prisma.TransactionClient, modelId: str
           ...(model.metadata && typeof model.metadata === 'object' && !Array.isArray(model.metadata) ? model.metadata : {}),
           ...(routes ? { routes } : {}),
           ...(input.weightedRoutes !== undefined ? { weightedRoutes: saveWeightedRoutes(input.weightedRoutes, model.metadata) } : {}),
+          ...(input.allowedPlans !== undefined ? { allowedPlans: input.allowedPlans } : {}),
           ...(input.activities !== undefined ? { activities: input.activities ? { ...input.activities, revision: (readModelActivities(model.metadata)?.revision ?? 0) + 1 } : null } : {}),
           ...(input.publicDescription !== undefined ? { publicDescription: input.publicDescription } : {}),
           ...(input.publicFeatures !== undefined ? { publicFeatures: input.publicFeatures } : {}),

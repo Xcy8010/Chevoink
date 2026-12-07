@@ -4,7 +4,7 @@ import { formatModelPrice } from '../../../../shared/model-price-format'
 import { modelPublicCopy } from '../../../../shared/model-public-copy'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronRight, Clock3 } from 'lucide-react'
+import { Check, ChevronRight, Clock3, LockKeyhole } from 'lucide-react'
 import type { CreditModelOption, ModelReasoningEffort } from '../../../../shared/contracts/credits'
 
 const effortLabels: Record<ModelReasoningEffort, string> = { none: '关闭', minimal: '轻度', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
@@ -24,9 +24,17 @@ function scheduledNightDiscounts(activity: CreditModelOption['activity']) {
 
 /** Discounted models keep their original multiplier beside the current value. */
 export function ModelPriceSummary({ model }: { model: CreditModelOption }) {
-  return <span className="whitespace-nowrap tabular-nums">
+  return <span className="inline-flex items-center whitespace-nowrap tabular-nums">
     {model.baseMultiplier !== undefined && model.baseMultiplier > model.multiplier ? <del className="mr-1.5 text-[var(--text-tertiary)] line-through">{formatModelPrice(model.baseMultiplier)}x</del> : null}
     <span>{formatModelPrice(model.multiplier)}x</span>
+  </span>
+}
+
+export function ModelSelectionIndicator({ selected, planRestricted = false }: { selected: boolean; planRestricted?: boolean }) {
+  const iconClass = 'h-4 w-4 md:h-3.5 md:w-3.5'
+  return <span className="inline-flex w-4 shrink-0 justify-end">
+    {planRestricted ? <LockKeyhole role="img" aria-label="当前套餐不可用" className={iconClass} />
+      : selected ? <Check aria-hidden="true" className={iconClass} /> : null}
   </span>
 }
 
@@ -35,12 +43,12 @@ export function ModelActivityBadge({ model }: { model: CreditModelOption }) {
   const currentLabel = activity?.name ?? (model.multiplier === 0 ? model.freePromotion ? '限时免费' : '免费' : null)
   const labels = currentLabel ? [currentLabel] : []
   if (activity?.name !== nightLabel && scheduledNightDiscounts(activity).length) labels.push(nightLabel)
-  return labels.map(label => {
+  return <>{model.membershipOnly ? <span className="shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-orange-700 dark:text-orange-400">仅限会员</span> : null}{labels.map(label => {
     const free = label === '免费' || label === '限时免费'
     const colors = free ? 'rounded-full bg-red-500/10 text-[var(--color-error)]' : 'rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
     return <span key={label} title={label === nightLabel && activity?.name !== label ? '仅在设定时段生效' : undefined}
       className={`max-w-full shrink-0 px-1.5 py-0.5 text-[10px] font-medium leading-none ${colors}`}>{label}</span>
-  })
+  })}</>
 }
 
 type Props = { model: CreditModelOption; children?: ReactNode; className?: string; reasoningEffort?: ModelReasoningEffort; onReasoningChange?: (effort: ModelReasoningEffort) => void }
@@ -123,7 +131,7 @@ export function ModelPriceDetails({ model, children, className = '', reasoningEf
   const zone = model.activity?.timezone ?? 'Asia/Shanghai'
   const zoneLabel = zone === 'Asia/Shanghai' ? '北京时间' : 'UTC'
   const timestamp = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
-  return <div ref={anchor} aria-label={model.label + '模型卡片'} aria-describedby={open ? panelId : undefined} tabIndex={children ? undefined : 0}
+  return <div ref={anchor} aria-label={model.label + '模型卡片'} aria-describedby={open ? panelId : undefined} tabIndex={children && !model.planRestricted ? undefined : 0}
     data-model-price-open={open ? '' : undefined} className={'relative min-w-0 ' + className}
     onMouseEnter={keepOpen} onMouseLeave={event => leave(event.relatedTarget)}
     onFocusCapture={event => { if (anchor.current?.contains(event.target)) returnFocus.current = event.target; keepOpen() }}

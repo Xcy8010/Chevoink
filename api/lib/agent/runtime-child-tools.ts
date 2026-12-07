@@ -221,9 +221,9 @@ export async function executeDurableChildTool(parent: RunLeaseToken, cursor: Too
         : await assignedTaskModel(ctx.userId, ctx.novelId, tool.name.startsWith('subagent_') ? 'subagent' : 'spawned_task', source.configuration.modelAssignments, true)
       const inherited = source.configuration.model
       const runtime = selectWeightedModelRuntime(selected?.runtime ?? await getModelTierRuntime(inherited.tier as import('../../../shared/contracts/index.js').CreditModelTier,
-        ctx.userId, inherited.customModelId, inherited.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: inherited.modelConfigId, modelConfigRevision: inherited.modelConfigRevision, provider: inherited.provider, modelName: inherited.modelName }))
+        ctx.userId, inherited.customModelId, inherited.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: inherited.modelConfigId, modelConfigRevision: inherited.modelConfigRevision, provider: inherited.provider, modelName: inherited.modelName }, false, inherited.tokenPrice))
       if (runtime.tier !== (selected?.selection.modelTier ?? inherited.tier)) return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '原子任务模型不可用，不能替换为其他档位。')
-      return { entry, runtime, selected, price: await resolveTokenPrice(runtime.tier, runtime.multiplierBps) }
+      return { entry, runtime, selected, price: runtime.tokenPrice ?? await resolveTokenPrice(runtime.tier, runtime.multiplierBps, { freshOperation: true, userId: ctx.userId }) }
     }))
     grants = await withRunLease(parent, async tx => {
       await assertCurrentToolPolicy(tx, parent, prepared.operation)

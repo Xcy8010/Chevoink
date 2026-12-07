@@ -2,6 +2,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ApiClientError, requestJson } from '@/app/api-client'
+import { BILLING_CHANGE_STORAGE_KEY, refreshConfigurationQueries } from '@/app/live-configuration'
 import { isPlan, packs, plans, type PackId, type PlanId } from '../../../shared/membership'
 import type { OrderState, PurchaseOrder } from '../../../shared/contracts/order'
 import { BillDialog } from './BillComponents'
@@ -20,26 +21,24 @@ export const problem = (error: unknown) => error instanceof ApiClientError
   ? error.message : '网络连接中断，请在「我的账单」查看最新状态。'
 
 // Notify sibling windows without sharing any account, order, or payment data.
-const changed = 'chevoink:bill-changed'
 export function refreshBills(client: QueryClient) {
-  void client.invalidateQueries({ queryKey: ['credits'] })
-  try { localStorage.setItem(changed, String(Date.now())) } catch { /* Focus refresh still works. */ }
+  try { localStorage.setItem(BILLING_CHANGE_STORAGE_KEY, String(Date.now())) } catch { /* Focus refresh still works. */ }
+  return refreshConfigurationQueries(client, 'membership')
 }
 export async function acceptOrder(client: QueryClient, owner: string, state: OrderState) {
   await client.cancelQueries({ queryKey: ['orders', owner] })
   const snapshot = { ...state, payment: undefined }
   client.setQueryData(key(owner), { ...snapshot, order: state.order?.status === 'review' || state.order?.status === 'checking' ? state.order : null })
   if (state.order) client.setQueryData(key(owner, state.order.id), snapshot)
-  refreshBills(client)
+  await refreshBills(client)
 }
 
 export function useOrders(owner: string | undefined, id = '', watch = false) {
   const client = useQueryClient()
   useEffect(() => {
     function sync(event: StorageEvent) {
-      if (event.key !== changed) return
+      if (event.key !== BILLING_CHANGE_STORAGE_KEY) return
       void client.invalidateQueries({ queryKey: ['orders', owner] })
-      void client.invalidateQueries({ queryKey: ['credits'] })
     }
     window.addEventListener('storage', sync)
     return () => window.removeEventListener('storage', sync)

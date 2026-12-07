@@ -106,7 +106,7 @@ async function generateSupplement(userId: string, sessionId: string, runId: stri
     savedPlanTitles: plans.map(plan => plan.title), chapterCount: novel._count.chapters } })
   const effort = modelReasoningEffortSchema.parse(run.reasoningEffort)
   let runtime = resolveWeightedModelRuntime(await getModelTierRuntime(route.tier, userId, run.customModelId, effort,
-    { runId, userId, modelConfigId: route.modelConfigId, modelConfigRevision: route.modelConfigRevision }), route.weightedRoute)
+    { runId, userId, modelConfigId: route.modelConfigId, modelConfigRevision: route.modelConfigRevision }, false, route.price), route.weightedRoute)
   // Non-weighted provider pools may rotate even when the logical tier stays fixed.
   if (route.physicalRouteId && route.tier !== 'custom' && route.physicalRouteId !== route.modelConfigId
     && route.weightedRoute?.source !== 'candidate') {

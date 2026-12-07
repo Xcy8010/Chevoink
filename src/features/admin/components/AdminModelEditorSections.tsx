@@ -1,4 +1,5 @@
 import { ModelActivitiesEditor } from './ModelActivitiesEditor'
+import { ModelPlanScopePicker } from './ModelPlanScopePicker'
 import { BrainCircuit, Eye } from 'lucide-react'
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import TextInput from './AdminTextInput'
@@ -61,6 +62,7 @@ export function AdminModelEditorSections({ editing, form, setForm, section, fiel
           <label className="flex items-center gap-3 rounded-lg border border-[var(--border-default)] px-3 py-2"><input type="checkbox" checked={form.isDefault} disabled={!form.enabled || !form.selectable} onChange={event => setForm(value => ({ ...value, isDefault: event.target.checked }))} /><span>设为默认</span></label>
         </> : null}
       </div>
+      {editingTextModel || editing.modelKind === 'image_generation' ? <ModelPlanScopePicker label="套餐开放范围" value={form.allowedPlans} onChange={allowedPlans => setForm(value => ({ ...value, allowedPlans }))} /> : null}
     </section>
   </div>
   if (section === 'capability') return <div className="admin-model-fields space-y-4">

@@ -17,7 +17,7 @@
 .offer-top { display:flex; justify-content:space-between; align-items:center; gap:5px; min-height:34px }
 .offer strong { font-size:18px; font-weight:640 }
 .pro-options { display:flex; padding:3px; background:var(--chip); border-radius:24px }
-.pro-options button { font-size:13px; font-weight:550; padding:4px clamp(8px,1vw,15px); border-radius:24px }
+.pro-options :is(button,.commerce-pro-option) { font-size:13px; font-weight:550; padding:4px clamp(8px,1vw,15px); border-radius:24px }
 .pro-options button[aria-pressed=true] { background:var(--paper); box-shadow:0 1px 4px #0002 }
 .offer h2 { margin:16px 0 6px; font-size:25px; font-weight:650; letter-spacing:-.035em }
 .commerce p,.commerce small { color:var(--muted) }
@@ -66,7 +66,7 @@
 }
 @media (max-width:930px) and (min-width:721px) {
  .offers-grid[data-count="3"] .offer {flex-basis:28%;padding:16px}
- .pro-options button {padding-inline:6px}
+ .pro-options :is(button,.commerce-pro-option) {padding-inline:6px}
  .offer p {min-height:4.65em}
 }
 @media (max-width:720px) {
@@ -132,11 +132,11 @@
   .checkout-columns .checkout-more { display:flex; justify-content:space-between; min-height:42px; font-size:14px; margin:8px 0 0; background:none; color:var(--ink); border-radius:0; border-bottom:1px solid var(--line) }
   .checkout-more[aria-expanded=true] svg { transform:rotate(180deg) }
   .checkout-summary .checkout-price { display:none }
-  #checkout-benefits { display:grid; grid-template-rows:1fr }
-  #checkout-benefits > section { min-height:0; overflow:hidden }
-  #checkout-benefits[data-expanded=false] { grid-template-rows:0fr; visibility:hidden; opacity:0 }
+  .checkout-benefits { display:grid; grid-template-rows:1fr }
+  .checkout-benefits > section { min-height:0; overflow:hidden }
+  .checkout-benefits[data-expanded=false] { grid-template-rows:0fr; visibility:hidden; opacity:0 }
   @media (prefers-reduced-motion:no-preference) {
-    #checkout-benefits { transition:grid-template-rows 220ms ease,opacity 170ms ease,visibility 220ms }
+    .checkout-benefits { transition:grid-template-rows 220ms ease,opacity 170ms ease,visibility 220ms }
     .checkout-more svg { transition:transform 220ms ease }
   }
   .checkout-summary > div { margin-top:10px; font-size:13px; gap:6px }
@@ -254,4 +254,34 @@
   .commerce :is(a,button):not(:disabled,[aria-disabled=true]) {transition:scale .18s ease-out,filter .18s,background-color .2s,color .2s,opacity .2s}
   .commerce :is(a,button):not(:disabled,[aria-disabled=true]):active {scale:.97;transition-duration:65ms}
   .commerce :is(.pro-options button,.checkout-inner header button,.commerce-close):active {scale:.93}
+}
+
+.commerce-loading {
+  --commerce-placeholder-base: color-mix(in srgb,var(--ink) 10%,var(--panel));
+  --commerce-placeholder-highlight: color-mix(in srgb,var(--ink) 5%,var(--panel));
+}
+.commerce-loading :is(.offers-grid,.checkout-inner) { animation:none }
+.commerce-loading .pro-options::before { content:none }
+.commerce-loading .commerce-footer-placeholder { display:inline-flex; align-items:center; gap:5px }
+.commerce-loading :is(.commerce-placeholder-text,li > span) {
+  color:transparent;
+  background:linear-gradient(90deg,var(--commerce-placeholder-base) 25%,var(--commerce-placeholder-highlight) 50%,var(--commerce-placeholder-base) 75%) 100% center / 200% .68em no-repeat;
+  border-radius:.22em;
+  -webkit-box-decoration-break:clone;
+  box-decoration-break:clone;
+}
+.commerce-loading :is(.commerce-placeholder-block,svg) {
+  background:var(--commerce-placeholder-base);
+  color:transparent;
+  flex-shrink:0;
+}
+.commerce-loading svg { border-radius:5px }
+.commerce-loading .checkout-methods button { border-color:var(--line); background:none }
+.commerce-loading .checkout-submit .commerce-placeholder-block { border-radius:50px; opacity:1 }
+.commerce-loading .checkout-submit .commerce-placeholder-text { font-size:inherit }
+.commerce-loading-close { color:transparent }
+.commerce-loading-close svg { background:var(--line); border-radius:6px }
+@media (prefers-reduced-motion:no-preference) {
+  @keyframes commerce-placeholder-sweep { to { background-position:0 center } }
+  .commerce-loading :is(.commerce-placeholder-text,li > span) { animation:commerce-placeholder-sweep 1.5s linear infinite }
 }

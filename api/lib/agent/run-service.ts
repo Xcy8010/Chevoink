@@ -64,7 +64,7 @@ import { assertAgentManuscriptCurrent, assertAgentManuscriptRevisionCurrent } fr
 import { recoverRunElapsedMs } from './checkpoint.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { assertAdmittedModelVersion, assertQueuedModelVersion, assertRunModelNotArchived, freshSystemModelTier } from '../model-lifecycle.js'
-import { tokenPriceSchema } from '../billing/token-price.js'
+import { readBoundModelPrice, tokenPriceSchema } from '../billing/token-price.js'
 import { assertCreditAccess, getModelTierRuntime } from '../credits.js'
 import { getRunEventBus, loadPersistedEvents, prepareRunEventResume, loadServerRunNotices, publicRunEvent } from './events.js'
 import {
@@ -189,8 +189,9 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   await assertManagedAttachmentsAccess(input.attachments, userId)
   await assertRunModelNotArchived(run)
   await assertQueuedModelVersion(run)
+  const storedPrice = run.modelPriceSnapshot ? tokenPriceSchema.parse(run.modelPriceSnapshot) : undefined
   const runtime = selectWeightedModelRuntime(await getModelTierRuntime(run.modelTier as import('../../../shared/contracts/index.js').CreditModelTier, userId, run.customModelId,
-    run.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort))
+    run.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort, undefined, false, storedPrice))
   const customAdmission = z.object({ customModelAdmission: z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict() }).safeParse(run.startRequest)
   const customModelRevision = runtime.tier === 'custom' && customAdmission.success && customAdmission.data.customModelAdmission.id === run.customModelId
     && customAdmission.data.customModelAdmission.revision === runtime.customModelRevision ? runtime.customModelRevision : undefined
@@ -273,7 +274,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
       ...(input.pinnedSubagentId ? { pinnedSubagentId: input.pinnedSubagentId } : {}),
       model: { ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}),
         ...(customModelRevision ? { customModelRevision } : {}),
-        ...(run.modelPriceSnapshot ? { tokenPrice: tokenPriceSchema.parse(run.modelPriceSnapshot) } : {}), ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: runtime.tier, provider: runtime.provider, modelName: runtime.modelName ?? env.aiTextModel,
+        ...(storedPrice ? { tokenPrice: storedPrice } : {}), ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: runtime.tier, provider: runtime.provider, modelName: runtime.modelName ?? env.aiTextModel,
         customModelId: runtime.tier === 'custom' ? run.customModelId : null,
         ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
         maxOutputTokens, contextWindowTokens: runtime.contextWindowTokens ?? env.agentContextWindowTokens,
@@ -610,8 +611,7 @@ export async function startLoopRunLocked(
   let initializeGoalDurable = false
   let initializeFreshDurable = false
   let replayedCompletedAnswer = false
-  let cloudObserverLifetime = false
-  let deviceExecution = false
+  let executionLocation: StartAgentLoopRunResponse['executionLocation']
   const admittedParts = [{ type: 'text', text: input.prompt }, ...(input.attachments ?? []).map(attachment => ({
     type: 'attachment', kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size,
   }))]
@@ -792,8 +792,7 @@ export async function startLoopRunLocked(
 
       const root = await (await import('./runtime-identity.js')).initializeDurableTaskInTransaction(tx,
         { userId, runId: created.id, sourceMessageId: admittedMessageId, tokenBudget: input.tokenBudget, placement })
-      deviceExecution = isDeviceExecutionPlacement(root)
-      cloudObserverLifetime = deviceExecution || isCloudExecutionPlacement(root)
+      executionLocation = isDeviceExecutionPlacement(root) ? 'device' : isCloudExecutionPlacement(root) ? 'cloud' : undefined
       await tx.agentRunLease.create({ data: { runId: created.id } })
       const startHash = runtimeJsonHash(created.startRequest)
       const scheduleEventId = scheduled ? randomUUID() : undefined
@@ -816,8 +815,7 @@ export async function startLoopRunLocked(
       }
       await readExecutionStateInTransaction(tx, root.id)
       await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'active' } })
-      deviceExecution = isDeviceExecutionPlacement(root)
-      cloudObserverLifetime = deviceExecution || isCloudExecutionPlacement(root)
+      executionLocation = isDeviceExecutionPlacement(root) ? 'device' : isCloudExecutionPlacement(root) ? 'cloud' : undefined
       created = await tx.agentRun.update({ where: { id: created.id }, data: { taskRootId: root.id, runtimeProtocolVersion: 1,
         currentTurn: durablePrevious.currentTurn, executionLease: { create: {} } } })
       await tx.agentGoalExecution.update({ where: { runId: created.id }, data: { taskRootId: root.id } })
@@ -831,13 +829,17 @@ export async function startLoopRunLocked(
     return created
   })
 
-  if (replayedCompletedAnswer) return { runId: run.id, sessionId: run.sessionId, runGoalId: null, status: run.status,
-    streamUrl: `/api/agent/runs/${run.id}/stream`, ...(await hasIndependentObserverLifetime(run) ? { observerIndependent: true as const } : {}) }
+  if (replayedCompletedAnswer) {
+    const placement = await readRunExecutionPlacement(run)
+    const location = isDeviceExecutionPlacement(placement) ? 'device' : isCloudExecutionPlacement(placement) ? 'cloud' : undefined
+    return { runId: run.id, sessionId: run.sessionId, runGoalId: null, status: run.status,
+      streamUrl: `/api/agent/runs/${run.id}/stream`, ...(location ? { executionLocation: location, observerIndependent: true as const } : {}) }
+  }
   void import('./writing-experiments.js').then(({ recordSevenDayContinuation }) => recordSevenDayContinuation(userId, session.novelId)).catch(() => {})
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
-  if (!cloudObserverLifetime) ownScheduledConnection(run.id)
-  if (deviceExecution) return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, observerIndependent: true }
+  if (!executionLocation) ownScheduledConnection(run.id)
+  if (executionLocation === 'device') return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, executionLocation, observerIndependent: true }
   if (initializeFreshDurable) {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, run.id))
       .catch(() => console.error('[agent-loop] 初始化派发未确认', { runId: run.id }))
@@ -890,7 +892,7 @@ export async function startLoopRunLocked(
     runGoalId: options.goal?.goalId ?? null,
     status: 'running',
     streamUrl: `/api/agent/runs/${run.id}/stream`,
-    ...(cloudObserverLifetime ? { observerIndependent: true as const } : {}),
+    ...(executionLocation ? { executionLocation, observerIndependent: true as const } : {}),
   }
 }
 
@@ -1383,8 +1385,9 @@ async function continueLoopRunLocked(
   assertTaskAuthorizationRuntimeReady(run.taskSpec, { userId, sessionId: run.sessionId, novelId: run.novelId })
   if (run.runtimeProtocolVersion === 1 && run.taskRootId) {
     await assertRunModelNotArchived(run)
-    const cloudObserverLifetime = await hasIndependentObserverLifetime(run)
-    const observer = cloudObserverLifetime ? { observerIndependent: true as const } : {}
+    const placement = await readRunExecutionPlacement(run)
+    const executionLocation = isDeviceExecutionPlacement(placement) ? 'device' : isCloudExecutionPlacement(placement) ? 'cloud' : undefined
+    const observer: Pick<StartAgentLoopRunResponse, 'executionLocation' | 'observerIndependent'> = executionLocation ? { executionLocation, observerIndependent: true } : {}
     const admitted = readAdmittedStart(run)
     await assertManagedAttachmentsAccess(admitted?.attachments, userId)
     const currentSpec = taskSpecSchema.safeParse(run.taskSpec)
@@ -1395,8 +1398,8 @@ async function continueLoopRunLocked(
       // reconnect position, otherwise its old terminal event closes Continue.
       await (await import('./runtime-event-projection.js')).publishDurableEvents(userId, runId)
       const last = await prisma.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
-      if (!cloudObserverLifetime) ownScheduledConnection(runId)
-      if (!isDeviceExecutionPlacement(await readRunExecutionPlacement(run))) void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
+      if (!executionLocation) ownScheduledConnection(runId)
+      if (executionLocation !== 'device') void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
         .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
       return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0, ...observer }
     }
@@ -1409,7 +1412,7 @@ async function continueLoopRunLocked(
     // The original saved frame is the only input. No assembleContext, new user
     // message, model/skill selection, or fresh budget is allowed on this path.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
-      if (!cloudObserverLifetime) ownScheduledConnection(resumed.run.id)
+      if (!executionLocation) ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {
         console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, code: error instanceof DataAccessError ? error.code : 'RESUME_FAILED' })
       })
@@ -1470,8 +1473,13 @@ async function continueLoopRunLocked(
   const nextCustomModelId = nextTier === 'custom' ? model?.customModelId ?? run.customModelId ?? null : null
   if (nextTier === 'custom' && !nextCustomModelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择要使用的自定义模型。')
   const nextReasoningEffort = (model?.reasoningEffort ?? run.reasoningEffort) as ModelReasoningEffort
-  await assertCreditAccess(userId, nextTier)
-  const nextModelRuntime = await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort)
+  const modelChanged = nextTier !== run.modelTier || nextCustomModelId !== (run.modelTier === 'custom' ? run.customModelId : null)
+  const storedPrice = modelChanged ? undefined : readBoundModelPrice(run.modelTier, run.modelPriceSnapshot)
+  if (storedPrice) await assertCreditAccess(userId, nextTier, true, storedPrice)
+  else await assertCreditAccess(userId, nextTier)
+  const nextModelRuntime = storedPrice
+    ? await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort, undefined, false, storedPrice)
+    : await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort)
   try {
     // This only flushes the old event journal. A transient read/flush failure
     // can be retried here before registering an executor or calling a model.
@@ -1496,7 +1504,6 @@ async function continueLoopRunLocked(
   }
   // Persist a model change only after the exact target/input/time checks pass.
   if (nextTier !== run.modelTier || nextCustomModelId !== run.customModelId || nextReasoningEffort !== run.reasoningEffort) {
-    const modelChanged = nextTier !== run.modelTier || nextCustomModelId !== (run.modelTier === 'custom' ? run.customModelId : null)
     await prisma.agentRun.update({ where: { id: run.id }, data: { modelTier: nextTier, customModelId: nextCustomModelId, reasoningEffort: nextReasoningEffort,
       ...(modelChanged ? { modelConfigId: nextModelRuntime.modelConfigId ?? null, modelConfigRevision: nextModelRuntime.modelConfigRevision ?? null } : {}) } })
   }

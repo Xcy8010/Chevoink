@@ -2,7 +2,7 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useCreditResetRefresh, useLiveConfiguration } from '../../src/app/live-configuration'
+import { BILLING_CHANGE_STORAGE_KEY, useCreditResetRefresh, useLiveConfiguration } from '../../src/app/live-configuration'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -81,6 +81,39 @@ it('refreshes a range-specific activity query at the formal boundary without usi
   } finally {
     unmount()
     dispose()
+    client.clear()
+    visible.mockRestore()
+  }
+})
+
+it.each(['confirmed server event', 'purchase in another tab'])('refreshes members’ model access and prices after a %s', async via => {
+  vi.useFakeTimers()
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const source = Object.assign(new EventTarget(), { close: vi.fn() })
+  vi.stubGlobal('EventSource', vi.fn(function () { return source }))
+  const client = new QueryClient()
+  const summaryKey = ['credits', 'summary']
+  const imageKey = ['ai', 'public-config']
+  const before = { plan: 'plus', models: [{ planRestricted: true, multiplier: 2 }] }
+  const after = { plan: 'pro69', models: [{ planRestricted: false, multiplier: 1 }] }
+  const cover = { imageModel: { planRestricted: false, multiplier: 0.75 } }
+  client.setQueryData(summaryKey, before)
+  client.setQueryData(imageKey, { imageModel: { planRestricted: true, multiplier: 1 } })
+  const observers = [new QueryObserver(client, { queryKey: summaryKey, queryFn: async () => after, staleTime: 60_000 }),
+    new QueryObserver(client, { queryKey: imageKey, queryFn: async () => cover, staleTime: 60_000 })]
+  const dispose = observers.map(observer => observer.subscribe(() => {}))
+  const { unmount } = renderHook(() => useLiveConfiguration(client, 'authenticated', 'author'))
+  try {
+    await act(async () => {
+      if (via === 'confirmed server event') source.dispatchEvent(new Event('membership'))
+      else window.dispatchEvent(new StorageEvent('storage', { key: BILLING_CHANGE_STORAGE_KEY, newValue: 'changed' }))
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(client.getQueryData(summaryKey)).toEqual(after)
+    expect(client.getQueryData(imageKey)).toEqual(cover)
+  } finally {
+    unmount()
+    dispose.forEach(stop => stop())
     client.clear()
     visible.mockRestore()
   }

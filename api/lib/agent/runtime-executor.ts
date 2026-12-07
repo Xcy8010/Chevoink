@@ -83,7 +83,7 @@ type DurableSteeringCandidate = {
   partsHash: string
   sourceRevision: number
   sourceHash: string
-  model: { tier: string; customModelId: string | null; reasoningEffort: string; modelConfigId?: string; modelConfigRevision?: number; provider?: string; modelName?: string | null }
+  model: { tier: string; customModelId: string | null; reasoningEffort: string; modelConfigId?: string; modelConfigRevision?: number; provider?: string; modelName?: string | null; tokenPrice?: import('../billing/token-price.js').TokenPrice }
 }
 type SteeringImagePart = { type: 'attachment'; kind: 'image'; name: string; url: string; size?: number }
 
@@ -103,7 +103,7 @@ async function materializeDurableSteering(candidate: Pick<DurableSteeringCandida
       return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '原模型附件能力尚未接入持久执行，不能降级或替换。')
     }
     const runtime = await getModelTierRuntime(tier.data as import('../../../shared/contracts/index.js').CreditModelTier, userId,
-      tier.data === 'custom' ? candidate.model.customModelId : null, effort.data, { userId, runId, modelConfigId: candidate.model.modelConfigId, modelConfigRevision: candidate.model.modelConfigRevision, provider: candidate.model.provider, modelName: candidate.model.modelName })
+      tier.data === 'custom' ? candidate.model.customModelId : null, effort.data, { userId, runId, modelConfigId: candidate.model.modelConfigId, modelConfigRevision: candidate.model.modelConfigRevision, provider: candidate.model.provider, modelName: candidate.model.modelName }, false, candidate.model.tokenPrice)
     if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
     if (runtime.visionEnabled) {
       const resolved = await Promise.all(imageParts.map(async part => readManagedImageDataUrl(part.url, userId)))
@@ -465,7 +465,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   if (!tier.success || !effort.success || tier.data === 'custom' && !configuration.model.customModelId) return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '原模型配置缺少可核验的自定义模型身份。')
   const runtime = resolveWeightedModelRuntime(await getModelTierRuntime(tier.data as import('../../../shared/contracts/index.js').CreditModelTier, lease.userId,
     tier.data === 'custom' ? configuration.model.customModelId : null, effort.data,
-    { userId: lease.userId, runId: lease.runId, modelConfigId: configuration.model.modelConfigId, modelConfigRevision: configuration.model.modelConfigRevision, provider: configuration.model.provider, modelName: configuration.model.modelName }), configuration.model.weightedRoute)
+    { userId: lease.userId, runId: lease.runId, modelConfigId: configuration.model.modelConfigId, modelConfigRevision: configuration.model.modelConfigRevision, provider: configuration.model.provider, modelName: configuration.model.modelName }, false, configuration.model.tokenPrice), configuration.model.weightedRoute)
   if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
   const currentWindow = runtime.contextWindowTokens ?? env.agentContextWindowTokens
   const routeWindow = Math.min(prepared?.admittedContext?.contextWindowTokens ?? configuration.model.contextWindowTokens ?? currentWindow, currentWindow)

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { AgentQuestionDecision, PendingAgentQuestion } from '../../../../../shared/contracts/agent-events.js'
 import { AgentApiError, continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
 import { isRunActive, useAgentStore, type AgentRunPhase, type PendingApproval, type PendingQuestion } from '../agentStore'
+
+export type ContinueModelIntent = { runId: string; model: ContinueAgentLoopRunModel }
 
 /** Commands are bound to a view epoch: late responses must never affect another task. */
 export function useRunControls({ runId, resumeableRunId, sessionId, authorId, phase, pendingApproval, pendingQuestion,
@@ -19,8 +21,8 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
   refreshHistory?: () => void
   onCreditExhausted?: () => void
   clearPendingQuestion?: (requestId: string) => void
-  /** 续跑随请求携带作者当前模型选择：点击时从 ref 读取最新值，避免闭包过期 */
-  selectedModelRef?: RefObject<ContinueAgentLoopRunModel | null>
+  /** An author-initiated model choice is bound to its original run. */
+  selectedModelRef?: MutableRefObject<ContinueModelIntent | null>
 }) {
   const epoch = useRef(0)
   const pending = useRef(new Set<string>())
@@ -71,10 +73,12 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     const target = runId ?? resumeableRunId
     if (!target) return
     setActionError(null)
+    const intent = selectedModelRef?.current
     await command(`continue:${target}`, () => {
       setContinuingRunId(target)
-      return continueAgentLoopRun(target, selectedModelRef?.current ?? null)
+      return continueAgentLoopRun(target, intent?.runId === target ? intent.model : null)
     }, (result) => {
+      if (selectedModelRef && intent?.runId === target && selectedModelRef.current === intent) selectedModelRef.current = null
       setContinuingRunId(null)
       useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
       connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken, result.observerIndependent)

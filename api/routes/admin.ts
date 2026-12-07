@@ -5,6 +5,7 @@ import governanceRestrictionsRouter from './governance-restrictions.js'
 import membershipAdminRouter from './admin-membership.js'
 import { userIdentityUpdateSchema } from '../../shared/contracts/tester.js'
 import { updateUserIdentity } from '../lib/tester-entitlement.js'
+import { modelPlanScopeSchema } from '../../shared/model-plan-scope.js'
 import { modelActivitiesSchema } from '../../shared/model-activity.js'
 import { setPublicBetaEnabled } from '../lib/credit-policy.js'
 import { getAdminYunshuModelUsage, getAdminYunshuOperations } from '../lib/admin-yunshu-usage.js'
@@ -221,6 +222,7 @@ const adminModelUpdateSchema = z.object({
   imageQuality: imageQualityConfigSchema.optional(),
   webToolProtocol: webToolProtocolSchema.optional(),
   activities: modelActivitiesSchema.nullable().optional(),
+  allowedPlans: modelPlanScopeSchema.optional(),
   publicDescription: z.string().trim().max(2000).optional(),
   publicFeatures: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
   freePromotion: modelPromotionSchema.nullable().optional(),

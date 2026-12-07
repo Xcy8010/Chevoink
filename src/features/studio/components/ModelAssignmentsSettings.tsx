@@ -1,5 +1,5 @@
 import { modelPriceOptionText } from '../../../../shared/model-price-format'
-import { ModelPriceDetails, ModelPriceSummary } from './ModelPriceDetails'
+import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary } from './ModelPriceDetails'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiClientError, requestJson } from '@/app/api-client'
@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 import { MODEL_ASSIGNMENT_TASKS, type AgentModelSelection, type ModelAssignmentTask, type ModelAssignmentsPayload, type PatchModelAssignments } from '../../../../shared/contracts/agent-model-assignments.js'
 import type { ModelReasoningEffort } from '../../../../shared/contracts/credits.js'
 
-type ModelOption = { id: string; label: string; price?: string; selection: AgentModelSelection; efforts: ModelReasoningEffort[]; vision: boolean }
+type ModelOption = { id: string; label: string; price?: string; planRestricted?: boolean; membershipOnly?: boolean; selection: AgentModelSelection; efforts: ModelReasoningEffort[]; vision: boolean }
 type Draft = { revision: number; changes: PatchModelAssignments['assignments'] }
 const effortLabels: Record<ModelReasoningEffort, string> = { none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
 const fieldClass = 'min-w-0 w-full'
@@ -29,7 +29,8 @@ export default function ModelAssignmentsSettings({ novelId, novelTitle }: { nove
   const models = useModelCreditSummary()
   const customModels = useQuery({ queryKey: ['credits', 'custom-models'], queryFn: fetchCustomModels, staleTime: 30_000 })
   const options: ModelOption[] = [
-    ...(models.data?.models ?? []).filter(model => model.available && model.tier !== 'basic').map(model => ({ id: model.tier, label: model.label,
+    ...(models.data?.models ?? []).filter(model => (model.available || model.planRestricted) && model.tier !== 'basic').map(model => ({ id: model.tier, label: model.label,
+      planRestricted: model.planRestricted, membershipOnly: model.membershipOnly,
       price: modelPriceOptionText(model),
       selection: { modelTier: model.tier as AgentModelSelection['modelTier'] }, efforts: model.reasoningEfforts, vision: model.visionEnabled })),
     ...(customModels.data?.models ?? []).filter(model => model.enabled).map(model => ({ id: `custom:${model.id}`, label: model.displayName || model.modelName, price: 'BYOK', selection: { modelTier: 'custom' as const, customModelId: model.id }, efforts: model.reasoningEfforts, vision: model.visionEnabled })),
@@ -82,9 +83,9 @@ export default function ModelAssignmentsSettings({ novelId, novelTitle }: { nove
       <select aria-label={`${task.label}模型`} className={fieldClass} value={value} disabled={!ready || busy} onChange={event => { const chosen = choices.find(option => option.id === event.target.value); change(task.key, chosen ? { ...chosen.selection } : null) }}>
         <option value="">{inheritedLabel ? `跟随全局 · ${inheritedLabel}` : '跟随默认模型'}</option>
         {value && !selected ? <option value={value} disabled>模型不可用</option> : null}
-        {choices.map(option => <option key={option.id} value={option.id}>{option.label}{option.price ? ` · ${option.price}` : ''}</option>)}
+        {choices.map(option => <option key={option.id} value={option.id} disabled={option.planRestricted}>{option.label}{option.price ? ` · ${option.price}` : ''}{option.planRestricted ? ' 🔒' : ''}{option.membershipOnly ? ' · 仅限会员' : ''}</option>)}
       </select>
-      <select aria-label={`${task.label}推理强度`} className={fieldClass} value={selection?.reasoningEffort ?? ''} disabled={!ready || busy || !selected} onChange={event => { if (selection) change(task.key, { ...selection, ...(event.target.value ? { reasoningEffort: event.target.value as ModelReasoningEffort } : { reasoningEffort: undefined }) }) }}>
+      <select aria-label={`${task.label}推理强度`} className={fieldClass} value={selection?.reasoningEffort ?? ''} disabled={!ready || busy || !selected || selected.planRestricted} onChange={event => { if (selection) change(task.key, { ...selection, ...(event.target.value ? { reasoningEffort: event.target.value as ModelReasoningEffort } : { reasoningEffort: undefined }) }) }}>
         <option value="">默认</option>
         {(selected?.efforts ?? []).map(effort => <option key={effort} value={effort}>{effortLabels[effort]}</option>)}
       </select>
@@ -96,7 +97,7 @@ export default function ModelAssignmentsSettings({ novelId, novelTitle }: { nove
     </div>
     {error ? <p role="alert" className="text-sm text-rose-500">{error}</p> : null}
     {assignments.isPending ? <p role="status" className="text-sm text-[var(--text-secondary)]">加载中…</p> : null}
-    <details className="studio-settings-card studio-settings-scroll-card"><summary className="cursor-pointer py-3 text-sm">内置模型说明</summary><div className="space-y-1 pb-3">{(models.data?.models ?? []).filter(model => model.available).map(model => <ModelPriceDetails key={model.tier} model={model} className="rounded-lg px-3 py-2 hover:bg-[var(--surface-muted)]"><span tabIndex={0} className="flex items-center justify-between gap-3 text-sm"><span>{model.label}</span><ModelPriceSummary model={model} /></span></ModelPriceDetails>)}</div></details>
+    <details className="studio-settings-card studio-settings-scroll-card"><summary className="cursor-pointer py-3 text-sm">内置模型说明</summary><div className="space-y-1 pb-3">{(models.data?.models ?? []).filter(model => model.available || model.planRestricted).map(model => <ModelPriceDetails key={model.tier} model={model} className={cn('rounded-lg px-3 py-2 hover:bg-[var(--surface-muted)]', model.planRestricted && 'text-[var(--text-tertiary)]')}><span tabIndex={model.planRestricted ? undefined : 0} className="flex items-center justify-between gap-3 text-sm"><span className="flex flex-wrap items-center gap-1.5">{model.label}<ModelActivityBadge model={model} /></span><ModelPriceSummary model={model} /></span></ModelPriceDetails>)}</div></details>
     <div className="studio-settings-card">{MODEL_ASSIGNMENT_TASKS.slice(0, 6).map(row)}</div>
     <details className="studio-settings-card"><summary className="cursor-pointer py-3 text-sm">其它工具</summary><div>{MODEL_ASSIGNMENT_TASKS.slice(6).map(row)}</div></details>
     <button type="button" className="studio-settings-button" disabled={!ready || !draft || busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>

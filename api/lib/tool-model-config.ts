@@ -1,3 +1,4 @@
+import { assertModelPlanAccess, readCurrentModelPlan } from './model-plan.js'
 import { readModelActivities } from '../../shared/model-activity.js'
 import { prisma } from './prisma.js'
 import { resolveSystemModelConfig } from './model-lifecycle.js'
@@ -21,7 +22,7 @@ export class ToolModelConfigurationError extends Error {
 export function clearToolModelRuntimeCache(): void { cache.clear() }
 
 /** Web tools fail explicitly on unavailable/incomplete enabled config; absent config preserves legacy fallback. */
-export async function getToolModelRuntime(key: ToolModelKey): Promise<ToolModelRuntime | null> {
+export async function getToolModelRuntime(key: ToolModelKey, userId?: string, frozen = false): Promise<ToolModelRuntime | null> {
   const cached = cache.get(key)
   if (key !== 'tool:image-generation' && cached && cached.expiresAt > Date.now()) {
     if (!cached.value?.modelConfigId) return cached.value
@@ -44,7 +45,10 @@ export async function getToolModelRuntime(key: ToolModelKey): Promise<ToolModelR
     throw new ToolModelConfigurationError('TOOL_CONFIG_INCOMPLETE')
   }
   const metadata = record?.metadata && typeof record.metadata === 'object' && !Array.isArray(record.metadata) ? record.metadata : {}
+  const now = Date.now()
+  const plan = key === 'tool:image-generation' && record && !frozen ? await readCurrentModelPlan(record.metadata, userId, now) : 'free'
   if (key === 'tool:image-generation' && record) {
+    if (!frozen) assertModelPlanAccess(record.metadata, plan)
     const pool = readWeightedRoutes(metadata)
     const available = [{ baseUrl: record.baseUrl, key: record.apiKeyCiphertext, weight: pool?.primaryWeight ?? 100 },
       ...(pool?.candidates ?? []).filter(route => route.enabled !== false && route.weight > 0).map(route => ({ baseUrl: route.baseUrl, key: route.apiKeyCiphertext, weight: route.weight }))]
@@ -56,7 +60,7 @@ export async function getToolModelRuntime(key: ToolModelKey): Promise<ToolModelR
     if (metadata.imageQuality && !imageQualityConfigSchema.safeParse(metadata.imageQuality).success) throw new ToolModelConfigurationError('TOOL_CONFIG_INCOMPLETE')
   }
   const value = record && record.modelName !== 'unconfigured' && record.baseUrl && record.apiKeyCiphertext
-    ? { ...(key === 'tool:image-generation' ? { weightedRoutes: readWeightedRoutes(metadata), ...(readModelActivities(record.metadata) ? { imagePrice: admitImagePrice(record) } : {}) } : {}), ...(record.id ? { modelConfigId: record.id, modelConfigRevision: record.revision } : {}), provider: record.provider, modelName: record.modelName, baseUrl: record.baseUrl, apiKey: decryptSecret(record.apiKeyCiphertext),
+    ? { ...(key === 'tool:image-generation' ? { weightedRoutes: readWeightedRoutes(metadata), ...(readModelActivities(record.metadata) ? { imagePrice: admitImagePrice(record, now, plan) } : {}) } : {}), ...(record.id ? { modelConfigId: record.id, modelConfigRevision: record.revision } : {}), provider: record.provider, modelName: record.modelName, baseUrl: record.baseUrl, apiKey: decryptSecret(record.apiKeyCiphertext),
         ...((key === 'tool:web-search' || key === 'tool:web-fetch') && metadata.webToolProtocol !== undefined ? { webToolProtocol: metadata.webToolProtocol as WebToolProtocol } : {}),
         ...(key === 'tool:image-generation' && metadata.imageQuality ? { imageQuality: metadata.imageQuality as ImageQualityConfig } : {}),
         ...(key === 'tool:image-generation' ? { routes: readModelRoutes(metadata).filter(route => route.enabled).map(route => ({

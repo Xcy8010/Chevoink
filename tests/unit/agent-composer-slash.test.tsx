@@ -6,7 +6,7 @@ import { AgentComposer } from '../../src/features/studio/agent/components/AgentC
 import { findComposerSlashToken } from '../../src/features/studio/agent/components/composer-slash'
 import { useAgentStore, type ComposerReference } from '../../src/features/studio/agent/agentStore'
 import { activateComposerDraft } from '../../src/features/studio/agent/composer-drafts'
-import type { AgentSkillListItem, AgentSubtaskView } from '../../shared/contracts/index'
+import type { AgentSkillListItem, AgentSubtaskView, CreditModelOption } from '../../shared/contracts/index'
 import type { AgentGoalSnapshot } from '../../shared/contracts/agent-goal'
 
 const mocks = vi.hoisted(() => ({ fetchSubtasks: vi.fn(), upload: vi.fn(), voiceState: 'idle' }))
@@ -640,4 +640,45 @@ describe('composer next-prompt completion', () => {
     expect(editor().textContent).toBe(suggestion)
     expect(input.onSend).not.toHaveBeenCalled()
   })
+})
+
+it('unlocks a member model and shows its activity price while retaining the mounted draft', async () => {
+  const locked: CreditModelOption = { tier: 'ultimate', label: '会员创作模型', multiplier: 2,
+    available: false, membershipOnly: true, planRestricted: true, selectedByDefault: false,
+    reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false, publicFeatures: ['自定义标签'] }
+  const onModelTierChange = vi.fn()
+  const onSend = vi.fn(async () => {})
+  const input = { ...props(), onModelTierChange, onSend }
+  const view = render(<AgentComposer {...input} modelOptions={[locked]} />)
+  typeDraft('升级前保留的草稿')
+  const draft = editor()
+  const modelButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /会员创作模型.*仅限会员/, hidden: true })
+  const card = screen.getByLabelText('会员创作模型模型卡片')
+  expect(modelButton().disabled).toBe(true)
+  const lock = within(modelButton()).getByRole('img', { name: '当前套餐不可用', hidden: true })
+  const multiplier = within(modelButton()).getByText('2x')
+  expect(lock.parentElement).toBe(modelButton().lastElementChild)
+  expect(lock.parentElement?.previousElementSibling?.contains(multiplier)).toBe(true)
+  fireEvent.mouseEnter(card)
+  expect(screen.getByText('自定义标签')).toBeTruthy()
+  fireEvent.click(modelButton())
+  expect(onModelTierChange).not.toHaveBeenCalled()
+  fireEvent.mouseEnter(card)
+
+  view.rerender(<AgentComposer {...input} modelOptions={[{ ...locked,
+    available: true, planRestricted: false, multiplier: 0.75, baseMultiplier: 2,
+    activity: { name: '套餐专享', revision: 1, timezone: 'UTC', asOf: new Date().toISOString(), nextSwitchAt: null, rules: [] },
+  }]} />)
+  expect(screen.getByLabelText('会员创作模型模型卡片')).toBe(card)
+  expect(modelButton().disabled).toBe(false)
+  expect(within(modelButton()).getByText('0.75x')).toBeTruthy()
+  expect(within(modelButton()).getByText('套餐专享')).toBeTruthy()
+  expect(within(modelButton()).queryByRole('img', { name: '当前套餐不可用', hidden: true })).toBeNull()
+  expect(screen.getByText('自定义标签')).toBeTruthy()
+  expect(editor()).toBe(draft)
+  expect(draft.textContent).toBe('升级前保留的草稿')
+  fireEvent.click(modelButton())
+  expect(onModelTierChange).toHaveBeenCalledWith('ultimate')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
+  expect(onSend.mock.calls).toHaveLength(1)
 })

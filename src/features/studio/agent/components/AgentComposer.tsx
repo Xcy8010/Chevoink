@@ -6,7 +6,7 @@ import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../..
 import { readNextPromptText } from '../../../../../shared/contracts/agent-next-prompt.js'
 import { TIER_LABELS } from '../../../account/ledger-label'
 import { PUBLIC_WEB_QUESTION_LIMIT } from '../../../../../shared/contracts/public-web-research.js'
-import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary } from '../../components/ModelPriceDetails'
+import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
 import {
   useEffect,
   useId,
@@ -1466,19 +1466,19 @@ export function AgentComposer({
                 <button type="button" onClick={() => setMobileModelsOpen(true)} className="flex h-9 w-full items-center justify-between rounded-[9px] px-2.5 text-xs hover:bg-[var(--surface-muted)]"><span className="font-medium text-[var(--text-primary)]">模型</span><span className="inline-flex max-w-36 items-center gap-1 truncate text-[var(--text-secondary)]">{activeModelLabel}<ChevronRight className="h-3 w-3" /></span></button>
                 <div data-composer-model-options className={cn('invisible absolute right-[calc(100%-1px)] z-[150] w-60 translate-x-1 rounded-[14px] border border-[var(--border-subtle)] studio-popover-glass p-1.5 opacity-0 shadow-[0_18px_46px_rgba(15,23,42,0.2)] transition-[opacity,transform,visibility] duration-150 ease-out group-hover/models:visible group-hover/models:translate-x-0 group-hover/models:opacity-100 group-focus-within/models:visible group-focus-within/models:translate-x-0 group-focus-within/models:opacity-100 group-has-[[data-model-price-open]]/models:visible group-has-[[data-model-price-open]]/models:translate-x-0 group-has-[[data-model-price-open]]/models:opacity-100 mobile:left-0 mobile:right-0 mobile:w-auto mobile:translate-x-0 mobile:overflow-y-auto mobile:max-h-72 mobile:transition-none mobile:pointer-events-auto', centered ? 'top-[calc(-1px-var(--model-menu-padding))] max-h-[min(26rem,45dvh)] overflow-y-auto overscroll-contain mobile:top-0' : 'bottom-0', mobileModelsOpen ? 'mobile:visible mobile:opacity-100' : 'mobile:hidden')}>
                   <button type="button" onClick={(event) => { event.currentTarget.blur(); setMobileModelsOpen(false) }} className="mb-1 hidden h-8 w-full items-center gap-1.5 rounded-[8px] px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] mobile:flex" aria-label="返回模型菜单"><ChevronRight className="h-3.5 w-3.5 rotate-180" />返回</button>
-                  <p className="px-2 pb-1 pt-1 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-tertiary)]">可用内置模型</p>
-                  {modelOptions.filter(option => option.available).map(option => {
+                  <p className="px-2 pb-1 pt-1 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-tertiary)]">内置模型</p>
+                  {modelOptions.filter(option => option.available || option.planRestricted).map(option => {
                     const modelKey = 'tier:' + option.tier
                     const selectedEffort = reasoningSelections[modelKey]
                     return <ModelPriceDetails key={option.tier} model={option}
                       reasoningEffort={selectedEffort && option.reasoningEfforts.includes(selectedEffort) ? selectedEffort : option.defaultReasoningEffort}
-                      onReasoningChange={effort => onReasoningEffortChange(modelKey, effort)}
-                      className={cn('rounded-[8px] hover:bg-[var(--surface-muted)]', option.tier === modelTier && 'bg-[var(--surface-muted)] font-medium')}>
-                      <button type="button" onClick={() => { onModelTierChange(option.tier); modelMenuRef.current?.removeAttribute('open'); setMobileModelsOpen(false) }}
-                        className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1 text-left text-xs">
+                      onReasoningChange={option.available ? effort => onReasoningEffortChange(modelKey, effort) : undefined}
+                      className={cn('rounded-[8px]', option.available && 'hover:bg-[var(--surface-muted)]', option.available && option.tier === modelTier && 'bg-[var(--surface-muted)] font-medium')}>
+                      <button type="button" disabled={!option.available} onClick={() => { onModelTierChange(option.tier); modelMenuRef.current?.removeAttribute('open'); setMobileModelsOpen(false) }}
+                        className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1 text-left text-xs disabled:cursor-not-allowed disabled:opacity-55">
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><span className="min-w-0 truncate">{option.label}</span><ModelActivityBadge model={option} /></span>
                         <span className="shrink-0 text-right text-[10px] text-[var(--text-tertiary)]"><ModelPriceSummary model={option} /></span>
-                        <span className="inline-flex w-4 shrink-0 justify-end">{option.tier === modelTier ? <Check className="h-3.5 w-3.5" /> : null}</span>
+                        <ModelSelectionIndicator selected={option.available && option.tier === modelTier} planRestricted={option.planRestricted} />
                       </button>
                     </ModelPriceDetails>
                   })}

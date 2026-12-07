@@ -39,22 +39,23 @@ export function useAgentModelPreference(novelId: string, sessionId: string | nul
     if (model.modelTier === 'basic') return
     choiceRef.current = { scope, choice: model }
     void windowConfiguration.update({ model: { ...model, modelTier: model.modelTier, customModelId: model.customModelId ?? undefined } }).catch(() => {})
+    return model
   }
 
   const selectModelTier = (tier: CreditModelTier) => {
     const id = tier === 'custom' ? choiceRef.current.choice.customModelId ?? null : null
     const selectedEffort = efforts[scope]?.[tier === 'custom' ? `custom:${id ?? ''}` : `tier:${tier}`]
-    saveChoice({ modelTier: tier, customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
+    return saveChoice({ modelTier: tier, customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
   }
   const selectCustomModel = (id: string | null) => {
     const selectedEffort = efforts[scope]?.[`custom:${id ?? ''}`]
-    saveChoice({ modelTier: 'custom', customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
+    return saveChoice({ modelTier: 'custom', customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
   }
   const selectReasoningEffort = (key: string, effort: ModelReasoningEffort) => {
     setEfforts(value => ({ ...value, [scope]: { ...value[scope], [key]: effort } }))
     const selected = choiceRef.current.choice
     const selectedKey = selected.modelTier === 'custom' ? `custom:${selected.customModelId ?? ''}` : `tier:${selected.modelTier}`
-    if (key === selectedKey) saveChoice({ ...selected, reasoningEffort: effort })
+    if (key === selectedKey) return saveChoice({ ...selected, reasoningEffort: effort })
   }
   const applyConfiguration = (event: ConfigurationEvent) => {
     const live = useAgentStore.getState()

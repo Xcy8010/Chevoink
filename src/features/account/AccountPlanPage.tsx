@@ -3,29 +3,22 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
-  BookOpen,
-  Feather,
-  FilePenLine,
-  MessagesSquare,
-  CalendarDays,
   ChevronLeft,
   ChevronDown,
-  Layers,
   LockKeyhole,
   Plus,
   Sparkle,
-  Cloud,
-  Gauge,
   Check,
   ExternalLink,
   X,
 } from 'lucide-react'
 import { useShellStore } from '@/store/useShellStore'
-import { isPlan, packOrder, packs, plans, type PlanId, type PackId } from '../../../shared/membership'
+import { isPlan, packOrder, packs, plans, type PlanId } from '../../../shared/membership'
 import AccountLayout from './AccountLayout'
 import { fetchCreditSummary } from './credits-api'
 import { planOptions } from './plan-options'
-import CommerceSkeleton from './CommerceSkeleton'
+import { OffersSkeleton } from './CommerceSkeleton'
+import { OfferBenefits } from './OfferBenefits'
 import AccountExternalLink from './AccountExternalLink'
 import { usePurchase } from './purchase-orders'
 import OrderBill from './OrderBill'
@@ -35,66 +28,6 @@ import { isWechatTestProduct } from '../../../shared/contracts/order'
 import wechatPay from './payment-assets/wechat-pay.svg'
 import alipay from './payment-assets/alipay.svg'
 import './commerce.css'
-
-function Benefits({ id }: { id: PlanId | PackId }) {
-  const free = id === 'free'
-  const plus = id === 'plus'
-  const ratio = { pro69: 3, pro149: 6, pro299: 12, ultra: 20 }
-  const project = {
-    pro69: '长篇连载与多轮章节修订',
-    pro149: '并行推进多部连载作品',
-    pro299: '密集创作与整卷打磨',
-    ultra: '最高用量，适合多项目持续创作',
-  }
-  const lines = !isPlan(id)
-    ? ['一次购买，不自动续费', '适用于所有套餐', '独立于套餐周期使用']
-    : free
-      ? [
-          '每月重置基础额度',
-          '与小墨讨论灵感与情节',
-          '规划大纲、撰写与修订章节',
-          '管理作品、角色与世界观',
-          '阅读、发布与社区交流',
-          '支持自定义模型',
-        ]
-      : plus
-        ? [
-            '约 5 倍 Free 用量¹',
-            '每周重置额度',
-            '支持更频繁的章节更新',
-            '适合反复润色与续写',
-            '包含 Free 的全部功能',
-          ]
-        : [
-            ratio[id] + ' 倍 Plus 用量',
-            '每周重置额度',
-            '支持 Agent 云端运行',
-            project[id],
-            id === 'ultra' ? '包含 Pro 的全部功能' : '包含 Plus 的全部功能',
-          ]
-  const icons = !isPlan(id)
-    ? [CalendarDays, Check, Layers]
-    : free
-      ? [CalendarDays, MessagesSquare, FilePenLine, Layers, BookOpen, Feather]
-      : plus
-        ? [Gauge, CalendarDays, FilePenLine, Feather, Check]
-        : [Gauge, CalendarDays, Cloud, Layers, Check]
-  return (
-    <ul>
-      {lines.map((line, i) => {
-        const Icon = icons[i]
-        return (
-          <li key={line}>
-            <Icon aria-hidden size={18} />
-            {line}
-          </li>
-        )
-      })}
-      {plus && <li className="offer-basis">¹ 按 Plus 连续使用四周与 Free 一个月比较。</li>}
-      {id === 'pro69' || id === 'pro149' ? <li className="offer-basis">用量倍数按周比较，取近似整数。</li> : null}
-    </ul>
-  )
-}
 
 function PlanCard({
   ids,
@@ -182,7 +115,7 @@ function PlanCard({
       <div className="offer-price">
         ¥<b>{plan.price}</b> / 月
       </div>
-      <Benefits id={id} />
+      <OfferBenefits id={id} />
       <small>
         {downgrading
           ? '降低档位将在下个订阅周期生效。'
@@ -245,7 +178,7 @@ function Offers({ account }: { account: boolean }) {
     enabled: !!user,
     staleTime: 15_000,
   })
-  if (status === 'checking' || (user && summary.isLoading)) return <CommerceSkeleton />
+  if (status === 'checking' || (user && summary.isLoading)) return <OffersSkeleton account={account} expanded={more} />
   if (status === 'unavailable' || (user && !summary.data))
     return (
       <div className="offers-header">
@@ -297,13 +230,13 @@ function PackOffers() {
       </header>
       <div className="offers-grid" data-count="3">
         {packOrder.map((id) => (
-          <article className="offer pack" key={id}>
+          <article className="offer pack" key={id} data-product={id}>
             <strong>{packs[id].name}</strong>
             <h2>{packs[id].amount.toLocaleString('en-US')} Credits</h2>
             <div className="offer-price">
               ¥<b>{packs[id].price}</b> / 次
             </div>
-            <Benefits id={id} />
+            <OfferBenefits id={id} />
             <OfferLink product={packs[id].name} className="offer-action" to={'/checkout?product=' + id} state={{ origin: '/packs' }}>
               <Plus size={16} />
               获取额度包
@@ -394,7 +327,7 @@ function Checkout() {
             onClick={() => setExpanded(!expanded)}>
             {isPlan(id) ? '套餐权益' : '额度包说明'}<ChevronDown size={16} aria-hidden />
           </button>
-          <section id="checkout-benefits" data-expanded={expanded}><section><Benefits id={id} /></section></section>
+          <section id="checkout-benefits" className="checkout-benefits" data-expanded={expanded}><section><OfferBenefits id={id} /></section></section>
           <div className="checkout-price">
             {renewal ? '套餐续费' : upgrade ? '升级套餐' : isPlan(id) ? '月度订阅' : '一次性购买'}
             {renewal && renewalDays !== null && ` · 延长 ${renewalDays} 天`}

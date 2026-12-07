@@ -1,6 +1,7 @@
 import { withCoverRequest } from './governance-cover-requests.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { assertGovernanceAllowed } from './governance-access.js'
+import { readCurrentModelPlan } from './model-plan.js'
 import { imageModelForDisplay, publicImagePrice } from './billing/public-model-price.js'
 import { AGENT_PROVIDER_REFUSAL_MESSAGE, COVER_PROMPT_CONTENT_POLICY, COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser, coverRefusalMessage, isFullContentRefusal, usesAgentContentPolicy } from './generative-content-policy.js'
 import { resolveSystemModelConfig } from './model-lifecycle.js'
@@ -816,6 +817,7 @@ export function buildProviderToolChoice(input: ProviderReasoningInput, requested
 }
 
 export type ChatWithToolsParams = {
+  admittedTaskPrice?: TokenPrice
   semanticCompaction?: true
   semanticCompactionEvidence?: { modelConfigId: string | null; modelConfigRevision: number | null; ownerSeq: number; ownerHash: string }
   beforeProviderDispatch?: (usageId: string) => Promise<void>
@@ -951,7 +953,7 @@ async function chatWithGoalAccounting(params: ChatWithToolsParams): Promise<Chat
   }
   params = { ...params, usageLog: { ...params.usageLog } }
   if (!params.durableExecution && !params.operationPrice && params.usageLog.modelTier !== 'custom') {
-    const operationPrice = await resolveTokenPrice(params.usageLog.modelTier ?? 'speed', params.usageLog.multiplierBps ?? 10000, { freshOperation: true })
+    const operationPrice = await resolveTokenPrice(params.usageLog.modelTier ?? 'speed', params.usageLog.multiplierBps ?? 10000, { freshOperation: true, userId: params.usageLog.userId })
     params = { ...params, operationPrice, usageLog: { ...params.usageLog, multiplierBps: operationModelMultiplier(operationPrice, params.usageLog.multiplierBps ?? 10000) } }
   }
   if (!params.durableExecution && params.operationPrice) params = { ...params, usageLog: { ...params.usageLog, multiplierBps: operationModelMultiplier(params.operationPrice, params.usageLog.multiplierBps ?? 10000) } }
@@ -988,7 +990,8 @@ async function chatWithGoalAccounting(params: ChatWithToolsParams): Promise<Chat
 async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAlternative = false): Promise<ChatCompletionResult> {
   if (!params.durableExecution) {
     ensureTextProviderConfigured(params.providerApiKey)
-    await assertCreditAccess(params.usageLog.userId, params.usageLog.modelTier ?? 'speed', false)
+    if (params.admittedTaskPrice) await assertCreditAccess(params.usageLog.userId, params.usageLog.modelTier ?? 'speed', false, params.admittedTaskPrice)
+    else await assertCreditAccess(params.usageLog.userId, params.usageLog.modelTier ?? 'speed', false)
   }
 
   const startedAt = Date.now()
@@ -1160,7 +1163,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       await assertGovernanceAllowed(params.usageLog.userId, 'agent')
       params.signal?.throwIfAborted()
       ensureTextProviderConfigured(params.providerApiKey)
-      await assertCreditAccess(params.usageLog.userId, tier, false)
+      if (params.durableExecution?.price) await assertCreditAccess(params.usageLog.userId, tier, false, params.durableExecution.price)
+      else await assertCreditAccess(params.usageLog.userId, tier, false)
       await checkLocalReady()
     },
   }) : undefined
@@ -1647,8 +1651,8 @@ async function generateGoalTextCompletion(systemPrompt: string, userPrompt: stri
   const resolvedModelRuntime = sourceRuntime.tier === 'custom' ? sourceRuntime : { ...sourceRuntime, multiplierBps: effectiveModelMultiplier({
     multiplierBps: sourceRuntime.multiplierBps, metadata: { freePromotion: sourceRuntime.freePromotion },
   }) }
-  const operationPrice = options.authorizedRequest?.price ?? options.operationPrice ?? (sourceRuntime.tier === 'custom' ? undefined
-    : await resolveTokenPrice(sourceRuntime.tier, review ? resolvedModelRuntime.multiplierBps : options.multiplierBps ?? resolvedModelRuntime.multiplierBps, { freshOperation: true }))
+  const operationPrice = options.authorizedRequest?.price ?? options.operationPrice ?? sourceRuntime.admittedTaskPrice ?? (sourceRuntime.tier === 'custom' ? undefined
+    : await resolveTokenPrice(sourceRuntime.tier, review ? resolvedModelRuntime.multiplierBps : options.multiplierBps ?? resolvedModelRuntime.multiplierBps, { freshOperation: true, userId: options.userId }))
   const selectedMultiplier = review ? resolvedModelRuntime.multiplierBps : options.multiplierBps ?? resolvedModelRuntime.multiplierBps
   const operationMultiplier = operationPrice ? operationModelMultiplier(operationPrice, selectedMultiplier) : selectedMultiplier
   options = { ...options, operationPrice, multiplierBps: operationMultiplier }
@@ -1708,7 +1712,8 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
       throw new DataAccessError(409, 'TEXT_REQUEST_AUTHORIZATION_CONFLICT', '正文、当前模型或正常计费报价与本次确认不一致，未派发检查。')
     }
   }
-  await assertCreditAccess(options.userId, modelRuntime.tier, false)
+  if (modelRuntime.admittedTaskPrice) await assertCreditAccess(options.userId, modelRuntime.tier, false, modelRuntime.admittedTaskPrice)
+  else await assertCreditAccess(options.userId, modelRuntime.tier, false)
 
   const startedAt = Date.now()
   const endpoint = `${(modelRuntime.baseUrl ?? env.aiTextBaseUrl).replace(/\/$/, '')}/chat/completions`
@@ -1901,8 +1906,8 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
 export type CoverImageRuntime = { price?: import('./billing/image-price.js').ImagePrice; apiKey: string; route: { modelConfigId?: string; modelConfigRevision?: number; routeId?: string;
   provider: string; modelName: string; baseUrl: string; providerMode: string; quality?: string }; fallbackRuntimes?: CoverImageRuntime[] }
 
-export async function resolveCoverImageRuntime(frozenRoute?: CoverImageRuntime['route']): Promise<CoverImageRuntime> {
-  const configured = await getToolModelRuntime('tool:image-generation')
+export async function resolveCoverImageRuntime(frozenRoute?: CoverImageRuntime['route'], userId?: string): Promise<CoverImageRuntime> {
+  const configured = await getToolModelRuntime('tool:image-generation', userId, Boolean(frozenRoute))
   let apiKey = configured?.apiKey ?? env.aiImageApiKey
   ensureImageProviderConfigured(apiKey)
   let quality = configured?.imageQuality?.defaultValue
@@ -1979,10 +1984,10 @@ async function generateImageUrls(
   prompt: string,
   size: string,
   count: number,
-  options: { signal?: AbortSignal; contentPolicy?: boolean; beforeDispatch?: (runtime: CoverImageRuntime) => Promise<void>;
-    onKnownFailure?: (runtime: CoverImageRuntime, status: number, empty: boolean) => Promise<void> } = {},
+  options: { userId: string; signal?: AbortSignal; contentPolicy?: boolean; beforeDispatch?: (runtime: CoverImageRuntime) => Promise<void>;
+    onKnownFailure?: (runtime: CoverImageRuntime, status: number, empty: boolean) => Promise<void> },
 ) {
-  const pool = await resolveCoverImageRuntime()
+  const pool = await resolveCoverImageRuntime(undefined, options.userId)
   const runtimes = [pool, ...(pool.fallbackRuntimes ?? [])].map(runtime => ({ ...runtime, price: pool.price }))
   const startedAt = Date.now()
   for (const [index, runtime] of runtimes.entries()) {
@@ -2011,9 +2016,11 @@ class ImageProviderFailure extends DataAccessError {
   }
 }
 
-export async function getAiConfigPayload() {
+export async function getAiConfigPayload(userId?: string) {
   const image = await resolveSystemModelConfig('tool:image-generation')
-  const imageModel = publicImagePrice(image ? { ...image, enabled: image.enabled && image.modelName !== 'unconfigured' && Boolean(image.baseUrl && image.apiKeyCiphertext) } : { displayName: '图片生成', enabled: Boolean(env.aiImageApiKey), multiplierBps: 10000 })
+  const now = Date.now()
+  const plan = await readCurrentModelPlan(image?.metadata, userId, now)
+  const imageModel = publicImagePrice(image ? { ...image, enabled: image.enabled && image.modelName !== 'unconfigured' && Boolean(image.baseUrl && image.apiKeyCiphertext) } : { displayName: '图片生成', enabled: Boolean(env.aiImageApiKey), multiplierBps: 10000 }, now, plan)
   return {
     // 用户侧只暴露产品档位，不返回供应商的真实 model id。
     textModelLabel: '极速',
@@ -2165,7 +2172,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   try {
   await assertGoalProviderAdmission()
   options.signal?.throwIfAborted()
-    generated = await generateImageUrls(input.prompt, input.size, input.count, { signal: options.signal, contentPolicy,
+    generated = await generateImageUrls(input.prompt, input.size, input.count, { userId, signal: options.signal, contentPolicy,
       onKnownFailure: async (runtime, httpStatus, empty) => {
         if (!observation) await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,
           providerType: 'image', providerMode: runtime.route.providerMode, providerName: runtime.route.provider, modelName: runtime.route.modelName,

@@ -47,7 +47,7 @@ export async function executeDurableCreative(ctx: ToolContext, tool: AgentTool, 
       const current = step === 'creative_critique' ? await resolveDurableAuxiliaryRuntime(ctx) : undefined
       const assigned = current ? undefined : await assignedTaskModel(ctx.userId, ctx.novelId, 'creative_revision', ctx.modelAssignments, true)
       const selected = ctx.modelSelection
-      const main = current || assigned ? undefined : ctx.modelRuntime ?? (selected ? resolveWeightedModelRuntime(await getModelTierRuntime(selected.tier, ctx.userId, selected.customModelId, selected.reasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: selected.modelConfigId, modelConfigRevision: selected.modelConfigRevision, provider: selected.provider, modelName: selected.modelName }), selected.weightedRoute) : undefined)
+      const main = current || assigned ? undefined : ctx.modelRuntime ?? (selected ? resolveWeightedModelRuntime(await getModelTierRuntime(selected.tier, ctx.userId, selected.customModelId, selected.reasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: selected.modelConfigId, modelConfigRevision: selected.modelConfigRevision, provider: selected.provider, modelName: selected.modelName }, false, selected.tokenPrice), selected.weightedRoute) : undefined)
       const inherited = !assigned && auxiliaryTextModel(main)
       const inheritedRuntime = inherited ? await resolveDurableAuxiliaryRuntime({ userId: ctx.userId, runId: ctx.runId, modelRuntime: inherited, modelSelection: selected }) : undefined
       const runtime = current?.runtime ?? selectWeightedModelRuntime(assigned?.runtime ?? inheritedRuntime?.runtime ?? await getModelTierRuntime('speed', ctx.userId))

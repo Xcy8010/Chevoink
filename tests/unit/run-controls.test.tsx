@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useRunControls } from '../../src/features/studio/agent/components/use-run-controls'
-import type { ContinueAgentLoopRunModel } from '../../src/features/studio/agent/agentApi'
+import { useRunControls, type ContinueModelIntent } from '../../src/features/studio/agent/components/use-run-controls'
 import type { PendingQuestion } from '../../src/features/studio/agent/agentStore'
 import type { PendingAgentQuestion } from '../../shared/contracts/agent-events'
 
@@ -17,7 +16,7 @@ vi.mock('../../src/features/studio/agent/agentStore', () => ({
 }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
-function fixture(selectedModelRef?: { current: ContinueAgentLoopRunModel | null }, pendingQuestion?: PendingQuestion | PendingAgentQuestion) {
+function fixture(selectedModelRef?: { current: ContinueModelIntent | null }, pendingQuestion?: PendingQuestion | PendingAgentQuestion) {
   const connect = vi.fn(), setActionError = vi.fn()
   const hook = renderHook(({ sessionId, runId }) => useRunControls({
     sessionId, runId, resumeableRunId: null, phase: runId ? 'running' : 'idle',
@@ -112,10 +111,12 @@ it.each([
   { connectionStopToken: undefined, observerIndependent: true },
 ])('one Continue preserves the original task and observation policy ($observerIndependent)', async observation => {
   mocks.resume.mockResolvedValue({ runId: 'run', status: 'running', eventStartSeq: 100, ...observation })
-  const selectedModelRef = { current: { modelTier: 'standard' as const, reasoningEffort: 'medium' as const } }
+  const model = { modelTier: 'standard' as const, reasoningEffort: 'medium' as const }
+  const selectedModelRef = { current: { runId: 'run', model } }
   const { result, connect, setActionError } = fixture(selectedModelRef)
   await act(async () => { await result.current.handleContinue() })
-  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', selectedModelRef.current)
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', model)
+  expect(selectedModelRef.current).toBeNull()
   expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('run', 'a', undefined, 100)
   expect(connect).toHaveBeenCalledExactlyOnceWith('run', 100, observation.connectionStopToken, observation.observerIndependent)
   expect(setActionError).toHaveBeenCalledExactlyOnceWith(null)
@@ -133,12 +134,20 @@ it('does not restore or connect when ordinary continuation is rejected', async (
 
 it('passes the current free or BYOK model selection when continuing a run', async () => {
   mocks.resume.mockResolvedValue({ runId: 'resumed' })
-  const selectedModelRef = { current: { modelTier: 'custom' as const, customModelId: 'byok-1', reasoningEffort: 'xhigh' as const } }
+  const model = { modelTier: 'custom' as const, customModelId: 'byok-1', reasoningEffort: 'xhigh' as const }
+  const selectedModelRef = { current: { runId: 'run', model } }
   const { result } = fixture(selectedModelRef)
 
   await act(async () => { await result.current.handleContinue() })
 
-  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', selectedModelRef.current)
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', model)
+})
+
+it('continues using the original model when the explicit choice belongs to a different run', async () => {
+  mocks.resume.mockResolvedValue({ runId: 'run' })
+  const { result } = fixture({ current: { runId: 'previous-run', model: { modelTier: 'ultimate' } } })
+  await act(async () => { await result.current.handleContinue() })
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', null)
 })
 
 it('does not hydrate an old resume into another window', async () => {

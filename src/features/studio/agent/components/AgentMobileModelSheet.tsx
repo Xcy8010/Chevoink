@@ -1,8 +1,8 @@
 import { studioInert } from '@/features/studio/components/use-studio-presence'
-import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary } from '../../components/ModelPriceDetails'
+import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import type { CreditModelOption, CreditModelTier, CustomModelView, ModelReasoningEffort } from '../../../../../shared/contracts/index.js'
 import { cn } from '@/lib/utils'
 import { ReasoningSlider } from './ReasoningSlider'
@@ -56,11 +56,11 @@ export function AgentMobileModelSheet(props: Props) {
     }
   }, [])
 
-  const row = (key: string, label: string, selected: boolean, detail: ReactNode, onClick: () => void, badge?: ReactNode) => (
-    <button key={key} type="button" aria-pressed={selected} onClick={onClick} className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm', selected ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]')}>
+  const row = (key: string, label: string, selected: boolean, detail: ReactNode, onClick: () => void, badge?: ReactNode, locked = false) => (
+    <button key={key} type="button" aria-pressed={selected} disabled={locked} onClick={onClick} className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-55', selected ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]')}>
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 break-words">{label}{badge}</span>
       <span className="max-w-[48%] text-right text-xs text-[var(--text-tertiary)]">{detail}</span>
-      <span className="w-4 shrink-0">{selected && <Check className="h-4 w-4" />}</span>
+      <ModelSelectionIndicator selected={selected} planRestricted={locked} />
     </button>
   )
 
@@ -73,10 +73,10 @@ export function AgentMobileModelSheet(props: Props) {
         </header>
         <div className="min-h-0 overflow-y-auto overscroll-contain px-3 py-3">
           <p className="px-3 pb-2 text-xs text-[var(--text-tertiary)]">内置模型 · Credits 倍率</p>
-          {props.modelOptions.filter(option => option.available).map(option => <ModelPriceDetails key={option.tier} model={option}
+          {props.modelOptions.filter(option => option.available || option.planRestricted).map(option => <ModelPriceDetails key={option.tier} model={option}
             reasoningEffort={props.modelTier === option.tier ? props.activeReasoningEffort : option.defaultReasoningEffort}
-            onReasoningChange={props.modelTier === option.tier ? props.onReasoning : undefined}>
-            {row(option.tier, option.label, props.modelTier === option.tier, <ModelPriceSummary model={option} />, () => props.onTier(option.tier), <ModelActivityBadge model={option} />)}
+            onReasoningChange={option.available && props.modelTier === option.tier ? props.onReasoning : undefined}>
+            {row(option.tier, option.label, option.available && props.modelTier === option.tier, <ModelPriceSummary model={option} />, () => props.onTier(option.tier), <ModelActivityBadge model={option} />, !option.available)}
           </ModelPriceDetails>)}
           {props.customModels.some(model => model.enabled) && <p className="px-3 pb-2 pt-4 text-xs text-[var(--text-tertiary)]">自定义模型</p>}
           {props.customModels.filter(model => model.enabled).map(model => row(model.id, model.displayName, props.modelTier === 'custom' && props.customModelId === model.id, '自有密钥', () => props.onCustom(model.id)))}

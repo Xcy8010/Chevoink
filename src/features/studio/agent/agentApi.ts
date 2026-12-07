@@ -97,11 +97,16 @@ async function requestData<T>(path: string, options?: RequestInit): Promise<T> {
   return result.data
 }
 
+function observeRunAdmission(result: StartAgentLoopRunResponse, continuing = result.resumed === true) {
+  rememberStartedConnection(result)
+  return result.executionLocation === 'device' || continuing && !result.executionLocation ? wakeDeviceExecution(result) : result
+}
+
 export function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<StartAgentLoopRunResponse> {
   return requestData<StartAgentLoopRunResponse>('/api/agent/runs', {
     method: 'POST', headers: deviceExecutionClientHeaders(),
     body: JSON.stringify({ ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }),
-  }).then(rememberStartedConnection)
+  }).then(result => observeRunAdmission(result))
 }
 
 /** 上传单个对话附件（选件即传，run 请求只携带返回的元数据） */
@@ -149,7 +154,7 @@ export function continueAgentLoopRun(runId: string, model?: ContinueAgentLoopRun
   return requestData<StartAgentLoopRunResponse>(`/api/agent/runs/${runId}/continue`, {
     method: 'POST',
     ...(model ? { body: JSON.stringify(model) } : {}),
-  }).then(rememberStartedConnection).then(wakeDeviceExecution)
+  }).then(result => observeRunAdmission(result, true))
 }
 
 export function resolveAgentApproval(

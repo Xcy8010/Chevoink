@@ -103,7 +103,7 @@ import { AgentReturnOrb } from './AgentReturnOrb'
 import { useConversationDistance } from './use-conversation-distance'
 import { useMessageScroll } from './use-message-scroll'
 import { useComposerInset } from './use-composer-inset'
-import { useRunControls } from './use-run-controls'
+import { useRunControls, type ContinueModelIntent } from './use-run-controls'
 import { AgentInterruptionNotice } from './AgentInterruptionNotice'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
@@ -666,9 +666,11 @@ export function AgentPanel({
     setGoalError(undefined)
     setGoalDetail(null)
   }, [sessionId, goal?.id])
-  // 续跑必须跟随作者当前的模型选择：ref 在下方每次渲染同步最新值，点击续跑时读取。
-  // 否则旧任务保存的收费档会重新把 0 余额用户拦在额度闸门外。
-  const continueModelRef = useRef<ContinueAgentLoopRunModel | null>(null)
+  const continueModelRef = useRef<ContinueModelIntent | null>(null)
+  function chooseContinueModel(model: ContinueAgentLoopRunModel | undefined) {
+    const target = runId ?? resumeableRunId
+    if (target && model) continueModelRef.current = { runId: target, model }
+  }
   const { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion } = useRunControls({
     runId, resumeableRunId, sessionId, authorId: questionOwner, phase, pendingApproval, pendingQuestion, connect, setActionError,
@@ -859,14 +861,6 @@ export function AgentPanel({
       ? importCustomId ? { kind: 'custom', customModelId: importCustomId, ...(effort ? { reasoningEffort: effort } : {}) } : null
       : (selected || modelSelectionExplicit) && importTier !== 'basic' ? { kind: 'builtin', modelTier: importTier, reasoningEffort: effort } : { kind: 'basic' })
   }, [novelId, modelTier, customModelId, modelSelectionExplicit, selectedReasoningEffort, importAssignment, onImportModelSelection])
-  // Continue uses the same public model semantics as an ordinary run:
-  // internal `basic` falls back to the normal speed tier, while a stale BYOK
-  // id is omitted when the author has selected a built-in model.
-  continueModelRef.current = {
-    modelTier: modelTier === 'basic' ? 'speed' : modelTier,
-    ...(modelTier === 'custom' ? { customModelId } : {}),
-    reasoningEffort: selectedReasoningEffort,
-  }
 
   const loadGoalDetail = useCallback(async (target = goal) => {
     if (!target || !sessionId) return
@@ -1087,7 +1081,10 @@ export function AgentPanel({
 
   useEffect(() => {
     const options = creditSummaryQuery.data?.models
-    if (!inheritMain && !modelSelectionExplicit && modelTier !== 'custom' && options && !creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier) && !options.some((item) => item.tier === modelTier && item.available)) setFallbackTier('speed')
+    if (!inheritMain && !modelSelectionExplicit && modelTier !== 'custom' && options && !creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier) && !options.some(item => item.tier === modelTier && item.available)) {
+      const available = options.filter(item => item.available)
+      setFallbackTier(available.find(item => item.selectedByDefault)?.tier ?? available.find(item => item.tier === 'speed')?.tier ?? available[0]?.tier ?? 'speed')
+    }
   }, [creditSummaryQuery.data?.models, creditSummaryQuery.data?.archivedModelTiers, inheritMain, modelSelectionExplicit, modelTier, setFallbackTier])
 
   useEffect(() => {
@@ -2238,12 +2235,12 @@ export function AgentPanel({
             { tier: 'performance', label: '性能', multiplier: 1.8, available: false, selectedByDefault: false, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false },
             { tier: 'ultimate', label: '极致', multiplier: 4.8, available: false, selectedByDefault: false, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false },
           ]}
-          onModelTierChange={modelPreference.selectModelTier}
+          onModelTierChange={tier => chooseContinueModel(modelPreference.selectModelTier(tier))}
           customModels={customModelsQuery.data?.models ?? []}
           customModelId={customModelId}
-          onCustomModelChange={modelPreference.selectCustomModel}
+          onCustomModelChange={id => chooseContinueModel(modelPreference.selectCustomModel(id))}
           reasoningSelections={{ ...reasoningSelections, [selectedModelKey]: selectedReasoningEffort }}
-          onReasoningEffortChange={modelPreference.selectReasoningEffort}
+          onReasoningEffortChange={(key, effort) => chooseContinueModel(modelPreference.selectReasoningEffort(key, effort))}
           referenceOptions={referenceOptions}
           skills={pinnableSkills}
           onOpenSkillManager={onOpenSkills}

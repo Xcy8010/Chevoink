@@ -5,13 +5,16 @@ import { buildApiUrl } from './api-base'
 
 const announcementKeys = [['site-content', 'announcement-inbox'], ['site-content', 'public']] as const
 const creditKeys = [['credits', 'summary'], ['credits', 'usage'], ['credits', 'activity']] as const
-const modelKeys = [...creditKeys, ['ai', 'public-config'], ['admin', 'models']] as const
-type ConfigurationTopic = 'announcements' | 'models' | 'credits' | 'all'
+const publicModelConfigKey = ['ai', 'public-config'] as const
+const modelKeys = [...creditKeys, publicModelConfigKey, ['admin', 'models']] as const
+const billingKeys = [['credits'], publicModelConfigKey] as const
+export const BILLING_CHANGE_STORAGE_KEY = 'chevoink:bill-changed'
+type ConfigurationTopic = 'announcements' | 'models' | 'credits' | 'membership' | 'all'
 const pendingRefresh = new WeakMap<QueryClient, { keys: Set<QueryKey>; done: Promise<void> }>()
 
 /** A single save can arrive by server event, browser broadcast and mutation response. */
 export function refreshConfigurationQueries(client: QueryClient, topic: ConfigurationTopic) {
-  const keys = topic === 'announcements' ? announcementKeys : topic === 'models' ? modelKeys : topic === 'credits' ? creditKeys : [...announcementKeys, ...modelKeys]
+  const keys = topic === 'announcements' ? announcementKeys : topic === 'models' ? modelKeys : topic === 'credits' ? creditKeys : topic === 'membership' ? billingKeys : [...announcementKeys, ...modelKeys]
   const pending = pendingRefresh.get(client)
   if (pending) {
     keys.forEach(key => pending.keys.add(key))
@@ -31,7 +34,7 @@ export function refreshConfigurationQueries(client: QueryClient, topic: Configur
 
 export function useLiveConfiguration(client: QueryClient, authStatus: string, viewerId: string | null) {
   useEffect(() => {
-    if (authStatus !== 'guest' && authStatus !== 'authenticated' || typeof EventSource === 'undefined') return
+    if (authStatus !== 'guest' && authStatus !== 'authenticated') return
     let source: EventSource | undefined
     let retryNeeded = false
 
@@ -39,7 +42,12 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
       if (document.visibilityState !== 'hidden') void refreshConfigurationQueries(client, topic)
     }
 
+    function onBillingChange(event: StorageEvent) {
+      if (event.key === BILLING_CHANGE_STORAGE_KEY) void refreshConfigurationQueries(client, 'membership')
+    }
+
     function updateConnection() {
+      if (typeof EventSource === 'undefined') return
       if (document.visibilityState === 'hidden') {
         retryNeeded = true
         source?.close()
@@ -48,7 +56,10 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
         source = new EventSource(buildApiUrl('/api/site-content/updates'), { withCredentials: true })
         source.addEventListener('announcements', () => refresh('announcements'))
         source.addEventListener('models', () => refresh('models'))
-        if (viewerId) source.addEventListener('credit-reset', () => refresh('credits'))
+        if (viewerId) {
+          source.addEventListener('credit-reset', () => refresh('credits'))
+          source.addEventListener('membership', () => refresh('membership'))
+        }
         source.onopen = () => {
           if (retryNeeded) refresh('all')
           retryNeeded = true
@@ -58,9 +69,11 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
     }
 
     updateConnection()
+    if (viewerId) window.addEventListener('storage', onBillingChange)
     document.addEventListener('visibilitychange', updateConnection)
     return () => {
       source?.close()
+      window.removeEventListener('storage', onBillingChange)
       document.removeEventListener('visibilitychange', updateConnection)
     }
   }, [authStatus, client, viewerId])
@@ -84,9 +97,9 @@ export function useCreditResetRefresh(client: QueryClient, viewerId: string | nu
           const account = data && 'account' in data ? data.account : data
           if (!account) continue
           const formal = account.formalMembership
-          const resetsAt = formal ? formal.resetsAt ?? formal.subscriptionEndsAt : account.publicBetaEnabled ? account.resetsAt : null
-          const boundary = Date.parse(resetsAt ?? '')
-          if (!Number.isFinite(boundary) || boundary <= handledReset) continue
+          const boundaries = formal ? [formal.resetsAt, formal.subscriptionEndsAt] : account.publicBetaEnabled ? [account.resetsAt] : []
+          const boundary = Math.min(...boundaries.map(time => Date.parse(time ?? '')).filter(time => time > handledReset))
+          if (!Number.isFinite(boundary)) continue
           const serverTime = Date.parse(account.modelPricesAsOf ?? '')
           const due = Number.isFinite(serverTime) ? query.state.dataUpdatedAt + boundary - serverTime : boundary
           if (due < next) { next = due; reset = boundary }
@@ -101,7 +114,7 @@ export function useCreditResetRefresh(client: QueryClient, viewerId: string | nu
         if (document.visibilityState === 'hidden') return
         if (Date.now() + 50 < next) { schedule(); return }
         handledReset = reset
-        void refreshConfigurationQueries(client, 'credits')
+        void refreshConfigurationQueries(client, 'membership')
       }, Math.min(Math.max(0, next - Date.now()) + 50, 2_147_483_647))
     }
 

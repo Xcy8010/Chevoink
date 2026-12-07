@@ -48,6 +48,18 @@ describe('scheduled model admission', () => {
     expect(modelActivitiesSchema.safeParse({ ...config(), timezone: 'America/New_York' }).success).toBe(false)
     expect(modelActivitiesSchema.parse({ revision: 0, rules: [] }).timezone).toBe('Asia/Shanghai')
   })
+  it('lets disjoint plans share a time window and ignores other plans for future switches', () => {
+    const first = rule({ allowedPlans: ['plus', 'pro69'] })
+    const second = rule({ id: 'ultra', allowedPlans: ['ultra'], multiplierBps: 5000 })
+    const schedule = config([first, second])
+    const now = at('2026-11-02T23:00:00')
+    expect(evaluateModelActivity(schedule, 10000, now, 'free')).toMatchObject({ activityId: null, nextSwitchAt: null, effectiveMultiplierBps: 10000 })
+    expect(evaluateModelActivity(schedule, 10000, now, 'pro69')).toMatchObject({ activityId: 'night', effectiveMultiplierBps: 1250 })
+    expect(evaluateModelActivity(schedule, 10000, now, 'ultra')).toMatchObject({ activityId: 'ultra', effectiveMultiplierBps: 5000 })
+    expect(() => config([first, { ...second, allowedPlans: ['plus', 'ultra'] }])).toThrow(/活动时间重叠/)
+    expect(() => config([first, { ...second, allowedPlans: null }])).toThrow(/活动时间重叠/)
+    expect(() => config([rule({ allowedPlans: [] })])).toThrow()
+  })
   it('treats all-day rows in the selected timezone, independent of host/browser timezone', () => {
     const schedule = config([rule({ allDay: true })])
     expect(evaluateModelActivity(schedule, 10000, Date.parse('2026-11-01T16:00:00Z')).effectiveMultiplierBps).toBe(1250)

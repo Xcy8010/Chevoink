@@ -49,6 +49,12 @@ export function notifyCreditResetCommitted(scope: string[] | 'all') {
   }
 }
 
+export function notifyMembershipCommitted(userId: string) {
+  for (const [connection, viewer] of connections) {
+    if (viewer === userId) send(connection, 'event: membership\ndata: changed\n\n')
+  }
+}
+
 export function closeConfigurationStreams() {
   const closing = [...connections.keys()]
   connections.clear()

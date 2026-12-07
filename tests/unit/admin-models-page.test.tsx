@@ -514,3 +514,35 @@ it('keeps archived rows out of the active list and opens their read-only detail 
   expect(screen.getByRole('button', { name: '保存配置' }).hasAttribute('disabled')).toBe(true)
   expect(screen.getByRole('textbox', { name: '显示名称' }).closest('fieldset')?.disabled).toBe(true)
 })
+
+it('saves model and activity package scopes independently with all, single and multiple choices', async () => {
+  const activity = { id: 'member-night', name: '会员夜间活动', enabled: true, startDate: null, endDate: null,
+    weekdays: [0, 1, 2, 3, 4, 5, 6], allDay: false, startTime: '22:00', endTime: '06:00', multiplierBps: 5000,
+    allowedPlans: ['plus', 'pro149'] }
+  mocks.get.mockResolvedValue({ models: [{ ...row('a', 'speed', '极速'), activities: {
+    revision: 1, timezone: 'Asia/Shanghai', rules: [activity],
+  } }], trend: [] })
+  mount('/admin/models?model=a&section=basic')
+  const modelScope = within(await screen.findByRole('group', { name: '套餐开放范围' }))
+  const all = modelScope.getByRole('button', { name: '全部套餐' })
+  const pro = modelScope.getByRole<HTMLInputElement>('checkbox', { name: 'Pro 69' })
+  const ultra = modelScope.getByRole<HTMLInputElement>('checkbox', { name: 'Ultra' })
+  expect(all.getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(pro)
+  expect(pro.checked).toBe(true)
+  expect(all.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.click(ultra)
+  expect(pro.checked && ultra.checked).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '计费' }))
+  const activityScope = within(screen.getByRole('group', { name: '活动套餐范围' }))
+  expect(activityScope.getByRole<HTMLInputElement>('checkbox', { name: 'Plus' }).checked).toBe(true)
+  expect(activityScope.getByRole<HTMLInputElement>('checkbox', { name: 'Pro 149' }).checked).toBe(true)
+  fireEvent.click(activityScope.getByRole('button', { name: '全部套餐' }))
+  expect(activityScope.getByRole<HTMLInputElement>('checkbox', { name: 'Plus' }).checked).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('a', expect.objectContaining({
+    allowedPlans: ['pro69', 'ultra'], activities: expect.objectContaining({
+      rules: [{ ...activity, allowedPlans: null }],
+    }),
+  })))
+})

@@ -164,6 +164,100 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       expect(fetch).not.toHaveBeenCalled()
     }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
 
+  it.each([['free', 'pro69', 6900], ['plus', 'ultra', 49900]] as const)(
+    'updates %s admission and activity after upgrade to %s while preserving the old device task',
+    (before, after, amountFen) => fixture(async f => {
+      await ready(f)
+      vi.mocked(credits.assertCreditAccess).mockRestore()
+      vi.mocked(credits.getModelTierRuntime).mockRestore()
+      vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+      vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+      await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
+      const policy = await prisma.creditSystemSetting.findUniqueOrThrow({ where: { id: 'global' } })
+      await prisma.creditSystemSetting.update({ where: { id: 'global' }, data: { formalMembershipAt: new Date(0) } })
+      const oldTier = 'builtin_' + randomUUID().replaceAll('-', '').slice(0, 16) as const
+      const newTier = 'builtin_' + randomUUID().replaceAll('-', '').slice(0, 16) as const
+      const rule = { name: '套餐时段', enabled: true, startDate: null, endDate: null, weekdays: [0, 1, 2, 3, 4, 5, 6],
+        allDay: true, startTime: '00:00', endTime: '00:00', multiplierBps: 5000 }
+      try {
+        for (const [tier, allowed, discounted] of [[oldTier, before, before], [newTier, after, after]] as const) {
+          await prisma.aiModelConfig.create({ data: { key: tier, tier, provider: 'openai-compatible',
+            displayName: tier, modelName: tier, baseUrl: 'https://provider.invalid/v1', apiKeyCiphertext: encryptSecret('synthetic-only'),
+            metadata: { allowedPlans: [allowed], publicFeatures: ['后台自定义标签'], reasoningEfforts: ['low'], defaultReasoningEffort: 'low',
+              activities: { revision: 1, timezone: 'UTC', rules: [{ ...rule, id: tier, allowedPlans: [discounted] }] } } } })
+        }
+        await credits.ensureCreditAccount(f.userId)
+        const expires = new Date(Date.now() + 7 * 86400_000)
+        if (before === 'plus') await prisma.creditAccount.update({ where: { userId: f.userId }, data: {
+          membershipPlan: 'plus', subscriptionStartedAt: new Date(Date.now() - 86400_000), subscriptionEndsAt: expires } })
+        const nextSession = await prisma.agentSession.create({ data: { userId: f.userId, novelId: f.novelId, title: '升级后任务' } })
+        const cookie = 'chevoink_session=' + buildSessionTokens(f.userId, 0).accessToken
+        const summary = async () => (await request(app).get('/api/credits/summary').set('Cookie', cookie).expect(200)).body.data
+        const start = (sessionId: string, modelTier: string) => request(app).post('/api/agent/runs')
+          .set('Cookie', cookie).set(agentExecutionProtocolHeader, '1')
+          .send({ sessionId, novelId: f.novelId, mode: 'build', prompt: '你好', modelTier, reasoningEffort: 'low', modelSelectionExplicit: true })
+        expect((await summary()).models).toEqual(expect.arrayContaining([
+          expect.objectContaining({ tier: newTier, available: false, membershipOnly: true, planRestricted: true, multiplier: 1, publicFeatures: ['后台自定义标签'] }),
+          expect.objectContaining({ tier: oldTier, available: true, multiplier: 0.5 }),
+        ]))
+        expect((await start(nextSession.id, newTier).expect(403)).body.error.code).toBe('MODEL_PLAN_REQUIRED')
+        const oldRun = (await start(f.sessionId, oldTier).expect(200)).body.data
+        expect(oldRun).toMatchObject({ status: 'queued', executionLocation: 'device' })
+        expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: oldRun.runId } })).toMatchObject({ modelTier: oldTier, modelPriceSnapshot: { multiplierBps: 5000 } })
+        await stopLoopRun(f.userId, oldRun.runId)
+
+        const { applyVerifiedMembershipPurchase } = await import('../../api/lib/membership-purchases.js')
+        const paidAt = new Date()
+        await applyVerifiedMembershipPurchase({ kind: 'subscription', userId: f.userId, id: randomUUID(),
+          amountFen, paidAt, plan: after, channel: 'wechat',
+          ...(before === 'plus' ? { upgradeQuote: { from: 'plus', endsAt: expires, amountFen } } : {}) }, paidAt)
+        const newRun = (await start(nextSession.id, newTier).expect(200)).body.data
+        expect(newRun).toMatchObject({ executionLocation: 'cloud', observerIndependent: true })
+        const afterUpgrade = await summary()
+        expect(afterUpgrade.plan).toBe(after)
+        expect(afterUpgrade.models).toEqual(expect.arrayContaining([
+          expect.objectContaining({ tier: newTier, available: true, multiplier: 0.5 }),
+          expect.objectContaining({ tier: oldTier, available: false, planRestricted: true, multiplier: 1 }),
+        ]))
+        const newStored = await prisma.agentRun.findUniqueOrThrow({ where: { id: newRun.runId }, include: { taskRoot: true } })
+        expect(newStored).toMatchObject({ modelTier: newTier, modelPriceSnapshot: { multiplierBps: 5000 }, taskRoot: { executionLocation: 'cloud' } })
+        const continued = await continueLoopRun(f.userId, oldRun.runId, { modelTier: newTier, reasoningEffort: 'low' })
+        expect(continued).toMatchObject({ runId: oldRun.runId, executionLocation: 'device' })
+        const deviceId = randomUUID()
+        await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion: 0,
+          deviceName: 'Synthetic upgrade', expiresAt: new Date(Date.now() + 3600_000) } })
+        const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion: 0 }, { runId: continued.runId, claimId: randomUUID() })
+        try {
+          await runService.activatePersistedDeviceRun(lease)
+          const state = await loadExecutionState(f.userId, continued.runId)
+          expect(state.configuration.model).toMatchObject({ tier: oldTier, tokenPrice: { multiplierBps: 5000 } })
+          const supplier = vi.fn(async (_url: string, init?: RequestInit) => {
+            expect(JSON.parse(String(init?.body)).model).toBe(oldTier)
+            const frame = { choices: [{ delta: { content: '旧任务原模型已继续。' }, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 20, completion_tokens: 5 } }
+            return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
+              { headers: { 'Content-Type': 'text/event-stream' } })
+          })
+          vi.stubGlobal('fetch', supplier)
+          const signal = new AbortController().signal
+          for (let step = 0; step < 8 && !supplier.mock.calls.length; step++) {
+            const cursor = await readDeviceEffectCursor(lease)
+            const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+            await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal, undefined,
+              work ? chooseDeviceToolWindow(work) : undefined)
+          }
+          expect(supplier).toHaveBeenCalledOnce()
+        } finally { await releaseRunLease(lease) }
+      } finally {
+        const model = { key: { in: [oldTier, newTier] } }
+        await prisma.$transaction([
+          prisma.aiModelConfigVersion.deleteMany({ where: { model } }),
+          prisma.aiModelConfig.deleteMany({ where: model }),
+        ])
+        await prisma.creditSystemSetting.update({ where: { id: 'global' }, data: { formalMembershipAt: policy.formalMembershipAt } })
+      }
+    }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
   it.each([{ oldProtocol: true }, { oldProtocol: false }])(
     'uses the original queued compatibility after an edit and repeated send ($oldProtocol)', ({ oldProtocol }) => fixture(async f => {
       await ready(f)

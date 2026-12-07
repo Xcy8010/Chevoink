@@ -172,7 +172,7 @@ async function quoteFacts(tx: Prisma.TransactionClient, userId: string, runId: s
   const runtime = locking ? resolveWeightedModelRuntime(baseRuntime, weightedRoute) : selectWeightedModelRuntime(baseRuntime)
   if (runtime.tier !== tier || runtime.reasoningEffort !== reasoningEffort) refuse('当前模型身份无法完整核实，未替换模型。')
   const model = modelSchema.parse({ ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier, customModelId, reasoningEffort, provider: runtime.provider, modelName: runtime.modelName ?? env.aiTextModel, multiplierBps: runtime.multiplierBps })
-  const price = tokenPriceSchema.parse(await resolveTokenPrice(tier, runtime.multiplierBps))
+  const price = tokenPriceSchema.parse(runtime.tokenPrice ?? await resolveTokenPrice(tier, runtime.multiplierBps, { freshOperation: true, userId }))
   if (price.modelTier !== tier || frozenEffectiveMultiplier(price) !== runtime.multiplierBps) refuse('当前模型与实际费率身份不一致，未创建报价。')
   const deterministic = analyzeDeterministicQuality(bundle.chapter.content, bundle.recentChapters.map(item => item.content))
   const sources = buildQualityEvidenceSources({ userId, novelId: run.novelId, chapterId: pending.chapterId, chapterRevision: bundle.chapter.revision }, bundle.chapter.content)

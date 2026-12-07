@@ -53,6 +53,7 @@ import { addNextPromptInstruction, allowsModelNextPrompt, allowsNextPrompt, mode
 import { DataAccessError, prisma } from '../prisma.js'
 import { withGoalEffects, withGoalExecutionContext } from './goal-context.js'
 import { assertGoalFence, readGoalExecution } from './goal-fence.js'
+import { readBoundModelPrice } from '../billing/token-price.js'
 import { getModelTierRuntime } from '../credits.js'
 import { readManagedImageDataUrl } from '../agent-attachment-storage.js'
 import { applySessionToolPolicy, getAgentDefinition, getToolsForAgent, governedPolicyKey, type AgentDefinition } from './agents.js'
@@ -200,7 +201,7 @@ const emptyUsage = (): AgentTokenUsage => ({ promptTokens: 0, completionTokens: 
 const LEGACY_CONTEXT_COMPACTION = 'agentContextCompaction'
 const LEGACY_COMPACTION_PENDING = '上下文压缩的模型用量待核对，已保留任务进度。'
 const legacyModelSelection = { modelTier: true, customModelId: true, reasoningEffort: true,
-  modelConfigId: true, modelConfigRevision: true } as const
+  modelConfigId: true, modelConfigRevision: true, modelPriceSnapshot: true } as const
 const legacyModelIdentity = (run: Prisma.AgentRunGetPayload<{ select: typeof legacyModelSelection }>) =>
   runtimeJson([run.modelTier ?? null, run.customModelId ?? null, run.reasoningEffort ?? null, run.modelConfigId ?? null, run.modelConfigRevision ?? null]).hash
 
@@ -1303,8 +1304,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       checkpointRestored = true
       if (contextCompactionPending) throw new DataAccessError(409, 'CONTEXT_COMPACTION_USAGE_UNCONFIRMED', LEGACY_COMPACTION_PENDING)
     }
-    let modelRuntime = selectWeightedModelRuntime(await getModelTierRuntime(params.modelTier ?? 'speed', params.userId, params.customModelId, params.reasoningEffort,
-      { userId: params.userId, runId, modelConfigId: storedRun.modelConfigId, modelConfigRevision: storedRun.modelConfigRevision }))
+    let storedPrice = readBoundModelPrice(storedRun.modelTier, storedRun.modelPriceSnapshot)
+    const originalModel = [params.modelTier ?? 'speed', params.userId, params.customModelId, params.reasoningEffort,
+      { userId: params.userId, runId, modelConfigId: storedRun.modelConfigId, modelConfigRevision: storedRun.modelConfigRevision }] as const
+    let modelRuntime = selectWeightedModelRuntime(await (storedPrice
+      ? getModelTierRuntime(...originalModel, false, storedPrice) : getModelTierRuntime(...originalModel)))
     const storedStart = storedRun.startRequest
     const customAdmission = storedStart && typeof storedStart === 'object' && !Array.isArray(storedStart) ? storedStart.customModelAdmission : null
     let selectedRunModel = legacyModelIdentity(storedRun)
@@ -2005,6 +2009,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           let usageId: string | undefined
           const result = await withGoalExecutionContext(ownedGoalExecution, () => chatWithTools({
             messages: summaryMessages, tools: [], semanticCompaction: true, singlePhysicalRequest: true, maxOutputTokens,
+            ...(storedPrice ? { admittedTaskPrice: storedPrice, operationPrice: storedPrice } : {}),
             model: runtimeModelName, provider: modelRuntime.provider, providerBaseUrl: modelRuntime.baseUrl, providerApiKey: modelRuntime.apiKey,
             weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
             physicalRouteId: modelRuntime.physicalRouteId ?? (modelRuntime.weightedRoute?.source === 'candidate' ? modelRuntime.weightedRoute.candidateId : modelRuntime.modelConfigId ?? params.customModelId ?? undefined),
@@ -2467,8 +2472,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         if (!['running', 'awaiting_approval'].includes(current.status)) throw new DOMException('run stopped', 'AbortError')
         const currentSelection = legacyModelIdentity(current)
         if (currentSelection !== selectedRunModel || current.modelTier !== modelRuntime.tier || current.customModelId !== (params.customModelId ?? null) || current.reasoningEffort !== modelRuntime.reasoningEffort) {
+          storedPrice = readBoundModelPrice(current.modelTier, current.modelPriceSnapshot)
           modelRuntime = selectWeightedModelRuntime(await getModelTierRuntime(current.modelTier as CreditModelTier, params.userId, current.customModelId,
-            current.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort))
+            current.reasoningEffort as import('../../../shared/contracts/index.js').ModelReasoningEffort,
+            { userId: params.userId, runId, modelConfigId: current.modelConfigId, modelConfigRevision: current.modelConfigRevision }, false, storedPrice))
           selectedRunModel = currentSelection
           params.customModelId = current.customModelId
           runtimeModelName = modelRuntime.modelName ?? agent.model
@@ -2726,6 +2733,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const result: ChatCompletionResult | null = bootstrapCall ? { content: '', reasoning: '', toolCalls: [bootstrapCall], finishReason: 'tool_calls' as const,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null } } : await chatWithTools({
         weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
+        ...(storedPrice ? { admittedTaskPrice: storedPrice, operationPrice: storedPrice } : {}),
         onCompletedModelRoute: canSupplement && nextPromptMarker && !attachmentPause && !liveInputs.length ? route => {
           completedModelOffer = nextPromptOffer({ ...modelRuntime, modelName: route.model ?? runtimeModelName, provider: route.provider ?? modelRuntime.provider,
             customModelId: params.customModelId, physicalRouteId: route.physicalRouteId, weightedRoute: route.weightedRoute, tokenPrice: route.operationPrice ?? modelRuntime.tokenPrice })

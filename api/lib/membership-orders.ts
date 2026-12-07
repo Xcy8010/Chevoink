@@ -5,6 +5,7 @@ import { isWechatTestProduct, wechatJsapiTestProduct, wechatTestProducts, type O
 import { selectAppReleaseForUser } from './app-releases.js'
 import { creditTransaction, getFormalMembershipAt } from './credit-policy.js'
 import { ensureCreditAccount } from './credits.js'
+import { notifyMembershipCommitted } from './live-configuration.js'
 import { applyVerifiedMembershipPurchase, membershipPackDeltaMilli, membershipPurchaseTerm } from './membership-purchases.js'
 import { isFormalMembership } from './membership-wallet.js'
 import { DataAccessError, prisma } from './prisma.js'
@@ -115,7 +116,7 @@ async function recordReceipt(tx: Db, attempt: MembershipPaymentAttempt, receipt:
 
 async function settleReceipt(userId: string, receipt: VerifiedTrade) {
   try {
-    await creditTransaction(async tx => {
+    const applied = await creditTransaction(async tx => {
       await lockAccountOrders(tx, userId)
       const attempt = await tx.membershipPaymentAttempt.findUniqueOrThrow({ where: { tradeNo: receipt.tradeNo }, include: { order: true } })
       const { order } = attempt
@@ -150,7 +151,9 @@ async function settleReceipt(userId: string, receipt: VerifiedTrade) {
         await applyVerifiedMembershipPurchase({ ...input, kind: 'pack', pack: order.productId }, new Date(), tx)
       }
       await tx.membershipOrder.update({ where: { id: order.id }, data: { status: 'paid' } })
+      return isPlan(order.productId)
     })
+    if (applied) notifyMembershipCommitted(userId)
   } catch (error) {
     if (error instanceof DataAccessError && error.status < 500) {
       await orderTransaction(userId, async tx => {

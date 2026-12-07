@@ -1,3 +1,4 @@
+import type { PlanId } from '../../../shared/membership.js'
 import { DataAccessError } from '../prisma.js'
 import type { ModelActivities } from '../../../shared/model-activity.js'
 import { z } from 'zod'
@@ -16,9 +17,9 @@ export const imagePriceSchema = z.object({ tariff: z.literal('image_call_schedul
   activity: frozenActivitySchema.optional(),
 }).strict().refine(value => (!value.activity || value.activity.baseMultiplierBps === value.baseMultiplierBps && value.activity.effectiveMultiplierBps === value.effectiveMultiplierBps && value.activity.admittedAt === value.admittedAt) && (value.activity?.activityId != null && value.baseMultiplierBps === 0 && value.effectiveMultiplierBps > 0 ? false : value.amountMilli === imageAmount(value.baseMultiplierBps, value.effectiveMultiplierBps, value.activity?.activityId != null)))
 export type ImagePrice = z.infer<typeof imagePriceSchema>
-export function admitImagePrice(model: { multiplierBps: number; metadata?: unknown }, now = Date.now()): ImagePrice {
+export function admitImagePrice(model: { multiplierBps: number; metadata?: unknown }, now = Date.now(), plan: PlanId = 'free'): ImagePrice {
   const base = baseModelMultiplier(model, now), config = readModelActivities(model.metadata)
-  const evaluated = config ? evaluateModelActivity(config, base, now) : null
+  const evaluated = config ? evaluateModelActivity(config, base, now, plan) : null
   const activity = evaluated ? frozenActivitySchema.parse({ baseMultiplierBps: evaluated.baseMultiplierBps, effectiveMultiplierBps: evaluated.effectiveMultiplierBps,
     revision: evaluated.revision, timezone: evaluated.timezone, admittedAt: evaluated.admittedAt, activityId: evaluated.activityId, activityName: evaluated.activityName }) : undefined
   const effective = activity?.effectiveMultiplierBps ?? base

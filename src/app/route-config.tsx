@@ -30,7 +30,7 @@ import { ProfileRouteSkeleton } from '@/features/profile/components/ProfileLoadi
 // 首页/登录/404 保持同步导入保障首屏，其余页面按路由拆包懒加载
 const SettingsPage = lazyPage(() => import('@/app/routes/SettingsPage'))
 function accountFallback(page: AccountLoadingPage) {
-  return isWebClient() ? <AccountLoading page={page} /> : undefined
+  return isWebClient() || page === 'plan' ? <AccountLoading page={page} /> : undefined
 }
 
 const AccountUsagePage = lazyPage(() => import('@/features/account/AccountUsagePage'))
@@ -105,11 +105,11 @@ export type AppRouteDefinition = {
 export const appRoutes: AppRouteDefinition[] = [
   { path: '/features', title: '功能介绍', description: '从细纲构思、作品记忆到逐段改稿，了解启创墨域的创作与阅读功能。', element: isWebClient() ? <FeaturesPage /> : <Navigate to="/studio" replace />, useShell: false },
   { path: '/agent', title: 'Chevoink Agent', description: '了解小墨如何协助构思、写作和修订。', element: isWebClient() ? <AgentIntroPage /> : <Navigate to="/studio" replace />, useShell: false },
-  { path: '/plan', title: '升级套餐', description: '', fallback: <CommerceSkeleton />, element: <AccountPlanPage/>, useShell: false },
+  { path: '/plan', title: '升级套餐', description: '', fallback: <CommerceSkeleton page="plan" />, element: <AccountPlanPage/>, useShell: false },
   { path: '/account/packs', title: '购买额度', description: '', element: <Navigate to="/packs" replace />, useShell: false },
   { path: '/account/settings', title: '设置', description: '', element: <Navigate to="/settings" replace />, useShell: false },
-  { path: '/packs', title: '购买额度', description: '', fallback: <CommerceSkeleton />, element: <AccountPlanPage/>, useShell: false },
-  { path: '/checkout', title: '付款详情', description: '', fallback: <CommerceSkeleton checkout/>, element: <AccountPlanPage/>, useShell: false },
+  { path: '/packs', title: '购买额度', description: '', fallback: <CommerceSkeleton page="packs" />, element: <AccountPlanPage/>, useShell: false },
+  { path: '/checkout', title: '付款详情', description: '', fallback: <CommerceSkeleton page="checkout" />, element: <AccountPlanPage/>, useShell: false },
   { path: '/welcome', title: '欢迎来到启创墨域', description: '与小墨一起创作、阅读和交流。', element: isWebClient() ? <WelcomePage /> : <Navigate to="/" replace />, useShell: false },
   { path: '/account/welcome', title: '欢迎来到启创墨域', description: '', element: <Navigate to="/welcome" replace />, useShell: false },
   { path: '/account/download', fallback: accountFallback('download'), title: '下载启创墨域', description: '获取 Windows 桌面版与安卓客户端。', element: isWebClient() ? <AccountDownloadPage /> : <Navigate to="/settings" replace />, useShell: false },
@@ -355,7 +355,7 @@ export const appRoutes: AppRouteDefinition[] = [
     title: 'ChevoInk 套餐与价格',
     description: '查看各档套餐权益与定价。',
     element: isWebClient() ? <AccountPlanPage /> : (
-      <RequireAuthRoute title="登录后查看套餐" description="登录后即可查看当前套餐权益与规划。">
+      <RequireAuthRoute checkingFallback={accountFallback('plan')} title="登录后查看套餐" description="登录后即可查看当前套餐权益与规划。">
         <AccountPlanPage />
       </RequireAuthRoute>
     ),

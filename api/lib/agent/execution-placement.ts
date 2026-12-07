@@ -1,7 +1,7 @@
 import type { AgentRun, AgentTaskRoot, Prisma } from '@prisma/client'
 import { planFamily } from '../../../shared/membership.js'
 import { hasAgentCloudObserverLifetimeCapability, hasAgentDeviceRuntimeCapability } from '../app-releases.js'
-import { activeMembershipTerm } from '../membership-wallet.js'
+import { readCurrentPlan } from '../model-plan.js'
 import { prisma } from '../prisma.js'
 
 const cloudPlacement = { executionLocation: 'cloud', placementProtocolVersion: 1 } as const
@@ -14,11 +14,7 @@ export async function chooseNewExecutionPlacement(tx: Prisma.TransactionClient, 
   const deviceEnabled = await hasAgentDeviceRuntimeCapability(userId, tx)
   const cloudEnabled = await hasAgentCloudObserverLifetimeCapability(userId, tx)
   if (!deviceEnabled && !cloudEnabled) return undefined
-  const account = await tx.creditAccount.findUnique({ where: { userId }, select: {
-    membershipPlan: true, subscriptionStartedAt: true, subscriptionEndsAt: true,
-    pendingMembershipPlan: true, pendingSubscriptionEndsAt: true,
-  } })
-  const family = planFamily(activeMembershipTerm(account, new Date()).plan)
+  const family = planFamily(await readCurrentPlan(userId, new Date(), tx))
   if (family === 'free' || family === 'plus') return deviceEnabled ? devicePlacement : undefined
   return cloudEnabled ? cloudPlacement : undefined
 }

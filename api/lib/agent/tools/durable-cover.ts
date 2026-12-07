@@ -236,7 +236,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
     if (!novel) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品不存在或无权访问。')
     const parsed = coverGenerateTool.parameters.parse(args), count = admission.coverConsentSource ? 1 : parsed.count ?? 1
     const prompt = enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
-    const runtime = await resolveCoverImageRuntime(); assertPublicRoute(runtime.route)
+    const runtime = await resolveCoverImageRuntime(undefined, ctx.userId); assertPublicRoute(runtime.route)
     for (const candidate of runtime.fallbackRuntimes ?? []) assertPublicRoute(candidate.route)
     const contentPolicy = await contentPolicyEnabledForUser(ctx.userId)
     work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, ...novel, prompt,

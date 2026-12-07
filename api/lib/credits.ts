@@ -1,3 +1,6 @@
+import type { PlanId } from '../../shared/membership.js'
+import { modelPlanFlags } from '../../shared/model-plan-scope.js'
+import { assertModelPlanAccess, readCurrentModelPlan } from './model-plan.js'
 import { membershipSpendable } from './membership-reservations.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
@@ -34,7 +37,7 @@ import type { WeightedRoutesStored, WeightedRouteSelection } from '../../shared/
 import { assertCreditInteger, BillingInputError, calculateV1ChargeMilli, calculateV2UserChargeMilli } from './billing/pricing.js'
 import { equalLegacyMetadata, prepareCreditRequest, readCreditFingerprint } from './billing/credit-request.js'
 import { getActiveTokenPrices } from './billing/rate-cards.js'
-import { tokenPriceSchema, frozenTokenPriceMatchesModel, type TokenPrice } from './billing/token-price.js'
+import { tokenPriceSchema, frozenTokenPriceMatchesModel, operationModelMultiplier, type TokenPrice } from './billing/token-price.js'
 import { fallbackUsageEvidenceSchema, FALLBACK_USAGE_POLICY, RESERVATION_TTL_MS, tokenReservationMilli } from './billing/reservation-policy.js'
 import { presentLedgerPrice, readLedgerPriceMetadata, readLedgerActivity } from './billing/ledger-presentation.js'
 import { claimCreditPhone } from './credit-phone-identity.js'
@@ -236,7 +239,7 @@ export async function updateCreditPhoneEligibility(tx: Prisma.TransactionClient,
   }
 }
 
-async function listPublicModelOptions(tester: boolean, now: number): Promise<CreditModelOption[]> {
+async function listPublicModelOptions(tester: boolean, now: number, plan: PlanId = 'free'): Promise<CreditModelOption[]> {
   const configs = await prisma.aiModelConfig.findMany({
     where: { ownerUserId: null, tier: { not: null } },
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -250,14 +253,17 @@ async function listPublicModelOptions(tester: boolean, now: number): Promise<Cre
   return configs.flatMap((item) => {
     if (item.archivedAt || !item.tier || !isBuiltInModelTier(item.tier) || (!item.selectable && !(tester && testerModelSelectable(item.metadata)))) return []
     const capabilities = parseModelCapabilities(item.metadata, item.provider)
+    const access = modelPlanFlags(item.metadata, plan)
+    const configured = item.enabled && isConfiguredBuiltIn(item)
     // 0 倍率档对用户公示为免费：不列分项费率，历史费率卡不参与免费档结算。
     return [{
-      ...publicModelPrice(item, item.tier, activePrices.get(item.tier), now),
+      ...publicModelPrice(item, item.tier, activePrices.get(item.tier), now, plan),
+      ...access, planRestricted: configured && access.planRestricted,
       ...modelPublicCopy(item.tier, item.metadata),
       tier: item.tier as CreditModelOption['tier'],
       label: item.displayName,
       freePromotion: item.multiplierBps === 0 && baseModelMultiplier(item, now) === 0 ? readModelPromotion(item.metadata) : null,
-      available: item.enabled && isConfiguredBuiltIn(item),
+      available: configured && !access.planRestricted,
       selectedByDefault: item.isDefault,
       ...capabilities,
     }]
@@ -333,7 +339,7 @@ async function toCreditSummary(
       windowId: window?.id ?? (spendablePlan > 0 ? undefined : null), planRemainingMilli: spendablePlan })
     // Subscription expiration and the allowance reset are separate clocks.
     const endsAt = window?.cycleStartedAt ? window.endsAt : null
-    const models = (await listPublicModelOptions(tester, modelPricesAt)).map(({ pricing: _pricing, basePricing: _rates, ...model }) => model)
+    const models = (await listPublicModelOptions(tester, modelPricesAt, plan)).map(({ pricing: _pricing, basePricing: _rates, ...model }) => model)
     return { plan, planLabel: membershipLabel(plan), publicBetaEnabled: false, publicBetaRevision: setting.publicBetaRevision,
       formalMembership: {
         extraRemaining: bonusRemaining,
@@ -736,7 +742,7 @@ function testerModelSelectable(metadata: unknown): boolean {
   return Boolean(metadata && typeof metadata === 'object' && !Array.isArray(metadata) && 'testerSelectable' in metadata && metadata.testerSelectable === true)
 }
 
-export async function assertCreditAccess(userId: string, tier: CreditModelTier = 'speed', requireSelectable = true): Promise<void> {
+export async function assertCreditAccess(userId: string, tier: CreditModelTier = 'speed', requireSelectable = true, admittedPrice?: TokenPrice): Promise<void> {
   // Credits suspension controls platform-funded calls. BYOK ownership and model
   // availability are checked by getModelTierRuntime; account bans remain in auth.
   if (tier === 'custom') return
@@ -761,10 +767,13 @@ export async function assertCreditAccess(userId: string, tier: CreditModelTier =
     if (tier === 'speed' && configuredModels === 0) return
     throw new DataAccessError(409, 'MODEL_TIER_UNAVAILABLE', '该模型档位尚未开放。')
   }
-  // 0 倍率档位的模型不消耗 Credits：额度耗尽或全被预留时仍须放行，否则免费档在 0 余额下不可用。
-  if (effectiveModelMultiplier(model) === 0) return
   const now = new Date()
   const formal = isFormalMembership(setting.formalMembershipAt, now)
+  const plan = formal ? activePlan(account, now) : 'free'
+  if (!admittedPrice) assertModelPlanAccess(model.metadata, plan)
+  // A frozen zero price remains usable even when the account has no balance.
+  const multiplier = admittedPrice ? operationModelMultiplier(admittedPrice, model.multiplierBps) : effectiveModelMultiplier(model, now.getTime(), plan)
+  if (multiplier === 0) return
   const window = formal ? await readMembershipWindow(prisma, account, now) : null
   const planRemaining = formal ? unreservedMembershipPlanRemaining(account, now, window)
     : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)
@@ -828,7 +837,7 @@ export async function resolveAuxiliaryModelSelection(userId: string) {
   return { runtime, selection: { tier: runtime.tier, customModelId: custom?.id ?? null, reasoningEffort: runtime.reasoningEffort } }
 }
 
-export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userId?: string, customModelId?: string | null, requestedReasoningEffort?: ModelReasoningEffort, retained?: RetainedModelContext, requireSelectable = false): Promise<{
+export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userId?: string, customModelId?: string | null, requestedReasoningEffort?: ModelReasoningEffort, retained?: RetainedModelContext, requireSelectable = false, admittedPrice?: TokenPrice): Promise<{
   modelConfigId?: string
   modelConfigRevision?: number
   customModelRevision?: number
@@ -845,6 +854,7 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
   toolCallingProtocol?: ToolCallingProtocol
   toolsUnsupported?: true
   tokenPrice?: TokenPrice
+  admittedTaskPrice?: TokenPrice
   freePromotion?: import('../../shared/model-promotion.js').ModelPromotion | null
   multiplierBps: number
   provider: string
@@ -913,8 +923,11 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
   const reasoningEffort = requestedReasoningEffort ?? capabilities.defaultReasoningEffort
   if (!capabilities.reasoningEfforts.includes(reasoningEffort)) throw new DataAccessError(400, 'REASONING_EFFORT_UNSUPPORTED', '该模型不支持所选推理强度。')
   const admittedAt = Date.now()
-  const multiplierBps = effectiveModelMultiplier(config, admittedAt)
-  const tokenPrice = await (await import('./billing/resolve-token-price.js')).resolveTokenPrice(tier, multiplierBps, { model: config, now: admittedAt })
+  if (admittedPrice && admittedPrice.modelTier !== tier) throw new DataAccessError(409, 'RUNTIME_PRICE_INVALID', '冻结价目与模型档位不一致。')
+  const plan = admittedPrice ? 'free' : await readCurrentModelPlan(config.metadata, userId, admittedAt)
+  if (!admittedPrice) assertModelPlanAccess(config.metadata, plan)
+  const multiplierBps = admittedPrice ? operationModelMultiplier(admittedPrice, config.multiplierBps) : effectiveModelMultiplier(config, admittedAt, plan)
+  const tokenPrice = admittedPrice ?? await (await import('./billing/resolve-token-price.js')).resolveTokenPrice(tier, multiplierBps, { model: config, now: admittedAt, plan })
   return {
     tier,
     ...(config.id ? { modelConfigId: config.id, modelConfigRevision: config.revision } : {}),
@@ -922,6 +935,7 @@ export async function getModelTierRuntime(tier: CreditModelTier = 'speed', userI
     freePromotion: readModelPromotion(config.metadata),
     ...(readWeightedRoutes(config.metadata)?.candidates.length ? { weightedRoutes: readWeightedRoutes(config.metadata) } : {}),
     tokenPrice,
+    ...(admittedPrice ? { admittedTaskPrice: admittedPrice } : {}),
     provider: config.provider,
     modelName: config.modelName === 'unconfigured' ? null : config.modelName,
     baseUrl: config.baseUrl,

@@ -830,7 +830,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
       const previous = [...plain].reverse().find(item => item.role === 'assistant')
       if (!previous?.group.some(message => typeof message.content === 'string' && cover.test(message.content))) return null
     }
-    return resolveCoverImageRuntime().then(runtime => runtime.price?.amountMilli ?? 6000, () => null)
+    return resolveCoverImageRuntime(undefined, input.userId).then(runtime => runtime.price?.amountMilli ?? 6000, () => null)
   }
   const [ruleBundleSplit, memoryDigest, planDigest, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
     buildNovelRuleBundle(input.novelId, currentMemories, memoryScope),

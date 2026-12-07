@@ -458,6 +458,7 @@ export type AdminModelManagementPayload = {
     imageQuality?: import('./image-model.js').ImageQualityConfig
     perCallCredits?: number
     activities?: import('../model-activity.js').ModelActivities | null
+    allowedPlans?: import('../membership.js').PlanId[] | null
     activityStatus?: import('./credits.js').CreditModelOption['activity']
     baseMultiplier?: number
     publicDescription?: string
