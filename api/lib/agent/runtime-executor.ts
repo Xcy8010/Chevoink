@@ -28,7 +28,7 @@ import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQue
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
 import { advanceRejectedModelRoute, resolveDurablePhysicalRoute, ROUTES_EXHAUSTED_MESSAGE } from './runtime-model-failover.js'
-import { isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
+import { hasIndependentObservation, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
 import { callDurableContextSummary } from './runtime-semantic-call.js'
 import { advanceDurableContinuation, advanceDurableCompletionObligations, advanceDurableToolStagnation } from './runtime-continuation.js'
@@ -404,7 +404,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     }
     const nextRoute = await advanceRejectedModelRoute(tx, lease, state, operation)
     if (nextRoute) return nextRoute
-    if (!operation.parentOperationId && operation.action === 'workspaceAgent' && operation.status === 'unknown') {
+    if (!lease.parent && hasIndependentObservation(state.root) && !operation.parentOperationId
+      && operation.action === 'workspaceAgent' && operation.status === 'unknown') {
       return { interruptedProvider: state.frame }
     }
     // A confirmed rejection is actionable, while a dispatched attempt whose
@@ -605,7 +606,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     }
     if (!(error instanceof DataAccessError) || error.code !== STALE_PERSONALIZATION_REQUEST) {
       const interrupted = await withRunLease(lease, async tx => {
-        const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+        const { root, frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+        if (lease.parent || !hasIndependentObservation(root)) return null
         const unknown = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId ?? '',
           taskRootId: lease.taskRootId, operationKey, action: 'workspaceAgent', kind: 'provider', status: 'unknown' }, select: { id: true } })
         return unknown ? frame : null

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
 import { encryptSecret } from '../../api/lib/secret-box.js'
 import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
-import { advanceDeviceExecution, runDurableExecution } from '../../api/lib/agent/runtime-executor.js'
+import { advanceDeviceExecution, runDurableExecution, runReviewedDurableExecution } from '../../api/lib/agent/runtime-executor.js'
 import { initializeExecutionState, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
 import { acquireDeviceRunLease } from '../../api/lib/agent/runtime-lease.js'
@@ -24,6 +24,8 @@ describe.runIf(available)('Light Agent routing with persisted provider receipts'
     { placement: 'device', rejection: 404, exhausted: false },
     { placement: 'cloud', rejection: 429, exhausted: true },
     { placement: 'device', rejection: 403, exhausted: true },
+    { placement: 'cloud', rejection: null, exhausted: false },
+    { placement: 'device', rejection: null, exhausted: false },
   ] as const)('$placement handles $rejection (all routes reject: $exhausted)', async ({ placement, rejection, exhausted }) => {
     const physical = placement === 'device' && !exhausted
     const physicalId = randomUUID()
@@ -66,8 +68,11 @@ describe.runIf(available)('Light Agent routing with persisted provider receipts'
           snapshot: { version: 1, turn: 0, phase: 'idle', nextOperationSequence: 0, checkpointIndex: 0,
             pendingOperationId: null, messages, successfulToolSignatures: [] },
         })
+        const connectionLost = rejection === null
+        const shouldPause = exhausted || connectionLost
         let backupUnavailable: boolean = exhausted
         const fetcher = vi.fn(async (_url: string, request: RequestInit) => {
+          if (rejection === null) throw new Error('synthetic interrupted provider request')
           const body = JSON.parse(String(request.body))
           if (body.model === first.model || backupUnavailable) return Response.json({ error: { message: 'synthetic provider rejection' } }, { status: rejection })
           const chunk = { choices: [{ delta: { content: '这是章节的名字。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 700, completion_tokens: 500 } }
@@ -80,11 +85,20 @@ describe.runIf(available)('Light Agent routing with persisted provider receipts'
           for (let effect = 0; effect < 12 && progress === 'progress'; effect++) {
             const cursor = await readDeviceEffectCursor(lease)
             progress = await advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)
-            if (!exhausted && fetcher.mock.calls.length === 2) break
+            if (!shouldPause && fetcher.mock.calls.length === 2) break
           }
-          expect(progress).toBe(exhausted ? 'stopped' : 'progress')
+          expect(progress).toBe(shouldPause ? 'stopped' : 'progress')
         } else {
-          expect(await runDurableExecution(lease, signal)).toMatchObject({ kind: exhausted ? 'needs_attention' : 'completion_review' })
+          const result = connectionLost ? await runReviewedDurableExecution(lease, signal) : await runDurableExecution(lease, signal)
+          expect(result).toMatchObject({ kind: shouldPause ? 'needs_attention' : 'completion_review' })
+        }
+        if (connectionLost) {
+          expect(fetcher).toHaveBeenCalledOnce()
+          expect(await prisma.agentProviderAttempt.findFirst({ where: { runId: f.runId } })).toMatchObject({ status: 'unknown' })
+          expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'paused' })
+          expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: f.runId, type: 'run.paused' } }))
+            .toMatchObject({ payload: { reason: 'connection_lost' } })
+          return
         }
         const calls = fetcher.mock.calls.map(([url, request]) => ({ url, request: JSON.parse(String(request.body)) }))
         expect(calls.map(call => call.request.model)).toEqual([first.model, backup.model])
