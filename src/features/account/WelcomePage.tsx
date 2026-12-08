@@ -5,6 +5,7 @@ import { useLocation } from 'react-router-dom'
 import AccountLayout from './AccountLayout'
 import WelcomeInkFilm from './WelcomeInkFilm'
 import inkSky from './welcome-assets/ink-sky.mp4'
+import mobileInkSky from './welcome-assets/ink-sky-mobile.webp'
 import blueInk from './welcome-assets/blue-ink.webp'
 import androidLauncher from './welcome-assets/android-launcher.png'
 import studioOpening from './welcome-assets/studio-new-task.png'
@@ -36,7 +37,7 @@ export default function WelcomePage() {
   }, [])
   return <AccountLayout welcomeRef={page} withSidebar={false}>
     <section className="welcome-opening" aria-labelledby="welcome-title">
-      <div className="welcome-landscape" aria-hidden="true"><WelcomeInkFilm src={inkSky} poster={blueInk} /></div>
+      <div className="welcome-landscape" aria-hidden="true"><WelcomeInkFilm src={inkSky} poster={blueInk} mobileSrc={mobileInkSky} /></div>
       <div className="welcome-intro">
         <div className="welcome-mark"><img src={androidLauncher} alt="启创墨域 App 图标" width="192" height="192" /></div>
         <h1 id="welcome-title">一念启创，落墨成域</h1>

@@ -176,16 +176,44 @@ export async function pauseDurableTask(userId: string, runId: string) {
 
 /** Internal executor handoff, after heartbeat cleanup. A stale worker cannot
  * pause a replacement owner or a newer saved execution frame. */
-export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' = 'model_stalled') {
+type AttentionPauseReason = 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' | 'provider_routes_exhausted'
+
+export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: AttentionPauseReason = 'model_stalled') {
   const lease = { ...token }
   return pauseTask(lease.userId, lease.runId, { lease, ...cursor, reason })
 }
 
-async function pauseTask(userId: string, runId: string, attention?: { lease: RunLeaseToken; expectedRevision: number; expectedHash: string; reason: 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' }) {
+type PauseAttention = { lease: RunLeaseToken; expectedRevision: number; expectedHash: string; reason: AttentionPauseReason }
+
+/** Converge lost device executions without acquiring their lease or replaying a paid request. */
+export async function pauseExpiredDeviceProviderRun(userId: string, runId: string) {
+  return pauseTask(userId, runId, undefined, true)
+}
+
+type PauseResult = { stopped: true; runIds: string[] }
+function pauseTask(userId: string, runId: string, attention?: PauseAttention): Promise<PauseResult>
+function pauseTask(userId: string, runId: string, attention: undefined, expiredDevice: true): Promise<PauseResult | null>
+async function pauseTask(userId: string, runId: string, attention?: PauseAttention, expiredDevice = false) {
   const eventId = randomUUID()
   const contentionScope = attention ? await readParentContentionScope(userId, runId, true) : undefined
   return runtimeTransaction(async tx => {
     const { run, root } = await lockRunRoot(tx, userId, runId)
+    let source = attention ? { sourceRevision: attention.expectedRevision, sourceHash: attention.expectedHash } : undefined
+    if (expiredDevice) {
+      if (root.executionLocation !== 'device' || root.placementProtocolVersion !== 1 || root.status !== 'active' || run.status !== 'running'
+        || await tx.agentGoalExecution.findUnique({ where: { runId }, select: { runId: true } })
+        || await tx.agentChildExecutionGrant.findUnique({ where: { childRunId: runId }, select: { childRunId: true } })) return null
+      const now = await databaseNow(tx)
+      const held = await tx.agentRunLease.findUnique({ where: { runId } })
+      if (!held?.enabled || !held.ownerId?.startsWith('device:') || !held.expiresAt || held.expiresAt > now
+        || await tx.agentRunLease.findFirst({
+          where: { run: { taskRootId: root.id }, enabled: true, expiresAt: { gt: now } }, select: { runId: true },
+        })) return null
+      const { frame } = await readExecutionStateInTransaction(tx, root.id)
+      if (frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId
+        || !await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId, taskRootId: root.id, kind: 'provider', status: 'unknown' }, select: { id: true } })) return null
+      source = { sourceRevision: frame.revision, sourceHash: frame.snapshotHash }
+    }
     if (root.status === 'paused') {
       const pausedRuns = await tx.agentRun.findMany({ where: { taskRootId: root.id, status: 'paused' }, select: { id: true } })
       return { stopped: true as const, runIds: pausedRuns.map(row => row.id) }
@@ -211,12 +239,14 @@ async function pauseTask(userId: string, runId: string, attention?: { lease: Run
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id }, enabled: true, epoch: { lt: maxEpoch } }, data: { epoch: { increment: 1 } } })
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } }, data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
-    await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage: attention
-      ? attention.reason === 'model_stalled' ? MODEL_STALLED_MESSAGE
-        : attention.reason.startsWith('review_') ? pauseExplanation(attention.reason) : attention.reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
-      : '任务已由用户暂停，原始状态与已提交内容保留。' } })
+    const reason = expiredDevice ? 'connection_lost' : attention?.reason ?? 'user_stop'
+    const errorMessage = reason === 'model_stalled' ? MODEL_STALLED_MESSAGE
+      : reason.startsWith('review_') || reason === 'provider_routes_exhausted' ? pauseExplanation(reason) : reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE
+        : reason === 'user_stop' ? '任务已由用户暂停，原始状态与已提交内容保留。'
+          : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
+    await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage } })
     await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId,
-      eventKey: `pause:${eventId}`, type: 'run.paused', payload: attention ? { reason: attention.reason, runIds, sourceRevision: attention.expectedRevision, sourceHash: attention.expectedHash } : { reason: 'user_stop', runIds } } })
+      eventKey: `pause:${eventId}`, type: 'run.paused', payload: { reason, runIds, ...source } } })
     if (expiry) {
       const commitTime = await databaseNow(tx)
       if (expiry <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '暂停提交前原执行所有权已过期。')

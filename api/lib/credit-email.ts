@@ -4,7 +4,7 @@ import { parseHTML } from 'linkedom'
 import { z } from 'zod'
 import { env } from '../config/env.js'
 import { ADMIN_CUSTOM_EMAIL_PURPOSE, type AdminEmailMode } from '../../shared/contracts/admin-email.js'
-import { creditMailTemplates } from '../../shared/contracts/credit-email.js'
+import { adminCreditEmailReasons, creditMailTemplates } from '../../shared/contracts/credit-email.js'
 import type { PlanId } from '../../shared/membership.js'
 import { candidateSuppressions, emailCandidateSelect, excludeCandidate, normalizedEmail } from './admin-email-audience.js'
 import type { AdminEmailDelivery } from './admin-email-provider.js'
@@ -35,22 +35,27 @@ function creditEmailMode(): AdminEmailMode | null {
   return env.adminEmailMockEnabled ? 'mock' : env.adminEmailTencentEnabled ? 'tencent' : null
 }
 
-export function creditResetNotice(plan: PlanId, mode: 'regular' | 'limited' | 'restart', endsAt?: Date): CreditNotice {
+export function creditMailReason(kind: keyof typeof adminCreditEmailReasons, reason?: string) {
+  const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+  return (reason || adminCreditEmailReasons[kind]).replace(/[&<>"']/g, char => entities[char])
+}
+
+export function creditResetNotice(plan: PlanId, mode: 'regular' | 'limited' | 'restart', endsAt?: Date, reason?: string): CreditNotice {
   return { kind: 'reset', values: {
     plan: membershipLabel(plan),
     reset_mode: { regular: '普通重置', limited: '限量重置', restart: '重启周期' }[mode],
     cycle_description: mode === 'limited' ? '下次实际使用套餐额度时开始新的七天周期。'
       : endsAt ? (mode === 'restart' ? '新周期重置时间：' : '原重置时间：') + resetTime.format(endsAt) + '（北京时间）。'
         : '原重置规则保持不变。',
-    reason: '管理员恢复了您的套餐额度。',
+    reason: creditMailReason('reset', reason),
   } }
 }
 
-export async function queueBonusCreditEmail(tx: Prisma.TransactionClient, userId: string, reference: string, delta: number, balance: number) {
+export async function queueBonusCreditEmail(tx: Prisma.TransactionClient, userId: string, reference: string, delta: number, balance: number, reason?: string) {
   await queueCreditEmail(tx, userId, reference, { kind: 'bonus', values: {
     adjustment_amount: (delta > 0 ? '+' : '') + creditAmount(delta),
     bonus_balance: creditAmount(balance),
-    reason: '管理员调整了您的奖励额度。',
+    reason: creditMailReason('bonus', reason),
   } })
 }
 

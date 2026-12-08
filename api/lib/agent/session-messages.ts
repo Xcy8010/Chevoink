@@ -141,6 +141,7 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
     if (event.type === 'run.paused') {
       if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
       const message = pauseExplanation(String(body.reason))
+      if (message && body.reason === 'provider_routes_exhausted') return { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message, at }
       if (message) pause = { code: String(body.reason), message, at }
     } else if (typeof body.code === 'string' && typeof body.message === 'string' && (body.recoverable !== true || body.code === 'run_paused')) {
       return { code: body.code, message: projectAgentToolSummary(body.message, 'failed'), at }
@@ -157,12 +158,12 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
 async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
   const local = getActiveRunIdBySession(sessionId)
   if (local) {
-    const localRun = await prisma.agentRun.findUnique({ where: { id: local }, select: {
+    const localRun = await prisma.agentRun.findUnique({ where: { id: local, sessionId }, select: {
       goalExecution: { select: { goalId: true } }, taskRoot: { select: { executionLocation: true, placementProtocolVersion: true } },
     } })
-    return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local),
-      ...(hasIndependentObservation(localRun?.taskRoot) ? { observerIndependent: true as const } : {}),
-      runGoalId: localRun?.goalExecution?.goalId ?? null, resumeRunId: null }
+    if (localRun) return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local),
+      ...(hasIndependentObservation(localRun.taskRoot) ? { observerIndependent: true as const } : {}),
+      runGoalId: localRun.goalExecution?.goalId ?? null, resumeRunId: null }
   }
   const run = await prisma.agentRun.findFirst({
     where: { sessionId, ...MAIN_RUN_FILTER },

@@ -9,6 +9,8 @@ import { normalizeToolInput } from './input-validation.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 import { getStoryCharterBundle } from '../story-compiler.js'
 import { applyCoverSelection, prepareCoverSelection } from './cover-application.js'
+import { originalPrompt } from '../original-request.js'
+import { isExplicitNovelMetadataRequest } from '../task-spec.js'
 
 export const METADATA_ACTIONS = ['task_scope_bind', 'novel_create', 'novel_publish', 'novel_archive', 'cover_apply', 'session_rename', 'novel_rename', 'novel_update_meta', 'cover_prompt_set', 'story_charter_save', 'reader_promise_save', 'reader_promise_update'] as const
 export const storyCharterHash = (value: unknown) => runtimeJson(JSON.parse(JSON.stringify(value))).hash
@@ -39,13 +41,19 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
       ctx.signal.throwIfAborted()
       return runtimeJson({ toolResult: result }).value
     }
+    const directMetadataWrite = tool.name === 'novel_update_meta' && isExplicitNovelMetadataRequest(originalPrompt(root.requestSnapshot) ?? '')
+    if (directMetadataWrite) {
+      // A set-fields command already identifies its target. Read the actual row
+      // in this transaction instead of requiring a redundant model read turn.
+      await tx.$queryRaw`SELECT id FROM novels WHERE id = ${ctx.novelId} AND author_id = ${ctx.userId} FOR UPDATE`
+    }
     const target = await tx.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId } })
     const charterWrite = ['story_charter_save', 'reader_promise_save', 'reader_promise_update'].includes(tool.name)
     const kind = charterWrite ? 'charter' as const : 'novel' as const
     const baseline = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind, id: ctx.novelId })
     const currentHash = charterWrite ? storyCharterHash(await getStoryCharterBundle(ctx.userId, ctx.novelId, tx, true))
       : target ? novelMetadataHash(target) : null
-    if (!target || (baseline?.kind !== 'novel' && baseline?.kind !== 'charter') || baseline.kind !== kind || baseline.hash !== currentHash) {
+    if (!target || (baseline ? baseline.kind !== kind || baseline.hash !== currentHash : !directMetadataWrite)) {
       return runtimeError('METADATA_BASELINE_REQUIRED', charterWrite ? '创作宪章已变化或尚未读取，请先读取当前宪章再保存。' : '作品设置已变化或尚未读取，请先读取最新作品上下文再修改。')
     }
     const result = await tool.execute({ ...ctx, durableMetadata: undefined, transaction: tx }, effective)

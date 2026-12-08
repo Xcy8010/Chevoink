@@ -423,12 +423,23 @@ export async function mergeChaptersData(
 
 /** Revision vector, not a content read: prevents applying a saved structural
  * decision to a layout changed after the observation. */
-export async function getStructureRevisionHash(tx: Prisma.TransactionClient, novelId: string): Promise<string> {
+export async function getStructureRevisionHash(tx: Prisma.TransactionClient, novelId: string, savedHash?: string): Promise<string> {
   const volumes = await tx.volume.findMany({ where: { novelId, ...activeVolumeWhere }, orderBy: { id: 'asc' },
     select: { id: true, revision: true, orderIndex: true } })
   const chapters = await tx.chapter.findMany({ where: activeChapterScope(novelId), orderBy: { id: 'asc' },
-    select: { id: true, revision: true, volumeId: true, orderIndex: true, orderInVolume: true } })
-  return createHash('sha256').update(JSON.stringify({ volumes, chapters })).digest('hex')
+    select: { id: true, title: true, revision: true, volumeId: true, orderIndex: true, orderInVolume: true } })
+  const hash = createHash('sha256').update(JSON.stringify({ version: 2, volumes,
+    chapters: chapters.map(({ id, title, volumeId, orderIndex, orderInVolume }) => ({ id, title, volumeId, orderIndex, orderInVolume })),
+  })).digest('hex')
+  if (savedHash && savedHash !== hash) {
+    // Older receipts also captured prose revisions. Honor their existing fence
+    // while new structure observations can survive body-only edits.
+    const legacy = createHash('sha256').update(JSON.stringify({ volumes,
+      chapters: chapters.map(({ id, revision, volumeId, orderIndex, orderInVolume }) => ({ id, revision, volumeId, orderIndex, orderInVolume })),
+    })).digest('hex')
+    if (legacy === savedHash) return legacy
+  }
+  return hash
 }
 
 export async function getStructureReportData(userId: string, novelId: string, transaction: Prisma.TransactionClient = prisma): Promise<StructureReport> {

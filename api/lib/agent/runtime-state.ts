@@ -33,7 +33,7 @@ const message = z.discriminatedUnion('role', [
 /** Server configuration only; credentials are resolved separately and never serialized here. */
 const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['plan', 'build', 'review']), agentType: z.string().min(1),
   creativeFreedom: z.enum(['stable', 'balanced', 'bold']), qualityMode: z.enum(['balanced', 'premium']),
-  model: z.object({ modelConfigId: id.optional(), modelConfigRevision: z.number().int().positive().optional(), tokenPrice: tokenPriceSchema.optional(), weightedRoute: weightedRouteSelectionSchema.optional(), tier: z.string().min(1), provider: z.string().min(1), modelName: z.string().nullable(), customModelId: id.nullable(),
+  model: z.object({ modelConfigId: id.optional(), modelConfigRevision: z.number().int().positive().optional(), tokenPrice: tokenPriceSchema.optional(), weightedRoute: weightedRouteSelectionSchema.optional(), physicalRouteId: id.optional(), tier: z.string().min(1), provider: z.string().min(1), modelName: z.string().nullable(), customModelId: id.nullable(),
     customModelRevision: z.number().int().positive().optional(),
     reasoningEffort: z.string().min(1), routeRevision: z.string().regex(/^[a-f0-9]{64}$/),
     toolCallingProtocol: z.enum(['chat', 'responses']).optional(),

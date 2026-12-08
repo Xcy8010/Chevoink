@@ -24,7 +24,7 @@ it('authenticates and requires superadmin before parsing or consuming captcha', 
   expect(mocks.captcha).not.toHaveBeenCalled(); expect(mocks.adjust).not.toHaveBeenCalled()
 })
 it('rejects malformed amount, missing identity, unexpected properties and confirmation before mutation', async () => {
-  for (const patch of [{ amountMilli: -1 }, { amountMilli: 1.1 }, { requestKey: '' }, { reason: '' }, { confirmation: 'RESET_USER' }, { extra: 'bad' }]) expect((await request(app).post('/api/admin/credits/users/user/adjust-bonus').send({ ...payload(), ...patch })).status).toBe(400)
+  for (const patch of [{ amountMilli: -1 }, { amountMilli: 1.1 }, { requestKey: '' }, { reason: '字'.repeat(501) }, { confirmation: 'RESET_USER' }, { extra: 'bad' }]) expect((await request(app).post('/api/admin/credits/users/user/adjust-bonus').send({ ...payload(), ...patch })).status).toBe(400)
   expect(mocks.adjust).not.toHaveBeenCalled()
 })
 it('verifies captcha then forwards validated reward adjustment without separate audit side effects', async () => {
@@ -57,13 +57,13 @@ it('requires a super admin, an exact plan snapshot, confirmation and captcha bef
   expect(mocks.changePlan).toHaveBeenCalledExactlyOnceWith('admin', 'sample-user', { ...body, reason: '核实后调整' }, expect.anything())
 })
 
-it('requires a reason, exact confirmation and captcha for new admin reset and grant batches', async () => {
+it('limits the optional reason and requires exact confirmation and captcha for new admin reset and grant batches', async () => {
   const base = '/api/admin/credits/batches', id = randomUUID()
   const selection = { kind: 'filtered', plan: 'plus', search: ' synthetic ', excludedUserIds: [] }
   const reset = { kind: 'reset', mode: 'restart', reason: '  已核对周期  ' }
   mocks.auth.mockResolvedValueOnce({ id: 'admin', isSuperAdmin: false })
   expect((await request(app).post(base).send({ selection, action: reset })).status).toBe(403)
-  expect((await request(app).post(base).send({ selection, action: { ...reset, reason: '' } })).status).toBe(400)
+  expect((await request(app).post(base).send({ selection, action: { ...reset, reason: '字'.repeat(501) } })).status).toBe(400)
   const grant = { kind: 'grant', quantity: 0, expiresAt: '2099-01-01T00:00:00.000Z', reason: '待核实' }
   expect((await request(app).post(base).send({ selection, action: grant })).status).toBe(400)
   expect(mocks.batchPreview).not.toHaveBeenCalled()

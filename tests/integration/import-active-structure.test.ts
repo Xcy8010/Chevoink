@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
 import { activeChapterScope, recalculateNovelStats, updateActiveChapter, updateActiveVolume } from '../../api/lib/data/internal.js'
@@ -48,10 +48,18 @@ describe.skipIf(!dbAvailable)('import archive active structure (isolated DB)', (
 
         await normalizeNovelStructure(tx, novel.id)
         const beforeHash = await getStructureRevisionHash(tx, novel.id)
+        const legacyVolumes = await tx.volume.findMany({ where: { novelId: novel.id, archivedAt: null }, orderBy: { id: 'asc' },
+          select: { id: true, revision: true, orderIndex: true } })
+        const legacyChapters = await tx.chapter.findMany({ where: activeChapterScope(novel.id), orderBy: { id: 'asc' },
+          select: { id: true, revision: true, volumeId: true, orderIndex: true, orderInVolume: true } })
+        const legacyHash = createHash('sha256').update(JSON.stringify({ volumes: legacyVolumes, chapters: legacyChapters })).digest('hex')
+        expect(beforeHash).not.toBe(legacyHash)
+        expect(await getStructureRevisionHash(tx, novel.id, legacyHash)).toBe(legacyHash)
         const split = await splitChapterData(user.id, novel.id, current.id, { splitOffset: 2, newChapterTitle: 'Second half' }, tx)
         expect(split?.first.content).toBe('AB')
         expect(split?.second.content).toBe('CD')
         expect(await getStructureRevisionHash(tx, novel.id)).not.toBe(beforeHash)
+        expect(await getStructureRevisionHash(tx, novel.id, legacyHash)).not.toBe(legacyHash)
         const merged = await mergeChaptersData(user.id, novel.id, current.id, { sourceChapterId: split!.second.id, separator: '' }, tx)
         expect(merged?.content).toBe('ABCD')
         await moveChapterData(user.id, novel.id, current.id, { targetVolumeId: nextVolume.id, position: 1 }, tx)

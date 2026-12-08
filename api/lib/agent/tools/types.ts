@@ -106,6 +106,8 @@ export type ToolContext = {
   durableTask?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
   durableConfiguration?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
   durableMemory?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
+  // Already-fenced memory write evidence, supplied only by the durable adapter.
+  durableMemoryEvidence?: { observedSourceRevision?: number; recoverSectionTarget: boolean }
   durableMetadata?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
   durableChangeSet?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
   durableCompiler?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor;
@@ -132,7 +134,7 @@ export type ToolContext = {
   modelAssignments?: import('../../../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments
   applyModelAssignments?: (value: import('../../../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments) => void
   /** Durable admission's frozen model identity for auxiliary adapters. */
-  modelSelection?: { tokenPrice?: import('../../billing/token-price.js').TokenPrice; modelConfigId?: string; modelConfigRevision?: number; weightedRoute?: import('../../../../shared/contracts/model-weighted-routes.js').WeightedRouteSelection; tier: CreditModelTier; customModelId: string | null; reasoningEffort: ModelReasoningEffort;
+  modelSelection?: { tokenPrice?: import('../../billing/token-price.js').TokenPrice; modelConfigId?: string; modelConfigRevision?: number; physicalRouteId?: string; weightedRoute?: import('../../../../shared/contracts/model-weighted-routes.js').WeightedRouteSelection; tier: CreditModelTier; customModelId: string | null; reasoningEffort: ModelReasoningEffort;
     provider: string; modelName: string | null; routeRevision: string }
   /** 工具内部可发进度事件（进入统一事件总线） */
   emit: (event: AgentStreamEventBody) => void

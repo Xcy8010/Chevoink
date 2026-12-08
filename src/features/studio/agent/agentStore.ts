@@ -658,7 +658,9 @@ const SESSION_MESSAGES_CACHE_LIMIT = 12
 const sessionMessagesCache = new Map<string, { messages: AgentUIMessage[]; todos: AgentTodoItem[] }>()
 
 function writeSessionMessagesCache(sessionId: string | null, messages: AgentUIMessage[], todos: AgentTodoItem[]) {
-  if (!sessionId || messages.length === 0) {
+  if (!sessionId) return
+  if (messages.length === 0) {
+    sessionMessagesCache.delete(sessionId)
     return
   }
   // 重新插入以维持访问顺序，超出上限时淘汰最久未用的会话
@@ -671,6 +673,26 @@ function writeSessionMessagesCache(sessionId: string | null, messages: AgentUIMe
     }
     sessionMessagesCache.delete(oldest)
   }
+}
+
+export function discardAgentSessionHistory(sessionId: string) {
+  const store = useAgentStore.getState()
+  if (store.loadedSessionId === sessionId || store.activeSessionId === sessionId) store.resetRun()
+  store.endSessionHydration(sessionId)
+  sessionMessagesCache.delete(sessionId)
+}
+
+export function discardAgentRunHistory(sessionId: string, runId: string) {
+  const store = useAgentStore.getState()
+  if (store.loadedSessionId !== sessionId || isRunActive(store.phase)) return
+  const messages = store.messages.filter(message => (message.runTiming?.sourceRunId ?? message.runId) !== runId)
+  if (store.runId === runId || store.resumeableRunId === runId) {
+    store.restoreMessages(messages, sessionId)
+    return
+  }
+  const { workspaceActivities, planFolderWriteReceipts } = deriveSessionStateFromMessages(messages)
+  writeSessionMessagesCache(sessionId, messages, store.todos)
+  useAgentStore.setState({ messages, workspaceActivities, planFolderWriteReceipts })
 }
 
 export function readSessionMessagesCache(sessionId: string): AgentUIMessage[] | null {
@@ -1778,7 +1800,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && !state.errorCode ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted')
+              ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},
             motionAfterSeq: null,

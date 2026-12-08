@@ -3,46 +3,64 @@ import { isMobileClientPlatform } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { useShellStore } from '@/store/useShellStore'
 
-export default function WelcomeInkFilm({ src, poster }: { src: string; poster: string }) {
+type Playback = 'poster' | 'image' | 'video'
+
+export default function WelcomeInkFilm({ src, poster, mobileSrc }: { src: string; poster: string; mobileSrc: string }) {
+  const layer = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   const reduced = useShellStore(state => state.studioAppearance.reducedMotion)
-  const [desktopPlayback, setDesktopPlayback] = useState(false)
+  const [playback, setPlayback] = useState<Playback>('poster')
+  const [visible, setVisible] = useState(false)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    // The section already paints its poster. Omitting the video on phones
-    // also prevents browser shells from picking up its URL as playable media.
-    if (isMobileClientPlatform() || isNativeApp() || typeof window.matchMedia !== 'function'
-      || typeof IntersectionObserver === 'undefined' || !('playsInline' in HTMLVideoElement.prototype)) return
-    const media = window.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)')
-    const sync = () => setDesktopPlayback(media.matches)
-    sync()
-    if (typeof media.addEventListener === 'function') {
-      media.addEventListener('change', sync)
-      return () => media.removeEventListener('change', sync)
+    if (typeof window.matchMedia !== 'function' || typeof IntersectionObserver === 'undefined') return
+    const motion = window.matchMedia('(prefers-reduced-motion: no-preference)')
+    const pointer = window.matchMedia('(hover: hover) and (pointer: fine)')
+    const mobile = isMobileClientPlatform() || isNativeApp()
+    // Use an image on touch/mobile browsers so a native video player cannot cover the page.
+    const sync = () => setPlayback(!motion.matches ? 'poster'
+      : mobile || !pointer.matches ? 'image'
+      : 'playsInline' in HTMLVideoElement.prototype ? 'video' : 'poster')
+    const queries = [motion, pointer]
+    for (const query of queries) {
+      if (typeof query.addEventListener === 'function') query.addEventListener('change', sync)
+      else query.addListener(sync)
     }
-    media.addListener(sync)
-    return () => media.removeListener(sync)
+    sync()
+    return () => {
+      for (const query of queries) {
+        if (typeof query.removeEventListener === 'function') query.removeEventListener('change', sync)
+        else query.removeListener(sync)
+      }
+    }
   }, [])
 
-  const showFilm = desktopPlayback && !reduced && !failed
+  const enabled = !reduced && !failed && playback !== 'poster'
+  useEffect(() => {
+    if (!enabled || !layer.current) return
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry?.isIntersecting ?? false))
+    observer.observe(layer.current)
+    return () => observer.disconnect()
+  }, [enabled])
+
   useEffect(() => {
     const player = video.current
-    if (!showFilm || !player) return
+    if (!enabled || !visible || !player) return
     player.defaultMuted = true
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) void player.play().catch(() => { /* The poster remains visible. */ })
-      else player.pause()
-    })
-    observer.observe(player)
+    let active = true
+    void player.play().catch(() => { if (active) setFailed(true) })
     return () => {
-      observer.disconnect()
+      active = false
       player.pause()
     }
-  }, [showFilm, src])
+  }, [enabled, visible, playback, src])
 
-  if (!showFilm) return null
-  return <video ref={video} className="welcome-ink-film" src={src} poster={poster}
-    muted loop playsInline disablePictureInPicture disableRemotePlayback preload="none"
-    onError={() => setFailed(true)} aria-hidden="true" />
+  if (!enabled) return null
+  return <div ref={layer} className="welcome-ink-layer" aria-hidden="true">
+    {playback === 'video'
+      ? <video ref={video} className="welcome-ink-film" src={src} poster={poster}
+          muted loop playsInline disablePictureInPicture disableRemotePlayback preload="none" onError={() => setFailed(true)} />
+      : visible && <img className="welcome-ink-film" src={mobileSrc} alt="" decoding="async" onError={() => setFailed(true)} />}
+  </div>
 }

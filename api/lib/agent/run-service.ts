@@ -1304,6 +1304,35 @@ export async function dispatchPlacedGoalContinuation(userId: string, runId: stri
  * dispatcher must acquire the original lease and revalidate the saved frame.
  * Unknown operations are reconciled/paused by that same executor, never reset. */
 export async function recoverDurableLoopRuns() {
+  const deviceCandidates = await runtimeTransaction(async tx => {
+    const now = await databaseNow(tx)
+    return tx.$queryRaw<Array<{ runId: string; userId: string }>>`
+      SELECT r.id AS "runId", r.user_id AS "userId"
+      FROM agent_run_leases l
+      JOIN agent_runs r ON r.id = l.run_id
+      JOIN agent_task_roots t ON t.id = r.task_root_id
+      JOIN agent_execution_states s ON s.task_root_id = t.id
+      JOIN agent_execution_frames f ON f.task_root_id = s.task_root_id AND f.revision = s.revision
+      JOIN agent_operations o ON o.task_root_id = t.id AND o.id = f.snapshot->>'pendingOperationId'
+      WHERE l.enabled AND l.owner_id LIKE 'device:%' AND l.expires_at <= ${now}
+        AND r.engine = 'loop' AND r.runtime_protocol_version = 1 AND r.status = 'running'
+        AND t.status = 'active' AND t.execution_location = 'device' AND t.placement_protocol_version = 1
+        AND o.kind = 'provider' AND o.status = 'unknown'
+        AND NOT EXISTS (SELECT 1 FROM agent_goal_executions g WHERE g.run_id = r.id)
+        AND NOT EXISTS (SELECT 1 FROM agent_child_execution_grants c WHERE c.child_run_id = r.id)
+      ORDER BY l.updated_at, l.run_id LIMIT 32
+    `
+  })
+  if (deviceCandidates.length) {
+    const { pauseExpiredDeviceProviderRun } = await import('./runtime-lifecycle.js')
+    for (const { runId, userId } of deviceCandidates) {
+      try {
+        if (await pauseExpiredDeviceProviderRun(userId, runId)) await (await import('./runtime-event-projection.js')).publishDurableEvents(userId, runId)
+      } catch (error) {
+        console.error('[agent-loop] 设备中断状态待核对', { runId, code: error instanceof DataAccessError ? error.code : 'RECOVERY_FAILED' })
+      }
+    }
+  }
   const candidates = await runtimeTransaction(async tx => {
     const now = await databaseNow(tx)
     return tx.agentRunLease.findMany({

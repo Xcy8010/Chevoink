@@ -116,6 +116,7 @@ export interface UserSummary {
 }
 
 export interface User extends UserSummary {
+  publicPlan?: PublicPlan
   email: string | null
   phone: string | null
   passwordConfigured: boolean

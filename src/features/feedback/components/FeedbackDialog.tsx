@@ -23,6 +23,8 @@ type FeedbackDialogProps = {
   kind: FeedbackKind
   /** 提交来源标记（如 studio-work / studio-ide / studio-mobile），便于后台定位场景 */
   source?: string
+  initialContent?: string
+  captureOnOpen?: boolean
   onClose: () => void
 }
 
@@ -52,7 +54,7 @@ function createImageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-export default function FeedbackDialog({ open, kind, source, onClose }: FeedbackDialogProps) {
+export default function FeedbackDialog({ open, kind, source, initialContent = '', captureOnOpen = true, onClose }: FeedbackDialogProps) {
   const toast = useToast()
   const copy = KIND_COPY[kind]
   const siteContent = usePublicSiteContent(open)
@@ -79,11 +81,12 @@ export default function FeedbackDialog({ open, kind, source, onClose }: Feedback
     }
 
     let cancelled = false
-    setContent('')
+    setContent(initialContent)
     setContact('')
     updateImages(() => [])
     setDragging(false)
-    setCapturing(true)
+    setCapturing(captureOnOpen)
+    if (!captureOnOpen) return
 
     captureViewportScreenshot()
       .then((dataUrl) => {
@@ -103,7 +106,7 @@ export default function FeedbackDialog({ open, kind, source, onClose }: Feedback
     return () => {
       cancelled = true
     }
-  }, [open, kind, updateImages])
+  }, [open, kind, initialContent, captureOnOpen, updateImages])
 
   useEffect(() => {
     if (!open) {
@@ -215,7 +218,7 @@ export default function FeedbackDialog({ open, kind, source, onClose }: Feedback
             </span>
             <div>
               <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">{copy.title}</h3>
-              <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">已自动截取当前界面，可继续补充图片</p>
+              <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">{captureOnOpen ? '已自动截取当前界面，可继续补充图片' : '可添加图片帮助说明问题'}</p>
             </div>
           </div>
           <button

@@ -9,7 +9,7 @@ import {
 import { adjustAdminBonusCredits, assertAdminCreditMutationActor, type AssertAdminCreditTarget } from './admin-credit-adjustment.js'
 import { adminCreditAccountFilters, adminCreditEffectiveTerm } from './admin-credit-accounts.js'
 import { resetAdminUsersCredits, setAdminUsersSuspended } from './admin-credit-model.js'
-import { queueCreditEmail } from './credit-email.js'
+import { creditMailReason, queueCreditEmail } from './credit-email.js'
 import { grantCreditResetCards } from './credit-reset-cards.js'
 import { isFormalMembership } from './membership-wallet.js'
 import { DataAccessError, prisma } from './prisma.js'
@@ -138,9 +138,9 @@ async function grantCards(adminId: string, userId: string, grantKey: string, act
       await tx.userNotification.create({ data: { userId, title: `你收到了 ${result.grantedCount} 张额度重置卡`,
         body: `想继续创作时，可以在「用量明细」里恢复套餐额度。请在 ${until}前使用。` } })
       await tx.adminAuditLog.create({ data: { id: grantKey, adminId, action: 'credits.grant_reset_cards',
-        targetType: 'user', targetId: userId, detail: { ...result, reason: action.reason }, ip } })
+        targetType: 'user', targetId: userId, detail: { ...result, reason: action.reason ?? null }, ip } })
       await queueCreditEmail(tx, userId, grantKey, { kind: 'grant', values: {
-        count: String(result.grantedCount), reason: '管理员向您的账户发放了套餐额度重置卡。',
+        count: String(result.grantedCount), reason: creditMailReason('grant', action.notifyReason ? action.reason : undefined),
       } })
     })
   } catch (error) {
@@ -165,7 +165,7 @@ async function applyTarget(adminId: string, batchId: string, target: BatchTarget
       // UUID is the existing bonus-adjustment idempotency contract.
       const requestKey = `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`
       await adjustAdminBonusCredits(adminId, target.id, {
-        mode: action.mode, amountMilli: action.amountMilli, reason: action.reason,
+        mode: action.mode, amountMilli: action.amountMilli, reason: action.reason, notifyReason: action.notifyReason,
         expectedBonusBalanceMilli: target.balance, requestKey,
       }, ip, assertTarget)
     } else if (action.kind === 'grant') {
@@ -173,7 +173,7 @@ async function applyTarget(adminId: string, batchId: string, target: BatchTarget
     } else if (action.kind === 'pause') {
       await setAdminUsersSuspended([target.id], action.paused, { id: key, adminId, assertTarget })
     } else {
-      const result = await resetAdminUsersCredits([target.id], adminId, key, action.mode, { formal: progress.formal, assertTarget })
+      const result = await resetAdminUsersCredits([target.id], adminId, key, action.mode, { formal: progress.formal, assertTarget }, action.notifyReason ? action.reason : undefined)
       return result.users === 1
     }
     return true

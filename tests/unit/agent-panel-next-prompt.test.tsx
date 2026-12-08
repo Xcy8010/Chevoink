@@ -7,7 +7,7 @@ import * as clipboard from '../../src/lib/clipboard'
 import { AgentPanel } from '../../src/features/studio/agent/components/AgentPanel'
 import { WorkConversationContext } from '../../src/features/studio/components/work-conversation-context'
 import WorkPerspective from '../../src/features/studio/components/WorkPerspective'
-import { restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
+import { discardAgentSessionHistory, readSessionMessagesCache, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 import type { AgentUIMessage } from '../../shared/contracts/agent-events'
 
 const remote = vi.hoisted(() => ({ changed: undefined as undefined | ((id: string) => void) }))
@@ -939,4 +939,67 @@ it('delays the first-visit skeleton for 120ms and does not transfer it into a fa
   expect(screen.getByText('切换后的快任务')).toBeTruthy()
   expect(screen.queryByText('慢加载内容')).toBeNull()
   expect(loading()).toBeNull()
+})
+
+it('clears a deleted failed round before the replacement history arrives', async () => {
+  const sessionId = 'synthetic-delete-interruption'
+  const runId = 'failed-delete-round'
+  const message = { id: 'failed-delete-author', runId, role: 'user' as const, createdAt: '2026-12-08T00:00:00Z',
+    parts: [{ type: 'text' as const, text: '删除前这条失败的对话' }] }
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  let resolveHistory: ((result: Response) => void) | undefined
+  const fetch = vi.fn<typeof globalThis.fetch>((input, init) => {
+    const path = String(input)
+    if (init?.method === 'DELETE' && path.includes('/messages/' + message.id)) return Promise.resolve(response({ deleted: true, runId }))
+    if (path.includes('/sessions/' + sessionId + '/messages')) return new Promise(resolve => { resolveHistory = resolve })
+    return Promise.resolve(response(null))
+  })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', fetch)
+  useAgentStore.getState().restoreMessages([message], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId, { code: 'AI_PROVIDER_ROUTES_EXHAUSTED',
+    message: '服务拒绝', at: message.createdAt })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  expect(screen.getByText('模型供应商过于繁忙，请稍后重试')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '删除这轮对话' }))
+  fireEvent.click(screen.getByRole('button', { name: '删除', exact: true }))
+  await waitFor(() => expect(resolveHistory).toBeTypeOf('function'))
+  expect(screen.queryByText('模型供应商过于繁忙，请稍后重试')).toBeNull()
+  expect(screen.queryByText('删除前这条失败的对话')).toBeNull()
+  expect(readSessionMessagesCache(sessionId)).toBeNull()
+  await act(async () => {
+    resolveHistory?.(response({ messages: [], activeRunId: null, resumeRunId: null }))
+  })
+  view.unmount()
+  client.clear()
+})
+
+it('ignores a history response that arrives after its task conversation was deleted', async () => {
+  const sessionId = 'synthetic-delete-history-in-flight'
+  const history = { messages: [{ id: 'removed-prompt', runId: 'removed-run', role: 'user',
+    createdAt: '2026-12-08T00:00:00Z', parts: [{ type: 'text', text: '已经删除的内容' }] }], activeRunId: null,
+    resumeRunId: 'removed-run', interruption: { code: 'provider_routes_exhausted', message: '旧的错误', at: '2026-12-08T00:00:01Z' } }
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  let resolveHistory: ((result: Response) => void) | undefined
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', (input: unknown) => String(input).includes('/sessions/' + sessionId + '/messages')
+    ? new Promise(resolve => { resolveHistory = resolve }) : Promise.resolve(response(null)))
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  await waitFor(() => expect(resolveHistory).toBeTypeOf('function'))
+  await act(async () => {
+    discardAgentSessionHistory(sessionId)
+    resolveHistory?.(response(history))
+  })
+  expect(useAgentStore.getState().resumeableRunId).toBeNull()
+  expect(screen.queryByText('模型供应商过于繁忙，请稍后重试')).toBeNull()
+  expect(screen.queryByText('已经删除的内容')).toBeNull()
+  expect(readSessionMessagesCache(sessionId)).toBeNull()
+  view.unmount()
+  client.clear()
 })

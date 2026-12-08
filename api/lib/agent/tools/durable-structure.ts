@@ -40,7 +40,7 @@ export async function executeDurableStructure(ctx: ToolContext, tool: AgentTool,
     if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '结构操作不属于原任务。')
     const observed = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'structure', id: ctx.novelId })
     if (observed?.kind !== 'structure' || observed.hash !== expectedHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '结构基线不属于原执行观察。')
-    if (await getStructureRevisionHash(tx, ctx.novelId) !== expectedHash) return runtimeError('STRUCTURE_REVISION_CONFLICT', '作品结构或章节版本已变化。本次未执行，请重新读取卷结构和目标章节后再操作。')
+    if (await getStructureRevisionHash(tx, ctx.novelId, expectedHash) !== expectedHash) return runtimeError('STRUCTURE_REVISION_CONFLICT', '作品结构或章节版本已变化。本次未执行，请重新读取卷结构和目标章节后再操作。')
     for (const id of structureContentTargets(tool.name, effectiveArgs)) {
       const baseline = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'chapter', id })
       const chapter = await tx.chapter.findFirst({ where: { id, novelId: ctx.novelId } })

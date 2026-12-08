@@ -3,8 +3,8 @@ import { ApiClientError, requestJson } from '@/app/api-client'
 export type CaptchaAnswer = { captchaId: string; captchaAnswer: string }
 export type CodeReceipt = { ok: true; expireInSeconds: number; cooldownSeconds: number }
 
-export function postAuth<T>(path: string, body: object): Promise<T> {
-  return requestJson<T>(`/api/auth${path}`, { method: 'POST', body: JSON.stringify(body) })
+export function postAuth<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  return requestJson<T>(`/api/auth${path}`, { method: 'POST', body: JSON.stringify(body), ...(signal && { signal }) })
 }
 
 export function authError(error: unknown, fallback: string): string {

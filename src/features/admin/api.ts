@@ -138,7 +138,7 @@ export function adjustAdminUserPlan(userId: string, payload: AdminMembershipPlan
   return requestJson(`/api/admin/credits/users/${encodeURIComponent(userId)}/adjust-plan`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
-export function resetAdminUserCredits(userId: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string; mode?: 'regular' | 'limited' }): Promise<{ stoppedRuns: number }> {
+export function resetAdminUserCredits(userId: string, payload: { captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string; mode?: 'regular' | 'limited'; reason?: string; notifyReason?: true }): Promise<{ stoppedRuns: number }> {
   return requestJson(`/api/admin/credits/users/${userId}/reset`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
@@ -165,7 +165,7 @@ export function resetAllAdminCredits(payload: { captchaId: string; captchaAnswer
   return requestJson('/api/admin/credits/reset-all', { method: 'POST', body: JSON.stringify(payload) })
 }
 
-export function resetSelectedAdminCredits(payload: { userIds: string[]; captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string }): Promise<{ users: number; stoppedRuns: number }> {
+export function resetSelectedAdminCredits(payload: { userIds: string[]; captchaId: string; captchaAnswer: string; confirmation: string; requestKey?: string; reason?: string; notifyReason?: true }): Promise<{ users: number; stoppedRuns: number }> {
   return requestJson('/api/admin/credits/users/reset-selected', { method: 'POST', body: JSON.stringify(payload) })
 }
 

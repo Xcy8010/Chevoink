@@ -67,7 +67,7 @@ describe.runIf(available)('credit notifications with PostgreSQL and mocked SES',
   it('delivers single and batch operations once to their recipients, and never replays an unknown send', async () => {
     await fixture(async ({ adminId, users, now, email }) => {
       const [single, batchA, batchB, unknown, untouched] = users
-      const request = { requestKey: randomUUID(), mode: 'subtract' as const, amountMilli: 1250, expectedBonusBalanceMilli: 5000, reason: 'internal audit' }
+      const request = { requestKey: randomUUID(), mode: 'subtract' as const, amountMilli: 1250, expectedBonusBalanceMilli: 5000, reason: '奖励调整 <A & B>', notifyReason: true as const }
       await expect(adjustAdminBonusCredits(adminId, single, { ...request, expectedBonusBalanceMilli: 10 })).rejects.toMatchObject({ code: 'CREDIT_BALANCE_CONFLICT' })
       expect(await recipients(users)).toHaveLength(0)
       await Promise.all([adjustAdminBonusCredits(adminId, single, request), adjustAdminBonusCredits(adminId, single, request)])
@@ -77,25 +77,34 @@ describe.runIf(available)('credit notifications with PostgreSQL and mocked SES',
       await resetAdminUserCredits(single, adminId, resetKey)
       await resetAdminUserCredits(single, adminId, resetKey)
       await resetAdminUserCredits(untouched, adminId, randomUUID())
-      await runBatch(adminId, [batchA, batchB], { kind: 'reset', mode: 'restart', reason: 'internal audit' })
-      await runBatch(adminId, [batchA, batchB], { kind: 'grant', quantity: 2, validity: 7, reason: 'internal audit' })
-      await runBatch(adminId, [batchA, unknown], { kind: 'adjust', mode: 'add', amountMilli: 500, reason: 'internal audit' })
-      expect(await recipients(users)).toHaveLength(9)
+      await runBatch(adminId, [batchA, batchB], { kind: 'reset', mode: 'restart', reason: '新周期补偿', notifyReason: true })
+      await runBatch(adminId, [batchA, batchB], { kind: 'grant', quantity: 2, validity: 7, reason: '活动赠送', notifyReason: true })
+      // A batch submitted by an older admin page can contain a private audit note.
+      await runBatch(adminId, [untouched], { kind: 'grant', quantity: 1, validity: 7, reason: 'legacy private note' })
+      await runBatch(adminId, [batchA, unknown], { kind: 'adjust', mode: 'add', amountMilli: 500 })
+      expect(await recipients(users)).toHaveLength(10)
 
       const send = vi.fn<typeof mockAdminEmailDelivery.provider.send>(async message => message.to === email(unknown)
         ? { state: 'unknown', reason: 'provider_unknown' } : mockAdminEmailDelivery.provider.send(message))
       const delivery = { ...mockAdminEmailDelivery, provider: { ...mockAdminEmailDelivery.provider, send } }
       await Promise.all([processAdminEmailQueue(delivery), processAdminEmailQueue(delivery)])
       await processAdminEmailQueue(delivery, () => new Date(Date.now() + 3000))
-      expect(send).toHaveBeenCalledTimes(9)
+      expect(send).toHaveBeenCalledTimes(10)
       expect(send.mock.calls.map(([message]) => [message.to, message.providerTemplateId])).toEqual(expect.arrayContaining([
         [email(single), 241323], [email(single), 241324], [email(batchA), 241325], [email(batchB), 241325],
-        [email(batchA), 241324], [email(batchB), 241324], [email(batchA), 241323], [email(unknown), 241323], [email(untouched), 241324],
+        [email(batchA), 241324], [email(batchB), 241324], [email(batchA), 241323], [email(unknown), 241323], [email(untouched), 241324], [email(untouched), 241325],
       ]))
       expect(send.mock.calls.find(([message]) => message.to === email(single) && message.providerTemplateId === 241323)?.[0].variables)
-        .toEqual({ adjustment_amount: '-1.25', bonus_balance: '3.75', reason: '管理员调整了您的奖励额度。' })
-      expect(send.mock.calls.filter(([message]) => message.providerTemplateId === 241325).every(([message]) => message.variables.count === '2')).toBe(true)
-      expect(JSON.stringify(send.mock.calls)).not.toContain('internal audit')
+        .toEqual({ adjustment_amount: '-1.25', bonus_balance: '3.75', reason: '奖励调整 &lt;A &amp; B&gt;' })
+      const rendered = (to: string, id: number) => send.mock.calls.find(([message]) =>
+        message.to === email(to) && message.providerTemplateId === id)?.[0].variables
+      expect(rendered(batchA, 241325)).toEqual({ count: '2', reason: '活动赠送' })
+      expect(rendered(batchB, 241325)).toEqual({ count: '2', reason: '活动赠送' })
+      expect(rendered(batchA, 241324)?.reason).toBe('新周期补偿')
+      expect(rendered(batchA, 241323)?.reason).toBe('管理员调整了您的奖励额度。')
+      expect(rendered(untouched, 241324)?.reason).toBe('管理员恢复了您的套餐额度。')
+      expect(rendered(untouched, 241325)?.reason).toBe('管理员向您的账户发放了套餐额度重置卡。')
+      expect(JSON.stringify(send.mock.calls)).not.toContain('legacy private note')
       expect(await recipients([unknown])).toMatchObject([{ state: 'unknown' }])
     })
   })

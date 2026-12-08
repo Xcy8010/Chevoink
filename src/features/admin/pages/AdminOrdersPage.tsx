@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, RefreshCw, Search } from 'lucide-react'
+import { Check, ChevronRight, Copy, RefreshCw, Search } from 'lucide-react'
 import { requestJson } from '@/app/api-client'
+import { copyToClipboard } from '@/lib/clipboard'
 import { BillDialog } from '@/features/account/BillComponents'
 import { amount, orderTime, refreshBills } from '@/features/account/purchase-orders'
 import { decisionError, postDecision, refundLabels } from '@/features/account/refund-api'
 import { plans, packs } from '../../../../shared/membership'
-import type { AdminMembershipOrder, AdminMembershipRefund } from '../../../../shared/contracts/refunds'
+import type { AdminMembershipOrderDetail, AdminMembershipRefund } from '../../../../shared/contracts/refunds'
 import { useAdminSession } from '../admin-shared'
 import AdminTextInput from '../components/AdminTextInput'
 import AdminDangerActionDialog, { type AdminDangerPayload } from '../components/AdminDangerActionDialog'
@@ -16,9 +17,9 @@ import { refundConfirmation } from '../../../../shared/contracts/refunds'
 import '../../account/commerce.css'
 import './admin-orders.css'
 
-type Row = AdminMembershipOrder | AdminMembershipRefund
+type Row = AdminMembershipOrderDetail | AdminMembershipRefund
 const isRefund = (row:Row): row is AdminMembershipRefund => 'quote' in row
-const isOrder = (row:Row): row is AdminMembershipOrder => 'expiresAt' in row
+const isOrder = (row:Row): row is AdminMembershipOrderDetail => 'expiresAt' in row
 type Selection = { refunds:boolean; id:string }
 type Action = 'full' | 'prorated' | 'reject' | 'cancel' | 'query' | 'retry'
 const endpoint = (refunds:boolean) => '/api/admin/membership-' + (refunds ? 'refunds' : 'orders')
@@ -26,9 +27,26 @@ const orderLabels = {pending:'待付款', paid:'已支付', expired:'已超时',
 const labels = {...orderLabels,...refundLabels}
 const time = (ts:string|null) => ts ? orderTime(ts) : '—'
 const title = {full:'全额退款',prorated:'按剩余价值退款',reject:'拒绝申请',cancel:'取消订单',query:'查询微信结果',retry:'核对并恢复原单'}
-function Fields({values}:{values:Record<string,string | null | undefined>}) {
-  return <dl>{Object.entries(values).map(([name,value])=> value &&
-    <div className="bill-pair" key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+function Fields({ values, copy = {} }: { values: Record<string, string | null | undefined>; copy?: Record<string, string> }) {
+  const [copied, setCopied] = useState<{ field: string; value: string; ok: boolean }>()
+  async function copyField(field: string, value: string, button: HTMLButtonElement) {
+    setCopied({ field, value, ok: await copyToClipboard(value, button.closest('dialog') ?? undefined) })
+  }
+  return <>
+    <dl>{Object.entries(values).map(([name, value]) => {
+      if (!value) return null
+      const done = copied?.field === name && copied.value === value && copied.ok
+      return <div className="bill-pair" key={name}><dt>{name}</dt><dd className={copy[name] ? 'order-copy-value' : undefined}>
+        <span>{value}</span>
+        {copy[name] && <button type="button" aria-label={copy[name]} title={done ? '已复制' : copy[name]} onClick={event => void copyField(name, value, event.currentTarget)}>
+          {done ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+        </button>}
+      </dd></div>
+    })}</dl>
+    <p role="status" className={copied?.ok === false ? 'order-error' : 'sr-only'}>
+      {copied && (copied.ok ? '已复制' : '复制失败，请手动选择后复制。')}
+    </p>
+  </>
 }
 
 function Details({selection,choose,owner,canDecide}:{selection:Selection;choose:(s?:Selection)=>void;owner:string;canDecide:boolean}) {
@@ -79,7 +97,8 @@ function Details({selection,choose,owner,canDecide}:{selection:Selection;choose:
   </BillDialog>
   return <BillDialog title={refund?'退款申请详情':'订单详情'} close={close}>
     <div className="order-choice"><span>{row.product}<small>{labels[row.status]}</small></span><strong>{amount(row.amountFen)}</strong></div>
-    <Fields values={{用户:row.nickname,联系方式:row.maskedContact,用户编号:row.userId,墨域订单号:order?.id??refund?.orderId,
+    <Fields copy={{ ...(order?.contactPhone && { 联系方式: '复制手机号' }), 墨域订单号: '复制订单号' }}
+      values={{用户:row.nickname,联系方式:order?.contactPhone || row.maskedContact,用户编号:row.userId,墨域订单号:order?.id??refund?.orderId,
       交易编号:row.paymentId,下单时间:time(order?.createdAt??refund?.orderCreatedAt??null),
       付款时间:row.paidAt&&time(row.paidAt),付款渠道:row.paidAt?(refund?.channel==='alipay'?'支付宝':'微信支付'):null}}/>
     {refund && quote && <>

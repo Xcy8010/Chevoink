@@ -83,7 +83,8 @@ export const memorySaveTool = defineTool({
       layer: ['novelSummary', 'storyBible', 'authorProfile', 'continuityRule'].includes(args.memoryType) ? 'L3' : ['chapterSummary', 'volumeSummary', 'storyArc', 'sceneState', 'relationshipState'].includes(args.memoryType) ? 'L2' : 'L1',
       title: args.title, content: args.content, importance: args.importance,
       confidence: evidence.confidence, status: 'inferred', explicitSave: true,
-      recoverSectionTarget: args.revision !== undefined && !ctx.transaction && !ctx.inlineChild && !ctx.personalizationApproved,
+      recoverSectionTarget: ctx.durableMemoryEvidence?.recoverSectionTarget
+        ?? (args.revision !== undefined && !ctx.transaction && !ctx.inlineChild && !ctx.personalizationApproved),
       memoryId: args.memoryId ?? null,
       renameTo: args.renameTo, restoreTitle: args.restoreTitle,
       identityKey: args.identityKey, aliases: args.aliases, section: args.section,

@@ -164,14 +164,15 @@ describe.runIf(available)('durable explicit memory save', () => {
     ])
   }))
 
-  it('guides an absent prepared card ID to a new read without retargeting the original operation', () => fixture(async f => {
+  it.each([false, true])('repairs a unique missing card ID only with a current source quote: %s', verified => fixture(async f => {
     const lease = await claim(f)
     const title = '潮汐信匣'
     const original = await storyMemory.saveStoryMemory({ userId: f.userId, novelId: f.novelId, title, memoryType: 'itemCard',
       layer: 'L1', content: '## 持有人\n\n渡船人。', importance: 70, confidence: 1, status: 'confirmed',
       evidence: { sourceType: 'author_input', sourceId: f.sourceMessageId, confidence: 1 } })
     const absentId = randomUUID()
-    const args = { memoryType: 'itemCard', title, memoryId: absentId, section: '持有人', content: '邮差。', sourceChapterId: f.chapterId, importance: 70 }
+    const args = { memoryType: 'itemCard', title, memoryId: absentId, section: '持有人', content: '邮差。', sourceChapterId: f.chapterId, importance: 70,
+      ...(verified && { revision: 1, sourceQuote: '原文' }) }
     await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
       model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
       tools: [{ type: 'function', function: { name: memorySaveTool.name, description: memorySaveTool.description,
@@ -186,6 +187,16 @@ describe.runIf(available)('durable explicit memory save', () => {
     await expect(invoke()).rejects.toThrow('fixture interrupted')
     const prepared = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: memorySaveTool.name } })
     expect(prepared.inputSnapshot).toMatchObject({ input: { args: { memoryId: absentId } } })
+    if (verified) {
+      expect(await invoke()).toMatchObject({ kind: 'tool', result: { savedMemoryId: original.id } })
+      expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: prepared.id } })).toMatchObject({
+        status: 'succeeded', inputSnapshot: prepared.inputSnapshot, inputHash: prepared.inputHash,
+      })
+      expect(await prisma.projectMemoryEntry.findMany({ where: { novelId: f.novelId, title } })).toMatchObject([{
+        id: original.id, version: 2, content: '## 持有人\n\n邮差。',
+      }])
+      return
+    }
     expect(await invoke()).toMatchObject({ kind: 'tool', result: { outcome: 'failed',
       output: expect.stringContaining(`memory_search 检索标题 "${title}" 和类型 itemCard`) } })
     expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: prepared.id }, include: { effectReceipt: true } })).toMatchObject({

@@ -194,11 +194,15 @@ export async function beginDurableChat(input: {
       }
       await recordProviderResult({ ...identity, outcome: 'failed', result: { httpStatus,
         ...(rejection?.quotaExceeded ? { code: 'AI_PROVIDER_QUOTA_EXCEEDED' } : {}) } })
+      const usage = rejection?.usage
+      const reportedZero = usage?.source === 'reported' && usage.promptTokens === 0 && usage.completionTokens === 0
+        && !usage.cacheHitTokens && !usage.cacheMissTokens
       // Supplier quota rejection does not prove a zero charge. Keep reported
       // counts, and hold unknown accounting for normal reconciliation.
       await observeGoalUsage(goalUsageKey, { inputTokens: rejection?.usage?.promptTokens ?? null,
         outputTokens: rejection?.usage?.completionTokens ?? null, creditsMilli: 0,
-        status: !rejection?.quotaExceeded && !rejection?.usage && [400, 401, 403, 404, 422, 429].includes(httpStatus) ? 'rejected' : 'unknown' })
+        status: !rejection?.quotaExceeded && (reportedZero || !usage && [400, 401, 403, 404, 422, 429].includes(httpStatus))
+          ? 'rejected' : 'unknown' })
     },
   }
 }

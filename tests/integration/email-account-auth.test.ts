@@ -493,6 +493,14 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     expect((await post('/account/phone', { phone, code: phoneCode }, fresh)).body.data.user.phoneVerified).toBe(true)
     expect((await api().get('/api/novels/example/studio').set('Cookie', cookie(fresh))).status).toBe(404)
     for (const identifier of [email, phone]) {
+      const probe = await api().post(auth + '/login/code-check').set('X-Forwarded-For', nextRequester()).send({ identifier })
+      expect(probe.status).toBe(200)
+      expect(probe.body.data).toEqual({ ok: true })
+      expect(probe.headers['cache-control']).toBe('private, no-store')
+      const registrationProbe = await api().post(auth + '/login/code-check').set('X-Forwarded-For', nextRequester())
+        .send({ identifier, intent: 'register' })
+      expect(registrationProbe.status).toBe(200)
+      expect(registrationProbe.body.data).toEqual({ ok: true, next: 'login' })
       const login = await api().post(auth + '/login').send({ identifier, password })
       expect(login.body.data.user.id).toBe(user.id)
     }
@@ -656,6 +664,80 @@ describe.skipIf(!available)('email-first accounts against isolated PostgreSQL an
     expect((await login(email, password)).status).toBe(401)
     await prisma.user.update({ where: { id: admin.id }, data: { bannedAt: null, isSuperAdmin: false } })
     expect((await login(email, password)).status).toBe(401)
+  })
+
+  it('checks unused login identities without CAPTCHA and keeps CAPTCHA mandatory on send routes', async () => {
+    const email = recipient()
+    const phone = '+86139' + String(randomInt(100_000_000)).padStart(8, '0')
+    const requester = nextRequester()
+    const sendEmail = (purpose: 'login' | 'register', answer: Awaited<ReturnType<typeof captcha>>) =>
+      api().post(auth + '/email/send-code').set('X-Forwarded-For', requester).send({ email, purpose, ...answer })
+    const sendSms = (answer: Awaited<ReturnType<typeof captcha>>) =>
+      api().post(auth + '/sms/send-code').set('X-Forwarded-For', requester).send({ phone, purpose: 'login', ...answer })
+
+    for (const [identifier, code] of [[email, 'AUTH_EMAIL_NOT_REGISTERED'], [phone, 'AUTH_PHONE_NOT_BOUND']]) {
+      const probe = await api().post(auth + '/login/code-check').set('X-Forwarded-For', requester).send({ identifier })
+      expect(probe.status).toBe(404)
+      expect(probe.body.error.code).toBe(code)
+      expect(probe.headers['cache-control']).toBe('private, no-store')
+    }
+    const checkRegistration = (identifier: string) =>
+      api().post(auth + '/login/code-check').set('X-Forwarded-For', requester).send({ identifier, intent: 'register' })
+    expect((await checkRegistration(email)).body.data).toEqual({ ok: true, next: 'register' })
+    expect((await checkRegistration(phone)).body.error.code).toBe('AUTH_PHONE_NOT_BOUND')
+    const reservedEmail = recipient()
+    await prisma.user.create({ data: { email: reservedEmail, passwordHash: 'unset:fixture', nickname: 'Unverified email fixture' } })
+    expect((await checkRegistration(reservedEmail)).body.error.code).toBe('AUTH_EMAIL_UNAVAILABLE')
+    expect((await sendEmail('login', await captcha('wrong'))).body.error.code).toBe('AUTH_CAPTCHA_INVALID')
+    expect((await sendSms(await captcha('wrong'))).body.error.code).toBe('AUTH_CAPTCHA_INVALID')
+    const loginCaptcha = await captcha()
+    const missingEmail = await sendEmail('login', loginCaptcha)
+    const missingPhone = await sendSms(await captcha())
+    expect(missingEmail.status).toBe(404)
+    expect(missingEmail.body).toMatchObject({ success: false, error: { code: 'AUTH_EMAIL_NOT_REGISTERED' } })
+    expect(missingPhone.status).toBe(404)
+    expect(missingPhone.body).toMatchObject({ success: false, error: { code: 'AUTH_PHONE_NOT_BOUND' } })
+    expect(missingEmail.body.data).toBeUndefined()
+    expect(missingPhone.body.data).toBeUndefined()
+    expect(await prisma.emailVerificationCode.count({ where: { email } })).toBe(0)
+    expect(await prisma.smsVerificationCode.count({ where: { phone } })).toBe(0)
+    expect(deliveryCalls.has(email)).toBe(false)
+    expect(smsCodes.has(phone)).toBe(false)
+
+    expect((await sendEmail('register', loginCaptcha)).body.error.code).toBe('AUTH_CAPTCHA_EXPIRED')
+    const register = await sendEmail('register', await captcha())
+    expect(register.status).toBe(200)
+    await vi.waitFor(() => expect(deliveryCalls.get(email)).toBe(1))
+  })
+
+  it('rate limits unauthenticated login checks across channels while preserving registration dispatch', async () => {
+    const requester = nextRequester()
+    for (let index = 0; index < 11; index++) {
+      const identifier = index % 2 ? '+86139' + String(randomInt(100_000_000)).padStart(8, '0') : recipient()
+      const response = await api().post(auth + '/login/code-check').set('X-Forwarded-For', requester).send({ identifier })
+      expect(response.status).toBe(index === 10 ? 429 : 404)
+      expect(response.body.error.code).toBe(index === 10 ? 'RATE_LIMITED' : index % 2 ? 'AUTH_PHONE_NOT_BOUND' : 'AUTH_EMAIL_NOT_REGISTERED')
+    }
+    const email = recipient()
+    const registration = await api().post(auth + '/email/send-code').set('X-Forwarded-For', requester)
+      .send({ email, purpose: 'register', ...await captcha() })
+    expect(registration.status).toBe(200)
+    await vi.waitFor(() => expect(deliveryCalls.get(email)).toBe(1))
+  })
+
+  it('rate limits CAPTCHA-backed unused email lookups while preserving registration dispatch', async () => {
+    const requester = nextRequester()
+    for (let index = 0; index < 11; index++) {
+      const response = await api().post(auth + '/email/send-code').set('X-Forwarded-For', requester)
+        .send({ email: recipient(), purpose: 'login', ...await captcha() })
+      expect(response.status).toBe(index === 10 ? 429 : 404)
+      expect(response.body.error.code).toBe(index === 10 ? 'RATE_LIMITED' : 'AUTH_EMAIL_NOT_REGISTERED')
+    }
+    const email = recipient()
+    const registration = await api().post(auth + '/email/send-code').set('X-Forwarded-For', requester)
+      .send({ email, purpose: 'register', ...await captcha() })
+    expect(registration.status).toBe(200)
+    await vi.waitFor(() => expect(deliveryCalls.get(email)).toBe(1))
   })
 
   it('quarantines an uncertain SES send and still accepts the delivered proof if it arrives', async () => {

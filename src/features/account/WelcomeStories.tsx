@@ -8,6 +8,7 @@ import { ArrowUpRight, BookOpen, BookOpenText, BookPlus, ChevronRight, FileCheck
 import discovery from '../../../docs/assets/previews/desktop-discover.png'
 import WelcomeInkFilm from './WelcomeInkFilm'
 import inkFilm from './welcome-assets/ink-tide.mp4'
+import mobileInkFilm from './welcome-assets/ink-tide-mobile.webp'
 import inkPoster from './welcome-assets/ink-tide-poster.webp'
 import mobileWriting from './welcome-assets/mobile-writing.webp'
 import mobileReading from './welcome-assets/mobile-reading.webp'
@@ -96,7 +97,7 @@ function DownloadClosing() {
   const android = /Android/i.test(navigator.userAgent)
   const windows = /Windows/i.test(navigator.userAgent)
   return <section className="welcome-download-close" id="download" aria-labelledby="welcome-download-title" style={{ backgroundImage: 'url(' + inkPoster + ')' }}>
-    <WelcomeInkFilm src={inkFilm} poster={inkPoster} />
+    <WelcomeInkFilm src={inkFilm} poster={inkPoster} mobileSrc={mobileInkFilm} />
     <div className="download-close-copy">
       <h2 id="welcome-download-title">用启创墨域，写下你的故事</h2>
       <p>在 Windows 和安卓上，接着读，接着写。</p>

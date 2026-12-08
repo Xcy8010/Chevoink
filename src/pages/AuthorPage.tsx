@@ -7,6 +7,7 @@ import AppImage from '@/components/ui/AppImage'
 import { ApiClientError } from '@/app/api-client'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import Button from '@/components/ui/Button'
+import { PlanName } from '@/components/PlanName'
 import { PostListSkeleton, Skeleton } from '@/components/ui/Skeleton'
 import { useToast } from '@/components/ui/toast-context'
 import { createDirectConversation, getDirectConversationByUserId, getMe, getUser, listConversations, listNovels, listPosts, setUserFollow } from '@/features/community/api'
@@ -361,13 +362,8 @@ export default function AuthorPage() {
       <div className="mt-2.5 space-y-2 px-1 sm:px-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <h1 className="truncate text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-            {author.nickname}
+            <PlanName name={author.nickname} plan={author.publicPlan} />
           </h1>
-          {author.isAuthor ? (
-            <span className="shrink-0 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-tertiary)]">
-              创作者
-            </span>
-          ) : null}
         </div>
 
         <p className="max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">

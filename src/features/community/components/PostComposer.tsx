@@ -34,7 +34,7 @@ type PostComposerProps = {
  * - 话题改用 X 式 # 语法：正文内 #话题 由服务端解析，不再选话题按钮
  */
 export default function PostComposer({ onSubmit, isSubmitting, initialShare }: PostComposerProps) {
-  const { isMobile } = useDevice()
+  const { isMobile, isTouch } = useDevice()
   const toast = useToast()
   const authStatus = useShellStore((state) => state.authStatus)
   const user = useShellStore(state => state.sessionUser)
@@ -45,6 +45,8 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
   const [open, setOpen] = useState(false)
   const [authPromptOpen, setAuthPromptOpen] = useState(false)
   const [content, setContent] = useState('')
+  const [composing, setComposing] = useState(false)
+  const showTopicHighlights = !isMobile && !isTouch && !composing
   const [images, setImages] = useState<string[]>([])
   const [imageProcessing, setImageProcessing] = useState(false)
   const [share, setShare] = useState<CommunityShareDraft | null>(null)
@@ -119,23 +121,16 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
     }
   }
 
-  /** 推荐话题点击：把 #话题 插入光标处，光标落在插入内容之后 */
-  const handleInsertTopic = (name: string) => {
-    const tag = `#${name} `
+  // 选择、组字和插入范围交给 textarea，避免重写 value 或延迟移动光标。
+  const insertEditorText = (text: string, append = false) => {
     const textarea = textareaRef.current
-    if (!textarea) {
-      setContent((value) => `${value}${tag}`)
-      return
-    }
-
-    const start = textarea.selectionStart ?? content.length
-    const end = textarea.selectionEnd ?? start
-    setContent(`${content.slice(0, start)}${tag}${content.slice(end)}`)
-    requestAnimationFrame(() => {
-      textarea.focus()
-      const caret = start + tag.length
-      textarea.setSelectionRange(caret, caret)
-    })
+    if (!textarea) return
+    const start = append ? textarea.value.length : textarea.selectionStart
+    const end = append ? start : textarea.selectionEnd
+    textarea.focus({ preventScroll: true })
+    textarea.setRangeText(append && start > 0 ? '\n' + text : text, start, end, 'end')
+    setContent(textarea.value)
+    handleEditorScroll()
   }
 
   /** 选图后逐张校验+压缩，超出 9 张的部分直接舍弃并提示 */
@@ -177,7 +172,7 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
   }
 
   const handleSubmit = async () => {
-    const trimmed = content.trim()
+    const trimmed = textareaRef.current?.value.trim() ?? ''
     if (!trimmed || isSubmitting || imageProcessing) return
     const published = await onSubmit({
       content: trimmed,
@@ -186,6 +181,7 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
       sharedUserId: share?.kind === 'author' ? share.author.id : undefined,
     })
     if (!published) return
+    if (textareaRef.current) textareaRef.current.value = ''
     setContent('')
     setImages([])
     setShare(null)
@@ -194,11 +190,13 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
 
   const editor = (
     <div className="flex min-h-0 flex-col">
-      {/* 高亮镜像结构：镜像层垫底渲染彩色正文（#话题 品牌蓝），textarea 叠在上层、
-          文字透明只留光标，滚动时同步镜像层位移，两端指标一致保证逐行对齐 */}
       <div className="relative h-44 shrink-0 md:h-52">
-        <div
-          ref={highlightLayerRef}
+        {/* 触摸设备和输入法组字期间直接显示原生文本及选区。 */}
+        {showTopicHighlights && <div
+          ref={layer => {
+            highlightLayerRef.current = layer
+            if (layer && textareaRef.current) layer.scrollTop = textareaRef.current.scrollTop
+          }}
           aria-hidden
           className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-4 py-4 text-lg leading-7 text-[var(--text-primary)] md:px-5"
         >
@@ -213,19 +211,27 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
           )}
           {/* 尾部补一个换行：正文以 \n 结尾时 textarea 仍占一行，镜像层保持同高 */}
           {'\n'}
-        </div>
+        </div>}
         <textarea
           ref={textareaRef}
           // 手机先居中展示弹窗，用户点正文后再唤起键盘。
           autoFocus={!isMobile}
           readOnly={isSubmitting}
-          value={content}
-          onChange={(event) => setContent(event.target.value)}
+          onInput={event => setContent(event.currentTarget.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={event => {
+            setContent(event.currentTarget.value)
+            setComposing(false)
+          }}
+          onBlur={() => setComposing(false)}
           onScroll={handleEditorScroll}
           aria-label="帖子内容"
           placeholder={share ? '说说你的推荐理由，让更多人看到它。' : '分享你的新鲜事吧…'}
           // 绝对定位铺满容器，与镜像层同尺寸同内边距，逐行对齐
-          className="absolute inset-0 h-full w-full resize-none border-0 bg-transparent whitespace-pre-wrap break-words px-4 py-4 text-lg leading-7 text-transparent caret-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] md:px-5"
+          className={cn(
+            'absolute inset-0 h-full w-full resize-none border-0 bg-transparent whitespace-pre-wrap break-words px-4 py-4 text-lg leading-7 caret-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] md:px-5',
+            showTopicHighlights ? 'text-transparent' : 'text-[var(--text-primary)]',
+          )}
         />
       </div>
 
@@ -314,12 +320,12 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
             <div className="space-y-2">
               <p className="text-xs text-[var(--text-tertiary)]">使用 # 引用或创建话题，话题名最多 9 个字</p>
               <div className="flex flex-wrap gap-2">
-                {recommendedTopics.map(topic => <button key={topic.id} type="button" disabled={isSubmitting} onClick={() => handleInsertTopic(topic.name)} className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--color-brand)] hover:opacity-80">#{topic.name}</button>)}
+                {recommendedTopics.map(topic => <button key={topic.id} type="button" disabled={isSubmitting} onClick={() => insertEditorText(`#${topic.name} `)} className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--color-brand)] hover:opacity-80">#{topic.name}</button>)}
               </div>
             </div>
           ) : (
             <div className="grid gap-1">
-              {communityPrompts.map(prompt => <button key={prompt} type="button" disabled={isSubmitting} onClick={() => { setContent(value => value ? value + '\n' + prompt : prompt); setHelper(null); textareaRef.current?.focus() }} className="rounded-lg px-2 py-2 text-left text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]">{prompt}</button>)}
+              {communityPrompts.map(prompt => <button key={prompt} type="button" disabled={isSubmitting} onClick={() => { insertEditorText(prompt, true); setHelper(null) }} className="rounded-lg px-2 py-2 text-left text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]">{prompt}</button>)}
             </div>
           )}
         </div>

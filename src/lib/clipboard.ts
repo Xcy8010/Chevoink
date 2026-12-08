@@ -9,7 +9,7 @@
  * 将文本复制到系统剪贴板。成功返回 true，全部方案失败返回 false（调用方据此提示用户）。
  * 需在用户手势（点击等）回调中调用，以满足浏览器/WebView 的剪贴板写入策略。
  */
-export async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string, container?: HTMLElement): Promise<boolean> {
   // 首选：异步 Clipboard API（需安全上下文 + 用户手势）
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -21,9 +21,12 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 
   // 兜底：临时 textarea + execCommand('copy')，兼容 WebView / 旧内核
-  if (typeof document === 'undefined') return false
+  if (typeof document === 'undefined' || (container && !container.isConnected)) return false
+  const textarea = document.createElement('textarea')
+  const focused = document.activeElement
+  const selection = document.getSelection()
+  const savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
   try {
-    const textarea = document.createElement('textarea')
     textarea.value = text
     textarea.setAttribute('readonly', '')
     // 保持在文档流内且可聚焦，但视觉上不可见，避免页面跳动
@@ -38,25 +41,23 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     textarea.style.boxShadow = 'none'
     textarea.style.background = 'transparent'
     textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-
-    const selection = document.getSelection()
-    const savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+    const parent = container ?? document.body
+    parent.appendChild(textarea)
 
     textarea.focus()
     textarea.select()
     textarea.setSelectionRange(0, text.length)
 
-    const ok = document.execCommand('copy')
-    document.body.removeChild(textarea)
-
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
     // 还原用户原本的选区
     if (savedRange && selection) {
       selection.removeAllRanges()
       selection.addRange(savedRange)
     }
-    return ok
-  } catch {
-    return false
   }
 }

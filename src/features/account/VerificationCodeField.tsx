@@ -89,7 +89,7 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
 }
 
 function CaptchaPrompt({ onSend, onDone, onClose }: {
-  onSend: (answer: CaptchaAnswer) => Promise<CodeReceipt>
+  onSend: (answer: CaptchaAnswer) => Promise<CodeReceipt | undefined>
   onDone: (receipt: CodeReceipt) => void
   onClose: () => void
 }) {
@@ -123,7 +123,9 @@ function CaptchaPrompt({ onSend, onDone, onClose }: {
     setSending(true)
     setError('')
     try {
-      onDone(await onSend({ captchaId: captcha.captchaId, captchaAnswer: answer.trim() }))
+      const receipt = await onSend({ captchaId: captcha.captchaId, captchaAnswer: answer.trim() })
+      if (!receipt) { onClose(); return }
+      onDone(receipt)
       toast.success('验证码请求已提交，请查收。')
     } catch (error) {
       const message = authError(error, '暂时无法发送验证码，请重试。')
@@ -159,18 +161,45 @@ function CaptchaPrompt({ onSend, onDone, onClose }: {
   )
 }
 
-export default function VerificationCodeField({ value, onChange, canSend, disabled, onSend }: {
+export default function VerificationCodeField({ value, onChange, canSend, disabled, onSend, onBeforeCaptcha, initialCaptchaOpen = false }: {
   value: string
   onChange: (value: string) => void
   canSend: boolean
   disabled?: boolean
-  onSend: (answer: CaptchaAnswer) => Promise<CodeReceipt>
+  onSend: (answer: CaptchaAnswer) => Promise<CodeReceipt | undefined>
+  onBeforeCaptcha?: (signal: AbortSignal) => Promise<boolean>
+  initialCaptchaOpen?: boolean
 }) {
   const inputId = useId()
-  const [captchaOpen, setCaptchaOpen] = useState(false)
+  const [captchaOpen, setCaptchaOpen] = useState(initialCaptchaOpen)
   const [countdown, setCountdown] = useState(0)
   const [sent, setSent] = useState(false)
   const cooldownUntil = useRef(0)
+  const toast = useToast()
+  const pendingCheck = useRef<AbortController | undefined>(undefined)
+  const [checking, setChecking] = useState(false)
+  useEffect(() => () => pendingCheck.current?.abort(), [])
+
+  async function requestCode() {
+    if (!onBeforeCaptcha) {
+      setCaptchaOpen(true)
+      return
+    }
+    if (pendingCheck.current) return
+    const controller = new AbortController()
+    pendingCheck.current = controller
+    setChecking(true)
+    try {
+      const proceed = await onBeforeCaptcha(controller.signal)
+      if (proceed && !controller.signal.aborted) setCaptchaOpen(true)
+    } catch (error) {
+      if (!controller.signal.aborted) toast.error(authError(error, '暂时无法获取验证码，请稍后重试。'))
+    } finally {
+      pendingCheck.current = undefined
+      if (!controller.signal.aborted) setChecking(false)
+    }
+  }
+
   useEffect(() => {
     if (countdown <= 0) return
     const timer = window.setTimeout(() => setCountdown(Math.max(0, Math.ceil((cooldownUntil.current - Date.now()) / 1_000))), 1_000)
@@ -192,7 +221,7 @@ export default function VerificationCodeField({ value, onChange, canSend, disabl
         maxLength={6}
         required
         disabled={disabled}
-        trailing={<button type="button" disabled={disabled || !canSend || countdown > 0} className="shrink-0 whitespace-nowrap rounded px-1 py-2 text-sm font-medium text-[var(--color-brand)] focus-visible:outline focus-visible:outline-2 disabled:opacity-50" onClick={() => setCaptchaOpen(true)}>
+        trailing={<button type="button" disabled={disabled || !canSend || checking || countdown > 0} className="shrink-0 whitespace-nowrap rounded px-1 py-2 text-sm font-medium text-[var(--color-brand)] focus-visible:outline focus-visible:outline-2 disabled:opacity-50" onClick={() => void requestCode()}>
           {countdown ? `${countdown}s 后重发` : '获取验证码'}
         </button>}
       />

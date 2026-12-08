@@ -49,9 +49,10 @@ async function handle(method: 'get' | 'post', path: string, id?: string, body?: 
   const callback = layer?.route?.stack.find((part: { method: string }) => part.method === method)?.handle
   const status = vi.fn().mockReturnThis()
   const json = vi.fn().mockReturnThis()
+  const set = vi.fn().mockReturnThis()
   const req = { params: { id }, query: {}, body } as unknown as Request
-  await callback!(req, { status, json } as unknown as Response, vi.fn())
-  return { status, json }
+  await callback!(req, { status, json, set } as unknown as Response, vi.fn())
+  return { status, json, set }
 }
 
 describe('membership billing admin routes', () => {
@@ -77,6 +78,14 @@ describe('membership billing admin routes', () => {
     const result = await handle('get', '/membership-orders')
     expect(result.status).toHaveBeenCalledWith(401)
     expect(mocks.listOrders).not.toHaveBeenCalled()
+  })
+
+  it('requests the complete phone only for an authenticated order detail and prevents HTTP caching', async () => {
+    mocks.order.mockResolvedValueOnce({ id: orderId, status: 'paid', contactPhone: '+8613800001234' })
+    const result = await handle('get', '/membership-orders/:id', orderId)
+    expect(mocks.order).toHaveBeenCalledExactlyOnceWith(orderId, true)
+    expect(result.set).toHaveBeenCalledWith('Cache-Control', 'private, no-store')
+    expect(result.json).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ contactPhone: '+8613800001234' }) }))
   })
 
   it('reconciles only the scoped overdue order when a superadmin views the detail', async () => {

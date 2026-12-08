@@ -85,7 +85,7 @@ import {
 } from '../agentApi'
 import { projectOutgoingMessages, useOutgoingMessages } from '../outgoing-messages'
 import { unknownRunTiming } from '../../../../../shared/agent-timing.js'
-import { isRunActive, readSessionMessagesCache, restoreActiveRunHistory, failSessionHistoryHydration, useAgentStore, type ComposerReference } from '../agentStore'
+import { discardAgentRunHistory, isRunActive, readSessionMessagesCache, restoreActiveRunHistory, failSessionHistoryHydration, useAgentStore, type ComposerReference } from '../agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView, selectAgentPanelPhase } from '../goal-selectors'
 import { buildGoalResumeModel } from '../goal-command'
 import { formatSessionTime, getMessageText, shouldKeepLiveSessionMessages, skillPhaseLabel } from '../lib/panel-helpers'
@@ -1203,11 +1203,12 @@ export function AgentPanel({
     // Fetch the formatted timeline alongside its history, without blocking the composer.
     void loadAuthorActivity().catch(() => undefined)
     const historyRunId = useAgentStore.getState().runId
+    const historyGeneration = streamGeneration.current
     fetchAgentSessionMessages(sessionId, { runLimit: historyRunLimit })
       .then((payload) => {
-        if (cancelled) {
-          return
-        }
+        const ownership = useAgentStore.getState()
+        if (cancelled || historyGeneration !== streamGeneration.current || viewSession.current !== sessionId
+          || ownership.loadedSessionId !== sessionId && ownership.hydratingSessionId !== sessionId) return
         setOlderPagination(payload.pagination ? { hasMore: payload.pagination.hasMore, before: payload.pagination.earliestRunStartedAt } : null)
         setForkInfo(payload.fork ? { sessionId, forkedAt: payload.fork.forkedAt } : null)
         const history = payload.messages
@@ -1424,7 +1425,7 @@ export function AgentPanel({
   const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
   const creditSpendable = creditSummaryQuery.data?.formalMembership?.spendable ?? (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
   const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && creditSpendable
-  const stoppedMessage = personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
+  const stoppedMessage = storeLoadedSessionId !== sessionId ? null : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
     : errorMessage ?? (abnormalStop ? '这次任务没能完成。已经保存的内容还在。' : null)
@@ -1537,8 +1538,11 @@ export function AgentPanel({
       // 删除/回退后的重拉：不带分页参数走全量，避免已加载的更早轮次被页窗口截掉；
       // 同时清掉分页游标，防止顶部按钮残留过期状态
       const beforeRunId = useAgentStore.getState().runId
+      const generation = streamGeneration.current
       const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, interruption } = await fetchAgentSessionMessages(sessionId)
-      if (viewSession.current !== sessionId || useAgentStore.getState().runId !== beforeRunId) return
+      const store = useAgentStore.getState()
+      if (viewSession.current !== sessionId || store.loadedSessionId !== sessionId || store.runId !== beforeRunId
+        || generation !== streamGeneration.current) return
       setOlderPagination(null)
       useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt, undefined, pendingNextPromptRunId)
       useAgentStore.getState().setAuthorEnded(authorEnded ?? null)
@@ -1614,6 +1618,10 @@ export function AgentPanel({
     try {
       if (confirmAction.kind === 'deleteSession') {
         await deleteAgentSession(confirmAction.sessionId)
+        if (viewSession.current === confirmAction.sessionId) {
+          streamGeneration.current++
+          disconnect()
+        }
         setSessions((current) => current.filter((item) => item.id !== confirmAction.sessionId))
         // 删当前会话的善后全交给宿主（onSessionDeleted 会回落到最近一个有记录的任务）；
         // 这里再调 onNewSession 会抢先插一个空白窗口，把作者丢到欢迎页
@@ -1624,8 +1632,12 @@ export function AgentPanel({
           ? rollbackPreview.targetMessageId
           : await resolveTargetMessageId(confirmAction.messageId)
         if (confirmAction.kind === 'deleteMessage') {
-          await deleteAgentSessionMessage(sessionId, targetMessageId)
-          await reloadMessages()
+          const removed = await deleteAgentSessionMessage(sessionId, targetMessageId)
+          if (viewSession.current === sessionId) {
+            streamGeneration.current++
+            discardAgentRunHistory(sessionId, removed.runId)
+            await reloadMessages()
+          }
         } else {
           const result = await rollbackAgentSessionMessage(sessionId, targetMessageId)
           if (result.protectedChapters?.length) {
@@ -1653,7 +1665,7 @@ export function AgentPanel({
     } finally {
       setConfirmBusy(false)
     }
-  }, [confirmAction, sessionId, onSessionDeleted, onWorkspaceRollback, reloadMessages, resolveTargetMessageId, rollbackPreview])
+  }, [confirmAction, disconnect, sessionId, onSessionDeleted, onWorkspaceRollback, reloadMessages, resolveTargetMessageId, rollbackPreview])
 
   const confirmDialogCopy = confirmAction
     ? confirmAction.kind === 'deleteSession'
@@ -2120,7 +2132,8 @@ export function AgentPanel({
           />
         )}
         {active && observingInterrupted && !stoppingCurrentRun && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
-        {stoppedMessage && <AgentInterruptionNotice code={errorCode} message={stoppedMessage} at={interruptionAt}
+        {stoppedMessage && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
+          code={errorCode} message={stoppedMessage} at={interruptionAt} runId={retryRunId}
           identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
         <AgentCreditLimitNotice open={quotaDialogOpen && personalLimit} summary={creditSummaryQuery.data} />
       </div>

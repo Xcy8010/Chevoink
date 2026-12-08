@@ -36,10 +36,13 @@ async function financialAdmin(req: Request) {
   return { ...admin, ip: getRequestIp(req) }
 }
 
-function readRoute(work: (req: Request) => Promise<unknown>) {
+function readRoute(work: (req: Request) => Promise<unknown>, privateDetail = false) {
   return async (req: Request, res: Response): Promise<void> => {
     const requestId = createRequestId()
-    try { res.json(buildSuccess(requestId, await work(req))) }
+    try {
+      if (privateDetail) res.set('Cache-Control', 'private, no-store')
+      res.json(buildSuccess(requestId, await work(req)))
+    }
     catch (error) { sendRouteError(res, requestId, error) }
   }
 }
@@ -52,13 +55,13 @@ router.get('/membership-orders', readRoute(async req => {
 router.get('/membership-orders/:id', readRoute(async req => {
   const admin = await requireAdmin(req)
   const id = parseBody(orderId, req.params.id, '订单编号无效。')
-  const order = await adminMembershipOrder(id)
+  const order = await adminMembershipOrder(id, true)
   if (order.status === 'checking' && admin.isSuperAdmin) {
     await reconcilePendingMembershipOrder(order.userId, id)
-    return adminMembershipOrder(id)
+    return adminMembershipOrder(id, true)
   }
   return order
-}))
+}, true))
 
 router.post('/membership-orders/:id/cancel', readRoute(async req => {
   const admin = await financialAdmin(req)

@@ -5,6 +5,7 @@ import Button from '@/components/ui/Button'
 import { ApiClientError } from '@/app/api-client'
 import { adminCreditBatchActionSchema, adminCreditBatchConfirmation, type AdminCreditBatchAction,
   type AdminCreditBatchPreview, type AdminCreditBatchProgress, type AdminCreditBatchSelection } from '../../../../shared/contracts/admin-credit-batch'
+import { adminCreditEmailReasons } from '../../../../shared/contracts/credit-email'
 import { confirmAdminCreditBatch, previewAdminCreditBatch } from '../api'
 import { useAdminDialog } from '../admin-dialog'
 import { formatAdminCredits, parseAdminCreditAmount } from '../admin-credit-format'
@@ -19,12 +20,12 @@ const inputClass = 'mt-2 w-full rounded-lg border border-[var(--border-strong)] 
 
 function actionDescription(action: AdminCreditBatchAction, formal: boolean) {
   switch (action.kind) {
-    case 'adjust': return `每人${adjustmentModes[action.mode]} ${formatAdminCredits(action.amountMilli / 1000)}。余额已变化或额度不足的用户将跳过。原因：${action.reason}`
+    case 'adjust': return `每人${adjustmentModes[action.mode]} ${formatAdminCredits(action.amountMilli / 1000)}。余额已变化或额度不足的用户将跳过。原因：${action.reason ?? adminCreditEmailReasons.bonus}`
     case 'grant': {
       const expiry = action.validity === 'month' ? '1 个月' : action.validity + ' 日'
-      return `每人 ${action.quantity} 张，确认发放 ${expiry}后到期。原因：${action.reason}`
+      return `每人 ${action.quantity} 张，确认发放 ${expiry}后到期。原因：${action.reason ?? adminCreditEmailReasons.grant}`
     }
-    case 'reset': return `${resetExplanation(action.mode, formal)} 原因：${action.reason}`
+    case 'reset': return `${resetExplanation(action.mode, formal)} 原因：${action.reason ?? adminCreditEmailReasons.reset}`
     case 'pause': return action.paused ? '暂停模型调用权限，当前任务会停止。' : '恢复模型调用权限，余额保持原样。'
   }
 }
@@ -58,10 +59,10 @@ export default function AdminCreditBatchDialog({ selection, draft, formal, recip
   const title = recipientName ? `${adminCreditBatchActionTitle(draft)} · ${recipientName}` : adminCreditBatchActionTitle(draft)
   const validity = expiry === 'month' ? 'month' : Number(expiry === 'custom' ? customDays : expiry)
   const action = adminCreditBatchActionSchema.safeParse(
-    draft.kind === 'adjust' ? { kind: 'adjust', mode, amountMilli: parseAdminCreditAmount(amount), reason } :
+    draft.kind === 'adjust' ? { kind: 'adjust', mode, amountMilli: parseAdminCreditAmount(amount), reason, notifyReason: true } :
       draft.kind === 'grant' ? { kind: 'grant', quantity: Number(quantity),
-        validity, reason } :
-        draft.kind === 'reset' ? { ...draft, reason } : draft,
+        validity, reason, notifyReason: true } :
+        draft.kind === 'reset' ? { ...draft, reason, notifyReason: true } : draft,
   )
   const prepare = async () => {
     if (preparing || !action.success) return
@@ -116,8 +117,8 @@ export default function AdminCreditBatchDialog({ selection, draft, formal, recip
         </> : null}
         {draft.kind === 'reset' ? <p className="text-sm text-[var(--text-secondary)]">{resetExplanation(draft.mode, formal)}</p> : null}
         {draft.kind !== 'pause' ? <label className="block text-sm font-medium">原因
-          <textarea required maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)}
-            className={inputClass} placeholder="填写原因，供后台审计查看" />
+          <textarea maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)}
+            className={inputClass} placeholder="选填，填写后会显示在通知邮件中" />
         </label> : action.success ? <p className="text-sm text-[var(--text-secondary)]">{actionDescription(action.data, formal)}</p> : null}
         {error ? <p role="alert" className="text-sm text-[var(--color-error)]">{error}</p> : null}
         <div className="flex justify-end gap-2"><Button type="button" disabled={preparing} onClick={onClose}>取消</Button>

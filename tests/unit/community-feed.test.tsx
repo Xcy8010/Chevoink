@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { DeviceProvider } from '@/components/layout/DeviceProvider'
 import { ToastContext } from '@/components/ui/toast-context'
-import { createPost, listPosts } from '@/features/community/api'
+import { createPost, listPosts, listRecommendedTopics } from '@/features/community/api'
 import CommunityPage from '@/pages/CommunityPage'
 import { useShellStore } from '@/store/useShellStore'
 import type { Post } from '../../shared/contracts/index.js'
@@ -108,7 +108,7 @@ it('keeps the toolbar and draft during feed loading, filter errors and rejected 
   const composer = screen.getByRole('button', { name: '发帖' })
   expect(screen.getByLabelText('讨论加载中')).toBeTruthy()
   fireEvent.click(composer)
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: '我正在写一条讨论' } })
+  fireEvent.input(screen.getByRole('textbox'), { target: { value: '我正在写一条讨论' } })
   await act(async () => finishFirstLoad(page([post('first', '最初的讨论')])))
   expect(await screen.findByText('最初的讨论')).toBeTruthy()
 
@@ -163,7 +163,7 @@ it('keeps the post draft across animated close/reopen and restores the feed scro
   const { main } = renderFeed()
   fireEvent.click(screen.getByRole('button', { name: '发帖' }))
   const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: '发帖' })
-  fireEvent.change(screen.getByRole('textbox', { name: '帖子内容' }), { target: { value: '保留这条草稿' } })
+  fireEvent.input(screen.getByRole('textbox', { name: '帖子内容' }), { target: { value: '保留这条草稿' } })
   expect(main.style.overflowY).toBe('hidden')
   fireEvent.click(screen.getByRole('button', { name: '添加话题' }))
   expect(screen.getByText('使用 # 引用或创建话题，话题名最多 9 个字')).toBeTruthy()
@@ -172,4 +172,34 @@ it('keeps the post draft across animated close/reopen and restores the feed scro
   expect(main.style.overflowY).toBe('')
   fireEvent.click(screen.getByRole('button', { name: '发帖' }))
   expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '帖子内容' }).value).toBe('保留这条草稿')
+})
+
+it('lets mobile IME keep its native caret through updates and inserts a topic at that caret', async () => {
+  vi.stubGlobal('innerWidth', 390)
+  list.mockResolvedValue(page([]))
+  vi.mocked(listRecommendedTopics).mockResolvedValueOnce({ items: [{ id: 'fantasy', name: '玄幻', slug: 'fantasy', postCount: 2 }] })
+  useShellStore.setState({ authStatus: 'authenticated' })
+  renderFeed()
+  fireEvent.click(screen.getByRole('button', { name: '发帖' }))
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '帖子内容' })
+  editor.focus()
+  fireEvent.input(editor, { target: { value: '开头结尾' } })
+  editor.setSelectionRange(2, 2)
+  fireEvent.compositionStart(editor)
+  editor.value = '开头zhong结尾'
+  editor.setSelectionRange(7, 7)
+  fireEvent.input(editor, { data: 'zhong', isComposing: true })
+  expect(document.activeElement).toBe(editor)
+  expect(editor.selectionStart).toBe(7)
+  expect(editor.classList.contains('text-transparent')).toBe(false)
+
+  editor.value = '开头中结尾'
+  editor.setSelectionRange(3, 3)
+  fireEvent.compositionEnd(editor, { data: '中' })
+  fireEvent.click(screen.getByRole('button', { name: '添加话题' }))
+  fireEvent.click(await screen.findByRole('button', { name: '#玄幻' }))
+  expect(editor.value).toBe('开头中#玄幻 结尾')
+  expect(editor.selectionStart).toBe(7)
+  expect(editor.selectionEnd).toBe(7)
+  expect(document.activeElement).toBe(editor)
 })

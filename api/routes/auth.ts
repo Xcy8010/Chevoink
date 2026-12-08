@@ -95,18 +95,17 @@ const smsLoginSchema = z.object({
 
 /* ---------------- 发码接口 IP 维度限流（小时/天双窗口） ---------------- */
 
-// 手机号维度冷却与小时上限在 sms-service 内；这里补 IP 维度，
-// 拦截换号批量刷验证码的脚本（正常用户单 IP 每小时远低于 10 条）
-const SMS_IP_HOURLY_LIMIT = 10
-const SMS_IP_DAILY_LIMIT = 30
-const smsIpHourlyBuckets = new Map<string, { count: number; resetAt: number }>()
-const smsIpDailyBuckets = new Map<string, { count: number; resetAt: number }>()
+// Keep the CAPTCHA-backed account lookup bounded even when no code is issued.
+const CODE_IP_HOURLY_LIMIT = 10
+const CODE_IP_DAILY_LIMIT = 30
+const codeIpHourlyBuckets = new Map<string, { count: number; resetAt: number }>()
+const codeIpDailyBuckets = new Map<string, { count: number; resetAt: number }>()
 
-function consumeSmsIpQuota(ip: string): boolean {
+function consumeCodeIpQuota(ip: string): boolean {
   const now = Date.now()
   const windows = [
-    { buckets: smsIpHourlyBuckets, windowMs: 3_600_000, limit: SMS_IP_HOURLY_LIMIT },
-    { buckets: smsIpDailyBuckets, windowMs: 86_400_000, limit: SMS_IP_DAILY_LIMIT },
+    { buckets: codeIpHourlyBuckets, windowMs: 3_600_000, limit: CODE_IP_HOURLY_LIMIT },
+    { buckets: codeIpDailyBuckets, windowMs: 86_400_000, limit: CODE_IP_DAILY_LIMIT },
   ]
 
   for (const { buckets, windowMs, limit } of windows) {
@@ -122,18 +121,18 @@ function consumeSmsIpQuota(ip: string): boolean {
   }
 
   // 防 Map 无限增长：超阈值清空重置（影响仅为限流窗口重置）
-  if (smsIpHourlyBuckets.size > 5000) {
-    smsIpHourlyBuckets.clear()
+  if (codeIpHourlyBuckets.size > 5000) {
+    codeIpHourlyBuckets.clear()
   }
-  if (smsIpDailyBuckets.size > 5000) {
-    smsIpDailyBuckets.clear()
+  if (codeIpDailyBuckets.size > 5000) {
+    codeIpDailyBuckets.clear()
   }
   return true
 }
 
 
 
-router.use(accountAuthRoutes(consumeSmsIpQuota, consumePasswordAttempt))
+router.use(accountAuthRoutes(consumeCodeIpQuota, consumePasswordAttempt))
 
 router.get('/captcha', (_req: Request, res: Response): void => {
   const requestId = createRequestId()
@@ -151,7 +150,7 @@ router.post('/sms/send-code', async (req: Request, res: Response): Promise<void>
     const phone = normalizePhoneNumber(body.phone)
     verifyAuthCaptchaChallenge(body.captchaId.trim(), body.captchaAnswer.trim())
 
-    if (!consumeSmsIpQuota(req.ip ?? 'unknown')) {
+    if (!consumeCodeIpQuota(req.ip ?? 'unknown')) {
       res.status(429).json(buildError(requestId, 'RATE_LIMITED', '验证码请求过于频繁，请稍后再试。'))
       return
     }
@@ -160,8 +159,9 @@ router.post('/sms/send-code', async (req: Request, res: Response): Promise<void>
       if (body.purpose === 'register') throw new DataAccessError(400, 'AUTH_EMAIL_REGISTRATION_REQUIRED', '请使用邮箱注册。')
       assertPreviewSmsSendAllowed()
       const account = await findAccountByIdentity({ phone })
+      if (!account) throw new DataAccessError(404, 'AUTH_PHONE_NOT_BOUND', '当前手机号未绑定任何账号。')
       const payload = await sendAuthSmsCode({
-        phone, purpose: 'login', account: { userId: account?.id ?? null, deliver: Boolean(account && !account.bannedAt) },
+        phone, purpose: 'login', account: { userId: account.id, deliver: !account.bannedAt },
       })
       res.json(buildSuccess(requestId, { ...payload, accountStatus: 'existing', normalizedPhone: phone }))
       return

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ToastProvider } from '../../src/components/ui/Toast'
+import * as feedback from '../../src/features/feedback/api'
+import { pauseExplanation } from '../../shared/agent-interruption'
 import { AgentInterruptionNotice } from '../../src/features/studio/agent/components/AgentInterruptionNotice'
 
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear() })
@@ -25,4 +29,52 @@ it('counts failed retries within the task across a remount, caps at five minutes
   }
   view.rerender(row('task-b'))
   expect(screen.getByRole('button', { name: '重试' })).toHaveProperty('disabled', false)
+})
+
+it.each([
+  ['provider_routes_exhausted', '模型供应商过于繁忙，请稍后重试', true],
+  ['connection_lost', '失败详情不应成为外部请求。', false],
+])('opens the existing feedback form with diagnostics for %s', (code, message, retryOffered) => {
+  const send = vi.spyOn(feedback, 'submitFeedback')
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const at = new Date().toISOString()
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentInterruptionNotice code={code} message={message} at={at} identity={code} runId="synthetic-run"
+      retry={retryOffered ? async () => {} : undefined} />
+  </ToastProvider></QueryClientProvider>)
+  const button = screen.getByRole('button', { name: '反馈' })
+  const retry = screen.queryByRole('button', { name: /重试/ })
+  if (retryOffered) {
+    expect(pauseExplanation(code)).toBe(message)
+    expect(button.nextElementSibling).toBe(retry)
+    expect(retry).toHaveProperty('disabled', true)
+  } else {
+    expect(retry).toBeNull()
+  }
+  fireEvent.click(button)
+  expect(screen.getByRole('heading', { name: '问题反馈' })).toBeTruthy()
+  const field = screen.getByRole('textbox', { name: /问题描述/ }) as HTMLTextAreaElement
+  expect(field.value).toContain('错误代码：' + code)
+  expect(field.value).toContain('运行 ID：synthetic-run')
+  expect(field.value).toContain('发生时间：' + at)
+  if (retryOffered) expect(field.value).toContain(message)
+  expect(send).not.toHaveBeenCalled()
+  view.unmount()
+  client.clear()
+  send.mockRestore()
+})
+
+it('leaves provider credentials and URLs out of the diagnostic draft', () => {
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentInterruptionNotice code="PROVIDER_ERROR" message="模型连接失败 https://example.test/secret api_key=secret-code"
+      at={null} identity="synthetic-secret" />
+  </ToastProvider></QueryClientProvider>)
+  fireEvent.click(screen.getByRole('button', { name: '反馈' }))
+  const field = screen.getByRole('textbox', { name: /问题描述/ }) as HTMLTextAreaElement
+  expect(field.value).toContain('模型连接失败')
+  expect(field.value).not.toContain('example.test')
+  expect(field.value).not.toContain('secret-code')
+  view.unmount()
+  client.clear()
 })

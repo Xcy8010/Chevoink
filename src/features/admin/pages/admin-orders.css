@@ -17,6 +17,9 @@
 .admin-orders .bill-pair { margin-top:8px; align-items:start }
 .admin-orders dt { color:var(--muted); flex:none }
 .admin-orders dd { text-align:right; white-space:pre-wrap }
+.admin-orders .order-copy-value { display:flex; align-items:center; justify-content:flex-end; gap:6px; min-width:0 }
+.order-copy-value button { display:inline-grid; flex:none; place-items:center; width:32px; height:32px; border-radius:6px; color:var(--muted) }
+.order-copy-value button:is(:hover,:focus-visible) { background:var(--chip); color:var(--ink) }
 .admin-orders .refund-track { padding:2px 14px 14px; margin:18px 0; border:1px solid var(--line); border-radius:14px }
 body:has(.admin-orders) .admin-portal [role=dialog] { max-height:90dvh; overflow:auto; overflow-wrap:anywhere }
 @media(max-width:720px){

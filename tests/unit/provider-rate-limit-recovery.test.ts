@@ -249,7 +249,7 @@ describe('lightweight Agent route rate limits', () => {
     const enabled = configurePool(2)
     const fetcher = vi.fn(async () => rejection())
     vi.stubGlobal('fetch', fetcher)
-    const busy = { code: 'AI_PROVIDER_ERROR', message: '当前模型过于繁忙，请稍后重试或切换别的模型' }
+    const busy = { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message: '模型供应商过于繁忙，请稍后重试' }
 
     await expect(chatWithTools(request)).rejects.toMatchObject(busy)
     expect(fetcher).toHaveBeenCalledTimes(enabled.length)

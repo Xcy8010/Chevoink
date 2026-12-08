@@ -32,7 +32,7 @@ it.each([['赠送 Credits', 'add', '2.501', 2501], ['减少 Credits', 'subtract'
   expect(mocks.adjust).not.toHaveBeenCalled()
   await confirm()
   await waitFor(() => expect(mocks.adjust).toHaveBeenCalledOnce())
-  expect(mocks.adjust).toHaveBeenCalledWith('target', expect.objectContaining({ mode, amountMilli, expectedBonusBalanceMilli: 10000, reason: '活动奖励', requestKey: expect.any(String), confirmation: 'ADJUST_CREDITS', captchaId: 'synthetic-captcha', captchaAnswer: 'abcd' }))
+  expect(mocks.adjust).toHaveBeenCalledWith('target', expect.objectContaining({ mode, amountMilli, expectedBonusBalanceMilli: 10000, reason: '活动奖励', notifyReason: true, requestKey: expect.any(String), confirmation: 'ADJUST_CREDITS', captchaId: 'synthetic-captcha', captchaAnswer: 'abcd' }))
   await waitFor(() => expect(applied).toHaveBeenCalledOnce())
 })
 it('shows exact fractional reward balances in preview and final monetary confirmation', async () => {
@@ -46,7 +46,7 @@ it('shows exact fractional reward balances in preview and final monetary confirm
   await confirm()
   await waitFor(() => expect(mocks.adjust).toHaveBeenCalledWith('target', expect.objectContaining({ amountMilli: 50, expectedBonusBalanceMilli: 400 })))
 })
-it('rejects negative, excess precision, overflow, empty reason, zero gifts and deductions exceeding rewards', () => {
+it('rejects negative, excess precision, overflow, zero gifts and deductions exceeding rewards', () => {
   mount()
   const amount = screen.getByRole('textbox', { name: '调整数量' })
   const next = screen.getByRole('button', { name: '验证并确认' })
@@ -61,7 +61,9 @@ it('rejects negative, excess precision, overflow, empty reason, zero gifts and d
   expect(next.hasAttribute('disabled')).toBe(true)
   fireEvent.change(amount, { target: { value: '1' } })
   fireEvent.change(screen.getByRole('textbox', { name: '调整原因' }), { target: { value: '  ' } })
-  expect(next.hasAttribute('disabled')).toBe(true)
+  expect(next.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(next)
+  expect(screen.getByText(/管理员调整了您的奖励额度/)).toBeTruthy()
   expect(mocks.adjust).not.toHaveBeenCalled()
 })
 it('retains the frozen request identity and amount after an unknown response and fresh captcha', async () => {

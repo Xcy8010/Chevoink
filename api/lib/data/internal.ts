@@ -54,7 +54,7 @@ export async function updateActiveVolume(
 // 行映射器的最小输入结构：字段以映射器实际访问为准，Prisma 查询结果（含对应 include）天然满足
 type AuthorMembership = { creditAccount?: Parameters<typeof activePlan>[0] }
 
-const authorWithMembership = {
+export const authorWithMembership = {
   include: { creditAccount: { select: {
     membershipPlan: true, subscriptionStartedAt: true, subscriptionEndsAt: true,
     pendingMembershipPlan: true, pendingSubscriptionEndsAt: true,

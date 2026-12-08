@@ -70,9 +70,10 @@ it('propagates notification insert failures through the same credit transaction'
   expect(mocks.creditLedgerEntry.create).toHaveBeenCalledOnce()
   expect(mocks.adminAuditLog.create).toHaveBeenCalledOnce()
 })
-it('rejects decimals, negatives, unsafe integers, overflow, blank reason and zero deltas before execution', () => {
-  for (const patch of [{ amountMilli: -1 }, { amountMilli: 1.1 }, { amountMilli: MAX_CREDIT_MILLI + 1 }, { amountMilli: Number.MAX_SAFE_INTEGER }, { amountMilli: 0 }, { expectedBonusBalanceMilli: -1 }, { reason: ' ' }, { mode: 'bad' }]) {
+it('rejects decimals, negatives, unsafe integers, overflow, overly long reasons and zero deltas before execution', () => {
+  for (const patch of [{ amountMilli: -1 }, { amountMilli: 1.1 }, { amountMilli: MAX_CREDIT_MILLI + 1 }, { amountMilli: Number.MAX_SAFE_INTEGER }, { amountMilli: 0 }, { expectedBonusBalanceMilli: -1 }, { reason: '字'.repeat(501) }, { mode: 'bad' }]) {
     expect(adminCreditAdjustmentSchema.safeParse({ ...input(), ...patch }).success).toBe(false)
   }
   expect(adminCreditAdjustmentSchema.parse({ ...input(), mode: 'set', amountMilli: 0, reason: ' 补偿 ' }).reason).toBe('补偿')
+  expect(adminCreditAdjustmentSchema.parse({ ...input(), reason: ' ' }).reason).toBeUndefined()
 })

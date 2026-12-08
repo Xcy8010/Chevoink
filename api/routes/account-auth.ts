@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { legalConsentSchema } from '../../shared/contracts/site-content.js'
-import { accountEmailAuthEnabled, assertPreviewEmailAllowed } from '../lib/account-email-auth-scope.js'
+import { accountEmailAuthEnabled, accountEmailAuthPreview, assertPreviewEmailAllowed, assertPreviewSmsSendAllowed } from '../lib/account-email-auth-scope.js'
 import { verifyAuthCaptchaChallenge } from '../lib/auth-captcha.js'
 import { createSession, requireDeviceIdentity, requireSessionUserId, requireVersionedSessionIdentity } from '../lib/auth-session.js'
 import {
@@ -34,7 +34,7 @@ function checkCaptcha(body: { captchaId: string; captchaAnswer: string }) {
   verifyAuthCaptchaChallenge(body.captchaId, body.captchaAnswer)
 }
 
-export function accountAuthRoutes(consumeSmsIpQuota: (ip: string) => boolean, consumePasswordAttempt: (ip: string) => boolean) {
+export function accountAuthRoutes(consumeCodeIpQuota: (ip: string) => boolean, consumePasswordAttempt: (ip: string) => boolean) {
   const router = Router()
   router.get('/options', (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
@@ -60,11 +60,40 @@ export function accountAuthRoutes(consumeSmsIpQuota: (ip: string) => boolean, co
   }
 
   function sendSms(req: Request, phone: string, purpose: 'reset_password' | 'change_password' | 'bind_phone', userId: string | null, deliver: boolean) {
-    if (!consumeSmsIpQuota(req.ip ?? 'unknown')) {
+    if (!consumeCodeIpQuota(req.ip ?? 'unknown')) {
       throw new DataAccessError(429, 'RATE_LIMITED', '验证码请求过于频繁，请稍后再试。')
     }
     return sendAuthSmsCode({ phone, purpose, account: { userId, deliver } })
   }
+
+  // The login prompt checks the identity without reserving or sending a code.
+  post('/login/code-check', z.object({ identifier, intent: z.enum(['login', 'register']).default('login') }), async (body, req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const identity = accountIdentity(body.identifier)
+    if ('email' in identity) assertPreviewEmailAllowed(identity.email)
+    else assertPreviewSmsSendAllowed()
+    if (!consumeCodeIpQuota('login-code-check:' + (req.ip ?? 'unknown'))) {
+      throw new DataAccessError(429, 'RATE_LIMITED', '验证码请求过于频繁，请稍后再试。')
+    }
+
+    // Keep the approved preview recipient isolated from public account discovery.
+    const registering = body.intent === 'register'
+    if (accountEmailAuthPreview()) return registering ? { ok: true, next: 'register' } : { ok: true }
+    if ('phone' in identity) {
+      if (!await findAccountByIdentity(identity)) {
+        throw new DataAccessError(404, 'AUTH_PHONE_NOT_BOUND', '当前手机号未绑定任何账号。')
+      }
+    } else {
+      if (await canSendRegistrationEmail(identity.email)) {
+        if (registering) return { ok: true, next: 'register' }
+        throw new DataAccessError(404, 'AUTH_EMAIL_NOT_REGISTERED', '当前邮箱未创建账户。')
+      }
+      if (registering && !await findAccountByIdentity(identity)) {
+        throw new DataAccessError(409, 'AUTH_EMAIL_UNAVAILABLE', '此邮箱尚不能用于验证码登录，请使用已验证的邮箱或已绑定手机号登录。')
+      }
+    }
+    return registering ? { ok: true, next: 'login' } : { ok: true }
+  })
 
   post('/email/send-code', z.object({ email, purpose: z.enum(['register', 'login', 'bind']), ...captcha }), async (body, req) => {
     assertPreviewEmailAllowed(body.email)
@@ -79,7 +108,13 @@ export function accountAuthRoutes(consumeSmsIpQuota: (ip: string) => boolean, co
     if (purpose === 'register') {
       return sendAccountEmailCode({ email: address, purpose, userId: null }, requester, await canSendRegistrationEmail(address))
     }
+    if (!consumeCodeIpQuota('email-login:' + requester)) {
+      throw new DataAccessError(429, 'RATE_LIMITED', '验证码请求过于频繁，请稍后再试。')
+    }
     const account = await findAccountByIdentity({ email: address })
+    if (!account && !accountEmailAuthPreview() && await canSendRegistrationEmail(address)) {
+      throw new DataAccessError(404, 'AUTH_EMAIL_NOT_REGISTERED', '当前邮箱未创建账户。')
+    }
     return sendAccountEmailCode({ email: address, purpose, userId: account?.id ?? null }, requester, Boolean(account && !account.bannedAt))
   })
 

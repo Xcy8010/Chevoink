@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events'
 import { resolveWeightedModelRuntime } from '../model-weighted-routing.js'
+import { resolveDurablePhysicalRoute } from './runtime-model-failover.js'
 import { z } from 'zod'
 import { weightedRouteSelectionSchema, type WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
 import { supportsReviewJsonObject } from '../ai-response-format.js'
@@ -23,6 +24,7 @@ const reasoningEffortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high'
 export const auxiliaryRouteSchema = z.object({
   modelConfigId: z.string().min(1).max(64).optional(), modelConfigRevision: z.number().int().positive().optional(),
   weightedRoute: weightedRouteSelectionSchema.optional(),
+  physicalRouteId: z.string().min(1).max(64).optional(),
   /** Optional fields keep pre-G22 operation snapshots hash-stable. */
   tier: auxiliaryTierSchema.optional(),
   customModelId: z.string().min(1).nullable().optional(),
@@ -41,6 +43,7 @@ export type DurableAuxiliaryModelSelection = {
   modelConfigId?: string
   modelConfigRevision?: number
   weightedRoute?: WeightedRouteSelection
+  physicalRouteId?: string
   tier: CreditModelTier
   customModelId: string | null
   reasoningEffort: ModelReasoningEffort
@@ -65,7 +68,8 @@ async function resolveReviewRuntime(input: ReviewRuntimeInput, nativeIdentity: b
   if (!input.modelRuntime && !selected || selected?.tier === 'custom' && !selected.customModelId) {
     return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '检查缺少原任务已选择的完整模型身份，未派发模型请求。')
   }
-  const runtime = input.modelRuntime ?? resolveWeightedModelRuntime(await getModelTierRuntime(selected!.tier, input.userId, selected!.customModelId, selected!.reasoningEffort, input.runId ? { userId: input.userId, runId: input.runId, modelConfigId: selected?.modelConfigId, modelConfigRevision: selected?.modelConfigRevision, provider: selected?.provider, modelName: selected?.modelName } : undefined, false, selected?.tokenPrice), selected?.weightedRoute)
+  const weighted = input.modelRuntime ?? resolveWeightedModelRuntime(await getModelTierRuntime(selected!.tier, input.userId, selected!.customModelId, selected!.reasoningEffort, input.runId ? { userId: input.userId, runId: input.runId, modelConfigId: selected?.modelConfigId, modelConfigRevision: selected?.modelConfigRevision, provider: selected?.provider, modelName: selected?.modelName } : undefined, false, selected?.tokenPrice), selected?.weightedRoute)
+  const runtime = selected?.physicalRouteId ? await resolveDurablePhysicalRoute(weighted, selected) : weighted
   const selection = selected ?? { tier: runtime.tier, customModelId: null, reasoningEffort: runtime.reasoningEffort }
   if (nativeIdentity && selection.tier === 'custom' && !selection.customModelId) return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '辅助模型未能继承原任务的模型身份。')
   if (selection.tier !== runtime.tier || selection.reasoningEffort !== runtime.reasoningEffort
@@ -89,7 +93,8 @@ export function auxiliaryRouteForRuntime(runtime: NonNullable<ToolContext['model
   return auxiliaryRouteSchema.parse({
     ...(reviewReasoning ? { reviewReasoning } : {}),
     ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}),
-    ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: selection.tier,
+    ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}),
+    ...(runtime.physicalRouteId ? { physicalRouteId: runtime.physicalRouteId } : {}), tier: selection.tier,
     customModelId: selection.tier === 'custom' ? selection.customModelId : null,
     reasoningEffort: runtime.reasoningEffort,
     ...(runtime.honorAssignedReasoning ? { honorReasoningEffort: true as const } : {}),
@@ -154,7 +159,8 @@ export async function callDurableAuxiliary(input: {
   const routeTier = (input.route.tier ?? 'speed') as CreditModelTier
   const routeCustomModelId = input.route.customModelId ?? null
   const routeReasoningEffort = (input.route.reasoningEffort ?? 'low') as ModelReasoningEffort
-  const runtime = resolveWeightedModelRuntime(await getModelTierRuntime(routeTier, lease.userId, routeTier === 'custom' ? routeCustomModelId : null, routeReasoningEffort, { userId: lease.userId, runId: lease.runId, modelConfigId: input.route.modelConfigId, modelConfigRevision: input.route.modelConfigRevision, provider: input.route.provider, modelName: input.route.model }, false, input.price), input.route.weightedRoute)
+  const weighted = resolveWeightedModelRuntime(await getModelTierRuntime(routeTier, lease.userId, routeTier === 'custom' ? routeCustomModelId : null, routeReasoningEffort, { userId: lease.userId, runId: lease.runId, modelConfigId: input.route.modelConfigId, modelConfigRevision: input.route.modelConfigRevision, provider: input.route.provider, modelName: input.route.model }, false, input.price), input.route.weightedRoute)
+  const runtime = await resolveDurablePhysicalRoute(weighted, { ...input.route, tier: routeTier })
   if (runtime.tier !== routeTier || runtime.reasoningEffort !== routeReasoningEffort
     || input.price.modelTier !== routeTier
     || runtime.provider !== input.route.provider || (runtime.modelName ?? env.aiTextModel) !== input.route.model
@@ -170,7 +176,7 @@ export async function callDurableAuxiliary(input: {
     await waitForDurableReviewReceipt(lease, key, input.signal)
     return callDurableAuxiliary(input)
   }
-  const response = chatWithTools({ weightedRoute: runtime.weightedRoute, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
+  const response = chatWithTools({ weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
     providerBaseUrl: input.route.baseUrl, providerApiKey: runtime.apiKey, reasoningEffort: runtime.reasoningEffort, temperature, maxOutputTokens: input.route.maxOutputTokens, signal: input.signal,
     boundedReview: !input.route.honorReasoningEffort, thinkingEnabled: runtime.thinkingEnabled, reasoningParameterMode: runtime.reasoningParameterMode,
     reasoningEfforts: [...runtime.reasoningEfforts],

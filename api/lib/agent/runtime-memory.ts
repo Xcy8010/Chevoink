@@ -42,7 +42,8 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
     const memoryType = tool.name === 'memory_relation_save' ? 'relationshipState' : tool.name === 'memory_event_save' ? 'timelineEvent' : effective.memoryType as ProjectMemoryEntry['memoryType']
     const sourceChapterId = typeof effective.sourceChapterId === 'string' ? effective.sourceChapterId : undefined
     const identityKey = typeof effective.identityKey === 'string' ? effective.identityKey : undefined
-    const target = await findAvailableStoryMemory(tx, { novelId: root.novelId, memoryType, title, memoryId, sourceChapterId, identityKey })
+    let target = await findAvailableStoryMemory(tx, { novelId: root.novelId, memoryType, title, memoryId, sourceChapterId, identityKey })
+    let recoverSectionTarget = false
     if (memoryId && !target) {
       const match = tool.name === 'memory_save' ? await findMissingMemorySectionTarget(tx, {
         novelId: root.novelId, memoryType, title, memoryId, identityKey,
@@ -50,9 +51,12 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
         renameTo: typeof effective.renameTo === 'string' ? effective.renameTo : undefined,
         restoreTitle: typeof effective.restoreTitle === 'string' ? effective.restoreTitle : undefined,
       }) : null
-      // The prepared call still describes the original target. A new call must
-      // use the ID and current version observed by the ordinary read tool.
-      return runtimeError('MEMORY_TARGET_MISSING', match
+      if (match && !ctx.inlineChild && !ctx.personalizationApproved && sourceChapterId && typeof effective.revision === 'number'
+        && typeof effective.sourceQuote === 'string' && effective.sourceQuote.trim() && !effective.aliases && effective.overwrite !== true) {
+        // The storage adapter checks the verified quote and exact section against the current card.
+        target = match
+        recoverSectionTarget = true
+      } else return runtimeError('MEMORY_TARGET_MISSING', match
         ? `本作品有唯一同名同类的卡片。用 memory_search 检索标题 ${JSON.stringify(match.title)} 和类型 ${match.memoryType}，读取最新版后用真实 ID 更新原小节。本次未写入。`
         : '原卡片不存在或不属于本作品，不能改为新建。')
     }
@@ -62,14 +66,11 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
         return runtimeError('MEMORY_VERSION_CONFLICT', '卡片在本轮读取后已更新，请读取新版本再保存。')
       }
     }
-    if (sourceChapterId) {
-      const observed = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'chapter', id: sourceChapterId })
-      if (observed?.kind === 'chapter') {
-        const source = await tx.chapter.findFirst({ where: { id: sourceChapterId, novelId: root.novelId }, select: { revision: true } })
-        if (source?.revision !== observed.revision) return runtimeError('MEMORY_SOURCE_REQUIRED', '来源章节在本轮读取后已变化，请读取新版本再保存。')
-      }
-    }
-    const result = await tool.execute({ ...ctx, durableMemory: undefined, transaction: tx }, effective)
+    const observedSource = sourceChapterId
+      ? await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'chapter', id: sourceChapterId })
+      : null
+    const result = await tool.execute({ ...ctx, durableMemory: undefined, transaction: tx,
+      durableMemoryEvidence: { recoverSectionTarget, observedSourceRevision: observedSource?.kind === 'chapter' ? observedSource.revision : undefined } }, effective)
     const saved = result.savedMemoryId ? await tx.projectMemoryEntry.findFirst({ where: { id: result.savedMemoryId, novelId: root.novelId } }) : null
     if (!saved) return runtimeError('RUNTIME_RECEIPT_INVALID', '记忆写入未返回本作品可核对的卡片。')
     ctx.signal.throwIfAborted()

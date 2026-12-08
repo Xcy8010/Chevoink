@@ -1,4 +1,5 @@
 import { isLocalModelProvider } from '../../shared/local-model.js'
+import { PROVIDER_ROUTES_EXHAUSTED_MESSAGE } from '../../shared/agent-interruption.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { modelRoutesInputSchema, type ModelRouteInput } from '../../shared/contracts/model-routes.js'
@@ -134,8 +135,15 @@ export async function withModelRoutePool<T>(params: ChatWithToolsParams, invoke:
   // A confirmed no-charge 429 can retry once on the exact same route, including
   // single-route built-ins and explicitly bound auxiliary models/accounts.
   if (tier === 'custom') return invokeExactRouteWithRateLimitRetry(params, invoke)
-  const config = await prisma.aiModelConfig.findFirst({ where: { ownerUserId: null, tier, enabled: true } })
-  if (!config) return invokeExactRouteWithRateLimitRetry(params, invoke)
+  const binding = params.modelRouteBinding
+  const catalogEntry = await prisma.aiModelConfig.findFirst({ where: { ownerUserId: null, tier, enabled: true,
+    ...(binding ? { id: binding.id, archivedAt: null } : {}) } })
+  if (!catalogEntry) return invokeExactRouteWithRateLimitRetry(params, invoke)
+  const frozen = binding && catalogEntry.revision !== binding.revision
+    ? await prisma.aiModelConfigVersion.findUnique({ where: { modelConfigId_revision: {
+      modelConfigId: binding.id, revision: binding.revision } } }) : undefined
+  if (binding && catalogEntry.revision !== binding.revision && !frozen) return invokeExactRouteWithRateLimitRetry(params, invoke)
+  const config = frozen ? { ...catalogEntry, ...frozen } : catalogEntry
   const primary: Route = { id: config.id, provider: config.provider, modelName: config.modelName, baseUrl: config.baseUrl ?? env.aiTextBaseUrl,
     apiKey: config.apiKeyCiphertext ? decryptSecret(config.apiKeyCiphertext) : env.aiTextApiKey,
     weightedRoute: params.weightedRoute ? { source: 'primary' } : undefined }
@@ -154,7 +162,7 @@ export async function withModelRoutePool<T>(params: ChatWithToolsParams, invoke:
       ({ ...route, apiKey: decryptSecret(apiKeyCiphertext), weightedRoute: primary.weightedRoute }))]
   const preferred = selectedCandidateId ? [selected] : primaryRoutes
   const alternates = weightedCandidates.filter(route => route.id !== selectedCandidateId).concat(selectedCandidateId ? primaryRoutes : [])
-  if (preferred.length + alternates.length === 1) return invokeExactRouteWithRateLimitRetry(params, invoke)
+  if (!lite && preferred.length + alternates.length === 1) return invokeExactRouteWithRateLimitRetry(params, invoke)
 
   if (cursors.size > 64) cursors.clear()
   for (const [id, cooldown] of cooldowns) if (cooldown.until <= Date.now()) cooldowns.delete(id)
@@ -162,18 +170,16 @@ export async function withModelRoutePool<T>(params: ChatWithToolsParams, invoke:
   if (!selectedCandidateId) cursors.set(tier, (cursor + 1) % preferred.length)
   const ordered = preferred.map((_, index) => preferred[(index + cursor) % preferred.length])
   const ready = ordered.filter(route => !cooldowns.has(route.id))
-  // A weighted choice stays first in normal operation. Only a known 429 (or
-  // its still-active cooldown) admits its alternates or extends the lite pool
-  // beyond the ordinary three attempts.
-  let rateLimited = lite && ready.length === 0 && ordered.some(route => cooldowns.get(route.id)?.status === 429)
-  const initial = ready.length || rateLimited ? ready : ordered.slice(0, 1)
+  // An alternate is ready after a confirmed rejection, even for a
+  // weighted first choice. Respect cooldowns established on earlier calls.
+  const initial = lite || ready.length ? ready : ordered.slice(0, 1)
   const candidates = [...initial, ...alternates.filter(route => !cooldowns.has(route.id))]
   const signal = params.boundedReview ? params.signal ?? new AbortController().signal
     : AbortSignal.any([...(params.signal ? [params.signal] : []), AbortSignal.timeout(360_000)])
   signal.throwIfAborted()
   let failure: ModelRouteRejected | undefined
   for (const [index, route] of candidates.entries()) {
-    if (!rateLimited && index >= Math.min(3, initial.length)) break
+    if (!lite && index >= Math.min(3, initial.length)) break
     signal.throwIfAborted()
     try {
       return await invoke({ ...params, signal, provider: route.provider, model: route.modelName, providerBaseUrl: route.baseUrl,
@@ -181,13 +187,12 @@ export async function withModelRoutePool<T>(params: ChatWithToolsParams, invoke:
     } catch (error) {
       if (!(error instanceof ModelRouteRejected)
         || !routeRetryableStatus(error.upstreamStatus, lite && error.modelAccessDenied)
-        || (selectedCandidateId && !rateLimited && error.upstreamStatus !== 429)
         || signal.aborted) throw error
       failure = error
-      if (lite && error.upstreamStatus === 429) rateLimited = true
       if (cooldowns.size > 512) cooldowns.clear()
       cooldowns.set(route.id, { until: Date.now() + error.cooldownMs, status: error.upstreamStatus })
     }
   }
+  if (lite) throw new DataAccessError(502, 'AI_PROVIDER_ROUTES_EXHAUSTED', PROVIDER_ROUTES_EXHAUSTED_MESSAGE)
   throw failure ?? new ModelRouteRejected(429)
 }

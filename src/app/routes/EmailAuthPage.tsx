@@ -1,8 +1,9 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff, Lock, Mail, Smartphone } from 'lucide-react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
+import { ApiClientError } from '@/app/api-client'
 import Button from '@/components/ui/Button'
 import TextInput from '@/components/ui/TextInput'
 import { useToast } from '@/components/ui/toast-context'
@@ -19,14 +20,20 @@ type LoginMethod = 'password' | 'code'
 
 export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: AuthMode; onClose: () => void; redirectPath: string }) {
   const navigate = useNavigate()
-  const { state } = useLocation()
+  const location = useLocation()
+  const { state } = location
   const [searchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const toast = useToast()
   const setGuest = useShellStore(state => state.setGuest)
   const isAuthenticated = useShellStore(state => state.authStatus === 'authenticated')
   const [method, setMethod] = useState<LoginMethod>('password')
-  const [identifier, setIdentifier] = useState('')
+  const [identifier, setIdentifier] = useState(() =>
+    typeof state?.authIdentifier === 'string' ? state.authIdentifier : '',
+  )
+  const [existingAccountPrompt, setExistingAccountPrompt] = useState(false)
+  const [inlineLogin, setInlineLogin] = useState(false)
+  const [missingAccount, setMissingAccount] = useState<{ email?: string }>()
   const [password, setPassword] = useState('')
   const [passwordFocused, setPasswordFocused] = useState(false)
   const [passwordConfirm, setPasswordConfirm] = useState('')
@@ -38,13 +45,13 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
   const [codeHelpOpen, setCodeHelpOpen] = useState(false)
   const identityId = useId()
   const passwordId = useId()
-  const isRegister = mode === 'register'
+  const isRegister = mode === 'register' && !inlineLogin
   const isRecovery = mode === 'recovery'
   const usesCode = mode !== 'login' || method === 'code'
   const usesPassword = isRecovery || !usesCode
   const email = emailAddress(identifier)
-  const phone = isRegister ? '' : mainlandPhone(identifier)
-  const showPhoneIcon = !isRegister && /^\+?[\d -]+$/.test(identifier.trim())
+  const phone = mainlandPhone(identifier)
+  const showPhoneIcon = /^\+?[\d -]+$/.test(identifier.trim())
   const previewLogin = import.meta.env.MODE === 'account-preview' && mode === 'login' && method === 'password'
   const target = previewLogin ? identifier.trim() : email || phone
   const policyQuery = useRegistrationPolicies()
@@ -56,8 +63,15 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
   const referralCode = searchParams.get('ref')?.trim().toUpperCase()
   const authQuery = new URLSearchParams({ redirect: redirectPath })
   if (referralCode) authQuery.set('ref', referralCode)
+  const enteredIdentityState = { ...state, authIdentifier: identifier }
   const loginPath = '/login?' + authQuery.toString()
   const registerPath = '/register?' + authQuery.toString()
+
+  useEffect(() => {
+    if (typeof state?.authIdentifier !== 'string') return
+    const { authIdentifier: _authIdentifier, ...remainingState } = state
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: remainingState })
+  }, [location.hash, location.pathname, location.search, navigate, state])
 
   function switchMethod(nextMethod: LoginMethod) {
     setMethod(nextMethod)
@@ -65,16 +79,70 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
     setError('')
   }
 
-  async function sendCode(captcha: CaptchaAnswer): Promise<CodeReceipt> {
+  function showMissingAccount(error: unknown) {
+    if (!(error instanceof ApiClientError)
+      || error.code !== (email ? 'AUTH_EMAIL_NOT_REGISTERED' : 'AUTH_PHONE_NOT_BOUND')) return false
+    setMissingAccount(email ? { email } : {})
+    return true
+  }
+
+  async function checkLoginCodeTarget(signal: AbortSignal) {
+    try {
+      await postAuth('/login/code-check', { identifier: target }, signal)
+      return true
+    } catch (error) {
+      if (signal.aborted || showMissingAccount(error)) return false
+      throw error
+    }
+  }
+
+  async function checkRegistrationCodeTarget(signal: AbortSignal) {
+    try {
+      const result = await postAuth<{ next: 'login' | 'register' }>('/login/code-check', { identifier: target, intent: 'register' }, signal)
+      if (signal.aborted) return false
+      if (result.next === 'login') {
+        setExistingAccountPrompt(true)
+        return false
+      }
+      if (policy?.registrationAvailable !== true) {
+        toast.error('当前暂不可创建账户，请稍后再试。')
+        return false
+      }
+      return result.next === 'register'
+    } catch (error) {
+      if (signal.aborted) return false
+      if (error instanceof ApiClientError && error.code === 'AUTH_PHONE_NOT_BOUND') {
+        toast.error('当前手机号未绑定任何账号，请使用邮箱创建账户。')
+        return false
+      }
+      throw error
+    }
+  }
+
+  function switchInlineLogin(enabled: boolean) {
+    setExistingAccountPrompt(false)
+    setInlineLogin(enabled)
+    setCode('')
+    setError('')
+  }
+
+  async function sendCode(captcha: CaptchaAnswer): Promise<CodeReceipt | undefined> {
     if (isRecovery) return postAuth('/reset/send-code', { identifier: target, ...captcha })
-    if (email) return postAuth('/email/send-code', { email, purpose: isRegister ? 'register' : 'login', ...captcha })
-    return postAuth('/sms/send-code', { phone, purpose: 'login', ...captcha })
+    if (isRegister) return postAuth('/email/send-code', { email, purpose: 'register', ...captcha })
+    try {
+      return email
+        ? await postAuth('/email/send-code', { email, purpose: 'login', ...captcha })
+        : await postAuth('/sms/send-code', { phone, purpose: 'login', ...captcha })
+    } catch (error) {
+      if (showMissingAccount(error)) return undefined
+      throw error
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting || (isRegister && !legalConsent)) return
-    if (!target) {
+    if (isRegister ? !email : !target) {
       const message = isRegister ? '请输入有效的邮箱地址。' : '请输入有效的邮箱地址或手机号。'
       setError(message)
       toast.error(message)
@@ -95,7 +163,7 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
           queryClient.clear()
         }
         toast.success('登录密码已重置。')
-        navigate(loginPath, { replace: true, state })
+        navigate(loginPath, { replace: true, state: enteredIdentityState })
         return
       }
       let result: AuthSessionPayload
@@ -131,20 +199,21 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
       </div>}
       <form className="space-y-4" onSubmit={event => void submit(event)}>
         <div className="space-y-1.5">
-          <label className="block text-sm font-medium" htmlFor={identityId}>{previewLogin ? '模拟账号' : isRegister ? '邮箱' : '邮箱或手机号'}</label>
+          <label className="block text-sm font-medium" htmlFor={identityId}>{previewLogin ? '模拟账号' : '邮箱或手机号'}</label>
           <TextInput
             wrapperAs="span"
             id={identityId}
-            type={isRegister ? 'email' : 'text'}
-            autoComplete={isRegister ? 'email' : 'username'}
-            placeholder={previewLogin ? '任意输入一个模拟账号' : isRegister ? 'name@example.com' : '请输入您的邮箱或手机号'}
+            type="text"
+            autoComplete="username"
+            placeholder={previewLogin ? '任意输入一个模拟账号' : '请输入您的邮箱或手机号'}
+            readOnly={inlineLogin}
             leading={
               <span aria-hidden="true" className={cn(
                 'relative block size-4 shrink-0',
-                !isRegister && !identifier.trim() && 'account-identifier-cycle',
+                !identifier.trim() && 'account-identifier-cycle',
               )}>
                 <Mail className={cn('absolute inset-0 size-4 motion-safe:transition-opacity', showPhoneIcon && 'opacity-0')} />
-                {!isRegister && <Smartphone className={cn('absolute inset-0 size-4 motion-safe:transition-opacity', !showPhoneIcon && 'opacity-0')} />}
+                <Smartphone className={cn('absolute inset-0 size-4 motion-safe:transition-opacity', !showPhoneIcon && 'opacity-0')} />
               </span>
             }
             value={identifier}
@@ -153,8 +222,18 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
             disabled={submitting}
             maxLength={254}
           />
+          {isRegister && <p className="text-xs text-[var(--text-secondary)]">新账户使用邮箱注册。</p>}
         </div>
-        {usesCode && <VerificationCodeField key={mode + ':' + method + ':' + target} value={code} onChange={setCode} canSend={Boolean(target) && (!isRegister || policy?.registrationAvailable === true)} disabled={submitting} onSend={sendCode} />}
+        {usesCode && <VerificationCodeField
+          key={(inlineLogin ? 'inline-login' : mode) + ':' + method + ':' + target}
+          value={code}
+          onChange={setCode}
+          canSend={Boolean(target)}
+          disabled={submitting}
+          onSend={sendCode}
+          onBeforeCaptcha={isRegister ? checkRegistrationCodeTarget : isRecovery ? undefined : checkLoginCodeTarget}
+          initialCaptchaOpen={inlineLogin}
+        />}
         {usesPassword && <div className="space-y-1.5">
           <label className="block text-sm font-medium" htmlFor={passwordId}>{isRecovery ? '新登录密码' : '登录密码'}</label>
           <TextInput
@@ -205,9 +284,36 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
       <nav className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--color-brand)]" aria-label="账户操作">
         {isRegister && <button type="button" onClick={() => setCodeHelpOpen(true)}
           className="rounded text-blue-600 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 dark:text-blue-400">收不到验证码</button>}
-        <Link state={state} to={mode === 'login' ? registerPath : loginPath}>{mode === 'login' ? '还没有账户？点击创建！' : '返回登录'}</Link>
-        {mode === 'login' && <Link state={state} to={loginPath + '&recovery=1'}>找回密码</Link>}
+        {inlineLogin
+          ? <button type="button" disabled={submitting} onClick={() => switchInlineLogin(false)}>返回创建账户</button>
+          : <Link state={enteredIdentityState} to={mode === 'login' ? registerPath : loginPath}>
+            {mode === 'login' ? '还没有账户？点击创建！' : '返回登录'}
+          </Link>}
+        {(mode === 'login' || inlineLogin) && <Link state={enteredIdentityState} to={loginPath + '&recovery=1'}>找回密码</Link>}
       </nav>
+      {existingAccountPrompt && <AccountDialog title="此账号已存在，继续登录？" onClose={() => setExistingAccountPrompt(false)}>
+        <div className="flex gap-3">
+          <Button type="button" variant="secondary" className="flex-1" onClick={() => setExistingAccountPrompt(false)}>取消</Button>
+          <Button type="button" variant="primary" className="flex-1" onClick={() => switchInlineLogin(true)}>继续登录</Button>
+        </div>
+      </AccountDialog>}
+      {missingAccount && <AccountDialog
+        title={missingAccount.email ? '当前邮箱未创建账户，是否前往创建？' : '当前手机号未绑定任何账号。您可以登录已有账号进行绑定，如果还没有账号，请先注册。'}
+        onClose={() => setMissingAccount(undefined)}
+      >
+        <div className="flex gap-3">
+          <Button type="button" variant="secondary" className="flex-1" onClick={() => setMissingAccount(undefined)}>
+            {missingAccount.email ? '取消' : '前往登录'}
+          </Button>
+          <Button type="button" variant="primary" className="flex-1" onClick={() => {
+            setMissingAccount(undefined)
+            if (inlineLogin) switchInlineLogin(false)
+            navigate(registerPath, { state: enteredIdentityState })
+          }}>
+            {missingAccount.email ? '前往创建' : '去注册'}
+          </Button>
+        </div>
+      </AccountDialog>}
       {codeHelpOpen && <AccountDialog title="收不到验证码" onClose={() => setCodeHelpOpen(false)}>
         <ol className="list-decimal space-y-3 pl-5 text-sm leading-6 text-[var(--text-secondary)]">
           <li>核对邮箱拼写和后缀，确认收件箱能够接收新邮件。</li>

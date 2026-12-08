@@ -77,7 +77,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
     const rows = await tx.agentProviderAttempt.findMany({
       where: { operation: { taskRootId }, dispatchedAt: { not: null } }, orderBy: { id: 'asc' }, take: 500,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      select: { id: true, status: true, usageReceipt: true, operation: { select: { id: true, action: true } } },
+      select: { id: true, runId: true, status: true, resultHash: true, usageReceipt: true, operation: { select: { id: true, action: true } } },
     })
     for (const row of rows) {
       totals.attempts += 1n
@@ -88,6 +88,9 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
         if (runtimeJson(observed).hash !== usage.observationHash) runtimeError('RUNTIME_RECEIPT_INVALID', '累计预算的用量回执损坏，不能按较低用量继续。')
         totals.used += BigInt(usage.promptTokens ?? 0) + BigInt(usage.completionTokens ?? 0)
       }
+      if (!usage && row.status === 'failed' && await (await import('./model-route-rejection-evidence.js')).hasConfirmedModelRouteRejection(
+        tx, taskRootId, { ...row, operationId: row.operation.id },
+      )) continue
       if (!usage || usage.source !== 'reported' || usage.promptTokens === null || usage.completionTokens === null
         || !['succeeded', 'failed', 'cancelled'].includes(row.status)) {
         totals.unresolved += 1n

@@ -117,7 +117,7 @@ it('selects only the visible search result for the existing batch pause operatio
 it.each([
   ['重置并保留周期', 'regular'],
   ['立即开启新周期', 'restart'],
-] as const)('requires a private reason and binds the formal %s confirmation to its intended user and mode', async (label, mode) => {
+] as const)('accepts an optional email reason and binds the formal %s confirmation to its intended user and mode', async (label, mode) => {
   mocks.credits.mockResolvedValue({
     summary: { ...summary, publicBetaEnabled: false, formalMembershipEnabled: true },
     pagination: { page: 1, pageSize: 20, total: 2, hasMore: false },
@@ -135,11 +135,11 @@ it.each([
   fireEvent.click(within(plus.closest('tr')!).getByRole('button', { name: '操作' }))
   fireEvent.click(within(plus.closest('tr')!).getByRole('button', { name: label, exact: true }))
   const form = screen.getByRole('dialog')
-  expect(within(form).getByRole('button', { name: '预览并确认' })).toHaveProperty('disabled', true)
+  expect(within(form).getByRole('button', { name: '预览并确认' })).toHaveProperty('disabled', false)
   fireEvent.change(within(form).getByLabelText('原因'), { target: { value: '合成用户核对' } })
   fireEvent.click(within(form).getByRole('button', { name: '预览并确认' }))
   await waitFor(() => expect(mocks.batch).toHaveBeenCalledWith({ kind: 'users', userIds: ['outside-user-id'] },
-    { kind: 'reset', mode, reason: '合成用户核对' }))
+    { kind: 'reset', mode, reason: '合成用户核对', notifyReason: true }))
   expect(mocks.stepBatch).not.toHaveBeenCalled()
   await confirm('APPLY_CREDITS')
   await waitFor(() => expect(mocks.stepBatch).toHaveBeenCalledExactlyOnceWith('batch-snapshot'))
@@ -176,7 +176,7 @@ it('keeps checked users across pages and supports all filtered with exclusions',
   fireEvent.change(within(dialog).getByLabelText('原因'), { target: { value: '测试赠送' } })
   fireEvent.click(within(dialog).getByRole('button', { name: '预览并确认' }))
   await waitFor(() => expect(mocks.batch).toHaveBeenCalledWith({ kind: 'filtered', search: undefined, plan: undefined, excludedUserIds: ['account-40'] }, {
-    kind: 'grant', quantity: 3, validity: 12, reason: '测试赠送',
+    kind: 'grant', quantity: 3, validity: 12, reason: '测试赠送', notifyReason: true,
   }))
   expect(mocks.confirmBatch).not.toHaveBeenCalled()
 })

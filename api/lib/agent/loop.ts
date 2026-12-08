@@ -2733,6 +2733,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const result: ChatCompletionResult | null = bootstrapCall ? { content: '', reasoning: '', toolCalls: [bootstrapCall], finishReason: 'tool_calls' as const,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null } } : await chatWithTools({
         weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
+        ...(modelRuntime.modelConfigId && modelRuntime.modelConfigRevision ? {
+          modelRouteBinding: { id: modelRuntime.modelConfigId, revision: modelRuntime.modelConfigRevision },
+        } : {}),
         ...(storedPrice ? { admittedTaskPrice: storedPrice, operationPrice: storedPrice } : {}),
         onCompletedModelRoute: canSupplement && nextPromptMarker && !attachmentPause && !liveInputs.length ? route => {
           completedModelOffer = nextPromptOffer({ ...modelRuntime, modelName: route.model ?? runtimeModelName, provider: route.provider ?? modelRuntime.provider,

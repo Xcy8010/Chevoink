@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ findModel: vi.fn(), create: vi.fn(), charge: vi.fn(), access: vi.fn(), update: vi.fn(), updateMany: vi.fn(), runtime: vi.fn(), imageCharge: vi.fn(), owner: vi.fn(), findUsage: vi.fn() }))
@@ -63,13 +64,13 @@ async function invoke(usages: Array<Record<string, unknown>>) {
   return chatWithTools({ messages: [{ role: 'user', content: 'test input' }], tools: [], providerApiKey: 'fixture-not-a-key', usageLog: { userId: 'test', action: 'test' } })
 }
 
-describe('lightweight YunShu model whitelist rejection', () => {
+describe('lightweight route access rejection', () => {
   it.each([
     { scenario: 'current model denied', switches: true },
     { scenario: 'English gateway response', switches: true },
     { scenario: 'all models denied', switches: false },
-    { scenario: 'a different model named', switches: false },
-    { scenario: 'unverified gateway', switches: false },
+    { scenario: 'a different model named', switches: true },
+    { scenario: 'unverified gateway', switches: true },
     { scenario: 'redirected response', switches: false },
     { scenario: 'billing still pending', switches: false },
     { scenario: 'nonzero upstream usage', switches: false },
@@ -81,9 +82,10 @@ describe('lightweight YunShu model whitelist rejection', () => {
     const provider = 'openrouter_YunShu'
     const baseUrl = scenario === 'unverified gateway' ? 'https://yunshu.chevolink.com.invalid/v1' : 'https://yunshu.chevolink.com/v1'
     const primaryKey = 'fixture-primary-key'
+    const alternateRouteId = randomUUID()
     mocks.findModel.mockResolvedValue({ id: `lite-primary-${scenario}`, provider, modelName: model, baseUrl, apiKeyCiphertext: primaryKey,
       metadata: { routes: scenario === 'no alternate configured' ? [] : [{
-        id: '00000000-0000-4000-8000-000000000089', label: '备用', provider, modelName: alternate, baseUrl,
+        id: alternateRouteId, label: '备用', provider, modelName: alternate, baseUrl,
         apiKeyCiphertext: 'fixture-alternate-key', enabled: true,
       }] } })
     // Each physical call has its own reservation. Readback uses the original row.
@@ -110,7 +112,7 @@ describe('lightweight YunShu model whitelist rejection', () => {
     mocks.findUsage.mockImplementation(async ({ where }) => rows.get(where.id) ?? null)
     const fetcher = vi.fn(async (url: string, request: RequestInit) => {
       const body = JSON.parse(String(request.body))
-      if (fetcher.mock.calls.length > 1) {
+      if (fetcher.mock.calls.length > 1 && scenario !== 'all models denied') {
         return new Response('data: {"choices":[{"delta":{"content":"备用回应"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":4}}\n\ndata: [DONE]\n\n')
       }
       let message = `该令牌无权访问模型 ${body.model}`
@@ -136,6 +138,10 @@ describe('lightweight YunShu model whitelist rejection', () => {
       expect(attempts[1].messages).toEqual(attempts[0].messages)
       expect(rows.get('lite-1')).toMatchObject({ billingStatus: 'provider_rejected', reservedCreditMilli: 0, creditChargeMilli: 0 })
       expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usageLogId: 'lite-2', modelTier: 'lite' }))
+    } else if (scenario === 'all models denied' || scenario === 'no alternate configured') {
+      await expect(result).rejects.toMatchObject({ code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message: '模型供应商过于繁忙，请稍后重试' })
+      expect(fetcher).toHaveBeenCalledTimes(scenario === 'no alternate configured' ? 1 : 2)
+      expect(mocks.charge).not.toHaveBeenCalled()
     } else {
       await expect(result).rejects.toMatchObject({ code: 'AI_PROVIDER_ERROR' })
       expect(fetcher).toHaveBeenCalledOnce()

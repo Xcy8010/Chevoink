@@ -2,10 +2,13 @@ import { AGENT_RECONNECT_STOP_MESSAGE } from './agent-reconnect.js'
 
 export const REVIEW_RETRY_DECISION = '任务要求的检查还没有返回结果。重新检查可能再次收费，请决定是否重试。'
 
+export const PROVIDER_ROUTES_EXHAUSTED_MESSAGE = '模型供应商过于繁忙，请稍后重试'
+
 export type AgentInterruption = { code: string; message: string; at: string }
 
 export function pauseExplanation(reason?: string) {
   switch (reason) {
+    case 'provider_routes_exhausted': return PROVIDER_ROUTES_EXHAUSTED_MESSAGE
     case 'approval_timeout': return '等待确认的时间到了。你的进度已经保留。'
     case 'connection_lost': return AGENT_RECONNECT_STOP_MESSAGE
     case 'model_stalled': return '模型连续几次没有写出新内容，任务停在了上一步。'
@@ -16,6 +19,7 @@ export function pauseExplanation(reason?: string) {
 }
 
 export function interruptionMessage(code: string | null, message: string) {
+  if (code?.toLowerCase() === 'ai_provider_routes_exhausted' || code === 'provider_routes_exhausted') return PROVIDER_ROUTES_EXHAUSTED_MESSAGE
   if (code?.toLowerCase() === 'ai_provider_quota_exceeded' || /(?:自定义模型的供应商|上游供应商)账号余额或额度不足|模型供应方额度不足/u.test(message))
     return '所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。'
   switch (code?.toLowerCase()) {

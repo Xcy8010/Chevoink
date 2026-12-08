@@ -81,7 +81,7 @@ import { fetchAgentSessions, updateAgentSessionSettings } from './agent/agentApi
 import { refreshMemoryAfterWrite } from './agent/lib/memory-read'
 import { AgentActivityBar } from './agent/components/AgentActivityBar'
 import ContextDetailDialog from './agent/components/ContextDetailDialog'
-import { isPlanFolderWriteTool, WORKSPACE_WRITE_TOOLS, useAgentStore, type ComposerReference } from './agent/agentStore'
+import { discardAgentSessionHistory, isPlanFolderWriteTool, WORKSPACE_WRITE_TOOLS, useAgentStore, type ComposerReference } from './agent/agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView } from './agent/goal-selectors'
 import { getMessageText } from './agent/lib/panel-helpers'
 import { PanelResizeHandle } from './panel-resize'
@@ -3756,6 +3756,8 @@ export default function StudioWorkspace() {
 
   /** 侧栏删除任务：移除任务窗口；删掉的是当前窗口时回落到最近一个有记录的任务，全删完了才补空白窗口 */
   function handleAgentTaskDeleted(deletedTaskId: string) {
+    const deletedSessionId = agentTaskWindows.find(window => window.id === deletedTaskId)?.sessionId ?? deletedTaskId
+    discardAgentSessionHistory(deletedSessionId)
     const wasActive = activeAgentTaskWindowId === deletedTaskId || agentSessionId === deletedTaskId
     setAgentTaskWindows((current) =>
       current.filter(

@@ -27,6 +27,7 @@ import { executeDurableToolStep } from './runtime-tool-step.js'
 import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQuestionReceipt } from './runtime-question.js'
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
+import { advanceRejectedModelRoute, resolveDurablePhysicalRoute, ROUTES_EXHAUSTED_MESSAGE } from './runtime-model-failover.js'
 import { isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
 import { callDurableContextSummary } from './runtime-semantic-call.js'
@@ -58,6 +59,18 @@ import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
 
 const reasoning = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const durableModelTier = creditModelTierSchema
+
+function recordedPauseReason(reason: string | undefined, inputRequired: boolean) {
+  switch (reason) {
+    case 'review_retry_decision':
+    case 'review_receipt_pending':
+    case 'provider_routes_exhausted':
+    case 'connection_lost':
+      return reason
+    default:
+      return inputRequired ? 'needs_input' : 'model_stalled'
+  }
+}
 
 const steeringPart = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }).strict(),
@@ -285,7 +298,7 @@ async function refreshDurableGoalModel(token: RunLeaseToken) {
     if (pendingOperations || pendingAttempts) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '目标仍有未决模型操作，不能切换模型路由。')
     if (state.configuration.model.tier === run.modelTier && state.configuration.model.customModelId === run.customModelId
       && state.configuration.model.reasoningEffort === run.reasoningEffort) return false
-    const { weightedRoute: _oldWeightedRoute, modelConfigId: _oldConfigId, modelConfigRevision: _oldRevision, customModelRevision: _oldCustomRevision,
+    const { weightedRoute: _oldWeightedRoute, physicalRouteId: _oldPhysicalRoute, modelConfigId: _oldConfigId, modelConfigRevision: _oldRevision, customModelRevision: _oldCustomRevision,
       tokenPrice: _oldPrice, toolCallingProtocol: _oldProtocol, ...previousModel } = state.configuration.model
     const nextConfiguration = { ...state.configuration, model: { ...previousModel, ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}), ...(runtime.tokenPrice ? { tokenPrice: runtime.tokenPrice } : {}), ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}),
       ...(runtime.tier === 'custom' && runtime.customModelRevision ? { customModelRevision: runtime.customModelRevision,
@@ -389,6 +402,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         return { refreshed }
       }
     }
+    const nextRoute = await advanceRejectedModelRoute(tx, lease, state, operation)
+    if (nextRoute) return nextRoute
+    if (!operation.parentOperationId && operation.action === 'workspaceAgent' && operation.status === 'unknown') {
+      return { interruptedProvider: state.frame }
+    }
     // A confirmed rejection is actionable, while a dispatched attempt whose
     // result is still unknown can only wait for its original evidence.
     if (lease.device && ['failed', 'cancelled'].includes(operation.status)) {
@@ -414,6 +432,12 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   await wakeDurableChildren(lease)
   if (prepared && 'boundary' in prepared) return { kind: 'needs_attention' as const, frame: prepared.frame!, ...prepared.boundary! }
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
+  if (prepared && 'exhaustedRoutes' in prepared) return { kind: 'needs_attention' as const,
+    pauseReason: 'provider_routes_exhausted' as const, frame: prepared.exhaustedRoutes!,
+    reason: ROUTES_EXHAUSTED_MESSAGE }
+  if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
+    pauseReason: 'connection_lost' as const, frame: prepared.interruptedProvider!,
+    reason: '模型连接中断，原请求结果仍需核对。' }
   if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
   if (!prepared) {
@@ -463,9 +487,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const tier = durableModelTier.safeParse(configuration.model.tier)
   const effort = reasoning.safeParse(configuration.model.reasoningEffort)
   if (!tier.success || !effort.success || tier.data === 'custom' && !configuration.model.customModelId) return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '原模型配置缺少可核验的自定义模型身份。')
-  const runtime = resolveWeightedModelRuntime(await getModelTierRuntime(tier.data as import('../../../shared/contracts/index.js').CreditModelTier, lease.userId,
+  const weightedRuntime = resolveWeightedModelRuntime(await getModelTierRuntime(tier.data as import('../../../shared/contracts/index.js').CreditModelTier, lease.userId,
     tier.data === 'custom' ? configuration.model.customModelId : null, effort.data,
     { userId: lease.userId, runId: lease.runId, modelConfigId: configuration.model.modelConfigId, modelConfigRevision: configuration.model.modelConfigRevision, provider: configuration.model.provider, modelName: configuration.model.modelName }, false, configuration.model.tokenPrice), configuration.model.weightedRoute)
+  const runtime = await resolveDurablePhysicalRoute(weightedRuntime, configuration.model)
   if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
   const currentWindow = runtime.contextWindowTokens ?? env.agentContextWindowTokens
   const routeWindow = Math.min(prepared?.admittedContext?.contextWindowTokens ?? configuration.model.contextWindowTokens ?? currentWindow, currentWindow)
@@ -550,7 +575,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     preparedMainRequest: prepared?.request,
     personalization,
     nextPromptMarker: configuration.nextPromptMarker,
-    weightedRoute: runtime.weightedRoute, provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
+    weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
+    provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
     providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: prepared ? maxOutputTokens : fitAgentOutputTokens(window, maxOutputTokens, estimatedTokens), signal,
     toolCallingProtocol: configuration.model.toolCallingProtocol,
     ...(briefAuthorReply ? {
@@ -566,7 +592,28 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       ...(!prepared ? { contextUsage } : {}) } },
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: 'workspaceAgent', modelTier: tier.data, multiplierBps: price.multiplierBps, turn: frame.state.turn + 1 },
   }).then(result => ({ kind: 'model' as const, result }), async error => {
-    if (!(error instanceof DataAccessError) || error.code !== STALE_PERSONALIZATION_REQUEST) throw error
+    signal.throwIfAborted()
+    if (error instanceof DataAccessError && ['AI_PROVIDER_ERROR', 'AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_AUTH_ERROR'].includes(error.code)) {
+      const nextRoute = await withRunLease(lease, async tx => {
+        const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
+        const op = await tx.agentOperation.findUnique({ where: { id: state.frame.state.pendingOperationId ?? '' } })
+        return op?.operationKey === operationKey ? advanceRejectedModelRoute(tx, lease, state, op) : null
+      })
+      if (nextRoute && 'refreshed' in nextRoute) return { kind: 'context' as const, frame: nextRoute.refreshed }
+      if (nextRoute && 'exhaustedRoutes' in nextRoute) return { kind: 'needs_attention' as const,
+        pauseReason: 'provider_routes_exhausted' as const, frame: nextRoute.exhaustedRoutes, reason: ROUTES_EXHAUSTED_MESSAGE }
+    }
+    if (!(error instanceof DataAccessError) || error.code !== STALE_PERSONALIZATION_REQUEST) {
+      const interrupted = await withRunLease(lease, async tx => {
+        const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+        const unknown = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId ?? '',
+          taskRootId: lease.taskRootId, operationKey, action: 'workspaceAgent', kind: 'provider', status: 'unknown' }, select: { id: true } })
+        return unknown ? frame : null
+      })
+      if (interrupted) return { kind: 'needs_attention' as const, pauseReason: 'connection_lost' as const,
+        frame: interrupted, reason: '模型连接中断，原请求结果仍需核对。' }
+      throw error
+    }
     // Proceed only after cleanup actually committed. An unknown cleanup
     // stays on the original reconciliation path instead of retrying in place.
     return withRunLease(lease, async tx => {
@@ -597,8 +644,7 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
   if (result.kind === 'needs_attention') {
     signal.throwIfAborted()
     const review = 'pauseReason' in result ? result.pauseReason : undefined
-    const reason = review === 'review_retry_decision' || review === 'review_receipt_pending' ? review
-      : 'importBoundary' in result || 'authorInputRequired' in result ? 'needs_input' : 'model_stalled'
+    const reason = recordedPauseReason(review, 'importBoundary' in result || 'authorInputRequired' in result)
     await pauseDurableTaskForAttention(lease, { expectedRevision: result.frame.revision, expectedHash: result.frame.snapshotHash }, reason)
   }
   return result
@@ -732,8 +778,7 @@ export async function advanceDeviceExecution(lease: RunLeaseToken, intent: Devic
       return 'waiting'
     case 'needs_attention': {
       const review = 'pauseReason' in step ? step.pauseReason : undefined
-      const reason = review === 'review_retry_decision' || review === 'review_receipt_pending' ? review
-        : 'importBoundary' in step || 'authorInputRequired' in step ? 'needs_input' : 'model_stalled'
+      const reason = recordedPauseReason(review, 'importBoundary' in step || 'authorInputRequired' in step)
       signal.throwIfAborted()
       await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, reason)
       return 'stopped'

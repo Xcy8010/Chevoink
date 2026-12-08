@@ -135,8 +135,9 @@ export function isExplicitNovelMetadataRequest(prompt: string): boolean {
   const initialize = new RegExp(`^\\s*${prefix}初始化(?:一下)?${target}${fields}${ending}`, 'u')
   const initializeObject = new RegExp(`^\\s*${prefix}(?:把|将)${target}${fields}(?:进行)?初始化${ending}`, 'u')
   const delegated = new RegExp(`^\\s*${prefix}(?:从[^，,。；;]{0,24})?(?:代选|选(?:择)?)[^，,。；;]{0,30}(?:并|并且)(?:直接)?初始化(?:一下)?${target}${fields}${ending}`, 'u')
+  const metadataEdit = new RegExp(`^\\s*${prefix}(?:设置|修改|更新|完善|补充|调整|保存)(?:一下)?(?:当前(?:的)?|这个|这部|这本|本部|我的)?(?:作品|小说)(?:的)?(?:设置|资料|基本信息|元数据|元信息)${ending}`, 'u')
   return affirmativeClauses(request).some(clause => {
-    if (initialize.test(clause) || initializeObject.test(clause) || delegated.test(clause)) return true
+    if (initialize.test(clause) || initializeObject.test(clause) || delegated.test(clause) || metadataEdit.test(clause)) return true
     // Other metadata edits retain their existing contract; initialization prose
     // cannot acquire that authority through an incidental field name.
     return !clause.includes('初始化') && /(?:设置|修改|更新|完善|补充|补写|补|写|调整|保存|采用|确定|更换|重命名|改名).{0,20}(?:书名|作品名|简介|标签)|(?:书名|作品名|简介|标签).{0,12}(?:设为|改为|修改|更新|采用|保存)/u.test(clause)

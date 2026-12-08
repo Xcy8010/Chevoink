@@ -47,13 +47,16 @@ async function freezeWork(ctx: ToolContext, args: DossierWork['args']): Promise<
   const search = await resolveDossierSearchRoute()
   const assigned = await assignedTaskModel(ctx.userId, ctx.novelId, 'research_synthesis', ctx.modelAssignments, true)
   const selected = ctx.modelSelection
-  const main = ctx.modelRuntime ?? (selected ? resolveWeightedModelRuntime(await getModelTierRuntime(selected.tier, ctx.userId, selected.customModelId, selected.reasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: selected.modelConfigId, modelConfigRevision: selected.modelConfigRevision, provider: selected.provider, modelName: selected.modelName }, false, selected.tokenPrice), selected.weightedRoute) : undefined)
+  const weightedMain = ctx.modelRuntime ?? (selected ? resolveWeightedModelRuntime(await getModelTierRuntime(selected.tier, ctx.userId, selected.customModelId, selected.reasoningEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: selected.modelConfigId, modelConfigRevision: selected.modelConfigRevision, provider: selected.provider, modelName: selected.modelName }, false, selected.tokenPrice), selected.weightedRoute) : undefined)
+  const { resolveDurablePhysicalRoute } = await import('../runtime-model-failover.js')
+  const main = weightedMain && selected?.physicalRouteId ? await resolveDurablePhysicalRoute(weightedMain, selected) : weightedMain
   const inheritedBase = assigned ? undefined : auxiliaryTextModel(main)
   const inherited = inheritedBase ? selectWeightedModelRuntime(inheritedBase) : undefined
   const customModelId = assigned?.selection.customModelId ?? (inherited?.tier === 'custom' ? selected?.customModelId : null) ?? null
   if (inherited?.tier === 'custom' && !customModelId) return runtimeError('RUNTIME_MODEL_ADAPTER_REQUIRED', '研究综合缺少原自定义模型身份。')
   const requestedEffort = inherited && !inherited.reasoningEfforts?.includes('high') ? inherited.reasoningEffort : 'high'
-  const runtime = selectWeightedModelRuntime(assigned?.runtime ?? resolveWeightedModelRuntime(await getModelTierRuntime(inherited?.tier ?? 'speed', ctx.userId, customModelId, requestedEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: inherited?.modelConfigId, modelConfigRevision: inherited?.modelConfigRevision, provider: inherited?.provider, modelName: inherited?.modelName }, false, inherited?.tokenPrice), inherited?.weightedRoute))
+  const weightedRuntime = selectWeightedModelRuntime(assigned?.runtime ?? resolveWeightedModelRuntime(await getModelTierRuntime(inherited?.tier ?? 'speed', ctx.userId, customModelId, requestedEffort, { userId: ctx.userId, runId: ctx.runId, modelConfigId: inherited?.modelConfigId, modelConfigRevision: inherited?.modelConfigRevision, provider: inherited?.provider, modelName: inherited?.modelName }, false, inherited?.tokenPrice), inherited?.weightedRoute))
+  const runtime = inherited?.physicalRouteId ? await resolveDurablePhysicalRoute(weightedRuntime, inherited) : weightedRuntime
   if (inherited && (runtime.provider !== inherited.provider || runtime.modelName !== inherited.modelName || runtime.baseUrl !== inherited.baseUrl)) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原免费或自带模型路由已变化。')
   const route = auxiliaryRouteForRuntime({ ...runtime, honorAssignedReasoning: true }, { tier: runtime.tier, customModelId, reasoningEffort: runtime.reasoningEffort }, env.aiTextMaxOutputTokens)
   delete route.responseFormat

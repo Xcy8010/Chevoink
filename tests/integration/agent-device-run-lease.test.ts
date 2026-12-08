@@ -16,6 +16,7 @@ import { revokeDevice } from '../../api/lib/device-session.js'
 import { acquireDeviceRunLease, readDeviceRunLease, releaseRunLease, renewRunLease,
   withManuscriptRunLease, withRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { beginDurableChat } from '../../api/lib/agent/runtime-provider.js'
+import { recoverDurableLoopRuns } from '../../api/lib/agent/run-service.js'
 import { finalizeDurableTask, pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { initializeExecutionState, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { markProviderDispatched } from '../../api/lib/agent/runtime-operations.js'
@@ -332,6 +333,47 @@ describe.runIf(available)('device execution leases (real isolated PG)', () => {
       if (conflict) expect(operation.inputSnapshot).toMatchObject({ input: { args: { content } } })
     }, undefined, prompt)
   }, 25_000)
+
+  it('pauses an expired device with an unconfirmed provider result without a second dispatch', async () => {
+    await fixture(async f => {
+      await setDevicePlacement(f.rootId)
+      const identity = await deviceFor(f.userId)
+      const lease = await acquireDeviceRunLease(identity, { runId: f.runId, claimId: randomUUID() })
+      const { frame } = await initializeExecutionState(lease, {
+        configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced',
+          qualityMode: 'premium', model: { tier: 'custom', provider: 'fixture', modelName: 'isolated-model',
+            customModelId: null, reasoningEffort: 'low', routeRevision: 'a'.repeat(64) }, tools: [], toolAuthority: [],
+          protectedChapterIds: [], pinnedSkillVersions: [] },
+        snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+          successfulToolSignatures: [], messages: [{ role: 'user', content: '修改本章' }] },
+      })
+      await prisma.agentRun.update({ where: { id: f.runId }, data: { status: 'running' } })
+      const admit = vi.fn(async () => {})
+      const price = { version: 'credits-v1-exact', modelTier: 'custom', multiplierBps: 0 } as const
+      const dispatch = await beginDurableChat({ userId: f.userId, agentRunId: f.runId, action: 'workspaceAgent', provider: 'fixture',
+        model: 'isolated-model', request: { prompt: '合成请求' }, price, admit,
+        execution: { lease, operationKey: 'exec:0', attemptKey: '1', price,
+          cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash } } })
+      await dispatch.interrupted('stream_error', { content: '仅到一半', reasoning: '' })
+      const pending = await loadExecutionState(f.userId, f.runId)
+      const attempt = await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: dispatch.attemptId } })
+      expect(attempt.status).toBe('unknown')
+      await recoverDurableLoopRuns()
+      expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).status).toBe('running')
+
+      await expireRunLease(f.runId)
+      await recoverDurableLoopRuns()
+      await recoverDurableLoopRuns()
+      expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).status).toBe('paused')
+      expect((await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: f.rootId } })).status).toBe('paused')
+      expect((await loadExecutionState(f.userId, f.runId)).frame).toEqual(pending.frame)
+      expect(await prisma.agentProviderAttempt.findMany({ where: { operationId: attempt.operationId } })).toEqual([attempt])
+      expect(admit).toHaveBeenCalledTimes(1)
+      expect(await prisma.agentRunEvent.findMany({ where: { runId: f.runId, type: 'run.paused' } })).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ reason: 'connection_lost' }) }),
+      ])
+    })
+  })
 
   it('blocks a second model dispatch after handoff while the original outcome is unconfirmed', async () => {
     await fixture(async f => {

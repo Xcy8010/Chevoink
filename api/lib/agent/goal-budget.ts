@@ -136,7 +136,11 @@ export async function syncGoalDurableUsage(attemptId: string) {
   const settlement = await withoutGoalEffects(() => prisma.agentExecutionOutbox.findUnique({ where: { eventKey: `settlement:${attempt.operationId}` } }))
   const paid = z.object({ operationId: z.literal(attempt.operationId), attemptId: z.literal(attempt.id),
     chargedMilli: z.number().int().nonnegative() }).safeParse(settlement?.payload)
-  const rejected = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number() }) }).safeParse(attempt.result)
+  const rejected = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number(), code: z.string().optional() }) }).safeParse(attempt.result)
+  const reportedZero = usage?.source === 'reported' && usage.promptTokens === 0 && usage.completionTokens === 0
+    && !usage.cacheHitTokens && !usage.cacheMissTokens
+  const knownRejection = attempt.status === 'failed' && rejected.success && !rejected.data.result.code
+    && (reportedZero || !usage && [400, 401, 403, 404, 422, 429].includes(rejected.data.result.httpStatus))
   // A cancellation releases the reservation only when the persisted receipt proves
   // that the provider was never reached.  A bare cancelled status is ambiguous:
   // the worker may have crashed after sending the request but before recording it.
@@ -157,7 +161,7 @@ export async function syncGoalDurableUsage(attemptId: string) {
   const knownVision = exemptVision && ['succeeded', 'failed'].includes(attempt.status) && usage?.source === 'reported'
     && usage.promptTokens !== null && usage.completionTokens !== null
   const status: GoalUsageObservation['status'] = known || knownVision || knownCover ? 'known' : confirmedNotDispatched ? 'rejected'
-    : visionAttempt || coverAttempt ? 'unknown' : rejected.success && [400, 401, 403, 404, 422, 429].includes(rejected.data.result.httpStatus) ? 'rejected'
+    : visionAttempt || coverAttempt ? 'unknown' : knownRejection ? 'rejected'
       : attempt.status === 'prepared' || attempt.status === 'dispatched' ? 'reserved' : 'unknown'
   await observeGoalUsage(`durable:${attemptId}`, { inputTokens: usage?.promptTokens ?? null, outputTokens: usage?.completionTokens ?? null,
     creditsMilli: coverAttempt ? 0 : paid.success ? paid.data.chargedMilli : 0,

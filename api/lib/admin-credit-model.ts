@@ -111,7 +111,7 @@ async function updateCreditSuspension(tx: Prisma.TransactionClient, paused: bool
 
 async function executeCreditReset(adminId: string, requestKey: string, scope: string[] | 'all',
   work: (tx: Prisma.TransactionClient, receiptId: string) => Promise<number>, mode: AdminMembershipResetMode = 'regular',
-  authority?: { assertTarget?: AssertAdminCreditTarget }): Promise<{ users: number; stoppedRuns: number }> {
+  authority?: { assertTarget?: AssertAdminCreditTarget }, reason?: string): Promise<{ users: number; stoppedRuns: number }> {
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey)) throw new DataAccessError(400, 'CREDIT_RESET_KEY_INVALID', '重置请求编号无效。')
   const id = createHash('sha256').update(JSON.stringify(['credit-reset', adminId, requestKey])).digest('hex')
   const requestHash = createHash('sha256').update(JSON.stringify(mode === 'regular' ? scope : { scope, mode })).digest('hex')
@@ -127,6 +127,9 @@ async function executeCreditReset(adminId: string, requestKey: string, scope: st
             || typeof detail.users !== 'number' || !Number.isSafeInteger(detail.users) || detail.users < 0) {
             throw new DataAccessError(409, 'CREDIT_RESET_IDENTITY_CONFLICT', '同一重置请求的目标已改变。')
           }
+          if ('notificationReason' in detail && detail.notificationReason !== (reason ?? null)) {
+            throw new DataAccessError(409, 'CREDIT_RESET_IDENTITY_CONFLICT', '同一重置请求的原因已改变。')
+          }
           const runIds = z.array(z.string().min(1).max(64)).safeParse(detail.runIds)
           if (!runIds.success) throw new DataAccessError(409, 'CREDIT_RESET_RECEIPT_INVALID', '原重置的任务快照无效，未重新推测停止范围。')
           return { users: detail.users, runIds: runIds.data, committed: false }
@@ -136,7 +139,7 @@ async function executeCreditReset(adminId: string, requestKey: string, scope: st
         const runIds = runs.map(run => run.id)
         const users = await work(tx, id)
         await tx.adminAuditLog.create({ data: { id, adminId, action: 'credits.reset_receipt', targetType: 'creditSystem',
-          detail: { requestHash, users, runIds } } })
+          detail: { requestHash, users, runIds, notificationReason: reason ?? null } } })
         return { users, runIds, committed: true }
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
       if (result.committed) notifyCreditResetCommitted(scope)
@@ -192,13 +195,13 @@ export async function getAdminCreditsManagement(search?: string, paging: { page?
     : getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)
 }
 
-export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID(), mode: AdminMembershipResetMode = 'regular'): Promise<{ stoppedRuns: number }> {
-  const result = await resetAdminUsersCredits([userId], adminId, requestKey, mode)
+export async function resetAdminUserCredits(userId: string, adminId: string, requestKey: string = randomUUID(), mode: AdminMembershipResetMode = 'regular', reason?: string): Promise<{ stoppedRuns: number }> {
+  const result = await resetAdminUsersCredits([userId], adminId, requestKey, mode, undefined, reason)
   return { stoppedRuns: result.stoppedRuns }
 }
 
 export async function resetAdminUsersCredits(userIds: string[], adminId: string, requestKey: string = randomUUID(), mode: AdminMembershipResetMode = 'regular',
-  batch?: { formal: boolean; assertTarget: AssertAdminCreditTarget }): Promise<{ users: number; stoppedRuns: number }> {
+  batch?: { formal: boolean; assertTarget: AssertAdminCreditTarget }, reason?: string): Promise<{ users: number; stoppedRuns: number }> {
   const normalized = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))].sort()
   if (normalized.length > 200) throw new DataAccessError(400, 'VALIDATION_ERROR', '一次最多重置200位用户。')
   if (normalized.length === 0) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择至少一个用户。')
@@ -229,7 +232,7 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
         }
         const plan = activePlan(account, now)
         if (plan !== 'free' || !account.freeDailyWithheld) {
-          await queueCreditEmail(tx, account.userId, receiptId, creditResetNotice(plan, mode, resetEndsAt), now)
+          await queueCreditEmail(tx, account.userId, receiptId, creditResetNotice(plan, mode, resetEndsAt, reason), now)
         }
         if (previous && previous.usedMilli > 0) await tx.creditLedgerEntry.create({ data: {
           id: randomUUID(), userId: account.userId, deltaMilli: previous.usedMilli, dailyDeltaMilli: previous.usedMilli,
@@ -256,7 +259,7 @@ export async function resetAdminUsersCredits(userIds: string[], adminId: string,
     }
     await notifyCreditReset(tx, accounts)
     return accounts.length
-  }, mode, authority)
+  }, mode, authority, reason)
   return result
 }
 

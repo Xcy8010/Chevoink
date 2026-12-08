@@ -209,7 +209,7 @@ StudioWorkspace and AgentPanel remain substantial orchestration components. Deco
 
 Credit email is disabled by default. With the existing directed email queue enabled, `CREDIT_EMAIL_START_AT` accepts an ISO timestamp with a time zone. Bonus balance changes use 241323, manual and natural plan allowance resets use 241324, and reset card grants use 241325. Legacy beta daily resets use in-app notifications. Admin changes and their queue records commit in the same transaction. Natural resets are deduplicated by user, plan and actual deadline.
 
-Delivery requires an eligible verified email address and honors unsubscribes, hard bounces and complaints. Internal audit reasons stay in the audit log. Messages use standard reasons for each operation. Hong Kong SES must return the approved visible copy, links, variables and alternative text. The queue preserves unknown delivery outcomes without automatically submitting the same message again.
+Delivery requires an eligible verified email address and honors unsubscribes, hard bounces and complaints. Credit emails include the reason entered in the updated admin form. Empty reasons and operations submitted by the older form use the standard reason. Hong Kong SES must return the approved visible copy, links, variables and alternative text. The queue preserves unknown delivery outcomes without automatically submitting the same message again.
 
 ### 3.1 Production V1
 

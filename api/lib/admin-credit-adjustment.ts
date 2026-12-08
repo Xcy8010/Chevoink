@@ -31,7 +31,7 @@ export async function assertAdminCreditMutationActor(tx: Prisma.TransactionClien
 export async function adjustAdminBonusCredits(adminId: string, userId: string, input: AdminCreditAdjustmentInput, ip: string | null = null,
   assertTarget?: AssertAdminCreditTarget): Promise<AdminCreditAdjustmentResult> {
   const id = createHash('sha256').update(JSON.stringify(['credit-adjustment', adminId, input.requestKey])).digest('hex')
-  const requestHash = createHash('sha256').update(JSON.stringify([userId, input.mode, input.amountMilli, input.expectedBonusBalanceMilli, input.reason])).digest('hex')
+  const requestHash = createHash('sha256').update(JSON.stringify([userId, input.mode, input.amountMilli, input.expectedBonusBalanceMilli, input.reason, ...(input.notifyReason ? [true] : [])])).digest('hex')
   const readReceipt = async (tx: Prisma.TransactionClient): Promise<AdminCreditAdjustmentResult | null> => {
     const receipt = await tx.adminAuditLog.findUnique({ where: { id } })
     if (receipt) {
@@ -69,11 +69,11 @@ export async function adjustAdminBonusCredits(adminId: string, userId: string, i
         await tx.creditAccount.update({ where: { userId }, data: { bonusBalanceMilli: balance } })
         const result: AdminCreditAdjustmentResult = { userId, mode: input.mode, amountMilli: input.amountMilli, previousBonusBalanceMilli: account.bonusBalanceMilli, bonusBalanceMilli: balance, deltaMilli, requestKey: input.requestKey }
         await tx.creditLedgerEntry.create({ data: { id: randomUUID(), userId, deltaMilli, bonusDeltaMilli: deltaMilli, dailyDeltaMilli: 0,
-          kind: 'admin_adjustment', sourceType: 'admin_bonus_adjustment', referenceId: adminId, idempotencyKey: `admin-bonus:${id}`, metadata: { mode: input.mode, reason: input.reason, requestKey: input.requestKey } } })
+          kind: 'admin_adjustment', sourceType: 'admin_bonus_adjustment', referenceId: adminId, idempotencyKey: `admin-bonus:${id}`, metadata: { mode: input.mode, reason: input.reason ?? null, requestKey: input.requestKey } } })
         await tx.adminAuditLog.create({ data: { id, adminId, action: 'credits.adjust_bonus', targetType: 'user', targetId: userId, ip,
-          detail: { ...result, expectedBonusBalanceMilli: input.expectedBonusBalanceMilli, reason: input.reason, requestHash } } })
+          detail: { ...result, expectedBonusBalanceMilli: input.expectedBonusBalanceMilli, reason: input.reason ?? null, requestHash } } })
         await notifyBonusCreditChange(tx, userId, deltaMilli, balance, 'administrator')
-        if (deltaMilli) await queueBonusCreditEmail(tx, userId, id, deltaMilli, balance)
+        if (deltaMilli) await queueBonusCreditEmail(tx, userId, id, deltaMilli, balance, input.notifyReason ? input.reason : undefined)
         return result
       })
     } catch (error) {

@@ -114,16 +114,19 @@ export async function collectAgentCreationState(tx: Prisma.TransactionClient, us
       id: item.id, source: 'legacy_usage', status: item.billingStatus ?? 'unknown', settlementStatus: item.billingStatus,
       usageSource: item.usageSource, tokensKnown: item.usageSource === 'reported' && item.requestTokens !== null && item.responseTokens !== null,
       pendingSettlement: ['observed', 'pending_usage', 'pending_settlement'].includes(item.billingStatus ?? '') }))
-  for (const attempt of await tx.agentProviderAttempt.findMany({ where: { operation: { taskRootId: { in: rootIds } } }, include: { usageReceipt: true }, orderBy: { id: 'asc' } })) {
+  for (const attempt of await tx.agentProviderAttempt.findMany({ where: { operation: { taskRootId: { in: rootIds } } }, include: { usageReceipt: true, operation: { select: { taskRootId: true } } }, orderBy: { id: 'asc' } })) {
     const receipt = attempt.usageReceipt
     if (receipt && runtimeJson({ source: receipt.source, promptTokens: receipt.promptTokens, completionTokens: receipt.completionTokens,
       cacheHitTokens: receipt.cacheHitTokens, cacheMissTokens: receipt.cacheMissTokens }).hash !== receipt.observationHash) {
       throw new DataAccessError(409, 'RUNTIME_RECEIPT_INVALID', '用量回执损坏，不能投影为已知用量。')
     }
+    const rejected = attempt.status === 'failed' && await (await import('./model-route-rejection-evidence.js')).hasConfirmedModelRouteRejection(
+      tx, attempt.operation.taskRootId, attempt,
+    )
     usage.push({ id: attempt.id, source: 'durable_attempt', status: attempt.status, settlementStatus: attempt.usageReceipt?.settlementStatus ?? null,
       usageSource: attempt.usageReceipt?.source ?? null,
       tokensKnown: receipt?.source === 'reported' && receipt.promptTokens != null && receipt.completionTokens != null,
-      pendingSettlement: receipt ? receipt.settlementStatus === 'pending' : attempt.dispatchedAt !== null })
+      pendingSettlement: !rejected && (receipt ? receipt.settlementStatus === 'pending' : attempt.dispatchedAt !== null) })
   }
   return { version: 1, consistency: 'repeatable_read', observedAt: new Date().toISOString(), subject,
     original: { taskId: original.taskId, sourceRunId: original.sourceRunId, parentRunId: original.parentRunId,

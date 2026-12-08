@@ -1142,11 +1142,12 @@ describe.runIf(available)('durable question lifecycle', () => {
 })
 
 describe.runIf(available)('durable novel metadata', () => {
-  it.each(['rename', 'summary', 'cover', 'unread', 'stale', 'denied', 'invalid-tags'] as const)('%s requires the original metadata observation', async scenario => {
+  it.each(['rename', 'summary', 'cover', 'unread', 'stale', 'denied', 'invalid-tags', 'explicit-edit', 'discussion'] as const)('%s uses authorized metadata evidence', async scenario => {
     await fixture(async f => {
       const lease = await claim(f)
-      const tool = scenario === 'summary' || scenario === 'invalid-tags' ? novelUpdateMetaTool : scenario === 'cover' ? coverPromptSetTool : novelRenameTool
-      const args = scenario === 'summary' ? { summary: '已经确认的新简介' } : scenario === 'invalid-tags' ? { tags: ['not-a-real-tag'] } : scenario === 'cover' ? { prompt: '古代城墙，书名清晰的竖版封面' } : { title: '更新后的作品名' }
+      const direct = scenario === 'explicit-edit' || scenario === 'discussion'
+      const tool = scenario === 'summary' || scenario === 'invalid-tags' || direct ? novelUpdateMetaTool : scenario === 'cover' ? coverPromptSetTool : novelRenameTool
+      const args = scenario === 'summary' || direct ? { summary: '已经确认的新简介' } : scenario === 'invalid-tags' ? { tags: ['not-a-real-tag'] } : scenario === 'cover' ? { prompt: '古代城墙，书名清晰的竖版封面' } : { title: '更新后的作品名' }
       const tools = [novelGetContextTool, tool]
       await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
@@ -1154,23 +1155,24 @@ describe.runIf(available)('durable novel metadata', () => {
         toolAuthority: tools.map(item => ({ name: item.name, permission: scenario === 'denied' && item.name === tool.name ? 'deny' : 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: '更新作品设置' }, { role: 'assistant', content: null, toolCalls: [
-            ...(scenario === 'unread' ? [] : [{ id: 'context', name: 'novel_get_context', arguments: '{}' }]),
+            ...(scenario === 'unread' || direct ? [] : [{ id: 'context', name: 'novel_get_context', arguments: '{}' }]),
             { id: 'metadata', name: tool.name, arguments: JSON.stringify(args) },
           ] }], successfulToolSignatures: [] } })
-      if (scenario !== 'unread') await executeDurableToolStep(lease, new AbortController().signal)
+      if (scenario !== 'unread' && !direct) await executeDurableToolStep(lease, new AbortController().signal)
       if (scenario === 'stale') await prisma.novel.update({ where: { id: f.novelId }, data: { summary: '作者刚修改简介' } })
       const before = await prisma.novel.findUniqueOrThrow({ where: { id: f.novelId } })
       const result = await executeDurableToolStep(lease, new AbortController().signal)
       const after = await prisma.novel.findUniqueOrThrow({ where: { id: f.novelId } })
-      if (['unread', 'stale', 'denied', 'invalid-tags'].includes(scenario)) {
+      if (['unread', 'stale', 'denied', 'invalid-tags', 'discussion'].includes(scenario)) {
         expect(result).toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
         expect({ title: after.title, summary: after.summary, tags: after.tagNames, cover: after.coverPrompt }).toEqual({ title: before.title, summary: before.summary, tags: before.tagNames, cover: before.coverPrompt })
       } else {
         expect(result).toMatchObject({ kind: 'tool', result: { observedState: { kind: 'novel', id: f.novelId } } })
         if (scenario === 'rename') expect(after.title).toBe('更新后的作品名')
-        if (scenario === 'summary') expect(after.summary).toBe('已经确认的新简介')
+        if (scenario === 'summary' || scenario === 'explicit-edit') expect(after.summary).toBe('已经确认的新简介')
         if (scenario === 'cover') expect(after.coverPrompt).toContain('古代城墙')
       }
-    })
+    }, undefined, scenario === 'explicit-edit' ? '请更新作品设置' : scenario === 'discussion' ? '解释一下怎么修改作品设置' : undefined,
+    scenario === 'explicit-edit' || scenario === 'discussion' ? { novelInitializationProtocol: 2 } : undefined)
   })
 })

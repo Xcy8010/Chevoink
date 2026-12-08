@@ -112,6 +112,228 @@ it.each([['/appeal', '独立申诉页'], ['/report', '公众举报页']])('keeps
   expect(screen.getByText(label)).toBeTruthy()
 })
 
+async function requestLoginCode(identifier: string) {
+  const login = await screen.findByRole('dialog', { name: '登录启创墨域' })
+  const fields = within(login)
+  fireEvent.click(fields.getByRole('button', { name: '验证码登录' }))
+  fireEvent.change(fields.getByLabelText('邮箱或手机号'), { target: { value: identifier } })
+  fireEvent.click(fields.getByRole('button', { name: '获取验证码' }))
+  return login
+}
+
+async function submitAuthCaptcha(dialog: HTMLElement) {
+  const fields = within(dialog)
+  await fields.findByAltText('图形验证码')
+  fireEvent.change(fields.getByRole('textbox', { name: '图中的数字和字母' }), { target: { value: 'AB12' } })
+  fireEvent.click(fields.getByRole('button', { name: '确认并发送' }))
+}
+
+function expectNoLoginCodeReceipt(login: HTMLElement) {
+  expect(within(login).getByRole('button', { name: '获取验证码' })).toBeTruthy()
+  expect(within(login).queryByText('请求已提交，请查看收件箱或短信。')).toBeNull()
+  expect(within(login).queryByRole('button', { name: /后重发/ })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: '完成人机验证' })).toBeNull()
+  expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  expect(mocks.toastError).not.toHaveBeenCalled()
+}
+
+it.each(['取消', '前往创建'] as const)('offers email registration and handles %s for an unused login address', async action => {
+  mocks.requestJson.mockImplementation(async (path, init) => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: published }
+    if (path === '/api/auth/login/code-check') {
+      if (JSON.parse(init.body).intent === 'register') return { ok: true, next: 'register' }
+      throw new ApiClientError('当前邮箱未创建账户。', 404, undefined, 'AUTH_EMAIL_NOT_REGISTERED')
+    }
+    if (path === '/api/auth/captcha') return { captchaId: 'captcha-register', imageBase64: 'data:image/png;base64,AA==' }
+    if (path === '/api/auth/email/send-code') return { ok: true, expireInSeconds: 300, cooldownSeconds: 60 }
+    throw new Error('unexpected path ' + path)
+  })
+  const email = 'Author@example.test'
+  mountApp('/login?redirect=%2Fme&ref=author')
+  const login = await requestLoginCode(email)
+  const prompt = await screen.findByRole('dialog', { name: '当前邮箱未创建账户，是否前往创建？' })
+  expect(within(prompt).getByRole('button', { name: '取消' })).toBeTruthy()
+  expect(within(prompt).getByRole('button', { name: '前往创建' })).toBeTruthy()
+  expectNoLoginCodeReceipt(login)
+  expect(mocks.requestJson).toHaveBeenCalledWith('/api/auth/login/code-check', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ identifier: email }),
+  }))
+  expect(mocks.requestJson.mock.calls.filter(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toHaveLength(0)
+
+  fireEvent.click(within(prompt).getByRole('button', { name: action }))
+  if (action === '取消') {
+    expect(window.location.pathname).toBe('/login')
+    expect(screen.queryByRole('dialog', { name: '当前邮箱未创建账户，是否前往创建？' })).toBeNull()
+    expect(within(login).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(email)
+    return
+  }
+
+  const register = await screen.findByRole('dialog', { name: '创建账户' })
+  expect(within(register).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(email)
+  expect(window.location.pathname).toBe('/register')
+  expect(new URLSearchParams(window.location.search).get('ref')).toBe('AUTHOR')
+  expect(window.location.search).not.toContain('Author')
+  expect(screen.queryByRole('dialog', { name: '完成人机验证' })).toBeNull()
+  expect(mocks.requestJson.mock.calls.filter(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toHaveLength(0)
+  fireEvent.click(within(register).getByRole('button', { name: '获取验证码' }))
+  const registrationCaptcha = await screen.findByRole('dialog', { name: '完成人机验证' })
+  await submitAuthCaptcha(registrationCaptcha)
+  expect(await within(register).findByRole('button', { name: /后重发/ })).toBeTruthy()
+  expect(mocks.requestJson).toHaveBeenCalledWith('/api/auth/email/send-code', {
+    method: 'POST', body: JSON.stringify({ email, purpose: 'register', captchaId: 'captcha-register', captchaAnswer: 'AB12' }),
+  })
+})
+
+it.each(['前往登录', '去注册'] as const)('returns to login or opens email registration via %s for an unbound phone', async action => {
+  mocks.requestJson.mockImplementation(async path => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: published }
+    if (path === '/api/auth/login/code-check') throw new ApiClientError('当前手机号未绑定任何账号。', 404, undefined, 'AUTH_PHONE_NOT_BOUND')
+    throw new Error('unexpected path ' + path)
+  })
+  mountApp('/login')
+  const phone = '13912345678'
+  const login = await requestLoginCode(phone)
+  const prompt = await screen.findByRole('dialog', {
+    name: '当前手机号未绑定任何账号。您可以登录已有账号进行绑定，如果还没有账号，请先注册。',
+  })
+  expect(within(prompt).getByRole('button', { name: '前往登录' })).toBeTruthy()
+  expect(within(prompt).getByRole('button', { name: '去注册' })).toBeTruthy()
+  expectNoLoginCodeReceipt(login)
+
+  fireEvent.click(within(prompt).getByRole('button', { name: action }))
+  if (action === '前往登录') {
+    expect(window.location.pathname).toBe('/login')
+    expect(within(login).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(phone)
+    expect(prompt.isConnected).toBe(false)
+  } else {
+    const register = await screen.findByRole('dialog', { name: '创建账户' })
+    expect(within(register).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(phone)
+    expect(screen.queryByRole('dialog', { name: '完成人机验证' })).toBeNull()
+    expect(window.location.pathname).toBe('/register')
+  }
+  expect(mocks.requestJson).toHaveBeenCalledWith('/api/auth/login/code-check', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ identifier: '+86' + phone }),
+  }))
+  expect(mocks.requestJson.mock.calls.filter(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toHaveLength(0)
+})
+
+it.each([
+  ['author@example.test', '/api/auth/email/send-code'],
+  ['13912345678', '/api/auth/sms/send-code'],
+])('starts the ordinary login code cooldown for a registered identifier (%s)', async (identifier, sendPath) => {
+  mocks.requestJson.mockImplementation(async path => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: published }
+    if (path === '/api/auth/login/code-check') return { ok: true }
+    if (path === '/api/auth/captcha') return { captchaId: 'captcha-login', imageBase64: 'data:image/png;base64,AA==' }
+    if (path === sendPath) return { ok: true, expireInSeconds: 300, cooldownSeconds: 60 }
+    throw new Error('unexpected path ' + path)
+  })
+  mountApp('/login')
+  const login = await requestLoginCode(identifier)
+  const captcha = await screen.findByRole('dialog', { name: '完成人机验证' })
+  expect(mocks.requestJson.mock.calls.filter(([path]) => path === sendPath)).toHaveLength(0)
+  await submitAuthCaptcha(captcha)
+  expect(await within(login).findByRole('button', { name: /后重发/ })).toBeTruthy()
+  expect(mocks.toastSuccess).toHaveBeenCalledWith('验证码请求已提交，请查收。')
+})
+
+it.each(['Author@example.test', '13912345678', 'x', '  x  '])('prefills login after returning from registration with %s', async identifier => {
+  mocks.requestJson.mockImplementation(async path => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: published }
+    throw new Error('unexpected path ' + path)
+  })
+  mountApp('/register?redirect=%2Fwelcome&ref=AUTHOR')
+  const register = await screen.findByRole('dialog', { name: '创建账户' })
+  fireEvent.change(within(register).getByLabelText('邮箱或手机号'), { target: { value: identifier } })
+  fireEvent.click(within(register).getByRole('link', { name: '返回登录' }))
+
+  const login = await screen.findByRole('dialog', { name: '登录启创墨域' })
+  expect(within(login).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(identifier)
+  expect(window.location.pathname).toBe('/login')
+  expect(new URLSearchParams(window.location.search).get('redirect')).toBe('/welcome')
+  expect(new URLSearchParams(window.location.search).get('ref')).toBe('AUTHOR')
+  expect(window.location.href).not.toContain(identifier)
+  expect(screen.queryByRole('dialog', { name: '完成人机验证' })).toBeNull()
+  expect(mocks.requestJson.mock.calls.some(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toBe(false)
+})
+
+it.each([
+  ['x', '还没有账户？点击创建！', '创建账户'],
+  ['x', '找回密码', '找回密码'],
+  ['arbitrary@example.test', '找回密码', '找回密码'],
+  ['13912345678', '找回密码', '找回密码'],
+])('carries %s verbatim from login via %s', async (identifier, linkName, nextTitle) => {
+  mocks.requestJson.mockImplementation(async path => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: published }
+    throw new Error('unexpected path ' + path)
+  })
+  mountApp('/login?redirect=%2Fme&ref=AUTHOR')
+  const login = await screen.findByRole('dialog', { name: '登录启创墨域' })
+  fireEvent.change(within(login).getByLabelText('邮箱或手机号'), { target: { value: identifier } })
+  fireEvent.click(within(login).getByRole('link', { name: linkName }))
+  const dialog = await screen.findByRole('dialog', { name: nextTitle })
+  expect(within(dialog).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(identifier)
+  const send = within(dialog).getByRole<HTMLButtonElement>('button', { name: '获取验证码' })
+  expect(send.disabled).toBe(identifier.length === 1)
+  expect(screen.queryByRole('dialog', { name: '完成人机验证' })).toBeNull()
+  expect(mocks.requestJson.mock.calls.some(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toBe(false)
+  expect(new URLSearchParams(window.location.search).get('redirect')).toBe('/me')
+})
+
+it.each([
+  ['member@example.test', '/api/auth/email', { email: 'member@example.test' }],
+  ['19900008742', '/api/auth/sms', { phone: '+8619900008742' }],
+])('signs in with a login code from the creation dialog for %s', async (identifier, prefix, identity) => {
+  const session: AuthSessionPayload = {
+    user: { ...legacyUser, emailVerified: true, phoneVerified: true },
+    tokens: { accessToken: 'access', refreshToken: 'refresh', expiresInSeconds: 3600 },
+  }
+  mocks.requestJson.mockImplementation(async path => {
+    if (path === '/api/auth/options') return { emailAuthEnabled: true }
+    if (path === '/api/auth/legal-policies') return { legal: unavailable }
+    if (path === '/api/auth/login/code-check') return { ok: true, next: 'login' }
+    if (path === '/api/auth/captcha') return { captchaId: 'captcha-inline', imageBase64: 'data:image/png;base64,AA==' }
+    if (path === prefix + '/send-code') return { ok: true, expireInSeconds: 300, cooldownSeconds: 60 }
+    if (path === prefix + '/login') return session
+    throw new Error('unexpected path ' + path)
+  })
+  mountApp('/register?redirect=%2Fme')
+  const dialog = await screen.findByRole('dialog', { name: '创建账户' })
+  fireEvent.change(within(dialog).getByLabelText('邮箱或手机号'), { target: { value: identifier } })
+  fireEvent.click(within(dialog).getByRole('button', { name: '获取验证码' }))
+  const firstPrompt = await screen.findByRole('dialog', { name: '此账号已存在，继续登录？' })
+  expect(mocks.requestJson.mock.calls.some(([path]) => path === '/api/auth/captcha' || path.endsWith('/send-code'))).toBe(false)
+  fireEvent.click(within(firstPrompt).getByRole('button', { name: '取消' }))
+  expect(within(dialog).getByLabelText<HTMLInputElement>('邮箱或手机号').value).toBe(identifier)
+  fireEvent.click(within(dialog).getByRole('button', { name: '获取验证码' }))
+  const prompt = await screen.findByRole('dialog', { name: '此账号已存在，继续登录？' })
+  fireEvent.click(within(prompt).getByRole('button', { name: '继续登录' }))
+  const login = await screen.findByRole('dialog', { name: '登录启创墨域' })
+  expect(login).toBe(dialog)
+  expect(window.location.pathname).toBe('/register')
+  expect(within(login).queryByRole('checkbox')).toBeNull()
+  const captcha = await screen.findByRole('dialog', { name: '完成人机验证' })
+  expect(mocks.requestJson.mock.calls.some(([path]) => path.endsWith('/send-code'))).toBe(false)
+  await submitAuthCaptcha(captcha)
+  expect(await within(login).findByRole('button', { name: /后重发/ })).toBeTruthy()
+  expect(mocks.requestJson).toHaveBeenCalledWith(prefix + '/send-code', {
+    method: 'POST', body: JSON.stringify({ ...identity, purpose: 'login', captchaId: 'captcha-inline', captchaAnswer: 'AB12' }),
+  })
+  expect(mocks.requestJson.mock.calls.some(([path]) => path.endsWith('/login'))).toBe(false)
+  fireEvent.change(within(login).getByLabelText('验证码'), { target: { value: '123456' } })
+  fireEvent.click(within(login).getByRole('button', { name: '登录', exact: true }))
+  await waitFor(() => expect(window.location.pathname).toBe('/me'))
+  expect(mocks.requestJson).toHaveBeenCalledWith(prefix + '/login', {
+    method: 'POST', body: JSON.stringify({ ...identity, code: '123456' }),
+  })
+  expect(mocks.requestJson.mock.calls.some(([path]) => path.endsWith('/register'))).toBe(false)
+})
+
 function expectNewPasswordHint(dialog: HTMLElement, label: string) {
   const fields = within(dialog)
   const password = fields.getByLabelText(label) as HTMLInputElement
@@ -187,8 +409,8 @@ it('registers by email with the current legal versions and preserves the referra
   </MemoryRouter></QueryClientProvider>)
   const submit = await screen.findByRole('button', { name: '注册', exact: true }) as HTMLButtonElement
   expect(submit.disabled).toBe(true)
-  expect(screen.queryByRole('textbox', { name: /手机号/ })).toBeNull()
-  fireEvent.change(screen.getByRole('textbox', { name: '邮箱' }), { target: { value: 'reader@example.com' } })
+  expect(screen.getByText('新账户使用邮箱注册。')).toBeTruthy()
+  fireEvent.change(screen.getByRole('textbox', { name: '邮箱或手机号' }), { target: { value: 'reader@example.com' } })
   fireEvent.change(screen.getByRole('textbox', { name: '验证码' }), { target: { value: '123456' } })
   fireEvent.click(await screen.findByRole('checkbox', { name: /我已阅读并同意/ }))
   fireEvent.submit(submit.closest('form')!)
@@ -296,7 +518,7 @@ it.each([
   const form = await screen.findByRole('dialog', { name: registered ? '创建账户' : '登录启创墨域' })
   const fields = within(form)
   const identifier = emailAuthEnabled
-    ? fields.getByLabelText(registered ? '邮箱' : '邮箱或手机号')
+    ? fields.getByLabelText('邮箱或手机号')
     : fields.getByPlaceholderText('手机号')
   fireEvent.change(identifier, { target: { value: emailAuthEnabled ? 'reader@example.com' : '13800000000' } })
   const credential = registered ? fields.getByPlaceholderText('6 位验证码')

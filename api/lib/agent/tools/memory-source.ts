@@ -49,7 +49,12 @@ export async function resolveMemorySource(ctx: ToolContext, args: { sourceChapte
     throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', '当前作品中找不到可核对的来源章节，请重新读取，未写入记忆。')
   }
   const quote = args.sourceQuote?.trim()
-  const span = quote ? locateQuote(chapter.content, quote, readback) : null
+  const observed = ctx.durableMemoryEvidence?.observedSourceRevision
+  const sourceChanged = observed !== undefined && chapter.revision !== observed
+  const span = quote ? locateQuote(chapter.content, quote, readback || sourceChanged) : null
+  if (sourceChanged && (args.revision !== chapter.revision || !span)) {
+    throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', '来源章节版本已变化，需要当前版本中唯一匹配的原文，未写入记忆。')
+  }
   if (args.revision !== undefined && chapter.revision !== args.revision && !span) {
     throw new DataAccessError(409, 'MEMORY_SOURCE_REQUIRED', `来源章节传入 r${args.revision}，当前为 r${chapter.revision}。先用 chapter_read 回读当前来源，一次核对同章的所有候选记忆，再使用读取到的版本保存。本次未写入。`)
   }

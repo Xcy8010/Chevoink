@@ -4,6 +4,8 @@ import { authorizeMembershipOrder, changeMembershipOrder, getMembershipOrders, p
 import { MAX_CREDIT_STORAGE_INT } from '../../api/lib/billing/pricing.js'
 import { ensureCreditAccount } from '../../api/lib/credits.js'
 import { approveMembershipRefund, receiveWechatRefund, reconcileMembershipRefund, rejectMembershipRefund, requestMembershipRefund } from '../../api/lib/membership-refunds.js'
+import { adminMembershipOrder, listAdminMembershipOrders } from '../../api/lib/admin-membership.js'
+import { getUserByIdData } from '../../api/lib/data/user.js'
 import { readMembershipWindow } from '../../api/lib/membership-wallet.js'
 import { refundConfirmation } from '../../shared/contracts/refunds.js'
 import { prisma } from '../../api/lib/prisma.js'
@@ -97,6 +99,26 @@ describe.runIf(dbAvailable)('membership order persistence and settlement', () =>
         bonusBalanceMilli: 12_345,
       })
       expect(await prisma.creditLedgerEntry.count({ where: { userId: user.id, kind: 'membership_purchase' } })).toBe(1)
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+    }
+  })
+
+  it('limits full phones to admin order detail and exposes only the public plan family on user profiles', async () => {
+    const phone = '+8613800001234'
+    const user = await prisma.user.create({ data: { nickname: 'billing-profile-fixture', phone, passwordHash: 'fixture' } })
+    try {
+      const payment = await settleNative(user.id, 'pro69', 6900)
+      const id = payment.orderId!
+      expect(await adminMembershipOrder(id, true)).toMatchObject({ id, contactPhone: phone, maskedContact: '138****1234' })
+      expect(await adminMembershipOrder(id)).not.toHaveProperty('contactPhone')
+      const page = await listAdminMembershipOrders({ q: id, page: 1, pageSize: 20 })
+      expect(page.items).toHaveLength(1)
+      expect(page.items[0]).not.toHaveProperty('contactPhone')
+      const profile = await getUserByIdData(user.id)
+      expect(profile).toMatchObject({ publicPlan: 'pro', phone: null, email: null })
+      expect(profile).not.toHaveProperty('creditAccount')
+      expect(profile).not.toHaveProperty('subscriptionEndsAt')
     } finally {
       await prisma.user.delete({ where: { id: user.id } })
     }

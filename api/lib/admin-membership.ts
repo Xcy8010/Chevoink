@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { ProductId } from '../../shared/contracts/order.js'
-import type { AdminMembershipOrder, AdminMembershipRefund, MembershipAdminPage, RefundStatus } from '../../shared/contracts/refunds.js'
+import type { AdminMembershipOrder, AdminMembershipOrderDetail, AdminMembershipRefund, MembershipAdminPage, RefundStatus } from '../../shared/contracts/refunds.js'
 import { findMembershipRefund, membershipRefundApprovalBlock, presentMembershipRefund, refundInclude, type RefundRow } from './membership-refunds.js'
 import { maskPhoneNumber } from './phone.js'
 import { DataAccessError, prisma } from './prisma.js'
@@ -32,10 +32,10 @@ function presentOrder(row: Prisma.MembershipOrderGetPayload<{ include: typeof or
     paymentId: payment?.id ?? null, refund: payment?.refund ? presentMembershipRefund(payment.refund, payment) : null }
 }
 
-export async function adminMembershipOrder(id: string): Promise<AdminMembershipOrder> {
+export async function adminMembershipOrder(id: string, includeContact = false): Promise<AdminMembershipOrderDetail> {
   const row = await prisma.membershipOrder.findUnique({ where: { id }, include: orderRelations })
   if (!row) throw new DataAccessError(404, 'MEMBERSHIP_ORDER_NOT_FOUND', '订单不存在。')
-  return presentOrder(row, new Date())
+  return { ...presentOrder(row, new Date()), ...(includeContact && { contactPhone: row.account.user.phone }) }
 }
 
 function adminOrderFilter(status: AdminMembershipOrder['status'] | undefined, now: Date): Prisma.MembershipOrderWhereInput {

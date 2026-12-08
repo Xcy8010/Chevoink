@@ -49,6 +49,8 @@ export type AdminMembershipOrder = Omit<PurchaseOrder, 'status'> & {
   refund: RefundApplication | null
 }
 
+export type AdminMembershipOrderDetail = AdminMembershipOrder & { contactPhone?: string | null }
+
 export type AdminMembershipRefund = RefundApplication & {
   userId: string
   nickname: string

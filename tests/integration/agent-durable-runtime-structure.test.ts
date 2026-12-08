@@ -23,7 +23,7 @@ import { available,claim,novelFixture } from '../support/agent-durable-runtime-f
 
 describe.runIf(available)('durable structural mutation batch', () => {
   it.each(['volume_update', 'volume_move', 'volume_delete', 'chapter_move', 'chapter_move_to_volume', 'chapter_split', 'chapter_merge',
-    'missing-baseline', 'missing-content', 'stale', 'protected', 'effect-gap', 'nonempty-delete', 'approval', 'structure-checkpoint', 'structure-noop'] as const)('%s preserves original structure decisions and receipts', async scenario => {
+    'missing-baseline', 'missing-content', 'stale', 'body-changed', 'protected', 'effect-gap', 'nonempty-delete', 'approval', 'structure-checkpoint', 'structure-noop'] as const)('%s preserves original structure decisions and receipts', async scenario => {
     const originalTurns = env.agentMaxTurns
     const checkpoints = scenario.startsWith('structure-')
     if (checkpoints) env.agentMaxTurns = 1
@@ -36,7 +36,8 @@ describe.runIf(available)('durable structural mutation batch', () => {
       const source = scenario === 'chapter_merge' ? await prisma.chapter.create({ data: { novelId: f.novelId, authorId: f.userId,
         volumeId: original.volumeId, title: '合并来源', content: '后文', wordCount: 2, orderIndex: 2, orderInVolume: 2 } }) : null
       const actualName = ['missing-baseline', 'stale', 'protected', 'effect-gap', 'approval'].includes(scenario) ? 'volume_move'
-        : checkpoints ? 'volume_update' : scenario === 'missing-content' ? 'chapter_split' : scenario === 'nonempty-delete' ? 'volume_delete' : scenario
+        : checkpoints ? 'volume_update' : scenario === 'missing-content' ? 'chapter_split' : scenario === 'nonempty-delete' ? 'volume_delete'
+          : scenario === 'body-changed' ? 'chapter_move_to_volume' : scenario
       const args: Record<string, unknown> = actualName === 'volume_update' ? { volumeId: secondVolume.id, title: scenario === 'structure-noop' ? '第二卷' : '修改卷名' }
         : actualName === 'volume_move' ? { volumeId: secondVolume.id, position: 1 }
         : actualName === 'volume_delete' ? { volumeId: scenario === 'nonempty-delete' ? original.volumeId : secondVolume.id }
@@ -76,6 +77,7 @@ data: [DONE]
       const signal = new AbortController().signal
       for (const _read of readCalls) expect((await executeDurableToolStep(lease, signal)).kind).toBe('tool')
       if (scenario === 'stale') await prisma.chapter.update({ where: { id: f.chapterId }, data: { revision: { increment: 1 }, title: '外部变更' } })
+      if (scenario === 'body-changed') await prisma.chapter.update({ where: { id: f.chapterId }, data: { revision: { increment: 1 }, content: '作者刚修改正文' } })
       if (scenario === 'effect-gap') {
         const originalCommit = runtimeOperations.commitOperationEffect
         vi.spyOn(runtimeOperations, 'commitOperationEffect').mockImplementationOnce((token, operationId, inputHash, apply) =>
@@ -106,7 +108,11 @@ data: [DONE]
       } else if (actualName === 'chapter_merge') {
         expect(await prisma.chapter.findUnique({ where: { id: source!.id } })).toBeNull()
         expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('前半后半\n后文')
-      } else expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).volumeId).toBe(secondVolume.id)
+      } else {
+        const moved = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+        expect(moved.volumeId).toBe(secondVolume.id)
+        if (scenario === 'body-changed') expect(moved.content).toBe('作者刚修改正文')
+      }
       // Recover the already committed result at the exact pending frame: no second mutation.
       const operation = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: actualName } })
       const beforeReplay = await prisma.volume.findMany({ where: { novelId: f.novelId }, orderBy: { id: 'asc' } })

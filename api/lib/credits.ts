@@ -543,6 +543,14 @@ export async function getTaskCreditUsage(userId: string, runId: string, input: {
       OR: [{ status: { in: ['dispatched', 'unknown'] } }, { usageReceipt: null }, { usageReceipt: { settlementStatus: 'pending' } }],
     } }) : null
     if (run.taskRootId && unresolvedProviderAttempts !== null) {
+      if (unresolvedProviderAttempts > 0) {
+        const rejected = await tx.agentProviderAttempt.findMany({ where: {
+          operation: { taskRootId: run.taskRootId }, createdAt: { lte: asOf }, dispatchedAt: { not: null }, status: 'failed',
+          OR: [{ usageReceipt: null }, { usageReceipt: { settlementStatus: 'pending' } }],
+        }, select: { id: true, runId: true, resultHash: true, status: true, operationId: true } })
+        const { hasConfirmedModelRouteRejection } = await import('./agent/model-route-rejection-evidence.js')
+        for (const attempt of rejected) if (await hasConfirmedModelRouteRejection(tx, run.taskRootId, attempt, asOf)) unresolvedProviderAttempts -= 1
+      }
       const fixedUnits = await tx.agentProviderAttempt.findMany({ where: { operation: { taskRootId: run.taskRootId }, createdAt: { lte: asOf },
         dispatchedAt: { not: null }, status: { in: ['succeeded', 'failed', 'cancelled'] }, usageReceipt: { settlementStatus: 'fixed_unit' } }, select: { id: true } })
       for (const attempt of fixedUnits) if (!await (await import('./agent/runtime-cover-accounting.js')).readCoverUnit(tx, attempt.id)) unresolvedProviderAttempts += 1

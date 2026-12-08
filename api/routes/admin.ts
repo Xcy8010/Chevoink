@@ -17,7 +17,7 @@ import { createRateCard, transitionRateCard, listRateCards, rateCardEvidenceSche
 import { itemizedTokenPriceSchema } from '../lib/billing/token-price.js'
 import { z } from 'zod'
 import { adminUserTimeFilterQuery } from '../../shared/contracts/admin-user-time-filters.js'
-import { adminCreditAdjustmentSchema } from '../../shared/contracts/admin-credit-adjustment.js'
+import { adminCreditAdjustmentSchema, adminCreditReasonFields } from '../../shared/contracts/admin-credit-adjustment.js'
 import { adminCreditBatchConfirmation, adminCreditBatchPreviewSchema } from '../../shared/contracts/admin-credit-batch.js'
 import { confirmAdminCreditBatch, listPendingAdminCreditBatches, previewAdminCreditBatch, stepAdminCreditBatch } from '../lib/admin-credit-batch.js'
 import { adjustAdminBonusCredits } from '../lib/admin-credit-adjustment.js'
@@ -212,7 +212,7 @@ const adminDangerActionSchema = z.object({
   confirmation: nonEmptyText,
 })
 const adminPauseCreditsSchema = adminDangerActionSchema.extend({ paused: z.boolean() })
-const adminUserResetSchema = adminDangerActionSchema.extend({ mode: z.enum(['regular', 'limited']).default('regular') })
+const adminUserResetSchema = adminDangerActionSchema.extend({ mode: z.enum(['regular', 'limited']).default('regular'), ...adminCreditReasonFields })
 const adminBatchCreditsSchema = adminDangerActionSchema.extend({ userIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200) })
 const adminBatchPauseCreditsSchema = adminBatchCreditsSchema.extend({ paused: z.boolean() })
 const modelReasoningEffortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -1211,7 +1211,7 @@ router.post('/credits/users/:userId/adjust-bonus', async (req: Request, res: Res
   try {
     const admin = await requireAdmin(req)
     requireSuperAdmin(admin)
-    const body = parseBody(adminCreditAdjustmentSchema.safeExtend({ captchaId: z.string().trim().min(1), captchaAnswer: z.string().trim().min(1), confirmation: z.literal('ADJUST_CREDITS') }).strict(), req.body, '请输入有效的奖励金额、调整原因并完成确认。')
+    const body = parseBody(adminCreditAdjustmentSchema.safeExtend({ captchaId: z.string().trim().min(1), captchaAnswer: z.string().trim().min(1), confirmation: z.literal('ADJUST_CREDITS') }).strict(), req.body, '请输入有效的奖励金额并完成确认。')
     const userId = parseBody(z.string().trim().min(1).max(64), req.params.userId, '用户编号无效。')
     verifyAuthCaptchaChallenge(body.captchaId, body.captchaAnswer)
     res.status(200).json(buildSuccess(requestId, await adjustAdminBonusCredits(admin.id, userId, body, getRequestIp(req))))
@@ -1249,7 +1249,7 @@ router.post('/credits/users/:userId/reset', async (req: Request, res: Response):
     verifyAuthCaptchaChallenge(body.captchaId.trim(), body.captchaAnswer.trim())
     const expected = body.mode === 'limited' ? 'LIMITED_RESET_USER' : 'RESET_USER'
     if (body.confirmation.trim() !== expected) throw new DataAccessError(400, 'CONFIRMATION_MISMATCH', '确认词不正确。')
-    const result = await resetAdminUserCredits(req.params.userId, admin.id, body.requestKey, body.mode)
+    const result = await resetAdminUserCredits(req.params.userId, admin.id, body.requestKey, body.mode, body.notifyReason ? body.reason : undefined)
     await recordAdminAuditLog({ adminId: admin.id, action: 'credits.reset_user', targetType: 'user', targetId: req.params.userId, detail: { ...result, mode: body.mode }, ip: getRequestIp(req) })
     res.status(200).json(buildSuccess(requestId, result))
   } catch (error) {
@@ -1278,10 +1278,10 @@ router.post('/credits/users/reset-selected', async (req: Request, res: Response)
   try {
     const admin = await requireAdmin(req)
     requireSuperAdmin(admin)
-    const body = parseBody(adminBatchCreditsSchema, req.body, '请选择用户并完成人机验证。')
+    const body = parseBody(adminBatchCreditsSchema.extend(adminCreditReasonFields), req.body, '请选择用户并完成人机验证。')
     verifyAuthCaptchaChallenge(body.captchaId.trim(), body.captchaAnswer.trim())
     if (body.confirmation.trim() !== 'RESET_SELECTED') throw new DataAccessError(400, 'CONFIRMATION_MISMATCH', '确认词不正确。')
-    const result = await resetAdminUsersCredits(body.userIds, admin.id, body.requestKey)
+    const result = await resetAdminUsersCredits(body.userIds, admin.id, body.requestKey, 'regular', undefined, body.notifyReason ? body.reason : undefined)
     await recordAdminAuditLog({ adminId: admin.id, action: 'credits.reset_selected', targetType: 'users', targetId: `${result.users}`, detail: { ...result, userIds: body.userIds }, ip: getRequestIp(req) })
     res.status(200).json(buildSuccess(requestId, result))
   } catch (error) {

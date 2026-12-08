@@ -3,6 +3,7 @@ import { isWebClient } from '@/lib/web-client'
 import { Camera, Settings } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
+import { OwnPlanName } from '@/components/PlanName'
 import Avatar from '@/features/community/components/Avatar'
 import type { User } from '../../../../shared/contracts'
 
@@ -86,13 +87,8 @@ export default function ProfileHeader({
       <div className="mt-2.5 space-y-2 px-1 sm:px-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <h2 className="truncate text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-            {user.nickname}
+            <OwnPlanName name={user.nickname} id={user.id} />
           </h2>
-          {user.isAuthor ? (
-            <span className="shrink-0 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-tertiary)]">
-              创作者
-            </span>
-          ) : null}
         </div>
 
         <p className="line-clamp-2 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">

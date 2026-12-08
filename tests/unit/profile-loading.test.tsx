@@ -196,3 +196,13 @@ it('renders shelf snapshots before cover recovery and persists changed covers to
     unsubscribe()
   }
 })
+
+it('shows the same plan-family badge in the personal profile header', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['credits', 'summary', user.id], { plan: 'ultra' })
+  vi.mocked(getMe).mockResolvedValue({ ...profile, user: { ...user, isAuthor: true } })
+  renderProfile(client)
+  const badge = await screen.findByLabelText('套餐 Ultra')
+  expect(badge.closest('h2')?.textContent).toContain(user.nickname)
+  expect(screen.queryByText('创作者', { exact: true })).toBeNull()
+})

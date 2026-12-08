@@ -1,3 +1,9 @@
+export const adminCreditEmailReasons = {
+  bonus: '管理员调整了您的奖励额度。',
+  reset: '管理员恢复了您的套餐额度。',
+  grant: '管理员向您的账户发放了套餐额度重置卡。',
+} as const
+
 export const creditMailTemplates = {
   bonus: { id: 241323, subject: '【启创墨域】您的奖励额度已调整',
     preview: '您的奖励额度已调整，可在额度使用情况中查看。',

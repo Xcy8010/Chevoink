@@ -18,7 +18,7 @@ import { evictUserBanCache } from '../auth-session.js'
 import { normalizePhoneNumber } from '../phone.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { prepareAuthSmsCode } from '../sms-service.js'
-import { buildAutoNickname, commentInclude, conversationInclude, ensureNonEmptyText, ensureUserExists, excerptContent, isUserOnline, novelInclude, nowIso, postInclude, resolveEffectiveNovelTitle, toConversation, toCoverAsset, toIso, toNovel, toPost, toUser, toUserSummary, type UserRecord } from './internal.js'
+import { authorWithMembership, publicAuthorPlan, buildAutoNickname, commentInclude, conversationInclude, ensureNonEmptyText, ensureUserExists, excerptContent, isUserOnline, novelInclude, nowIso, postInclude, resolveEffectiveNovelTitle, toConversation, toCoverAsset, toIso, toNovel, toPost, toUser, toUserSummary, type UserRecord } from './internal.js'
 import { getViewerLikedCommentIds } from './comment.js'
 import { attachPostViewerFlags, getViewerPostFlags } from './post.js'
 import { searchableNovelWhere } from './search.js'
@@ -149,13 +149,14 @@ export async function getMePayloadData(userId: string, { emailBindingRequired = 
 export async function getUserByIdData(userId: string, viewerUserId?: string | null): Promise<User | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
+    ...authorWithMembership,
   })
 
   if (!user) {
     return null
   }
 
-  const payload = toUser(user, { publicProfile: true })
+  const payload = { ...toUser(user, { publicProfile: true }), publicPlan: publicAuthorPlan(user) }
 
   // 作者主页展示的作品数只统计对外可见的作品，不含草稿/私密/无公开章节的作品
   payload.novelCount = await prisma.novel.count({
