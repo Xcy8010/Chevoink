@@ -22,10 +22,12 @@ export function normalizeToolInput(tool: Pick<AgentTool, 'coerceArgs'> & Partial
   if (!(tool.parameters instanceof z.ZodObject) || !normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return normalized
   const result = { ...normalized } as Record<string, unknown>
   for (const [key, value] of Object.entries(result)) {
-    // Only optional identifiers: never erase required IDs, empty replacement
+    // Coercers may materialize missing optional fields as undefined. Put them
+    // back in their JSON representation before durable parameter comparison.
+    // Only trim blank identifiers when optional; preserve empty replacement
     // text, or whitespace that the user actually wants to write/search.
     const field = tool.parameters.shape[key]
-    if (/Id$/.test(key) && typeof value === 'string' && !value.trim() && field?.safeParse(undefined).success) delete result[key]
+    if (value === undefined || (/Id$/.test(key) && typeof value === 'string' && !value.trim() && field?.safeParse(undefined).success)) delete result[key]
   }
   return result
 }

@@ -97,7 +97,7 @@ describe.runIf(available)('Light Agent routing with persisted provider receipts'
           expect(await prisma.agentProviderAttempt.findFirst({ where: { runId: f.runId } })).toMatchObject({ status: 'unknown' })
           expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'paused' })
           expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: f.runId, type: 'run.paused' } }))
-            .toMatchObject({ payload: { reason: 'connection_lost' } })
+            .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
           return
         }
         const calls = fetcher.mock.calls.map(([url, request]) => ({ url, request: JSON.parse(String(request.body)) }))

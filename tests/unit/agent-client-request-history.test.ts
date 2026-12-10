@@ -73,21 +73,22 @@ it.each([undefined, 20])('returns correlation only on the author in actual owned
   expect(JSON.stringify(history)).not.toContain('startRequest')
 })
 it.each([
-  { saved: undefined, expected: undefined },
-  { saved: '接下来你建议怎么做？', expected: undefined },
-  { saved: '帮我把渡桥安排在第一卷结尾。', expected: '帮我把渡桥安排在第一卷结尾。' },
-])('restores only a saved concrete prediction ($saved)', async ({ saved, expected }) => {
+  { saved: undefined, expected: undefined, events: [], terminalSeq: 0 },
+  { saved: '接下来你建议怎么做？', expected: undefined, events: [{ seq: 17 }], terminalSeq: 17 },
+  { saved: '帮我把渡桥安排在第一卷结尾。', expected: '帮我把渡桥安排在第一卷结尾。', events: [{ seq: 24 }], terminalSeq: 24 },
+])('restores only a saved concrete prediction and the terminal event cursor ($saved)', async ({ saved, expected, events, terminalSeq }) => {
   db.agentRun.findFirst.mockImplementation(async q => q.select?.goalExecution && q.select.runtimeProtocolVersion
-    ? { id: 'run', status: 'completed', runtimeProtocolVersion: 0 } : null)
+    ? { id: 'run', status: 'completed', runtimeProtocolVersion: 0, events } : null)
   db.agentRunEvent.findFirst.mockResolvedValue({ payload: { status: 'succeeded', outputSummary: '正式封面已保存。要不要先建立全书大纲？', nextPrompt: saved } })
   const history = await listLoopSessionMessages('owner', 'session', { runLimit: 1 })
   expect(history.nextPrompt).toEqual(expected ? { runId: 'run', text: expected } : undefined)
+  expect(history.terminalRunLastSeq).toBe(terminalSeq)
 })
 
 it('exposes only a fresh pending suggestion on the current successful run', async () => {
   const read = async (claimedAt: number, status = 'succeeded', nextPrompt?: string) => {
     db.agentRun.findFirst.mockImplementation(async q => q.select?.goalExecution && q.select.runtimeProtocolVersion
-      ? { id: 'run', status: 'completed', runtimeProtocolVersion: 0, finishedAt: new Date(claimedAt), nextPromptSupplement: { state: 'claimed', claimedAt } } : null)
+      ? { id: 'run', status: 'completed', runtimeProtocolVersion: 0, events: [{ seq: 24 }], finishedAt: new Date(claimedAt), nextPromptSupplement: { state: 'claimed', claimedAt } } : null)
     db.agentRunEvent.findFirst.mockResolvedValue({ payload: { status, nextPrompt } })
     return listLoopSessionMessages('owner', 'session', { runLimit: 1 })
   }

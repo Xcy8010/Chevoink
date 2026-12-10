@@ -23,6 +23,13 @@ describe('shared optional identifier normalization', () => {
     const raw = { compilationId: ' specific ', chapterId: 'c', replacement: '', query: ' ' }
     expect(normalizeToolInput(tool, raw)).toEqual(raw)
   })
+  it('omits unset fields synthesized by coercers before validating a JSON object', () => {
+    const review = {
+      parameters: z.object({ chapterId: z.string().optional(), readOnly: z.boolean().optional() }),
+      coerceArgs: () => ({ chapterId: undefined, readOnly: false }),
+    }
+    expect(review.parameters.parse(normalizeToolInput(review, {}))).toStrictEqual({ readOnly: false })
+  })
   it('runs field aliases first without erasing unrelated empty values', () => {
     expect(normalizeToolInput({ ...tool, coerceArgs: () => ({ compilationId: '', chapterId: 'c', replacement: '' }) }, {}))
       .toEqual({ chapterId: 'c', replacement: '' })
