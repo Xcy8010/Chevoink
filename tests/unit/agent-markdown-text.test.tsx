@@ -38,6 +38,14 @@ describe('J4 assistant Markdown', () => {
     expect(view.container.querySelectorAll('li')).toHaveLength(2)
     expect(text).toContain('**结论**')
   })
+  it('renders Chinese bold punctuation next to prose and preserves explicit literal asterisks', () => {
+    const text = '**调整暂未保存。**重新读取后继续。\n\n' + String.fromCharCode(96) + '**例子。**继续' + String.fromCharCode(96) + '\n\n\\*\\*原样。\\*\\*继续'
+    const view = render(<AgentMarkdownText text={text} />)
+    expect(view.container.querySelector('strong')?.textContent).toBe('调整暂未保存。')
+    expect(view.container.querySelector('p')?.textContent).toBe('调整暂未保存。重新读取后继续。')
+    expect(view.container.querySelector('code')?.textContent).toBe('**例子。**继续')
+    expect(view.container.textContent).toContain('**原样。**继续')
+  })
   it('blocks executable links, raw HTML and automatic remote-image loading', async () => {
     const view = render(<AgentMarkdownText text={'[安全](https://example.com/source?id=19)\n\n[危险](javascript:alert%281%29)\n\n![追踪](https://example.com/track.png)\n\n<script>alert(1)</script>\n\n<iframe src="https://example.com"></iframe>'} />)
     const link = await screen.findByRole('link', { name: '安全' })

@@ -14,7 +14,8 @@ import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { readObservedBaseline } from './runtime-observed-baseline.js'
 import { formatDurableToolObservation, formatReferencedToolObservation, TOOL_OBSERVATION_INLINE_BYTES } from './runtime-common.js'
 import { executionContextReadForTask } from './tools/task-context-tools.js'
-import { toOpenAIParameters } from './tool-schema.js'
+import { toOpenAIParameters, toOpenAIToolPresentation } from './tool-schema.js'
+import { toolHistoryReceiptSchema, trackModelHistoryReceipt } from './runtime-model-history.js'
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, isNovelSetupAuthorityFailure, NOVEL_SETUP_BLOCKED_NOTICE, novelSetupNotice, novelSetupRecapSchema } from './novel-initialization.js'
 import { QUESTION_CANCELLED_NOTICE, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
 import { hasSetupPredictionField, modelNovelSetupNextPrompt } from './next-prompt.js'
@@ -23,7 +24,10 @@ export { formatDurableToolObservation } from './runtime-common.js'
 type Message = z.infer<typeof executionSnapshotSchema>['messages'][number]
 const successfulModel = z.object({ outcome: z.literal('succeeded'), result: durableChatResultSchema }).strict()
 const toolInput = z.object({ input: z.object({ callId: z.string().min(1), args: z.record(z.string(), z.unknown()), normalization: argumentNormalizationSchema.optional(), rejection: toolRejectionSchema.optional() }) })
-const toolResult = z.object({ toolResult: z.object({ output: z.string(), questionTimedOut: z.literal(true).optional(), questionCancelled: z.literal(true).optional(),
+const writtenChapter = z.object({ kind: z.literal('chapterDiff'), chapterId: z.string(), revision: z.number().int().nonnegative(), appliedDirectly: z.literal(true) })
+const toolResult = z.object({ toolResult: z.object({ output: z.string(), summary: z.string().optional(),
+  observedState: z.unknown().optional(),
+  questionTimedOut: z.literal(true).optional(), questionCancelled: z.literal(true).optional(),
   questionCancellationVersion: z.literal(2).optional(), display: z.unknown().optional(), novelSetupRecap: novelSetupRecapSchema.optional() }) })
 export const failedToolResultSchema = z.object({ outcome: z.literal('failed'), effectApplied: z.literal(false), code: z.string(),
   toolResult: z.object({ output: z.string(), summary: z.string() }) }).strict()
@@ -151,14 +155,25 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         }
       }
       const device = Boolean(lease.device && current.root.executionLocation === 'device' && current.root.placementProtocolVersion === 1)
-      const reader = executionContextReadForTask(device ? taskSpecSchema.parse(current.originalSpec).scope : undefined, device)
+      const scope = taskSpecSchema.safeParse(current.originalSpec).data?.scope
+      const reader = executionContextReadForTask(scope, device)
+      const readerSchemas = [toOpenAIParameters(reader.parameters), toOpenAIToolPresentation(reader, scope).parameters].map(runtimeJsonHash)
       const canReadArchive = current.configuration.tools.some(tool => tool.function.name === reader.name
-        && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(reader.parameters)))
+        && readerSchemas.includes(runtimeJsonHash(tool.function.parameters)))
         && current.configuration.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm)
       appended = { role: 'tool', toolCallId: callId, content: operation.action !== 'execution_context_read' && canReadArchive
         && Buffer.byteLength(output, 'utf8') > TOOL_OBSERVATION_INLINE_BYTES
         ? formatReferencedToolObservation(operation.action, output, { operationId: operation.id, resultHash: receipt.resultHash })
         : formatDurableToolObservation(operation.action, output) }
+      if (canReadArchive && !failed && normalization && trackModelHistoryReceipt(operation.action)) {
+        const { summary, observedState, display } = parsedResult.data.toolResult
+        const chapter = writtenChapter.safeParse(display).data
+        const target = chapter ? { kind: 'chapter', id: chapter.chapterId, revision: chapter.revision }
+          : toolHistoryReceiptSchema.shape.target.safeParse(observedState).data
+        appended.historyReceipt = { operationId: operation.id, resultHash: receipt.resultHash,
+          ...(summary ? { summary } : {}), ...(target ? { target } : {}),
+          assistant: { revision: normalization.sourceRevision, hash: normalization.sourceSnapshotHash, messageIndex: assistantIndex } }
+      }
       if (!lease.parent && assistant?.role === 'assistant' && ['ask_user', 'novel_create', 'novel_update_meta'].includes(operation.action)) {
         const spec = taskSpecSchema.safeParse(current.originalSpec).data
         const directionSetup = spec?.scope.novelInitializationProtocol === 2 && hasNovelDirectionDelivery(spec)

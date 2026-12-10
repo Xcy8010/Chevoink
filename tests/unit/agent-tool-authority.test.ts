@@ -46,6 +46,18 @@ describe('server tool authority intersection', () => {
     expect(child.dangerous).toBeUndefined()
   })
 
+  it.each(['read_file', 'web_read', 'memory_search', 'novel_create'])(
+    'keeps other granted calls available when %s is outside the current authority',
+    name => {
+      const granted = { ...candidate(), name: 'chapter_read', readOnly: true }
+      const omitted = { ...candidate(), name }
+      const authority = snapshotToolAuthority([granted], 'build')
+      expect(intersectToolAuthority([granted, omitted], 'build', authority).map(tool => tool.name)).toEqual(['chapter_read'])
+      const authorized = snapshotToolAuthority([granted, omitted], 'build')
+      expect(intersectToolAuthority([granted, omitted], 'build', authorized).map(tool => tool.name)).toEqual(['chapter_read', name])
+    },
+  )
+
   it('inherits reading material only from reads that this mode can perform without approval', () => {
     const tools = [{ ...candidate(), name: 'chapter_read' }, { ...candidate(), name: 'plan_read' }, candidate()]
     expect(allowedSessionMaterialReads(tools, 'build')).toEqual(['chapter_read', 'plan_read'])

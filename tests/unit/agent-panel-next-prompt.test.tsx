@@ -741,6 +741,26 @@ it('keeps previously opened pages at completion and reconciles a confirmed delet
   await waitFor(() => expect(useAgentStore.getState().messages.map(row => row.id)).toEqual(visible.map(row => row.id)))
 })
 
+it('automatically recovers a temporary history read failure after reload', async () => {
+  const sessionId = 'transient-history'
+  const message = { id: 'm-reload', runId: 'r-reload', role: 'user' as const, createdAt: '',
+    parts: [{ type: 'text' as const, text: '重新显示已保存的对话' }] }
+  let reads = 0
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', async (resource: unknown) => {
+    if (!String(resource).includes('/messages?runLimit=10')) return new Response(JSON.stringify({ success: true, data: null }))
+    if (++reads === 1) return new Response(null, { status: 503 })
+    return new Response(JSON.stringify({ success: true, data: { messages: [message], activeRunId: null } }))
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="reload-book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  await screen.findByText('重新显示已保存的对话')
+  expect(reads).toBe(2)
+  expect(screen.queryByText('对话记录暂未同步。')).toBeNull()
+})
+
 it.each([false, true])('retries the same message history in place after a failed read (cached=%s)', async cached => {
   const sessionId = 'retry-history-' + cached
   const row = { id: 'm1', runId: 'r1', role: 'user' as const, createdAt: '', parts: [{ type: 'text' as const, text: '已保存的对话' }] }
@@ -751,7 +771,7 @@ it.each([false, true])('retries the same message history in place after a failed
   let reads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async resource => {
     if (String(resource).includes('/messages?runLimit=10')) {
-      if (++reads === 1) return new Response(null, { status: 503 })
+      if (++reads <= 2) return new Response(null, { status: 503 })
       return new Response(JSON.stringify({ success: true, data: { messages: [row], activeRunId: null } }))
     }
     return new Response(JSON.stringify({ success: true, data: null }))
@@ -770,7 +790,7 @@ it.each([false, true])('retries the same message history in place after a failed
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   await waitFor(() => expect(screen.queryByText('对话记录暂未同步。')).toBeNull())
   await screen.findByText('已保存的对话')
-  expect(reads).toBe(2)
+  expect(reads).toBe(3)
   expect(screen.getByRole('textbox', { name: 'Agent 提示词' })).toBe(editor)
   expect(editor.textContent).toBe('保留我的草稿')
 })
@@ -939,6 +959,73 @@ it('delays the first-visit skeleton for 120ms and does not transfer it into a fa
   expect(screen.getByText('切换后的快任务')).toBeTruthy()
   expect(screen.queryByText('慢加载内容')).toBeNull()
   expect(loading()).toBeNull()
+})
+
+it.each([false, true])('preserves a retry through stale history and recovers a lost terminal SSE (same run ID: %s)', async sameRunId => {
+  const sessionId = 'retry-reconnect-fixture-' + sameRunId, previous = 'paused-run'
+  const retry = sameRunId ? previous : 'admitted-retry'
+  const at = '2026-12-08T00:00:01Z'
+  const oldInterruption = { code: 'AI_PROVIDER_RATE_LIMIT', message: '模型供应商过于繁忙，请稍后重试', at }
+  const newInterruption = { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message: '模型供应商过于繁忙，请稍后重试', at }
+  const message = { id: 'retry-prompt', runId: previous, role: 'user' as const, createdAt: at,
+    parts: [{ type: 'text' as const, text: '合成测试任务' }] }
+  const streams: EventTarget[] = []
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    onerror?: () => void
+    constructor() { super(); streams.push(this) }
+    close() {}
+  })
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  const head = (runId: string, revision: string) => ({ latestRunId: runId, latestRunStatus: 'paused', historyRevision: revision, items: [] })
+  let snapshot = head(previous, 'old')
+  const fetch = vi.fn<typeof globalThis.fetch>(async resource => {
+    const url = String(resource)
+    if (url.endsWith('/continue')) return response({ runId: retry, status: 'running', observerIndependent: true,
+      ...(sameRunId ? { eventStartSeq: 10 } : {}) })
+    if (url.endsWith('/queue')) return response(snapshot)
+    if (url.includes('/run-status?')) return response({ statuses: { [sessionId]: { runId: retry, status: 'paused', updatedAt: new Date().toISOString() } } })
+    if (url.includes('/sessions/' + sessionId + '/messages')) return response({
+      messages: [message], activeRunId: null, resumeRunId: snapshot.latestRunId, historyHead: snapshot,
+      terminalRunLastSeq: snapshot.historyRevision === 'retry-paused' ? 20 : 10,
+      interruption: snapshot.historyRevision === 'retry-paused' ? newInterruption : oldInterruption,
+    })
+    return response(null)
+  })
+  vi.stubGlobal('fetch', fetch)
+  useAgentStore.getState().restoreMessages([message], sessionId)
+  useAgentStore.getState().noteResumeableRun(previous, oldInterruption)
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  await waitFor(() => expect(client.getQueryData(['agent-queue', sessionId])).toMatchObject(snapshot))
+  fireEvent.click(screen.getByRole('button', { name: '重试', exact: true }))
+  await waitFor(() => expect(useAgentStore.getState().runId).toBe(retry))
+  expect(screen.queryByRole('button', { name: '反馈', exact: true })).toBeNull()
+  snapshot = head(previous, 'old-late')
+  await act(async () => { await client.invalidateQueries({ queryKey: ['agent-queue', sessionId] }) })
+  expect(useAgentStore.getState().runId).toBe(retry)
+  expect(useAgentStore.getState().phase).toBe('starting')
+  if (sameRunId) {
+    act(() => useAgentStore.getState().syncRemoteRunStatuses({ [sessionId]: { runId: retry, status: 'paused', runGoalId: null, finishedAt: null } }))
+    expect(useAgentStore.getState().phase).toBe('starting')
+    act(() => (streams.at(-1) as EventTarget & { onerror?: () => void }).onerror?.())
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).includes('/run-status?'))).toBe(true))
+    expect(useAgentStore.getState().phase).toBe('starting')
+  }
+  snapshot = head(retry, 'retry-paused')
+  if (sameRunId) await act(async () => { await client.invalidateQueries({ queryKey: ['agent-queue', sessionId] }) })
+  else act(() => (streams.at(-1) as EventTarget & { onerror?: () => void }).onerror?.())
+  await waitFor(() => expect(useAgentStore.getState().errorCode).toBe('AI_PROVIDER_ROUTES_EXHAUSTED'))
+  expect(screen.queryByText('正在重新连接')).toBeNull()
+  snapshot = head(previous, 'old-late-after-settlement')
+  await act(async () => { await client.invalidateQueries({ queryKey: ['agent-queue', sessionId] }) })
+  expect(useAgentStore.getState().errorCode).toBe('AI_PROVIDER_ROUTES_EXHAUSTED')
+  expect(screen.getByRole('button', { name: '反馈', exact: true })).toBeTruthy()
+  expect(screen.getByText('模型供应商过于繁忙，请稍后重试')).toBeTruthy()
+  view.unmount()
+  client.clear()
 })
 
 it('clears a deleted failed round before the replacement history arrives', async () => {

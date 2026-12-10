@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, type PointerEvent } from 'react'
 import type { MobileView } from '../types'
 
 type Surface = 'drawer' | 'tabs'
 type PrimaryView = 'assistant' | 'editor'
+type SwipeTarget = { element: HTMLElement; start: number; distance: number; lift: number }
 
 type Swipe = {
   id: number
@@ -20,9 +21,10 @@ type Swipe = {
   lastX: number
   lastTime: number
   velocity: number
-  targets?: HTMLElement[]
+  targets?: SwipeTarget[]
 }
 
+const settleMs = 290
 const clamp = (value: number) => Math.min(1, Math.max(0, value))
 const ignored = 'input:focus, textarea:focus, input[type="range"], select, [contenteditable]:focus-within, pre, [data-studio-ignore-swipe]'
 const primary = (view: MobileView): view is PrimaryView => view === 'assistant' || view === 'editor'
@@ -38,55 +40,45 @@ export function useStudioMobileSwipe(
   const swipe = useRef<Swipe | null>(null)
   const frame = useRef<number>()
   const settle = useRef<number>()
-  const [dragging, setDragging] = useState<Surface | null>(null)
-  const [keepEditor, setKeepEditor] = useState(false)
-
+  const onScreen = useRef({ view, drawerOpen })
+  const settlingUntil = useRef({ drawer: 0, tabs: 0 })
   useEffect(() => {
-    if (!enabled || !primary(view)) {
-      setKeepEditor(false)
-      return
-    }
-    if (view === 'editor' || dragging === 'tabs') {
-      setKeepEditor(true)
-      return
-    }
-    if (window.requestIdleCallback) {
-      const idle = window.requestIdleCallback(() => setKeepEditor(true))
-      return () => window.cancelIdleCallback(idle)
-    }
-    const timeout = window.setTimeout(() => setKeepEditor(true), 350)
-    return () => window.clearTimeout(timeout)
-  }, [dragging, enabled, view])
+    const now = performance.now()
+    if (onScreen.current.view !== view) settlingUntil.current.tabs = now + settleMs
+    if (onScreen.current.drawerOpen !== drawerOpen) settlingUntil.current.drawer = now + settleMs
+    onScreen.current = { view, drawerOpen }
+  }, [drawerOpen, view])
 
   useEffect(() => () => {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current)
     window.clearTimeout(settle.current)
   }, [])
 
-  function paint(element: HTMLDivElement, active: Swipe) {
+  function paint(active: Swipe) {
     if (swipe.current !== active) return
-    const drawer = active.surface === 'drawer'
-    const targets = active.targets?.length === (drawer ? 2 : 3)
-      ? active.targets
-      : Array.from(element.querySelectorAll<HTMLElement>(drawer
-        ? '.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer'
-        : '.studio-mobile-tab-page, .studio-mobile-tab-indicator'))
-    active.targets = targets
-    for (const target of targets) {
-      let x: number
-      let y = 0
-      if (target.classList.contains('studio-mobile-motion-main')) {
-        x = active.extent * active.progress
-        if (!active.reducedMotion) y = -10 * active.progress
-      } else if (target.classList.contains('studio-mobile-drawer')) {
-        x = active.extent * (active.progress - 1)
-      } else if (target.dataset.page) {
-        x = active.extent * ((target.dataset.page === 'editor' ? 1 : 0) - active.progress)
-      } else {
-        x = 84 * active.progress
-      }
-      target.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    for (const { element, start, distance, lift } of active.targets ?? []) {
+      element.style.transform = `translate3d(${start + distance * active.progress}px, ${lift * active.progress}px, 0)`
     }
+  }
+
+  function captureTargets(element: HTMLDivElement, active: Swipe) {
+    const drawer = active.surface === 'drawer'
+    const targets = Array.from(element.querySelectorAll<HTMLElement>(drawer
+      ? '.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer'
+      : '.studio-mobile-tab-page, .studio-mobile-tab-indicator'))
+    const extent = active.extent
+    return targets.map(target => {
+      if (target.classList.contains('studio-mobile-motion-main')) {
+        return { element: target, start: 0, distance: extent, lift: active.reducedMotion ? 0 : -10 }
+      }
+      if (target.classList.contains('studio-mobile-drawer')) {
+        return { element: target, start: -extent, distance: extent, lift: 0 }
+      }
+      if (target.dataset.page) {
+        return { element: target, start: target.dataset.page === 'editor' ? extent : 0, distance: -extent, lift: 0 }
+      }
+      return { element: target, start: 0, distance: 84, lift: 0 }
+    })
   }
 
   function reset(element: HTMLDivElement) {
@@ -96,10 +88,10 @@ export function useStudioMobileSwipe(
     if (frame.current !== undefined) cancelAnimationFrame(frame.current)
     frame.current = undefined
     element.removeAttribute('data-swipe-dragging')
-    for (const target of active.targets ?? []) target.style.removeProperty('transform')
+    for (const target of active.targets ?? []) target.element.style.removeProperty('transform')
+    settlingUntil.current[active.surface] = performance.now() + settleMs
     window.clearTimeout(settle.current)
-    settle.current = window.setTimeout(() => element.removeAttribute('data-swipe-moving'), 290)
-    setDragging(null)
+    settle.current = window.setTimeout(() => element.removeAttribute('data-swipe-moving'), settleMs)
   }
 
   function down(event: PointerEvent<HTMLDivElement>) {
@@ -146,17 +138,24 @@ export function useStudioMobileSwipe(
         reset(element)
         return
       }
-      // A new swipe can take over a panel before its settlement has finished.
-      const moving = element.querySelector(active.surface === 'drawer' ? '.studio-mobile-motion-main' : '[data-page="assistant"]')
-      const transform = moving ? getComputedStyle(moving).transform : 'none'
-      const x = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41
-      active.originProgress = clamp((active.surface === 'drawer' ? x : -x) / active.extent)
+      const drawer = active.surface === 'drawer'
+      active.targets = captureTargets(element, active)
+      active.originProgress = Number(drawer ? active.drawerOpen : active.view === 'editor')
+      // Read the interpolated transform only when interrupting an in-flight settle.
+      if (!active.reducedMotion && performance.now() < settlingUntil.current[active.surface]) {
+        const moving = active.targets.find(target => drawer
+          ? target.element.classList.contains('studio-mobile-motion-main') : target.element.dataset.page === 'assistant')
+        const transform = moving ? getComputedStyle(moving.element).transform : 'none'
+        if (transform && transform !== 'none') {
+          const x = new DOMMatrixReadOnly(transform).m41
+          active.originProgress = clamp((drawer ? x : -x) / active.extent)
+        } else if (moving) active.originProgress = 0
+      }
       // Once the direction owns the gesture, keep receiving events over either pane.
       element.setPointerCapture(event.pointerId)
       window.clearTimeout(settle.current)
       element.setAttribute('data-swipe-moving', active.surface)
       element.setAttribute('data-swipe-dragging', active.surface)
-      setDragging(active.surface)
     }
     const deltaTime = event.timeStamp - active.lastTime
     if (deltaTime > 0) {
@@ -170,7 +169,7 @@ export function useStudioMobileSwipe(
     if (frame.current === undefined) {
       frame.current = requestAnimationFrame(() => {
         frame.current = undefined
-        paint(element, active)
+        paint(active)
       })
     }
   }
@@ -196,7 +195,8 @@ export function useStudioMobileSwipe(
   }
 
   return {
-    root, dragging, showEditor: view === 'editor' || dragging === 'tabs' || keepEditor,
+    // Both panes exist before pointer capture; dragging never schedules a workspace render.
+    root, showEditor: view === 'editor' || enabled && primary(view),
     handlers: {
       onPointerDownCapture: down, onPointerMoveCapture: move, onPointerUpCapture: up,
       onPointerCancelCapture: cancel,

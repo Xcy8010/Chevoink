@@ -4,7 +4,7 @@ import { readTaskBudgetInTransaction } from './runtime-budget.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 import { archiveEarlyToolRounds, estimateChatMessagesTokens, estimateToolDefinitionTokens, hasProactiveCompactionGain, releaseCompletedReasoning, releaseSessionReadingMaterial, targetContextTokens, toolOutputsToKeep } from './context-budget.js'
 import { executionContextReadForTask } from './tools/task-context-tools.js'
-import { toOpenAIParameters } from './tool-schema.js'
+import { toOpenAIParameters, toOpenAIToolPresentation } from './tool-schema.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { randomUUID } from 'node:crypto'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
@@ -55,7 +55,7 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
           snapshot: { ...frame.state, messages } })
       }
       const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId }, select: { novelId: true } })
-      const digest = await readWritingCollaborationDigest(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
+      const digest = await readWritingCollaborationDigest(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }, true)
       const messages = frame.state.messages.filter(message => !(message.role === 'system' && message.content.startsWith(COLLABORATION_MARKER)))
       if (digest) {
         const position = messages.findIndex(message => message.role !== 'system')
@@ -65,11 +65,13 @@ export async function advanceDurableContext(token: RunLeaseToken, budget?: numbe
         { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, snapshot: { ...frame.state, messages } })
     }
     const device = Boolean(lease.device && root.executionLocation === 'device' && root.placementProtocolVersion === 1)
-    const reader = executionContextReadForTask(device ? taskSpecSchema.parse(originalSpec).scope : undefined, device)
+    const scope = taskSpecSchema.safeParse(originalSpec).data?.scope
+    const reader = executionContextReadForTask(scope, device)
+    const readerSchemas = [toOpenAIParameters(reader.parameters), toOpenAIToolPresentation(reader, scope).parameters].map(runtimeJsonHash)
     const tool = configuration.tools.find(item => item.function.name === reader.name)
     const grant = configuration.toolAuthority.find(item => item.name === reader.name)
     const readerAvailable = tool && grant?.permission === 'allow' && !grant.alwaysConfirm
-      && runtimeJsonHash(tool.function.parameters) === runtimeJsonHash(toOpenAIParameters(reader.parameters))
+      && readerSchemas.includes(runtimeJsonHash(tool.function.parameters))
     if (budget === 'guidance') {
       if (lease.parent) return null
       const checkpoints = await tx.contextCheckpoint.findMany({ where: { sessionId: root.sessionId,

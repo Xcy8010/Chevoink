@@ -36,14 +36,21 @@ function intersect(visible: boolean) {
   act(() => onIntersection([{ isIntersecting: visible } as IntersectionObserverEntry], {} as IntersectionObserver))
 }
 
-const inkFilm = <WelcomeInkFilm src="/desktop.mp4" poster="/poster.webp" mobileSrc="/mobile.webp" />
+const inkFilm = <WelcomeInkFilm src="/desktop.mp4" poster="/poster.webp" mobileFrames={["/mobile.webp", "/mobile-drift.webp"]} />
 
-it('uses an animated image on a mobile platform even with a fine pointer, and unloads it offscreen', () => {
+it('animates two static frames after loading on mobile, never mounts a video, and unloads offscreen', () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15)')
   const { container } = render(inkFilm)
   expect(container.querySelector('img,video')).toBeNull()
   intersect(true)
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('/mobile.webp')
+  const images = [...container.querySelectorAll('img')]
+  expect(images.map(image => image.getAttribute('src'))).toEqual(['/mobile.webp', '/mobile-drift.webp'])
+  const motion = container.querySelector('.welcome-ink-stills')
+  expect(motion?.hasAttribute('data-playing')).toBe(false)
+  fireEvent.load(images[0])
+  expect(motion?.hasAttribute('data-playing')).toBe(false)
+  fireEvent.load(images[1])
+  expect(motion?.hasAttribute('data-playing')).toBe(true)
   expect(container.querySelector('video')).toBeNull()
   intersect(false)
   expect(container.querySelector('img,video')).toBeNull()

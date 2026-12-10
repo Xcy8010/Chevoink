@@ -14,6 +14,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
+import { projectDurableModelHistory } from './runtime-model-history.js'
+import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
 import { readManagedImageDataUrl } from '../agent-attachment-storage.js'
 import { getModelTierRuntime } from '../credits.js'
@@ -64,6 +66,7 @@ function recordedPauseReason(reason: string | undefined, inputRequired: boolean)
   switch (reason) {
     case 'review_retry_decision':
     case 'review_receipt_pending':
+    case 'model_receipt_pending':
     case 'provider_routes_exhausted':
     case 'connection_lost':
       return reason
@@ -437,7 +440,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     pauseReason: 'provider_routes_exhausted' as const, frame: prepared.exhaustedRoutes!,
     reason: ROUTES_EXHAUSTED_MESSAGE }
   if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
-    pauseReason: 'connection_lost' as const, frame: prepared.interruptedProvider!,
+    pauseReason: 'model_receipt_pending' as const, frame: prepared.interruptedProvider!,
     reason: '模型连接中断，原请求结果仍需核对。' }
   if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
@@ -522,7 +525,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   }
   const effectiveTools = prepared ? null : await withRunLease(lease, async tx => {
     const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
-    return { ...allowed, requested: toolWindow ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : [] }
+    const catalog = toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol
+    return { ...allowed, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : undefined }
   })
   const personalization = !lease.parent && effectiveTools?.personalizationEnabled ? await loadPersonalizationContext(lease.userId, originalSpec.goals.join('\n'), lease.runId) : undefined
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
@@ -533,13 +537,21 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
   const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,
     !prepared && !replyingToInput && !finishingMemory && !textOnlyModel && effectiveTools
+      && (toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol)
       ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested) : null)
   const { tools, note } = selection
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
   const requestOverhead = estimateToolDefinitionTokens(tools) + (note ? estimateChatMessageTokens({ role: 'system', content: note }) : 0) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
-  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(messages, personalization),
+  const canReadArchive = tools.some(tool => tool.function.name === 'execution_context_read')
+  const archiveEnabled = !prepared && !replyingToInput && canReadArchive
+    && effectiveTools?.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm) === true
+  const draft = originalSpec.intent === 'plan' ? 'outline'
+    : originalSpec.scope.authorEffects?.manuscript ? 'chapter' : undefined
+  const history = (messages: ChatMessage[]) => replyingToInput ? messages
+    : withDraftDeliveryGuidance(projectModelCollaborationFacts(projectDurableModelHistory(messages, archiveEnabled)), draft)
+  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
     textOnlyModel)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
   if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens && (!briefAuthorReply || estimatedTokens > inputLimit)) {
@@ -569,7 +581,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const price = child ? verifyChildGrant(child).price : await resolveDurableTokenPrice(lease, operationKey, tier.data, runtime.multiplierBps, configuration.model.tokenPrice)
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
-  const result = await chatWithTools({ messages: frame.state.messages, tools, ...(note ? { deviceToolWindowNote: note } : {}),
+  const result = await chatWithTools({ messages: frame.state.messages, tools, ...(!prepared && !replyingToInput ? { modelHistory: history(frame.state.messages) } : {}),
+    ...(note ? { deviceToolWindowNote: note } : {}),
     toolChoice: !prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
@@ -612,7 +625,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
           taskRootId: lease.taskRootId, operationKey, action: 'workspaceAgent', kind: 'provider', status: 'unknown' }, select: { id: true } })
         return unknown ? frame : null
       })
-      if (interrupted) return { kind: 'needs_attention' as const, pauseReason: 'connection_lost' as const,
+      if (interrupted) return { kind: 'needs_attention' as const, pauseReason: 'model_receipt_pending' as const,
         frame: interrupted, reason: '模型连接中断，原请求结果仍需核对。' }
       throw error
     }

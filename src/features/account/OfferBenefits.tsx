@@ -24,7 +24,7 @@ export function OfferBenefits({ id }: { id: PlanId | PackId }) {
         ]
       : plus
         ? [
-            '约 5 倍 Free 用量¹',
+            '约 10 倍 Free 用量¹',
             '每周重置额度',
             '支持更频繁的章节更新',
             '适合反复润色与续写',

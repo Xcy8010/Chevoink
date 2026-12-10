@@ -7,9 +7,10 @@ import { continueLoopRun,deleteAgentSessionData,stopLoopRun } from '../../api/li
 import { withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import * as runtimeExecutor from '../../api/lib/agent/runtime-executor.js'
+import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { attachRunToDurableTask,initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
 import { revokeRunLease,withRunLease } from '../../api/lib/agent/runtime-lease.js'
-import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
+import { pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { commitOperationEffect,markProviderDispatched,prepareOperation,prepareProviderAttempt,recordProviderResult } from '../../api/lib/agent/runtime-operations.js'
 import { reduceExecutionReceipt } from '../../api/lib/agent/runtime-reducer.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
@@ -23,6 +24,64 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('explicit durable resume admission', () => {
+  it.each([false, true])('binds historical provider 429 to the paused model request (later request: %s)', async laterRequest => {
+    await fixture(async f => {
+      const lease = await claim(f)
+      const initial = await initializeExecutionState(lease, { configuration: {
+        version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'medium', routeRevision: 'a'.repeat(64) },
+        tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [],
+      }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] } })
+      const operation = await prepareOperation(lease, { key: 'exec:0', kind: 'provider', action: 'workspaceAgent', input: {} })
+      const frame = await saveExecutionState(lease, { expectedRevision: initial.frame.revision, expectedHash: initial.frame.snapshotHash,
+        snapshot: { ...initial.frame.state, turn: 1, nextOperationSequence: 1, phase: 'awaiting_operation', pendingOperationId: operation.id } })
+      const attempt = await prepareProviderAttempt(lease, { operationId: operation.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
+      await markProviderDispatched(lease, attempt.id)
+      await recordProviderResult({ userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash,
+        outcome: 'failed', result: { httpStatus: 429 } })
+      const pending = laterRequest ? await prepareOperation(lease, { key: 'exec:1', kind: 'provider', action: 'workspaceAgent', input: {} }) : null
+      const pausedFrame = pending ? await saveExecutionState(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+        snapshot: { ...frame.state, turn: 2, nextOperationSequence: 2, pendingOperationId: pending.id } }) : frame
+      await pauseDurableTaskForAttention(lease, { expectedRevision: pausedFrame.revision, expectedHash: pausedFrame.snapshotHash }, 'needs_input')
+      registerActiveRun(f.runId, { userId: f.userId, sessionId: f.sessionId, controller: new AbortController() })
+      try {
+        const { listLoopSessionMessages } = await import('../../api/lib/agent/session-messages.js')
+        const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
+        expect(history).toMatchObject({ activeRunId: null, resumeRunId: f.runId,
+          interruption: { code: laterRequest ? 'needs_input' : 'AI_PROVIDER_RATE_LIMIT' } })
+        if (laterRequest) return
+        expect(history.interruption?.message).toBe('模型供应商过于繁忙，请稍后重试')
+        await prisma.agentProviderAttempt.update({ where: { id: attempt.id }, data: { resultHash: 'a'.repeat(64) } })
+        expect((await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).interruption?.code).toBe('needs_input')
+        const quota = runtimeJson({ outcome: 'failed', result: { httpStatus: 429, code: 'AI_PROVIDER_QUOTA_EXCEEDED' } })
+        await prisma.agentProviderAttempt.update({ where: { id: attempt.id }, data: { result: quota.value, resultHash: quota.hash } })
+        expect((await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).interruption?.code).toBe('needs_input')
+      } finally {
+        deregisterActiveRun(f.runId)
+      }
+    })
+  })
+
+  it('returns committed conversation when one event projection cannot be verified', async () => {
+    await fixture(async f => {
+      const lease = await claim(f)
+      await initializeExecutionState(lease, { configuration: {
+        version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [],
+      }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] } })
+      const source = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'execution.state.saved' } })
+      await prisma.agentExecutionOutbox.update({ where: { id: source.id }, data: { payload: {} } })
+      const { listLoopSessionMessages } = await import('../../api/lib/agent/session-messages.js')
+      const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 10 })
+      expect(history.messages).toContainEqual(expect.objectContaining({ id: f.sourceMessageId, parts: [{ type: 'text', text: '修改本章' }] }))
+      expect(await prisma.agentEventProjection.count({ where: { sourceId: source.id } })).toBe(0)
+      await expect(listLoopSessionMessages('another-user', f.sessionId, { runLimit: 10 })).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    })
+  })
+
   it('checks session ownership before cancellation and revokes an owned task before deletion', async () => {
     await fixture(async f => {
       const lease = await claim(f)

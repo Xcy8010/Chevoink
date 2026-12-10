@@ -246,7 +246,8 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const toolDefinitions = toOpenAITools(tools, spec.scope, predictNextPrompt ? { novelSetup: hasNovelDirectionDelivery(spec) } : undefined)
   const toolAuthority = [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant }))
   const textOnly = isTextOnlyModel(runtime)
-  const modelWork = deviceLease && !textOnly ? deviceToolWork(toolDefinitions, toolAuthority, spec) : null
+  const modelWork = !textOnly && (deviceLease || spec.scope.cloudToolWindowProtocol)
+    ? deviceToolWork(toolDefinitions, toolAuthority, spec) : null
   const initialToolView = applyDeviceModelToolWindow(toolDefinitions, modelWork ? chooseDeviceToolWindow(modelWork) : undefined, modelWork)
   const toolDefinitionTokens = textOnly ? 0 : estimateToolDefinitionTokens(initialToolView.tools)
     + (initialToolView.note ? estimateChatMessageTokens({ role: 'system', content: initialToolView.note }) : 0)
@@ -767,6 +768,9 @@ export async function startLoopRunLocked(
           && !isDeferredWritingRequest(input.prompt)
         if (initializeFreshDurable && placement?.executionLocation === 'device') {
           frozen = { ...frozen, scope: { ...frozen.scope, deviceToolWindowProtocol: 1 } }
+        }
+        if (initializeFreshDurable && placement?.executionLocation === 'cloud') {
+          frozen = { ...frozen, scope: { ...frozen.scope, cloudToolWindowProtocol: 1 } }
         }
       }
       if (!initializeFreshDurable && options.humanOrigin === 'http' && !options.goal

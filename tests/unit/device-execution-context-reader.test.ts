@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
-import { toOpenAIParameters } from '../../api/lib/agent/tool-schema.js'
+import { toOpenAIParameters, toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
 import { toolWithNativeView } from '../../api/lib/agent/runtime-tool-view.js'
 import { deviceExecutionContextReadTool, executionContextReadForTask, executionContextReadTool } from '../../api/lib/agent/tools/task-context-tools.js'
 import { normalizeToolInput } from '../../api/lib/agent/tools/input-validation.js'
@@ -72,6 +72,23 @@ it('accepts both archive forms and tool names separately through the actual publ
     { ...archiveOperation, ...availableNames }, { ...availableNames, offset: 0 }, { ...availableNames, limit: 1 },
     { toolNames: [] }, { toolNames: Array(17).fill('chapter_read') }, { toolNames: ['a b'] },
   ]) expect(frozen.parameters.safeParse(mixed).success).toBe(false)
+})
+
+it('publishes the complete, separate parameter sets instead of a mostly optional record', () => {
+  for (const device of [false, true]) {
+    const reader = executionContextReadForTask(task.scope, device)
+    const expected = [['revision', 'hash', 'messageIndex'], ['operationId', 'resultHash']]
+    if (device) expected.push(['toolNames'])
+    const presentation = toOpenAIToolPresentation(reader, task.scope)
+    const variants = presentation.parameters.anyOf as Array<{ required: string[] }>
+    expect(variants?.map(item => item.required)).toEqual(expected)
+    const view = toolWithNativeView(reader, { type: 'function', function: { name: reader.name, ...presentation } })
+    expect(view.parameters.safeParse({ ...archiveFrame, ...archiveOperation }).success).toBe(false)
+    expect(view.parameters.safeParse({ operationId: 'operation' }).success).toBe(false)
+    expect(view.parameters.safeParse({ ...archiveOperation, offset: 8 }).success).toBe(true)
+    expect(view.parameters.safeParse({ ...archiveFrame, limit: 400 }).success).toBe(true)
+    expect(view.parameters.safeParse(availableNames).success).toBe(device)
+  }
 })
 
 it('records only deduplicated current authorized names through the existing read receipt', async () => {

@@ -7,7 +7,38 @@ import { useStreamingText } from '../../components/use-streaming-text'
 import { containsAgentProtocolArtifact, stripAgentProtocolArtifacts } from '../../../../../shared/agent-output.js'
 import { escapeLiteralActivityLine } from '../../../../../shared/agent-activity-title.js'
 
-type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] }
+type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[]; position?: { start: { offset?: number }; end: { offset?: number } } }
+
+function repairCjkBold() {
+  return (tree: MarkdownNode, file: { value: unknown }) => {
+    const source = String(file.value)
+    function visit(node: MarkdownNode) {
+      if (node.type === 'code' || node.type === 'inlineCode' || !node.children) return
+      node.children = node.children.flatMap(child => {
+        if (child.type !== 'text' || !child.value?.includes('**')) {
+          visit(child)
+          return [child]
+        }
+        const text = child.value
+        const start = child.position?.start.offset
+        const end = child.position?.end.offset
+        // Parsed escapes and entities can look identical to delimiters.
+        if (start === undefined || end === undefined || source.slice(start, end) !== text) return [child]
+        const parts: MarkdownNode[] = []
+        let offset = 0
+        for (const match of text.matchAll(/(?<!\*)\*\*(?![\s*])([^*\r\n]+[。！？；，：、])\*\*(?=[\p{L}\p{N}])/gu)) {
+          if (match.index > offset) parts.push({ type: 'text', value: text.slice(offset, match.index) })
+          parts.push({ type: 'strong', children: [{ type: 'text', value: match[1] }] })
+          offset = match.index + match[0].length
+        }
+        if (!parts.length) return [child]
+        if (offset < text.length) parts.push({ type: 'text', value: text.slice(offset) })
+        return parts
+      })
+    }
+    visit(tree)
+  }
+}
 /** Clean protocol artifacts after parsing, never inside code examples or JSON fences. */
 function removeProtocolText() {
   return (tree: MarkdownNode) => {
@@ -89,7 +120,7 @@ const components: Components = {
 
 export const REPLY_INK_SETTLE_MS = 180
 
-const plugins = [remarkGfm, removeProtocolText]
+const plugins = [remarkGfm, repairCjkBold, removeProtocolText]
 
 // Studio and creation records are already lazy routes. Paint the real block
 // layout with the history, so parsing cannot move adjacent tool rows later.

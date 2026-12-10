@@ -1,9 +1,10 @@
 import { useId, useRef, useState } from 'react'
-import { BookOpen, ChevronRight, CircleHelp, ExternalLink, Gift, IdCard, LifeBuoy, LogOut } from 'lucide-react'
+import { BookOpen, Bug, ChevronRight, CircleHelp, CircleUserRound, ExternalLink, Gift, IdCard, LifeBuoy, Lightbulb, LogOut } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { requestJson } from '@/app/api-client'
 import { useShellStore } from '@/store/useShellStore'
 import AccountExternalLink from '@/features/account/AccountExternalLink'
+import type { FeedbackKind } from '../../../../shared/contracts'
 import './studio-account-links.css'
 
 const helpLinks = [
@@ -12,7 +13,11 @@ const helpLinks = [
   { href: '/account/docs?doc=faq', label: '常见问题', Icon: CircleHelp },
 ]
 
-export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) {
+export default function StudioAccountLinks({ onOpen, onOpenProfile, onFeedback }: {
+  onOpen?: () => void
+  onOpenProfile?: () => void
+  onFeedback?: (kind: FeedbackKind) => void
+}) {
   const [expanded, setExpanded] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const [logoutFailed, setLogoutFailed] = useState(false)
@@ -45,6 +50,7 @@ export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) 
     <AccountExternalLink href="/account/profile" onClick={follow}>
       <IdCard />创作账号<ExternalLink />
     </AccountExternalLink>
+    {onOpenProfile && <button type="button" onClick={() => { follow(); onOpenProfile() }}><CircleUserRound />个人资料</button>}
     <div className="studio-help-group"
       onPointerEnter={e => { if (e.pointerType === 'mouse') setExpanded(true) }}
       onPointerLeave={e => { if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement)) setExpanded(false) }}
@@ -69,6 +75,10 @@ export default function StudioAccountLinks({ onOpen }: { onOpen?: () => void }) 
           {helpLinks.map(({ href, label, Icon }) => <AccountExternalLink key={href} href={href} onClick={follow}>
             <Icon />{label}<ExternalLink />
           </AccountExternalLink>)}
+          {onFeedback && <>
+            <button type="button" aria-haspopup="dialog" onClick={() => { follow(); onFeedback('suggestion') }}><Lightbulb />提交建议</button>
+            <button type="button" aria-haspopup="dialog" onClick={() => { follow(); onFeedback('bug') }}><Bug />问题反馈</button>
+          </>}
         </div>
       </div>
     </div>

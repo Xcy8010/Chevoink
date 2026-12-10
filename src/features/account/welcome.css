@@ -29,6 +29,7 @@
 .welcome-start { display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin-top: clamp(26px,2.45vw,44px); min-height: 47px; padding: 0 22px; border-radius: 40px; font-size: 15px; font-weight: 550; color: #171819; background: white; }
 .welcome-start > svg, .welcome-text-link > svg { transition: transform .18s ease; }
 .welcome-start:hover > svg { transform: translateX(3px); }
+.welcome-start:active { background: #e9edf5; }
 .welcome-intro > * { animation: welcome-enter .7s cubic-bezier(.16,.68,.25,1) both; }
 .welcome-intro h1 { animation-delay: 60ms; }
 .welcome-intro > p { animation-delay: 120ms; }

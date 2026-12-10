@@ -297,6 +297,12 @@ export default function StudioWorkspace() {
   const memorySpotlight = useAgentStore((state) => state.memorySpotlight)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
+  const feedbackAfterNavigation = useRef<FeedbackKind | null>(null)
+  const openFeedbackAfterNavigation = useCallback(() => {
+    const kind = feedbackAfterNavigation.current
+    feedbackAfterNavigation.current = null
+    if (kind) setFeedbackKind(kind)
+  }, [])
   // 创作区内滚动条静止时隐藏，滚动中才显示
   useAutoHideScrollbars()
   const [localToolPanel, setActiveToolPanel] = useState<ToolPanel | null>(null)
@@ -4642,15 +4648,21 @@ export default function StudioWorkspace() {
           </div>
           <StudioMobileNavigation
             push={mobileMotion}
-            dragging={mobileSwipe.dragging === 'drawer'}
             open={mobileMoreOpen}
             onClose={() => setMobileMoreOpen(false)}
+            onClosed={openFeedbackAfterNavigation}
             onCreateNovel={handleCreateWorkspaceNovel}
             creatingNovel={createNovelMutation.isPending}
             onOpenSettings={() => openStudioSettings()}
             accountCard={<StudioMobileAccountCard onManageUsage={() => {
               setMobileMoreOpen(false)
               openStudioSettings('usage')
+            }} onOpenProfile={() => {
+              setMobileMoreOpen(false)
+              openStudioSettings('profile')
+            }} onFeedback={kind => {
+              feedbackAfterNavigation.current = kind
+              setMobileMoreOpen(false)
             }} />}
           >
             {search => <StudioMobileMenu

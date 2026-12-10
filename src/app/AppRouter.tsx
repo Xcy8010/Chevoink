@@ -31,8 +31,8 @@ const defaultRouteFallback = (
 
 export function AppRoutes() {
   const location = useLocation()
-  useEffect(() => registerSiteTab(location.pathname), [location.pathname])
   const navigate = useNavigate()
+  useEffect(() => registerSiteTab(location.pathname, navigate), [location.pathname, navigate])
   const navigationType = useNavigationType()
   const previousPage = useRef<Location | null>(null)
   const client = useQueryClient()

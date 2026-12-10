@@ -8,6 +8,7 @@ type Props = {
   push?: boolean
   dragging?: boolean
   onClose: () => void
+  onClosed?: () => void
   onCreateNovel: () => void
   creatingNovel?: boolean
   onOpenSettings: () => void
@@ -27,7 +28,7 @@ function availableControl(control: HTMLElement) {
 }
 
 /** Controlled mobile navigation; it never owns workspace, task or editor state. */
-export default function StudioMobileNavigation({ open, push = false, dragging = false, onClose, onCreateNovel, creatingNovel, onOpenSettings, accountCard, novelSwitcher, children }: Props) {
+export default function StudioMobileNavigation({ open, push = false, dragging = false, onClose, onClosed, onCreateNovel, creatingNovel, onOpenSettings, accountCard, novelSwitcher, children }: Props) {
   const [present, setPresent] = useState(open)
   const [search, setSearch] = useState('')
   const [composing, setComposing] = useState(false)
@@ -59,9 +60,10 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
       setPresent(false)
       setSearch('')
       setComposing(false)
+      onClosed?.()
     }, reduced ? 0 : push ? 290 : 210)
     return () => window.clearTimeout(timeout)
-  }, [dragging, open, present, push])
+  }, [dragging, open, onClosed, present, push])
   useEffect(() => {
     if (!open) return
     const panel = panelRef.current!

@@ -253,6 +253,50 @@ it('detects a stalled first handshake and can restore the connection on the firs
   expect(Source.opened).toHaveLength(2)
 })
 
+it.each(['background', 'offline'] as const)('waits for the Android app to return from %s and restores the original cursor', async condition => {
+  vi.useFakeTimers()
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.18')
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const stop = vi.spyOn(agentApi, 'stopDisconnectedAgentRun').mockResolvedValue({ status: 'changed' })
+  const reconcile = vi.fn()
+  const hook = renderHook(() => useAgentStream(undefined, reconcile))
+  act(() => hook.result.current.connect('run-a', 8, 'owner-grant'))
+  act(() => {
+    Source.opened[0].send(resultEvent(9))
+    Source.opened[0].onerror?.()
+    vi.advanceTimersByTime(40_000)
+    if (condition === 'background') {
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    } else {
+      online.mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+    }
+    vi.advanceTimersByTime(120_000)
+  })
+  expect(Source.opened).toHaveLength(5)
+  expect(stop).not.toHaveBeenCalled()
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+
+  await act(async () => {
+    if (condition === 'background') {
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+    } else {
+      online.mockReturnValue(true)
+      window.dispatchEvent(new Event('online'))
+    }
+  })
+  expect(Source.opened).toHaveLength(6)
+  expect(new URL(Source.opened[5].url, 'http://localhost').searchParams.get('since')).toBe('9')
+  expect(hook.result.current.reconnectAttempt).toBe(0)
+  act(() => Source.opened[5].send({ type: 'run.paused', runId: 'run-a', seq: 10, ts: '', reason: 'connection_lost' }))
+  expect(useAgentStore.getState().phase).toBe('paused')
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+  expect(stop).not.toHaveBeenCalled()
+})
+
 it.each([false, true])('allows at most five stream retries and stops only the owning tab (%s)', async owns => {
   vi.useFakeTimers()
   const stop = vi.spyOn(agentApi, 'stopDisconnectedAgentRun').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'changed' })

@@ -1,9 +1,9 @@
 import { useComposerHeight } from './use-composer-height'
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, ArrowUpRight, BookOpen, CircleHelp, LifeBuoy, Maximize2, Menu, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, Settings2, SquarePen, X } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import AuthPromptDialog from '@/components/ui/AuthPromptDialog'
-import { isNativeApp, openExternalUrl } from '@/lib/native-app'
+import AccountExternalLink from '@/features/account/AccountExternalLink'
 import { guestStudioReturnPath, readGuestDraft, writeGuestDraft } from './guest-composer-draft'
 import './guest-studio.css'
 import { AgentMarkdownText } from './agent/components/AgentMarkdownText'
@@ -110,21 +110,13 @@ export default function GuestStudio() {
     setGate(true)
   }
 
-  function openPublicPage(event: MouseEvent<HTMLAnchorElement>) {
-    setDrawer(false)
-    if (isNativeApp()) {
-      event.preventDefault()
-      openExternalUrl(event.currentTarget.href)
-    }
-  }
-
   function navigation() {
     return <>
       <nav aria-label="创作区导航">
         <button onClick={promptLogin}><SquarePen />新对话</button>
         <button onClick={promptLogin}><BookOpen />我的作品</button>
-        <a href="/account/docs?doc=faq" target="_blank" rel="noopener noreferrer" onClick={openPublicPage}><LifeBuoy />帮助<ArrowUpRight /></a>
-        <a href="/account/docs" target="_blank" rel="noopener noreferrer" onClick={openPublicPage}><CircleHelp />用户指南<ArrowUpRight /></a>
+        <AccountExternalLink href="/account/docs?doc=faq" onClick={() => setDrawer(false)}><LifeBuoy />帮助<ArrowUpRight /></AccountExternalLink>
+        <AccountExternalLink href="/account/docs" onClick={() => setDrawer(false)}><CircleHelp />用户指南<ArrowUpRight /></AccountExternalLink>
         <button onClick={promptLogin}><Settings2 />创作区设置</button>
       </nav>
       <div className="gs-account">

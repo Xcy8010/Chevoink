@@ -35,7 +35,7 @@ export function planLinkFields(plan: PlanRow, plans: PlanRow[]): PlanLinkFields 
 
 /** One title fallback rule is shared by legacy tools and durable admission. */
 export async function findPlanByIdentity(db: Prisma.TransactionClient, userId: string, novelId: string,
-  args: { title?: string; planKind?: unknown; parentPlanId?: unknown; target?: unknown }) {
+  args: { title?: string; planKind?: unknown; parentPlanId?: unknown; target?: unknown }, requireUnique = false) {
   const rows = await db.agentArtifact.findMany({ where: { artifactType: 'chapterPlan', title: args.title?.trim() ?? '',
     metadata: { path: ['savedAsPlan'], equals: true }, run: { userId, novelId } }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] })
   const kind = args.planKind === 'outline' || args.planKind === 'detail' ? args.planKind : 'legacy'
@@ -43,7 +43,7 @@ export async function findPlanByIdentity(db: Prisma.TransactionClient, userId: s
   const matches = rows.filter(row => planKind(row.metadata) === kind && (kind !== 'detail'
     || (planMetadata(row.metadata).parentPlanId ?? null) === (args.parentPlanId ?? null)
       && JSON.stringify(planTarget(row.metadata)) === JSON.stringify(target.success ? target.data : null)))
-  if (kind !== 'legacy' && matches.length > 1) throw new DataAccessError(409, 'PLAN_TARGET_AMBIGUOUS', '同类型、关联和目标有多份同名计划，请明确 planId，未猜选或覆盖。')
+  if ((requireUnique || kind !== 'legacy') && matches.length > 1) throw new DataAccessError(409, 'PLAN_TARGET_AMBIGUOUS', '同类型、关联和目标有多份同名计划，请明确 planId，未猜选或覆盖。')
   return matches[0] ?? null
 }
 

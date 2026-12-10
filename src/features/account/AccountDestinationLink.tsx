@@ -1,13 +1,16 @@
 import type { ComponentPropsWithoutRef } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import AccountExternalLink from './AccountExternalLink'
+import { isWebClient } from '@/lib/web-client'
 
-/** Plan comparisons stay in the current tab; account destinations open separately. */
 export default function AccountDestinationLink({
   href,
+  sameWindow,
   ...props
-}: ComponentPropsWithoutRef<'a'> & { href: string }) {
+}: ComponentPropsWithoutRef<'a'> & { href: string; sameWindow?: boolean }) {
   const routed = useInRouterContext()
-  if (href === '/plan') return routed ? <Link {...props} to={href} /> : <a {...props} href={href} />
+  if (/^\/plan(?:[?#]|$)/.test(href) || /^\/packs(?:[?#]|$)/.test(href) && (sameWindow || !isWebClient())) {
+    return routed ? <Link {...props} to={href} target={undefined} /> : <a {...props} href={href} target={undefined} />
+  }
   return <AccountExternalLink {...props} href={href} />
 }

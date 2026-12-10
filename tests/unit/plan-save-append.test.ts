@@ -38,11 +38,12 @@ it('does not use cached observations to override a stale explicit hash or a conc
   expect((await planSaveTool.execute(ctx, { ...args(), expectedContentHash: undefined })).outcome).toBe('failed')
   expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
 })
-it('rejects a duplicate last section even with a fresh server observation', async () => {
+it('acknowledges a saved last section without rewriting it', async () => {
   const content = original.content + '\n\n下一节完整内容'
   ctx.planContentHashes = new Map([['p', hash(content)]])
   vi.mocked(prisma.agentArtifact.findFirst).mockResolvedValue({ ...original, content } as never)
-  expect((await planSaveTool.execute(ctx, { ...args(), expectedContentHash: undefined })).outcome).toBe('failed')
+  expect(await planSaveTool.execute(ctx, { ...args(), expectedContentHash: undefined }))
+    .toMatchObject({ display: { kind: 'planDiff', before: content, after: content } })
   expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
 })
 const args = () => planSaveTool.parameters.parse({ title: '原计划', planId: 'p', mode: 'append', expectedContentHash: hash(original.content), content: '下一节完整内容' })
@@ -50,6 +51,17 @@ it('preserves append guards through envelopes and never mistakes a version hash 
   const { title, content, ...guard } = args()
   expect(planSaveTool.parameters.parse(planSaveTool.coerceArgs!({ ...guard, arguments: { title, content } }))).toEqual(args())
   expect(planSaveTool.parameters.safeParse(planSaveTool.coerceArgs!({ ...guard, title })).success).toBe(false)
+})
+it('saves an outline when the model includes fields that only apply to chapter plans', async () => {
+  const content = '开端：找到线索。转折：等待退潮。结局：找到失踪船工。'
+  const result = await planSaveTool.execute(ctx, planSaveTool.parameters.parse({
+    title: '渡口谜案', planKind: 'outline', content, parentPlanId: 'unused',
+    target: { kind: 'chapter', chapterId: 'irrelevant' },
+  }))
+  expect(result.display).toMatchObject({ kind: 'planFile', content })
+  expect(prisma.agentArtifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    content, metadata: { savedAsPlan: true, planKind: 'outline', parentPlanId: null, parentPlanHash: null, target: null },
+  }) })
 })
 it('appends one complete section with compare-and-set and returns the new content hash', async () => {
   const result = await planSaveTool.execute(ctx, args())
@@ -61,9 +73,9 @@ it('appends one complete section with compare-and-set and returns the new conten
   expect(prisma.agentArtifact.updateMany).toHaveBeenCalledWith({ where: { id: 'p', content: original.content, title: original.title, updatedAt: original.updatedAt }, data: { title: original.title, content, metadata: original.metadata } })
   expect(prisma.agentArtifact.create).not.toHaveBeenCalled()
 })
-it('rejects a stale replay without appending the section twice', async () => {
+it('acknowledges a stale replay if the exact section has already been appended', async () => {
   vi.mocked(prisma.agentArtifact.findFirst).mockResolvedValue({ ...original, content: original.content + '\n\n下一节完整内容' } as never)
-  expect((await planSaveTool.execute(ctx, args())).outcome).toBe('failed')
+  expect((await planSaveTool.execute(ctx, args())).outcome).not.toBe('failed')
   expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
 })
 it('rejects a concurrent change after the read', async () => {

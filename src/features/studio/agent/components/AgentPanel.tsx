@@ -367,6 +367,11 @@ export function AgentPanel({
   }, [sendScope])
   const viewScope = useRef(voiceScopeKey)
   viewScope.current = voiceScopeKey
+  const resumedAttempt = useRef<{ sessionId: string; previousRunId: string; runId: string; eventStartSeq?: number } | null>(null)
+  const recordResumedAttempt = useCallback((previousRunId: string, resumedRunId: string, eventStartSeq?: number) => {
+    if (sessionId) resumedAttempt.current = { sessionId, previousRunId, runId: resumedRunId, eventStartSeq }
+  }, [sessionId])
+  const disconnectObservedRun = useRef<() => void>(() => {})
   const terminalProbe = useRef<{ runId: string | null; at: number }>({ runId: null, at: 0 })
   const reconcileActiveStreamError = useCallback((candidateRunId: string) => {
     if (!sessionId) return
@@ -375,19 +380,34 @@ export function AgentPanel({
     const now = Date.now()
     if (terminalProbe.current.runId === candidateRunId && now - terminalProbe.current.at < 1_500) return
     terminalProbe.current = { runId: candidateRunId, at: now }
+    const admission = resumedAttempt.current
     void fetchSessionsRunStatus([sessionId]).then(({ statuses }) => {
-      if (viewSession.current !== sessionId) return
+      if (viewSession.current !== sessionId || admission !== resumedAttempt.current) return
       const current = useAgentStore.getState()
       const remote = statuses[sessionId]
       if (
         !remote ||
         current.activeSessionId !== sessionId ||
         current.runId !== candidateRunId ||
-        remote.runId !== candidateRunId ||
         !isRunActive(current.phase)
       ) return
+      if (remote.runId !== candidateRunId) {
+        // Another attempt may have superseded a disconnected observer.
+        // Let the queue observer confirm the latest attempt and its history.
+        void queryClient.invalidateQueries({ queryKey: ['agent-queue', sessionId], exact: true })
+        return
+      }
+      if (admission?.sessionId === sessionId && admission.runId === candidateRunId
+        && admission.previousRunId === candidateRunId && admission.eventStartSeq !== undefined) {
+        // An in-place retry shares its run ID with the earlier pause. Only the journal establishes the attempt.
+        void queryClient.invalidateQueries({ queryKey: ['agent-queue', sessionId], exact: true })
+        return
+      }
       current.syncRemoteRunStatuses({ [sessionId]: remote })
-      if (!isRunActive(useAgentStore.getState().phase)) void queryClient.invalidateQueries({ queryKey: ['agent-queue', sessionId], exact: true })
+      if (!isRunActive(useAgentStore.getState().phase)) {
+        disconnectObservedRun.current()
+        void queryClient.invalidateQueries({ queryKey: ['agent-queue', sessionId], exact: true })
+      }
     }).catch(() => {
       // EventSource 会继续按 Last-Event-ID 重连；状态查询失败不能把任务误判为中止。
     })
@@ -445,6 +465,7 @@ export function AgentPanel({
     onStreamEvent?.(event)
   }, [onStreamEvent, refreshConversation, sessionId])
   const { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus } = useAgentStream(handleStreamEvent, reconcileActiveStreamError)
+  disconnectObservedRun.current = disconnect
   const { connect: connectGoal, disconnect: disconnectGoal } = useAgentGoalStream(goalSnapshotHandler, refreshConversation)
   const goalCapabilitiesQuery = useQuery({
     queryKey: ['agent-goal-capabilities'],
@@ -496,6 +517,9 @@ export function AgentPanel({
     const live = useAgentStore.getState()
     if (live.loadedSessionId !== sessionId || live.hydratingSessionId === sessionId) return
     const revision = historyRevisionKey(sessionId, head)
+    const resumed = resumedAttempt.current
+    if (resumed?.sessionId === sessionId && resumed.runId !== latestId
+      && (latestId === resumed.previousRunId || !latestId && resumed.runId === live.runId && isRunActive(live.phase))) return
     const sameActive = Boolean(latestId && live.runId === latestId && isRunActive(live.phase))
     const remoteActive = ['running', 'queued', 'awaiting_approval'].includes(head.latestRunStatus ?? '')
     const missingLiveInput = Boolean(head.liveInputMessageId && observedLiveInput.current !== head.liveInputMessageId)
@@ -520,7 +544,10 @@ export function AgentPanel({
       staleTime: 0,
       gcTime: 0,
     }).then(({ generation, payload }) => {
-      if (cancelled || viewSession.current !== sessionId || generation !== streamGeneration.current) return
+      if (cancelled || viewSession.current !== sessionId || generation !== streamGeneration.current || resumed !== resumedAttempt.current) return
+      if (!payload.activeRunId && resumed?.sessionId === sessionId && resumed.runId === latestId
+        && resumed.previousRunId === latestId && resumed.eventStartSeq !== undefined
+        && (payload.terminalRunLastSeq ?? 0) <= resumed.eventStartSeq) return
       if (payload.historyHead && (payload.historyHead.latestRunId !== latestId
         || head.historyRevision && historyRevisionKey(sessionId, payload.historyHead) !== revision && !(missingLiveInput && payload.activeRunId === latestId && sameActive))) return
       if (payload.activeRunId && payload.activeRunId !== latestId) return
@@ -553,6 +580,7 @@ export function AgentPanel({
         restoreActiveRunHistory(history, payload.activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq, payload.activeRunHistoryThroughSeq)
         connect(payload.activeRunId, cursor, undefined, payload.observerIndependent)
       } else {
+        disconnect()
         now.restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt,
           head.latestRunStatus === 'completed' ? latestId : undefined, payload.pendingNextPromptRunId)
         if (latestId && head.latestRunStatus === 'completed' && now.runId === latestId && isRunActive(now.phase)
@@ -566,7 +594,7 @@ export function AgentPanel({
       }
     }).catch(() => { /* Next queue poll retries; never erase existing history. */ })
     return () => { cancelled = true }
-  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt])
+  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, disconnect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt])
 
   // 开始/结束时仅同步当前任务清单；请求期间有新待办事件或切换任务则丢弃响应。
   const todoSyncStage = phase === 'starting' ? null : isRunActive(phase) ? 'active' : 'settled'
@@ -598,6 +626,16 @@ export function AgentPanel({
     setHistoryErrorSessionId(null)
     setHistoryReadAttempt(value => value + 1)
   }, [sessionId])
+  useEffect(() => {
+    if (!sessionId || historyErrorSessionId !== sessionId) return
+    const resumeRead = () => { if (document.visibilityState === 'visible') refreshHistory() }
+    window.addEventListener('online', resumeRead)
+    document.addEventListener('visibilitychange', resumeRead)
+    return () => {
+      window.removeEventListener('online', resumeRead)
+      document.removeEventListener('visibilitychange', resumeRead)
+    }
+  }, [sessionId, historyErrorSessionId, refreshHistory])
   const historyReadNotice = sessionId && historyErrorSessionId === sessionId ? {
     message: '对话记录暂未同步。',
     retry: refreshHistory,
@@ -674,7 +712,7 @@ export function AgentPanel({
   const { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion } = useRunControls({
     runId, resumeableRunId, sessionId, authorId: questionOwner, phase, pendingApproval, pendingQuestion, connect, setActionError,
-    refreshPendingQuestion, clearPendingQuestion, refreshHistory,
+    refreshPendingQuestion, clearPendingQuestion, refreshHistory, onResumedAttempt: recordResumedAttempt,
     onCreditExhausted: () => { setAdmissionCreditBlock({ scope: sendScope, code: 'credits_exhausted' }); liveCreditRejection.current() },
     selectedModelRef: continueModelRef,
   })
@@ -1204,7 +1242,14 @@ export function AgentPanel({
     void loadAuthorActivity().catch(() => undefined)
     const historyRunId = useAgentStore.getState().runId
     const historyGeneration = streamGeneration.current
-    fetchAgentSessionMessages(sessionId, { runLimit: historyRunLimit })
+    const control = new AbortController()
+    const readHistory = () => fetchAgentSessionMessages(sessionId, { runLimit: historyRunLimit, signal: control.signal })
+    readHistory()
+      .catch(error => {
+        if (control.signal.aborted || !(error instanceof TypeError || error instanceof AgentApiError
+          && (error.status >= 500 || error.status === 408 || error.status === 429 || error.code === 'RUNTIME_CONTENTION_TIMEOUT'))) throw error
+        return readHistory()
+      })
       .then((payload) => {
         const ownership = useAgentStore.getState()
         if (cancelled || historyGeneration !== streamGeneration.current || viewSession.current !== sessionId
@@ -1251,6 +1296,7 @@ export function AgentPanel({
 
     return () => {
       cancelled = true
+      control.abort()
       // 兜底：会话切换/面板卸载时结束水合标记，不让加载态悬挂
       useAgentStore.getState().endSessionHydration(sessionId)
     }
@@ -1363,9 +1409,11 @@ export function AgentPanel({
           const observed = useAgentStore.getState()
           if (viewSession.current === ensuredSessionId && (observed.runId === previousRunId || observed.runId === result.runId)) {
             if (observed.runId !== result.runId || !isRunActive(observed.phase)) {
+              const prior = observed.runId ?? observed.resumeableRunId
+              if (prior) resumedAttempt.current = { sessionId: ensuredSessionId, previousRunId: prior, runId: result.runId, eventStartSeq: result.eventStartSeq }
               observed.resumeRun(result.runId, ensuredSessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
             }
-            connect(result.runId, Math.max(result.eventStartSeq ?? 0, useAgentStore.getState().lastSeq), result.connectionStopToken)
+            connect(result.runId, Math.max(result.eventStartSeq ?? 0, useAgentStore.getState().lastSeq), result.connectionStopToken, result.observerIndependent)
           }
           return
         }
@@ -1935,8 +1983,8 @@ export function AgentPanel({
 
       {/* 消息流 */}
       <div data-agent-body data-desktop={!mobileIntegratedHeader || undefined} data-centered-welcome={centeredWelcome || undefined} className={cn('agent-conversation-body relative', mobileIntegratedHeader && '[--agent-composer-gap:calc(16px+var(--bottom-bar-inset))]')}>
-      {readNotice && <div role="status" className="absolute inset-x-0 top-2 z-10 mx-auto flex w-fit max-w-full items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--app-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
-        <span>{readNotice.message}</span>
+      {readNotice && <div role="status" className="agent-mobile-status absolute inset-x-0 top-2 z-10 mx-auto flex w-fit max-w-full items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--app-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+        <span className="min-w-0 break-words">{readNotice.message}</span>
         <button type="button" onClick={readNotice.retry} className="shrink-0 underline underline-offset-2">重试</button>
       </div>}
       <div ref={scrollRef} onScroll={handleMessagesScroll} className={cn('agent-conversation-scroll min-h-0 overflow-y-auto', mobileScrollbar && 'agent-conversation-scroll--mobile')}>
@@ -1996,7 +2044,7 @@ export function AgentPanel({
                     {!waitingForLiveReply && messageActions}
                   </div>
                   {message.delivery?.status === 'failed' ? <div className="flex max-w-full items-center gap-2 text-xs text-[var(--text-secondary)]">
-                    <span role="alert">发送未确认：{message.delivery.error}</span>
+                    <span role="alert" className="agent-mobile-status-text">发送未确认：{message.delivery.error}</span>
                     <button type="button" onClick={() => useOutgoingMessages.getState().remove(message.id)} className="shrink-0 underline">移除这条本地消息</button>
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
@@ -2163,9 +2211,9 @@ export function AgentPanel({
       ) : null}
 
       {combinedError ? (
-        <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
-          <CircleAlert className="h-4 w-4 shrink-0" /><span className="flex-1">{combinedError}</span>
-          {modelReadError && combinedError === modelReadError ? <button type="button" onClick={() => void modelPreference.retryLoad()}>重试读取</button> : null}
+        <div role="status" className="agent-mobile-status-box mx-4 mb-2 flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
+          <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 break-words">{combinedError}</span>
+          {modelReadError && combinedError === modelReadError ? <button type="button" className="shrink-0" onClick={() => void modelPreference.retryLoad()}>重试读取</button> : null}
         </div>
       ) : null}
 

@@ -221,7 +221,7 @@ describe.runIf(available)('first writing workflow milestones are bounded persist
 })
 
 describe.runIf(available)('durable compiler dispatch', () => {
-  for (const scenario of ['chain', 'resume', 'prepare-gap', 'scene-gap', 'replay', 'stale', 'foreign', 'missing', 'approval-denied', 'commit', 'commit-gap', 'commit-no-quality', 'commit-stale', 'commit-retain'] as const) it(`${scenario} preserves compilation identity and atomic effects`, { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async ({ signal }) => {
+  for (const scenario of ['chain', 'resume', 'prepare-gap', 'scene-gap', 'bridge-gap', 'replay', 'stale', 'foreign', 'missing', 'approval-denied', 'commit', 'commit-gap', 'commit-no-quality', 'commit-stale', 'commit-retain'] as const) it(`${scenario} preserves compilation identity and atomic effects`, { timeout: DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS }, async ({ signal }) => {
     const lifecycle = createDurableTestLifecycle(signal, entry => console.info('[durable-compiler-stage]', JSON.stringify(entry)))
     try { await (scenario === 'chain' ? writingFixture : fixture)(async f => {
       vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
@@ -328,7 +328,21 @@ describe.runIf(available)('durable compiler dispatch', () => {
         expect(await step()).toMatchObject({ kind: 'tool', result: { display: { kind: 'storyCompiler', compilationId: id } } })
       } else {
         expect(scenes).toMatchObject({ kind: 'tool', result: { display: { kind: 'storyCompiler', compilationId: id } } })
-        expect(await step()).toMatchObject({ kind: 'tool', result: { display: { kind: 'storyCompiler', compilationId: id } } })
+        if (scenario === 'bridge-gap') {
+          const reduction = vi.spyOn(runtimeReducer, 'reduceExecutionReceipt').mockRejectedValueOnce(new Error('fixture-bridge-disconnect'))
+          await expect(step()).rejects.toThrow('fixture-bridge-disconnect')
+          reduction.mockRestore()
+          const where = { taskRootId: f.rootId, action: 'chapter_bridge_get' }
+          const recorded = await prisma.agentOperation.findFirstOrThrow({ where, include: { effectReceipt: true } })
+          expect(recorded.effectReceipt?.resultHash).toBeTruthy()
+          const resumed = await step()
+          expect(resumed).toMatchObject({ kind: 'recovered' })
+          expect(resumed.kind === 'recovered' && resumed.frame.state.messages.at(-1))
+            .toMatchObject({ role: 'tool', toolCallId: 'bridge', content: expect.stringContaining(id) })
+          expect(await prisma.agentOperation.count({ where })).toBe(1)
+        } else {
+          expect(await step()).toMatchObject({ kind: 'tool', result: { display: { kind: 'storyCompiler', compilationId: id } } })
+        }
       }
       await step(); await step()
       expect((await prisma.storyCompilation.findUniqueOrThrow({ where: { id } })).stage).toBe('write')

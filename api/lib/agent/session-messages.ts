@@ -1,10 +1,11 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { pauseExplanation, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { MODEL_RECEIPT_PENDING_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
 import type { Prisma } from '@prisma/client'
+import { ZodError } from 'zod'
 import { readAuthorEnded } from './author-ended.js'
 import { readRunOutcome } from './run-outcome.js'
 import type { AgentHistoryNextPrompt, AgentRun, AgentTodoSnapshot } from '../../../shared/contracts/index.js'
@@ -12,6 +13,7 @@ import { getTaskRunIds } from './task-lineage.js'
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
+import { durablePauseSchema, runtimeJsonHash } from './runtime-common.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import type { AgentRollbackChapterRef, AgentRollbackImpactPreview, AgentRollbackResult, AgentRollbackSnapshot, AgentUIMessage } from '../../../shared/contracts/index.js'
 import type { AgentMessagePart } from '../../../shared/contracts/index.js'
@@ -62,6 +64,12 @@ function visibleHistoryParts(parts: AgentMessagePart[], run: { runtimeProtocolVe
   })
 }
 
+function canReadCommittedHistory(error: unknown) {
+  return error instanceof ZodError || error instanceof DataAccessError && [
+    'RUNTIME_CONTENTION_TIMEOUT', 'RUNTIME_STATE_CONFLICT', 'RUNTIME_STATE_REQUIRED', 'RUNTIME_RECEIPT_INVALID',
+  ].includes(error.code)
+}
+
 async function synchronizeDurableHistory(userId: string, runs: Array<{ id: string; runtimeProtocolVersion: number; taskRootId: string | null }>) {
   const durableRuns = runs.filter(run => run.runtimeProtocolVersion === 1 && run.taskRootId)
   if (!durableRuns.length) return
@@ -74,9 +82,13 @@ async function synchronizeDurableHistory(userId: string, runs: Array<{ id: strin
   for (const run of durableRuns) {
     if (!run.taskRootId || roots.has(run.taskRootId) && !questionRuns.has(run.id)) continue
     roots.add(run.taskRootId)
-    // History must also work when no browser was connected during execution.
-    // Batches are bounded; all writes remain the same root-locked projection.
-    await publishCommittedHistory(userId, run.id)
+    // Saved messages remain readable while a separate event projection is blocked.
+    try {
+      await publishCommittedHistory(userId, run.id)
+    } catch (error) {
+      if (!canReadCommittedHistory(error)) throw error
+      console.warn('[agent-history-projection]', { runId: run.id, code: error instanceof DataAccessError ? error.code : 'INVALID_EVENT_SCHEMA' })
+    }
   }
 }
 
@@ -126,7 +138,7 @@ async function activeRunLastSeq(runId: string) {
   return latest?.seq ?? 0
 }
 
-async function readRunInterruption(run: { id: string; status: string; updatedAt: Date; errorMessage: string | null }): Promise<AgentInterruption | undefined> {
+async function readRunInterruption(run: { id: string; taskRootId: string | null; status: string; updatedAt: Date; errorMessage: string | null }): Promise<AgentInterruption | undefined> {
   if (run.status !== 'failed' && run.status !== 'paused') return undefined
   const events = await prisma.agentRunEvent.findMany({
     where: { runId: run.id, type: { in: ['error', 'run.paused', 'run.started'] } },
@@ -140,6 +152,52 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
     const at = typeof body.ts === 'string' && Number.isFinite(Date.parse(body.ts)) ? body.ts : event.createdAt.toISOString()
     if (event.type === 'run.paused') {
       if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
+      const legacyRateLimit = body.reason === 'needs_input' && run.errorMessage?.startsWith('执行遇到异常，已暂停并保留原始进度。')
+      if (run.taskRootId && (body.reason === 'connection_lost' || legacyRateLimit)) {
+        const eventPause = await prisma.agentExecutionOutbox.findFirst({
+          where: { runId: run.id, taskRootId: run.taskRootId, type: 'run.paused', createdAt: { lte: event.createdAt } },
+          orderBy: { sequence: 'desc' }, select: { payload: true },
+        })
+        const boundary = durablePauseSchema.safeParse(eventPause?.payload).data
+        if (boundary && (boundary.reason === 'connection_lost' || boundary.reason === 'needs_input') && boundary.reason === body.reason) {
+          const frame = await prisma.agentExecutionFrame.findUnique({
+            where: { taskRootId_revision: { taskRootId: run.taskRootId, revision: boundary.sourceRevision } },
+            select: { snapshot: true, snapshotHash: true },
+          })
+          const snapshot = frame?.snapshot as { pendingOperationId?: string } | null | undefined
+          if (frame?.snapshotHash === boundary.sourceHash && snapshot?.pendingOperationId) {
+            const source = { taskRootId: run.taskRootId, kind: 'provider', action: 'workspaceAgent', parentOperationId: null }
+            if (body.reason === 'connection_lost') {
+              const unknownModel = await prisma.agentProviderAttempt.findFirst({
+                where: { operationId: snapshot.pendingOperationId, status: 'unknown', dispatchedAt: { lte: event.createdAt },
+                  operation: { ...source, status: 'unknown' } },
+                select: { id: true },
+              })
+              if (unknownModel) return { code: 'model_receipt_pending', message: MODEL_RECEIPT_PENDING_MESSAGE, at }
+            } else {
+              const attempt = await prisma.agentProviderAttempt.findFirst({
+                where: { operationId: snapshot.pendingOperationId, runId: run.id, dispatchedAt: { lte: event.createdAt },
+                  operation: { ...source, originRunId: run.id } },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { result: true, resultHash: true, status: true, completedAt: true },
+              })
+              // Older builds sometimes projected a supplier rejection as a generic pause.
+              // Only the failed receipt from this exact pause boundary can explain it.
+              const rejected = attempt?.result
+              if (attempt?.status === 'failed' && attempt.completedAt && attempt.completedAt <= event.createdAt
+                && rejected && typeof rejected === 'object' && !Array.isArray(rejected)
+                && rejected.outcome === 'failed' && Object.keys(rejected).length === 2
+                && attempt.resultHash && runtimeJsonHash(rejected) === attempt.resultHash) {
+                const receipt = rejected.result
+                if (receipt && typeof receipt === 'object' && !Array.isArray(receipt)
+                  && receipt.httpStatus === 429 && Object.keys(receipt).length === 1) {
+                  return { code: 'AI_PROVIDER_RATE_LIMIT', message: PROVIDER_ROUTES_EXHAUSTED_MESSAGE, at }
+                }
+              }
+            }
+          }
+        }
+      }
       const message = pauseExplanation(String(body.reason))
       if (message && body.reason === 'provider_routes_exhausted') return { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message, at }
       if (message) pause = { code: String(body.reason), message, at }
@@ -155,20 +213,22 @@ async function readRunInterruption(run: { id: string; status: string; updatedAt:
 /** 刷新后「继续执行」按钮的数据来源：当前无活跃 run 时，仅当会话「最近一个」run 停在 failed/paused 才供前端续跑。
  * 不能取历史任意 failed run：旧 run 失败后作者已开新 run 并正常收尾时，任务已闭环，
  * 刷新后不应再冒「继续执行」按钮（作者反馈：收尾完成后刷新仍见按钮）。 */
-async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
+async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; terminalRunLastSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
   const local = getActiveRunIdBySession(sessionId)
   if (local) {
     const localRun = await prisma.agentRun.findUnique({ where: { id: local, sessionId }, select: {
-      goalExecution: { select: { goalId: true } }, taskRoot: { select: { executionLocation: true, placementProtocolVersion: true } },
+      status: true, goalExecution: { select: { goalId: true } }, taskRoot: { select: { executionLocation: true, placementProtocolVersion: true } },
     } })
-    if (localRun) return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local),
+    if (localRun && ['queued', 'running', 'awaiting_approval'].includes(localRun.status)) return { activeRunId: local, activeRunReplayAfterSeq: getActiveRun(local)?.eventStartSeq ?? 0, activeRunLastSeq: await activeRunLastSeq(local),
       ...(hasIndependentObservation(localRun.taskRoot) ? { observerIndependent: true as const } : {}),
       runGoalId: localRun.goalExecution?.goalId ?? null, resumeRunId: null }
   }
   const run = await prisma.agentRun.findFirst({
     where: { sessionId, ...MAIN_RUN_FILTER },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, status: true, usage: true, updatedAt: true, errorMessage: true, finishedAt: includeNextPrompt, nextPromptSupplement: includeNextPrompt, runtimeProtocolVersion: true,
+    select: { id: true, status: true, usage: true, updatedAt: true, errorMessage: true, taskRootId: true, finishedAt: includeNextPrompt, nextPromptSupplement: includeNextPrompt, runtimeProtocolVersion: true,
+      events: { where: { OR: [{ type: { in: ['run.finished', 'run.paused'] } }, { type: 'error', payload: { path: ['recoverable'], equals: false } }] },
+        orderBy: { seq: 'desc' }, take: 1, select: { seq: true } },
       taskRoot: { select: { status: true, executionLocation: true, placementProtocolVersion: true } }, goalExecution: { select: { goalId: true } } },
   })
   const durableActive = run?.runtimeProtocolVersion === 1 && ((run.taskRoot?.status === 'active' || run.taskRoot?.status === QUESTION_CLOSING_ROOT_STATUS)
@@ -184,6 +244,8 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
   const interruption = run && !ending.authorEnded ? await readRunInterruption(run) : undefined
   return { ...(interruption ? { interruption } : {}), activeRunId: durableActive ? run.id : null, ...(durableActive ? { activeRunLastSeq: await activeRunLastSeq(run.id) } : {}),
     ...(durableActive && hasIndependentObservation(run.taskRoot) ? { observerIndependent: true as const } : {}),
+    ...(run && ['paused', 'failed', 'completed', 'cancelled'].includes(run.status)
+      ? { terminalRunLastSeq: run.events[0]?.seq ?? 0 } : {}),
     runGoalId: durableActive ? run.goalExecution?.goalId ?? null : null, ...ending, ...readRunOutcome(run?.usage),
     ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } :
       includeNextPrompt && run?.status === 'completed' && (!payload || succeeded) && pendingNextPromptSupplement(run.nextPromptSupplement, run.finishedAt)
@@ -212,6 +274,16 @@ export async function loadCurrentTodoSnapshot(userId: string, sessionId: string)
   }, { isolationLevel: 'RepeatableRead' })
 }
 
+async function readHistoryTodoSnapshot(userId: string, sessionId: string) {
+  try {
+    return await loadCurrentTodoSnapshot(userId, sessionId)
+  } catch (error) {
+    if (!canReadCommittedHistory(error)) throw error
+    console.warn('[agent-history-todo]', { sessionId, code: error instanceof DataAccessError ? error.code : 'INVALID_TODO_SCHEMA' })
+    return undefined
+  }
+}
+
 export type ListSessionMessagesOptions = {
   /** 加载更早游标：只取早于该时间开始的 run 轮次 */
   beforeRunStartedAt?: string | null
@@ -236,13 +308,14 @@ export async function listLoopSessionMessages(
   activeRunHistoryThroughSeq?: number
   /** The previous execution ended at this sequence when a legacy run was continued in place. */
   activeRunReplayAfterSeq?: number
+  terminalRunLastSeq?: number
   /** 服务端确认 activeRunId 的目标归属；普通运行或无活跃 run 为 null。 */
   runGoalId: string | null
   /** 无活跃 run 但存在可续跑的 failed/paused run：前端据此在刷新后仍显示「继续执行」按钮 */
   resumeRunId: string | null
   authorEnded?: AgentRun['authorEnded']
   outcome?: AgentRun['outcome']
-  todoSnapshot: AgentTodoSnapshot | null
+  todoSnapshot?: AgentTodoSnapshot | null
   pagination: { hasMore: boolean; earliestRunStartedAt: string | null }
   /** 分支溯源：非空时前端在复制过来的对话下方渲染「从聊天中继续」分隔线 */
   fork: { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null } | null
@@ -325,7 +398,7 @@ export async function listLoopSessionMessages(
 
     const [runState, todoSnapshot] = await Promise.all([
       getSessionRunState(sessionId, !options.beforeRunStartedAt),
-      loadCurrentTodoSnapshot(userId, sessionId),
+      readHistoryTodoSnapshot(userId, sessionId),
     ])
     return {
       messages: pagedMessages,
@@ -400,7 +473,7 @@ export async function listLoopSessionMessages(
   return {
     messages,
     ...await getSessionRunState(sessionId, true),
-    todoSnapshot: await loadCurrentTodoSnapshot(userId, sessionId),
+    todoSnapshot: await readHistoryTodoSnapshot(userId, sessionId),
     pagination: { hasMore: false, earliestRunStartedAt: null },
     fork,
   }

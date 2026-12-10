@@ -12,6 +12,7 @@ import { withObjectType } from './tool-schema.js'
 import { frozenModelAssignmentsSchema } from '../../../shared/contracts/agent-model-assignments.js'
 import { readParentContentionScope } from './runtime-parent-contention.js'
 import { assertUnsentPersonalizationRequest } from './runtime-personalization.js'
+import { toolHistoryReceiptSchema } from './runtime-model-history.js'
 
 const id = z.string().min(1).max(64)
 const count = z.number().int().nonnegative().max(2147483647)
@@ -27,7 +28,7 @@ const message = z.discriminatedUnion('role', [
     responsesContinuation: responsesContinuationSchema.optional(),
     nextPrompt: z.string().min(1).max(NEXT_PROMPT_MAX_LENGTH).optional(),
     nextPromptSuppressed: z.literal(true).optional() }).strict(),
-  z.object({ role: z.literal('tool'), toolCallId: z.string().min(1), content: z.string() }).strict(),
+  z.object({ role: z.literal('tool'), toolCallId: z.string().min(1), content: z.string(), historyReceipt: toolHistoryReceiptSchema.optional() }).strict(),
 ])
 
 /** Server configuration only; credentials are resolved separately and never serialized here. */

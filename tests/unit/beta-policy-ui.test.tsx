@@ -2,20 +2,26 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 const mocks = vi.hoisted(() => ({ summary: vi.fn(), policy: vi.fn(), referral: vi.fn(), usage: vi.fn() }))
 vi.mock('../../src/features/account/credits-api', () => ({ fetchCreditSummary: mocks.summary, fetchPublicCreditPolicy: mocks.policy, fetchReferral: mocks.referral, fetchCreditUsage: mocks.usage, fetchTaskCreditUsage: vi.fn() }))
 vi.mock('../../src/features/account/AccountLayout', () => ({ default: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
+import AccountDestinationLink from '../../src/features/account/AccountDestinationLink'
 import StudioMoreMenu from '../../src/features/studio/components/StudioMoreMenu'
 import StudioMobileAccountCard from '../../src/features/studio/components/StudioMobileAccountCard'
+import StudioMobileNavigation from '../../src/features/studio/components/StudioMobileNavigation'
 import { planOptions } from '../../src/features/account/plan-options'
-import { planOrder } from '../../shared/membership'
+import { planOrder, plans, type PlanId } from '../../shared/membership'
+import type { FeedbackKind } from '../../shared/contracts'
+import { useState } from 'react'
+import FeedbackDialog from '../../src/features/feedback/components/FeedbackDialog'
+import * as feedbackMedia from '../../src/features/feedback/feedback-media'
 import AccountUsagePage from '../../src/features/account/AccountUsagePage'
 import CreditQuotaDialog from '../../src/features/account/CreditQuotaDialog'
 import { getAccountDocs } from '../../src/features/account/docs-content'
-const summary = (plan: 'free' | 'ultra', remainingPercent: number) => ({
-  publicBetaEnabled: false, publicBetaRevision: 1, plan, planLabel: plan === 'free' ? 'Free' : 'Ultra',
+const summary = (plan: PlanId, remainingPercent: number) => ({
+  publicBetaEnabled: false, publicBetaRevision: 1, plan, planLabel: plans[plan].name,
   dailyAllowance: 450, totalRemaining: 448, bonusRemaining: 10, models: [],
   formalMembership: {
     subscriptionEndsAt: plan === 'free' ? null : '2026-10-27T07:00:00Z',
@@ -23,7 +29,7 @@ const summary = (plan: 'free' | 'ultra', remainingPercent: number) => ({
     awaitingFirstUse: false, remainingPercent, bonusRemaining: 10, walletExhausted: false, spendable: true,
   },
 })
-function mount(element: React.ReactNode, remainingPercent = 62, plan = 'free' as 'free' | 'ultra') {
+function mount(element: React.ReactNode, remainingPercent = 62, plan: PlanId = 'free') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const account = summary(plan, remainingPercent)
   client.setQueryData(['credits', 'summary'], account)
@@ -56,6 +62,99 @@ it('mobile account disclosure uses the same percentage and links to manage usage
   fireEvent.click(screen.getByRole('button', { name: '管理用量' }))
   expect(onManageUsage).toHaveBeenCalledOnce()
 })
+
+function CurrentRoute() {
+  const location = useLocation()
+  return <output aria-label="当前网址">{location.pathname + location.search}</output>
+}
+it.each(['ChevoinkApp/1.0.18', 'ChevoinkDesktop/1.0.0'])('opens packs in the existing %s window', userAgent => {
+  vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  mount(<><AccountDestinationLink href="/packs">添加额度</AccountDestinationLink><CurrentRoute /></>)
+  const link = screen.getByRole('link', { name: '添加额度' })
+  expect(link.getAttribute('target')).toBeNull()
+  fireEvent.click(link)
+  expect(screen.getByLabelText('当前网址').textContent).toBe('/packs')
+  expect(open).not.toHaveBeenCalled()
+})
+it.each([
+  ['free', '获取Plus', '/plan?select=plus'],
+  ['plus', '获取Pro69', '/plan?select=pro69'],
+  ['pro69', '获取Pro149', '/plan?select=pro149'],
+  ['pro149', '获取Pro299', '/plan?select=pro299'],
+  ['pro299', '获取Ultra', '/plan?select=ultra'],
+  ['ultra', '获取额度', '/packs'],
+] as const)('opens the mobile %s offer in the current route', (plan, label, href) => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  mount(<><StudioMobileAccountCard /><CurrentRoute /></>, 62, plan)
+  fireEvent.click(screen.getByLabelText(/账户与用量/))
+  const action = screen.getByRole('link', { name: label })
+  expect(action.getAttribute('href')).toBe(href)
+  expect(action.classList.contains('bg-blue-600')).toBe(true)
+  expect(screen.queryByRole('link', { name: '升级订阅套餐' })).toBeNull()
+  expect(action.getAttribute('target')).toBeNull()
+  fireEvent.click(action)
+  expect(screen.getByLabelText('当前网址').textContent).toBe(href)
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('places manage usage before invite and personal profile directly below the creative account', () => {
+  const onManageUsage = vi.fn()
+  const onOpenProfile = vi.fn()
+  mount(<StudioMobileAccountCard onManageUsage={onManageUsage} onOpenProfile={onOpenProfile} />)
+  const menu = screen.getByLabelText(/账户与用量/)
+  fireEvent.click(menu)
+  const manage = screen.getByRole('button', { name: '管理用量' })
+  const invite = screen.getByRole('button', { name: '邀请好友' })
+  expect(manage.nextElementSibling).toBe(invite)
+  const profile = screen.getByRole('button', { name: '个人资料' })
+  expect(screen.getByRole('link', { name: '创作账号' }).nextElementSibling).toBe(profile)
+  fireEvent.click(profile)
+  expect(onOpenProfile).toHaveBeenCalledOnce()
+  expect(menu.parentElement).toHaveProperty('open', false)
+  fireEvent.click(menu)
+  fireEvent.click(invite)
+  expect(screen.getByRole('dialog', { name: '邀请好友，继续创作' })).toBeTruthy()
+  expect(menu.parentElement).toHaveProperty('open', false)
+})
+
+it.each([
+  ['提交建议', 'suggestion'],
+  ['问题反馈', 'bug'],
+] as const)('opens mobile help action %s and captures the screen after the drawer closes', async (title, expectedKind) => {
+  const dataUrl = 'data:image/png;base64,c2NyZWVuc2hvdA=='
+  const capture = vi.spyOn(feedbackMedia, 'captureViewportScreenshot').mockResolvedValue(dataUrl)
+  const open = vi.fn<(kind: FeedbackKind) => void>()
+  function Surface() {
+    const [kind, setKind] = useState<FeedbackKind | null>(null)
+    const [requested, requestFeedback] = useState<FeedbackKind | null>(null)
+    return <>
+      <StudioMobileNavigation open={!requested} onClose={() => {}} onClosed={() => setKind(requested)}
+        onCreateNovel={() => {}} onOpenSettings={() => {}}
+        accountCard={<StudioMobileAccountCard onFeedback={kind => { open(kind); requestFeedback(kind) }} />}>
+        {() => null}
+      </StudioMobileNavigation>
+      <FeedbackDialog open={kind !== null} kind={kind ?? 'bug'} source="studio-mobile" onClose={() => setKind(null)} />
+    </>
+  }
+  try {
+    mount(<Surface />)
+    fireEvent.click(screen.getByLabelText(/账户与用量/))
+    fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+    expect(screen.getByRole('link', { name: '用户指南' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: title }))
+    expect(open).toHaveBeenCalledExactlyOnceWith(expectedKind)
+    expect(document.getElementById('studio-mobile-navigation')).toBeTruthy()
+    expect(capture).not.toHaveBeenCalled()
+    expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
+    expect(document.getElementById('studio-mobile-navigation')).toBeNull()
+    expect((await screen.findByRole('img', { name: '反馈附图' })).getAttribute('src')).toBe(dataUrl)
+    expect(capture).toHaveBeenCalledOnce()
+  } finally {
+    capture.mockRestore()
+  }
+})
+
 it('account usage shows only the plan period and reward credits, including when the plan allowance is exhausted', () => {
   mount(<AccountUsagePage />, 0)
   const quota = within(screen.getByRole('region', { name: '套餐限额' }))

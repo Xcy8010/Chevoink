@@ -21,19 +21,50 @@ it('focuses the active editor without navigating and clears the new opener', () 
   } finally { anchor.remove(); cleanup() }
 })
 
-it('routes Windows website settings through the shell account allowlist', () => {
-  vi.stubGlobal('navigator', { userAgent: 'ChevoinkDesktop/1.0.0' })
+it.each(['ChevoinkApp/1.0.18', 'ChevoinkDesktop/1.0.0'])('opens site screens in the signed-in client (%s)', userAgent => {
+  vi.stubGlobal('navigator', { userAgent })
+  const navigate = vi.fn()
+  const cleanup = registerSiteTab('/studio', navigate)
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  openSitePage('/settings')
-  expect(open).toHaveBeenCalledWith(location.origin + '/account/settings', '_blank', 'noopener,noreferrer')
+  const links = ['/plan?select=pro69', '/packs', '/checkout?product=pro69', '/account/billing?order=local-order#details']
+  const anchor = document.createElement('a')
+  anchor.target = '_blank'
+  document.body.append(anchor)
+  try {
+    for (const href of links) {
+      anchor.href = href
+      expect(anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+    }
+    expect(navigate.mock.calls).toEqual(links.map(href => [href]))
+    expect(open).not.toHaveBeenCalled()
+
+    anchor.href = 'https://external.example/plan'
+    const external = new MouseEvent('click', { bubbles: true, cancelable: true })
+    anchor.addEventListener('click', () => {
+      // Suppress jsdom's default navigation after checking the interceptor left it alone.
+      queueMicrotask(() => external.preventDefault())
+    }, { once: true })
+    expect(anchor.dispatchEvent(external)).toBe(true)
+    expect(navigate).toHaveBeenCalledTimes(links.length)
+  } finally { anchor.remove(); cleanup() }
 })
 
-it('keeps third-party HTTPS and uses the existing Android handoff for same-site pages', () => {
+it('opens a programmatic Windows destination in the current WebView', () => {
+  vi.stubGlobal('navigator', { userAgent: 'ChevoinkDesktop/1.0.0' })
+  const location = { href: 'https://example.test/studio', origin: 'https://example.test', assign: vi.fn() }
+  const open = vi.fn()
+  vi.stubGlobal('window', { location, open })
+  openSitePage('/settings')
+  expect(location.assign).toHaveBeenCalledWith('https://example.test/settings')
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('keeps third-party HTTPS and uses the explicit Android browser handoff for downloads', () => {
   vi.stubGlobal('navigator', { userAgent: 'ChevoinkApp/1.0.18' })
   const location = { href: 'https://example.test/studio', origin: 'https://example.test' }
   vi.stubGlobal('window', { location })
-  openExternalUrl('/packs')
-  expect(location.href).toBe('http://example.test/packs')
+  openExternalUrl('/download/client.apk')
+  expect(location.href).toBe('http://example.test/download/client.apk')
   openExternalUrl('https://other.test/path')
   expect(location.href).toBe('https://other.test/path')
 })

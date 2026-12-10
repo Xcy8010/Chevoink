@@ -80,7 +80,7 @@ export const skillCreateDraftTool = defineTool({
     const draft = payload.items.find((item) => item.id === skillId)
     return {
       output: draft
-        ? `已创建私有技能草稿 ${draft.id}@${draft.activeVersion}。当前未启用；请先调用 skill_test，再请作者确认是否发布。`
+        ? `已创建私有技能草稿，当前未启用。先用以下 skillId 与 version 调用 skill_test，再请作者确认是否发布。\n${JSON.stringify({ skillId: draft.id, version: draft.activeVersion })}`
         : '技能草稿已创建，当前未启用。',
       summary: `草拟技能「${args.name}」`,
     }

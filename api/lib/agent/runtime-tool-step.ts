@@ -341,7 +341,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       ctx.durableStructure = { ...capability, expectedHash: baseline.hash }
     }
     else if (['plan_save', 'plan_rename', 'plan_delete'].includes(call.name)) {
-      if (preparedPlanSaveId && ctx.sequentialWritingEnabled) {
+      if (preparedPlanSaveId) {
         const saved = await readAdmittedToolOperation(lease, { operationId: preparedPlanSaveId, action: call.name, novelId: root.novelId, callId: call.id }, tx)
         ctx.durablePlan = { ...capability, ...durablePlanTargetSchema.parse(saved.input) }
       } else {
@@ -359,13 +359,24 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
             if (!(error instanceof DataAccessError) || !error.code.startsWith('PLAN_TARGET_')) throw error
             saveRoute = { code: error.code, message: error.message }
           }
-          if (grant.permission === 'ask' || grant.alwaysConfirm) {
-            const previous = await readToolApprovalOutcome(tx, lease, frame.snapshotHash, call.id, call.name, call.arguments)
-            if (previous) {
-              const { planId } = z.object({ planId: z.string().optional() }).parse(previous.requestData.args)
-              if ((planId ?? null) !== target || saveRoute && 'code' in saveRoute) saveRoute = {
-                id: planId ?? null, code: 'PLAN_REVISION_CONFLICT', message: '等待确认期间，细纲目标已变化。请核对后再提交原来的内容。'
-              }
+        }
+        // A unique existing plan resolved by its author-scoped identity can
+        // reuse the same observation as a named planId.
+        if (!target && !saveRoute && call.name === 'plan_save') {
+          try {
+            target = (await findPlanByIdentity(tx, lease.userId, root.novelId, args, true))?.id ?? null
+            if (target) saveRoute = { id: target }
+          } catch (error) {
+            if (error instanceof DataAccessError && error.code === 'PLAN_TARGET_AMBIGUOUS') return { reject: { cursor, callId: call.id, tool } }
+            throw error
+          }
+        }
+        if (call.name === 'plan_save' && (grant.permission === 'ask' || grant.alwaysConfirm)) {
+          const previous = await readToolApprovalOutcome(tx, lease, frame.snapshotHash, call.id, call.name, call.arguments)
+          if (previous) {
+            const { planId } = z.object({ planId: z.string().optional() }).parse(previous.requestData.args)
+            if ((planId ?? null) !== target || saveRoute && 'code' in saveRoute) saveRoute = {
+              id: planId ?? null, code: 'PLAN_REVISION_CONFLICT', message: '等待确认期间，计划目标已变化。请核对后再提交原来的内容。'
             }
           }
         }
@@ -375,11 +386,6 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
           if (!saveRoute) return { reject: { cursor, callId: call.id, tool } }
           if (!('code' in saveRoute)) saveRoute = { id: target, code: 'PLAN_REVISION_CONFLICT',
             message: `先用 plan_read 核对目标细纲 planId=${target} 的已保存版本，再提交原来的内容。已保存内容保持原样。` }
-        }
-        // A title identifies a file, but only its observed version can authorize an update.
-        if (!target && !saveRoute) {
-          try { if (await findPlanByIdentity(tx, lease.userId, root.novelId, args)) return { reject: { cursor, callId: call.id, tool } } }
-          catch (error) { if (error instanceof DataAccessError && error.code === 'PLAN_TARGET_AMBIGUOUS') return { reject: { cursor, callId: call.id, tool } }; throw error }
         }
         ctx.durablePlan = { ...capability, expected: baseline?.kind === 'plan' ? { id: baseline.id, hash: baseline.hash } : { id: null, hash: null },
           ...(saveRoute ? { saveRoute } : {}) }

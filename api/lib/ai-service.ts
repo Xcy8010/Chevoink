@@ -27,6 +27,7 @@ import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasonin
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
+import type { ToolHistoryReceipt } from './agent/runtime-model-history.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
 import { STALE_PERSONALIZATION_REQUEST } from './agent/runtime-personalization.js'
 import type { settleProviderOperation } from './agent/runtime-settlement.js'
@@ -502,7 +503,7 @@ export type ChatMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | Array<ChatTextContentPart | ChatImageContentPart>; sessionReadingMaterial?: true; historySourceId?: string }
   | { role: 'assistant'; content: string | null; reasoning?: string; toolCalls?: ToolCallRequest[]; responsesContinuation?: ResponsesContinuation; historySourceId?: string }
-  | { role: 'tool'; toolCallId: string; content: string }
+  | { role: 'tool'; toolCallId: string; content: string; historyReceipt?: ToolHistoryReceipt }
 
 export type ToolCallRequest = {
   /** Provider exhausted output budget; never execute a syntactically repaired partial call. */
@@ -835,7 +836,9 @@ export type ChatWithToolsParams = {
   preparedMainRequest?: { endpoint: string; body: Record<string, unknown>; personalizationMemoryEpoch?: number }
   /** Server projection for a fresh main request. Saved execution frames keep the original messages. */
   personalization?: PersonalizationContext
-  /** Appended to the provider projection only for a fresh device tool view. */
+  /** Server-built outbound history for a fresh durable main request. */
+  modelHistory?: ChatMessage[]
+  /** Model-only catalog for the effective native tool view. */
   deviceToolWindowNote?: string
   messages: ChatMessage[]
   tools: OpenAIToolDefinition[]
@@ -925,6 +928,7 @@ function snapshotDurableChatParams(params: ChatWithToolsParams): ChatWithToolsPa
     ...(params.reasoningEfforts ? { reasoningEfforts: [...params.reasoningEfforts] } : {}),
     ...(params.preparedAuxiliaryRequest ? { preparedAuxiliaryRequest: structuredClone(params.preparedAuxiliaryRequest) } : {}),
     ...(params.preparedMainRequest ? { preparedMainRequest: structuredClone(params.preparedMainRequest) } : {}),
+    ...(params.modelHistory ? { modelHistory: structuredClone(params.modelHistory) } : {}),
     ...(params.personalization ? { personalization: { ...params.personalization } } : {}),
     durableExecution: { ...params.durableExecution, lease: { ...params.durableExecution.lease },
       ...(params.durableExecution.summarySource ? { summarySource: { ...params.durableExecution.summarySource } } : {}),
@@ -1031,13 +1035,16 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     .update(JSON.stringify(['responses-tool-continuation', ...routeIdentity,
       params.durableExecution?.lease.taskRootId ?? params.usageLog.agentRunId ?? null,
       params.usageLog.targetId ?? null])).digest('hex') : undefined
-  const projectedMessages = frozenRequest ? params.messages : projectPersonalizedMessages(params.messages, params.personalization)
+  const projectedMessages = frozenRequest ? params.messages : projectPersonalizedMessages(params.modelHistory ?? params.messages, params.personalization)
   if (!frozenRequest && params.textOnlyModel && params.textOnlyWebQuestionRequired) {
     projectedMessages.push({ role: 'system', content: textOnlyWebQuestionGuidance })
   }
-  const submittedMessages = !frozenRequest && params.deviceToolWindowNote
-    ? [{ role: 'system' as const, content: params.deviceToolWindowNote }, ...projectedMessages] : projectedMessages
-  const providerMessages = frozenRequest ? null : toProviderMessages(submittedMessages, responsesBinding, params.textOnlyModel)
+  if (!frozenRequest && params.deviceToolWindowNote) {
+    const firstConversation = projectedMessages.findIndex(message => message.role !== 'system')
+    projectedMessages.splice(firstConversation < 0 ? projectedMessages.length : firstConversation, 0,
+      { role: 'system', content: params.deviceToolWindowNote })
+  }
+  const providerMessages = frozenRequest ? null : toProviderMessages(projectedMessages, responsesBinding, params.textOnlyModel)
   const hasToolWork = params.tools.length > 0 || providerMessages?.some(message => message.role === 'tool')
   if (params.toolCallingProtocol === 'responses' && !responsesEndpoint && hasToolWork) {
     throw new DataAccessError(400, 'AI_TOOL_PROTOCOL_UNAVAILABLE', 'Responses 工具调用需要支持该接口的 HTTPS 模型地址。')

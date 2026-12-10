@@ -8,6 +8,7 @@ import { readExecutionFrame } from '../runtime-state.js'
 import { formatDurableToolObservation } from '../runtime-common.js'
 import { DataAccessError } from '../../prisma.js'
 import { normalizeToolInput } from './input-validation.js'
+import { toolFailureRecovery } from '../tool-failure-recovery.js'
 import { todoWriteTool, prepareTodoUpdate, renderTodoItems, singleDeliverableTodoGuidance } from './todo-tools.js'
 import { taskSpecSchema } from '../../../../shared/contracts/index.js'
 
@@ -44,9 +45,11 @@ export async function executeDurableTaskArtifact(ctx: ToolContext, tool: AgentTo
       'SKILL_RUN_SCOPE_MISMATCH', 'SKILL_FROZEN_VERSION_UNAVAILABLE', 'SKILL_NOT_FOUND', 'SKILL_VERSION_NOT_FOUND',
       'SKILL_MANIFEST_INVALID', 'SKILL_AUDIT_REQUIRED', 'SKILL_TEST_REQUIRED', 'SKILL_SHARE_INVITE_NOT_FOUND',
       'SKILL_SHARE_INVITE_EXPIRED', 'SKILL_SHARE_VERSION_UNAVAILABLE'].includes(error.code)) throw error
+    const recovery = error.code === 'SKILL_NOT_FOUND' || error.code === 'SKILL_VERSION_NOT_FOUND' ? toolFailureRecovery(error.code) : undefined
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
-      code: error.code, output: error.message, summary: tool.name === 'research_report_save' ? '研究报告未保存'
-        : tool.name.startsWith('directive_') ? '指令未保存' : '任务资料未保存' })
+      code: error.code, output: recovery ? `${error.message} ${recovery.guidance}` : error.message,
+      summary: recovery?.label ?? (tool.name === 'research_report_save' ? '研究报告未保存'
+        : tool.name.startsWith('directive_') ? '指令未保存' : '任务资料未保存') })
   })
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
   const failed = failedToolResultSchema.safeParse(receipt.result)

@@ -13,7 +13,7 @@ import { reconcileGoalUsage } from './goal-budget.js'
 import { runtimeJson } from './runtime-common.js'
 import { hasAuthorEnded } from './completion-guard.js'
 import { readDurableGoalCompletionReceipt, reconcileGoalActivation } from './goal-activation-supervisor.js'
-import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
+import { connectionPauseBoundary, parkDisconnectedGoal } from './goal-connection-pause.js'
 import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
 import { queueSettledPlacedGoalContinuation, readPlacedGoalRun } from './goal-run-admission.js'
@@ -58,10 +58,11 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
         epoch: { increment: 1 }, reasonCode: 'AUTHOR_CANCELLED', finishedAt: now }, 'cancelled')
       return null
     }
-    if (run?.status === 'paused' && run.userId === userId && run.novelId === goal.novelId && run.sessionId === sessionId
-      && await connectionPauseId(tx, run) && await tx.agentGoalExecution.findFirst({ where: { goalId, runId: run.id,
+    const boundary = run?.status === 'paused' && run.userId === userId && run.novelId === goal.novelId && run.sessionId === sessionId
+      ? await connectionPauseBoundary(tx, run) : null
+    if (run && boundary && await tx.agentGoalExecution.findFirst({ where: { goalId, runId: run.id,
         goalRevision: goal.currentRevision, epoch: goal.epoch }, select: { id: true } })) {
-      await parkDisconnectedGoal(tx, goal, now)
+      await parkDisconnectedGoal(tx, goal, now, boundary.reason)
       return null
     }
     if (goal.activeSince && run?.taskRootId && ['queued', 'running'].includes(run.status)) {

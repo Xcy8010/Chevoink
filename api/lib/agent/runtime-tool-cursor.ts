@@ -324,6 +324,7 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
       rawArguments: call!.arguments, cursor })
     const oldDefinition = current.configuration.tools.find(tool => tool.function.name === input.action)
     let published = admitted?.definition ?? effective.tools.find(tool => tool.function.name === input.action)
+    let validatedSourceArguments: unknown
     if (!originalOperation) {
       const views = await verifiedAssistantToolViews(tx, token.taskRootId, frame, current.configuration.tools, originalTask.scope)
       const definition = views.find(tool => tool.function.name === input.action)
@@ -337,9 +338,18 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
         || !z.fromJSONSchema(effectToolParameters(input.action, definition.function.parameters)).safeParse(sourceNormalized).success)
         return runtimeError('RUNTIME_INPUT_INVALID', '工具参数不符合产生本轮助手的实际工具视图，未执行。')
       published = definition
+      validatedSourceArguments = sourceNormalized
     }
+    const savedArguments = originalOperation ? z.object({ input: z.object({
+      args: z.record(z.string(), z.unknown()), normalization: argumentNormalizationSchema,
+    }) }).safeParse(originalOperation.inputSnapshot).data?.input.args : undefined
     let normalized: unknown
-    try { normalized = input.normalize(frozenArgs ?? coerceToolArgumentEnvelope(call!.arguments ? parseToolArgsTolerant(call!.arguments, false) : {})) }
+    try {
+      // Prepared work keeps the originally admitted arguments. A fresh
+      // adapter consumes the same normalization as its provider contract.
+      normalized = savedArguments ?? input.normalize(frozenArgs ?? validatedSourceArguments
+        ?? coerceToolArgumentEnvelope(call!.arguments ? parseToolArgsTolerant(call!.arguments, false) : {}))
+    }
     catch { return runtimeError('RUNTIME_INPUT_INVALID', '原始工具参数不能安全归一化，未执行。') }
     const normalizedArgsHash = runtimeJsonHash(normalized)
     if (frozenArgs && normalizedArgsHash !== runtimeJsonHash(frozenArgs)) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原冻结文学参数不能被新归一化改写。')

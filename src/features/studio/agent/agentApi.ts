@@ -188,17 +188,17 @@ export type AgentAuthorEndedPayload = { fulfilled: boolean; todoItems?: AgentTod
 /** 分支溯源：非空说明本任务是副本，forkedAt 之后的对话属于分支内新增 */
 export type AgentSessionForkInfo = { forkedFromSessionId: string; forkedFromMessageId: string | null; forkedAt: string | null }
 
-type AgentSessionMessagesResponse = { interruption?: import('../../../../shared/agent-interruption').AgentInterruption; historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunHistoryThroughSeq?: number; activeRunReplayAfterSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
+type AgentSessionMessagesResponse = { interruption?: import('../../../../shared/agent-interruption').AgentInterruption; historyHead?: AgentHistoryHead; messages: AgentUIMessage[]; activeRunId: string | null; activeRunLastSeq?: number; activeRunHistoryThroughSeq?: number; activeRunReplayAfterSeq?: number; terminalRunLastSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId?: string | null; authorEnded?: AgentAuthorEndedPayload | null; outcome?: import('../../../../shared/contracts/models.js').AgentRunOutcome; todoSnapshot?: import('../../../../shared/contracts/index.js').AgentTodoSnapshot | null; pagination?: AgentSessionMessagesPagination; fork?: AgentSessionForkInfo | null } & AgentHistoryNextPrompt
 
 export function fetchAgentSessionMessages(
   sessionId: string,
-  options?: { runLimit?: number; beforeRunStartedAt?: string | null },
+  options?: { runLimit?: number; beforeRunStartedAt?: string | null; signal?: AbortSignal },
 ): Promise<AgentSessionMessagesResponse> {
   const query = new URLSearchParams()
   if (options?.runLimit != null) query.set('runLimit', String(options.runLimit))
   if (options?.beforeRunStartedAt) query.set('before', options.beforeRunStartedAt)
   const suffix = query.toString() ? `?${query.toString()}` : ''
-  return requestData(`/api/agent/sessions/${sessionId}/messages${suffix}`)
+  return requestData(`/api/agent/sessions/${sessionId}/messages${suffix}`, { signal: options?.signal })
 }
 
 /** 历史任务对话列表（后端已过滤空且未命名的会话） */

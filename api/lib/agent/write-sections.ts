@@ -22,6 +22,9 @@ const BATCH_GUIDANCE = '同一次长写入的首段与所有追加沿用同一wr
 export const WRITE_SECTION_GUIDANCE = '长篇新建或续写每轮只生成一次完整写入，正文建议不超过1000字符。新计划首节成功后，同一planId用mode=append和最新回执版本逐节追加。新建并确认空章时chapter_write写首组自然段，其余用chapter_append追加到同一章。已有稿件先读取；仅明确续写才追加，局部修改正文用chapter_edit_range。对非空计划或章节的整体替换必须一次完整、原子写入，无法完整替换时保留原稿并说明。每段等回执再写下一段，全部完成才交付。' + BATCH_GUIDANCE
 
 export function incompleteWriteGuidance(name: string, receivedChars: number, repeated = false): string | undefined {
+  if (name === 'chapter_edit_range') {
+    return '本批片段没有写入。先用 chapter_read 核对目标章当前原文；每处使用最短且唯一的连续原文作为 oldText，保留完整 newText 和原修订范围，重新生成完整参数。互相依赖的替换仍在同一批提交；无法完整提交时保留原稿并说明。'
+  }
   const family = writeFamily(name)
   if (!family) return undefined
   const target = repeated ? Math.min(125, Math.floor(receivedChars / 4)) : Math.min(500, Math.floor(receivedChars / 2))

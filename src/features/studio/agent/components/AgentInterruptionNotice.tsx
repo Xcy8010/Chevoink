@@ -3,6 +3,7 @@ import { CircleAlert } from 'lucide-react'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { projectAgentToolSummary } from '../../../../../shared/agent-author-view'
 import { interruptionMessage } from '../../../../../shared/agent-interruption'
+import './agent-interruption-notice.css'
 
 type RetryRecord = { attempts: number; lastClick: number }
 const empty: RetryRecord = { attempts: 0, lastClick: 0 }
@@ -72,15 +73,20 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     ].filter(Boolean).join('\n'))
   }
 
-  return <><div role="status" className="agent-reading-column flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
-    <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
-    <span className="min-w-0 flex-1 break-words">{shownMessage}</span>
-    <button type="button" onClick={openFeedback}
-      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
-    {retry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
-      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-      {pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
-    </button>}
+  return <><div role="status"
+    className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
+    <span className="agent-interruption-copy flex min-w-0 flex-1 items-center gap-2.5">
+      <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
+      <span className="agent-interruption-text min-w-0 break-words">{shownMessage}</span>
+    </span>
+    <div className="flex shrink-0 items-center gap-1">
+      <button type="button" onClick={openFeedback}
+        className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
+      {retry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
+        className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
+        {pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
+      </button>}
+    </div>
   </div>
   {feedback !== null && <FeedbackDialog open kind="bug" source="studio-agent-interruption"
     initialContent={feedback} captureOnOpen={false} onClose={() => setFeedback(null)} />}

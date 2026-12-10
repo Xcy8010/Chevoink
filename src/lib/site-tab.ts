@@ -1,9 +1,8 @@
-import { isWindowsDesktopApp } from './desktop-app'
-import { isNativeApp, openExternalUrl } from './native-app'
+import { isWebClient } from './web-client'
 
 // Only name public app screens. Never put credentials, queries or draft IDs into window.name.
 const screens = new Set(
-  '/ /studio /welcome /agent /features /discover /rankings /community /messages /search /me /settings /legal /version /report /appeal /plan /packs /account/profile /account/usage /account/posts /account/billing /account/plan /account/docs /account/download'.split(
+  '/ /studio /welcome /agent /features /discover /rankings /community /messages /search /me /settings /legal /version /report /appeal /plan /packs /checkout /account/profile /account/usage /account/posts /account/billing /account/plan /account/docs /account/download'.split(
     ' ',
   ),
 )
@@ -12,20 +11,17 @@ function screen(path: string) {
   if (path.startsWith('/studio/novel/')) return '/studio'
   if (path === '/account') return '/account/profile'
   if (path === '/account/welcome') return '/welcome'
+  if (path === '/account/packs') return '/packs'
+  if (path === '/account/settings') return '/settings'
   return screens.has(path) ? path : null
 }
 
-function reuse(url: URL): boolean {
+function reuse(url: URL, navigate?: (path: string) => void): boolean {
   const key = screen(url.pathname)
   if (!key || url.origin !== window.location.origin || url.username || url.password) return false
-  if (isNativeApp()) {
-    openExternalUrl(url.href)
-    return true
-  }
-  if (isWindowsDesktopApp()) {
-    // Already shipped shells hand /account/* new windows to the OS.
-    if (key === '/packs' || key === '/settings') url.pathname = '/account' + key
-    window.open(url.href, '_blank', 'noopener,noreferrer')
+  if (!isWebClient()) {
+    if (navigate) navigate(url.pathname + url.search + url.hash)
+    else window.location.assign(url.href)
     return true
   }
   try {
@@ -57,10 +53,10 @@ export function openSitePage(path: '/account/docs' | '/account/usage' | '/settin
   if (!reuse(new URL(path, window.location.href))) window.open(path, '_blank', 'noopener,noreferrer')
 }
 
-export function registerSiteTab(path: string) {
+export function registerSiteTab(path: string, navigate?: (path: string) => void) {
   const key = screen(path)
   const name = key && prefix + key
-  if (name && !isNativeApp() && !isWindowsDesktopApp()) window.name = name
+  if (name && isWebClient()) window.name = name
   else if (window.name.startsWith(prefix)) window.name = ''
   function click(event: MouseEvent) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
@@ -73,7 +69,7 @@ export function registerSiteTab(path: string) {
       !/^https?:$/.test(a.protocol)
     )
       return
-    if (reuse(new URL(a.href))) event.preventDefault()
+    if (reuse(new URL(a.href), navigate)) event.preventDefault()
   }
   document.addEventListener('click', click)
   return () => {

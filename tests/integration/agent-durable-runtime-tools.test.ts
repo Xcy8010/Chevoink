@@ -15,6 +15,8 @@ import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { prepareToolCursorOperation, rejectToolCursorCall } from '../../api/lib/agent/runtime-tool-cursor.js'
 import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
+import { readObservedBaseline } from '../../api/lib/agent/runtime-observed-baseline.js'
+import * as sequentialWriting from '../../api/lib/agent/sequential-writing-rollout.js'
 import * as storyMemory from '../../api/lib/agent/story-memory.js'
 import { chapterCreateTool,chapterWriteTool } from '../../api/lib/agent/tools/chapter-tools.js'
 import { planTargetHash } from '../../api/lib/agent/tools/durable-plan.js'
@@ -30,6 +32,136 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture,novelFixture,reported } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('sequential detail plan writes', () => {
+
+  it.each([false, true])('resolves the title of an approved outline before comparing its target (concurrent edit: %s)', changed => fixture(async f => {
+    const lease = await claim(f)
+    const signal = new AbortController().signal
+    const plan = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
+      title: '渡口总纲', content: '守桥人提灯过桥。', metadata: { savedAsPlan: true, planKind: 'outline' } } })
+    const update = '守桥人在退潮后向船工传信。'
+    const tools = [planReadTool, planSaveTool]
+    await initializeExecutionState(lease, {
+      configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+          routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
+        tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        toolAuthority: tools.map(tool => ({ name: tool.name, permission: tool === planSaveTool ? 'ask' : 'allow', alwaysConfirm: false, dangerous: false })),
+        protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
+        messages: [{ role: 'user', content: '读取并修订渡口总纲。' }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'read-outline', name: 'plan_read', arguments: JSON.stringify({ planId: plan.id }) },
+          { id: 'save-outline', name: 'plan_save', arguments: JSON.stringify({ title: plan.title, planKind: 'outline', content: update }) },
+        ] }] },
+    })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'readSources' } } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'waiting_approval' })
+    const request = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'approval.requested' } })
+    expect(request.payload).toMatchObject({ args: { planId: plan.id, title: plan.title, content: update } })
+    const authorEdit = '作者在等待确认期间修改了大纲。'
+    if (changed) await prisma.agentArtifact.update({ where: { id: plan.id }, data: { content: authorEdit } })
+    await resolveDurableApproval({ userId: f.userId, runId: f.runId, requestId: request.id, callId: 'save-outline', approved: true, alwaysAllow: false })
+    if (changed) {
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+    } else {
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'planDiff', artifactId: plan.id } } })
+    }
+    expect((await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } })).content).toBe(changed ? authorEdit : update)
+  }, undefined, '读取并修订渡口总纲。'), 30_000)
+
+  it('recovers the frozen legacy plan save as a version conflict when its title was taken during interruption', () => fixture(async f => {
+    const lease = await claim(f)
+    const signal = new AbortController().signal
+    const args = { title: '渡口恢复总纲', planKind: 'outline', content: '退潮后派信使并核对回信。' }
+    const initial = await initializeExecutionState(lease, {
+      configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+          routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
+        tools: [{ type: 'function', function: { name: 'plan_save', description: planSaveTool.description, parameters: z.toJSONSchema(planSaveTool.parameters, { io: 'input' }) } }],
+        toolAuthority: [{ name: 'plan_save', permission: 'allow', alwaysConfirm: false, dangerous: false }],
+        protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
+        messages: [{ role: 'user', content: '新建渡口恢复总纲。' },
+          { role: 'assistant', content: null, toolCalls: [{ id: 'frozen-outline', name: 'plan_save', arguments: JSON.stringify(args) }] }] },
+    })
+    vi.spyOn(sequentialWriting, 'sequentialWritingEnabled').mockReturnValue(false)
+    const prepared = await prepareToolCursorOperation(lease, { expectedRevision: initial.frame.revision, expectedHash: initial.frame.snapshotHash }, {
+      key: 'exec:' + initial.frame.state.nextOperationSequence, action: 'plan_save', callId: 'frozen-outline', targetId: f.novelId,
+      effectDomain: 'plan', effectiveArgs: args, normalize: raw => planSaveTool.parameters.parse(raw),
+      operationInput: runtimeJson({ callId: 'frozen-outline', novelId: f.novelId, args, expected: { id: null, hash: null } }).value,
+    })
+    const competingContent = '另一会话已保存的大纲。'
+    const competing = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan', title: args.title,
+      content: competingContent, metadata: { savedAsPlan: true, planKind: 'outline' } } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool',
+      result: { outcome: 'failed', output: expect.stringContaining('计划已被修改') } })
+    expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: prepared.operation.id } }))
+      .toMatchObject({ status: 'failed', inputHash: prepared.operation.inputHash })
+    expect((await prisma.agentArtifact.findUniqueOrThrow({ where: { id: competing.id } })).content).toBe(competingContent)
+  }, undefined, '新建渡口恢复总纲。'), 30_000)
+
+  it.each(['complete', 'gap', 'changed'] as const)('verifies long plan readback pages with %s coverage', state => fixture(async f => {
+    const lease = await claim(f)
+    const signal = new AbortController().signal
+    const content = '合成大纲：角色拎着灯过桥。'.repeat(700)
+    const plan = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
+      title: '合成总纲', content, metadata: { savedAsPlan: true, planKind: 'outline' } } })
+    const revisionContent = '作者已修改此时的计划。\n' + content
+    const replacement = '沿河调整路线，确认后由守桥人传信。'
+    const tools = [planReadTool, planSaveTool]
+    const call = (id: string, offset: number, limit: number) => ({ id, name: 'plan_read', arguments: JSON.stringify({ planId: plan.id, offset, limit }) })
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'balanced',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+        routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
+      tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })),
+      protectedChapterIds: [], pinnedSkillVersions: [] },
+    snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
+      messages: [{ role: 'user', content: '查看并保存改后的总纲。' }, { role: 'assistant', content: null, toolCalls: [
+        call('first', 0, 8000), call('second', state === 'gap' ? 8001 : 8000, 4000),
+        { id: 'save', name: 'plan_save', arguments: JSON.stringify({ title: plan.title, planKind: 'outline', content: replacement }) },
+      ] }] } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'readSources' } } })
+    if (state === 'changed') await prisma.agentArtifact.update({ where: { id: plan.id }, data: { content: revisionContent } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'readSources' } } })
+    const frame = (await loadExecutionState(f.userId, f.runId)).frame
+    const baseline = await prisma.$transaction(tx => readObservedBaseline(tx, f.rootId, frame.revision, { kind: 'plan', id: plan.id }))
+    if (state === 'complete') {
+      expect(baseline).toMatchObject({ id: plan.id, hash: planTargetHash(plan) })
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'planDiff', artifactId: plan.id } } })
+    } else {
+      expect(baseline).toBeNull()
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+    }
+    const saved = await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } })
+    expect(saved.content).toBe(state === 'complete' ? replacement : state === 'gap' ? content : revisionContent)
+  }, undefined, '查看并保存改后的总纲。'), 30_000)
+  it('reuses an exact chapter read and refreshes the observation after the author changes it', () => fixture(async f => {
+    const lease = await claim(f)
+    const read = (id: string) => ({ id, name: 'chapter_read', arguments: JSON.stringify({ chapterId: '', offset: 0, limit: 6000 }) })
+    await initializeExecutionState(lease, {
+      configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'balanced',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+          routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
+        tools: [{ type: 'function', function: { name: chapterReadTool.name, description: chapterReadTool.description,
+          parameters: z.toJSONSchema(chapterReadTool.parameters, { io: 'input' }) } }],
+        toolAuthority: [{ name: 'chapter_read', permission: 'allow', alwaysConfirm: false, dangerous: false }],
+        protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        successfulToolSignatures: [], messages: [{ role: 'user', content: '核对当前章节。' },
+          { role: 'assistant', content: null, toolCalls: [read('a'), read('b'), read('c')] }] },
+    })
+    const signal = new AbortController().signal
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { output: expect.stringContaining('原文') } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { output: expect.stringContaining('原文') } })
+    await prisma.chapter.update({ where: { id: f.chapterId }, data: { content: '作者修改了原文', revision: { increment: 1 } } })
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { output: expect.stringContaining('作者修改了原文') } })
+    const reads = await prisma.agentOperation.findMany({ where: { taskRootId: f.rootId, action: 'chapter_read' },
+      orderBy: { createdAt: 'asc' }, include: { effectReceipt: true } })
+    expect(reads).toHaveLength(3)
+    expect(reads[1].effectReceipt?.resultHash).toBe(reads[0].effectReceipt?.resultHash)
+    expect(reads[2].effectReceipt?.resultHash).not.toBe(reads[0].effectReceipt?.resultHash)
+  }, undefined, '核对当前章节。'), 30_000)
+
   it('shows the corrected destination when the author must approve an append', () => fixture(async f => {
     const lease = await claim(f)
     const signal = new AbortController().signal
@@ -224,7 +356,7 @@ describe.runIf(available)('saved-cursor tool dispatch', () => {
           ] }], successfulToolSignatures: [] } })
       const signal = new AbortController().signal
       if (premature) {
-        expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'tool', result: { outcome: 'failed', summary: scenario === 'plan-implicit' ? '同名计划已存在，需要明确目标' : '需要先读取目标，未执行写入' } })
+        expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'tool', result: { outcome: 'failed', ...(scenario === 'plan-implicit' ? {} : { summary: '需要先读取目标，未执行写入' }) } })
         const failed = await loadExecutionState(f.userId, f.runId)
         expect(failed.frame.state.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'premature-write', content: expect.stringContaining(reader.name) })
         expect((isPlan ? await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } }) : await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe(isPlan ? '原始计划正文' : '原文')

@@ -161,6 +161,9 @@ export type ToolResult = {
   reviewProgress?: import('../semantic-progress.js').ChapterReviewProgressEvidence
   /** Server-observed body and returned range, never model-provided progress. */
   observedChapterRange?: import('../semantic-progress.js').ChapterReadEvidence
+  /** Current chapter metadata associated with a reusable exact read. */
+  chapterReadFingerprint?: string
+  observedPlanPage?: { id: string; hash: string; start: number; end: number; total: number }
   /** Server-only successful create noop. Hashed/journaled with the observation;
    * it cannot certify authored content or replace an earlier write receipt. */
   chapterCreateReuse?: { version: 1; userId: string; novelId: string; chapterId: string; revision: number }

@@ -8,6 +8,8 @@ import { creditMeterColor, formatCreditAmount } from '@/features/account/credit-
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
 import { membershipQuota } from '@/features/account/membership-usage'
 import Avatar from '@/features/community/components/Avatar'
+import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
+import type { FeedbackKind } from '../../../../shared/contracts'
 import { useShellStore } from '@/store/useShellStore'
 import { useStudioCredits } from '../hooks/useStudioCredits'
 import { useAgentStore } from '../agent/agentStore'
@@ -72,6 +74,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
   const balanceStatus = credits.isError ? '额度暂时无法读取' : '正在读取额度'
   const [panel, setPanel] = useState<'usage' | 'profile' | 'more' | 'settings' | null>(null)
   const [hint, setHint] = useState<HTMLElement | null>(null)
+  const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
   const activeTrigger = useRef<HTMLButtonElement | null>(null)
   const cardId = useId()
   const hintId = useId()
@@ -129,7 +132,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
 
   const hintBox = hint?.getBoundingClientRect()
   const creditHint = hint?.classList.contains('studio-credit-button')
-  return <AnnouncementInboxControl placement="studio-rail">{inbox => <aside className="studio-desktop-rail" aria-label="创作区活动栏"
+  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <aside className="studio-desktop-rail" aria-label="创作区活动栏"
     onMouseOver={event => showHint(event.target)}
     onMouseOut={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
     onFocus={event => showHint(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
@@ -225,8 +228,11 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
         <button type="button" onClick={() => openSettings('general')}><Settings />创作区设置</button>
         <div className="studio-card-divider" />
         <button type="button" onClick={() => { setPanel(null); onInvite() }}><Gift />邀请好友</button>
-        <StudioAccountLinks onOpen={() => setPanel(null)} />
+        <StudioAccountLinks onOpen={() => setPanel(null)} onFeedback={setFeedbackKind} />
       </RailCard>
     </div>
   </aside>}</AnnouncementInboxControl>
+    {feedbackKind && <FeedbackDialog open kind={feedbackKind} source={ide ? 'studio-ide' : 'studio-work'}
+      onClose={() => { setFeedbackKind(null); activeTrigger.current?.focus() }} />}
+  </>
 }

@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest'
+import { deviceToolWork } from '../../api/lib/agent/runtime-device-tool-window.js'
+import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { chooseDeviceToolWindow, describeDeviceToolWindow, type DeviceToolWindowWork } from '../../shared/contracts/agent-device-tool-window.js'
 
 const work: DeviceToolWindowWork = {
@@ -38,4 +40,19 @@ it('keeps complete visibility when the current task cannot use the reader', () =
   const selection = chooseDeviceToolWindow({ ...work, tools })
   expect(selection.names).toEqual(tools.map(tool => tool.name))
   expect(describeDeviceToolWindow(selection.names, selection.names)).toBeUndefined()
+})
+
+
+it('keeps saving available on the first outline round and keeps all newly requested allowed tools', () => {
+  const task = buildTaskSpec({ runId: 'plan', novelId: 'novel', prompt: '请写一份完整大纲并保存。' })
+  task.scope.cloudToolWindowProtocol = 1
+  const tools = ['execution_context_read', 'plan_read', 'plan_save', 'large_a', 'large_b'].map(name => ({
+    type: 'function' as const, function: { name, description: name.startsWith('large') ? '描'.repeat(1900) : '定义',
+      parameters: { type: 'object' } },
+  }))
+  const authority = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const first = deviceToolWork(tools, authority, task)!
+  expect(chooseDeviceToolWindow(first).names).toEqual(['execution_context_read', 'plan_read', 'plan_save'])
+  const next = deviceToolWork(tools, authority, task, { current: ['large_a', 'large_b', 'revoked'], recent: [] })!
+  expect(chooseDeviceToolWindow(next).names).toEqual(['execution_context_read', 'plan_read', 'plan_save', 'large_a', 'large_b'])
 })

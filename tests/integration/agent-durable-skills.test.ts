@@ -109,7 +109,7 @@ describe.runIf(available)('durable skills with isolated PostgreSQL', () => {
     interrupted.mockRestore()
     const created = await prisma.agentSkillDefinition.findFirstOrThrow({ where: { ownerUserId: f.userId, id: { not: previous.skillId } } })
     const operation = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'skill_create_draft' }, include: { effectReceipt: true } })
-    expect(operation.effectReceipt?.result).toMatchObject({ toolResult: { output: expect.stringContaining(created.id) } })
+    expect(operation.effectReceipt?.result).toMatchObject({ toolResult: { output: expect.stringContaining(JSON.stringify({ skillId: created.id, version: '0.1.0' })) } })
     expect(JSON.stringify(operation.effectReceipt?.result)).not.toContain(previous.skillId)
     expect(await executeDurableToolStep(lease, signal())).toMatchObject({ kind: 'recovered' })
     expect(await prisma.agentSkillDefinition.count({ where: { ownerUserId: f.userId } })).toBe(2)
@@ -137,8 +137,16 @@ describe.runIf(available)('durable skills with isolated PostgreSQL', () => {
   it.each([false, true])('keeps deterministic skill tests and requires exact publication approval (approved=%s)', approved => skillFixture(async f => {
     const { skillId } = await createNovelSkillDraftWithId(f.userId, f.novelId, draft)
     const test = { skillId, version: '0.1.0', intent: 'write', mode: 'build', phase: 'draft' }
-    const lease = await start(f, [skillTestTool, skillPublishTool], [call('positive', 'skill_test', { ...test, prompt: '林渡对话', expectMatch: true }),
-      call('negative', 'skill_test', { ...test, prompt: '只改错别字', expectMatch: false }), call('publish', 'skill_publish', { skillId, version: '0.1.0' })])
+    const reference = skillId + '@0.1.0'
+    const lease = await start(f, [skillTestTool, skillPublishTool], [
+      call('malformed-reference', 'skill_test', { ...test, skillId: reference, prompt: '林渡对话', expectMatch: true }),
+      call('positive', 'skill_test', { ...test, prompt: '林渡对话', expectMatch: true }),
+      call('negative', 'skill_test', { ...test, prompt: '只改错别字', expectMatch: false }),
+      call('publish', 'skill_publish', { skillId, version: '0.1.0' }),
+    ])
+    expect(await executeDurableToolStep(lease, signal())).toMatchObject({ kind: 'tool', result: {
+      outcome: 'failed', summary: '未找到指定的作品技能', output: expect.stringContaining('真实 skillId 与 version'),
+    } })
     for (let index = 0; index < 2; index++) expect(await executeDurableToolStep(lease, signal())).toMatchObject({ kind: 'tool', result: { summary: '测试技能 · 通过' } })
     const waiting = await executeDurableToolStep(lease, signal())
     if (waiting.kind !== 'waiting_approval') throw Error('Expected exact publication approval')

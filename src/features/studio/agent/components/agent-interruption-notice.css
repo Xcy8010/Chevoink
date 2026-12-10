@@ -1,0 +1,34 @@
+@media (max-width: 639px) {
+  .agent-mobile-status,
+  .agent-mobile-status-text,
+  .agent-mobile-status-box {
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  .agent-mobile-status,
+  .agent-mobile-status-box {
+    align-items: center;
+    column-gap: 6px;
+  }
+
+  .agent-mobile-status-box {
+    padding: 6px 10px;
+  }
+
+  .agent-mobile-status-box .agent-interruption-copy {
+    align-items: center;
+    gap: 6px;
+  }
+
+  .agent-mobile-status-box svg,
+  .agent-mobile-status > svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .agent-mobile-status-box button {
+    font-size: inherit;
+    line-height: inherit;
+  }
+}

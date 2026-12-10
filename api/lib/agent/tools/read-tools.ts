@@ -9,8 +9,9 @@ import { prisma } from '../../prisma.js'
 import { activeChapterScope, activeVolumeWhere } from '../../data/internal.js'
 import { searchStoryMemory } from '../story-memory.js'
 import { recordChapterBaseline } from '../baseline.js'
-import { TOOL_OBSERVATION_INLINE_BYTES } from '../runtime-common.js'
-import { defineTool, type ToolResult } from './types.js'
+import { runtimeJson, runtimeJsonHash, TOOL_OBSERVATION_INLINE_BYTES, type RuntimeTx } from '../runtime-common.js'
+import { defineTool, type ToolContext, type ToolResult } from './types.js'
+import { normalizeToolInput } from './input-validation.js'
 import { executeDurableRead } from './durable-read.js'
 import { planTargetHash } from './durable-plan.js'
 import { novelMetadataHash } from './durable-metadata.js'
@@ -143,6 +144,32 @@ export const novelGetContextTool = defineTool({
 })
 
 /** 读章节正文（支持 range 防爆上下文） */
+type ChapterReadArgs = { chapterId?: string; chapterOrder?: number; offset?: number; limit?: number }
+const chapterReadIdentity = { id: true, revision: true, title: true, summary: true, wordCount: true } as const
+
+function chapterReadWhere(ctx: ToolContext, args: ChapterReadArgs) {
+  const id = args.chapterId?.trim() || (args.chapterOrder ? undefined : ctx.chapterId)
+  return { ...(id ? { id } : {}), ...(args.chapterOrder ? { orderIndex: args.chapterOrder } : {}),
+    ...activeChapterScope(ctx.novelId), authorId: ctx.userId }
+}
+
+const cachedChapterReadResult = z.object({ toolResult: z.object({
+  output: z.string(), summary: z.string(), chapterReadFingerprint: z.string(),
+}).passthrough() })
+
+async function reuseChapterRead(tx: RuntimeTx, ctx: ToolContext, args: ChapterReadArgs, taskRootId: string) {
+  const previous = await tx.agentOperation.findFirst({ where: { taskRootId, action: 'chapter_read', status: 'succeeded',
+    inputSnapshot: { path: ['input', 'args'], equals: runtimeJson(args).value } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { effectReceipt: { select: { result: true, resultHash: true } } } })
+  const receipt = previous?.effectReceipt
+  if (!receipt) return
+  const cached = cachedChapterReadResult.safeParse(receipt.result)
+  if (!cached.success || runtimeJsonHash(receipt.result) !== receipt.resultHash) return
+  if (!args.chapterId?.trim() && !args.chapterOrder && !ctx.chapterId) return
+  const live = await tx.chapter.findMany({ where: chapterReadWhere(ctx, args), select: chapterReadIdentity, take: 2 })
+  if (live.length === 1 && runtimeJsonHash(live[0]) === cached.data.toolResult.chapterReadFingerprint) return cached.data.toolResult as ToolResult
+}
+
 export const chapterReadTool = defineTool({
   name: 'chapter_read',
   title: '读取章节正文',
@@ -162,8 +189,9 @@ export const chapterReadTool = defineTool({
       const captured = { ...ctx, toolAuthority: new Map(ctx.toolAuthority), durableRead: { ...ctx.durableRead, lease: { ...ctx.durableRead.lease }, cursor: { ...ctx.durableRead.cursor } } }
       const effective = Object.fromEntries(Object.entries({ ...args }).filter(([, value]) => value !== undefined))
       return executeDurableRead(captured, 'chapter_read', effective,
-        raw => Object.fromEntries(Object.entries(chapterReadTool.parameters.parse(raw)).filter(([, value]) => value !== undefined)),
-        tx => chapterReadTool.execute({ ...captured, durableRead: undefined, transaction: tx }, effective))
+        raw => Object.fromEntries(Object.entries(chapterReadTool.parameters.parse(normalizeToolInput(chapterReadTool, raw))).filter(([, value]) => value !== undefined)),
+        async tx => await reuseChapterRead(tx, captured, effective, captured.durableRead.lease.taskRootId)
+          ?? chapterReadTool.execute({ ...captured, durableRead: undefined, transaction: tx }, effective))
     }
     const db = ctx.transaction ?? prisma
     const chapterId = args.chapterId?.trim() || (args.chapterOrder ? undefined : ctx.chapterId)
@@ -171,15 +199,16 @@ export const chapterReadTool = defineTool({
       return { outcome: 'failed', summary: '未指定要读取的章节', output: '未传 chapterId/chapterOrder 且当前没有正在编辑的章节。知道全书第N章可直接传 chapterOrder=N；否则先用 novel_get_context 查看章节列表。' }
     }
     const matches = await db.chapter.findMany({
-      where: { ...(chapterId ? { id: chapterId } : {}), ...(args.chapterOrder ? { orderIndex: args.chapterOrder } : {}), ...activeChapterScope(ctx.novelId), authorId: ctx.userId },
-      select: { id: true, title: true, content: true, wordCount: true, summary: true, revision: true },
+      where: chapterReadWhere(ctx, args),
+      select: { ...chapterReadIdentity, content: true },
       take: 2,
     })
     if (matches.length !== 1) {
       return { outcome: 'failed', summary: matches.length ? '章节序号不唯一' : '章节标识已失效或不匹配',
         output: '当前作品中未找到唯一匹配的章节，未读取其他章节，也未建立写入基线。请使用 novel_get_context 返回的当前目录核对 chapterId；已知全书序号时可只传 chapterOrder。不要重复发送旧ID，不能以编辑器当前章节替代目标。' }
     }
-    const chapter = matches[0]
+    const { content, ...identity } = matches[0]
+    const chapter = { ...identity, content }
 
     // 读取即记录写入基线：后续写入前校验 revision，防止同毫秒写入或时钟精度导致漏判冲突
     if (!ctx.transaction) recordChapterBaseline(ctx.runId, chapter.id, chapter.revision)
@@ -205,6 +234,7 @@ export const chapterReadTool = defineTool({
       display: { kind: 'chapterRef', chapterId: chapter.id, title: chapter.title, wordCount: chapter.wordCount, range, revision: chapter.revision,
         ...(ctx.transaction && Buffer.byteLength(output, 'utf8') > TOOL_OBSERVATION_INLINE_BYTES ? { archiveOnly: true as const } : {}) },
       observedState: { kind: 'chapter', id: chapter.id, revision: chapter.revision },
+      ...(ctx.transaction ? { chapterReadFingerprint: runtimeJsonHash(identity) } : {}),
       observedChapterRange: { targetId: chapter.id, contentHash: createHash('sha256').update(chapter.content).digest('hex'),
         ...range },
     }
@@ -380,7 +410,9 @@ export const planReadTool = defineTool({
       summary: `读取计划《${plan.title}》`,
       display: { kind: 'readSources', items: [{ title: plan.title, preview: clip(plan.content.slice(offset, end), 120),
         target: { kind: 'plan', id: plan.id }, readingRange: inline ? { start: offset, end, contentHash } : null }] },
-      ...(offset === 0 && end === plan.content.length ? { observedState: { kind: 'plan' as const, id: plan.id, hash: planTargetHash(plan) } } : {}),
+      ...(offset === 0 && end === plan.content.length
+        ? { observedState: { kind: 'plan' as const, id: plan.id, hash: planTargetHash(plan) } }
+        : ctx.transaction ? { observedPlanPage: { id: plan.id, hash: planTargetHash(plan), start: offset, end, total: plan.content.length } } : {}),
     }
   },
 })

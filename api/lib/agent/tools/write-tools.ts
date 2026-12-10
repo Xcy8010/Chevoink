@@ -303,11 +303,11 @@ export const planSaveTool = defineTool({
       }
     }
 
-    // 防误清空护栏：模型偶发把占位文本当正文传入（如 "placeholder"），或把长计划覆盖成几句话，
-    // 这里直接拦截不落库，并要求携带完整正文重试，避免既有计划被意外摧毁
     if (appending && existing && (existing.content === args.content || existing.content.endsWith(`\n\n${args.content}`))) return {
-      outcome: 'failed', summary: '相同小节已在计划末尾，未重复追加',
-      output: `planId=${existing.id} 的末尾已有本次完整小节。请plan_read核对后继续下一节，不要重复追加，也不能据此声称整份计划完成。`,
+      summary: '相同小节已在计划末尾，未重复追加',
+      output: `planId=${existing.id} 的末尾已有本次完整小节。继续下一节，不要重复追加，也不能据此声称整份计划完成。`,
+      display: { kind: 'planDiff', artifactId: existing.id, title: existing.title,
+        beforeTitle: existing.title, before: existing.content, after: existing.content },
     }
     if (existing && expectedContentHash && createHash('sha256').update(existing.content).digest('hex') !== expectedContentHash) return {
       outcome: 'failed', summary: '计划版本已变化，未重复写入', output: '先用 plan_read 核对当前正文及contentHash；确认本小节是否已保存，仅追加尚未保存的小节，不原样重试旧版本。',
@@ -317,9 +317,7 @@ export const planSaveTool = defineTool({
     const nextContent = args.content.trim()
     const looksPlaceholder = /^(placeholder|todo|tbd|n\/a|待补充|待填充|待完善|占位|暂无|略)[\s.。…]*$/i.test(nextContent)
     const beforeLength = existing?.content.trim().length ?? 0
-    const shrunkTooMuch =
-      !appending && Boolean(existing) && beforeLength >= 200 && nextContent.length < Math.min(80, Math.ceil(beforeLength * 0.1))
-    if (looksPlaceholder || shrunkTooMuch) {
+    if (looksPlaceholder) {
       return {
         output: existing
           ? `已拦截本次计划更新：传入内容疑似占位或不完整（${nextContent.length} 字，原计划 ${beforeLength} 字），计划《${existing.title}》保持原样未被修改。${appending ? '追加必须传入一个完整小节，不能传占位文本；保留mode=append和expectedContentHash，不重发整份长计划。' : '替换必须传入完整正文；长计划新增内容应使用mode=append逐小节追加。'}请带上planId=${existing.id}重新调用；如确需删除计划请改用plan_delete。`
@@ -330,9 +328,10 @@ export const planSaveTool = defineTool({
     }
 
     const linkedDetail = sequential && existing && planKind(existing.metadata) === 'detail' && planTarget(existing.metadata)
+    const outline = (args.planKind ?? planKind(existing?.metadata)) === 'outline'
     const metadata = await applyPlanMetadataPatch(db, ctx.userId, ctx.novelId, existing, { ...args,
-      ...(linkedDetail && args.target === null ? { target: undefined } : {}),
-      ...(linkedDetail && args.parentPlanId === null ? { parentPlanId: undefined } : {}),
+      ...(outline || linkedDetail && args.target === null ? { target: undefined } : {}),
+      ...(outline || linkedDetail && args.parentPlanId === null ? { parentPlanId: undefined } : {}),
       expectedPlanHash: args.expectedPlanHash ?? (args.planId ? ctx.planSemanticHashes?.get(args.planId) : undefined) }, content)
     metadata.savedAsPlan = true
 

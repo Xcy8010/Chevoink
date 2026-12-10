@@ -7,7 +7,7 @@ export type ContinueModelIntent = { runId: string; model: ContinueAgentLoopRunMo
 
 /** Commands are bound to a view epoch: late responses must never affect another task. */
 export function useRunControls({ runId, resumeableRunId, sessionId, authorId, phase, pendingApproval, pendingQuestion,
-  connect, setActionError, selectedModelRef, refreshPendingQuestion, clearPendingQuestion, refreshHistory, onCreditExhausted }: {
+  connect, setActionError, selectedModelRef, refreshPendingQuestion, clearPendingQuestion, refreshHistory, onCreditExhausted, onResumedAttempt }: {
   runId: string | null
   resumeableRunId: string | null
   sessionId: string | null
@@ -20,6 +20,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
   refreshPendingQuestion?: () => void
   refreshHistory?: () => void
   onCreditExhausted?: () => void
+  onResumedAttempt?: (previousRunId: string, resumedRunId: string, eventStartSeq?: number) => void
   clearPendingQuestion?: (requestId: string) => void
   /** An author-initiated model choice is bound to its original run. */
   selectedModelRef?: MutableRefObject<ContinueModelIntent | null>
@@ -80,6 +81,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
     }, (result) => {
       if (selectedModelRef && intent?.runId === target && selectedModelRef.current === intent) selectedModelRef.current = null
       setContinuingRunId(null)
+      onResumedAttempt?.(target, result.runId, result.eventStartSeq)
       useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
       connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken, result.observerIndependent)
     }, '刚才没有继续成功，请稍后再试。', error => {
@@ -94,7 +96,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
         return true
       }
     })
-  }, [runId, resumeableRunId, sessionId, connect, command, setActionError, selectedModelRef, refreshHistory, onCreditExhausted])
+  }, [runId, resumeableRunId, sessionId, connect, command, setActionError, selectedModelRef, refreshHistory, onCreditExhausted, onResumedAttempt])
 
   const handleResolveApproval = useCallback(async (approved: boolean, alwaysAllow: boolean) => {
     if (!runId || !pendingApproval) return

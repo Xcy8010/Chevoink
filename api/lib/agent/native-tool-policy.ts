@@ -6,6 +6,7 @@ import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { intersectToolAuthority, restrictToolsToTask, snapshotToolAuthority } from './tool-authority.js'
 import { PERSONALIZATION_TOOL_NAMES, PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { env } from '../../config/env.js'
+import { toOpenAIParameters } from './tool-schema.js'
 import { readPersonalizationRules } from './personalization.js'
 import { applyPersonalizationToolRules, hasPersonalizationSessionOverride } from './personalization-tool-policy.js'
 
@@ -77,6 +78,13 @@ export async function readEffectiveNativeTooling(tx: RuntimeTx, lease: RunLeaseT
   const previous = await (await import('./runtime-tool-view.js')).currentNativeToolViews(configuration.tools, task.scope)
   // Existing custom parameter contracts remain significant. Missing tool names
   // may be restored from actual permissions without rewriting old contracts.
-  const definitions = tools.map(tool => previous.find(item => item.function.name === tool.name) ?? toOpenAITools([tool], task.scope)[0])
+  const definitions = tools.map(tool => {
+    const saved = previous.find(item => item.function.name === tool.name)
+    const legacyReader = saved && tool.name === 'execution_context_read' && saved.function.strict !== true
+      && runtimeJson(saved.function.parameters).hash === runtimeJson(toOpenAIParameters(tool.parameters)).hash
+    // Apply only to a new request using the known built-in reader definition.
+    // The original request and any in-flight receipt still own their exact view.
+    return saved && !legacyReader ? saved : toOpenAITools([tool], task.scope)[0]
+  })
   return { tools: definitions, toolAuthority: [...snapshotToolAuthority(tools, configuration.mode)].map(([name, grant]) => ({ name, ...grant })), personalizationEnabled }
 }

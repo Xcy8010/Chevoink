@@ -33,6 +33,7 @@ it('counts failed retries within the task across a remount, caps at five minutes
 
 it.each([
   ['provider_routes_exhausted', '模型供应商过于繁忙，请稍后重试', true],
+  ['model_receipt_pending', '模型连接中断，原请求结果仍需核对。', true],
   ['connection_lost', '失败详情不应成为外部请求。', false],
 ])('opens the existing feedback form with diagnostics for %s', (code, message, retryOffered) => {
   const send = vi.spyOn(feedback, 'submitFeedback')
@@ -57,7 +58,7 @@ it.each([
   expect(field.value).toContain('错误代码：' + code)
   expect(field.value).toContain('运行 ID：synthetic-run')
   expect(field.value).toContain('发生时间：' + at)
-  if (retryOffered) expect(field.value).toContain(message)
+  expect(field.value).toContain(retryOffered ? message : '无法连接，请检查你的互联网。')
   expect(send).not.toHaveBeenCalled()
   view.unmount()
   client.clear()

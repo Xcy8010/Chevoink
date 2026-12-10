@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { readExecutionFrame } from './runtime-state.js'
 import { readGoalExecutionControl } from './goal-execution-control.js'
 import { executionLimitReached } from './execution-control.js'
-import { connectionPauseId, parkDisconnectedGoal } from './goal-connection-pause.js'
+import { connectionPauseBoundary, parkDisconnectedGoal } from './goal-connection-pause.js'
 
 export async function readDurableGoalCompletionReceipt(tx: GoalTx, rootId: string, runId: string) {
   const event = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: rootId, runId, type: 'execution.completion.decided' }, orderBy: { sequence: 'desc' } })
@@ -87,13 +87,13 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   const resume = authorResume?.status === 'verified' && consent && typeof consent === 'object' && !Array.isArray(consent)
     && consent.epoch === String(goal.epoch) && consent.sourceRunId === latest.id
   if (goal.status === 'active' && goal.currentRunId === latest.id && latest.status === 'paused') {
-    const boundary = await connectionPauseId(tx, latest, latest.events)
-    if (boundary && !(resume && consent.afterConnectionPauseId === boundary)) {
+    const boundary = await connectionPauseBoundary(tx, latest, latest.events)
+    if (boundary && !(resume && consent.afterConnectionPauseId === boundary.id)) {
       const execution = await tx.agentGoalExecution.findUnique({ where: { runId: latest.id } })
       const owned = execution ? execution.goalId === goal.id && execution.goalRevision === goal.currentRevision && execution.epoch === goal.epoch
         : !saved.baselineBound && goal.epoch === 1n && latest.id === saved.activationRunId
       // An outstanding grant is only valid for the pause the author actually saw.
-      if (owned || resume) await parkDisconnectedGoal(tx, goal, now)
+      if (owned || resume) await parkDisconnectedGoal(tx, goal, now, boundary.reason)
       return true
     }
   }

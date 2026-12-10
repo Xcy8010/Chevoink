@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { isNativeApp } from '@/lib/native-app'
+import { subscribeNativeAppActivity } from '../platform-capabilities'
 import type { AgentStreamEvent } from '../../../../shared/contracts/index.js'
 import { buildAgentStreamUrl, stopDisconnectedAgentRun } from './agentApi'
 import { AGENT_RECONNECT_INTERVAL_MS, AGENT_RECONNECT_LIMIT } from '../../../../shared/agent-reconnect.js'
@@ -114,6 +116,7 @@ export function useAgentStream(
   const [reconnectStatus, setReconnectStatus] = useState<AgentReconnectStatus>('retrying')
   const stopControl = useRef<AbortController | null>(null)
   const generation = useRef(0)
+  const removeLifecycleListeners = useRef<() => void>()
   const onEventRef = useRef(onEvent)
   onEventRef.current = onEvent
   const onActiveConnectionErrorRef = useRef(onActiveConnectionError)
@@ -191,6 +194,8 @@ export function useAgentStream(
 
   const disconnect = useCallback(() => {
     generation.current++
+    removeLifecycleListeners.current?.()
+    removeLifecycleListeners.current = undefined
     stopControl.current?.abort()
     stopControl.current = null
     // 关连接前先冲刷残留 delta，避免丢尾部文本
@@ -218,8 +223,13 @@ export function useAgentStream(
       const onTransportError = onActiveConnectionErrorRef.current
       let retrying = false
       let attempts = 0
+      const native = isNativeApp()
+      let nativeActive = true
+      const canConnect = () => !native || (nativeActive && !document.hidden && navigator.onLine !== false)
+      let suspended = false
+      let stopping = owner?.pending ?? false
       const stopOriginal = async () => {
-        if (!owner || epoch !== generation.current || stopControl.current) return
+        if (!owner || epoch !== generation.current || stopControl.current || !canConnect()) return
         const current = useAgentStore.getState()
         if (current.runId !== runId || !isRunActive(current.phase)) {
           if (current.runId === runId) connectionObservation(runId, null)
@@ -245,9 +255,10 @@ export function useAgentStream(
         }
         if (epoch !== generation.current) return
         onTransportError?.(runId)
-        if (epoch === generation.current) retryTimer.current = window.setTimeout(() => { retryTimer.current = null; void stopOriginal() }, AGENT_RECONNECT_INTERVAL_MS)
+        if (epoch === generation.current && canConnect()) retryTimer.current = window.setTimeout(() => { retryTimer.current = null; void stopOriginal() }, AGENT_RECONNECT_INTERVAL_MS)
       }
       const exhausted = () => {
+        if (!canConnect()) { suspend(); return }
         clearRetry()
         sourceRef.current?.close()
         sourceRef.current = null
@@ -255,6 +266,7 @@ export function useAgentStream(
         setReconnectAttempt(AGENT_RECONNECT_LIMIT)
         setReconnectStatus(owner ? 'stop_pending' : 'observer')
         if (owner) {
+          stopping = true
           connectionObservation(runId, { ...owner, pending: true })
           void stopOriginal()
         }
@@ -264,6 +276,7 @@ export function useAgentStream(
         if (retryTimer.current !== null) return
         retryTimer.current = window.setTimeout(() => {
           retryTimer.current = null
+          if (!canConnect()) { suspend(); return }
           const current = useAgentStore.getState()
           if (current.runId !== runId || !isRunActive(current.phase)) {
             disconnect()
@@ -336,6 +349,7 @@ export function useAgentStream(
           if (sourceRef.current !== source) return
           source.close()
           sourceRef.current = null
+          if (!canConnect()) { suspend(); return }
           if (!keepsObserving && attempts === AGENT_RECONNECT_LIMIT) { exhausted(); return }
           if (!retrying) clearRetry()
           retrying = true
@@ -345,7 +359,55 @@ export function useAgentStream(
           onTransportError?.(runId)
         }
       }
-      if (owner?.pending) { exhausted(); return }
+      function suspend() {
+        suspended = true
+        clearRetry()
+        flushPending()
+        sourceRef.current?.close()
+        sourceRef.current = null
+        setReconnectingRunId(null)
+        setReconnectAttempt(0)
+      }
+
+      function resumeObservation() {
+        if (epoch !== generation.current) return
+        if (!canConnect()) { suspend(); return }
+        if (!suspended) return
+        suspended = false
+        const current = useAgentStore.getState()
+        if (current.runId !== runId || !isRunActive(current.phase)) { disconnect(); return }
+        onTransportError?.(runId)
+        if (epoch !== generation.current) return
+        // Keep reconciling a stop already submitted before the app went away.
+        if (stopping) { exhausted(); return }
+        attempts = 0
+        retrying = false
+        setReconnectStatus('retrying')
+        open(Math.max(sinceSeq, current.lastSeq))
+        scheduleRetry()
+      }
+
+      if (native) {
+        const unsubscribeNative = subscribeNativeAppActivity(active => {
+          nativeActive = active
+          resumeObservation()
+        })
+        document.addEventListener('visibilitychange', resumeObservation)
+        window.addEventListener('pagehide', suspend)
+        window.addEventListener('pageshow', resumeObservation)
+        window.addEventListener('offline', resumeObservation)
+        window.addEventListener('online', resumeObservation)
+        removeLifecycleListeners.current = () => {
+          unsubscribeNative()
+          document.removeEventListener('visibilitychange', resumeObservation)
+          window.removeEventListener('pagehide', suspend)
+          window.removeEventListener('pageshow', resumeObservation)
+          window.removeEventListener('offline', resumeObservation)
+          window.removeEventListener('online', resumeObservation)
+        }
+      }
+      if (!canConnect()) { suspend(); return }
+      if (stopping) { exhausted(); return }
       open(sinceSeq)
       scheduleRetry()
     },

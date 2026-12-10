@@ -532,7 +532,7 @@ export type AgentStreamEventBody =
     }
   | { type: 'permission.resolved'; callId: string; approved: boolean; approvalId?: string }
   | { type: 'step.finish'; turn: number; usage: AgentTokenUsage }
-  | { type: 'run.paused'; reason: 'user_stop' | 'approval_timeout' | 'model_stalled' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' | 'provider_routes_exhausted' }
+  | { type: 'run.paused'; reason: 'user_stop' | 'approval_timeout' | 'model_stalled' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' | 'provider_routes_exhausted' | 'model_receipt_pending' }
   | { type: 'run.question_wait'; waiting: boolean }
   | {
       type: 'run.finished'

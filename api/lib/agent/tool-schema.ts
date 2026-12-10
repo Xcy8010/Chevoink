@@ -92,6 +92,20 @@ function singleQuestionPresentation(tool: Pick<AgentTool, 'name' | 'description'
 }
 
 function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, parameters: Record<string, unknown>, scope?: TaskSpec['scope'], questionLimit = QUESTION_OPTION_LIMIT): { description: string; parameters: Record<string, unknown> } {
+  if (tool.name === 'execution_context_read') {
+    // Zod refinements do not reach model-facing JSON Schema. Publish the
+    // required keys for each mode while preserving the executable contract.
+    const variants = Array.isArray(parameters.anyOf) ? parameters.anyOf as Record<string, unknown>[] : [parameters]
+    const anyOf = variants.flatMap(variant => {
+      const fields = variant.properties as Record<string, unknown> | undefined
+      if (!fields || !('messageIndex' in fields) || !('operationId' in fields)) return [variant]
+      return [['revision', 'hash', 'messageIndex'], ['operationId', 'resultHash']].map(required => ({
+        type: 'object', additionalProperties: false, required,
+        properties: Object.fromEntries([...required, 'offset', 'limit'].map(field => [field, fields[field]])),
+      }))
+    })
+    return { description: tool.description, parameters: { type: 'object', anyOf } }
+  }
   if (tool.name === 'novel_import' && tool.parameters === novelImportArguments) {
     return { description: tool.description, parameters: structuredClone(importModelParameters) }
   }

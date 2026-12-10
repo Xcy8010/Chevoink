@@ -30,6 +30,25 @@ export function getPlatformCapabilities(): PlatformCapabilities {
   }
 }
 
+export function subscribeNativeAppActivity(onActivity: (active: boolean) => void): () => void {
+  let disposed = false
+  let listener: NativeListener | undefined
+  const plugin = appPlugin()
+  async function register() {
+    try {
+      listener = await plugin?.addListener?.('appStateChange', state => {
+        if (!disposed && typeof state.isActive === 'boolean') onActivity(state.isActive)
+      })
+      if (disposed) await listener?.remove?.()
+    } catch { /* WebView visibility remains available without the native bridge. */ }
+  }
+  void register()
+  return () => {
+    disposed = true
+    if (listener) void listener.remove?.()
+  }
+}
+
 export function subscribePlatformLifecycle(handlers: { onBack: () => void; onResume: () => void }): () => void {
   const app = appPlugin()
   const listeners: NativeListener[] = []

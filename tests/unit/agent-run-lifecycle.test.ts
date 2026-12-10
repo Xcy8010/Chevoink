@@ -3787,6 +3787,17 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(next).toContain('expectedContentHash')
     expect(events().filter(event => event.type === 'tool.result')).toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'partial-plan', ok: false })]))
   })
+  it('recovers a truncated range proposal with field-specific guidance and never executes the partial input', async () => {
+    const edit = vi.fn(async () => ({ output: '已保存片段' }))
+    mocks.tools = [tool('chapter_edit_range', edit, false)]
+    queue(response('', [{ ...call('partial-range', 'chapter_edit_range', '{"oldText":"旧段","newText":"截断'), incomplete: true }]),
+      response('', [call('full-range', 'chapter_edit_range', '{"oldText":"旧段","newText":"完整新版"}')]), response('已修订。'))
+    await run('只把旧段修改为完整新版。')
+    expect(edit).toHaveBeenCalledOnce()
+    expect(JSON.stringify(mocks.chat.mock.calls[1][0].messages)).toContain('使用最短且唯一的连续原文作为 oldText')
+    expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.result', callId: 'partial-range', ok: false,
+      failureCode: 'TOOL_ARGUMENTS_INCOMPLETE' }))
+  })
   it.each(['plan_save', 'chapter_write', 'chapter_append'])('shrinks repeated %s cutoffs, preserves old content and pauses before another model request', async name => {
     let manuscript = '已保存的完整原稿。'
     const write = tool(name, async () => { manuscript = '不应写入的残文'; return { output: '写入' } }, false)

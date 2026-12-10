@@ -78,6 +78,8 @@ export const taskScopeSchema = z.object({
   }).strict().optional(),
   /** Fresh device tasks can request tool definitions without changing the full catalog. */
   deviceToolWindowProtocol: z.literal(1).optional(),
+  /** Fresh cloud tasks can discover deferred native tool definitions. */
+  cloudToolWindowProtocol: z.literal(1).optional(),
   /** Server-frozen tool relevance; absent historical tasks retain their catalog. */
   capabilityCatalog: z.object({ version: z.literal(1), requestHash: z.string().regex(/^[a-f0-9]{64}$/),
     kind: z.enum(['full', 'writing', 'research', 'conversation']),

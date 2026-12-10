@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
-import { chooseDeviceToolWindow, describeDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../shared/contracts/agent-device-tool-window.js'
+import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../shared/contracts/agent-device-tool-window.js'
 import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import type { OpenAIToolDefinition } from '../ai-service.js'
 import { estimateToolDefinitionTokens } from './context-budget.js'
@@ -14,29 +14,32 @@ import { currentNativeToolViews } from './runtime-tool-view.js'
 const namedToolLimit = 2400
 type RuntimeExecution = Awaited<ReturnType<typeof readExecutionStateInTransaction>>
 type ProjectedToolAuth = { name: string; permission: string; alwaysConfirm: boolean }
+type RequestedTools = { current: string[]; recent: string[] }
 const selectionInput = z.object({ input: z.object({ normalization: z.object({ sourceRevision: z.number().int().nonnegative() }) }) })
 const previousSelectionInput = z.object({ input: z.object({ callId: z.string(), normalization: z.object({ sourceRevision: z.number().int().nonnegative(), sourceSnapshotHash: z.string() }) }) })
 const selectionOutput = z.object({ toolResult: z.object({ deviceRequestedTools: z.array(z.string().min(1)) }) })
 
 export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority: readonly ProjectedToolAuth[],
-  task: TaskSpec, requested: string[] = []): DeviceToolWindowWork | null {
-  if (!task.scope.deviceToolWindowProtocol || !authority.some(grant => grant.name === 'execution_context_read'
+  task: TaskSpec, requested?: RequestedTools): DeviceToolWindowWork | null {
+  if (!(task.scope.deviceToolWindowProtocol || task.scope.cloudToolWindowProtocol) || !authority.some(grant => grant.name === 'execution_context_read'
     && grant.permission === 'allow' && !grant.alwaysConfirm) || !tools.some(tool => tool.function.name === 'execution_context_read')) return null
   if (estimateToolDefinitionTokens([...tools]) <= namedToolLimit) return null
   const definitions = tools.map(tool => ({ name: tool.function.name, estimatedTokens: estimateToolDefinitionTokens([tool]) }))
   const sizes = new Map(definitions.map(tool => [tool.name, tool.estimatedTokens]))
   const readerSize = sizes.get('execution_context_read') ?? 0
-  let used = readerSize
-  const remembered = !agentReviewReadbackEnabled(task.scope) ? requested : requested.filter(name => {
+  const primary = task.intent === 'plan' ? ['plan_read', 'plan_save'] : []
+  const current = new Set([...(requested?.current ?? []), ...primary].filter(name => sizes.has(name)))
+  let used = readerSize + [...current].reduce((sum, name) => sum + (sizes.get(name) ?? 0), 0)
+  const recent = requested?.recent.filter(name => {
     const size = sizes.get(name)
-    if (!size || (used + size > namedToolLimit && used !== readerSize)) return false
+    if (!size || current.has(name) || (used + size > namedToolLimit && used !== readerSize)) return false
     used += size
     return true
-  })
+  }) ?? []
   const focus = task.intent === 'write' || task.intent === 'revise' ? 'manuscript'
     : task.intent === 'research_analysis' ? 'research' : 'general'
   return {
-    viewHash: runtimeJsonHash(tools), focus, requested: remembered, tokenAllowance: namedToolLimit,
+    viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance: namedToolLimit,
     tools: definitions,
   }
 }
@@ -77,8 +80,9 @@ async function readPreviousRequestedDeviceTools(tx: RuntimeTx, taskRootId: strin
   return [...new Set(names)]
 }
 
-export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope']) {
-  if (!agentReviewReadbackEnabled(scope)) return readPreviousRequestedDeviceTools(tx, taskRootId, frame)
+export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope']): Promise<RequestedTools> {
+  const current = await readPreviousRequestedDeviceTools(tx, taskRootId, frame)
+  if (!scope.cloudToolWindowProtocol && !agentReviewReadbackEnabled(scope)) return { current, recent: [] }
   // A verified catalog request stays useful after the next model turn. The
   // current grant still decides what can appear and what can execute.
   const receipts = await tx.agentOperation.findMany({
@@ -96,7 +100,7 @@ export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string
     }
     for (const name of output.data.toolResult.deviceRequestedTools) names.add(name)
   }
-  return [...names]
+  return { current, recent: [...names] }
 }
 
 /** No messages, definitions, credentials or model inputs cross the device
@@ -118,12 +122,15 @@ export function readDeviceModelToolWork(lease: RunLeaseToken, cursor: { revision
 
 export function applyDeviceModelToolWindow(tools: OpenAIToolDefinition[], selection: DeviceToolWindow | undefined,
   work: DeviceToolWindowWork | null) {
-  if (!work || !selection) return { tools, note: undefined }
+  if (!work) return { tools, note: undefined }
   const expected = chooseDeviceToolWindow(work)
-  if (work.viewHash !== selection.viewHash || expected.names.join('\n') !== selection.names.join('\n')) {
+  if (selection && (work.viewHash !== selection.viewHash || expected.names.join('\n') !== selection.names.join('\n'))) {
     return runtimeError('RUNTIME_STATE_CONFLICT', '设备选择与原工具权限或执行位置不一致。')
   }
   const names = new Set(expected.names)
   return { tools: tools.filter(tool => names.has(tool.function.name)),
-    note: describeDeviceToolWindow(work.tools.map(tool => tool.name), selection.names) }
+    note: expected.names.length < work.tools.length ? [
+      '工具目录。已提供定义的可直接调用，其余用 execution_context_read 的 toolNames 加载。',
+      work.tools.map(tool => tool.name).join('、'),
+    ].join('\n') : undefined }
 }

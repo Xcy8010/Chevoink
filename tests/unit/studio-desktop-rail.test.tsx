@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ToastProvider } from '../../src/components/ui/Toast'
+import * as feedback from '../../src/features/feedback/api'
+import * as feedbackMedia from '../../src/features/feedback/feedback-media'
 import type { ComponentProps } from 'react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -308,4 +312,41 @@ it.each([
   await userEvent.setup().click(usage)
   const meter = within(screen.getByRole('region', { name: '额度概览' }))
   expect(Boolean(meter.queryByRole('button', { name: '使用重置卡' }))).toBe(visible)
+})
+
+it.each([
+  ['提交建议', /建议内容/],
+  ['问题反馈', /问题描述/],
+])('opens %s from the profile help menu and retains the screenshot after closing the menu', async (action, fieldLabel) => {
+  const dataUrl = 'data:image/png;base64,c2NyZWVuc2hvdA=='
+  const capture = vi.spyOn(feedbackMedia, 'captureViewportScreenshot').mockResolvedValue(dataUrl)
+  const submit = vi.spyOn(feedback, 'submitFeedback')
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const view = render(<QueryClientProvider client={client}><ToastProvider><MemoryRouter initialEntries={['/studio/example']}>
+    <StudioDesktopRail onOpenSettings={vi.fn()} onInvite={vi.fn()} /><CurrentPath />
+  </MemoryRouter></ToastProvider></QueryClientProvider>)
+  try {
+    const profile = screen.getByRole('button', { name: /^个人菜单/ })
+    fireEvent.click(profile)
+    fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+    const item = screen.getByRole('button', { name: action })
+    expect(item.getAttribute('aria-haspopup')).toBe('dialog')
+    fireEvent.click(item)
+    expect(profile.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('region', { name: '个人菜单' })).toBeNull()
+    expect(screen.getByRole('heading', { name: action })).toBeTruthy()
+    expect(screen.getByRole('textbox', { name: fieldLabel })).toHaveProperty('value', '')
+    expect((await screen.findByRole('img', { name: '反馈附图' })).getAttribute('src')).toBe(dataUrl)
+    expect(capture).toHaveBeenCalledOnce()
+    expect(submit).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('当前页面').textContent).toBe('/studio/example')
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('heading', { name: action })).toBeNull()
+    expect(document.activeElement).toBe(profile)
+  } finally {
+    view.unmount()
+    client.clear()
+    capture.mockRestore()
+    submit.mockRestore()
+  }
 })

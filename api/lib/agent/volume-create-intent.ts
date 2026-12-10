@@ -69,7 +69,11 @@ export async function readConfirmedVolumeTarget(db: Prisma.TransactionClient, ct
   if (!message || runtimeJson(message.parts).hash !== intent.sourceHash || !offered
     || intent.targets.some(target => !offered.some(item => item.orderIndex === target.orderIndex && item.title === target.title))) return fail()
   const target = intent.targets.find(item => item.title === volumeIntentTitle(args.title))
-  if (!target) return fail()
+  if (!target) {
+    const confirmed = intent.targets.map(item => `第 ${item.orderIndex} 卷《${item.title}》`).join('、')
+    throw new DataAccessError(409, 'AUTHOR_CHAPTER_SCOPE',
+      `此卷名不在作者已确认的待建空卷中（${confirmed}）。核对实际卷列表后，用下一个待建卷的完整标题重试，不迁移已有章节。`)
+  }
   const volumes = await db.volume.findMany({ where: { novelId: ctx.novelId, ...activeVolumeWhere }, orderBy: { orderIndex: 'asc' } })
   const current = volumes.find(item => item.orderIndex === target.orderIndex)
   if (current) { if (volumeIntentTitle(current.title) !== target.title) return fail(); return { current } }

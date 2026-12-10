@@ -41,12 +41,16 @@ export async function hasReadFullToolOutput(tx: RuntimeTx, rootId: string, revis
     if (reads.length < 100) break
     cursor = reads.at(-1)!.id
   }
+  return coversObservation(intervals, source.output.length)
+}
+
+function coversObservation(intervals: Array<[number, number]>, total: number) {
   let covered = 0
   for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
     if (start > covered) return false
     covered = Math.max(covered, end)
   }
-  return intervals.length > 0 && covered === source.output.length
+  return intervals.length > 0 && covered === total
 }
 
 const inputSchema = z.object({ input: z.object({ callId: z.string(), normalization: z.object({ sourceRevision: z.number().int().nonnegative() }) }) })
@@ -54,6 +58,8 @@ const resultSchema = z.object({ toolResult: z.object({ output: z.string(),
   observedMemories: z.array(z.object({ kind: z.literal('memory'), id: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) })).optional(),
   observedStructure: z.object({ kind: z.literal('structure'), id: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
   chapterCreateReuse: z.object({ chapterId: z.string() }).passthrough().optional(),
+  observedPlanPage: z.object({ id: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/),
+    start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), total: z.number().int().positive() }).optional(),
   observedState: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('chapter'), id: z.string(), revision: z.number().int().positive() }),
     z.object({ kind: z.literal('plan'), id: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
@@ -78,6 +84,7 @@ const resultSchema = z.object({ toolResult: z.object({ output: z.string(),
 export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revision: number, target:
   { kind: 'chapter'; id?: string; creationOnly?: boolean } | { kind: 'plan' | 'structure' | 'memory' | 'novel' | 'charter' | 'changeset'; id: string }) {
   let afterId: string | undefined
+  const planVersions = new Map<string, { revision: number; total: number; intervals: Array<[number, number]> }>()
   let best: { revision: number; baseline: NonNullable<z.infer<typeof resultSchema>['toolResult']['observedState'] | z.infer<typeof resultSchema>['toolResult']['observedStructure']> | { kind: 'memory'; id: string; hash: string } } | undefined
   for (;;) {
     const operations = await tx.agentOperation.findMany({ where: { taskRootId: rootId, kind: 'tool', status: 'succeeded',
@@ -91,7 +98,7 @@ export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revisi
       const parsed = inputSchema.safeParse(operation.inputSnapshot)
       if (!parsed.success) continue // Legacy/non-cursor operations are not a saved baseline.
       const sourceRevision = parsed.data.input.normalization.sourceRevision
-      if (sourceRevision + 2 > revision || (best && sourceRevision <= best.revision)) continue
+      if (sourceRevision + 2 > revision || (target.kind !== 'plan' && best && sourceRevision <= best.revision)) continue
       const receipt = operation.effectReceipt
       if (!receipt || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash || runtimeJson(receipt.result).hash !== receipt.resultHash) runtimeError('RUNTIME_RECEIPT_INVALID', '写入基线回执损坏。')
       const result = resultSchema.safeParse(receipt.result)
@@ -99,7 +106,9 @@ export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revisi
       const value = result.data!.toolResult
       if (target.kind === 'chapter' && target.creationOnly && value.chapterCreateReuse) continue
       const baseline = target.kind === 'memory' ? value.observedMemories?.find(item => item.id === target.id) : target.kind === 'structure' ? value.observedStructure : value.observedState ?? (value.display?.kind === 'chapterDiff' ? { kind: 'chapter' as const, id: value.display.chapterId, revision: value.display.revision } : undefined)
-      if (!baseline || baseline.kind !== target.kind || target.id !== undefined && baseline.id !== target.id) continue
+      const page = target.kind === 'plan' && operation.action === 'plan_read' && value.observedPlanPage?.id === target.id
+        ? value.observedPlanPage : undefined
+      if ((!baseline || baseline.kind !== target.kind || target.id !== undefined && baseline.id !== target.id) && !page) continue
       const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `effect:${operation.id}` } })
       if (!event || event.taskRootId !== rootId || event.operationId !== operation.id || event.type !== 'effect.committed'
         || runtimeJson(event.payload).hash !== runtimeJson({ operationId: operation.id, resultHash: receipt.resultHash }).hash) runtimeError('RUNTIME_RECEIPT_INVALID', '写入基线缺少对应持久事件。')
@@ -111,10 +120,26 @@ export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revisi
           { operationId: operation.id, resultHash: receipt.resultHash })) runtimeError('RUNTIME_RECEIPT_INVALID', '读取观察尚未进入原执行上下文。')
       if (observation.content !== formatDurableToolObservation(operation.action, value.output)
         && !await hasReadFullToolOutput(tx, rootId, revision, { operationId: operation.id, resultHash: receipt.resultHash, output: value.output })) continue
-      best = { revision: sourceRevision, baseline }
+      if (page) {
+        const version = planVersions.get(page.hash) ?? { revision: sourceRevision, total: page.total, intervals: [] }
+        if (version.total === page.total && page.start < page.end && page.end <= page.total) {
+          version.revision = Math.max(version.revision, sourceRevision)
+          version.intervals.push([page.start, page.end])
+          planVersions.set(page.hash, version)
+        }
+      } else if (baseline && (!best || sourceRevision > best.revision)) {
+        best = { revision: sourceRevision, baseline }
+      }
     }
     if (operations.length < 100) break
     afterId = operations.at(-1)!.id
+  }
+  if (target.kind === 'plan') {
+    for (const [hash, version] of planVersions) {
+      if ((!best || version.revision > best.revision) && coversObservation(version.intervals, version.total)) {
+        best = { revision: version.revision, baseline: { kind: 'plan', id: target.id, hash } }
+      }
+    }
   }
   return best?.baseline ?? null
 }

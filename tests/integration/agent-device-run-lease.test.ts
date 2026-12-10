@@ -370,7 +370,7 @@ describe.runIf(available)('device execution leases (real isolated PG)', () => {
       expect(await prisma.agentProviderAttempt.findMany({ where: { operationId: attempt.operationId } })).toEqual([attempt])
       expect(admit).toHaveBeenCalledTimes(1)
       expect(await prisma.agentRunEvent.findMany({ where: { runId: f.runId, type: 'run.paused' } })).toEqual([
-        expect.objectContaining({ payload: expect.objectContaining({ reason: 'connection_lost' }) }),
+        expect.objectContaining({ payload: expect.objectContaining({ reason: 'model_receipt_pending' }) }),
       ])
     })
   })

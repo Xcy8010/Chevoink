@@ -69,6 +69,16 @@ it('the real tool adds the three named empty volumes in order and repeated reque
   expect(mocks.structure).not.toHaveBeenCalled()
   expect(mocks.fence).toHaveBeenCalledTimes(4)
 })
+it('returns the confirmed title after an incorrect title, then accepts a corrected call once', async () => {
+  await admitted()
+  await expect(volumeCreateTool.execute(ctx, { title: '无关新卷' })).rejects.toMatchObject({
+    code: 'AUTHOR_CHAPTER_SCOPE', message: expect.stringContaining('第 2 卷《渡桥》'),
+  })
+  expect(mocks.create).not.toHaveBeenCalled()
+  await expect(volumeCreateTool.execute(ctx, { title: '渡桥' })).resolves.toMatchObject({ observedState: { id: 'v2' } })
+  expect(mocks.create).toHaveBeenCalledOnce()
+})
+
 it('routes an explicit ordinary volume creation through the ordinary tool despite incidental tail fields', async () => {
   const prompt = '给当前作品新增一卷，命名为渡河。'
   const spec = buildTaskSpec({ ...subject, prompt, mode: 'build', authorWritingProtocol: 2, volumeCreationProtocol: 1 })

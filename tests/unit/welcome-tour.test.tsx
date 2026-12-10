@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import type { PropsWithChildren } from 'react'
+import WelcomePage from '../../src/features/account/WelcomePage'
 import WelcomeStories from '../../src/features/account/WelcomeStories'
 import { fetchPublicCreditPolicy } from '../../src/features/account/credits-api'
 
 vi.mock('../../src/features/account/credits-api', () => ({ fetchPublicCreditPolicy: vi.fn() }))
+vi.mock('../../src/features/account/AccountLayout', () => ({ default: ({ children }: PropsWithChildren) => <main>{children}</main> }))
 
 function openTour(agent: string) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
@@ -38,4 +41,19 @@ it('keeps plan details accessible when the public price cannot be loaded', async
   expect(screen.queryByText('¥0')).toBeNull()
   expect(screen.getByRole('link', { name: '获取 Pro' }).getAttribute('href')).toBe('/plan?select=pro69')
   expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
+})
+
+it('opens Studio in the current page when the primary welcome action is clicked', () => {
+  const client = new QueryClient()
+  render(<MemoryRouter initialEntries={['/welcome']}><QueryClientProvider client={client}>
+    <Routes>
+      <Route path="/welcome" element={<WelcomePage />} />
+      <Route path="/studio" element={<h1>创作区</h1>} />
+    </Routes>
+  </QueryClientProvider></MemoryRouter>)
+  const action = screen.getByRole('link', { name: '立即体验' })
+  expect(action.getAttribute('href')).toBe('/studio')
+  expect(action.getAttribute('target')).toBeNull()
+  fireEvent.click(action)
+  expect(screen.getByRole('heading', { name: '创作区' })).toBeTruthy()
 })

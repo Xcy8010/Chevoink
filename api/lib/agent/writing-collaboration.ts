@@ -7,6 +7,7 @@ import { activeChapterScope } from '../data/internal.js'
 import { originalTaskRunIds } from './original-request.js'
 import { readEffectiveWritingRequest } from './writing-scope.js'
 import { qualityReportCheckedCurrentContent } from './quality-report-contract.js'
+import type { ChatMessage } from '../ai-service.js'
 
 const SEQUENTIAL_WRITING_GUIDANCE = '创作协作：连写多章默认逐章建写：chapter_create 按目标位置建空章，chapter_write 用返回的 chapterId 写完本章，再建下一章。已有章按真实 ID 复用，回读前章只作参考。保留逐章保存回执。清单按实际交付安排；共用检查集中记录，保存和检查各按自己的回执更新，例行可选检查不自动形成待办。'
 const PREVIOUS_WRITING_GUIDANCE = '创作协作：完整理解原作者目标；多章按原目标保存并保留逐章交付回执。待办记录作者要求的产物和检查，例行的可选检查不自动形成待办。需要新章时先用 chapter_create 建立仅标题的空章，再把真实 chapterId 交给 chapter_write；已有章节、准备和正文复用，不重复创建或覆盖已完成稿。'
@@ -27,13 +28,37 @@ export function writingCollaborationGuidance(reviewWorkflow: boolean, sequential
     : LEGACY_WRITING_COLLABORATION_GUIDANCE
 }
 
+const outlineDraftGuidance = '新大纲已有目标和素材时可直接写。把作者要求的篇幅分给各幕；三幕大纲约200字时，每幕可写约70字。用几句连续动作交代谁为了什么目标做了什么，证据指向谁，误判造成什么，后来怎样证实并收回开头线索。让动机、证据、转折和结局落到具体人和事件。篇幅不足时补情节，稿内不写字数说明。'
+const chapterDraftGuidance = '写入前用原请求核对成稿的必要情节、篇幅和章末动作。作者要求角色做完的事，在正文写清行动完成及结果。想做、准备做或刚开始做只写到开头。把篇幅用在具体行动和后果上。'
+
+export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined): ChatMessage[] {
+  if (!intent) return messages
+  const firstConversation = messages.findIndex(message => message.role !== 'system')
+  const position = firstConversation < 0 ? messages.length : firstConversation
+  const guidance: ChatMessage = { role: 'system', content: intent === 'outline' ? outlineDraftGuidance : chapterDraftGuidance }
+  return [...messages.slice(0, position), guidance, ...messages.slice(position)]
+}
+
 export const COLLABORATION_MARKER = '[系统/章节协作事实]'
+
+/** Keep live facts next to the observed result, without giving them the
+ * author role or replacing the already recorded tool output. */
+export function projectModelCollaborationFacts(messages: ChatMessage[]): ChatMessage[] {
+  const fact = messages.find((message): message is Extract<ChatMessage, { role: 'system' }> => message.role === 'system' && message.content.startsWith(COLLABORATION_MARKER))
+  const latest = messages.at(-1)
+  if (!fact || latest?.role !== 'tool') return messages
+  const goalStart = COLLABORATION_MARKER + '\n原目标：'
+  const original = messages.find(message => message.role === 'user' && typeof message.content === 'string'
+    && message.content && fact.content.startsWith(goalStart + message.content + '\n'))
+  const facts = original ? COLLABORATION_MARKER + fact.content.slice((goalStart + original.content).length) : fact.content
+  return [...messages.slice(0, -1).filter(message => message !== fact), { ...latest, content: latest.content + '\n\n' + facts }]
+}
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const hash = (content: string) => createHash('sha256').update(content).digest('hex')
 
 /** Task-owned observations only. This does not schedule checks, certify goals,
  * create semantic progress, or decide whether any tool is permitted. */
-export async function readWritingCollaborationDigest(db: Prisma.TransactionClient, subject: { userId: string; novelId: string; runId: string }) {
+export async function readWritingCollaborationDigest(db: Prisma.TransactionClient, subject: { userId: string; novelId: string; runId: string }, compact = false) {
   const original = await readEffectiveWritingRequest(db, subject)
   const reviewWorkflow = chapterReviewWorkflowEnabled(original.spec)
   const guidance = writingCollaborationGuidance(reviewWorkflow, sequentialWritingEnabled(original.spec))
@@ -133,6 +158,8 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
       ...(reviewWorkflow && revised.get(chapter.id) === chapter.revision && read?.revision !== chapter.revision
         ? { readback: '本次修改已保存，尚未回读这个版本的改动处' } : {}) })
   }
+  if (compact) return [COLLABORATION_MARKER, "原目标：" + original.prompt, "当前章节：" + JSON.stringify(facts),
+    "复用已有回执，继续原请求尚缺的内容。检查按实际需要，按当前补记规则和真实保存结果交付。"].join('\n')
   return reviewWorkflow ? `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。结尾交代已保存成果与关键改动，只补充作者要求但未完成的具体检查，或确实影响交付、需要作者判断的问题。可选检查和旧版报告状态留在工具详情。`
     : `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。说明作者要求但尚未完成的检查。`
 }

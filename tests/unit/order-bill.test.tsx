@@ -44,13 +44,16 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-it('displays a local QR from the native order response and no success on prepay', async () => {
+it.each(['ChevoinkApp/1.0.18', 'ChevoinkDesktop/1.0.0'])('displays a QR in the signed-in client (%s)', async userAgent => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
   request.mockImplementation(async (path:string) => path.endsWith('/pay')
     ? {...state,payment:{kind:'native',codeUrl:'weixin://wxpay/bizpayurl?pr=test'}} : state)
   show()
   fireEvent.click(await screen.findByRole('button',{name:'立即付款'}))
   await screen.findByText('请用手机微信扫一扫')
   expect(screen.getByText('b***@example.test')).toBeTruthy()
+  expect(open).not.toHaveBeenCalled()
   expect(screen.getByTitle('微信支付二维码').closest('svg')?.querySelector('path')).toBeTruthy()
   expect(screen.queryByText('支付成功')).toBeNull()
 })

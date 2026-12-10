@@ -56,7 +56,7 @@ it('presents the public policy and login action to a guest without fetching a pr
     expect(screen.queryByRole('dialog')).toBeNull()
   } finally { restore() }
   expect(screen.getByText('计费规则',{selector:'.commerce a'}).getAttribute('target')).toBe('_blank')
-  expect(screen.getByText(/5 倍 Free/)).toBeTruthy()
+  expect(screen.getByText(/10 倍 Free/)).toBeTruthy()
   expect(screen.getByRole('link', { name:'登录后反馈' }).getAttribute('href')).toBe('/login?redirect=%2Faccount%2Fprofile')
   const footer = within(screen.getByRole('contentinfo'))
   const policies = within(footer.getByRole('navigation', { name: '条款与政策' }))

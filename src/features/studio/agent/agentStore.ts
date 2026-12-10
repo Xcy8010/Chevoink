@@ -295,6 +295,7 @@ type AgentStoreState = {
   motionAfterSeq: number | null
   trackLocalRequestTiming: boolean
   resumeAwaitingOutput: boolean
+  inPlaceResumeRunId?: string
   liveToolCallIds: ReadonlySet<string>
   liveToolReceiptIds: ReadonlySet<string>
   finishTextReveal: (messageId: string, text: string) => void
@@ -841,6 +842,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       motionAfterSeq: 0,
       trackLocalRequestTiming: true,
       resumeAwaitingOutput: false,
+      inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       // 开新 run 后旧的「可续跑」派生状态失效，避免按钮误留
@@ -887,6 +889,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       motionAfterSeq: typeof motionBoundary === 'number' ? motionBoundary : motionBoundary?.historyThrough ?? null,
       trackLocalRequestTiming: typeof motionBoundary === 'number',
       resumeAwaitingOutput: typeof motionBoundary === 'number' || motionBoundary?.explicitResume === true,
+      inPlaceResumeRunId: typeof motionBoundary === 'number' && (state.runId === runId || state.resumeableRunId === runId) ? runId : undefined,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       runId,
@@ -948,6 +951,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
       resumeAwaitingOutput: false,
+      inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       messages: restored,
@@ -1068,6 +1072,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
       resumeAwaitingOutput: false,
+      inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),
       liveToolReceiptIds: new Set<string>(),
       // 切换会话视为“离开旧对话”：清空消息，由渲染层按「未水合」展示图标流光；
@@ -1130,6 +1135,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         if (terminal && (observedAt !== null && observedAt < terminal.at
           || isRemoteActive && terminal.runId === entry.runId && (observedAt ?? -Infinity) <= terminal.at)) continue
         if (isActiveSession && isRunActive(state.phase) && state.runId && state.runId !== entry.runId) continue
+        // The current stream/history verifies the new journal boundary. A coarse
+        // sidebar status alone can repeat the earlier terminal state of this ID.
+        if (isActiveSession && isRunActive(state.phase) && !isRemoteActive && state.inPlaceResumeRunId === entry.runId) continue
         // A slow poll can return the previous pause after another device has
         // resumed this same run. Compare server timestamps, never handset time.
         const stoppedAt = timestamp(entry.finishedAt)
@@ -1800,7 +1808,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted')
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted' || event.reason === 'model_receipt_pending')
               ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},
