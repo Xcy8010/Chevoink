@@ -82,7 +82,7 @@ it('never upgrades a new missing-kind call to legacy when interrupted after PREP
   expect(result.output).toContain('planKind=outline')
   expect(write).toHaveBeenCalledExactlyOnceWith(mocks.tx, undefined, undefined, undefined)
   expect(mocks.tx.agentArtifact.findFirst).not.toHaveBeenCalled()
-  expect(mocks.failure).toHaveBeenCalledWith(lease, expect.objectContaining({ code: 'PLAN_WRITE_REJECTED' }))
+  expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(lease, expect.objectContaining({ code: 'PLAN_KIND_REQUIRED', inputHash: 'original-input', operationId: 'new-op' }))
 })
 
 it('passes the full verified durable plan version to typed append without changing the admitted model arguments', async () => {

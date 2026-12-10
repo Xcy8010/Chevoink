@@ -43,7 +43,8 @@ it('keeps plan details accessible when the public price cannot be loaded', async
   expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
 })
 
-it('opens Studio in the current page when the primary welcome action is clicked', () => {
+it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['ChevoinkApp/1.0.18', null]] as const)('opens Studio from the primary Welcome action on %s', (userAgent, target) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
   const client = new QueryClient()
   render(<MemoryRouter initialEntries={['/welcome']}><QueryClientProvider client={client}>
     <Routes>
@@ -53,7 +54,11 @@ it('opens Studio in the current page when the primary welcome action is clicked'
   </QueryClientProvider></MemoryRouter>)
   const action = screen.getByRole('link', { name: '立即体验' })
   expect(action.getAttribute('href')).toBe('/studio')
-  expect(action.getAttribute('target')).toBeNull()
-  fireEvent.click(action)
-  expect(screen.getByRole('heading', { name: '创作区' })).toBeTruthy()
+  expect(action.getAttribute('target')).toBe(target)
+  if (target) {
+    expect(action.getAttribute('rel')).toBe('noopener noreferrer')
+  } else {
+    fireEvent.click(action)
+    expect(screen.getByRole('heading', { name: '创作区' })).toBeTruthy()
+  }
 })
