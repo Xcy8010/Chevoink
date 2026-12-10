@@ -21,6 +21,10 @@ export function mainlandPhone(value: string): string {
   return /^1\d{10}$/.test(phone) ? '+86' + phone : ''
 }
 
+export function isAuthPolicyLocation(location: { pathname: string; state?: { fromAuthPolicy?: boolean } | null }) {
+  return /^\/legal\/?$/i.test(location.pathname) && location.state?.fromAuthPolicy === true
+}
+
 export function authRedirectPath(value: string | null): string {
   if (!value?.startsWith('/') || value.startsWith('//')) return '/me'
   const base = 'https://chevoink.invalid'

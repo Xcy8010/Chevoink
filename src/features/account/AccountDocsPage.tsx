@@ -2,7 +2,7 @@ import WebPageLink from './WebPageLink'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 
@@ -12,6 +12,36 @@ import './account-docs.css'
 import { cn } from '@/lib/utils'
 import AccountLayout from './AccountLayout'
 import { getAccountDocs, DOC_GROUPS, type DocEntry } from './docs-content'
+import { requestJson } from '@/app/api-client'
+import { useShellStore } from '@/store/useShellStore'
+import { formatAppReleaseTime } from '../../../shared/app-release-periods'
+import type { PublicAppReleaseActivation, PublicAppReleaseChangelog } from '../../../shared/contracts/app-release'
+
+type PageSection = DocEntry['sections'][number] & { release?: PublicAppReleaseActivation; earlyUpdates?: true }
+type PageDoc = Omit<DocEntry, 'sections'> & { sections: PageSection[] }
+
+function changelogSection(release: PublicAppReleaseActivation): PageSection {
+  const test = release.action === 'assign_test'
+  const heading = test ? `${release.label} · 测试版`
+    : release.action === 'rollback' ? `${release.label} · 恢复稳定版` : release.label
+  return { id: (test ? 'test-' : 'stable-') + release.revision, heading, release }
+}
+
+const releaseNoteGroups = [['features', '新增功能'], ['fixes', '修复'], ['changes', '改进']] as const
+
+function ReleaseDetails({ release }: { release: PublicAppReleaseActivation }) {
+  return <>
+    <p className="mt-2 text-xs text-[var(--text-tertiary)]">
+      <time dateTime={release.releasedAt}>{formatAppReleaseTime(release.releasedAt)}</time> 北京时间 · {release.action === 'assign_test' ? '测试版' : '稳定版'}修订 {release.revision}
+    </p>
+    {releaseNoteGroups.map(([kind, label]) => release.notes[kind].length ? <div key={kind} className="mt-4 text-sm">
+      <h3 className="font-medium">{label}</h3>
+      <ul className="mt-2 list-disc space-y-2 pl-5 text-[var(--text-secondary)]">
+        {release.notes[kind].map((note, index) => <li key={index}>{note}</li>)}
+      </ul>
+    </div> : null)}
+  </>
+}
 
 export default function AccountDocsPage() {
   const content = usePublicSiteContent()
@@ -21,8 +51,33 @@ export default function AccountDocsPage() {
   const navigation = useNavigationType()
   const { hash, key: locationKey } = useLocation()
   const [keyword, setKeyword] = useState('')
-  const requestedDoc = docs.find((doc) => doc.key === searchParams.get('doc'))
-  const activeDoc = requestedDoc ?? docs[0]
+  const requested = docs.find((doc) => doc.key === searchParams.get('doc'))
+  const sessionUserId = useShellStore(state => state.sessionUser?.id ?? null)
+  const changelog = useQuery({
+    queryKey: ['app-release', 'changelog', sessionUserId, document.documentElement.dataset.appRelease],
+    queryFn: ({ signal }) => requestJson<PublicAppReleaseChangelog>('/api/app-releases/changelog', { signal }),
+    enabled: requested?.key === 'changelog',
+    staleTime: 0,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: 'always',
+  })
+  const currentTest = changelog.isSuccess ? changelog.data.test : null
+  const stable = changelog.data?.stable
+  const requestedDoc: PageDoc | undefined = requested?.key === 'changelog' ? {
+    ...requested,
+    sections: [
+      ...(currentTest ? [changelogSection(currentTest)] : []),
+      ...(stable ?? []).map(changelogSection),
+      ...requested.sections.map((section, index): PageSection => index ? section : { ...section, earlyUpdates: true }),
+    ],
+  } : requested
+  const activeDoc: PageDoc = requestedDoc ?? docs[0]
+  const changelogNotice = requestedDoc?.key === 'changelog' && (changelog.isPending
+    ? <p className="mt-3 text-sm text-[var(--text-secondary)]" role="status">正在读取发布记录…</p>
+    : changelog.isError ? <p className="mt-3 text-sm text-[var(--text-secondary)]" role="status">
+        暂时无法同步发布记录。 <button type="button" className="underline" onClick={() => void changelog.refetch()}>重试</button>
+      </p>
+      : !stable?.length && !currentTest ? <p className="mt-3 text-sm text-[var(--text-secondary)]" role="status">暂无已登记的发布记录。</p> : null)
   const activeSectionId = activeDoc.sections.find(section => hash === `#doc-${section.id}`)?.id
 
   useEffect(() => {
@@ -53,7 +108,7 @@ export default function AccountDocsPage() {
 
   if (!isNativeApp() && !isWindowsDesktopApp()) {
     return <AccountLayout withSidebar={false}>
-      <WebDocs docs={docs} active={requestedDoc} sectionId={activeSectionId} selectDoc={selectDoc} loadingPolicy={policy.isLoading} />
+      <WebDocs docs={docs} active={requestedDoc} sectionId={activeSectionId} selectDoc={selectDoc} loadingPolicy={policy.isLoading} changelogNotice={changelogNotice} />
     </AccountLayout>
   }
 
@@ -118,12 +173,15 @@ export default function AccountDocsPage() {
               <p className="mt-4 text-xs font-medium text-emerald-700 md:mt-0 dark:text-emerald-400">{activeDoc.group}</p>
               <h1 className="mt-2 text-3xl font-semibold tracking-[-.03em]">{activeDoc.title}</h1>
               <p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">{activeDoc.summary}</p>
+              {changelogNotice}
               {activeDoc.sections.length === 0 && <p role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
                 {policy.isLoading ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}
               </p>}
               {activeDoc.sections.map((section) => (
                 <section key={section.id} className="mt-10">
-                  <h2 id={`doc-${section.id}`} className="scroll-mt-20 text-xl font-semibold tracking-[-.02em]">{section.heading}</h2>
+                  {section.earlyUpdates && <p className="mb-2 text-xs font-medium text-[var(--text-tertiary)]">早期更新</p>}
+                  <h2 id={`doc-${section.id}`} tabIndex={-1} className="scroll-mt-20 text-xl font-semibold tracking-[-.02em]">{section.heading}</h2>
+                  {section.release && <ReleaseDetails release={section.release} />}
                   {section.paragraphs?.map((paragraph) => (
                     <p key={paragraph.slice(0, 24)} className="mt-3 text-sm leading-7 text-[var(--text-secondary)]">{paragraph}</p>
                   ))}
@@ -190,8 +248,9 @@ const featuredGuides = [
   { key: 'faq', section: 'security', image: 'privacy' },
 ]
 
-function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy }: {
-  docs: DocEntry[]; active?: DocEntry; sectionId?: string; selectDoc: (key: string) => void; loadingPolicy: boolean
+function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy, changelogNotice }: {
+  docs: DocEntry[]; active?: PageDoc; sectionId?: string; selectDoc: (key: string) => void; loadingPolicy: boolean
+  changelogNotice?: ReactNode
 }) {
   const pageTop = useRef<HTMLDivElement>(null)
   const position = [active?.key, sectionId].join('/')
@@ -213,12 +272,15 @@ function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy }: {
       <div className="help-reader">
         <article key={active.key} className="help-article">
           <header><p className="help-group">{active.group}</p><h1>{active.title}</h1><p className="help-summary">{active.summary}</p></header>
+          {changelogNotice}
           {active.sections.length ? <nav aria-label="本页目录" className="help-sections">
             <p>本页目录</p>{active.sections.map(section => <Link key={section.id} to={docHref(active.key, section.id)}
               aria-current={sectionId === section.id ? 'location' : undefined}>{section.heading}</Link>)}
           </nav> : <p role="status">{loadingPolicy ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}</p>}
           {active.sections.map(section => <section key={section.id}>
+            {section.earlyUpdates && <p className="mb-2 text-xs font-medium text-[var(--text-tertiary)]">早期更新</p>}
             <h2 id={`doc-${section.id}`} tabIndex={-1}>{section.heading}</h2>
+            {section.release && <ReleaseDetails release={section.release} />}
             {section.paragraphs?.map((p, i) => <p key={i}>{p}</p>)}
             {section.bullets?.length ? <ul>{section.bullets.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
           </section>)}

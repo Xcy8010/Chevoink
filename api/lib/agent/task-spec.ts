@@ -3,7 +3,7 @@ import { CREATIVE_FREEDOM_LABELS } from '../../../shared/contracts/agent-window-
 import { DataAccessError } from '../prisma.js'
 import { isElidedVolumeAddition } from './volume-create-intent.js'
 import { localEditGuidance } from './local-edit-scope.js'
-import { lexAuthorWritingRequest, parseAuthorWritingRequest } from './author-writing-request.js'
+import { lexAuthorWritingRequest, isAuthorOutlineName, parseAuthorWritingRequest } from './author-writing-request.js'
 import { requiresWritingConfirmation } from './writing-pacing-policy.js'
 import { researchAuthor, researchAlternativeSelection, researchSourceSites, researchSourceHosts } from './research-navigation-policy.js'
 
@@ -302,6 +302,11 @@ export function buildTaskSpec(input: {
   const manuscriptRequested = effects.some(operation => operation.kind === 'write' || operation.kind === 'revise')
   const structureRequested = effects.some(operation => operation.kind === 'structure')
   const artifactRequested = effects.some(operation => operation.kind === 'artifact')
+  const outlineRequested = writingRequest && effects.some(operation => operation.kind === 'artifact'
+    && operation.targetIndices.some(index => {
+      const target = writingRequest.evidence.targets[index]
+      return target.kind === 'artifact' && isAuthorOutlineName(input.prompt.slice(target.span.start, target.span.end))
+    }))
   const globalTransform = writingRequest && effects.some(operation => operation.kind === 'revise'
     && operation.targetIndices.some(index => writingRequest.evidence.targets[index].kind === 'global')
     && /改名|替换|修改|变更|rename|replace/iu.test(input.prompt.slice(operation.span.start, operation.span.end)))
@@ -320,7 +325,7 @@ export function buildTaskSpec(input: {
     : writingPacing === 'explicit_writing' && boundedSceneRequest(input.prompt) ? 'write' : classifyIntent(input.prompt, input.researchAdmission === 1)
   const intent = !writingRequest ? inferredIntent : input.volumeCreateIntent ? 'structure' : freshResearch ? 'research_analysis'
     : bookProposal ? 'plan' : manuscriptRequested ? globalTransform ? 'global_transform' : writingRequest.intent ?? 'write'
-      : structureRequested ? 'structure' : artifactRequested ? inferredIntent
+      : structureRequested ? 'structure' : outlineRequested ? 'plan' : artifactRequested ? inferredIntent
         : writingRequest.intent === 'review' ? 'review' : 'write'
   const minimumChineseCharacters = intent === 'review' || intent === 'research_analysis' ? explicitReportMinimum(input.prompt) : undefined
   const requiresStructureValidation = intent === 'structure' || /(?:续写|写完|补完|完成|写到).{0,12}第?[一二两三四五六七八九十百千0-9]+卷|第?[一二两三四五六七八九十百千0-9]+卷.{0,12}(?:续写|写完|补完|完成)/.test(input.prompt)

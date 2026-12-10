@@ -3,6 +3,10 @@ html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) 
   inset-block-start: var(--studio-viewport-top);
 }
 
+@media (max-width: 1023px) {
+  .studio-tool-overlay > .studio-tool-dialog { padding-block-end: var(--bottom-bar-inset); }
+}
+
 @media (min-width: 1024px) {
   .studio-tool-overlay {
     display: grid;

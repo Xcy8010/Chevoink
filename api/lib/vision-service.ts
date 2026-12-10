@@ -16,7 +16,7 @@ import { assertGoalProviderAdmission, reserveGoalUsage, syncGoalLegacyUsage } fr
  */
 
 class VisionRetryableError extends Error {}
-export type VisionScope = { userId: string; runId: string; signal: AbortSignal; novelId?: string;
+export type VisionScope = { userId: string; runId?: string; signal: AbortSignal; novelId?: string;
   modelAssignments?: import('../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments }
 
 let inflight = 0
@@ -100,7 +100,7 @@ async function requestOnce(image: { buffer: Buffer; mime: string }, question: st
   // charge. Null means unreported; never estimate tokens from the image bytes.
   const goal = currentGoalExecution()
   const observation = await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId: scope.userId, agentRunId: scope.runId,
-    targetType: 'agentRun', targetId: scope.runId, providerType: 'image', providerMode: env.aiProviderMode,
+    targetType: scope.runId ? 'agentRun' : 'coverPrompt', targetId: scope.runId ?? scope.novelId, providerType: 'image', providerMode: env.aiProviderMode,
     modelName, action: 'view_image', durationMs: 0, requestTokens: null, responseTokens: null,
     ...(goal ? { billingStatus: 'prepared', usageSource: 'unknown' } : {}) } }))
   let promptTokens: number | null = null, completionTokens: number | null = null

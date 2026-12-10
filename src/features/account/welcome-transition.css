@@ -1,0 +1,28 @@
+/* Keep scrolling, fixed descendants and text rasterization out of the reveal. */
+.welcome-route-entry { display: contents; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-studio-reduced-motion='true']) .welcome-route-entry > * {
+    animation: welcome-route-fade 180ms ease-out;
+  }
+  html:not([data-studio-reduced-motion='true']) .welcome-route-entry::after {
+    content: '';
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    width: 8rem;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--text-primary);
+    pointer-events: none;
+    opacity: 0;
+    animation: welcome-route-drop 180ms ease-out;
+  }
+}
+@keyframes welcome-route-fade {
+  from { opacity: .76; }
+  to { opacity: 1; }
+}
+@keyframes welcome-route-drop {
+  from { opacity: .06; transform: translate(-50%, -50%) scale(.06); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+}

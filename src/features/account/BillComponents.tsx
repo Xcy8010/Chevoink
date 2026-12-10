@@ -2,6 +2,7 @@ import { Headphones, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
+import { isNativeApp } from '@/lib/native-app'
 import { useShellStore } from '@/store/useShellStore'
 import AccountExternalLink from './AccountExternalLink'
 
@@ -16,7 +17,7 @@ export function BillDialog({ title, close, children, loading }: { title: string;
     if (heading.current?.hasAttribute('tabindex')) heading.current.focus({ preventScroll: true })
     return () => element.close()
   }, [])
-  return <dialog className="order-dialog" ref={dialog} aria-label={title}
+  return <dialog className="order-dialog" ref={dialog} aria-label={title} data-native-commerce={isNativeApp() || undefined}
     closedby={close ? undefined : 'none'}
     onKeyDownCapture={event => {
       // Older browsers ignore closedby and may force-close on repeated Escape.

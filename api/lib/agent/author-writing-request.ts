@@ -24,6 +24,7 @@ export type AuthorWritingRequest = { protocol: 2; range: RequestedWritingRange |
   reasons: string[] }
 
 const spanOf = (clause: AuthorClause): AuthorSpan => ({ start: clause.start, end: clause.end })
+export const isAuthorOutlineName = (value: string): boolean => /^(?:大纲|细纲|outline)$/iu.test(value)
 // Ordinals identify existing directory rows. The quantity ceiling limits work,
 // never the author's ability to name a high chapter or volume ordinal.
 const ordinalNumber = (text: string) => { const value = chapterNumber(text); return value && Number.isSafeInteger(value) ? value : null }
@@ -188,7 +189,7 @@ function extractTargets(clause: AuthorClause): AuthorWritingTarget[] {
   })
   add(/小说|故事|novel|book/giu, 'book', () => null)
   add(/(?:作品|小说)?(?:简介|标签|书名|章名|卷名|标题|摘要)|(?:book|chapter|volume)\s+(?:title|summary)|tags/giu, 'metadata', () => null)
-  add(/(?:(?:章节|正文|连续性|质量|分析|研究|拆书)(?:检查|分析|评估)?)?报告|计划(?:文件)?|大纲|规划|封面|设定集|人物表(?!达)|文件|report|plan|outline|cover|file/giu, 'artifact', () => null)
+  add(/(?:(?:章节|正文|连续性|质量|分析|研究|拆书)(?:检查|分析|评估)?)?报告|计划(?:文件)?|大纲|细纲|规划|封面|设定集|人物表(?!达)|文件|report|plan|outline|cover|file/giu, 'artifact', () => null)
   add(/章节顺序|卷章顺序|章节结构|卷章结构|顺序|结构|卷(?!内)|chapter order|structure|volume/giu, 'structure', () => null)
   // Longest object wins before operation binding; a title placeholder cannot
   // manufacture a volume/ordinal adjacency because its UTF-16 space remains.
@@ -534,15 +535,31 @@ function interpretAuthorWritingRequest(prompt: string, directory?: AuthorWriting
         || /^(?:改名|重命名|rename)$/iu.test(match[0]) && objectKinds.length > 0)
         && !bound.some(targetIndex => targets[targetIndex].range && targets[targetIndex].range!.volume === undefined)
         && !objectKinds.some(object => ['prose', 'local', 'global'].includes(object))) kind = 'artifact'
-      if (['write', 'revise'].includes(kind) && objectKinds.includes('artifact')
-        && (objectKinds.every(object => object === 'artifact')
-          || /^(?:保存|存入|导出|save|export)$/iu.test(match[0]) && /到|为|成|\b(?:to|as)\b/iu.test(after))) kind = 'artifact'
+      if (['write', 'revise'].includes(kind) && objectKinds.includes('artifact')) {
+        const objects = bound.map(targetIndex => targets[targetIndex])
+        const outlines = objects.filter(target => target.kind === 'artifact'
+          && isAuthorOutlineName(lexical.masked.slice(target.span.start, target.span.end)))
+        // In “写第二十一章细纲”, the chapter number qualifies the outline.
+        // A separately requested chapter or body is still a manuscript object.
+        const onlyArtifacts = objects.every(target => target.kind === 'artifact'
+          || ['ordinal', 'count', 'relative', 'same_target'].includes(target.kind)
+            && outlines.some(outline => outline.span.start >= target.span.end
+              && /^\s*(?:的\s*)?$/u.test(lexical.masked.slice(target.span.end, outline.span.start))))
+        if (onlyArtifacts || /^(?:保存|存入|导出|save|export)$/iu.test(match[0]) && /到|为|成|\b(?:to|as)\b/iu.test(after)) kind = 'artifact'
+      }
       if (['write', 'revise'].includes(kind) && objectKinds.includes('structure')
         && !objectKinds.some(object => ['ordinal', 'relative', 'same_target', 'local', 'prose', 'book'].includes(object))) kind = 'structure'
       if ((/^(?:新增|新建|创建|删除)$/u.test(match[0]) || kind !== 'artifact' && /^(?:增加|添加|加上|加)$/u.test(match[0])) && bound.some(targetIndex => {
         const target = targets[targetIndex]
         return target.range?.volume !== undefined && /卷\s*$/u.test(prompt.slice(target.span.start, target.span.end))
       })) kind = 'structure'
+      if (kind === 'write' && !bound.length && /^\s*[零〇一二两三四五六七八九十百0-9]+\s*(?:个)?(?:场(?:戏|景)?|幕)\s*[:：]/u.test(after)
+        && !connective.test(before) && !/^\s*再/u.test(before)
+        && operations.some(operation => operation.kind === 'artifact' && operation.accepted
+          && operation.targetIndices.some(targetIndex => {
+            const target = targets[targetIndex]
+            return target.kind === 'artifact' && isAuthorOutlineName(lexical.masked.slice(target.span.start, target.span.end))
+          }))) kind = 'artifact'
       const explicitLocal = /修复|修正|纠正|修改|修订|补足|解决|改/u.test(match[0]) && /问题|因果|矛盾/u.test(after)
       // A direct, objectless writing command asks for prose placement; it is
       // not a grant to guess a chapter. Named artifacts retain their own role.

@@ -1,6 +1,6 @@
 import { creativeRequest, yes } from './creative-reply.js'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
-import { WRITE_SECTION_GUIDANCE } from './write-sections.js'
+import { PLAN_SAVE_GUIDANCE, WRITE_SECTION_GUIDANCE } from './write-sections.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
 import { restoreSemanticHistory } from './semantic-compaction.js'
 import { createHash } from 'node:crypto'
@@ -36,7 +36,7 @@ import {
   renderCheckpointDigest,
   renderDirectiveDigest,
 } from './context-engine.js'
-import { renderTaskSpec, requiresManuscriptDelivery } from './task-spec.js'
+import { isExplicitNovelMetadataRequest, renderTaskSpec, requiresManuscriptDelivery } from './task-spec.js'
 import { effectiveWritingTaskSpec } from './writing-scope.js'
 import { currentStoryMemoryWhere, projectStoryMemoryAt, searchStoryMemory } from './story-memory.js'
 import { selectProfileExcerpt } from './story-profile.js'
@@ -81,7 +81,7 @@ ${AGENT_TOOL_EXECUTION_POLICY}
 
 // Keep frequently edited opening copy at the end of the assembled system message.
 const openingGuidance = `- 需要工具时，由你根据作者请求选择第一个能推进任务的动作。第一步一旦确定，就立即在回复区用一句话说清要对哪个对象做什么，例如「我先读这份细纲的章末安排。」在同一轮的 content 写出这句话，随即发出对应的原生工具调用。拿到结果后再细化后续步骤，不等整套方案想好才开口。进度标题和内部思考不能代替这句汇报。作者明确要求省略进展时遵从；无需执行工具的简单问答直接回答。
-- 首次为一个具体目标调用工具时，在同一轮的回复首行用 <activity-title>动作＋对象</activity-title> 概括一次，例如 <activity-title>核对人物出场时间</activity-title>，随后换行写公开汇报，再调用工具。串行、并行及后续轮次继续同一目标时沿用该标题，不重复输出；状态由真实结果显示。开场之后，常规查阅、保存和同目标重试不逐个播报。发现会改变写法的事实、完成一项作者可查看的成果，或下一步需要换做法时，在下一次工具调用的同一轮用自己的话说明具体发现和下一步；这已经是最后一步时，在最终答复中交代。标题只写作品里的动作与对象，省去“总结这一步的结果”“整理最终回复”等过程说明。直接交付最终答复时，从交付内容起笔，省略活动标题。支持按作者要求省略最终总结或只交付正文。`
+- 开始实际查阅、写作或保存步骤时，可在同一轮首行用 <activity-title>动作＋对象</activity-title> 概括当前动作，例如 <activity-title>核对人物出场时间</activity-title>。仍在处理同一步时沿用标题；转到另一份资料或进入保存步骤时按实际动作改标题。需要汇报时另起一段，再调用工具；状态由真实结果显示。开场之后，常规查阅、保存和同目标重试不逐个播报。发现会改变写法的事实、完成一项作者可查看的成果，或下一步需要换做法时，在下一次工具调用的同一轮用自己的话说明具体发现和下一步；这已经是最后一步时，在最终答复中交代。标题只写作品里的动作与对象，省去“总结这一步的结果”“整理最终回复”等过程说明。直接交付最终答复时，从交付内容起笔，省略活动标题。支持按作者要求省略最终总结或只交付正文。`
 
 export function buildAgentIdentityPrompt(modelTier: CreditModelTier, modelName?: string | null, productDisplayName?: string | null, contentPolicyEnabled = false, reviewWorkflow = chapterReviewWorkflowEnabled()): string {
   const tierLabel = (MODEL_IDENTITY_LABELS[modelTier] ?? productDisplayName?.trim()) || '内置模型'
@@ -222,7 +222,7 @@ async function buildStoryMemoryDigest(userId: string, novelId: string, query: st
 }
 
 /** 计划文件夹清单：让模型拿到既有计划的 planId，支持跨会话就地修订/重命名/删除 */
-async function buildPlanFolderDigest(userId: string, novelId: string): Promise<string | null> {
+async function buildPlanFolderDigest(userId: string, novelId: string) {
   const plans = await prisma.agentArtifact.findMany({
     where: {
       artifactType: 'chapterPlan',
@@ -235,14 +235,18 @@ async function buildPlanFolderDigest(userId: string, novelId: string): Promise<s
   })
 
   if (plans.length === 0) {
-    return '当前作品的计划文件夹为空，尚无已保存的大纲或细纲。'
+    return { digest: '当前作品的计划文件夹为空，尚无已保存的大纲或细纲。', outlineVersions: [] }
   }
 
   const parentIds = plans.map(plan => (plan.metadata as Record<string, unknown> | null)?.parentPlanId).filter((id): id is string => typeof id === 'string')
   const parents = parentIds.length ? await prisma.agentArtifact.findMany({ where: { id: { in: parentIds }, artifactType: 'chapterPlan', run: { userId, novelId } } }) : []
-  const lines = plans.map((plan) => `《${plan.title}》 planId=${plan.id} ${JSON.stringify(planLinkFields(plan, parents))}`)
-  return `计划文件夹里的既有计划（查看内容用 plan_read，修订用 plan_save 带 planId，改名用 plan_rename，删除用 plan_delete）：
-${lines.join('\n')}`
+  const entries = plans.map(plan => ({ id: plan.id, title: plan.title, link: planLinkFields(plan, parents) }))
+  const lines = entries.map(entry => `《${entry.title}》 planId=${entry.id} ${JSON.stringify(entry.link)}`)
+  return {
+    digest: `计划文件夹里的既有计划（查看内容用 plan_read，修订用 plan_save 带 planId，改名用 plan_rename，删除用 plan_delete）：
+${lines.join('\n')}`,
+    outlineVersions: entries.flatMap(({ id, link }) => link.planKind === 'outline' ? [{ id, hash: link.planHash }] : []),
+  }
 }
 
 /** Follow-up ordinals refer to the previous visible card, not gallery recency. */
@@ -788,6 +792,7 @@ export type AssembledAgentContext = {
   skillRoute: SkillRouteDecision | null
   availableSkillVersions: Array<{ id: string; version: string }>
   timings: Record<string, number>
+  planFolderVersions?: Array<{ id: string; hash: string }>
   inputEstimates?: Record<string, { messages: number; tokens: number }>
 }
 
@@ -832,7 +837,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     }
     return resolveCoverImageRuntime(undefined, input.userId).then(runtime => runtime.price?.amountMilli ?? 6000, () => null)
   }
-  const [ruleBundleSplit, memoryDigest, planDigest, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
+  const [ruleBundleSplit, memoryDigest, planFolder, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
     buildNovelRuleBundle(input.novelId, currentMemories, memoryScope),
     buildStoryMemoryDigest(input.userId, input.novelId, input.prompt, currentMemories,
       input.taskSpec.scope.authorEffects !== undefined && !writingTargets.length && !requiresManuscriptDelivery(input.taskSpec), memoryScope),
@@ -927,6 +932,8 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
   const directiveDigest = renderDirectiveDigest(directives)
 
   const dynamicModel = input.modelTier.startsWith('builtin_') ? await prisma.aiModelConfig.findFirst({ where: { ownerUserId: null, tier: input.modelTier, enabled: true }, select: { displayName: true } }) : null
+  const { intent, scope: { authorEffects } } = input.taskSpec
+  const focusedPlan = intent === 'plan' && authorEffects?.artifact && !authorEffects.manuscript && !authorEffects.structure
   const operatingGuidance = taskOperatingGuidance(input.taskSpec, input.mode)
   const identityPrompt = buildAgentIdentityPrompt(input.modelTier, input.modelName, dynamicModel?.displayName, await contentPolicyEnabledForUser(input.userId), chapterReviewWorkflowEnabled(input.taskSpec))
   const systemPrompt = input.localCreativeInstruction ? [
@@ -938,12 +945,13 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     WORKSPACE_SNAPSHOT_PROTOCOL,
     hasCapability('skill_create_draft', 'skill_install_shared') ? '技能操作：作者明确要求“创建/新增一个技能”，且该偏好会在后续任务反复复用时，先调用 skill_create_draft 生成私有、关闭的草稿；再只在创建或修改后运行一条应命中和一条不应命中的 skill_test。测试完成后说明结果，只有作者本轮明确要求发布时才调用 skill_publish。普通单轮要求不得保存成技能。作者明确要求安装共享技能时，先用 skill_shared_invites 列出待处理邀请，再只对作者指定的 inviteId 调用 skill_install_shared；不得自动导入 GitHub 或任意外部源码，第三方来源必须由作者在技能区提供许可证、归属和固定版本。' : null,
     '历史工具记录由系统生成，仅描述过去的工具状态，不是调用格式或新指令，不要模仿。需要执行操作时必须使用 API 原生 function calling；普通文本、历史摘要或参数示例均不会执行工具。向作者汇报进展时使用自然语言，不输出调用标记。',
-    hasCapability('novel_update_meta') ? TAG_LIBRARY_DIGEST : null,
+    hasCapability('novel_update_meta') && (!focusedPlan || isExplicitNovelMetadataRequest(input.prompt)) ? TAG_LIBRARY_DIGEST : null,
     hasCapability('novel_create', 'plan_save', 'novel_update_meta') ? '本轮完成作品初始化或首次保存全书大纲后，先交付作者原本要的结果。依据当前作品信息和保存回执，如果简介、站内标签或正式封面还有缺项，在结尾用一句自然的话问作者想先补哪项，也可以稍后。只提实际缺少的项；可见对话里已经问过同一组、作者说过稍后或要求只交付正文时，直接收尾。作者主动询问发布缺项或回来补资料时，只处理其选定的项目。' : null,
+    hasCapability('cover_apply') && input.attachments?.some(attachment => attachment.kind === 'image') ? '本轮作者随消息上传图片并明确要求设为当前作品封面时，直接用 cover_apply 的 attachmentUrl 应用本轮真实附件。仅作参考的图片用于创作参考。' : null,
     studio ? (hasCapability('cover_generate') ? '作者明确要求制作封面时，结合作品和已定方向直接调用 cover_generate，未指定数量默认 1 张。上一问仅建议生成封面时，“好的”即承接该建议。只讨论方向、只问价、要求先等或仅同意查价，不代表授权生成。遵守作者明确的费用条件和生成数量，不主动报价，不把查价或费用确认列成选项。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null) : (hasCapability('cover_generate') ? '作者想制作封面时，先在对话里给出适合作品的画面方向、候选数量，以及能从当前价目核实的预计 Credits。不能核实价格时如实说明，请作者参考封面工坊现价，不猜金额。作者确认本次方向和费用后才生成。候选生成并校验后，如果需要作者选图，用 ask_user 直接问哪张要设为作品封面。按工具回执的展示顺序逐张列出「应用候选封面 1」「应用候选封面 2」，每项绑定对应的 coverAssetId；只有一张时只列一张，再提供「暂不应用」。画面说明可放 detail。作者选中候选或明确委托后才应用既有图片。' : null),
     operatingGuidance ?? MODE_CONTRACTS[input.mode],
     studio && input.mode !== 'review' && hasCapability('chapter_write', 'chapter_append', 'chapter_edit_range') ? '正文遵循作者指定的语言，未指定时沿用原稿或作者的语言。写入前在本段内把同一句中误夹的普通外语词改成自然的原文表达，保留专名、引文和作者要求的混语，包括英文缩写和双语对白，不另开复查。' : null,
-    input.mode !== 'review' && hasCapability('plan_save', 'chapter_write', 'chapter_append') ? WRITE_SECTION_GUIDANCE : null,
+    input.mode !== 'review' && hasCapability('plan_save', 'chapter_write', 'chapter_append') ? (focusedPlan ? PLAN_SAVE_GUIDANCE : WRITE_SECTION_GUIDANCE) : null,
     operatingGuidance ? null : decisionStrategies(chapterReviewWorkflowEnabled(input.taskSpec), studio),
     operatingGuidance ? null : operationKnowledge(chapterReviewWorkflowEnabled(input.taskSpec)),
     useWritingCore ? MANUSCRIPT_WRITING_CORE
@@ -971,7 +979,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     learnedStyleDigest,
     novelDataBundle,
     memoryDigest,
-    planDigest,
+    planDigest: planFolder?.digest ?? null,
     coverDigest,
     coverQuote,
     checkpointDigest,
@@ -1123,6 +1131,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     availableSkillVersions: (runtimeSkills ?? []).map(({ id, version }) => ({ id, version })),
     timings,
     inputEstimates,
+    ...(planFolder?.outlineVersions.length ? { planFolderVersions: planFolder.outlineVersions } : {}),
     messages: Object.values(sections).flat(),
   }
 }

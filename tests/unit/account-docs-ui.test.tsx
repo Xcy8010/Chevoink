@@ -7,13 +7,21 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { getAccountDocs } from '../../src/features/account/docs-content'
 import { helpKeys, helpSectionIds } from '../../shared/contracts/site-content'
 import AccountDocsPage from '../../src/features/account/AccountDocsPage'
+import { useShellStore } from '../../src/store/useShellStore'
+import type { User } from '../../shared/contracts'
 
-const mocks = vi.hoisted(() => ({ policy: vi.fn() }))
+const mocks = vi.hoisted(() => ({ policy: vi.fn(), request: vi.fn(), native: false }))
+vi.mock('../../src/app/api-client', () => ({ requestJson: mocks.request }))
+vi.mock('../../src/lib/native-app', () => ({ isNativeApp: () => mocks.native }))
 vi.mock('../../src/features/account/credits-api', () => ({ fetchPublicCreditPolicy: mocks.policy }))
 vi.mock('../../src/features/account/AccountLayout', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
 vi.mock('../../src/features/site-content/public-api', () => ({ usePublicSiteContent: () => ({ data: undefined }) }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  mocks.native = false
+  mocks.request.mockReset()
+})
 
 it('opens the account security help even if the public Credits policy cannot be read', async () => {
   mocks.policy.mockRejectedValue(new Error('policy unavailable'))
@@ -48,6 +56,55 @@ it('opens the account security help even if the public Credits policy cannot be 
   }
 })
 
+
+it.each([false, true])('shows and refreshes actual release notes and Beijing dates in both document layouts (native: %s)', async native => {
+  mocks.native = native
+  mocks.policy.mockResolvedValue({ publicBetaEnabled: false })
+  const first = { releaseId: 'r115', label: '稳定版 r115', revision: 115, action: 'full_release',
+    releasedAt: '2026-12-08T18:25:10.000Z', notes: { features: ['同步的新增功能'], fixes: [], changes: [] } }
+  const second = { ...first, releaseId: 'r116', label: '稳定版 r116', revision: 116,
+    releasedAt: '2026-12-09T01:00:00.000Z', notes: { features: [], fixes: ['同步的实际修复'], changes: [] } }
+  mocks.request.mockResolvedValueOnce({ stable: [first], test: null }).mockResolvedValue({ stable: [second, first], test: null })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/account/docs?doc=changelog#doc-stable-115']}>
+    <AccountDocsPage />
+  </MemoryRouter></QueryClientProvider>)
+
+  const firstHeading = await screen.findByRole('heading', { name: first.label })
+  expect(firstHeading.id).toBe('doc-stable-115')
+  expect(document.activeElement).toBe(firstHeading)
+  expect(screen.getByText('2026-12-09 02:25:10').getAttribute('datetime')).toBe(first.releasedAt)
+  expect(screen.getByText('同步的新增功能')).toBeTruthy()
+  expect(screen.getByText('早期更新')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Agent 3.5 与多窗口协作' }).id).toBe('doc-v3')
+
+  await act(async () => { await client.invalidateQueries({ queryKey: ['app-release', 'changelog'] }) })
+  const latest = await screen.findByRole('heading', { name: second.label })
+  expect(latest.compareDocumentPosition(firstHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByText('2026-12-09 09:00:00').getAttribute('datetime')).toBe(second.releasedAt)
+  expect(screen.getByText('同步的实际修复')).toBeTruthy()
+})
+
+it('drops assigned test notes immediately when the account changes', async () => {
+  const previousUser = useShellStore.getState().sessionUser
+  const test = { releaseId: 'r-next', label: 'Synthetic candidate', revision: 12, action: 'assign_test',
+    releasedAt: '2026-12-08T18:25:10.000Z', notes: { features: ['测试通道限定说明'], fixes: [], changes: [] } }
+  mocks.request.mockResolvedValueOnce({ stable: [], test })
+  mocks.request.mockReturnValueOnce(new Promise(() => {}))
+  useShellStore.setState({ sessionUser: { id: 'assigned-test-user' } as User })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/account/docs?doc=changelog']}>
+      <AccountDocsPage />
+    </MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByText('测试通道限定说明')).toBeTruthy()
+    act(() => useShellStore.setState({ sessionUser: null }))
+    expect(screen.queryByText('测试通道限定说明')).toBeNull()
+  } finally {
+    cleanup()
+    useShellStore.setState({ sessionUser: previousUser })
+  }
+})
 
 it('preserves the published directory keys, order and every legacy section anchor', () => {
   const docs = getAccountDocs(true)

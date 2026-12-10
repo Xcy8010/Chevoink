@@ -119,7 +119,7 @@ export default function ShareToFriendSheet({ message, onClose }: ShareToFriendSh
   return createPortal(
     <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" role="dialog" aria-label="分享给好友">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} aria-hidden />
-      <div className="relative w-full rounded-t-[20px] bg-[var(--surface-default)] pb-[max(16px,var(--safe-bottom))] sm:w-[420px] sm:rounded-[20px] sm:pb-4">
+      <div className="relative w-full rounded-t-[20px] bg-[var(--surface-default)] pb-[max(16px,calc(12px+var(--bottom-bar-inset)))] sm:w-[420px] sm:rounded-[20px] sm:pb-4">
         <div className="flex items-center justify-between px-5 pt-4">
           <h3 className="text-base font-semibold text-[var(--text-primary)]">发给好友</h3>
           <button

@@ -9,6 +9,7 @@ import { AppRoutes } from '../../src/app/AppRouter'
 import { useShellStore } from '../../src/store/useShellStore'
 
 const featureLoad = vi.hoisted(() => Promise.withResolvers<void>())
+const documentsLoad = vi.hoisted(() => Promise.withResolvers<void>())
 
 vi.mock('../../src/app/routes/AccountAccessGate', () => ({ default: ({ children }: PropsWithChildren) => children }))
 vi.mock('../../src/app/route-config', async () => {
@@ -18,12 +19,16 @@ vi.mock('../../src/app/route-config', async () => {
     await featureLoad.promise
     return { default: () => <h1>功能介绍</h1> }
   })
+  const Documents = lazy(async () => {
+    await documentsLoad.promise
+    return { default: () => <h1>使用指南</h1> }
+  })
   return { appRoutes: [
     { path: '/', useShell: false, element: <p>墨域首页</p> },
     { path: '/studio', useShell: false, element: <p>创作区</p> },
     { path: '/welcome', useShell: false, element: <><Link to="/studio">立即体验</Link><Link to="/features">功能</Link></> },
     { path: '/features', useShell: false, element: <Features /> },
-    { path: '/account/docs', useShell: false, element: <p>使用指南</p> },
+    { path: '/account/docs', useShell: false, fallback: <span data-test-shimmer>闪动骨架</span>, element: <Documents /> },
   ] }
 })
 
@@ -36,6 +41,16 @@ it('keeps the welcome page visible until a new web page has loaded', async () =>
   await act(async () => { featureLoad.resolve() })
   expect(screen.getByRole('heading', { name: '功能介绍' })).toBeTruthy()
   expect(screen.queryByRole('link', { name: '立即体验' })).toBeNull()
+})
+
+it('waits for a cold document route without mounting the configured shimmer', async () => {
+  const { container } = openPage('/account/docs?doc=faq#doc-security')
+  expect(container.querySelector('[data-route-loading]')).toBeTruthy()
+  expect(container.querySelector('[data-test-shimmer]')).toBeNull()
+
+  await act(async () => { documentsLoad.resolve() })
+  expect(screen.getByRole('heading', { name: '使用指南' }).closest('.welcome-route-entry')).toBeTruthy()
+  expect(container.querySelector('[data-route-loading]')).toBeNull()
 })
 
 function Address() {

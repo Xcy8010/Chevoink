@@ -1257,6 +1257,45 @@ it('opens one batch report with per-chapter states and independently navigable c
   expect(within(chapterTwo).queryByText('已检查')).toBeNull()
 })
 
+it('keeps durable steps and assistant reports in order, live and after replay', () => {
+  const messageId = 'dm-' + 'a'.repeat(48)
+  const planTitle = '第二十一章细纲'
+  const named = { type: 'activity-title', title: '拟写第二十一章细纲' } as const
+  const draft = { type: 'text', text: '已核对上一章，接下来保存细纲。' } as const
+  const advance = { type: 'text', text: '细纲还没有写入，先补查人物设定。' } as const
+  const earlier = call('context', 'chapter_read')
+  const writing = call('save', 'plan_save', { args: { title: planTitle }, status: 'running' })
+  const failed = { ...writing, status: 'failed' as const }
+  const read = call('memory', 'memory_search')
+  const anotherRead = call('memory-2', 'memory_search')
+  const show = (parts: AgentMessagePart[], active?: string) => <Transcript active={active} messages={[message(messageId, parts)]} />
+  const view = render(show([named, earlier, draft, writing], 'r'))
+  const tools = () => Array.from(view.container.querySelectorAll('.agent-activity-step'))
+  const reading = screen.getByRole('button', { name: '已查看《风从窗台进来》 · 拟写第二十一章细纲' })
+  expect(screen.getByRole('button', { name: '正在保存《第二十一章细纲》' })).toBe(tools()[1])
+  expect(reading.compareDocumentPosition(screen.getByText(draft.text)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /正在拟写/ })).toBeNull()
+
+  view.rerender(show([named, earlier, draft, failed], 'r'))
+  expect(screen.getByRole('button', { name: '《第二十一章细纲》未保存' }).querySelector('.agent-processing-shimmer')).toBeNull()
+  expect(projectActivityGroups([message(messageId, [named, earlier, draft, failed])]).waitingAfterFailureByRun.has('r')).toBe(true)
+  const final = [named, earlier, draft, failed, advance, read, anotherRead]
+  view.rerender(show(final, 'r'))
+  expect(tools()).toHaveLength(3)
+  expect(projectActivityGroups([message(messageId, final)]).byMessage.get(messageId)?.get(read.callId)?.calls.map(part => part.callId)).toEqual([read.callId, anotherRead.callId])
+  expect(tools()[0]).toBe(reading)
+  expect(tools()[1].compareDocumentPosition(screen.getByText(advance.text)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByText(advance.text).compareDocumentPosition(tools()[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(projectActivityGroups([message(messageId, final)]).waitingAfterFailureByRun.has('r')).toBe(false)
+  const order = Array.from(view.container.querySelectorAll('.agent-activity-step, p')).map(node => node.textContent)
+  view.rerender(<Transcript key="restored" messages={completed([message(messageId, structuredClone(final))])} />)
+  expect(Array.from(view.container.querySelectorAll('.agent-activity-step, p')).map(node => node.textContent)).toEqual(order)
+  expect(view.container.querySelector('[data-activity-report], .agent-processing-shimmer')).toBeNull()
+  view.rerender(show([named, earlier, draft, writing]))
+  expect(screen.getByRole('button', { name: '《第二十一章细纲》的保存结果尚未确认' })).toBeTruthy()
+  expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
+})
+
 it('keeps different chapter batch checks openable under their own headlines even with a shared activity title', () => {
   const review = (reviewType: 'continuity' | 'quality') => call(reviewType, 'chapter_review_batch', {
     display: { kind: 'reviewBatch', reviewType, chapters: [
@@ -1267,6 +1306,48 @@ it('keeps different chapter batch checks openable under their own headlines even
   render(<Transcript active="r" messages={[message('batch-checks', [activity, review('continuity'), review('quality')])]} />)
   expect(screen.getByRole('button', { name: '第 4–5 章 · 章节衔接复查完成' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '第 4–5 章 · 行文自然度复查完成' }).querySelector('.agent-processing-shimmer')).toBeNull()
+})
+
+it('updates one reading step as its tools run and starts a new save step after each public report', async () => {
+  const durable = (id: string, parts: AgentMessagePart[]) => message('dm-' + id.repeat(48), parts)
+  const initial = { type: 'text', text: '先对照创作计划和写作指引。' } as const
+  const saveReport = { type: 'text', text: '资料已经核对，接下来补充分场。' } as const
+  const endingReport = { type: 'text', text: '分场已保存，接下来补写章末落点。' } as const
+  const authored = { type: 'activity-title', title: '核对分场准备' } as const
+  const plan = call('plan', 'plan_read')
+  const skill = call('skill', 'skill_load')
+  const first = call('first', 'plan_save', {
+    args: { writeBatchId: 'one-plan', title: '细纲' },
+    display: { kind: 'planFile', artifactId: 'outline', title: '细纲', content: '分场' },
+  })
+  const append = (id: string, before: string, after: string, final = false) => call(id, 'plan_save', {
+    args: { writeBatchId: 'one-plan', planId: 'outline', mode: 'append', writeBatchFinal: final },
+    display: { kind: 'planDiff', artifactId: 'outline', title: '细纲', beforeTitle: '细纲', before, after },
+  })
+  const liveReceipts = new Set([JSON.stringify([durable('a', []).id, null, plan.callId]), JSON.stringify([durable('a', []).id, null, skill.callId])])
+  const view = render(<Transcript active="r" liveToolReceiptIds={liveReceipts}
+    messages={[durable('a', [authored, initial, { ...plan, status: 'running' }])]} />)
+  const row = await screen.findByRole('button', { name: '正在查看创作计划 · 核对分场准备' })
+  expect(row.querySelector('[data-activity-ink]')?.textContent).toBe('正在查看创作计划 · 核对分场准备')
+  view.rerender(<Transcript active="r" liveToolReceiptIds={liveReceipts}
+    messages={[durable('a', [authored, initial, plan, { ...skill, status: 'running' }])]} />)
+  expect(await screen.findByRole('button', { name: '正在加载创作技能 · 核对分场准备' })).toBe(row)
+  expect(row.querySelector('[data-activity-ink]')?.textContent).toBe('正在加载创作技能 · 核对分场准备')
+
+  const reads = durable('a', [authored, initial, plan, skill])
+  const firstSave = durable('b', [saveReport, first])
+  const quietAppend = durable('c', [append('more-scenes', '分场', '分场与转折')])
+  const lastSave = durable('d', [endingReport, append('closing', '分场与转折', '分场与转折及收尾', true)])
+  view.rerender(<Transcript messages={completed([reads, firstSave, quietAppend, lastSave])} />)
+  expect(screen.getByRole('button', { name: '已查看创作计划、加载创作技能 · 核对分场准备' })).toBe(row)
+  const saves = screen.getAllByRole('button', { name: '已保存《细纲》' })
+  expect(saves).toHaveLength(2)
+  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(3)
+  const between = screen.getByText(endingReport.text)
+  expect(saves[0].compareDocumentPosition(between) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(between.compareDocumentPosition(saves[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(row)
+  expect(row.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
 })
 
 it.each(['plan', 'chapter'] as const)('shows one file tool for three %s sections both expanded and restored', kind => {
@@ -1396,12 +1477,12 @@ it('shows elapsed processing time and folds the completed process without hiding
   }
   const view = render(<TimedReply active />)
   const readLabel = `已查看《${title}》`
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 1 分钟 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 1分钟 5秒')
   expect(screen.getByRole('button', { name: readLabel })).toBeTruthy()
 
   view.rerender(<TimedReply active={false} />)
   const summary = screen.getByRole('button', { name: /^用时/, expanded: false })
-  expect(summary.textContent).toBe('用时 1 分钟 5 秒')
+  expect(summary.textContent).toBe('用时 1分钟 5秒')
   expect(screen.queryByRole('button', { name: readLabel })).toBeNull()
   expect(screen.getByText('我会先查看前文。').closest('[aria-hidden="true"]')).toBeTruthy()
   expect(screen.getByText('这是最终回复。').closest('[aria-hidden="true"]')).toBeNull()

@@ -33,6 +33,72 @@ import { available,claim,fixture,novelFixture,reported } from '../support/agent-
 
 describe.runIf(available)('sequential detail plan writes', () => {
 
+
+  it.each(['bind-parent', 'parent-changed', 'append-from-tail', 'replace-from-tail', 'recover-invalid-save'] as const)('completes a focused chapter plan (%s)', scenario => fixture(async f => {
+    const lease = await claim(f)
+    const signal = new AbortController().signal
+    const summary = '守灯人必须在潮水淹没渡口前送出账本。'.repeat(450)
+    const title = '第二十一章细纲'
+    const target = { kind: 'future', targetOrderIndex: 21 }
+    const parent = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
+      title: '合成父大纲', content: summary, metadata: { savedAsPlan: true, planKind: 'outline' } } })
+    const saved = scenario === 'append-from-tail' || scenario === 'replace-from-tail' ? await prisma.agentArtifact.create({ data: {
+      runId: f.runId, artifactType: 'chapterPlan', title, content: summary, metadata: {
+        savedAsPlan: true, planKind: 'detail', target, parentPlanId: parent.id, parentPlanHash: novelPlanHash(parent),
+      },
+    } }) : null
+    const wanted = '第一场写渡口追查，第二场写账本交接，章末以误记的潮时留下下一章线索。'
+    const save = { title, content: wanted, planKind: 'detail', parentPlanId: parent.id, target }
+    const commands = scenario === 'recover-invalid-save'
+      ? [
+        ['invalid-save', 'plan_save', { ...save, title: '无效关联', parentPlanId: 'missing-outline', expectedParentPlanHash: novelPlanHash(parent) }],
+        ['corrected-save', 'plan_save', { ...save, expectedParentPlanHash: novelPlanHash(parent) }],
+      ] as const
+      : [
+        ['read-tail', 'plan_read', { planId: saved?.id ?? parent.id, offset: summary.length - 220, limit: 220 }],
+        ['save-detail', 'plan_save', saved ? { title, planId: saved.id, mode: scenario === 'append-from-tail' ? 'append' : 'replace', content: wanted } : save],
+      ] as const
+    const tools = [planReadTool, planSaveTool]
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+        routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
+      tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })),
+      protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0,
+      phase: 'idle', pendingOperationId: null, messages: [{ role: 'user', content: '写第二十一章细纲' },
+        { role: 'assistant', content: null, toolCalls: commands.map(([id, name, args]) => ({ id, name, arguments: JSON.stringify(args) })) }],
+      successfulToolSignatures: [] } })
+    const first = await executeDurableToolStep(lease, signal)
+    if (scenario === 'recover-invalid-save') expect(first).toMatchObject({ kind: 'tool', result: { outcome: 'failed', failureCode: 'PLAN_PARENT_INVALID' } })
+    else expect(first).toMatchObject({ kind: 'tool', result: { display: { kind: 'readSources' } } })
+    if (scenario === 'parent-changed' || scenario === 'replace-from-tail') {
+      if (scenario === 'parent-changed') await prisma.agentArtifact.update({ where: { id: parent.id }, data: { content: '作者改动后的总纲' } })
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+      const existing = await prisma.agentArtifact.findFirst({ where: { runId: f.runId, title } })
+      expect(existing).toEqual(saved)
+      expect((await loadExecutionState(f.userId, f.runId)).frame.state.phase).toBe('idle')
+      return
+    }
+    await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({
+      kind: 'tool', result: { display: { kind: saved ? 'planDiff' : 'planFile' } },
+    })
+    expect(await prisma.agentArtifact.count({ where: { runId: f.runId, title: '无效关联' } })).toBe(0)
+    const plans = await prisma.agentArtifact.findMany({ where: { runId: f.runId, title } })
+    expect(plans).toHaveLength(1)
+    expect(plans[0]).toMatchObject({ content: saved ? `${summary}\n\n${wanted}` : wanted,
+      metadata: { parentPlanId: parent.id, parentPlanHash: novelPlanHash(parent), target } })
+    expect(await prisma.agentArtifact.findUnique({ where: { id: parent.id } })).toEqual(parent)
+    const { frame } = await loadExecutionState(f.userId, f.runId)
+    expect(frame.state.phase).toBe('idle')
+    if (scenario === 'append-from-tail' && saved) {
+      await saveExecutionState(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, snapshot: { ...frame.state,
+        messages: [...frame.state.messages, { role: 'assistant', content: null, toolCalls: [{ id: 'unsafe-replace', name: 'plan_save',
+          arguments: JSON.stringify({ title, content: '未经通读的替换', planId: saved.id }) }] }] } })
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+      expect(await prisma.agentArtifact.findUnique({ where: { id: saved.id } })).toMatchObject({ content: `${summary}\n\n${wanted}` })
+    }
+  }, undefined, '写第二十一章细纲'), 30_000)
+
   it.each([false, true])('resolves the title of an approved outline before comparing its target (concurrent edit: %s)', changed => fixture(async f => {
     const lease = await claim(f)
     const signal = new AbortController().signal

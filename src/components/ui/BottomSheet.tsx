@@ -141,7 +141,7 @@ export default function BottomSheet({
         </div>
         <div
           className={cn(
-            'min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(var(--safe-bottom)+12px)] [-webkit-overflow-scrolling:touch]',
+            'min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(12px+max(0px,var(--bottom-bar-inset)-var(--keyboard-inset,0px)))] [-webkit-overflow-scrolling:touch]',
             contentClassName,
           )}
         >

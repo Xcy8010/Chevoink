@@ -186,6 +186,40 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   expect(screen.queryByRole('button', { name: '补全建议：另一任务的建议' })).toBeNull()
 })
 
+it('shows thinking after a failed plan save only while the Agent is working', async () => {
+  const sessionId = 'failed-plan-gap', runId = 'plan-gap-run', messageId = 'dm-' + 'f'.repeat(48)
+  const ts = new Date().toISOString()
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ success: true, data: null })))
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  useAgentStore.getState().beginRun(runId, '保存第二十一章细纲。', sessionId)
+  act(() => useAgentStore.getState().applyEvent({ type: 'run.started', seq: 1, ts, runId,
+    agent: { title: '合成 Agent', type: 'orchestrator', model: 'speed' }, mode: 'build' }))
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  act(() => {
+    const { applyEvent } = useAgentStore.getState()
+    applyEvent({ type: 'tool.call', seq: 2, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', title: '保存计划', args: { title: '第二十一章细纲' } })
+    applyEvent({ type: 'tool.result', seq: 3, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', ok: false, summary: '合成保存失败' })
+  })
+  await screen.findByRole('button', { name: '《第二十一章细纲》未保存' })
+  const thinking = await screen.findByText('正在思考')
+  expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
+  act(() => useAgentStore.getState().applyEvent({ type: 'tool.call', seq: 4, ts, runId, messageId,
+    callId: 'check', toolName: 'memory_search', title: '核对设定', args: {} }))
+  await screen.findByRole('button', { name: '正在核对前文' })
+  expect(screen.queryByText('正在思考')).toBeNull()
+  act(() => {
+    const { applyEvent } = useAgentStore.getState()
+    applyEvent({ type: 'tool.result', seq: 5, ts, runId, messageId, callId: 'check', toolName: 'memory_search', ok: false, summary: '合成查找失败' })
+    applyEvent({ type: 'run.paused', seq: 6, ts, runId, reason: 'needs_input' })
+  })
+  expect(screen.queryByText('正在思考')).toBeNull()
+  expect(useAgentStore.getState().phase).toBe('paused')
+})
+
 it.each([true, false])('shows the original thinking animation until resumed output (same run ID: %s)', async sameRun => {
   const sessionId = sameRun ? 'paused-session-legacy' : 'paused-session-durable'
   const pausedRunId = 'paused-run', runId = sameRun ? pausedRunId : 'continued-run'

@@ -248,7 +248,7 @@ export default function ExportDialog({ open, novelId, novelTitle, chapters, onCl
           ) : null}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3.5 pb-[calc(0.875rem+var(--bottom-bar-inset))] sm:pb-3.5">
           <button
             type="button"
             onClick={onClose}

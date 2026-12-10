@@ -289,7 +289,7 @@ html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) 
 }
 .studio-viewport-overlay {
   inset-block-start: var(--studio-viewport-top);
-  inset-block-end: var(--safe-bottom);
+  inset-block-end: var(--bottom-bar-inset);
 }
 .studio-image-lightbox {
   grid-template-rows: auto minmax(0, 1fr);
@@ -1374,7 +1374,7 @@ body.autohide-scrollbars .agent-conversation-scroll--mobile:not([data-scrolling=
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px max(12px, var(--safe-right, 0px)) max(16px, var(--safe-bottom, 0px)) max(12px, var(--safe-left, 0px));
+  padding: 8px max(12px, var(--safe-right, 0px)) max(16px, calc(var(--bottom-bar-inset) - var(--keyboard-inset, 0px))) max(12px, var(--safe-left, 0px));
   scrollbar-width: thin;
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -1747,12 +1747,13 @@ html.dark .site-reveal-header {
   [data-community-search-chrome], [data-community-feed-content], .app-bottom-nav { transition: none !important; }
 }
 .post-composer-dialog {
+  --post-composer-bottom: calc(var(--keyboard-inset, 0px) + var(--safe-bottom));
   position: fixed;
-  inset: var(--safe-top) 0 calc(var(--keyboard-inset, 0px) + var(--safe-bottom));
+  inset: var(--safe-top) 0 var(--post-composer-bottom);
   margin: auto;
   width: min(520px, calc(100vw - 24px));
   max-width: none;
-  max-height: min(720px, calc(100dvh - var(--keyboard-inset, 0px) - var(--safe-top) - var(--safe-bottom) - 32px));
+  max-height: min(720px, calc(100dvh - var(--safe-top) - var(--post-composer-bottom) - 32px));
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
@@ -1760,6 +1761,9 @@ html.dark .site-reveal-header {
   background: var(--surface-elevated);
   color: var(--text-primary);
   box-shadow: 0 12px 48px #00000026;
+}
+html[data-native-edge-to-edge] .post-composer-dialog {
+  --post-composer-bottom: max(var(--keyboard-inset, 0px), var(--bottom-bar-inset));
 }
 .post-composer-frame { display: flex; flex-direction: column; max-height: inherit; }
 .post-composer-dialog[open] { animation: post-composer-enter 240ms cubic-bezier(.22, 1, .36, 1) both; }

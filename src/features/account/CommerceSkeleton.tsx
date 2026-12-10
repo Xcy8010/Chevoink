@@ -2,6 +2,8 @@ import { skipToken, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronDown, ExternalLink, Headphones, LockKeyhole, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { isNativeApp } from '@/lib/native-app'
+import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { useShellStore } from '@/store/useShellStore'
 import type { OrderState } from '../../../shared/contracts/order'
 import { isPlan, packOrder, packs, plans, type PackId, type PlanId } from '../../../shared/membership'
@@ -125,7 +127,8 @@ function CheckoutSkeleton() {
 }
 
 export default function CommerceSkeleton({ page }: { page: 'plan' | 'packs' | 'checkout' }) {
-  return <main className={'commerce standalone' + (page === 'checkout' ? ' checkout' : '')} data-route-loading>
+  const systemSurface = useNativeSystemSurface<HTMLElement>()
+  return <main ref={systemSurface} className={'commerce standalone' + (page === 'checkout' ? ' checkout' : '')} data-route-loading data-native-commerce={isNativeApp() || undefined}>
     {page === 'checkout' ? <CheckoutSkeleton /> : <>
       <span className="commerce-close commerce-loading-close" aria-hidden="true"><X size={21} /></span>
       {page === 'packs' ? <PacksSkeleton /> : <OffersSkeleton />}

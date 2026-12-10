@@ -10,6 +10,10 @@
 
 .studio-mobile-motion[data-drawer-open='true'] { --studio-mobile-drawer-progress: 1; }
 .studio-mobile-motion[data-primary-view='editor'] { --studio-mobile-tabs-progress: 1; }
+.studio-mobile-motion[data-swipe-destination='drawer-open'] { --studio-mobile-drawer-progress: 1; }
+.studio-mobile-motion[data-swipe-destination='drawer-closed'] { --studio-mobile-drawer-progress: 0; }
+.studio-mobile-motion[data-swipe-destination='editor'] { --studio-mobile-tabs-progress: 1; }
+.studio-mobile-motion[data-swipe-destination='assistant'] { --studio-mobile-tabs-progress: 0; }
 
 .studio-mobile-motion[data-primary-view],
 .studio-mobile-motion[data-primary-view] :where(.overflow-y-auto, [data-studio-mobile-navigation-scroll]) {
@@ -29,7 +33,7 @@
   transform: translate3d(calc(var(--studio-mobile-drawer-width) * var(--studio-mobile-drawer-progress)), calc(-10px * var(--studio-mobile-drawer-progress)), 0);
 }
 
-.studio-mobile-motion:not([data-swipe-dragging='drawer']):not([data-drawer-open='true']) > .studio-mobile-motion-main {
+.studio-mobile-motion:not([data-swipe-dragging='drawer']):not([data-drawer-open='true']):not([data-swipe-destination='drawer-open']) > .studio-mobile-motion-main {
   transform: none;
 }
 
@@ -103,8 +107,9 @@
   transition: none;
 }
 
-.studio-mobile-motion[data-swipe-moving='drawer'] :is(.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer),
-.studio-mobile-motion[data-swipe-moving='tabs'] :is(.studio-mobile-tab-page, .studio-mobile-tab-indicator) {
+.studio-mobile-motion[data-swipe-moving='drawer'] > .studio-mobile-motion-main,
+.studio-mobile-motion .studio-mobile-push-navigation > .studio-mobile-drawer,
+.studio-mobile-motion[data-primary-view] :is(.studio-mobile-tab-page, .studio-mobile-tab-indicator) {
   will-change: transform;
 }
 

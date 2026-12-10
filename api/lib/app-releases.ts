@@ -1,10 +1,11 @@
 import { env } from '../config/env.js'
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
 import { appReleasePeriods } from '../../shared/app-release-periods.js'
 import { claimAppReleaseRetirement, pendingReleaseCandidates, planAppReleaseRetention, requireRetainedRelease, scheduleAppReleaseRetention } from './app-release-retention.js'
 import type { AppRelease, AppReleaseChannel, Prisma } from '@prisma/client'
 import type { Request } from 'express'
-import { appReleaseManifestSchema, type AdminAppRelease, type AppReleaseAction, type AppReleaseBootstrap, type AppReleaseCapability, type AppReleaseExecute, type AppReleaseManifest, type AppReleasePreview, type AppReleaseReceipt } from '../../shared/contracts/app-release.js'
+import { appReleaseIdSchema, appReleaseManifestSchema, publicReleaseNotesSchema, type PublicAppReleaseActivation, type PublicAppReleaseChangelog, type AdminAppRelease, type AppReleaseAction, type AppReleaseBootstrap, type AppReleaseCapability, type AppReleaseExecute, type AppReleaseManifest, type AppReleasePreview, type AppReleaseReceipt } from '../../shared/contracts/app-release.js'
 import { DataAccessError, prisma } from './prisma.js'
 import { getSessionUserId } from './auth-session.js'
 import { isEffectiveTester } from './tester-entitlement.js'
@@ -156,6 +157,59 @@ export async function requireAppReleaseCapability(req: Request, capability: AppR
  if (!available) throw new DataAccessError(403, 'APP_RELEASE_CAPABILITY_DISABLED', '当前应用版本尚未开放此功能。')
  return selection
 }
+const publicActivationReceipt = z.object({
+  operationId: z.uuid(),
+  status: z.literal('applied'),
+  action: z.enum(['full_release', 'rollback', 'assign_test']),
+  releaseId: appReleaseIdSchema,
+  revision: z.number().int().positive(),
+  appliedAt: z.iso.datetime(),
+})
+
+export async function readAppReleaseChangelog(req: Request): Promise<PublicAppReleaseChangelog> {
+  const preview = accountEmailAuthPreview()?.selection
+  return prisma.$transaction(async tx => {
+    const { channel, selected } = await selectAccountAssignment(tx, getSessionUserId(req))
+    const previewRelease = preview?.channel === 'test' ? preview.release : null
+    const testAssignment = previewRelease?.activatedAt
+      ? await tx.appReleaseChannel.findFirst({
+          where: { channel: 'test', enabled: true, releaseId: previewRelease.id, updatedAt: new Date(previewRelease.activatedAt) },
+        })
+      : channel === 'test' ? selected : undefined
+    const operations = await tx.appReleaseOperation.findMany({
+      where: { status: 'applied', OR: [
+        { action: { in: ['full_release', 'rollback'] } },
+        ...(testAssignment ? [{ action: 'assign_test', releaseId: testAssignment.releaseId }] : []),
+      ] },
+      select: { id: true, releaseId: true, action: true, result: true },
+    })
+    const activations = operations.flatMap(row => {
+      const receipt = publicActivationReceipt.safeParse(row.result)
+      return receipt.success && receipt.data.operationId === row.id
+        && receipt.data.releaseId === row.releaseId && receipt.data.action === row.action ? [receipt.data] : []
+    })
+    const releases = await tx.appRelease.findMany({
+      where: { id: { in: [...new Set(activations.map(entry => entry.releaseId))] }, validationState: 'verified', verifiedAt: { not: null } },
+      select: { id: true, label: true, publicNotes: true },
+    })
+    const byId = new Map(releases.map(release => [release.id, release]))
+    const stable: PublicAppReleaseActivation[] = []
+    let test: PublicAppReleaseActivation | null = null
+    for (const receipt of activations) {
+      if (receipt.action === 'assign_test' && receipt.revision !== testAssignment?.revision) continue
+      const release = byId.get(receipt.releaseId)
+      const notes = publicReleaseNotesSchema.safeParse(release?.publicNotes)
+      if (!release || !notes.success) continue
+      const activation: PublicAppReleaseActivation = { releaseId: release.id, label: release.label,
+        revision: receipt.revision, releasedAt: receipt.appliedAt, action: receipt.action, notes: notes.data }
+      if (activation.action === 'assign_test') test = activation
+      else stable.push(activation)
+    }
+    stable.sort((a, b) => b.revision - a.revision)
+    return { stable, test }
+  }, { isolationLevel: 'RepeatableRead' })
+}
+
 export async function listAppReleases(actorId:string){
  await superAdmin(prisma,actorId)
  const[releases,channels,operations,retired]=await Promise.all([prisma.appRelease.findMany({orderBy:{createdAt:'desc'}}),prisma.appReleaseChannel.findMany(),prisma.appReleaseOperation.findMany({where:{status:'applied'},orderBy:{createdAt:'asc'}}),prisma.appReleaseRetirement.findMany()])

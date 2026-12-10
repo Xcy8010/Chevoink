@@ -7,13 +7,15 @@ import { AppNavigationTypeContext } from '@/app/navigation-type'
 import { appRoutes } from '@/app/route-config'
 import AccountAccessGate from '@/app/routes/AccountAccessGate'
 import AuthPage from '@/app/routes/AuthPage'
+import { AccountDialogVisibility } from '@/features/account/account-dialog-visibility'
+import '@/features/account/welcome-transition.css'
 import AppShell from '@/components/layout/AppShell'
 import DesktopWindowFrame from '@/components/layout/DesktopWindowFrame'
 import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
-import { isWebClient, isWelcomeRelatedPath } from '@/lib/web-client'
+import { isWebClient, isWelcomeRelatedPath, isWelcomePublicPath } from '@/lib/web-client'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Skeleton, SkeletonText } from '@/components/ui/Skeleton'
-import { authRedirectPath } from '@/features/account/auth-api'
+import { authRedirectPath, isAuthPolicyLocation } from '@/features/account/auth-api'
 import { requiresLegacyEmailBinding } from '@/features/account/account-access'
 import { studioPhoneRequired as requiresStudioPhone } from '@/features/account/studio-phone-access'
 import { useShellStore } from '@/store/useShellStore'
@@ -35,6 +37,7 @@ export function AppRoutes() {
   useEffect(() => registerSiteTab(location.pathname, navigate), [location.pathname, navigate])
   const navigationType = useNavigationType()
   const previousPage = useRef<Location | null>(null)
+  const previousAuth = useRef<Location | null>(null)
   const client = useQueryClient()
   const viewer = useShellStore(state => state.authStatus === 'authenticated' ? state.sessionUser?.id : null)
   const tokens = useShellStore(state => state.authTokens)
@@ -81,10 +84,15 @@ export function AppRoutes() {
   const studio = path === '/studio' || path.startsWith('/studio/')
   const studioPhoneRequired = studio && needsVerifiedPhone
   const studioBlocked = studio && needsEmailBinding
+  const authPolicy = isAuthPolicyLocation(location)
+  const authLocation = authMode ? location : authPolicy ? previousAuth.current : null
   const hasOverlay = Boolean(authMode || studioBlocked)
   useLayoutEffect(() => {
-    if (!hasOverlay && path !== '/create' && !/^\/admin(?:\/|$)/.test(path)) previousPage.current = location
-  }, [hasOverlay, location, path])
+    if (authMode) previousAuth.current = location
+    else if (!authPolicy) previousAuth.current = null
+    // Keep the original page behind the registration dialog when returning from a policy.
+    if (!hasOverlay && !authPolicy && path !== '/create' && !/^\/admin(?:\/|$)/.test(path)) previousPage.current = location
+  }, [authMode, authPolicy, hasOverlay, location, path])
   const previous = previousPage.current
   const canShowPrevious = previous && !(studioBlocked && /^\/studio(?:\/|$)/i.test(previous.pathname))
   // The session cache rotates after sign-in, taking previousPage with it. Keep
@@ -110,9 +118,11 @@ export function AppRoutes() {
           {appRoutes.map((route) => {
             // Reuse the revealed boundary while a web page loads its first chunk.
             const webPage = webClient && isWelcomeRelatedPath(route.path)
+            const publicWelcome = webClient && isWelcomePublicPath(route.path)
             const content = (
-              <Suspense key={webPage ? 'account-web' : route.path} fallback={<><span hidden data-route-loading />{route.fallback ?? defaultRouteFallback}</>}>
-                {route.element}
+              <Suspense key={webPage || publicWelcome ? 'account-web' : route.path}
+                fallback={<><span hidden data-route-loading />{publicWelcome ? <span role="status" className="sr-only">正在打开页面</span> : route.fallback ?? defaultRouteFallback}</>}>
+                {publicWelcome ? <div key={route.path} className="welcome-route-entry">{route.element}</div> : route.element}
               </Suspense>
             )
             return <Route
@@ -134,7 +144,13 @@ export function AppRoutes() {
           })}
         </Routes>
       </AppNavigationTypeContext.Provider>
-      {authMode && !checkingSession && <AuthPage mode={authMode} onClose={closeOverlay} hasPageBehind={Boolean(canShowPrevious)} />}
+      {authLocation && !checkingSession && <AccountDialogVisibility.Provider value={!authPolicy}>
+        {/* The form stays mounted on its original history entry while its legal document is open. */}
+        <Routes location={authLocation}>
+          <Route path="/login/*" element={<AuthPage mode="login" onClose={closeOverlay} hasPageBehind={Boolean(canShowPrevious)} />} />
+          <Route path="/register/*" element={<AuthPage mode="register" onClose={closeOverlay} hasPageBehind={Boolean(canShowPrevious)} />} />
+        </Routes>
+      </AccountDialogVisibility.Provider>}
     </AccountAccessGate>
   )
 }

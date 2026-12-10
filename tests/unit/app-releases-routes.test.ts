@@ -3,10 +3,10 @@ import request from 'supertest'
 import { beforeEach, expect, it, vi } from 'vitest'
 import router,{ publicAppReleaseRouter } from '../../api/routes/app-releases.js'
 import { env } from '../../api/config/env.js'
-const mocks=vi.hoisted(()=>({admin:vi.fn(),select:vi.fn(),import:vi.fn(),preview:vi.fn(),execute:vi.fn(),reconcile:vi.fn(),session:vi.fn(),clearSession:vi.fn(),installed:vi.fn(),file:vi.fn(),previewLaunch:vi.fn()}))
+const mocks=vi.hoisted(()=>({admin:vi.fn(),select:vi.fn(),import:vi.fn(),preview:vi.fn(),execute:vi.fn(),reconcile:vi.fn(),session:vi.fn(),clearSession:vi.fn(),installed:vi.fn(),file:vi.fn(),previewLaunch:vi.fn(),changelog:vi.fn()}))
 vi.mock('../../api/lib/admin-auth.js',()=>({requireAdmin:mocks.admin,getRequestIp:()=>null}))
 vi.mock('../../api/lib/auth-session.js',()=>({getSessionUserId:()=>null,bridgeSessionCookies:mocks.session,clearSession:mocks.clearSession}))
-vi.mock('../../api/lib/app-releases.js',()=>({importAppRelease:mocks.import,previewAppRelease:mocks.preview,executeAppRelease:mocks.execute,reconcileAppRelease:mocks.reconcile,selectAppRelease:mocks.select,listAppReleases:vi.fn(),verifyEmailAuthPreviewLaunch:mocks.previewLaunch}))
+vi.mock('../../api/lib/app-releases.js',()=>({importAppRelease:mocks.import,previewAppRelease:mocks.preview,executeAppRelease:mocks.execute,reconcileAppRelease:mocks.reconcile,selectAppRelease:mocks.select,listAppReleases:vi.fn(),readAppReleaseChangelog:mocks.changelog,verifyEmailAuthPreviewLaunch:mocks.previewLaunch}))
 vi.mock('../../api/lib/app-release-artifacts.js',async(importOriginal)=>({
  ...await importOriginal<typeof import('../../api/lib/app-release-artifacts.js')>(),
  readInstalledAppRelease:mocks.installed,readAppReleaseFile:mocks.file,
@@ -34,6 +34,15 @@ it('issues the browser preview only through the exact same-origin HTTPS cookie-s
 })
 it('serves only the server-assigned artifact with private no-store and no manifest exposure',async()=>{let response=await request(app).get('/public/artifacts/stable-version/assets/app.js');expect(response.status).toBe(200);expect(response.headers['cache-control']).toBe('private, no-store');expect(response.headers.vary).toBe('Cookie, Authorization');expect(mocks.file).toHaveBeenCalledWith(expect.anything(),'assets/app.js');response=await request(app).get('/public/artifacts/test-version/assets/app.js').set('x-release-channel','test');expect(response.status).toBe(403);expect(response.body.error.code).toBe('APP_RELEASE_NOT_ASSIGNED')})
 it('returns public selection without leaking exact SHA, CI, diagnostics or upstream configuration',async()=>{const response=await request(app).get('/public/bootstrap');expect(response.status).toBe(200);expect(response.body.data.release.label).toBe('Stable');expect(JSON.stringify(response.body)).not.toMatch(/sourceSha|ciRunId|artifactSha256|provider|baseUrl/)})
+it('serves the changelog without shared caching or changing bootstrap', async () => {
+ const data = { stable: [], test: null }
+ mocks.changelog.mockResolvedValue(data)
+ const response = await request(app).get('/public/changelog').expect(200)
+ expect(response.headers['cache-control']).toBe('private, no-store')
+ expect(response.headers.vary).toBe('Cookie, Authorization')
+ expect(response.body.data).toEqual(data)
+ expect(mocks.select).not.toHaveBeenCalled()
+})
 it('attaches the foreground listener only to delivered old HTML, preserving its verified source',async()=>{
  const source=Buffer.from('<html><head><script src="release-entry.js"></script></head><body></body></html>')
  mocks.file.mockResolvedValue(source)

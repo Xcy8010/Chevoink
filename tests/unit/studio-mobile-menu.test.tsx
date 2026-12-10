@@ -22,7 +22,7 @@ function render(ui: ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return renderComponent(ui, { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> })
 }
-const defaults = { viewerId: 'owner', search: '', recentSessions: [], onSelectSession: () => {}, onSessionChange: () => {} }
+const defaults = { viewerId: 'owner', search: '', recentSessions: [], onSelectNovelAction: () => {}, onSelectSession: () => {}, onSessionChange: () => {} }
 const book = (id: string, title: string) => ({ id, title, displayTitle: null, chapterCount: 7, wordCount: 18000 }) as Novel
 const one = book('one', '第一本作品'), two = book('two', '第二本作品')
 
@@ -65,24 +65,46 @@ describe('mobile book folders and categorized existing actions', () => {
   it('keeps existing work actions in the work menu with disabled and future actions intact', ({ onTestFinished }) => {
     const restore = mockNativeDialog()
     onTestFinished(() => { cleanup(); restore() })
-    const action = vi.fn(), unavailable = vi.fn()
+    const selectAction = vi.fn()
     render(<StudioMobileMenu {...defaults} currentNovel={one} novels={[one]} loading={false} busy={false} view="assistant" actions={[
-      { key: 'meta', label: '作品设置', icon: BookOpen, action },
-      { key: 'delete-novel', label: '删除作品', icon: BookOpen, action: unavailable, disabled: true, danger: true },
+      { key: 'meta', label: '作品设置', icon: BookOpen, action: vi.fn() },
+      { key: 'delete-novel', label: '删除作品', icon: BookOpen, action: vi.fn(), disabled: true, danger: true },
       { key: 'future-action', label: '扩展入口', icon: BookOpen, action: vi.fn() },
-    ]} onClose={vi.fn()} onSelectNovel={vi.fn()} onCreateNovel={vi.fn()} />)
+    ]} onClose={vi.fn()} onSelectNovel={vi.fn()} onSelectNovelAction={selectAction} onCreateNovel={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '作品操作：第一本作品' }))
-    fireEvent.click(screen.getByText('创作资料'))
+    expect(screen.getByText('创作资料').closest('details')?.open).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '作品设置' }))
-    expect(action).toHaveBeenCalledOnce()
+    expect(selectAction).toHaveBeenCalledExactlyOnceWith(one.id, 'meta')
     fireEvent.click(screen.getByRole('button', { name: '作品操作：第一本作品' }))
     fireEvent.click(screen.getByText('作品操作'))
     expect(screen.getByRole('button', { name: '删除作品' }).hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '删除作品' }))
-    expect(unavailable).not.toHaveBeenCalled()
+    expect(selectAction).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('button', { name: '关闭作品操作' }))
     fireEvent.click(screen.getByText('其他操作'))
     expect(screen.getByRole('button', { name: '扩展入口' })).toBeTruthy()
+  })
+
+  it('shows the same work entries for unopened works and sends the action to the selected work', ({ onTestFinished }) => {
+    const restore = mockNativeDialog()
+    onTestFinished(() => { cleanup(); restore() })
+    const currentAction = vi.fn(), selectAction = vi.fn(), selectNovel = vi.fn()
+    render(<StudioMobileMenu {...defaults} currentNovel={one} novels={[one, { ...two, status: 'published' }]} loading={false} busy={false} view="assistant" actions={[
+      { key: 'assistant', label: '工作台', icon: BookOpen, action: currentAction },
+      { key: 'cover', label: '封面工坊', icon: BookOpen, action: currentAction },
+      { key: 'publish', label: '发布作品', icon: BookOpen, action: currentAction },
+    ]} onClose={vi.fn()} onSelectNovel={selectNovel} onSelectNovelAction={selectAction} onCreateNovel={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '作品操作：第二本作品' }))
+    const sheet = within(screen.getByRole('dialog', { name: '第二本作品的作品操作' }))
+    expect(sheet.queryByText('创作内容')).toBeNull()
+    expect(sheet.queryByRole('button', { name: '工作台' })).toBeNull()
+    expect(sheet.getByText('创作资料').closest('details')?.open).toBe(true)
+    expect(sheet.getByRole('button', { name: '封面工坊' })).toBeTruthy()
+    fireEvent.click(sheet.getByText('作品操作'))
+    fireEvent.click(sheet.getByRole('button', { name: '更新发布' }))
+    expect(selectAction).toHaveBeenCalledExactlyOnceWith(two.id, 'publish')
+    expect(currentAction).not.toHaveBeenCalled()
+    expect(selectNovel).not.toHaveBeenCalled()
   })
 
   it('shows conversations inside their work and opens long-press actions without also navigating', ({ onTestFinished }) => {

@@ -18,6 +18,16 @@
   const android = /\bChevoinkApp\b/.test(navigator.userAgent)
   if (android) root.dataset.bootPlatform = 'android'
   else if (/\bChevoinkDesktop\/\d+\.\d+\.\d+\b/.test(navigator.userAgent)) root.dataset.bootPlatform = 'windows'
+  // An immutable release restores its route in a deferred script, after this first paint.
+  const route = location.pathname.startsWith('/api/app-releases/artifacts/')
+    ? (new URLSearchParams(location.search).get('route') || '/')
+    : location.pathname + location.search + location.hash
+  const path = route.split(/[?#]/, 1)[0]
+  const navigation = performance.getEntriesByType?.('navigation')[0]
+  const entry = route === '/' && navigation?.type !== 'reload' && navigation?.type !== 'back_forward'
+  if (!root.dataset.bootPlatform && (entry || /^\/(?:welcome|features|agent|legal|account\/(?:welcome|docs))\/?$/i.test(path))) {
+    root.dataset.bootWelcome = ''
+  }
   function applyTheme(theme) {
     root.classList.remove('light', 'dark')
     root.classList.add(theme)

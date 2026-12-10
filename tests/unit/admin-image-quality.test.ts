@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { getAdminModelManagement, updateAdminModel } from '../../api/lib/admin-credit-model.js'
-import { generateCoverImageData, requestCoverImages, resolveCoverImageRuntime } from '../../api/lib/ai-service.js'
+import { generateCoverImageData, prepareCoverProviderRequest, requestCoverImages, resolveCoverImageRuntime } from '../../api/lib/ai-service.js'
+import { readManagedImage } from '../../api/lib/agent-attachment-storage.js'
+import { describeImageWithVision } from '../../api/lib/vision-service.js'
 import { clearToolModelRuntimeCache } from '../../api/lib/tool-model-config.js'
 import { coverRequest, coverWorkSchema } from '../../api/lib/agent/runtime-cover-contract.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
@@ -9,6 +11,8 @@ import { IMAGE_QUALITY_OPTIONS, imageQualityConfigSchema } from '../../shared/co
 
 const mocks = vi.hoisted(() => ({ row: {} as Record<string, unknown>, update: vi.fn(), fetch: vi.fn(), charge: vi.fn(), usage: vi.fn(), assets: vi.fn() }))
 vi.mock('undici', async original => ({ ...await original<typeof import('undici')>(), fetch: mocks.fetch }))
+vi.mock('../../api/lib/agent-attachment-storage.js', () => ({ readManagedImage: vi.fn() }))
+vi.mock('../../api/lib/vision-service.js', () => ({ describeImageWithVision: vi.fn() }))
 vi.mock('../../api/lib/secret-box.js', async original => ({ ...await original<object>(), decryptSecret: () => 'offline-image-key' }))
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: {
   appReleaseChannel: { findMany: vi.fn(async () => []) }, // This fixture exercises the unconfigured legacy channel.
@@ -43,6 +47,45 @@ beforeEach(() => {
 })
 
 const input = { prompt: 'Synthetic cover title', size: '768x1024' as const, count: 1 }
+const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.webp'
+
+it('sends the authorized image bytes to the OpenAI-compatible edits endpoint', async () => {
+  const original = { buffer: Buffer.from([1, 4, 8, 16]), mime: 'image/webp' }
+  vi.mocked(readManagedImage).mockResolvedValue(original)
+  const runtime = await resolveCoverImageRuntime()
+  runtime.route = { ...runtime.route, modelName: 'gpt-image-2', baseUrl: 'https://images.invalid/v1/images/generations', quality: 'high' }
+
+  const request = await prepareCoverProviderRequest(runtime, { ...input, referenceImageUrl, count: 2 }, 'owner')
+  await requestCoverImages(runtime, request)
+
+  expect(readManagedImage).toHaveBeenCalledExactlyOnceWith(referenceImageUrl, 'owner')
+  expect(describeImageWithVision).not.toHaveBeenCalled()
+  const [[endpoint, { body }]] = mocks.fetch.mock.calls
+  expect(endpoint).toBe('https://images.invalid/v1/images/edits')
+  expect(body.get('model')).toBe('gpt-image-2')
+  expect(body.get('prompt')).toBe(input.prompt)
+  expect(body.get('size')).toBe('768x1024')
+  expect(body.get('n')).toBe('2')
+  expect(body.get('quality')).toBe('high')
+  const image = body.get('image')
+  expect(image.type).toBe('image/webp')
+  expect(Buffer.from(await image.arrayBuffer())).toEqual(original.buffer)
+})
+
+it('uses a visual description with a text-only image route', async () => {
+  const original = { buffer: Buffer.from([1, 4, 8, 16]), mime: 'image/webp' }
+  vi.mocked(readManagedImage).mockResolvedValue(original)
+  vi.mocked(describeImageWithVision).mockResolvedValue('雾中的渡口和暖色纸灯')
+  const runtime = await resolveCoverImageRuntime()
+
+  const request = await prepareCoverProviderRequest(runtime, { ...input, novelId: 'novel', referenceImageUrl }, 'owner')
+  await requestCoverImages(runtime, request)
+
+  expect(describeImageWithVision).toHaveBeenCalledExactlyOnceWith(original, expect.stringContaining('构图'), expect.objectContaining({ userId: 'owner', novelId: 'novel' }))
+  const [[endpoint, { body }]] = mocks.fetch.mock.calls
+  expect(endpoint).toBe(runtime.route.baseUrl)
+  expect(JSON.parse(body)).toMatchObject({ prompt: expect.stringContaining('雾中的渡口和暖色纸灯'), n: 1 })
+})
 it('saves image fallback routes, preserves encrypted keys on unrelated edits and omits text capability constraints', async () => {
   await updateAdminModel('admin', 'image', { routes: [{ label: '备用生图', provider: 'deepseek', modelName: 'image-alias',
     baseUrl: 'https://backup.invalid/generate', apiKey: 'synthetic-test-key', enabled: true }], reasoningEfforts: ['none', 'high'], visionEnabled: true })

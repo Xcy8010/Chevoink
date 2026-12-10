@@ -128,8 +128,8 @@ export async function readAuthorizedAgentAttachment(url: string, userId: string)
   }
 }
 
-/** 仅供已声明视觉能力的主模型直传；仍复用本站托管前缀白名单，绝不接受任意路径或 URL。 */
-export async function readManagedImageDataUrl(url: string, userId: string): Promise<string | null> {
+/** Read an uploaded image through the existing attachment-ownership boundary. */
+export async function readManagedImage(url: string, userId: string) {
   const diskPath = resolveManagedAttachmentPath(url)
   if (!diskPath) return null
   const extension = path.extname(diskPath).slice(1).toLowerCase()
@@ -138,11 +138,16 @@ export async function readManagedImageDataUrl(url: string, userId: string): Prom
   try {
     const buffer = await readAuthorizedAgentAttachment(url, userId)
     if (!buffer.length || buffer.byteLength > MAX_AGENT_IMAGE_BYTES) return null
-    return `data:${mime};base64,${buffer.toString('base64')}`
+    return { buffer, mime }
   } catch (error) {
     if (error instanceof DataAccessError && error.code !== 'ATTACHMENT_NOT_FOUND') throw error
     return null
   }
+}
+
+export async function readManagedImageDataUrl(url: string, userId: string): Promise<string | null> {
+  const image = await readManagedImage(url, userId)
+  return image ? `data:${image.mime};base64,${image.buffer.toString('base64')}` : null
 }
 
 function parseImageDataUrl(dataUrl: string): { mimeType: SupportedImageMimeType; buffer: Buffer } {

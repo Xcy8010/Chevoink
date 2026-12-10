@@ -12,6 +12,8 @@ import {
   ExternalLink,
   X,
 } from 'lucide-react'
+import { isNativeApp } from '@/lib/native-app'
+import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { useShellStore } from '@/store/useShellStore'
 import { isPlan, packOrder, packs, plans, type PlanId } from '../../../shared/membership'
 import AccountLayout from './AccountLayout'
@@ -388,6 +390,7 @@ function Checkout() {
 }
 
 export default function AccountPlanPage() {
+  const systemSurface = useNativeSystemSurface<HTMLElement>()
   const { pathname, key } = useLocation()
   const owner = useShellStore(s => s.sessionUser?.id)
   const navigate = useNavigate()
@@ -401,7 +404,7 @@ export default function AccountPlanPage() {
     )
   const checkout = pathname === '/checkout'
   return (
-    <main key={pathname} className={'commerce standalone' + (checkout ? ' checkout' : '')}>
+    <main key={pathname} ref={systemSurface} className={'commerce standalone' + (checkout ? ' checkout' : '')} data-native-commerce={isNativeApp() || undefined}>
       {checkout ? (
         <Checkout key={key + owner} />
       ) : (

@@ -850,7 +850,8 @@ export function AgentPanel({
       durableWorkStarted = true
     }
   }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
-  const showThinkingAfterRun = showResumeThinking && !liveInputWaiting
+  const showThinkingAfterRun = !liveInputWaiting && (showResumeThinking
+    || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
   const toolMotion = showThinkingAfterRun || liveInputWaiting || stoppingCurrentRun || observingInterrupted
     ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined

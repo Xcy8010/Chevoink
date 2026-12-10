@@ -349,7 +349,7 @@ export const planReadTool = defineTool({
   name: 'plan_read',
   title: '读取计划',
   description:
-    '只读查看「计划」文件夹里某份既有计划的完整正文。回顾整体规划、确认某章定位、修订计划前，都必须先用本工具读取；绝对禁止用 plan_save 重写一遍来代替读取。不传 planId 时返回最近更新的一份计划。',
+    '只读查看「计划」文件夹中的既有计划。按任务读取相关段落，追加可读取尾段，整份替换前需核对完整正文。版本和内容已在当前任务中取得时直接复用。不传 planId 时读取最近更新的一份。',
   parameters: z.object({
     planId: z.string().optional().describe('计划 id（上下文的计划清单提供）；缺省返回最近更新的一份'),
     offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('长计划分段读取的字符起点，默认0；追加前可读取尾部核对已保存小节'),

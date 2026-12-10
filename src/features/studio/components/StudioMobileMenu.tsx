@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { fetchAgentSessions, searchAgentSessions } from '../agent/agentApi'
 import StudioMobileConversationActions, { type MobileConversationChange } from './StudioMobileConversationActions'
 import StudioMobileSheet from './StudioMobileSheet'
+import { resolveNovelTitleState } from '../lib/agent-session.js'
 
 type Action = { key: string; label: string; icon: LucideIcon; action: () => void; danger?: boolean; disabled?: boolean; sectionLabel?: string }
 type Props = {
@@ -20,6 +21,7 @@ type Props = {
   recentSessions: AgentSession[]
   onClose: () => void
   onSelectNovel: (id: string) => void
+  onSelectNovelAction: (id: string, action: string) => void
   onSelectSession: (session: AgentSession) => void
   onSessionChange: (change: MobileConversationChange) => void
   onCreateNovel: () => void
@@ -222,15 +224,23 @@ function Section({ title, children, initialOpen = false }: { title: string; chil
   </details>
 }
 
-const groups = [
-  { title: '创作内容', keys: ['assistant', 'editor', 'chapters', 'create-chapter'], open: true },
-  { title: '创作资料', keys: ['meta', 'cover', 'memory', 'context', 'skills'] },
+const navigationKeys = ['assistant', 'editor', 'chapters', 'create-chapter']
+const novelGroups = [
+  { title: '创作资料', keys: ['meta', 'cover', 'memory', 'context', 'skills'], open: true },
   { title: '作品操作', keys: ['publish', 'completion', 'detail', 'import', 'export', 'preview', 'delete-novel'] },
-  { title: '创作区', keys: ['studio-settings', 'feedback-suggestion', 'feedback-bug', 'exit'] },
 ] as const
+const studioGroup = { title: '创作区', keys: ['studio-settings', 'feedback-suggestion', 'feedback-bug', 'exit'] } as const
+const knownActions = new Set([...navigationKeys, ...novelGroups.flatMap(group => [...group.keys]), ...studioGroup.keys])
+
+function novelActionLabel(action: Action, novel: Novel) {
+  if (action.key === 'meta') return resolveNovelTitleState(novel).missing ? '去命名作品' : '作品设置'
+  if (action.key === 'publish') return novel.status === 'published' ? '更新发布' : '发布作品'
+  if (action.key === 'completion') return novel.status === 'completed' ? '继续连载' : '完结作品'
+  return action.label
+}
 
 /** Presentation only: selection and every operation retain the workspace's existing handlers. */
-export default function StudioMobileMenu({ currentNovel, novels, loading, busy, view, actions, search, viewerId, recentSessions, onClose, onSelectNovel, onSelectSession, onSessionChange, onCreateNovel, activeSessionId, onCreateSessionInNovel }: Props) {
+export default function StudioMobileMenu({ currentNovel, novels, loading, busy, view, actions, search, viewerId, recentSessions, onClose, onSelectNovel, onSelectNovelAction, onSelectSession, onSessionChange, onCreateNovel, activeSessionId, onCreateSessionInNovel }: Props) {
   const [expandedBooks, setExpandedBooks] = useState(() => new Set([currentNovel.id]))
   const [conversationTarget, setConversationTarget] = useState<ConversationTarget | null>(null)
   const [novelTarget, setNovelTarget] = useState<{ novel: Novel; trigger: HTMLButtonElement } | null>(null)
@@ -241,9 +251,19 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
   const books = knownBooks.filter(novel => novel.status !== 'archived')
   const archivedNovelIds = new Set(knownBooks.filter(novel => novel.status === 'archived').map(novel => novel.id))
   const toggleBook = (id: string) => setExpandedBooks(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next })
-  const actionRow = ({ key, label, icon: Icon, action, danger, disabled }: Action, dismiss?: (afterClose: () => void) => void) => <button key={key} type="button" disabled={disabled} aria-current={view === key ? 'page' : undefined} onClick={() => { const run = () => { onClose(); action() }; if (dismiss) dismiss(run); else run() }} className={cn('flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none disabled:opacity-45', view === key && 'bg-[var(--surface-muted)] font-medium', danger ? 'text-[var(--color-error)]' : 'text-[var(--text-primary)]', 'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)]')}><Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /><span className="min-w-0 break-words">{label}</span></button>
-  const renderGroup = (group: typeof groups[number], dismiss?: (afterClose: () => void) => void) => <Section key={group.title} title={group.title} initialOpen={'open' in group && group.open}>{actions.filter(action => (group.keys as readonly string[]).includes(action.key)).map(action => actionRow(action, dismiss))}</Section>
-  const known = new Set<string>(groups.flatMap(group => [...group.keys]))
+  const actionRow = ({ key, label, icon: Icon, action, danger, disabled }: Action, dismiss?: (afterClose: () => void) => void, active = view === key) => <button key={key} type="button" disabled={disabled} aria-current={active ? 'page' : undefined} onClick={() => { const run = () => { onClose(); action() }; if (dismiss) dismiss(run); else run() }} className={cn('flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none disabled:opacity-45', active && 'bg-[var(--surface-muted)] font-medium', danger ? 'text-[var(--color-error)]' : 'text-[var(--text-primary)]', 'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)]')}><Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /><span className="min-w-0 break-words">{label}</span></button>
+  const renderGroup = (group: typeof novelGroups[number] | typeof studioGroup, dismiss?: (afterClose: () => void) => void, novel?: Novel) => <Section key={group.title} title={group.title} initialOpen={'open' in group && group.open}>
+    {actions.filter(action => (group.keys as readonly string[]).includes(action.key)).map(action => {
+      if (!novel) return actionRow(action, dismiss)
+      const current = novel.id === currentNovel.id
+      return actionRow({
+        ...action,
+        label: current ? action.label : novelActionLabel(action, novel),
+        disabled: current && action.disabled,
+        action: () => onSelectNovelAction(novel.id, action.key),
+      }, dismiss, current && view === action.key)
+    })}
+  </Section>
   const selectNovel = (id: string) => { onClose(); onSelectNovel(id) }
   const selectSession = (session: AgentSession) => { onClose(); onSelectSession(session) }
   const ownedSessions = recentSessions.filter(item => item.userId === viewerId && item.status !== 'archived' && !archivedNovelIds.has(item.novelId))
@@ -296,12 +316,12 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
         </div>
       })}
     </Section>
-    <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">{renderGroup(groups[3])}</div>
-    {actions.some(action => !known.has(action.key)) ? <Section title="其他操作">{actions.filter(action => !known.has(action.key)).map(action => actionRow(action))}</Section> : null}
+    <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">{renderGroup(studioGroup)}</div>
+    {actions.some(action => !knownActions.has(action.key)) ? <Section title="其他操作">{actions.filter(action => !knownActions.has(action.key)).map(action => actionRow(action))}</Section> : null}
     {novelTarget && <StudioMobileSheet title={bookTitle(novelTarget.novel)} label={`${bookTitle(novelTarget.novel)}的作品操作`} closeLabel="关闭作品操作" trigger={novelTarget.trigger} onClose={() => setNovelTarget(null)}>{dismiss => <>
       <button type="button" className={rowClass} onClick={() => dismiss(() => selectBookConversation(novelTarget.novel.id))}><MessageSquareText className="h-4 w-4" />回到对话</button>
       <button type="button" className={rowClass} onClick={() => dismiss(() => { setExpandedBooks(previous => new Set([...previous, novelTarget.novel.id])); setAllConversationsBooks(previous => new Set([...previous, novelTarget.novel.id])) })}><History className="h-4 w-4" />查看全部对话</button>
-      {novelTarget.novel.id === currentNovel.id ? groups.slice(0, 3).map(group => renderGroup(group, dismiss)) : <button type="button" className={rowClass} onClick={() => dismiss(() => selectNovel(novelTarget.novel.id))}><Folder className="h-4 w-4" />进入作品</button>}
+      {novelGroups.map(group => renderGroup(group, dismiss, novelTarget.novel))}
     </>}</StudioMobileSheet>}
     {conversationTarget && <StudioMobileConversationActions
       session={conversationTarget.session}

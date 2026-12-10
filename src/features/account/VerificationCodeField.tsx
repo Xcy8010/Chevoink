@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, RotateCw, X } from 'lucide-react'
 
@@ -7,10 +7,18 @@ import Button from '@/components/ui/Button'
 import ChevoinkMascot from '@/components/ui/ChevoinkMascot'
 import TextInput from '@/components/ui/TextInput'
 import { useToast } from '@/components/ui/toast-context'
+import { isMobileClientPlatform } from '@/lib/desktop-app'
+import { isNativeApp } from '@/lib/native-app'
 import { cn } from '@/lib/utils'
 import { authError, type CaptchaAnswer, type CodeReceipt } from './auth-api'
+import { AccountDialogVisibility } from './account-dialog-visibility'
+import './account-dialog-viewport.css'
 
 type Captcha = { captchaId: string; imageBase64: string }
+
+function usesTouchKeyboard() {
+  return isMobileClientPlatform() || isNativeApp() || Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+}
 
 export function AccountDialog({ title, description, step, mascotPose, children, onClose, wide, onBack }: {
   title: string
@@ -23,6 +31,7 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
   onClose?: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const visible = useContext(AccountDialogVisibility)
   const { registerDialog } = useToast()
   const transition = useRef({ step, backward: false })
   const titleId = useId()
@@ -35,8 +44,10 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
   }, [step, backward])
   useLayoutEffect(() => {
     const dialog = dialogRef.current
-    if (!dialog) return
+    if (!visible || !dialog) return
     const previousFocus = document.activeElement
+    // showModal itself runs the browser's autofocus algorithm before effects.
+    if (usesTouchKeyboard()) dialog.querySelector('h2')?.setAttribute('autofocus', '')
     dialog.showModal()
     const unregister = registerDialog?.(dialog)
     return () => {
@@ -44,28 +55,30 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
       dialog.close()
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true })
     }
-  }, [registerDialog])
+  }, [registerDialog, visible])
   useEffect(() => {
+    if (!visible) return
     const dialog = dialogRef.current
-    const field = step ? undefined : dialog?.querySelector<HTMLElement>('input:not([type="file"], [type="checkbox"])')
+    const field = step || usesTouchKeyboard() ? undefined : dialog?.querySelector<HTMLElement>('input:not([type="file"], [type="checkbox"])')
     const focusTarget = field ?? dialog?.querySelector('h2')
     focusTarget?.focus({ preventScroll: true })
-  }, [step])
+  }, [step, visible])
 
   return createPortal(
     <dialog
       ref={dialogRef}
+      hidden={!visible}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose?.() }}
       className={cn(
-        'account-dialog fixed inset-0 m-auto w-[calc(100%-2rem)] overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25 backdrop:backdrop-blur-sm',
+        'account-dialog fixed m-auto w-[calc(100%-2rem)] overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25',
         step ? 'max-w-[480px] md:max-w-[50rem]' : wide ? 'max-w-[580px]' : 'max-w-[440px]',
       )}
     >
       <div key={step} data-step-direction={step ? (backward ? 'back' : 'forward') : undefined} className={cn(
-        'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain px-5 py-5 sm:px-7 sm:py-6',
-        step && 'account-dialog-step md:grid md:min-h-[min(27rem,calc(100dvh-2rem))] md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] md:grid-rows-[1fr_auto] md:items-start md:gap-x-12 md:gap-y-5 md:p-10',
+        'account-dialog-scroll overflow-y-auto overscroll-contain px-5 py-5 sm:px-7 sm:py-6',
+        step && 'account-dialog-step md:grid md:min-h-[min(27rem,var(--account-dialog-height))] md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] md:grid-rows-[1fr_auto] md:items-start md:gap-x-12 md:gap-y-5 md:p-10',
       )}>
         <header className={cn('mb-5', step && 'md:mb-0')}>
           <div className="flex items-center gap-3">
@@ -231,7 +244,7 @@ export default function VerificationCodeField({ value, onChange, canSend, disabl
         setCountdown(Math.max(0, receipt.cooldownSeconds))
         setSent(true)
         setCaptchaOpen(false)
-        requestAnimationFrame(() => document.getElementById(inputId)?.focus())
+        if (!usesTouchKeyboard()) requestAnimationFrame(() => document.getElementById(inputId)?.focus())
       }} />}
     </div>
   )

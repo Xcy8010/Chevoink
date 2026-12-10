@@ -77,12 +77,20 @@ function observedReviewDisplay(display: AgentToolDisplayPayload | undefined, rev
   return display
 }
 
-function activitySummary(part: ActivityCall, runActive: boolean, chapters?: ActivityChapters, detail = false, grouped = false, stale = false): string {
+function planSaveTarget(part: ActivityCall) {
+  if (part.toolName !== 'plan_save') return undefined
+  const target = part.display?.kind === 'planFile' || part.display?.kind === 'planDiff'
+    ? part.display.title : (part.args as { title?: unknown } | null)?.title
+  return typeof target === 'string' && /^[^\r\n]{1,160}$/u.test(target.trim()) ? target.trim() : undefined
+}
+
+function activitySummary(part: ActivityCall, runActive: boolean, chapters?: ActivityChapters, detail = false, grouped = false, stale = false, serial = false): string {
   const presentation = getAgentToolPresentation(part.toolName)
   const action = actionNames[part.toolName] ?? presentation.label
   const title = grouped ? undefined : chapterTitle(part, chapters)
   const display = part.display
   const named = title ? `《${title}》` : ''
+  const planTarget = serial ? planSaveTarget(part) : undefined
   const isWrite = part.toolName === 'chapter_write' || part.toolName === 'chapter_append'
   const review = presentation.phase === 'review'
   if (part.partialWrite) return '已保留部分内容，写入未完成'
@@ -92,6 +100,11 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
     if (display.cancelled) return '作者已取消提问'
     if (display.unanswered) return '提问未获回答'
     if (display.answer) return '已收到作者回答'
+  }
+  if (planTarget && !part.preparing) {
+    if (part.status === 'running') return runActive ? `正在保存《${planTarget}》` : `《${planTarget}》的保存结果尚未确认`
+    if (part.status === 'success') return `已保存《${planTarget}》`
+    return `《${planTarget}》未保存`
   }
   if (part.status === 'running') {
     if (!runActive) return `${action}未完成`
@@ -358,13 +371,18 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     else if ((group.closed || group.completed) && !group.unfinished) label = `已${title}`
     else label = `${title}未完成`
   } else if (part) {
-    if (readLabel && running) label = activitySummary(running, runActive, chapters, true)
-    else if (readLabel) label = group.unfinished
+    const specificAction = group.serial && (grouped || getAgentToolPresentation(part.toolName).label === '查看创作资料')
+    if (running && (readLabel || specificAction)) label = activitySummary(running, runActive, chapters, true, false, false, group.serial)
+    else if (readChapterIds && readChapterIds.size > 1 && stageCalls.every(call => call.status === 'success' && !call.preparing)) label = `已查看 ${readChapterIds.size} 章正文`
+    else if (group.serial && grouped && !group.unfinished && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')) {
+      const actions = new Set(stageCalls.map(call => actionNames[call.toolName] ?? getAgentToolPresentation(call.toolName).label))
+      label = `已${[...actions].join('、')}`
+    } else if (readLabel) label = group.unfinished
       ? `${readLabel}有未完成项` : `已${readLabel}`
     else if (grouped && !running && unresolved) label = `${getAgentToolPresentation(part.toolName).label}有未完成项`
-    else if (readChapterIds && readChapterIds.size > 1 && stageCalls.every(call => call.status === 'success' && !call.preparing)) label = `已查看 ${readChapterIds.size} 章正文`
-    else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part))
+    else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part), group.serial)
   }
+  if (label && group.authoredTitle && !label.includes(group.authoredTitle)) label = `${label} · ${group.authoredTitle}`
   const showingActivity = Boolean(running && !waiting)
   // A static label still settles its ticket so the next reply can appear.
   const ownsMotion = !activityMotion || activityMotion.groupId === group.id

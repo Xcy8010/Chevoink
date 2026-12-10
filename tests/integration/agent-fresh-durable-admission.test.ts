@@ -36,6 +36,7 @@ import { scheduleTriggerKey } from '../../api/lib/agent/runtime-schedule-source.
 import { withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
 import { dispatchFreshDurableRun, pauseFreshBootstrap, readFreshBootstrapAdmission } from '../../api/lib/agent/runtime-bootstrap.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
+import { novelPlanHash } from '../../api/lib/agent/novel-plan-contract.js'
 import * as executionState from '../../api/lib/agent/runtime-state.js'
 import { loadDurableEvents, isDurablePauseResumed, publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
 import { listLoopSessionMessages } from '../../api/lib/agent/session-messages.js'
@@ -875,6 +876,79 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(finished).not.toHaveProperty('nextPrompt')
     expect(fetcher).toHaveBeenCalledTimes(2)
   }))
+
+
+  it.each(['read receipt', 'folder version', 'changed folder version'] as const)('saves one complete chapter outline after a failed attempt (using %s)', source => fixture(async f => {
+    await ready(f)
+    const orchestrator = getAgentDefinition('orchestrator')
+    const originalTools = orchestrator.tools
+    onTestFinished(() => { orchestrator.tools = originalTools })
+    orchestrator.tools = ['plan_read', 'plan_save']
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    const parent = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
+      title: '渡口总纲', content: '船工保管回执。灰衣信使的身份未知。风铃响两声表示涨潮。', metadata: { savedAsPlan: true, planKind: 'outline' } } })
+    const folderVersion = novelPlanHash(parent)
+    const readParent = source === 'read receipt'
+    const changed = source === 'changed folder version'
+    if (!readParent) {
+      vi.mocked(context.assembleContext).mockImplementationOnce(async input => ({
+        messages: [{ role: 'system', content: '合成原始任务边界' }, { role: 'user', content: input.prompt }],
+        planFolderVersions: [{ id: parent.id, hash: folderVersion }], skillRoute: null, availableSkillVersions: [], timings: {},
+      }))
+    }
+    const title = '第二十一章细纲 · 两声风铃'
+    const content = '## 第一场：归还回执\n船工在渡口把原回执交还守灯人，请他只记录日期差异。守灯人留下收据，先送乘客过河，避免误了末班渡船。\n\n## 第二场：风铃两响\n守灯人与灰衣信使到堤岸核验响声。潮水将涨，信使只提供见闻，守灯人没有给他的身份下结论。\n\n## 第三场：护住缺页线索\n两人把回执收入木匣，返程时发现账本缺页的断线夹着一小截红绳。守灯人决定天亮后查验能取得同样红绳的人。'
+    const target = { kind: 'future', targetOrderIndex: 21 }
+    const save = { title, content, planKind: 'detail', parentPlanId: parent.id, target }
+    const turns = [
+      ...(readParent ? [{ id: 'read-parent', name: 'plan_read', args: { planId: parent.id } }] : []),
+      { id: 'stale-save', name: 'plan_save', args: { ...save, expectedParentPlanHash: '0'.repeat(64) } },
+      { id: 'save-complete', name: 'plan_save', args: save },
+    ]
+    const recoveryText = '我已核对总纲版本，现在保存完整细纲。'
+    const final = changed ? '父大纲发生变化，细纲尚未保存。' : '**第二十一章细纲已保存。** 章末以缺页上的红绳承接下一章。'
+    let turn = 0
+    const fetcher = vi.fn(async () => {
+      const at = turn++
+      const call = turns[at]
+      const saving = call?.id === 'save-complete'
+      if (changed && saving) await prisma.agentArtifact.update({ where: { id: parent.id }, data: { content: '作者更新后的全书大纲' } })
+      const choice = call ? { delta: { ...(saving ? { content: recoveryText } : {}),
+        tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] },
+      finish_reason: 'tool_calls' } : { delta: { content: final }, finish_reason: 'stop' }
+      const frame = { choices: [choice], usage: { prompt_tokens: 30, completion_tokens: 10 } }
+      return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build',
+      prompt: '写第二十一章细纲并保存。写三场：归还回执、核对风铃、章末留下账本缺页。只写细纲。' },
+    { humanOrigin: 'http' })
+    await realBootstrap.dispatchFreshDurableRun(f.userId, runId)
+    const state = await loadExecutionState(f.userId, runId)
+    expect(state.originalSpec).toMatchObject({ intent: 'plan', scope: { authorEffects: { artifact: true, manuscript: false } } })
+    expect(state.frame.state.phase).toBe('completed')
+    const saved = await prisma.agentArtifact.findMany({ where: { runId, artifactType: 'chapterPlan' } })
+    expect(saved).toMatchObject(changed ? [] : [{ title, content, metadata: { parentPlanId: parent.id, parentPlanHash: folderVersion, target } }])
+    const attempts = await prisma.agentOperation.findMany({ where: { originRunId: runId, action: 'plan_save' },
+      select: { status: true, effectReceipt: { select: { result: true } } }, orderBy: { createdAt: 'asc' } })
+    expect(attempts).toMatchObject([
+      { status: 'failed', effectReceipt: { result: { effectApplied: false, code: 'PLAN_PARENT_STALE' } } },
+      changed ? { status: 'failed', effectReceipt: { result: { effectApplied: false, code: 'PLAN_PARENT_STALE' } } }
+        : { status: 'succeeded', effectReceipt: { result: { planAfter: { id: saved[0].id } } } },
+    ])
+    await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
+    const events = await loadDurableEvents(f.userId, runId, 0)
+    const failed = events.findIndex(event => event.type === 'tool.result' && event.callId === 'stale-save' && !event.ok)
+    const report = events.findIndex(event => event.type === 'text.final' && event.text === recoveryText)
+    const savedAt = events.findIndex(event => event.type === 'tool.result' && event.callId === 'save-complete' && event.ok === !changed)
+    expect(failed).toBeGreaterThanOrEqual(0)
+    expect(report).toBeGreaterThan(failed)
+    expect(savedAt).toBeGreaterThan(report)
+    expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    expect(fetcher).toHaveBeenCalledTimes(turns.length + 1)
+  }), 30_000)
 
   it.each(['separate silent turns', 'same silent turn', 'separate speaking turns', 'same speaking turn'] as const)('replays only streamed model prose around saved outlines in %s', scenario => fixture(async f => {
     await ready(f)

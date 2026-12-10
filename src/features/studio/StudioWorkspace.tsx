@@ -132,6 +132,16 @@ function canWarmChapter() {
 }
 const ImportDialog = loadStudioSurface(() => import('./components/ImportDialog'), '导入面板', props => props)
 
+function MobileNovelActionHandoff({ run }: { run: () => void }) {
+  const handled = useRef(false)
+  useEffect(() => {
+    if (handled.current) return
+    handled.current = true
+    run()
+  }, [run])
+  return null
+}
+
 export default function StudioWorkspace() {
   const desktopLayout = useDesktopStudioLayout()
   const { novelId } = useParams()
@@ -143,6 +153,7 @@ export default function StudioWorkspace() {
   const activeNovelId = novelId ?? DEFAULT_NOVEL_ID
   const workspaceOwnerRef = useRef({ novelId: activeNovelId, epoch: 0 })
   if (workspaceOwnerRef.current.novelId !== activeNovelId) workspaceOwnerRef.current = { novelId: activeNovelId, epoch: workspaceOwnerRef.current.epoch + 1 }
+  const [pendingMobileNovelAction, setPendingMobileNovelAction] = useState<{ novelId: string; epoch: number; key: string; switched?: true } | null>(null)
   const [volumeSettings, setVolumeSettings] = useState<{ novelId: string; volumeId: string; epoch: number } | null>(null)
   useEffect(() => () => { workspaceOwnerRef.current = { ...workspaceOwnerRef.current, epoch: workspaceOwnerRef.current.epoch + 1 } }, [])
   const phoneRequired = useShellStore(state => studioPhoneRequired(state.sessionUser))
@@ -197,8 +208,6 @@ export default function StudioWorkspace() {
   const [coverForm, setCoverForm] = useState<CoverFormState | null>(null)
   const [coverAssets, setCoverAssets] = useState<CoverAsset[]>([])
   const [selectedCoverId, setSelectedCoverId] = useState<string | null>(null)
-  const [coverGenerationBusy, setCoverGenerationBusy] = useState(false)
-  const [coverGenerationProgress, setCoverGenerationProgress] = useState(0)
   const [chapters, setChapters] = useState<StudioPayload['chapters']>([])
   const [volumes, setVolumes] = useState<StudioPayload['volumes']>([])
   const importCapabilities = useImportCapabilities(activeNovelId, taskUiUserId)
@@ -214,9 +223,9 @@ export default function StudioWorkspace() {
   }
   // 入口始终开放：先选文件再进导入弹窗自动管线；服务端开关关闭时由导入弹窗给出未开放提示
   const importPicker = useRef<HTMLInputElement>(null)
-  const openNovelImport = () => {
+  const openNovelImport = (presentation?: 'panel') => {
     if (!taskUiUserId) return
-    if (importPicker.current) {
+    if (presentation !== 'panel' && importPicker.current) {
       importPicker.current.value = ''
       importPicker.current.click()
       return
@@ -470,9 +479,7 @@ export default function StudioWorkspace() {
     setChapterSaveMessage(message)
   })
   const agentRunAbortControllerRef = useRef<AbortController | null>(null)
-  const coverGenerationWasActiveRef = useRef(false)
   const [capturedSelection, setCapturedSelection] = useState<{ source: string; range: EditorSelectionState } | null>(null)
-  const [coverKeywords, setCoverKeywords] = useState<string[]>([])
   const [coverMessage, setCoverMessage] = useState('')
   const [pendingCoverUpload, setPendingCoverUpload] = useState<{ novelId: string; file: File } | null>(null)
   const [editorChapterSettingsOpen, setEditorChapterSettingsOpen] = useState(false)
@@ -554,62 +561,6 @@ export default function StudioWorkspace() {
     },
   }), [activeChangeSetId, activeNovelId, localToolPanel, studioSurface, missingPublishFields, mobileBackView, mobileMoreOpen, mobileView, navigate, queryClient, refreshWorkspaceNavigation, visibleDeleteNovel, workspaceDialog])
 
-  useEffect(() => {
-    if (!coverGenerationBusy) {
-      return
-    }
-
-    coverGenerationWasActiveRef.current = true
-    setCoverGenerationProgress((current) => (current > 0 && current < 99 ? current : 3))
-
-    const interval = window.setInterval(() => {
-      setCoverGenerationProgress((current) => {
-        if (current < 18) {
-          return Math.min(18, current + 4)
-        }
-        if (current < 36) {
-          return Math.min(36, current + 3)
-        }
-        if (current < 58) {
-          return Math.min(58, current + 2)
-        }
-        if (current < 76) {
-          return Math.min(76, current + 1.4)
-        }
-        if (current < 90) {
-          return Math.min(90, current + 0.9)
-        }
-        if (current < 94) {
-          return Math.min(94, current + 0.24)
-        }
-        if (current < 97) {
-          return Math.min(97, current + 0.12)
-        }
-        if (current < 99) {
-          return Math.min(99, current + 0.05)
-        }
-
-        return 99
-      })
-    }, 1167)
-
-    return () => window.clearInterval(interval)
-  }, [coverGenerationBusy])
-
-  useEffect(() => {
-    if (coverGenerationBusy || !coverGenerationWasActiveRef.current) {
-      return
-    }
-
-    setCoverGenerationProgress(100)
-    coverGenerationWasActiveRef.current = false
-
-    const timeout = window.setTimeout(() => {
-      setCoverGenerationProgress(0)
-    }, 700)
-
-    return () => window.clearTimeout(timeout)
-  }, [coverGenerationBusy])
   const createNovelMutation = useMutation({
     mutationFn: (requestedTitle: string) =>
       createNovelWorkspace({
@@ -2212,6 +2163,17 @@ export default function StudioWorkspace() {
     void switchWorkspaceNovel(novelId)
   }
 
+  function handleSelectMobileNovelAction(novelId: string, key: string) {
+    if (novelId === activeNovelId) {
+      void switchWorkspaceNovel(novelId)
+      setPendingMobileNovelAction({ novelId, epoch: workspaceOwnerRef.current.epoch, key })
+      return
+    }
+    void switchWorkspaceNovel(novelId, undefined, target => {
+      setPendingMobileNovelAction({ novelId: target, epoch: workspaceOwnerRef.current.epoch + 1, key, switched: true })
+    })
+  }
+
   function handleCreateWorkspaceNovel() {
     // Pending reviews belong to the old novel and remain persisted there.
     if (createNovelMutation.isPending) {
@@ -2927,7 +2889,7 @@ export default function StudioWorkspace() {
 
   const { coverPromptMutation, coverImageMutation, coverUploadMutation, coverSelectMutation } = useCoverActions({
     activeNovelId, currentNovel, coverForm, isActiveNovel: (novelId) => workspaceOwnerRef.current.novelId === novelId,
-    setCoverForm, setCoverKeywords, setCoverMessage, setActiveToolPanel, setMobileView, setCoverAssets, setSelectedCoverId, setWorkspaceDialog, setCoverGenerationBusy, setCurrentNovel, syncStudioPayload,
+    setCoverForm, setCoverMessage, setCoverAssets, setSelectedCoverId, setCurrentNovel, syncStudioPayload,
   })
 
   function handleOpenCoverCropDialog(file: File) {
@@ -2936,7 +2898,7 @@ export default function StudioWorkspace() {
     }
   }
 
-  function handleDownloadCoverAsset(asset: CoverAsset) {
+  function handleDownloadCoverAsset(asset: Pick<CoverAsset, 'imageUrl' | 'createdAt'>) {
     const baseTitle = (currentNovel?.title ?? '作品').replace(/[\\/:*?"<>|]+/g, '').trim() || '作品'
     const suffix = asset.createdAt ? new Date(asset.createdAt).toISOString().slice(0, 10) : 'cover'
     void downloadCoverAssetImage(asset.imageUrl, `${baseTitle}-封面-${suffix}.jpg`)
@@ -4388,29 +4350,48 @@ export default function StudioWorkspace() {
       return null
     }
 
+    const promptForThisWork = coverPromptMutation.variables?.novelId === activeNovelId
+    const imageForThisWork = coverImageMutation.variables?.novelId === activeNovelId
     return (
       <CoverPanel
+        key={activeNovelId}
         modal={modal}
         coverForm={coverForm}
         coverAssets={coverAssets}
         selectedCover={selectedCover}
         currentCoverId={currentNovel.coverAssetId}
-        coverKeywords={coverKeywords}
+        currentCoverUrl={currentNovel.coverUrl}
+        currentCoverPrompt={currentNovel.coverPrompt}
+        promptHistoryKey={`chevoink:cover-prompts:${currentNovel.author.id}:${activeNovelId}`}
+        lastGeneratedPrompt={promptForThisWork ? coverPromptMutation.data?.prompt : undefined}
         coverMessage={coverMessage}
-        generatingPrompt={coverPromptMutation.isPending}
-        generatingImage={coverGenerationBusy}
-        generationProgress={coverGenerationProgress}
+        generatingPrompt={promptForThisWork && coverPromptMutation.isPending}
+        generatingImage={imageForThisWork && coverImageMutation.isPending}
+        generationStartedAt={coverImageMutation.submittedAt}
         selectingCover={coverSelectMutation.isPending}
+        uploadingCover={coverUploadMutation.isPending}
         formatDateTime={formatDateTime}
         onChange={setCoverForm}
-        onUploadFile={handleOpenCoverCropDialog}
-        onGeneratePrompt={() => { if (!requestStudioPhoneVerification()) coverPromptMutation.mutate() }}
-        onGenerateImages={() => { if (!requestStudioPhoneVerification()) coverImageMutation.mutate() }}
+        onClearStatus={() => setCoverMessage('')}
+        onApplyLocal={async (file) => {
+          if (currentNovel.id !== activeNovelId) return false
+          try {
+            await coverUploadMutation.mutateAsync({ novelId: activeNovelId, file })
+            return true
+          } catch {
+            return false
+          }
+        }}
+        onGeneratePrompt={(reference) => {
+          if (!requestStudioPhoneVerification()) coverPromptMutation.mutate({ novelId: activeNovelId, draftPrompt: coverForm.prompt, reference })
+        }}
+        onGenerateImages={(reference, prompt) => {
+          if (!requestStudioPhoneVerification()) coverImageMutation.mutate({ novelId: activeNovelId, draftPrompt: coverForm.prompt, reference, prompt })
+        }}
         onSelectAsset={setSelectedCoverId}
-        onApplyCover={() => selectedCover && coverSelectMutation.mutate(selectedCover)}
-        onApplyAsset={(asset) => coverSelectMutation.mutate(asset)}
+        onApplyAsset={asset => coverSelectMutation.mutate(asset)}
         onDownloadAsset={handleDownloadCoverAsset}
-        onClose={closeToolPanel}
+        onClose={modal ? closeToolPanel : () => setMobileView(mobileBackView)}
       />
     )
   }
@@ -4497,6 +4478,46 @@ export default function StudioWorkspace() {
   const switchingWork = currentNovel.id !== activeNovelId || studioQuery.isPlaceholderData
   const lockOutgoingContent = (element: HTMLDivElement | null) => { if (element) element.inert = switchingWork }
   const activeImport = importRequest?.novelId === activeNovelId && importRequest.userId === taskUiUserId ? importRequest : null
+  const mobileActions: ComponentProps<typeof StudioMobileMenu>['actions'] = [
+    { key: 'assistant', sectionLabel: '导航', label: '工作台', icon: MessageSquareText, action: () => { setMobileView('assistant'); selectWorkspacePerspective('work') } },
+    { key: 'editor', label: '写作', icon: PenLine, action: () => { setMobileView('editor'); selectWorkspacePerspective('ide') } },
+    { key: 'chapters', label: '卷章', icon: BookOpenText, action: () => { setMobileView('chapters'); selectWorkspacePerspective('ide') } },
+    { key: 'meta', sectionLabel: '本作品', label: novelTitleMissing ? '去命名作品' : '作品设置', icon: BookOpen, action: () => setMobileView('meta') },
+    { key: 'cover', label: '封面工坊', icon: ImagePlus, action: () => setMobileView('cover') },
+    ...(featureFlags.memory2
+      ? [{ key: 'memory', label: '关系网', icon: Network, action: () => { if (allowInspectorTab('memory')) setMobileView('memory') } }]
+      : []),
+    { key: 'context', label: '记忆', icon: Brain, action: () => { if (allowInspectorTab('context')) setMobileView('context') } },
+    { key: 'skills', label: '作品技能', icon: Wrench, action: () => setMobileView('skills') },
+    { key: 'publish', label: novelForm?.status === 'published' ? '更新发布' : '发布作品', icon: Upload, action: () => handlePublishNovel() },
+    { key: 'completion', label: novelForm?.status === 'completed' ? '继续连载' : '完结作品', icon: Flag, disabled: !novelForm?.status || novelForm.status === 'archived', action: () => handleToggleNovelCompletion() },
+    { key: 'detail', label: '作品页', icon: BookOpenText, action: () => navigate(detailPreviewHref) },
+    { key: 'import', label: '一键导入', icon: Upload, action: openNovelImport },
+    { key: 'export', label: '一键导出', icon: FolderDown, action: () => openStudioSurface({ kind: 'export' }) },
+    { key: 'preview', label: '预览阅读', icon: BookOpen, disabled: !previewHref, action: () => {
+      if (previewHref) navigate(previewHref)
+      else toast.error('这部作品暂无可预览章节。')
+    } },
+    { key: 'create-chapter', label: '新建章节', icon: FileText, action: () => handleRequestCreateChapter() },
+    // 创作区级（非本作品）入口单独成组：手机没有侧栏账户菜单与 IDE 顶栏「…」菜单，只能落在这里
+    { key: 'studio-settings', sectionLabel: '创作区', label: '创作区设置', icon: Settings, action: () => openStudioSettings() },
+    { key: 'feedback-suggestion', label: '提交建议', icon: Lightbulb, action: () => setFeedbackKind('suggestion') },
+    { key: 'feedback-bug', label: '问题反馈', icon: Bug, action: () => setFeedbackKind('bug') },
+    { key: 'exit', label: '退出', icon: LogOut, action: () => navigate('/') },
+    // 删除条件与电脑端一致：仅草稿或已下架可删，已发布时仍可点击但只给 toast 提示
+    {
+      key: 'delete-novel',
+      label: '删除作品',
+      icon: Trash2,
+      action: () => handleRequestDeleteNovel(),
+      danger: true,
+      disabled: deleteNovelMutation.isPending,
+    },
+  ]
+  const arrivedMobileNovelAction = !switchingWork && pendingMobileNovelAction?.novelId === activeNovelId
+    && pendingMobileNovelAction.epoch === workspaceOwnerRef.current.epoch
+    ? mobileActions.find(action => action.key === pendingMobileNovelAction.key)
+    : undefined
   const mobileConversationOwner = workspaceOwnerRef.current
   return (
     <>
@@ -4519,7 +4540,13 @@ export default function StudioWorkspace() {
             ref={node => { node?.toggleAttribute('inert', mobileMotion && mobileMoreOpen) }}
             className="studio-mobile-motion-main flex min-h-0 flex-1 flex-col"
           >
-          <StudioMobileHeader
+          {arrivedMobileNovelAction && <MobileNovelActionHandoff key={arrivedMobileNovelAction.key} run={() => {
+            setPendingMobileNovelAction(null)
+            // A file chooser needs a fresh tap after waiting for another work to load.
+            if (arrivedMobileNovelAction.key === 'import' && pendingMobileNovelAction?.switched) openNovelImport('panel')
+            else arrivedMobileNovelAction.action()
+          }} />}
+          {mobileView !== 'cover' && <StudioMobileHeader
             view={mobileView}
             animatedTabs={mobileMotion}
             navigationOpen={mobileMoreOpen}
@@ -4528,7 +4555,7 @@ export default function StudioWorkspace() {
             backLabel={mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
             onExit={() => navigate('/')}
             onSelectView={selectMobileView}
-          />
+          />}
           <div ref={lockOutgoingContent} aria-busy={switchingWork} className={cn('mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]', mobileMotion && mobilePrimary && 'studio-mobile-tab-pages')}>
             <Suspense fallback={<StudioPaneSkeleton label="正在打开创作面板" />}>
 
@@ -4678,6 +4705,7 @@ export default function StudioWorkspace() {
               onCreateSessionInNovel={handleCreateTaskInNovel}
               onClose={() => setMobileMoreOpen(false)}
               onSelectNovel={handleSelectWorkspaceNovel}
+              onSelectNovelAction={handleSelectMobileNovelAction}
               onSelectSession={session => {
                 setMobileView('assistant')
                 setWorkspacePerspective('work')
@@ -4700,41 +4728,7 @@ export default function StudioWorkspace() {
                 ))
               }}
               onCreateNovel={handleCreateWorkspaceNovel}
-              actions={[
-                  { key: 'assistant', sectionLabel: '导航', label: '工作台', icon: MessageSquareText, action: () => { setMobileView('assistant'); selectWorkspacePerspective('work') } },
-                  { key: 'editor', label: '写作', icon: PenLine, action: () => { setMobileView('editor'); selectWorkspacePerspective('ide') } },
-                  { key: 'chapters', label: '卷章', icon: BookOpenText, action: () => { setMobileView('chapters'); selectWorkspacePerspective('ide') } },
-                  { key: 'meta', sectionLabel: '本作品', label: novelTitleMissing ? '去命名作品' : '作品设置', icon: BookOpen, action: () => setMobileView('meta') },
-                  { key: 'cover', label: '封面工坊', icon: ImagePlus, action: () => setMobileView('cover') },
-                  ...(featureFlags.memory2
-                    ? [{ key: 'memory', label: '关系网', icon: Network, action: () => { if (allowInspectorTab('memory')) setMobileView('memory') } }]
-                    : []),
-                  { key: 'context', label: '记忆', icon: Brain, action: () => { if (allowInspectorTab('context')) setMobileView('context') } },
-                  { key: 'skills', label: '作品技能', icon: Wrench, action: () => setMobileView('skills') },
-                  { key: 'publish', label: novelForm?.status === 'published' ? '更新发布' : '发布作品', icon: Upload, action: () => handlePublishNovel() },
-                  ...(novelForm?.status && novelForm.status !== 'archived' ? [{ key: 'completion', label: novelForm.status === 'completed' ? '继续连载' : '完结作品', icon: Flag, action: () => handleToggleNovelCompletion() }] : []),
-                  { key: 'detail', label: '作品页', icon: BookOpenText, action: () => navigate(detailPreviewHref) },
-                  { key: 'import', label: '一键导入', icon: Upload, action: openNovelImport },
-                  { key: 'export', label: '一键导出', icon: FolderDown, action: () => openStudioSurface({ kind: 'export' }) },
-                  ...(previewHref
-                    ? [{ key: 'preview', label: '预览阅读', icon: BookOpen, action: () => navigate(previewHref) }]
-                    : []),
-                  { key: 'create-chapter', label: '新建章节', icon: FileText, action: () => handleRequestCreateChapter() },
-                  // 创作区级（非本作品）入口单独成组：手机没有侧栏账户菜单与 IDE 顶栏「…」菜单，只能落在这里
-                  { key: 'studio-settings', sectionLabel: '创作区', label: '创作区设置', icon: Settings, action: () => openStudioSettings() },
-                  { key: 'feedback-suggestion', label: '提交建议', icon: Lightbulb, action: () => setFeedbackKind('suggestion') },
-                  { key: 'feedback-bug', label: '问题反馈', icon: Bug, action: () => setFeedbackKind('bug') },
-                  { key: 'exit', label: '退出', icon: LogOut, action: () => navigate('/') },
-                  // 删除条件与电脑端一致：仅草稿或已下架可删，已发布时仍可点击但只给 toast 提示
-                  {
-                    key: 'delete-novel',
-                    label: '删除作品',
-                    icon: Trash2,
-                    action: () => handleRequestDeleteNovel(),
-                    danger: true,
-                    disabled: deleteNovelMutation.isPending,
-                  },
-                ]}
+              actions={mobileActions}
             />}
           </StudioMobileNavigation>
         </div>}

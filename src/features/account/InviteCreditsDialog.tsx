@@ -27,7 +27,7 @@ export default function InviteCreditsDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-credits-title"
-        className="w-full border border-[var(--border-strong)] bg-[var(--surface-default)] px-5 pb-[calc(24px+var(--safe-bottom))] pt-5 shadow-[0_24px_70px_rgba(15,23,42,0.18)] sm:max-w-[500px] sm:rounded-[22px] sm:p-6"
+        className="w-full border border-[var(--border-strong)] bg-[var(--surface-default)] px-5 pb-[calc(24px+var(--bottom-bar-inset))] pt-5 shadow-[0_24px_70px_rgba(15,23,42,0.18)] sm:max-w-[500px] sm:rounded-[22px] sm:p-6"
       >
         <div className="flex items-start justify-between gap-6">
           <div>

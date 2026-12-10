@@ -4,12 +4,12 @@ import { executeImageOperation } from '../../api/lib/image-operation.js'
 import { contentPolicyEnabledForUser } from '../../api/lib/generative-content-policy.js'
 
 const m = vi.hoisted(() => ({ operation: null as Record<string, unknown> | null, runtime: {} as Record<string, unknown>, rows: new Map<string, Record<string, unknown>>(), responses: new Map<string, unknown>(),
-  dispatch: vi.fn(), resolve: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
+  dispatch: vi.fn(), resolve: vi.fn(), reference: vi.fn(), readReference: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: new Proxy({}, { get: (_, property) => m.tx[String(property)] }) }))
 vi.mock('../../api/lib/credit-policy.js', () => ({ creditTransaction: async (work: (tx: unknown) => Promise<unknown>) => work(m.tx) }))
 vi.mock('../../api/lib/credits.js', () => ({ consumeCreditsInTransaction: (...args: unknown[]) => m.debit(...args), recordImageRefundIntentInTransaction: (...args: unknown[]) => m.intent(...args), reconcileCreditRefunds: (...args: unknown[]) => m.reconcile(...args) }))
 vi.mock('../../api/lib/data-access.js', () => ({ createCoverAssetsInTransaction: (...args: unknown[]) => m.assets(...args), recoverCoverAssetStorageData: async (_user: string, id: string) => ({ id, imageUrl: 'https://owned.invalid/' + id, modelName: '图片生成' }) }))
-vi.mock('../../api/lib/ai-service.js', async original => ({ ...await original<object>(), resolveCoverImageRuntime: (...args: unknown[]) => m.resolve(...args), requestCoverImages: (...args: unknown[]) => m.dispatch(...args) }))
+vi.mock('../../api/lib/ai-service.js', async original => ({ ...await original<object>(), resolveCoverImageRuntime: (...args: unknown[]) => m.resolve(...args), requestCoverImages: (...args: unknown[]) => m.dispatch(...args), prepareCoverProviderRequest: (...args: unknown[]) => m.reference(...args), readCoverReference: (...args: unknown[]) => m.readReference(...args) }))
 vi.mock('../../api/lib/generative-content-policy.js', async original => ({ ...await original<object>(), contentPolicyEnabledForUser: vi.fn() }))
 vi.mock('../../api/lib/agent/goal-budget.js', async original => ({ ...await original<object>(), assertGoalProviderAdmission: (...args: unknown[]) => m.goalAdmission(...args), reserveGoalUsageInTransaction: (...args: unknown[]) => m.reserveGoal(...args), syncGoalLegacyUsage: (...args: unknown[]) => m.syncGoal(...args) }))
 vi.mock('../../api/lib/agent/goal-fence.js', async original => ({ ...await original<object>(), assertGoalFence: (...args: unknown[]) => m.goalFence(...args) }))
@@ -66,6 +66,59 @@ it('persists the original admission and replays one paid request without keys or
   await expect(executeImageOperation('owner', { ...input, prompt: 'different' })).rejects.toMatchObject({ code: 'IMAGE_OPERATION_CONFLICT' })
   expect(m.dispatch).toHaveBeenCalledOnce()
 })
+it('binds the reference to the operation without storing image bytes or dispatching twice', async () => {
+  const request = { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' }
+  const providerRequest = { ...input, edit: { url: 'https://image.invalid/v1/images/edits', image: { buffer: Buffer.from('synthetic-image-bytes'), mime: 'image/webp' } } }
+  m.reference.mockResolvedValue(providerRequest)
+  const first = await executeImageOperation('owner', request)
+
+  expect(await executeImageOperation('owner', request)).toEqual(first)
+  expect(m.reference).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ referenceImageUrl: request.referenceImageUrl }), 'owner', undefined, undefined)
+  expect(m.dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), providerRequest, undefined)
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(JSON.stringify(m.operation)).toContain(request.referenceImageUrl)
+  expect(JSON.stringify(m.operation)).not.toContain('"buffer"')
+  await expect(executeImageOperation('owner', { ...request, referenceImageUrl: request.referenceImageUrl.replace('ref', 'other') })).rejects.toMatchObject({ code: 'IMAGE_OPERATION_CONFLICT' })
+})
+
+it('does not debit or dispatch when the reference cannot be read by this owner', async () => {
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  m.readReference.mockRejectedValue(new DataAccessError(403, 'FORBIDDEN', 'Attachment belongs to another user'))
+  await expect(executeImageOperation('owner', { ...input, referenceImageUrl: '/api/uploads/agent-attachments/other/ref.webp' })).rejects.toMatchObject({ code: 'FORBIDDEN' })
+  expect(m.debit).not.toHaveBeenCalled()
+  expect(m.dispatch).not.toHaveBeenCalled()
+})
+
+it('only prepares paid reference vision after obtaining the operation permit', async () => {
+  const request = { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' }
+  m.debit.mockRejectedValueOnce(new Error('insufficient credits'))
+  await expect(executeImageOperation('owner', request)).rejects.toThrow('insufficient credits')
+  expect(m.reference).not.toHaveBeenCalled()
+  expect(m.dispatch).not.toHaveBeenCalled()
+
+  let complete: ((prepared: typeof input) => void) | undefined
+  m.reference.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+  const first = executeImageOperation('owner', request)
+  await vi.waitFor(() => expect(m.reference).toHaveBeenCalledOnce())
+  await expect(executeImageOperation('owner', request)).rejects.toMatchObject({ code: 'IMAGE_RECONCILIATION_REQUIRED' })
+  expect(m.dispatch).not.toHaveBeenCalled()
+  complete!(input)
+  await first
+  expect(m.reference).toHaveBeenCalledOnce()
+  expect(m.dispatch).toHaveBeenCalledOnce()
+})
+
+it('refunds the existing debit if the fallback cannot prepare its reference before sending any image request', async () => {
+  m.runtime = { ...m.runtime, fallbackRuntimes: [{ apiKey: 'backup', route: { ...route, routeId: '22222222-2222-4222-8222-222222222222' } }] }
+  m.reference.mockResolvedValueOnce(input).mockRejectedValueOnce(new Error('reference vision unavailable'))
+  m.dispatch.mockResolvedValueOnce({ status: 503, body: '{}' })
+  await expect(executeImageOperation('owner', { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' })).rejects.toThrow('reference vision unavailable')
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.intent).toHaveBeenCalledWith(expect.anything(), 'owner', expect.any(String), { outcome: 'rejected', deliveredImages: 0 })
+  expect(m.operation).toMatchObject({ state: 'failed', errorCode: 'COVER_REFERENCE_FAILED' })
+})
+
 it('keeps a known content refusal terminal and refunds the original debit even when the client aborts', async () => {
   m.runtime = { ...m.runtime, fallbackRuntimes: [{ apiKey: 'fallback-key', route: { ...route, routeId: '22222222-2222-4222-8222-222222222222' } }] }
   const controller = new AbortController()

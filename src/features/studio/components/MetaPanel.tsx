@@ -220,7 +220,7 @@ export default function MetaPanel({
         </div>
       </div>
 
-      <footer className={cn('studio-meta-footer shrink-0 border-t border-[var(--border-subtle)] pt-3', mobile && 'px-4 pb-3')}>
+      <footer className={cn('studio-meta-footer shrink-0 border-t border-[var(--border-subtle)] pt-3', mobile && 'px-4 pb-[calc(0.75rem+var(--bottom-bar-inset))]')}>
         {message ? <p role="status" className="studio-meta-feedback mb-2 break-words text-xs leading-5 text-[var(--text-secondary)]">{message}</p> : null}
         <div className="studio-meta-footer-actions flex flex-wrap items-center justify-between gap-2">
           {detailPreviewHref ? (

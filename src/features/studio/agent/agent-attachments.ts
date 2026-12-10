@@ -58,6 +58,11 @@ export async function prepareAgentImage(file: File): Promise<string> {
     throw new Error('每张参考图不能超过 5MB。')
   }
 
+  return compressAgentImage(file)
+}
+
+/** Downscale an image that has already passed the caller's file validation. */
+export async function compressAgentImage(file: File): Promise<string> {
   const prepared = await prepareImageOffThread(file)
   if (prepared !== null) return prepared
 

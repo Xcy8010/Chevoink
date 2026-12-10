@@ -188,7 +188,9 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
               call.name, args, { rootId: token.taskRootId, revision: frame.revision }, published.function.parameters)
               : (typeof args.chapterId === 'string' ? args.chapterId.trim() : '') || initialChapterId }
             : ['plan_save', 'plan_rename', 'plan_delete'].includes(call.name) && typeof args.planId === 'string' ? { kind: 'plan' as const, id: args.planId } : null
-          if (target && (!target.id || !await readObservedBaseline(tx, token.taskRootId, frame.revision, { kind: target.kind, id: target.id }))) {
+          if (target && (!target.id || !await readObservedBaseline(tx, token.taskRootId, frame.revision, target.kind === 'plan'
+            ? { kind: 'plan', id: target.id, ...(call.name === 'plan_save' && args.mode === 'append' ? { versionOnly: true } : {}) }
+            : { kind: 'chapter', id: target.id }))) {
             code = 'TOOL_BASELINE_REQUIRED'
             baseline = target
           }

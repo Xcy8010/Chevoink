@@ -13,6 +13,7 @@ import { completeInteractiveSignIn } from '@/features/account/complete-interacti
 import { useRegistrationPolicies } from '@/features/site-content/public-api'
 import { cn } from '@/lib/utils'
 import { useShellStore } from '@/store/useShellStore'
+import { AuthPolicyLinks } from './auth-policy-navigation'
 import type { AuthSessionPayload } from '../../../shared/contracts'
 
 type AuthMode = 'login' | 'register' | 'recovery'
@@ -269,8 +270,7 @@ export default function EmailAuthPage({ mode, onClose, redirectPath }: { mode: A
             <input type="checkbox" id="email-auth-policy" className="mt-1 size-4 shrink-0" checked={Boolean(legalConsent)}
               onChange={event => setAcceptedPolicy(event.target.checked ? consentKey : '')} aria-labelledby="email-auth-policy-label" />
             <span id="email-auth-policy-label"><label htmlFor="email-auth-policy">我已阅读并同意</label>{' '}
-              <Link className="underline underline-offset-2" to="/legal?kind=terms" target="_blank">服务条款</Link> 与{' '}
-              <Link className="underline underline-offset-2" to="/legal?kind=privacy" target="_blank">隐私政策</Link>
+              <AuthPolicyLinks className="underline underline-offset-2" />
             </span>
           </div>
         ) : <p role="status" className="text-sm leading-6 text-[var(--text-secondary)]">

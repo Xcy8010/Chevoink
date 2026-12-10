@@ -24,6 +24,7 @@ vi.mock('../../src/features/home/reading-sync', () => ({ hydrateReadingSync: moc
 vi.mock('../../src/app/route-config', async () => {
   const { Link } = await import('react-router-dom')
   const { default: EmailAccountSettings } = await import('../../src/app/routes/settings/EmailAccountSettings')
+  const { default: LegalPage } = await import('../../src/features/site-content/LegalPage')
   const { useShellStore: useFixtureShellStore } = await import('../../src/store/useShellStore')
   function AccountSettings() {
     const user = useFixtureShellStore(state => state.sessionUser)
@@ -41,7 +42,7 @@ vi.mock('../../src/app/route-config', async () => {
       { path: '/admin/app-releases', useShell: false, element: <button type="button">管理操作</button> },
       { path: '/administrator', useShell: false, element: <p>普通页面内容</p> },
       { path: '/account/docs', useShell: false, element: <p>帮助内容</p> },
-      { path: '/legal', useShell: false, element: <p>政策内容</p> },
+      { path: '/legal', useShell: false, element: <LegalPage /> },
     ],
   }
 })
@@ -77,6 +78,44 @@ function mountApp(path: string, user?: User) {
   window.history.replaceState(null, '', path)
   render(<AppRouter><QueryClientProvider client={client}><AppRoutes /></QueryClientProvider></AppRouter>)
 }
+
+it.each([
+  { emailAuthEnabled: true, label: '服务条款', input: '邮箱或手机号', entered: 'a', title: '合成服务条款', browserBack: false },
+  { emailAuthEnabled: true, label: '隐私政策', input: '邮箱或手机号', entered: 'local@example.test', title: '合成隐私政策', browserBack: true },
+  { emailAuthEnabled: false, label: '隐私政策', input: '手机号', entered: '13800000000', title: '合成隐私政策', browserBack: false },
+])('returns from $label without opening a tab, dropping the identifier, or focusing the mobile keyboard (email auth $emailAuthEnabled)', async ({ emailAuthEnabled, label, input, entered, title, browserBack }) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Android')
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const policy = (id: string, title: string) => ({ id, contentVersion: 1, payload: { title, effectiveAt: '2026-01-01T00:00:00Z', body: '验收用合成政策' } })
+  mocks.requestJson.mockImplementation(async (path) => {
+    if (path === '/api/auth/options') return { emailAuthEnabled }
+    if (path === '/api/auth/legal-policies') return { legal: { registrationAvailable: true, terms: policy('terms', '合成服务条款'), privacy: policy('privacy', '合成隐私政策') } }
+    if (path === '/api/site-content') return { settings: null }
+    throw new Error('unexpected auth operation: ' + path)
+  })
+  mountApp('/register?redirect=%2Fwelcome')
+  const heading = await screen.findByRole('heading', { name: /创建|注册/ })
+  await waitFor(() => expect(document.activeElement).toBe(heading))
+  const formDialog = screen.getByRole('dialog')
+  const dialog = within(formDialog)
+  const field = emailAuthEnabled ? dialog.getByLabelText(input) : dialog.getByPlaceholderText(input)
+  fireEvent.change(field, { target: { value: entered } })
+  const policyLink = await dialog.findByRole('link', { name: label })
+  expect(policyLink.getAttribute('target')).toBeNull()
+  fireEvent.click(policyLink)
+  expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(window.location.pathname).toBe('/legal')
+  if (browserBack) window.history.back()
+  else fireEvent.click(screen.getByRole('button', { name: '返回' }))
+  const returnedDialog = await screen.findByRole('dialog')
+  expect(returnedDialog).toBe(formDialog)
+  const returned = within(returnedDialog)
+  expect((emailAuthEnabled ? returned.getByLabelText(input) : returned.getByPlaceholderText(input))).toHaveProperty('value', entered)
+  expect(window.location.pathname + window.location.search).toBe('/register?redirect=%2Fwelcome')
+  expect(open).not.toHaveBeenCalled()
+  expect(mocks.requestJson.mock.calls.some(([path]) => path.endsWith('/send-code') || path === '/api/auth/captcha')).toBe(false)
+})
 
 function submitEmailBinding(dialog: HTMLElement, email: string) {
   const fields = within(dialog)
@@ -352,6 +391,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute('open') } })
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   cleanup()
   if (originalShow) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShow)
   else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
@@ -450,8 +490,9 @@ it.each(['/admin', '/admin/', '/AdMiN/app-releases'])('leaves administrative con
 
 it.each([
   { path: '/account/docs?doc=faq#doc-security', content: '帮助内容' },
-  { path: '/legal?kind=terms', content: '政策内容' },
+  { path: '/legal?kind=terms', content: '用户协议' },
 ])('keeps $path available to accounts awaiting binding', ({ path, content }) => {
+  mocks.requestJson.mockImplementation(async request => request === '/api/auth/legal-policies' ? { legal: unavailable } : { settings: null })
   mountApp(path, phoneOnlyUser)
   expect(screen.getByText(content)).toBeTruthy()
   expect(screen.queryByRole('dialog')).toBeNull()

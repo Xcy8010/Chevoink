@@ -4,6 +4,11 @@
 }
 .dark .commerce { --ink:#fafafa; --muted:#bcbec2; --paper:#212121; --panel:#202020; --line:#424242; --chip:#303030; --highlight:#234669; --blue:#6cb7ff }
 .commerce.standalone { position:relative; height:100%; overflow-y:auto; padding:0 clamp(16px,2vw,36px) 48px }
+html[data-native-edge-to-edge] .app-standalone-route:has(> .commerce.standalone) { inset-block-start:0; overflow:hidden }
+html[data-native-edge-to-edge] .commerce.standalone { padding-block-start:var(--safe-top) }
+html[data-native-edge-to-edge] .commerce.standalone > .commerce-close { top:calc(18px + var(--safe-top)) }
+:is(.commerce.standalone,.order-dialog)[data-native-commerce] { scrollbar-width:none }
+:is(.commerce.standalone,.order-dialog)[data-native-commerce]::-webkit-scrollbar { display:none }
 .commerce.embedded { padding:0 20px 56px; background:transparent }
 .commerce-close { position:absolute; right:20px; top:18px; padding:9px; border-radius:50% }
 .commerce-close:hover,.pro-options button:hover { background:var(--chip) }
@@ -112,7 +117,7 @@
 }
 .checkout-columns .checkout-more,.checkout-columns .checkout-mobile { display:none }
 @media (max-width:720px) {
-  .commerce.standalone.checkout { padding:env(safe-area-inset-top) 14px calc(104px + env(safe-area-inset-bottom)); scroll-padding-bottom:110px }
+  .commerce.standalone.checkout { padding:env(safe-area-inset-top) 14px calc(104px + var(--bottom-bar-inset)); scroll-padding-bottom:calc(110px + var(--bottom-bar-inset)) }
   .commerce .checkout-inner { margin:10px auto; animation:none }
   .checkout-inner header { gap:6px; margin-bottom:14px }
   .checkout-inner header h1 { font-size:21px }
@@ -150,8 +155,7 @@
   .checkout-methods p { border-top:1px solid var(--line); padding-top:12px; margin:6px 0; gap:8px }
   .checkout-methods p svg { flex:none }
   .checkout-methods .bill-link { padding:4px 0; background:none; color:var(--blue); font-size:13px }
-  .checkout-submit { position:fixed; z-index:10; inset:auto 0 0; display:grid; grid-template-columns:1fr 1.25fr; align-items:center; gap:10px; padding:12px max(18px,env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left)); background:var(--paper); border-top:1px solid var(--line) }
-  .checkout-submit { padding-bottom:calc(24px + env(safe-area-inset-bottom)) }
+  .checkout-submit { position:fixed; z-index:10; inset:auto 0 0; display:grid; grid-template-columns:1fr 1.25fr; align-items:center; gap:10px; padding:12px max(18px,env(safe-area-inset-right)) calc(24px + var(--bottom-bar-inset)) max(18px,env(safe-area-inset-left)); background:var(--paper); border-top:1px solid var(--line) }
   .checkout-submit span:not(button span) { font-size:12px; color:var(--muted) }
   .checkout-submit strong { display:block; color:var(--ink); font-size:23px; line-height:1.25; font-variant-numeric:tabular-nums }
   .checkout-submit button { margin:0; min-height:48px; background:#096bd4; color:white }
@@ -165,7 +169,7 @@
 .pending-bill > span:last-child,.order-choice > span:last-child:not(:only-child) { text-align:right }
 .pending-bill small,.order-clock,.order-method { display:flex; gap:6px; align-items:center; font-variant-numeric:tabular-nums }
 .pending-bill small { margin-top:4px; color:var(--blue) }
-.commerce .order-dialog { margin:auto; width:min(440px,94vw); padding:clamp(18px,4vw,26px); border:1px solid var(--line); border-radius:22px; background:var(--paper); color:var(--ink); max-height:calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow:auto; overscroll-behavior:contain }
+.commerce .order-dialog { margin:auto; width:min(440px,94vw); padding:clamp(18px,4vw,26px); border:1px solid var(--line); border-radius:22px; background:var(--paper); color:var(--ink); inset-block:var(--safe-top) var(--bottom-bar-inset); max-height:calc(100dvh - 40px - var(--safe-top) - var(--bottom-bar-inset)); overflow:auto; overscroll-behavior:contain }
 .commerce .order-dialog::backdrop { background:#0008 }
 .checkout .order-dialog:has(.order-title h2[tabindex])::backdrop {
   background:rgb(0 0 0 / 38%);

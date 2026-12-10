@@ -1,5 +1,5 @@
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
-import { writeBatchFields } from '../write-sections.js'
+import { PLAN_SAVE_GUIDANCE, writeBatchFields } from '../write-sections.js'
 import { memorySaveParameters } from '../memory-tool-parameters.js'
 import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
 import { planMetadataPatchSchema } from '../../../../shared/contracts/novel-plans.js'
@@ -105,13 +105,13 @@ export const planSaveTool = defineTool({
   name: 'plan_save',
   title: '写入计划',
   description:
-    '把创作计划写入作品树「计划」文件夹。连续写多章细纲时默认逐份建写。每章首次调用用本章标题、planKind=detail、parentPlanId、expectedParentPlanHash 和 target 指定的真实章节或全书章号，保存首节并取得本章 planId。后续按完整小节用同一标题和 mode=append 继续追加，核对真实保存回执；查阅前章不会改变当前写入目标。换章时使用下一章的 target 与标题，勿沿用上一章 planId 或版本；回头修订旧计划先用 plan_read 核对，带旧计划的准确标题、planId 和最新版本就地更新。默认 replace 替换全文。新建大纲用 planKind=outline；大纲管主线、阶段、转折、结局，细纲管单章行动、冲突、结果、人物场景、伏笔衔接。父大纲变化后明确核对并提交 expectedParentPlanHash。查看先 plan_read，不重写代替读取，不把计划全文贴在回复里。',
+    '把内容保存到作品树「计划」文件夹。' + PLAN_SAVE_GUIDANCE + '大纲写主线、转折与结局；细纲落实本章行动、冲突、结果和章末承接。换章使用新目标及标题。回执给出planId及版本，后续按原目标使用。',
   parameters: z.object({
     ...planMetadataPatchSchema.shape,
     ...writeBatchFields,
     title: z.string().min(2).max(60).describe('计划标题，如"第六章规划"'),
-    content: z.string().min(1).describe('Markdown正文。长计划分完整小节写入，每次建议不超过2000字符且只调用一次plan_save；首次保存首节，后续mode=append追加，不能缩短原目标或把首节说成全文完成。禁止占位文本'),
-    mode: z.enum(['replace', 'append']).optional().describe('默认replace替换全文；长计划用append逐节追加，每次等待回执再写下一节'),
+    content: z.string().min(1).describe('完整 Markdown 计划。只有需分段交付时传实际小节，完成后再汇报整份计划。'),
+    mode: z.enum(['replace', 'append']).optional().describe('默认 replace 保存完整正文；明确续写或需要分段追加时使用 append。'),
     expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('版本保护，可传最近plan_save或plan_read返回的contentHash；省略时只使用本次执行中服务端已记录的读取/保存版本，没有记录必须先plan_read。不要猜测或计算hash'),
     planId: z
       .string()
@@ -246,6 +246,7 @@ export const planSaveTool = defineTool({
       const capturedCtx = { ...ctx, toolAuthority: new Map(ctx.toolAuthority), protectedChapterIds: new Set(ctx.protectedChapterIds) }
       const capturedArgs = { ...args }
       const routedId = ctx.durablePlan.saveRoute?.id
+      const observedParentHash = ctx.durablePlan.observedParentHash
       const planId = routedId === undefined ? capturedArgs.planId : routedId ?? undefined
       return executeDurablePlanSave(capturedCtx, capturedArgs,
         raw => Object.fromEntries(Object.entries(planSaveTool.parameters.parse(planSaveTool.coerceArgs!(raw, ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled(ctx.writingScope)))).filter(([, value]) => value !== undefined)),
@@ -253,7 +254,8 @@ export const planSaveTool = defineTool({
           return planSaveTool.execute({ ...capturedCtx, durablePlan: undefined, transaction: tx, legacyPlanCreationReplay: legacyCreationReplay,
             planSaveTargetResolved: true,
             planContentHashes: planId && verifiedContentHash ? new Map([[planId, verifiedContentHash]]) : undefined,
-            planSemanticHashes: planId && verifiedPlanHash ? new Map([[planId, verifiedPlanHash]]) : undefined }, { ...capturedArgs, planId })
+            planSemanticHashes: planId && verifiedPlanHash ? new Map([[planId, verifiedPlanHash]]) : undefined },
+          { ...capturedArgs, planId, expectedParentPlanHash: capturedArgs.expectedParentPlanHash ?? observedParentHash })
         })
     }
     if (!args.planId && !args.planKind && (!sequential || args.mode !== 'append') && !ctx.legacyPlanCreationReplay) return { outcome: 'failed', failureCode: 'PLAN_KIND_REQUIRED',
@@ -332,7 +334,8 @@ export const planSaveTool = defineTool({
     const metadata = await applyPlanMetadataPatch(db, ctx.userId, ctx.novelId, existing, { ...args,
       ...(outline || linkedDetail && args.target === null ? { target: undefined } : {}),
       ...(outline || linkedDetail && args.parentPlanId === null ? { parentPlanId: undefined } : {}),
-      expectedPlanHash: args.expectedPlanHash ?? (args.planId ? ctx.planSemanticHashes?.get(args.planId) : undefined) }, content)
+      expectedPlanHash: args.expectedPlanHash ?? (args.planId ? ctx.planSemanticHashes?.get(args.planId) : undefined),
+      expectedParentPlanHash: args.expectedParentPlanHash ?? (args.parentPlanId ? ctx.planSemanticHashes?.get(args.parentPlanId) : undefined) }, content)
     metadata.savedAsPlan = true
 
     const planHash = novelPlanHash({ content, metadata })

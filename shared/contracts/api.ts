@@ -489,6 +489,7 @@ export type GenerateCoverPromptRequest = {
   genre: string
   protagonist?: string
   stylePreference?: string
+  referenceImageUrl?: string
 }
 
 export type GenerateCoverPromptResponse = ApiSuccess<{
@@ -504,6 +505,8 @@ export type GenerateCoverImageRequest = {
   size: AiImageSize
   count: number
   novelId?: string | null
+  negativePrompt?: string | null
+  referenceImageUrl?: string
 }
 
 export type GenerateCoverImageResponse = ApiSuccess<{

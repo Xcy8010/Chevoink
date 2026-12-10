@@ -19,7 +19,10 @@ export function writeFamily(name: string): WriteFamily | undefined {
 }
 
 const BATCH_GUIDANCE = '同一次长写入的首段与所有追加沿用同一writeBatchId。仅最后一段设置writeBatchFinal=true，前面各段省略。对同一文件的独立修改不沿用该标识。'
-export const WRITE_SECTION_GUIDANCE = '长篇新建或续写每轮只生成一次完整写入，正文建议不超过1000字符。新计划首节成功后，同一planId用mode=append和最新回执版本逐节追加。新建并确认空章时chapter_write写首组自然段，其余用chapter_append追加到同一章。已有稿件先读取；仅明确续写才追加，局部修改正文用chapter_edit_range。对非空计划或章节的整体替换必须一次完整、原子写入，无法完整替换时保留原稿并说明。每段等回执再写下一段，全部完成才交付。' + BATCH_GUIDANCE
+export const LEGACY_PLAN_CONTENT_DESCRIPTION = 'Markdown正文。长计划分完整小节写入，每次建议不超过2000字符且只调用一次plan_save；首次保存首节，后续mode=append追加，不能缩短原目标或把首节说成全文完成。禁止占位文本'
+export const LEGACY_PLAN_MODE_DESCRIPTION = '默认replace替换全文；长计划用append逐节追加，每次等待回执再写下一节'
+export const PLAN_SAVE_GUIDANCE = '创作计划优先一次保存完整稿，单章细纲通常一次完成。只有篇幅超出当前模型输出或任务本身分阶段时，才按完整小节分段；后续用同一planId和mode=append。新建计划区分大纲与细纲；细纲关联已查看的父大纲和实际目标章节（chapterId或future全书章号）。复用本任务已读取的版本，目标篇章及所需资料已有时直接写，不重复查阅；真实保存回执足以确认成功。修订带原planId，整份替换一次交付，续写已有计划只读需要的尾段。'
+export const WRITE_SECTION_GUIDANCE = '正文章节需分段时，每轮只生成一次完整写入。新建并确认空章时chapter_write写首组自然段，其余用chapter_append追加到同一章。已有稿件按任务读取需要的范围，局部修改用chapter_edit_range。对非空计划或章节的整体替换必须一次完整、原子写入。' + PLAN_SAVE_GUIDANCE + BATCH_GUIDANCE
 
 export function incompleteWriteGuidance(name: string, receivedChars: number, repeated = false): string | undefined {
   if (name === 'chapter_edit_range') {

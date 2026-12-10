@@ -1,4 +1,5 @@
-import { isWebClient } from './web-client'
+import { isMobileClientPlatform } from './desktop-app'
+import { isWebClient, isWelcomePublicPath } from './web-client'
 
 // Only name public app screens. Never put credentials, queries or draft IDs into window.name.
 const screens = new Set(
@@ -7,6 +8,7 @@ const screens = new Set(
   ),
 )
 const prefix = 'chevoink:screen:'
+const mobileWelcomeTabs = new Map<string, Window>()
 function screen(path: string) {
   if (path.startsWith('/studio/novel/')) return '/studio'
   if (path === '/account') return '/account/profile'
@@ -16,7 +18,7 @@ function screen(path: string) {
   return screens.has(path) ? path : null
 }
 
-function reuse(url: URL, navigate?: (path: string) => void): boolean {
+function reuse(url: URL, navigate?: (path: string) => void, currentPath = ''): boolean {
   const key = screen(url.pathname)
   if (!key || url.origin !== window.location.origin || url.username || url.password) return false
   if (!isWebClient()) {
@@ -24,9 +26,26 @@ function reuse(url: URL, navigate?: (path: string) => void): boolean {
     else window.location.assign(url.href)
     return true
   }
+  if (isWelcomePublicPath(url.pathname)) return false
+  const name = prefix + key
+  const mobileWelcome = isWelcomePublicPath(currentPath) && isMobileClientPlatform()
   try {
-    // Empty URL finds a related browsing context without reloading a live editor.
-    const tab = window.open('', prefix + key)
+    const prior = mobileWelcome ? mobileWelcomeTabs.get(name) : undefined
+    // Mobile browsers can block an empty popup on the first visit. Give that
+    // window its real address immediately and reuse the named tab thereafter.
+    if (mobileWelcome && (!prior || prior.closed || prior.name !== name)) {
+      const opened = window.open(url.href, name)
+      if (!opened) {
+        if (navigate) navigate(url.pathname + url.search + url.hash)
+        else window.location.assign(url.href)
+        return true
+      }
+      opened.opener = null
+      mobileWelcomeTabs.set(name, opened)
+      return true
+    }
+    // Named lookup keeps a live editor in its existing document.
+    const tab = window.open('', name)
     if (!tab) return false
     // Chromium also resets opener when retrieving an existing named tab.
     tab.opener = null
@@ -69,7 +88,7 @@ export function registerSiteTab(path: string, navigate?: (path: string) => void)
       !/^https?:$/.test(a.protocol)
     )
       return
-    if (reuse(new URL(a.href), navigate)) event.preventDefault()
+    if (reuse(new URL(a.href), navigate, path)) event.preventDefault()
   }
   document.addEventListener('click', click)
   return () => {

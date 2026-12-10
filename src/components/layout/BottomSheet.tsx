@@ -92,7 +92,7 @@ export default function BottomSheet({
       <div
         ref={sheetRef}
         className={cn(
-          'animate-sheet-slide-up absolute inset-x-0 bottom-[var(--keyboard-inset,0px)] flex flex-col overflow-hidden',
+          'animate-sheet-slide-up absolute inset-x-0 bottom-[var(--keyboard-inset,0px)] flex flex-col overflow-hidden pb-[max(0px,calc(var(--bottom-bar-inset)-var(--keyboard-inset,0px)))] md:pb-0',
           'rounded-t-[var(--radius-xl)] border border-b-0 border-[var(--border-subtle)] bg-[var(--surface-solid)] shadow-[var(--shadow-modal)]',
           'md:relative md:inset-auto md:w-[min(560px,100%)]',
           'md:rounded-[var(--radius-xl)] md:border-b',

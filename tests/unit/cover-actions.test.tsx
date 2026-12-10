@@ -7,9 +7,12 @@ import { ToastContext } from '../../src/components/ui/toast-context'
 import { useCoverActions } from '../../src/features/studio/components/use-cover-actions'
 import type { CoverAsset, Novel, StudioPayload } from '../../shared/contracts/index'
 
-const api = vi.hoisted(() => ({ prompt: vi.fn(), images: vi.fn(), upload: vi.fn(), update: vi.fn() }))
-const image = vi.hoisted(() => ({ crop: vi.fn(), shelf: vi.fn() }))
-vi.mock('../../src/features/studio/cover-image', () => ({ buildFixedNovelCoverDataUrl: image.crop }))
+const api = vi.hoisted(() => ({ prompt: vi.fn(), images: vi.fn(), upload: vi.fn(), update: vi.fn(), attach: vi.fn() }))
+const image = vi.hoisted(() => ({ crop: vi.fn(), shelf: vi.fn(), read: vi.fn() }))
+vi.mock('../../src/features/studio/cover-image', () => ({ buildFixedNovelCoverDataUrl: image.crop, readFileAsDataUrl: image.read }))
+vi.mock('../../src/features/studio/agent/agentApi', () => ({ uploadAgentAttachment: api.attach }))
+const compress = vi.hoisted(() => vi.fn())
+vi.mock('../../src/features/studio/agent/agent-attachments', () => ({ compressAgentImage: compress }))
 vi.mock('../../src/features/home/local-shelf', () => ({ updateShelfCover: image.shelf }))
 vi.mock('../../src/features/studio/api', () => ({ generateCoverPrompt: api.prompt, generateCoverImages: api.images, uploadNovelCover: api.upload, updateNovelMeta: api.update }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
@@ -18,9 +21,8 @@ function fixture(overrides: Partial<Parameters<typeof useCoverActions>[0]> = {})
   const state: Parameters<typeof useCoverActions>[0] = {
     activeNovelId: 'novel', currentNovel: null, isActiveNovel: (id) => id === 'novel',
     coverForm: { novelTitle: ' Title ', summary: ' Summary ', genre: 'fantasy', protagonist: '', stylePreference: '', prompt: 'Cover', negativePrompt: '', size: '768x1024', count: 1 },
-    setCoverForm: vi.fn(), setCoverKeywords: vi.fn(), setCoverMessage: vi.fn(), setActiveToolPanel: vi.fn(),
-    setMobileView: vi.fn(), setCoverAssets: vi.fn(), setSelectedCoverId: vi.fn(), setWorkspaceDialog: vi.fn(),
-    setCoverGenerationBusy: vi.fn(), setCurrentNovel: vi.fn(), syncStudioPayload: vi.fn(), ...overrides,
+    setCoverForm: vi.fn(), setCoverMessage: vi.fn(), setCoverAssets: vi.fn(), setSelectedCoverId: vi.fn(),
+    setCurrentNovel: vi.fn(), syncStudioPayload: vi.fn(), ...overrides,
   }
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false, gcTime: 0 } } })
   const toast = { toast: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn() }
@@ -44,14 +46,13 @@ const asset: CoverAsset = {
 }
 const payload: StudioPayload = { novel, chapters: [], volumes: [], draftChapter: null, coverAssets: [] }
 
-it('normalizes prompt inputs and preserves the cover entry point after success', async () => {
+const request = { novelId: 'novel', draftPrompt: 'Cover' }
+
+it('normalizes prompt inputs and updates the composer after success', async () => {
   api.prompt.mockResolvedValue({ prompt: 'Generated', negativePrompt: 'Exclude', visualKeywords: ['blue'] })
   const { result, state } = fixture()
-  await act(async () => { await result.current.coverPromptMutation.mutateAsync() })
-  expect(api.prompt).toHaveBeenCalledWith({ novelId: 'novel', novelTitle: 'Title', summary: 'Summary', genre: 'fantasy', protagonist: undefined, stylePreference: undefined })
-  expect(state.setCoverKeywords).toHaveBeenCalledWith(['blue'])
-  expect(state.setActiveToolPanel).toHaveBeenCalledWith('cover')
-  expect(state.setMobileView).toHaveBeenCalledWith('cover')
+  await act(async () => { await result.current.coverPromptMutation.mutateAsync(request) })
+  expect(api.prompt).toHaveBeenCalledWith({ novelId: 'novel', novelTitle: 'Title', summary: 'Summary', genre: 'fantasy', protagonist: undefined, stylePreference: 'Cover' })
   const update = vi.mocked(state.setCoverForm).mock.calls[0][0]
   expect(typeof update === 'function' ? update(state.coverForm) : update).toEqual({ ...state.coverForm, prompt: 'Generated', negativePrompt: 'Exclude' })
 })
@@ -59,10 +60,9 @@ it('normalizes prompt inputs and preserves the cover entry point after success',
 it('keeps the fixed image size and clears generation state after a failed request', async () => {
   api.images.mockRejectedValue(new Error('provider unavailable'))
   const { result, state } = fixture()
-  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync()).rejects.toThrow('provider unavailable') })
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('provider unavailable') })
   expect(api.images).toHaveBeenCalledWith({ prompt: 'Cover', size: '768x1024', count: 1, novelId: 'novel' })
-  expect(state.setCoverGenerationBusy).toHaveBeenNthCalledWith(1, true)
-  expect(state.setCoverGenerationBusy).toHaveBeenLastCalledWith(false)
+  expect(result.current.coverImageMutation.isPending).toBe(false)
   expect(state.setCoverAssets).not.toHaveBeenCalled()
 })
 
@@ -72,48 +72,42 @@ it('keeps the existing cover loading state and only shows the refusal after the 
   api.images.mockImplementation(() => new Promise((_resolve, reject) => { rejectRequest = reject }))
   const { result, state, toast } = fixture()
   let settled!: Promise<unknown>
-  await act(async () => { settled = result.current.coverImageMutation.mutateAsync().catch(() => undefined) })
-  expect(state.setCoverGenerationBusy).toHaveBeenCalledExactlyOnceWith(true)
-  expect(state.setCoverMessage).not.toHaveBeenCalled()
+  await act(async () => { settled = result.current.coverImageMutation.mutateAsync(request).catch(() => undefined) })
+  expect(state.setCoverMessage).toHaveBeenCalledExactlyOnceWith('')
   expect(toast.error).not.toHaveBeenCalled()
 
   await act(async () => {
     rejectRequest(new Error(refusal))
     await settled
   })
-  expect(state.setCoverGenerationBusy).toHaveBeenLastCalledWith(false)
-  expect(state.setCoverMessage).toHaveBeenCalledExactlyOnceWith(refusal)
-  expect(state.setWorkspaceDialog).not.toHaveBeenCalled()
+  expect(state.setCoverMessage).toHaveBeenLastCalledWith(refusal)
 })
 
 it('does not call the provider before the prompt form exists', async () => {
   const { result } = fixture({ coverForm: null })
-  await act(async () => { await expect(result.current.coverPromptMutation.mutateAsync()).rejects.toThrow('封面参数尚未准备完成') })
-  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync()).rejects.toThrow('请先生成或补充封面提示词') })
+  await act(async () => { await expect(result.current.coverPromptMutation.mutateAsync(request)).rejects.toThrow('封面参数尚未准备完成') })
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('请先生成或补充封面提示词') })
   expect(api.prompt).not.toHaveBeenCalled()
   expect(api.images).not.toHaveBeenCalled()
 })
 
-it('prepends generated candidates and opens their existing confirmation destination', async () => {
+it('presents the generated candidates in the workshop and updates its cache', async () => {
   api.images.mockResolvedValue({ images: [asset] })
   const { result, state } = fixture()
-  await act(async () => { await result.current.coverImageMutation.mutateAsync() })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
   const assets = vi.mocked(state.setCoverAssets).mock.calls[0][0]
   expect(typeof assets === 'function' ? assets([]) : assets).toEqual([asset])
   const sync = vi.mocked(state.syncStudioPayload).mock.calls[0][0]
   expect(sync(payload)?.coverAssets).toEqual([asset])
   expect(sync(undefined)).toBeUndefined()
-  vi.mocked(state.setWorkspaceDialog).mock.calls[0][0].onConfirm()
-  expect(state.setMobileView).toHaveBeenLastCalledWith('cover')
-  expect(state.setCoverGenerationBusy).toHaveBeenLastCalledWith(false)
+  expect(state.setSelectedCoverId).toHaveBeenCalledWith(asset.id)
 })
 
-it('does not open a completion dialog for zero generated candidates', async () => {
+it('leaves no selected candidate when no image was returned', async () => {
   api.images.mockResolvedValue({ images: [] })
   const { result, state } = fixture()
-  await act(async () => { await result.current.coverImageMutation.mutateAsync() })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
   expect(state.setSelectedCoverId).toHaveBeenCalledWith(null)
-  expect(state.setWorkspaceDialog).not.toHaveBeenCalled()
 })
 
 it('uploads the cropped image, keeps the current panel, and preserves the rest of the novel metadata', async () => {
@@ -137,8 +131,6 @@ it('uploads the cropped image, keeps the current panel, and preserves the rest o
   const sync = vi.mocked(state.syncStudioPayload).mock.calls[0][0]
   expect(sync({ ...payload, coverAssets: [asset] })?.coverAssets).toEqual([asset])
   expect(sync(undefined)).toBeUndefined()
-  expect(state.setActiveToolPanel).not.toHaveBeenCalled()
-  expect(state.setMobileView).not.toHaveBeenCalled()
 })
 
 it('shows crop failures without uploading an invalid image', async () => {
@@ -185,6 +177,42 @@ it('selects a saved cover using its prompt when the form is absent', async () =>
   const sync = vi.mocked(state.syncStudioPayload).mock.calls[0][0]
   expect(sync(payload)?.novel.coverAssetId).toBe(asset.id)
   expect(sync(undefined)).toBeUndefined()
+})
+
+it('uses the same uploaded reference for prompt assistance and original-image generation', async () => {
+  const reference = new File(['ref'], 'reference.png', { type:'image/png' })
+  image.read.mockResolvedValue('data:image/png;base64,fixture')
+  const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.png'
+  api.attach.mockResolvedValue({ url: referenceImageUrl })
+  api.prompt.mockResolvedValue({ prompt: 'New prompt informed by the reference' })
+  api.images.mockResolvedValue({ images: [asset] })
+  const { result } = fixture()
+
+  await act(async () => {
+    await result.current.coverPromptMutation.mutateAsync({ ...request, reference })
+    await result.current.coverImageMutation.mutateAsync({ ...request, reference, prompt: 'Use the blue palette' })
+  })
+
+  expect(api.attach).toHaveBeenCalledExactlyOnceWith({ kind: 'image', name: 'reference.png', dataUrl: 'data:image/png;base64,fixture' })
+  expect(api.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ referenceImageUrl }))
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use the blue palette', referenceImageUrl }))
+  expect(api.upload).not.toHaveBeenCalled()
+})
+
+it('generates with a large reference and an empty composer without a separate prompt request', async () => {
+  const reference = new File([new Uint8Array(6 * 1024 * 1024)], 'reference.png', { type: 'image/png' })
+  const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.webp'
+  compress.mockResolvedValue('data:image/jpeg;base64,fixture')
+  api.attach.mockResolvedValue({ url: referenceImageUrl })
+  api.images.mockResolvedValue({ images: [asset] })
+  const { result } = fixture()
+
+  await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, reference, draftPrompt: '' }) })
+
+  expect(compress).toHaveBeenCalledExactlyOnceWith(reference)
+  expect(api.prompt).not.toHaveBeenCalled()
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: expect.stringContaining('《Title》'), referenceImageUrl }))
+  expect(api.upload).not.toHaveBeenCalled()
 })
 
 it('leaves the selected cover unchanged when no novel is loaded', async () => {

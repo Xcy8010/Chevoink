@@ -69,6 +69,51 @@ afterAll(async()=>{
  await rm(root,{recursive:true,force:true});await prisma.$disconnect()
 })
 describe('actual release and admin routers on isolated PostgreSQL',()=>{
+ it('publishes only verified activation history and the currently assigned test notes', async () => {
+  const archiveId = 'archive-' + randomUUID(), draftId = 'draft-' + randomUUID()
+  const publicNotes = { features: [], fixes: ['Synthetic archived fix'], changes: [] }
+  const registryEntry = { label: 'Synthetic archived stable', sourceSha: 'a'.repeat(40), artifactSha256: 'b'.repeat(64),
+    manifest: {}, publicNotes, compatibilityVersion: 1, registeredById: adminId }
+  const activations: string[] = []
+  const record = async (action: 'full_release' | 'rollback' | 'assign_test', releaseId: string, revision: number, appliedAt: string) => {
+   const id = randomUUID()
+   activations.push(id)
+   await prisma.appReleaseOperation.create({ data: { id, releaseId, action, status: 'applied', actorId: adminId, requestHash: 'c'.repeat(64),
+    result: { operationId: id, status: 'applied', action, releaseId, revision, appliedAt } } })
+  }
+  try {
+   await prisma.appRelease.create({ data: { ...registryEntry, id: archiveId, validationState: 'verified', verifiedAt: new Date() } })
+   await prisma.appRelease.create({ data: { ...registryEntry, id: draftId, label: 'Unpublished draft title' } })
+   await prisma.appReleaseRetirement.create({ data: { releaseId: archiveId, operationId: randomUUID(), state: 'deleted',
+    artifactSha256: registryEntry.artifactSha256, quarantineName: 'synthetic-archived-artifact' } })
+   await record('full_release', archiveId, 60, '2026-12-08T03:00:00.000Z')
+   await record('rollback', ids[0], 61, '2026-12-09T03:00:00.000Z')
+   await record('full_release', draftId, 62, '2026-12-09T03:30:00.000Z')
+   await record('assign_test', archiveId, 40, '2026-12-07T03:00:00.000Z')
+   await record('assign_test', ids[1], 41, '2026-12-09T04:00:00.000Z')
+   await prisma.appReleaseChannel.create({ data: { channel: 'test', enabled: true, revision: 41, releaseId: ids[1] } })
+   const read = () => request(app).get('/api/app-releases/changelog')
+   const guest = await read().set('x-release-channel', 'test').expect(200)
+   const tester = await read().set('Authorization', 'Bearer ' + token).expect(200)
+   expect(guest.body.data.stable.filter((entry: { releaseId: string }) => [archiveId, ids[0]].includes(entry.releaseId))).toEqual([
+    expect.objectContaining({ revision: 61, action: 'rollback', releasedAt: '2026-12-09T03:00:00.000Z' }),
+    expect.objectContaining({ revision: 60, action: 'full_release', releasedAt: '2026-12-08T03:00:00.000Z', notes: publicNotes }),
+   ])
+   expect(guest.body.data.test).toBeNull()
+   expect(tester.body.data.stable).toEqual(guest.body.data.stable)
+   expect(tester.body.data.test).toMatchObject({ releaseId: ids[1], revision: 41, releasedAt: '2026-12-09T04:00:00.000Z' })
+   const json = JSON.stringify(tester.body.data)
+   expect(json).not.toMatch(/Unpublished draft title|operationId|actorId|artifactSha256|grant/)
+   expect(json).not.toContain(adminId)
+   await prisma.appReleaseChannel.update({ where: { channel: 'test' }, data: { enabled: false, revision: 42 } })
+   expect((await read().set('Authorization', 'Bearer ' + token).expect(200)).body.data.test).toBeNull()
+  } finally {
+   await prisma.appReleaseChannel.deleteMany({ where: { channel: 'test', releaseId: ids[1] } })
+   await prisma.appReleaseOperation.deleteMany({ where: { id: { in: activations }, actorId: adminId } })
+   await prisma.appReleaseRetirement.deleteMany({ where: { releaseId: archiveId } })
+   await prisma.appRelease.deleteMany({ where: { id: { in: [archiveId, draftId] }, registeredById: adminId } })
+  }
+ })
  it('routes only current Pro and Ultra to cloud and Free and Plus to device on the verified test assignment', async () => {
   const user = await prisma.user.create({ data: { nickname: 'Synthetic execution placement', passwordHash: 'unusable' } })
   const earlier = new Date(Date.now() - 3600_000)

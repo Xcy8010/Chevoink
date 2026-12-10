@@ -22,6 +22,7 @@ const coverPromptSchema = z.object({
   genre: z.string().min(1),
   protagonist: z.string().optional(),
   stylePreference: z.string().optional(),
+  referenceImageUrl: z.string().optional(),
 })
 
 const coverImageSchema = z.object({
@@ -30,6 +31,7 @@ const coverImageSchema = z.object({
   count: z.number().int().min(1),
   novelId: z.string().nullable().optional(),
   negativePrompt: z.string().nullable().optional(),
+  referenceImageUrl: z.string().optional(),
 })
 
 /** 非空文本：对齐路由原 `!body.x?.trim()` 判定（空串与纯空白均拒绝，值原样透传） */
@@ -80,6 +82,7 @@ router.post('/cover-prompt', async (req: Request, res: Response): Promise<void> 
       genre: body.genre.trim(),
       protagonist: body.protagonist?.trim() || undefined,
       stylePreference: body.stylePreference?.trim() || undefined,
+      referenceImageUrl: body.referenceImageUrl,
     })
 
     res.status(200).json(buildSuccess(requestId, payload))
@@ -105,6 +108,7 @@ router.post('/cover-image', async (req: Request, res: Response): Promise<void> =
       count,
       novelId: body.novelId ?? null,
       negativePrompt: body.negativePrompt ?? null,
+      referenceImageUrl: body.referenceImageUrl,
     }, { origin:'http' })
 
     res.status(200).json(buildSuccess(requestId, payload))

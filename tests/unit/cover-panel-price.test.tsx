@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ComponentProps } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import CoverPanel from '../../src/features/studio/components/CoverPanel'
+import { isCoverApplicationRequest } from '../../src/features/studio/lib/cover-workshop'
 import type { PublicImageModel } from '../../shared/contracts/image-model'
 
-afterEach(cleanup)
+beforeEach(() => {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:local-cover-preview')
+    static revokeObjectURL = vi.fn()
+  })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear() })
 const cover = { id: 'cover', novelId: 'novel', ownerUserId: 'author', sourceType: 'ai_generated', imageUrl: '/cover.png',
   prompt: '雨中的车站', negativePrompt: null, modelName: null, width: 768, height: 1024, createdAt: '2026-11-06T12:00:00Z' } as const
 
@@ -17,49 +24,103 @@ function fixture(perCallCredits = 0) {
     activity: { name: '封面限时优惠', revision: 1, timezone: 'Asia/Shanghai', asOf: '2026-11-06T12:00:00Z', nextSwitchAt: null, rules: [] } }
   client.setQueryData(['ai', 'public-config'], { imageModel: price })
   const props = { coverForm: { novelTitle: 'Title', summary: '', genre: 'fantasy', protagonist: '', stylePreference: '', prompt: 'Cover', negativePrompt: '', size: '768x1024', count: 1 },
-    coverAssets: [], selectedCover: null, coverKeywords: [], coverMessage: '', generatingPrompt: false, generatingImage: false, generationProgress: 0, selectingCover: false,
-    formatDateTime: () => '', onChange: vi.fn(), onUploadFile: vi.fn(), onGeneratePrompt: vi.fn(), onGenerateImages: vi.fn(),
-    onSelectAsset: vi.fn(), onApplyCover: vi.fn(), onApplyAsset: vi.fn(), onDownloadAsset: vi.fn(), onClose: vi.fn() } satisfies ComponentProps<typeof CoverPanel>
+    coverAssets: [], selectedCover: null, coverMessage: '', promptHistoryKey:'test-cover-prompts',
+    generatingPrompt: false, generatingImage: false, selectingCover: false, uploadingCover: false,
+    formatDateTime: () => '', onChange: vi.fn(), onClearStatus: vi.fn(), onApplyLocal: vi.fn().mockResolvedValue(true), onGeneratePrompt: vi.fn(), onGenerateImages: vi.fn(),
+    onSelectAsset: vi.fn(), onApplyAsset: vi.fn(), onDownloadAsset: vi.fn(), onClose: vi.fn() } satisfies ComponentProps<typeof CoverPanel>
   return { client, props }
+}
+
+function openMore(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: '封面工坊更多操作' }))
+  fireEvent.click(screen.getByRole('button', { name, exact: true }))
 }
 
 it.each([0, 0.125])('shows the live image model and activity while hiding the per-tool Credit deduction of %s', perCallCredits => {
   const { client, props } = fixture(perCallCredits)
   render(<QueryClientProvider client={client}><CoverPanel {...props} /></QueryClientProvider>)
+  openMore('图片生成设置')
   const summary = screen.getByText(/封面绘制/).closest('summary')!
   expect(summary.textContent).toContain('封面限时优惠')
   expect(summary.closest('details')?.textContent).not.toMatch(/Credits|每批/)
   expect(summary.closest('details')?.textContent).toContain('当前消耗倍率')
-  fireEvent.click(summary)
   expect(props.onGenerateImages).not.toHaveBeenCalled()
 })
 
-it('keeps editing, upload, generation, and candidate actions available from the workshop', () => {
+it('keeps editing, history, generation, download and candidate application available from the workshop', () => {
   const { client, props } = fixture()
-  render(<QueryClientProvider client={client}><CoverPanel {...props} coverAssets={[cover]} selectedCover={cover} /></QueryClientProvider>)
-
-  fireEvent.click(screen.getByRole('button', { name: '智能生成提示词' }))
+  render(<QueryClientProvider client={client}><CoverPanel {...props} coverAssets={[cover]} selectedCover={cover} lastGeneratedPrompt="从书稿生成的提示词" /></QueryClientProvider>)
+  fireEvent.click(screen.getByRole('button', { name: '生成提示词' }))
   expect(props.onGeneratePrompt).toHaveBeenCalledTimes(1)
-  fireEvent.click(screen.getByRole('button', { name: '手动输入' }))
   fireEvent.change(screen.getByRole('textbox', { name: '封面提示词' }), { target: { value: '城市夜雨' } })
   expect(props.onChange).toHaveBeenCalledWith({ ...props.coverForm, prompt: '城市夜雨' })
-  expect(screen.getByRole('textbox', { name: /不想要的元素/ })).toBeTruthy()
   fireEvent.change(screen.getByRole('combobox', { name: '候选数量' }), { target: { value: '2' } })
   expect(props.onChange).toHaveBeenCalledWith({ ...props.coverForm, count: 2 })
+  fireEvent.click(screen.getByRole('button', { name: '生成封面', exact: true }))
+  expect(props.onGenerateImages).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: '使用此封面', exact: true }))
+  expect(props.onApplyAsset).toHaveBeenCalledWith(cover)
+  fireEvent.click(screen.getByRole('button', { name: '下载封面' }))
+  expect(props.onDownloadAsset).toHaveBeenCalledWith(cover)
+  openMore('查看历史提示词')
+  expect(screen.getByText('从书稿生成的提示词')).toBeTruthy()
+  expect(screen.getByText('雨中的车站')).toBeTruthy()
+  openMore('查看历史封面')
+  fireEvent.click(screen.getByRole('button', { name: '查看历史封面' }))
+  expect(props.onSelectAsset).toHaveBeenCalledWith(cover.id)
+  openMore('图片生成设置')
+  expect(screen.getByRole('textbox', { name: /不想要的元素/ })).toBeTruthy()
+})
 
+it('previews a local upload before saving it, and applies an explicitly requested attachment without generating a cover', async () => {
+  const { client, props } = fixture()
+  function Workshop() {
+    const [form, setForm] = useState<typeof props.coverForm | null>(props.coverForm)
+    return form && <CoverPanel {...props} coverForm={form} onChange={setForm} />
+  }
+  render(<QueryClientProvider client={client}><Workshop /></QueryClientProvider>)
+  openMore('上传本地封面')
   const file = new File(['cover'], 'cover.png', { type: 'image/png' })
   fireEvent.change(screen.getByLabelText('选择封面图片'), { target: { files: [file] } })
-  expect(props.onUploadFile).toHaveBeenCalledWith(file)
-  fireEvent.click(screen.getByRole('button', { name: '生成封面' }))
-  expect(props.onGenerateImages).toHaveBeenCalledTimes(1)
-  fireEvent.click(screen.getByRole('button', { name: '设为作品封面' }))
-  expect(props.onApplyCover).toHaveBeenCalledTimes(1)
-  fireEvent.click(screen.getByRole('button', { name: '取消选择' }))
-  expect(props.onSelectAsset).toHaveBeenCalledWith(null)
-  fireEvent.click(screen.getByRole('button', { name: '一键更换' }))
-  expect(props.onApplyAsset).toHaveBeenCalledWith(cover)
-  fireEvent.click(screen.getByRole('button', { name: '下载这张候选封面' }))
-  expect(props.onDownloadAsset).toHaveBeenCalledWith(cover)
+  expect(await screen.findByRole('heading', { name:'本地封面预览' })).toBeTruthy()
+  expect(props.onApplyLocal).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name:'使用此封面' }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name:'本地封面预览' })).toBeNull())
+  expect(props.onApplyLocal).toHaveBeenCalledExactlyOnceWith(file)
+
+  const reference = new File(['reference'], 'reference.png', { type:'image/png' })
+  fireEvent.change(screen.getByLabelText('选择封面参考图片'), { target: { files:[reference] } })
+  const thumbnail = await screen.findByRole('img', { name: '封面参考图' })
+  expect(thumbnail.getAttribute('src')).toBe('blob:local-cover-preview')
+  expect(thumbnail.closest('form')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '查看参考图片 reference.png' }))
+  expect(screen.getByRole('dialog', { name: '图片预览' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '关闭图片预览' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull())
+  fireEvent.change(screen.getByRole('textbox', { name:'封面提示词' }), { target: { value:'把这张图设为当前作品的封面' } })
+  fireEvent.click(screen.getByRole('button', { name:'应用封面', exact:true }))
+  expect(props.onApplyLocal).toHaveBeenLastCalledWith(reference)
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  await waitFor(() => expect(screen.queryByRole('button', { name:'移除参考图片' })).toBeNull())
+
+  fireEvent.change(screen.getByLabelText('选择封面参考图片'), { target:{files:[reference]} })
+  fireEvent.change(screen.getByRole('textbox', { name:'封面提示词' }), { target:{ value:'参考这张图的光线，画一个不同的封面' } })
+  fireEvent.click(screen.getByRole('button', { name:'生成封面', exact:true }))
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith(reference)
+  expect(props.onApplyLocal).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['请把这张图片设置成封面', true], ['就用这张图做封面', true], ['用这张做参考，另外生成一个封面', false],
+  ['先不要把这张设为封面', false], ['如何把这张图设为封面', false], ['请保留封面上的字', false],
+  ['用这张图的配色做封面', false], ['把刚才的参考图设为封面', true],
+  ['Set this image as the cover', true], ['Make this the cover', true], ['Do not set this image as the cover', false],
+])('maps the composed text %s to the intended cover action', (text, expected) => {
+  expect(isCoverApplicationRequest(text)).toBe(expected)
+})
+
+it.each(['请使用这张图片生成一张新封面', '请使用这张图片作为参考，生成一张蓝色调的封面'])('generates with the uploaded reference for %s', text => {
+  expect(isCoverApplicationRequest(text)).toBe(false)
 })
 
 it('closes only the top image preview on Escape and restores workshop focus', () => {

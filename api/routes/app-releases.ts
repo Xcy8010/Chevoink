@@ -6,7 +6,7 @@ import { appReleaseExecuteSchema, appReleaseIdSchema, appReleasePreviewSchema } 
 import { canonicalAppRoute } from '../../shared/app-release-route.js'
 import { requireAdmin, getRequestIp } from '../lib/admin-auth.js'
 import { bridgeSessionCookies, clearSession, getSessionUserId } from '../lib/auth-session.js'
-import { executeAppRelease, importAppRelease, listAppReleases, previewAppRelease, reconcileAppRelease, selectAppRelease, verifyEmailAuthPreviewLaunch } from '../lib/app-releases.js'
+import { executeAppRelease, importAppRelease, listAppReleases, previewAppRelease, readAppReleaseChangelog, reconcileAppRelease, selectAppRelease, verifyEmailAuthPreviewLaunch } from '../lib/app-releases.js'
 import { writeAccountEmailAuthPreviewGrant } from '../lib/account-email-auth-scope.js'
 import { env } from '../config/env.js'
 import { readInstalledAppRelease, readAppReleaseFile, withLegacyForeground } from '../lib/app-release-artifacts.js'
@@ -52,6 +52,16 @@ publicAppReleaseRouter.get('/artifacts/:releaseId/*',async(req,res)=>{
   res.type(path.extname(filename))
   res.send(filename==='index.html'?withLegacyForeground(bytes):bytes)
  }catch(error){sendRouteError(res,id,error)}
+})
+publicAppReleaseRouter.get('/changelog', async (req, res) => {
+ const id = createRequestId()
+ res.setHeader('Cache-Control', 'private, no-store')
+ res.vary('Cookie').vary('Authorization')
+ try {
+  res.json(buildSuccess(id, await readAppReleaseChangelog(req)))
+ } catch (error) {
+  sendRouteError(res, id, error)
+ }
 })
 const router=Router()
 router.get('/',async(req,res)=>{const id=createRequestId();try{const actor=await requireAdmin(req);res.json(buildSuccess(id,await listAppReleases(actor.id)))}catch(error){sendRouteError(res,id,error)}})

@@ -28,7 +28,7 @@ it('keeps one visible clock from run start through first output, history reconci
   render(<Display />)
   expect(screen.getByRole('status').textContent).toBe('正在准备中...')
   act(() => vi.advanceTimersByTime(20000))
-  expect(screen.queryByLabelText('20 秒')).toBeNull()
+  expect(screen.queryByLabelText('20秒')).toBeNull()
   useOutgoingMessages.getState().update(id, { runId: 'run', status: 'sent' })
   useAgentStore.getState().beginRun('run', '合成请求', 'session', [], null, id)
   const apply = useAgentStore.getState().applyEvent
@@ -36,12 +36,12 @@ it('keeps one visible clock from run start through first output, history reconci
   const start = { type: 'run.started' as const, runId: 'run', seq: 1, ts: startedAt, mode: 'build' as const,
     title: '任务', agent: { type: 'novelist' as const, title: '助手', model: 'speed' } }
   act(() => apply(start))
-  expect(screen.getByLabelText('0 秒')).toBeTruthy()
+  expect(screen.getByLabelText('0秒')).toBeTruthy()
   act(() => vi.advanceTimersByTime(5000))
   act(() => apply({ type: 'text.delta', runId: 'foreign', messageId: 'm', seq: 2, ts: new Date().toISOString(), delta: '别的任务' }))
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   act(() => apply({ type: 'text.delta', runId: 'run', messageId: 'm', seq: 2, ts: new Date().toISOString(), delta: '响应' }))
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   act(() => {
     const store = useAgentStore.getState()
     const history = store.messages.map(message => ({ ...message,
@@ -50,16 +50,16 @@ it('keeps one visible clock from run start through first output, history reconci
     store.reconcileRunTimings(history, 'session', 'run')
     useOutgoingMessages.getState().reconcile(store.messages, 'scope', 'novel', 'session')
   })
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   act(() => vi.advanceTimersByTime(5000))
   act(() => apply(start))
   act(() => apply({ type: 'text.delta', runId: 'run', messageId: 'm', seq: 3, ts: new Date().toISOString(), delta: '续流' }))
-  expect(screen.getByLabelText('10 秒')).toBeTruthy()
+  expect(screen.getByLabelText('10秒')).toBeTruthy()
   act(() => apply({ type: 'run.finished', runId: 'run', seq: 4, ts: new Date().toISOString(), status: 'succeeded' }))
-  expect(screen.getByLabelText('10 秒')).toBeTruthy()
+  expect(screen.getByLabelText('10秒')).toBeTruthy()
   expect(vi.getTimerCount()).toBe(0)
   act(() => vi.advanceTimersByTime(30000))
-  expect(screen.getByLabelText('10 秒')).toBeTruthy()
+  expect(screen.getByLabelText('10秒')).toBeTruthy()
 })
 
 it('uses the durable timing snapshot through activation, pause and resumed replay', () => {
@@ -95,14 +95,14 @@ it('uses the durable timing snapshot through activation, pause and resumed repla
 
 it('ticks from the real start, then freezes and releases the clock on termination', () => {
   const { rerender } = render(<ProcessDuration timing={timing} />)
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 5秒')
   act(() => vi.advanceTimersByTime(60000))
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 1 分钟 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 1分钟 5秒')
   rerender(<ProcessDuration timing={{ ...timing, activeSince: null, elapsedMs: 65000, status: 'finished' }} />)
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('用时 1 分钟 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('用时 1分钟 5秒')
   expect(vi.getTimerCount()).toBe(0)
   act(() => vi.advanceTimersByTime(10000))
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('用时 1 分钟 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('用时 1分钟 5秒')
 })
 
 it('freezes accumulated execution time while a question is parked', () => {
@@ -118,13 +118,13 @@ it('freezes accumulated execution time while a question is parked', () => {
   render(<Display />)
   act(() => vi.advanceTimersByTime(5000))
   act(() => outgoing.observeEvent({ type: 'run.question_wait', waiting: true, runId: 'run', seq: 2, ts: new Date().toISOString() }))
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   expect(vi.getTimerCount()).toBe(0)
   act(() => vi.advanceTimersByTime(601000))
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   act(() => outgoing.observeEvent({ type: 'run.question_wait', waiting: false, runId: 'run', seq: 3, ts: new Date().toISOString() }))
   act(() => vi.advanceTimersByTime(1000))
-  expect(screen.getByLabelText('6 秒')).toBeTruthy()
+  expect(screen.getByLabelText('6秒')).toBeTruthy()
 })
 
 it('shares a single clock among current summaries and gives historical messages none', () => {
@@ -139,14 +139,14 @@ it('shares a single clock among current summaries and gives historical messages 
 
 it('ticks each summary on its own elapsed-second boundary with one shared timer', () => {
   render(<><ProcessDuration timing={timing} /><ProcessDuration timing={{ ...timing, elapsedMs: 2630 }} /></>)
-  expect(screen.getAllByLabelText('5 秒')).toHaveLength(2)
+  expect(screen.getAllByLabelText('5秒')).toHaveLength(2)
   act(() => vi.advanceTimersByTime(369))
-  expect(screen.getAllByLabelText('5 秒')).toHaveLength(2)
+  expect(screen.getAllByLabelText('5秒')).toHaveLength(2)
   act(() => vi.advanceTimersByTime(1))
-  expect(screen.getByLabelText('6 秒')).toBeTruthy()
-  expect(screen.getByLabelText('5 秒')).toBeTruthy()
+  expect(screen.getByLabelText('6秒')).toBeTruthy()
+  expect(screen.getByLabelText('5秒')).toBeTruthy()
   act(() => vi.advanceTimersByTime(630))
-  expect(screen.getAllByLabelText('6 秒')).toHaveLength(2)
+  expect(screen.getAllByLabelText('6秒')).toHaveLength(2)
   expect(vi.getTimerCount()).toBe(1)
 })
 
@@ -160,7 +160,7 @@ it('sleeps while the phone is hidden and synchronizes on the first visible frame
     act(() => vi.advanceTimersByTime(15_000))
     visibility.mockReturnValue('visible')
     act(() => document.dispatchEvent(new Event('visibilitychange')))
-    expect(screen.getByLabelText('20 秒')).toBeTruthy()
+    expect(screen.getByLabelText('20秒')).toBeTruthy()
     expect(vi.getTimerCount()).toBe(1)
   } finally { visibility.mockRestore() }
 })
@@ -171,13 +171,13 @@ it('keeps a visible clock running across a recovery start without inventing a hi
   act(() => vi.advanceTimersByTime(1000))
   const resumed: AgentRunTiming = { ...identity, elapsedMs: null, activeSince: new Date().toISOString(), status: 'running', lastSeq: 20 }
   rerender(<ProcessDuration timing={resumed} active />)
-  expect(screen.getByLabelText('6 秒')).toBeTruthy()
+  expect(screen.getByLabelText('6秒')).toBeTruthy()
   act(() => vi.advanceTimersByTime(1000))
-  expect(screen.getByLabelText('7 秒')).toBeTruthy()
+  expect(screen.getByLabelText('7秒')).toBeTruthy()
   unmount()
   render(<ProcessDuration timing={resumed} active />)
   expect(document.querySelector('[data-process-duration]')?.textContent).toContain('本段已处理')
-  expect(screen.getByLabelText('1 秒')).toBeTruthy()
+  expect(screen.getByLabelText('1秒')).toBeTruthy()
 })
 
 it('restores the same elapsed time after leaving and reentering a session', () => {
@@ -186,10 +186,10 @@ it('restores the same elapsed time after leaving and reentering a session', () =
   expect(vi.getTimerCount()).toBe(0)
   act(() => vi.advanceTimersByTime(120000))
   const second = render(<ProcessDuration timing={{ ...timing, activeSince: null, elapsedMs: 10000, status: 'paused' }} />)
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已暂停 · 用时 10 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已暂停 · 用时 10秒')
   second.unmount()
   render(<ProcessDuration timing={timing} />)
-  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 2 分钟 5 秒')
+  expect(document.querySelector('[data-process-duration]')?.textContent).toBe('已处理 2分钟 5秒')
 })
 
 it('shows unknown without ticking for incomplete historical evidence', () => {
@@ -210,7 +210,7 @@ it('retains the summary toggle, arrow and collapsed process content', () => {
   }
   const { container } = render(<Fixture />)
   const summary = screen.getByRole('button', { name: '查看 1 项操作' })
-  expect(summary.textContent).toBe('用时 2 分钟 32 秒')
+  expect(summary.textContent).toBe('用时 2分钟 32秒')
   expect(summary.getAttribute('aria-expanded')).toBe('false')
   expect(summary.querySelector('svg')).toBeTruthy()
   expect(container.querySelector('[data-agent-call-id="read"]')).toBeNull()
@@ -258,9 +258,9 @@ it('animates preparation without a clock until the first response and preserves 
   expect(unknown.elapsedMs).toBeNull()
   vi.setSystemTime(new Date('2026-10-18T00:00:03Z'))
   rerender(<ProcessDuration timing={{ ...timing, elapsedMs: 56000 }} />)
-  expect(screen.getByLabelText('59 秒')).toBeTruthy()
+  expect(screen.getByLabelText('59秒')).toBeTruthy()
   act(() => vi.advanceTimersByTime(1000))
-  expect(screen.getByLabelText('1 分钟 0 秒')).toBeTruthy()
+  expect(screen.getByLabelText('1分钟 0秒')).toBeTruthy()
   expect(screen.queryByRole('status')).toBeNull()
   expect(container.querySelectorAll('.tabular-nums').length).toBeGreaterThan(1)
   rerender(<ProcessDuration timing={unknown} />)
@@ -268,27 +268,26 @@ it('animates preparation without a clock until the first response and preserves 
 })
 
 it.each([
-  [8, '8 秒'], [59, '59 秒'], [60, '1 分钟 0 秒'], [66, '1 分钟 6 秒'],
-  [3599, '59 分钟 59 秒'], [3600, '1 小时 0 分钟 0 秒'], [3726, '1 小时 2 分钟 6 秒'],
-])('uses the same compact unit layout for running and finished %s seconds', (seconds, label) => {
+  [0, '0秒', '1ch'], [5, '5秒', '1ch'], [59, '59秒', '0ch'], [60, '1分钟 0秒', '2ch'], [66, '1分钟 6秒', '2ch'],
+  [536, '8分钟 56秒', '1ch'], [3599, '59分钟 59秒', '0ch'], [3600, '1小时 0分钟 0秒', '3ch'],
+  [3726, '1小时 2分钟 6秒', '3ch'], [90006, '25小时 0分钟 6秒', '2ch'],
+])('uses the same compact unit layout for running and finished %s seconds', (seconds, label, trailingPadding) => {
   const { container, rerender } = render(<ProcessDuration timing={{ elapsedMs: Number(seconds) * 1000, activeSince: new Date().toISOString(), status: 'running', lastSeq: 1 }} />)
-  expect(screen.getByLabelText(String(label))).toBeTruthy()
+  const duration = screen.getByLabelText(label)
   expect(container.textContent).toBe(`已处理 ${label}`)
+  expect(duration.style.paddingInlineEnd).toBe(trailingPadding)
   expect(container.querySelector('[class*="6ch"]')).toBeNull()
-  const digits = container.querySelectorAll('[class*="2ch"]')
-  expect(digits.length).toBe(String(label).split(' ').length / 2)
-  for (const digit of digits) expect(digit.className).toContain('tabular-nums')
+  expect(duration.querySelectorAll('.tabular-nums')).toHaveLength(label.split(' ').length)
+  expect(duration.querySelector('.text-right, [class*="2ch"]')).toBeNull()
   rerender(<ProcessDuration timing={{ elapsedMs: Number(seconds) * 1000, activeSince: null, status: 'finished', lastSeq: 2 }} />)
-  expect(screen.getByLabelText(String(label))).toBeTruthy()
+  expect(screen.getByLabelText(label).style.paddingInlineEnd).toBe(trailingPadding)
   expect(container.textContent).toBe(`用时 ${label}`)
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it.each([[59000, '59 秒', '1 分钟 0 秒'], [3599000, '59 分钟 59 秒', '1 小时 0 分钟 0 秒']])('carries %s across unit boundaries without changing existing digit slots', (elapsedMs, before, after) => {
-  const { container } = render(<ProcessDuration timing={{ elapsedMs: Number(elapsedMs), activeSince: new Date().toISOString(), status: 'running', lastSeq: 1 }} />)
-  const secondsSlot = Array.from(container.querySelectorAll('[class*="2ch"]')).at(-1)!
-  expect(screen.getByLabelText(String(before))).toBeTruthy()
+it.each([[9000, '9秒', '10秒'], [59000, '59秒', '1分钟 0秒'], [3599000, '59分钟 59秒', '1小时 0分钟 0秒']])('carries %s across digit and unit boundaries without remounting the seconds', (elapsedMs, before, after) => {
+  render(<ProcessDuration timing={{ elapsedMs: Number(elapsedMs), activeSince: new Date().toISOString(), status: 'running', lastSeq: 1 }} />)
+  const secondsSlot = Array.from(screen.getByLabelText(before).querySelectorAll('.tabular-nums')).at(-1)
   act(() => vi.advanceTimersByTime(1000))
-  expect(screen.getByLabelText(String(after))).toBeTruthy()
-  expect(container.querySelectorAll('[class*="2ch"]')[Number(elapsedMs) < 60000 ? 1 : 2]).toBe(secondsSlot)
+  expect(Array.from(screen.getByLabelText(after).querySelectorAll('.tabular-nums')).at(-1)).toBe(secondsSlot)
 })

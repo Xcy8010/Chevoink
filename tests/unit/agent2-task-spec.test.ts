@@ -182,3 +182,35 @@ describe('negative chapter protection during continuation', () => {
     expect(buildTaskSpec({ runId: 'r', novelId: 'n', prompt: '修改第二章并检查连续性；不修改第一章' }).intent).toBe('revise')
   })
 })
+
+describe('chapter outline task routing', () => {
+  it.each([
+    '写第二十一章细纲',
+    '编写第22章的细纲',
+    '补齐下一章细纲',
+    '修订第22章细纲并保存',
+    '核对前一章的结尾，写第二十二章细纲并保存',
+    '写第二十二章细纲并保存到计划文件夹。写三场：回执、风铃、缺页。只写细纲。',
+  ])('treats a chapter outline request as a plan: %s', prompt => {
+    const spec = buildTaskSpec({ runId: 'r', novelId: 'n', prompt, authorWritingProtocol: 2 })
+    expect(spec).toMatchObject({ intent: 'plan', scope: { authorEffects: { artifact: true, manuscript: false } } })
+    expect(spec.expectedOutputs[0].kind).toBe('artifact')
+  })
+
+  it.each([
+    '按第二十一章细纲写第二十一章正文',
+    '写第二十一章细纲和正文',
+    '先写第二十一章细纲，再写第二十一章正文',
+    '先写第二十一章细纲。再写三场：回执、风铃、缺页。',
+  ])('retains expressly requested prose: %s', prompt => {
+    const spec = buildTaskSpec({ runId: 'r', novelId: 'n', prompt, authorWritingProtocol: 2 })
+    expect(spec).toMatchObject({ intent: 'write', scope: { authorEffects: { manuscript: true } } })
+  })
+
+  it('does not turn reviewing an existing outline into a save request', () => {
+    const spec = buildTaskSpec({
+      runId: 'r', novelId: 'n', prompt: '只读，核对第二十一章细纲。', authorWritingProtocol: 2
+    })
+    expect(spec).toMatchObject({ intent: 'review', scope: { authorEffects: { manuscript: false, artifact: false } } })
+  })
+})

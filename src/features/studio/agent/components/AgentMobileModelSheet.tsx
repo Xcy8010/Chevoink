@@ -66,7 +66,7 @@ export function AgentMobileModelSheet(props: Props) {
 
   return createPortal(
     <dialog data-studio-surface="sheet" data-phase={phase} {...studioInert(phase === 'closing')} ref={ref} data-native-back-dismiss aria-label="模型与思考设置" onCancel={event => { event.preventDefault(); props.onClose() }} onClick={event => { if (event.target === event.currentTarget) props.onClose() }} className="studio-workspace fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-0 bg-[var(--surface-solid)] p-0 text-[var(--text-primary)] backdrop:bg-black/35">
-      <div className="flex max-h-[inherit] flex-col pb-[max(12px,env(safe-area-inset-bottom))]">
+      <div className="flex max-h-[inherit] flex-col pb-[max(12px,var(--bottom-bar-inset))]">
         <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2">
           <h2 className="text-base font-semibold">模型与思考</h2>
           <button type="button" onClick={props.onClose} aria-label="关闭模型设置" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><X className="h-5 w-5" /></button>

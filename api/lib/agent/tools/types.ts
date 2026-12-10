@@ -85,7 +85,8 @@ export type ToolContext = {
   /** The author saw a new file in the approval request; never reuse a file concurrently created at that identity. */
   planSaveApprovedCreate?: true
   durablePlan?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor;
-    expected: { id: string | null; hash: string | null };
+    expected: { id: string | null; hash: string | null; versionOnly?: true };
+    observedParentHash?: string;
     saveRoute?: { id: string | null } | { code: string; message: string; id?: string | null } }
   durableRead?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
   durableWeb?: { lease: RunLeaseToken; operationKey: string; cursor: import('../runtime-tool-cursor.js').ToolExecutionCursor }
@@ -178,7 +179,7 @@ export type ToolResult = {
   /** Server-produced validation evidence; completion checks must match current stateHash. */
   validationEvidence?: { code: 'STRUCTURE_VALIDATED'; passed: boolean; novelId: string; stateHash: string; issues: string[] }
   /** Internal observed revision used by durable write admission; not model authority. */
-  observedState?: { kind: 'chapter'; id: string; revision: number } | { kind: 'plan'; id: string; hash: string } | { kind: 'volume'; id: string; revision: number } | { kind: 'novel'; id: string; hash: string } | { kind: 'charter'; id: string; hash: string } | { kind: 'changeset'; id: string; hash: string }
+  observedState?: { kind: 'chapter'; id: string; revision: number } | { kind: 'plan'; id: string; hash: string; versionOnly?: true } | { kind: 'volume'; id: string; revision: number } | { kind: 'novel'; id: string; hash: string } | { kind: 'charter'; id: string; hash: string } | { kind: 'changeset'; id: string; hash: string }
   /** Explicit observed failure; never infer success just because execute resolved. */
   /** A report was received and persisted even if its subsequent local repair failed. */
   reviewOutcome?: import('../../../../shared/review-lifecycle.js').ReviewOutcome

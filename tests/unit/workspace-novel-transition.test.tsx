@@ -27,6 +27,22 @@ it('joins one outgoing save and navigates only to the most recent B -> C intent'
   expect(navigate).toHaveBeenCalledExactlyOnceWith('c', undefined)
 })
 
+it('hands off only the latest work action after the outgoing save succeeds', async () => {
+  const pending = deferred<void>(), save = vi.fn(() => pending.promise), navigate = vi.fn(), owner = {}
+  const firstAction = vi.fn(), latestAction = vi.fn()
+  const hook = renderHook(() => useWorkspaceNovelTransition({ owner, novelId: 'a', save, navigate, onError: vi.fn() }))
+  let first!: Promise<void>, second!: Promise<void>
+  act(() => { first = hook.result.current('b', undefined, firstAction); second = hook.result.current('c', undefined, latestAction) })
+  await act(async () => { await Promise.resolve() })
+  expect(save).toHaveBeenCalledOnce()
+  expect(latestAction).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+  await act(async () => { pending.resolve(); await Promise.all([first, second]) })
+  expect(firstAction).not.toHaveBeenCalled()
+  expect(latestAction).toHaveBeenCalledExactlyOnceWith('c')
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('c', undefined)
+})
+
 it('selecting current A cancels the pending A -> B intent without cancelling its normal save', async () => {
   const pending = deferred<void>(), save = vi.fn(() => pending.promise), navigate = vi.fn(), owner = {}
   const hook = renderHook(() => useWorkspaceNovelTransition({ owner, novelId: 'a', save, navigate, onError: vi.fn() }))

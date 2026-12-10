@@ -15,12 +15,14 @@ import { runtimeJson } from './agent/runtime-common.js'
 import { coverRouteSchema } from './agent/runtime-cover-contract.js'
 import { imagePriceSchema } from './billing/image-price.js'
 import { imageBlobSchema, prepareImageResponseStorage, readImageResponse, storeImageResponse } from './agent/provider-image-storage.js'
-import { coverImageFailureMayRetry, parseCoverImageResponse, requestCoverImages, resolveCoverImageRuntime } from './ai-service.js'
+import { coverImageFailureMayRetry, parseCoverImageResponse, prepareCoverProviderRequest, readCoverReference, requestCoverImages, resolveCoverImageRuntime } from './ai-service.js'
 import { env } from '../config/env.js'
 import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from './generative-content-policy.js'
 import type { GenerateCoverImageRequest, GenerateCoverImageResponse } from '../../shared/contracts/index.js'
 
-const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.number().int().min(1).max(4), novelId: z.string().nullable(), negativePrompt: z.string().nullable() }).strict()
+const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.number().int().min(1).max(4),
+  novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(),
+}).strict()
 const goalSchema = z.object({ goalId: z.string(), revision: z.number().int(), epoch: z.string().regex(/^\d+$/), userId: z.string(), novelId: z.string(), sessionId: z.string(), runId: z.string() }).strict()
 const snapshotSchema = z.object({ version: z.literal(1), request: inputSchema, routes: z.array(coverRouteSchema).min(1).max(8),
   goal: goalSchema.optional(), contentPolicy: z.literal(true).optional(),
@@ -44,7 +46,10 @@ export async function executeImageOperation(userId: string, input: GenerateCover
   if (goal && (goal.userId !== userId || goal.novelId !== input.novelId)) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '图片请求与目标归属不一致。')
   const originalGoal = goal ? { ...goal, epoch: goal.epoch.toString() } : undefined
   const operationId = z.string().min(1).max(100).regex(/^[A-Za-z0-9:_-]+$/).parse(input.operationId)
-  const request = inputSchema.parse({ prompt: input.prompt, size: input.size, count: input.count, novelId: input.novelId ?? null, negativePrompt: input.negativePrompt ?? null })
+  const request = inputSchema.parse({ prompt: input.prompt, size: input.size, count: input.count,
+    novelId: input.novelId ?? null, negativePrompt: input.negativePrompt ?? null,
+    ...(input.referenceImageUrl ? { referenceImageUrl: input.referenceImageUrl } : {}),
+  })
   const requestHash = runtimeJson(request).hash
   let operation = await creditTransaction(async tx => {
     await lock(tx, userId, operationId)
@@ -100,6 +105,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       const runtime = await resolveCoverImageRuntime(route)
       const { modelConfigId: _id, modelConfigRevision: _revision, ...legacy } = runtime.route
       if (runtimeJson(route.modelConfigId ? runtime.route : legacy).hash !== runtimeJson(route).hash) throw reconciliation()
+      const reference = index === 0 && request.referenceImageUrl ? await readCoverReference(request.referenceImageUrl, userId) : undefined
       await prepareImageResponseStorage(identity)
       const permit = await creditTransaction(async tx => {
         await lock(tx, userId, operationId)
@@ -121,16 +127,21 @@ export async function executeImageOperation(userId: string, input: GenerateCover
         return true
       })
       if (!permit) throw reconciliation()
-      // One committed permit, one HTTP, with no intervening await.
+      // Only the permit holder can call the vision or image provider.
+      let imageDispatched = false
       try {
-        const response = await requestCoverImages(runtime, request, signal)
+        const providerRequest = request.referenceImageUrl ? await prepareCoverProviderRequest(runtime, request, userId, signal, reference) : request
+        signal?.throwIfAborted()
+        imageDispatched = true
+        const response = await requestCoverImages(runtime, providerRequest, signal)
         saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () {})())
       } catch (error) {
         await creditTransaction(async tx => {
           await lock(tx, userId, operationId)
-          await tx.imageOperation.update({ where: { id: operation.id }, data: { state: 'unknown', errorCode: 'IMAGE_RESULT_UNKNOWN' } })
-          await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: { billingStatus: 'pending_usage', usageSource: 'unknown' } })
-          if (work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: 'unknown', deliveredImages: 0 })
+          await tx.imageOperation.update({ where: { id: operation.id }, data: { state: imageDispatched ? 'unknown' : 'failed', errorCode: imageDispatched ? 'IMAGE_RESULT_UNKNOWN' : 'COVER_REFERENCE_FAILED' } })
+          await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: imageDispatched ? { billingStatus: 'pending_usage', usageSource: 'unknown' } :
+            { billingStatus: 'provider_rejected', usageSource: 'fixed_unit', requestTokens: 0, responseTokens: 0 } })
+          if (work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: imageDispatched ? 'unknown' : 'rejected', deliveredImages: 0 })
         })
         if (goal) await syncGoalLegacyUsage(work.attempts[index])
         await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)

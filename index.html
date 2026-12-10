@@ -73,7 +73,7 @@
         height: 52px;
       }
       @media (prefers-reduced-motion: no-preference) {
-        .agent-loading-mark::after {
+        html:not([data-boot-welcome]) .agent-loading-mark::after {
           content: "";
           position: absolute;
           inset: 0;

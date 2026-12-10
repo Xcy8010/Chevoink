@@ -9,6 +9,7 @@ import type { AgentTool } from './tools/types.js'
 import { coordinatedWriterActions, coordinatedWriterParameters } from './coordinated-writing-input.js'
 import { novelImportArguments, novelImportModelArguments } from './tools/import-arguments.js'
 import { nextPromptToolParameters } from './next-prompt.js'
+import { LEGACY_PLAN_CONTENT_DESCRIPTION, LEGACY_PLAN_MODE_DESCRIPTION } from './write-sections.js'
 import { legacyAskUserParameters, previousBatchAskUserParameters, QUESTION_OPTION_LIMIT } from './tools/interact-tools.js'
 
 /** 保证 function parameters 顶层 type 为 object，保留原有参数约束。 */
@@ -39,7 +40,6 @@ const previousWritingDescriptions: Record<string, string> = {
   chapter_create: "建立只有标题与位置的空章节，取得真实 chapterId；本工具负责章节身份和结构，正文由后续 chapter_write 写入。默认title只写实际章名，不重复章号或书名号；作者明确命名照其要求。作者说“全书第 N 章”时只传 position=N；作者说“第 M 卷第 N 章/卷内第 N 章”时传 volumeOrder=M（或 volumeId）与 positionInVolume=N，两个坐标系不得混用。沿用现有卷时不要传newVolume；新任务需要新卷时先用volume_create取得真实volumeId；newVolume保留旧冻结请求兼容。未指定位置时紧接全书最后一个已有章节。已有目标或恢复时先核对真实身份，复用已绑定章节；已有正文先读后按原请求修改，不重建或覆盖已完成内容。创建成功后使用返回的 chapterId 调用 chapter_write，不能把创建空章说成正文已写完。",
   chapter_write: "用新内容整体覆盖指定章节的正文。标题由独立 title 字段展示，正文默认从叙事开始，并沿用前章排版，不在正文首行重复章号或章名；作者明确要求正文含标题或作品已有此格式时照其要求。需要已存在的 chapterId（新章节请先 chapter_create）。覆盖前建议先 chapter_read 了解现有内容；如只是接着写请用 chapter_append。覆盖前必须确认该章节确实是作者所指：作者按「第N章」指称时，若该排位章节的标题序号对不上（作者删过章导致错位），不要覆盖，改用 chapter_create 传 position 在正确位置插入。",
   chapter_append: "把生成的内容追加到指定章节正文末尾（自动补一个空行分隔），用于续写场景。",
-  plan_save: "把创作计划写入作品树「计划」文件夹。规划诉求必须落盘完整目标。长计划按完整小节分次写入，每次建议不超过2000字符且独立调用；首次保存首节，后续mode=append带planId和expectedContentHash追加，直到全部完成。修订已有计划必须传planId就地更新，不另建同名副本；新建时planKind必须明确outline大纲或detail细纲；大纲管主线、阶段、转折、结局，细纲管单章行动、冲突、结果、人物场景、伏笔衔接。细纲用parentPlanId和expectedParentPlanHash绑定已读取大纲，用target绑定真实chapterId或future全书序号；未关联草稿不能用于章节执行。修订typed计划带planHash作为expectedPlanHash；父大纲变化后明确核对并提交expectedParentPlanHash。默认replace替换全文，无planId只在相同类型、父大纲和目标内匹配。查看先plan_read，不重写代替读取。不要把计划全文粘贴在回复里。",
 }
 
 function previousChapterBody(name: string, schema: Record<string, unknown>) {
@@ -189,7 +189,15 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
     return [current, nextPromptToolParameters(tool.name, current, true), ...historical]
   }
   if (hasChapterPosition) return chapterWriteSchemaHistory([current, previousChapterBody(tool.name, current)], readback)
-  if (tool.name === 'plan_save') return withPreBatchWriteSchemas([current])
+  if (tool.name === 'plan_save') {
+    const properties = current.properties as Record<string, Record<string, unknown>>
+    // A prepared or older attempt can still have the previous provider wording.
+    const [legacy, preBatch] = withPreBatchWriteSchemas([{ ...current, properties: { ...properties,
+      content: { ...properties.content, description: LEGACY_PLAN_CONTENT_DESCRIPTION },
+      mode: { ...properties.mode, description: LEGACY_PLAN_MODE_DESCRIPTION },
+    } }])
+    return [current, preBatch, legacy]
+  }
   if (tool.name === 'memory_search') return [current, toOpenAIParameters(legacyMemorySearchParameters)]
   if (tool.name === 'memory_save') {
     const legacy = toOpenAIParameters(legacyMemorySaveParameters)

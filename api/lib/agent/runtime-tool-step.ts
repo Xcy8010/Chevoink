@@ -2,7 +2,7 @@ import type { DeviceChapterResult } from '../../../shared/contracts/agent-device
 import { DataAccessError } from '../prisma.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
-import { findOwnedPlan, findPlanByIdentity, resolveDetailPlanWrite } from './novel-plan-contract.js'
+import { findOwnedPlan, findPlanByIdentity, novelPlanHash, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { hasRetiredNativeArguments, verifiedAssistantToolViews, toolWithNativeView, needsNativeToolProjection,
   readAssistantModelSnapshot, readPreparedModelRequest } from './runtime-tool-view.js'
 import { PERSONALIZATION_READ_ACTIONS, PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
@@ -47,7 +47,7 @@ import { chapterReviewBatchTool } from './tools/durable-batch-review.js'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { platformNovelReadTool, platformNovelSearchTool } from './tools/platform-tools.js'
-import { durablePlanTargetSchema, executeDurablePlanSave, routedPlanSaveArgs } from './tools/durable-plan.js'
+import { durablePlanTargetSchema, executeDurablePlanSave, planTargetHash, routedPlanSaveArgs } from './tools/durable-plan.js'
 import { executeDurableMemorySave } from './runtime-memory.js'
 import { novelCreateTool, novelPublishTool, novelArchiveTool, novelDeleteTool, novelRenameTool, novelUpdateMetaTool, coverPromptSetTool } from './tools/novel-tools.js'
 import { prepareNovelDeletion } from './runtime-novel-delete.js'
@@ -381,14 +381,26 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
           }
         }
         const baseline = target && (!saveRoute || !('code' in saveRoute))
-          ? await readObservedBaseline(tx, root.id, frame.revision, { kind: 'plan', id: target }) : null
+          ? await readObservedBaseline(tx, root.id, frame.revision, { kind: 'plan', id: target,
+            ...(call.name === 'plan_save' && args.mode === 'append' ? { versionOnly: true } : {}) }) : null
         if (target && baseline?.kind !== 'plan') {
           if (!saveRoute) return { reject: { cursor, callId: call.id, tool } }
           if (!('code' in saveRoute)) saveRoute = { id: target, code: 'PLAN_REVISION_CONFLICT',
             message: `先用 plan_read 核对目标细纲 planId=${target} 的已保存版本，再提交原来的内容。已保存内容保持原样。` }
         }
-        ctx.durablePlan = { ...capability, expected: baseline?.kind === 'plan' ? { id: baseline.id, hash: baseline.hash } : { id: null, hash: null },
-          ...(saveRoute ? { saveRoute } : {}) }
+        let observedParentHash: string | undefined
+        if (call.name === 'plan_save' && typeof args.parentPlanId === 'string' && !args.expectedParentPlanHash && !(saveRoute && 'code' in saveRoute)) {
+          const observed = await readObservedBaseline(tx, root.id, frame.revision, { kind: 'plan', id: args.parentPlanId, versionOnly: true })
+          const parent = observed?.kind === 'plan' ? await findOwnedPlan(tx, lease.userId, root.novelId, observed.id) : null
+          if (parent && observed?.kind === 'plan' && planTargetHash(parent) === observed.hash) observedParentHash = novelPlanHash(parent)
+          // For linking a detail, the directory already gives the model the
+          // parent edition. Keep full-content proof independent for replacements.
+          if (!observed) observedParentHash = current.configuration.planFolderVersions?.find(plan => plan.id === args.parentPlanId)?.hash
+        }
+        ctx.durablePlan = { ...capability, expected: baseline?.kind === 'plan'
+          ? { id: baseline.id, hash: baseline.hash, ...(baseline.versionOnly ? { versionOnly: true } : {}) }
+          : { id: null, hash: null },
+          ...(saveRoute ? { saveRoute } : {}), ...(observedParentHash ? { observedParentHash } : {}) }
       }
     } else {
       let target: string | null

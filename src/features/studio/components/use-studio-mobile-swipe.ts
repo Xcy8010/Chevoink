@@ -3,6 +3,7 @@ import type { MobileView } from '../types'
 
 type Surface = 'drawer' | 'tabs'
 type PrimaryView = 'assistant' | 'editor'
+type Destination = PrimaryView | 'drawer-open' | 'drawer-closed'
 type SwipeTarget = { element: HTMLElement; start: number; distance: number; lift: number }
 
 type Swipe = {
@@ -11,6 +12,7 @@ type Swipe = {
   y: number
   left: number
   width: number
+  tabsWidth: number
   view: PrimaryView
   drawerOpen: boolean
   reducedMotion: boolean
@@ -40,6 +42,9 @@ export function useStudioMobileSwipe(
   const swipe = useRef<Swipe | null>(null)
   const frame = useRef<number>()
   const settle = useRef<number>()
+  const releaseFrame = useRef<number>()
+  const destinations = useRef({ onDrawer, onView })
+  destinations.current = { onDrawer, onView }
   const onScreen = useRef({ view, drawerOpen })
   const settlingUntil = useRef({ drawer: 0, tabs: 0 })
   useEffect(() => {
@@ -47,10 +52,16 @@ export function useStudioMobileSwipe(
     if (onScreen.current.view !== view) settlingUntil.current.tabs = now + settleMs
     if (onScreen.current.drawerOpen !== drawerOpen) settlingUntil.current.drawer = now + settleMs
     onScreen.current = { view, drawerOpen }
+    const element = root.current
+    const destination = element?.dataset.swipeDestination
+    if (destination === view || destination === (drawerOpen ? 'drawer-open' : 'drawer-closed')) {
+      element?.removeAttribute('data-swipe-destination')
+    }
   }, [drawerOpen, view])
 
   useEffect(() => () => {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+    if (releaseFrame.current !== undefined) cancelAnimationFrame(releaseFrame.current)
     window.clearTimeout(settle.current)
   }, [])
 
@@ -109,7 +120,10 @@ export function useStudioMobileSwipe(
     if (selection && !selection.isCollapsed) return
     const rect = element.getBoundingClientRect()
     swipe.current = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, width: rect.width, view, drawerOpen,
+      id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, width: rect.width,
+      tabsWidth: element.querySelector('.studio-mobile-tab-pages')?.clientWidth || rect.width,
+      view: element.dataset.swipeDestination === 'editor' || element.dataset.swipeDestination === 'assistant' ? element.dataset.swipeDestination : view,
+      drawerOpen: element.dataset.swipeDestination === 'drawer-open' || (element.dataset.swipeDestination !== 'drawer-closed' && drawerOpen),
       reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       extent: rect.width, originProgress: 0, progress: 0, lastX: event.clientX, lastTime: event.timeStamp, velocity: 0,
     }
@@ -133,7 +147,7 @@ export function useStudioMobileSwipe(
         active.extent = Math.min(360, active.width * .82)
       } else if (!active.drawerOpen && (active.view === 'assistant' ? dx < 0 : dx > 0)) {
         active.surface = 'tabs'
-        active.extent = element.querySelector('.studio-mobile-tab-pages')?.clientWidth || active.width
+        active.extent = active.tabsWidth
       } else {
         reset(element)
         return
@@ -177,17 +191,34 @@ export function useStudioMobileSwipe(
   function up(event: PointerEvent<HTMLDivElement>) {
     const active = swipe.current
     if (!active || active.id !== event.pointerId) return
-    reset(event.currentTarget)
+    const element = event.currentTarget
+    reset(element)
     if (!active.surface) return
     const velocity = event.timeStamp - active.lastTime < 100 ? active.velocity : 0
     const fling = Math.abs(event.clientX - active.x) >= 30 && Math.abs(velocity) > .45
+    let next: Destination
     if (active.surface === 'drawer') {
-      onDrawer(fling ? velocity > 0 : active.progress >= (active.drawerOpen ? .68 : .32))
+      const open = fling ? velocity > 0 : active.progress >= (active.drawerOpen ? .68 : .32)
+      if (open === active.drawerOpen) return
+      next = open ? 'drawer-open' : 'drawer-closed'
     } else {
       const editor = fling ? velocity < 0 : active.progress >= (active.view === 'editor' ? .68 : .32)
-      const next = editor ? 'editor' : 'assistant'
-      if (next !== active.view) onView(next)
+      next = editor ? 'editor' : 'assistant'
+      if (next === active.view) return
     }
+    const commit = () => {
+      releaseFrame.current = undefined
+      if (next === 'drawer-open' || next === 'drawer-closed') destinations.current.onDrawer(next === 'drawer-open')
+      else destinations.current.onView(next)
+    }
+    if (releaseFrame.current !== undefined) cancelAnimationFrame(releaseFrame.current)
+    if (active.reducedMotion) { commit(); return }
+    // Start the compositor transition before router, editor and navigation work
+    // from the React commit can compete for the first animation frame.
+    element.dataset.swipeDestination = next
+    releaseFrame.current = requestAnimationFrame(() => {
+      releaseFrame.current = requestAnimationFrame(commit)
+    })
   }
 
   function cancel(event: PointerEvent<HTMLDivElement>) {

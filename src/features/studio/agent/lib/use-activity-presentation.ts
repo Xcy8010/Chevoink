@@ -232,5 +232,6 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
   const groups = useMemo(() => frame.shown === messages ? complete : projectActivityGroups(frame.shown), [complete, frame.shown, messages])
   const idleGroup = activeRunId ? (groups.activeByRun.get(activeRunId) ?? groups.continuingByRun.get(activeRunId))?.id : undefined
   const motion: ActivityMotion = { ...(frame.owner ?? { groupId: idleGroup }), settle }
-  return { messages: frame.shown, groups, reports: complete.reportsByMessage, revealTargets, onVisibleTextSettled, motion }
+  return { messages: frame.shown, groups, reports: complete.reportsByMessage, revealTargets, onVisibleTextSettled, motion,
+    waitingAfterFailure: Boolean(activeRunId && complete.waitingAfterFailureByRun.has(activeRunId)) }
 }

@@ -664,7 +664,7 @@ export default function SettingsPage() {
                   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
                 }
               }}
-              className="max-h-[calc(100dvh-var(--safe-top))] w-full overflow-y-auto rounded-t-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-solid)] p-6 pb-[calc(24px+var(--safe-bottom))] shadow-[var(--shadow-modal)] motion-safe:animate-[sheet-slide-up_var(--duration-normal)_var(--easing-default)_both] sm:max-w-[400px] sm:rounded-[var(--radius-xl)] sm:pb-6 sm:motion-safe:animate-[fade-in-up_var(--duration-normal)_var(--easing-default)_both]"
+              className="max-h-[calc(100dvh-var(--safe-top))] w-full overflow-y-auto rounded-t-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-solid)] p-6 pb-[calc(24px+var(--bottom-bar-inset))] shadow-[var(--shadow-modal)] motion-safe:animate-[sheet-slide-up_var(--duration-normal)_var(--easing-default)_both] sm:max-w-[400px] sm:rounded-[var(--radius-xl)] sm:pb-6 sm:motion-safe:animate-[fade-in-up_var(--duration-normal)_var(--easing-default)_both]"
               onClick={(event) => event.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-4">
@@ -984,7 +984,7 @@ export default function SettingsPage() {
       {typeof document !== 'undefined' && openDialog?.kind === 'profile'
         ? createPortal(
             <BottomSheet open onClose={() => setOpenDialog(null)} title="昵称与简介">
-              <form className="space-y-4 px-4 pb-[calc(20px+var(--safe-bottom))] pt-4 md:px-5" onSubmit={handleUpdateProfile}>
+              <form className="space-y-4 px-4 pb-5 pt-4 md:px-5" onSubmit={handleUpdateProfile}>
                 <div className="space-y-2">
                   <label className="text-sm font-medium text-[var(--text-primary)]" htmlFor="settings-nickname">
                     昵称
@@ -1030,7 +1030,7 @@ export default function SettingsPage() {
               <p className="px-4 pb-1 pt-3 text-xs text-[var(--text-tertiary)] md:px-5">
                 {PRIVACY_ITEMS.find((item) => item.key === openDialog.key)?.caption}
               </p>
-              <div className="space-y-1 px-2 pb-[calc(20px+var(--safe-bottom))] md:px-3">
+              <div className="space-y-1 px-2 pb-5 md:px-3">
                 {PRIVACY_LEVEL_ORDER.map((level) => {
                   const selected = privacy[openDialog.key] === level
 
@@ -1071,7 +1071,7 @@ export default function SettingsPage() {
       {typeof document !== 'undefined' && openDialog?.kind === 'password'
         ? createPortal(
             <BottomSheet open onClose={() => setOpenDialog(null)} title="登录密码">
-              <form className="space-y-4 px-4 pb-[calc(20px+var(--safe-bottom))] pt-4 md:px-5" onSubmit={handleSetPassword}>
+              <form className="space-y-4 px-4 pb-5 pt-4 md:px-5" onSubmit={handleSetPassword}>
                 {sessionUser.passwordConfigured ? (
                   passwordMode === 'old' ? (
                     <div className="space-y-2">
@@ -1180,7 +1180,7 @@ export default function SettingsPage() {
       {typeof document !== 'undefined' && openDialog?.kind === 'update' && availableUpdate
         ? createPortal(
             <BottomSheet open onClose={() => setOpenDialog(null)} title="发现新版本">
-              <div className="space-y-4 px-4 pb-[calc(20px+var(--safe-bottom))] pt-4 md:px-5">
+              <div className="space-y-4 px-4 pb-5 pt-4 md:px-5">
                 <p className="text-[15px] font-medium text-[var(--text-primary)]">
                   新版本 {availableUpdate.latestVersionName} 已发布
                 </p>

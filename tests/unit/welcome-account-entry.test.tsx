@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import WebMasthead from '../../src/features/account/WebMasthead'
+import WebPageLink from '../../src/features/account/WebPageLink'
 
 const state = vi.hoisted(() => ({ sessionUser: null as { id: string } | null }))
 vi.mock('../../src/store/useShellStore', () => ({
@@ -16,7 +17,7 @@ function visit(url: string) {
   </QueryClientProvider>)
 }
 
-afterEach(() => { cleanup(); state.sessionUser = null })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); state.sessionUser = null })
 
 it.each(['/welcome', '/welcome/?from=local#tour'])('returns a guest to the original welcome URL after signing in from %s', url => {
   visit(url)
@@ -38,4 +39,24 @@ it('continues to return help readers to their article after login', () => {
   visit('/account/docs?doc=quick-start#doc-first-novel')
   const url = new URL(screen.getByRole('link', { name: '登录' }).getAttribute('href')!, 'http://localhost')
   expect(url.searchParams.get('redirect')).toBe('/account/docs?doc=quick-start#doc-first-novel')
+})
+
+it.each([
+  ['Mozilla/5.0 (Windows NT 10.0)', '_blank'],
+  ['Mozilla/5.0 (Linux; Android 13) Mobile', '_blank'],
+  ['ChevoinkApp/1.0.18', null],
+  ['ChevoinkDesktop/1.0.12', null],
+])('sets the public app link destination for %s', (userAgent, target) => {
+  vi.stubGlobal('navigator', { userAgent })
+  render(<MemoryRouter initialEntries={['/welcome']}>
+    <WebPageLink to="/studio">创作工作台</WebPageLink>
+    <WebPageLink to="/community">墨域社区</WebPageLink>
+    <WebPageLink to="/account/docs?doc=faq">指南</WebPageLink>
+  </MemoryRouter>)
+  for (const [label, href] of [['创作工作台', '/studio'], ['墨域社区', '/community']]) {
+    const link = screen.getByRole('link', { name: label })
+    expect(link.getAttribute('href')).toBe(href)
+    expect(link.getAttribute('target')).toBe(target)
+  }
+  expect(screen.getByRole('link', { name: '指南' }).getAttribute('target')).toBeNull()
 })

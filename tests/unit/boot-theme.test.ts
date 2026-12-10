@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 const script = readFileSync(new URL('../../public/boot-theme.js', import.meta.url), 'utf8')
 
-function boot(saved: string | null, options: { darkSystem?: boolean; native?: boolean; userAgent?: string; appearance?: (value: unknown) => Promise<void> } = {}) {
+function boot(saved: string | null, options: { darkSystem?: boolean; native?: boolean; userAgent?: string; url?: string; navigationType?: string; appearance?: (value: unknown) => Promise<void> } = {}) {
   let theme = ''
   const meta = { setAttribute: vi.fn(), removeAttribute: vi.fn() }
-  const dataset: { sessionActivity: string; bootPlatform?: string } = { sessionActivity: 'native' }
+  const dataset: { sessionActivity: string; bootPlatform?: string; bootWelcome?: string } = { sessionActivity: 'native' }
   let splashVisible = true
   let onSystemChange: ((event: { matches: boolean }) => void) | undefined
   const media = {
@@ -18,6 +18,9 @@ function boot(saved: string | null, options: { darkSystem?: boolean; native?: bo
   const root = { dataset, classList: { remove: () => { theme = '' }, add: (value: string) => { theme = value } } }
   runInNewContext(script, {
     localStorage: { getItem: () => saved },
+    location: new URL(options.url ?? '/', 'https://example.test'),
+    performance: { getEntriesByType: () => [{ type: options.navigationType ?? 'navigate' }] },
+    URLSearchParams,
     document: { documentElement: root, querySelector: () => meta, getElementById: () => splashVisible ? {} : null },
     getComputedStyle: () => ({ getPropertyValue: () => theme === 'dark' ? '#111318' : '#f4f0e8' }),
     navigator: { userAgent: options.userAgent ?? (options.native ? 'Android ChevoinkApp/1.0.13' : 'Chrome') },
@@ -71,6 +74,23 @@ describe('loading page theme before the app bundle mounts', () => {
   it('selects the desktop loading surface only in the Windows shell', () => {
     expect(boot(null, { userAgent: 'Edge ChevoinkDesktop/1.0.10' }).dataset.bootPlatform).toBe('windows')
     expect(boot(null, { userAgent: 'Windows Edge' }).dataset.bootPlatform).toBeUndefined()
+  })
+
+  it.each([
+    '/',
+    '/welcome',
+    '/features',
+    '/account/docs?doc=faq#details',
+    '/api/app-releases/artifacts/stable/index.html?route=%2Fwelcome%3Ffrom%3Dhome',
+  ])('uses a static Welcome loading mark before mounting %s', url => {
+    expect(boot(null, { url }).dataset.bootWelcome).toBe('')
+  })
+
+  it('keeps existing presentation for explicit home, direct Studio and native startup', () => {
+    expect(boot(null, { url: '/', navigationType: 'reload' }).dataset.bootWelcome).toBeUndefined()
+    expect(boot(null, { url: '/?view=home' }).dataset.bootWelcome).toBeUndefined()
+    expect(boot(null, { url: '/studio' }).dataset.bootWelcome).toBeUndefined()
+    expect(boot(null, { native: true }).dataset.bootWelcome).toBeUndefined()
   })
 
   it('keeps browser loading independent of native capabilities', () => {

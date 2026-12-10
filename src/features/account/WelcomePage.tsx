@@ -1,7 +1,7 @@
 import WebPageLink from './WebPageLink'
 import { useEffect, useRef } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import { Link, useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import AccountLayout from './AccountLayout'
 import WelcomeInkFilm from './WelcomeInkFilm'
 import inkSky from './welcome-assets/ink-sky.mp4'
@@ -43,7 +43,7 @@ export default function WelcomePage() {
         <div className="welcome-mark"><img src={androidLauncher} alt="启创墨域 App 图标" width="192" height="192" /></div>
         <h1 id="welcome-title">一念启创，落墨成域</h1>
         <p>构思大纲，打磨章节，发布作品。<wbr />在一个地方，和小墨一起写作。</p>
-        <Link className="welcome-start" to="/studio">立即体验<ArrowRight size={18} aria-hidden="true" /></Link>
+        <WebPageLink className="welcome-start" to="/studio">立即体验<ArrowRight size={18} aria-hidden="true" /></WebPageLink>
       </div>
       <nav className="welcome-jumps" aria-label="本页产品导览">
         <a href="#explore">阅读与发现</a><a href="#studio-preview">创作工作台</a><a href="#reading">随身阅读</a>

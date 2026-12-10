@@ -1,3 +1,4 @@
+import { isAuthPolicyLocation } from '@/features/account/auth-api'
 import { ChevronLeft } from 'lucide-react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { effectiveSiteSettings } from './defaults'
@@ -21,7 +22,7 @@ export default function LegalPage() {
         aria-label="返回"
         className="sticky top-[var(--safe-top)] z-10 inline-flex size-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-solid)] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
         onClick={() => {
-          if (location.state?.fromSettings === true) navigate(-1)
+          if (location.state?.fromSettings === true || isAuthPolicyLocation(location)) navigate(-1)
           else navigate('/', { replace: true })
         }}
       >

@@ -16,6 +16,7 @@ import { useToast } from '@/components/ui/toast-context'
 import { authRedirectPath, authSuccessMessage } from '@/features/account/auth-api'
 import { AccountDialog } from '@/features/account/VerificationCodeField'
 import EmailAuthPage from './EmailAuthPage'
+import { AuthPolicyLinks } from './auth-policy-navigation'
 import type {
   AuthSessionPayload,
   LoginRequest,
@@ -425,8 +426,7 @@ function LegacyAuthPage({ mode, onClose, redirectPath }: AuthPageProps & { redir
               />
               <span id="auth-policy-text">
                 <label htmlFor="auth-policy-consent">我已阅读并同意</label>{' '}
-                <Link className="underline" to="/legal?kind=terms" target="_blank">服务条款</Link> 与{' '}
-                <Link className="underline" to="/legal?kind=privacy" target="_blank">隐私政策</Link>
+                <AuthPolicyLinks className="underline" />
               </span>
             </div>
           ) : (

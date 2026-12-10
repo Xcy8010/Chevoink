@@ -13,7 +13,8 @@ import { DataAccessError } from '../../prisma.js'
 
 type PlanArgs = import('../../../../shared/contracts/novel-plans.js').PlanMetadataPatch & { title?: string; content?: string; planId?: string; mode?: 'replace' | 'append'; expectedContentHash?: string }
 export const durablePlanTargetSchema = z.object({
-  expected: z.object({ id: z.string().nullable(), hash: z.string().nullable() }),
+  expected: z.object({ id: z.string().nullable(), hash: z.string().nullable(), versionOnly: z.literal(true).optional() }),
+  observedParentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   saveRoute: z.union([z.object({ code: z.string(), message: z.string(), id: z.string().nullable().optional() }), z.object({ id: z.string().nullable() })]).optional(),
 })
 export function routedPlanSaveArgs<T extends Record<string, unknown>>(args: T, route: z.output<typeof durablePlanTargetSchema>['saveRoute']) {
@@ -30,7 +31,7 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
   if (!capability || capability.lease.userId !== ctx.userId || capability.lease.runId !== ctx.runId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '计划写入能力与原任务不一致。')
   const grant = ctx.toolAuthority?.get(action)
   if (!grant || grant.permission === 'deny' || !['plan', 'build'].includes(ctx.mode)) runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '当前任务不允许计划写入。')
-  const { expected, saveRoute } = capability
+  const { expected, saveRoute, observedParentHash } = capability
   if ((expected.id === null) !== (expected.hash === null) || (expected.hash !== null && !/^[a-f0-9]{64}$/.test(expected.hash))) runtimeError('RUNTIME_INPUT_INVALID', '计划基线无效。')
   const effectiveArgs = routedPlanSaveArgs(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined)), saveRoute)
   const { lease, cursor } = capability
@@ -47,7 +48,8 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
       // A new missing-kind proposal must remain new after an interruption at PREPARED.
       // Only historical operations lacking this frozen protocol retain the legacy path.
       ...(action === 'plan_save' && !args.planKind && !args.planId && !legacyCreationReplay ? { planProtocol: 1 } : {}),
-      callId: ctx.callId, novelId: ctx.novelId, args: effectiveArgs, expected, ...(saveRoute ? { saveRoute } : {}) }).value }).catch(async error => {
+      callId: ctx.callId, novelId: ctx.novelId, args: effectiveArgs, expected, ...(saveRoute ? { saveRoute } : {}),
+      ...(observedParentHash ? { observedParentHash } : {}) }).value }).catch(async error => {
       if (!(error instanceof DataAccessError) || !['RUNTIME_APPROVAL_DENIED', 'RUNTIME_APPROVAL_EXPIRED'].includes(error.code)) throw error
       const rejected = await rejectToolCursorCall(lease, cursor, ctx.callId)
       await reduceExecutionReceipt(lease, { expectedRevision: rejected.pending.revision, expectedHash: rejected.pending.snapshotHash, operationId: rejected.operation.id })
@@ -66,12 +68,13 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
     if ((target?.id ?? null) !== expected.id || (target ? planTargetHash(target) : null) !== expected.hash) runtimeError('PLAN_REVISION_CONFLICT', '计划已被修改，请重新读取后建立新操作，未覆盖作者修改。')
     const result = await write(tx, target ? createHash('sha256').update(target.content).digest('hex') : undefined,
       legacyCreationReplay ? true : undefined, target ? novelPlanHash(target) : undefined)
-    if (result.outcome === 'failed') throw new DataAccessError(409, 'PLAN_WRITE_REJECTED', result.output)
+    if (result.outcome === 'failed') throw new DataAccessError(409, result.failureCode ?? 'PLAN_WRITE_REJECTED', result.output)
     const artifactId = result.display && 'artifactId' in result.display ? result.display.artifactId : undefined
     const saved = artifactId ? await tx.agentArtifact.findFirst({ where: { id: artifactId, run: { userId: ctx.userId, novelId: ctx.novelId } } }) : null
     if (!saved) return runtimeError('RUNTIME_RECEIPT_INVALID', '计划写入没有可核对的产物。')
     ctx.signal.throwIfAborted()
-    return runtimeJson({ toolResult: { ...result, observedState: { kind: 'plan', id: saved.id, hash: planTargetHash(saved) } },
+    return runtimeJson({ toolResult: { ...result, observedState: { kind: 'plan', id: saved.id, hash: planTargetHash(saved),
+      ...(expected.versionOnly ? { versionOnly: true } : {}) } },
       planAfter: { id: saved.id, title: saved.title, content: saved.content, removed: action === 'plan_delete' }, progress: { kind: 'content_revision', targetId: saved.id,
       beforeHash: runtimeJson({ content: target?.content ?? '' }).hash, afterHash: runtimeJson({ content: saved.content }).hash } }).value
   }).catch(async error => {
@@ -81,5 +84,5 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
   const failed = failedToolResultSchema.safeParse(receipt.result)
   const parsed = z.object({ toolResult: z.object({ output: z.string(), summary: z.string() }).passthrough() }).parse(receipt.result)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-  return failed.success ? { ...failed.data.toolResult, outcome: 'failed' } : parsed.toolResult as ToolResult
+  return failed.success ? readFailedToolResult(receipt.result) : parsed.toolResult as ToolResult
 }

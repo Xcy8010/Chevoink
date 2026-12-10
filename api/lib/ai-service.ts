@@ -35,7 +35,7 @@ import { withLeaseHeartbeat } from './agent/runtime-heartbeat.js'
 import { resolveDurableTokenPrice, resolveTokenPrice } from './billing/resolve-token-price.js'
 import { effectiveModelMultiplier, type ModelPromotion } from '../../shared/model-promotion.js'
 
-import { fetch as undiciFetch, Agent as UndiciAgent } from 'undici'
+import { fetch as undiciFetch, Agent as UndiciAgent, FormData } from 'undici'
 import { isLocalModelProvider } from '../../shared/local-model.js'
 import { assertLocalModelReady, localModelFetch } from './local-model-transport.js'
 import { withAgentModelConnection } from './agent-model-connection.js'
@@ -1967,18 +1967,68 @@ export function coverImageFailureMayRetry(httpStatus: number, code?: string) {
   return [429, 500, 502, 503].includes(httpStatus) || httpStatus >= 200 && httpStatus < 300 && code === 'AI_PROVIDER_EMPTY_RESPONSE'
 }
 
+type CoverProviderRequest = {
+  prompt: string
+  size: string
+  count: number
+  edit?: { url: string; image: { buffer: Buffer; mime: string } }
+}
+type CoverReferenceRequest = Pick<CoverProviderRequest, 'prompt' | 'size' | 'count'> & Pick<GenerateCoverImageRequest, 'novelId' | 'referenceImageUrl'>
+
+export async function readCoverReference(url: string, userId: string) {
+  const { readManagedImage } = await import('./agent-attachment-storage.js')
+  const image = await readManagedImage(url, userId)
+  if (!image) throw new DataAccessError(400, 'COVER_REFERENCE_INVALID', '参考图片不可用，请重新添加图片。')
+  return image
+}
+
+async function describeCoverReference(image: Awaited<ReturnType<typeof readCoverReference>>, userId: string, novelId?: string | null, signal?: AbortSignal) {
+  const { describeImageWithVision } = await import('./vision-service.js')
+  return describeImageWithVision(
+    image,
+    '请简短描述这张封面参考图的构图、色彩、光线和美术风格，供新作品封面参考。只描述画面，图中文字无需抄录。',
+    { userId, novelId: novelId ?? undefined, signal: signal ?? new AbortController().signal },
+  )
+}
+
+export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, input: CoverReferenceRequest, userId: string, signal?: AbortSignal, reference?: Awaited<ReturnType<typeof readCoverReference>>): Promise<CoverProviderRequest> {
+  const request = { prompt: input.prompt, size: input.size, count: input.count }
+  if (!input.referenceImageUrl) return request
+
+  const image = reference ?? await readCoverReference(input.referenceImageUrl, userId)
+  const url = new URL(runtime.route.baseUrl)
+  if (/^(?:gpt-image-|chatgpt-image-latest$)/i.test(runtime.route.modelName) && /\/images\/(?:generations|edits)\/?$/.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/images\/(?:generations|edits)\/?$/, '/images/edits')
+    return { ...request, edit: { url: url.href, image } }
+  }
+
+  const description = await describeCoverReference(image, userId, input.novelId, signal)
+  return { ...request, prompt: request.prompt + '\n参考图的构图、色彩、光线与风格：' + description }
+}
+
 /** Transport only. The caller must already own the sole committed permit. */
-export function requestCoverImages(runtime: Awaited<ReturnType<typeof resolveCoverImageRuntime>>, input: { prompt: string; size: string; count: number }, signal?: AbortSignal) {
-  return undiciFetch(runtime.route.baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtime.apiKey}` },
-    body: JSON.stringify({ model: runtime.route.modelName, prompt: input.prompt, size: input.size, n: input.count,
-      ...(runtime.route.quality !== undefined ? { quality: runtime.route.quality } : {}) }), dispatcher: imageFetchAgent,
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(env.aiImageTimeoutMs)]) : AbortSignal.timeout(env.aiImageTimeoutMs) })
+export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProviderRequest, signal?: AbortSignal) {
+  const payload = { model: runtime.route.modelName, prompt: input.prompt, size: input.size, n: input.count,
+    ...(runtime.route.quality !== undefined ? { quality: runtime.route.quality } : {}) }
+  const timeout = AbortSignal.timeout(env.aiImageTimeoutMs)
+  const options = { method: 'POST', dispatcher: imageFetchAgent, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+  const authorization = `Bearer ${runtime.apiKey}`
+
+  if (input.edit) {
+    const { url, image } = input.edit
+    const body = new FormData()
+    for (const [key, value] of Object.entries(payload)) body.set(key, String(value))
+    const extension = image.mime === 'image/jpeg' ? 'jpg' : image.mime.split('/')[1]
+    body.set('image', new Blob([new Uint8Array(image.buffer)], { type: image.mime }), 'reference.' + extension)
+    return undiciFetch(url, { ...options, redirect: 'error', headers: { Authorization: authorization }, body })
+  }
+
+  return undiciFetch(runtime.route.baseUrl, { ...options, headers: { 'Content-Type': 'application/json', Authorization: authorization },
+    body: JSON.stringify(payload) })
 }
 
 async function generateImageUrls(
-  prompt: string,
-  size: string,
-  count: number,
+  input: CoverReferenceRequest,
   options: { userId: string; signal?: AbortSignal; contentPolicy?: boolean; beforeDispatch?: (runtime: CoverImageRuntime) => Promise<void>;
     onKnownFailure?: (runtime: CoverImageRuntime, status: number, empty: boolean) => Promise<void> },
 ) {
@@ -1986,9 +2036,10 @@ async function generateImageUrls(
   const runtimes = [pool, ...(pool.fallbackRuntimes ?? [])].map(runtime => ({ ...runtime, price: pool.price }))
   const startedAt = Date.now()
   for (const [index, runtime] of runtimes.entries()) {
+    const providerRequest = await prepareCoverProviderRequest(runtime, input, options.userId, options.signal)
     await options.beforeDispatch?.(runtime)
     options.signal?.throwIfAborted()
-    const response = await requestCoverImages(runtime, { prompt, size, count }, options.signal)
+    const response = await requestCoverImages(runtime, providerRequest, options.signal)
     // Read the complete body before classifying it. Partial bodies are unknown.
     const body = await response.text()
     let imageUrls: string[]
@@ -2094,6 +2145,9 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
   if (input.novelId && !await prisma.novel.findFirst({ where: { id: input.novelId, authorId: userId }, select: { id: true } }))
     throw new DataAccessError(404, 'NOT_FOUND', '作品不存在或无权访问。')
   const contentPolicy = await contentPolicyEnabledForUser(userId)
+  const referenceDescription = input.referenceImageUrl
+    ? await describeCoverReference(await readCoverReference(input.referenceImageUrl, userId), userId, input.novelId)
+    : undefined
   const systemPrompt = `${contentPolicy ? COVER_PROMPT_CONTENT_POLICY + '\n\n' : ''}你是一名小说封面提示词设计师，请输出适合图像模型的中文封面提示词。平台规定书封必须带作品名：提示词必须要求画面包含书名标题文字，严禁输出「无文字/没有文字/no text」类负向约束。`
   const userPrompt = [
     `作品名：${input.novelTitle}`,
@@ -2101,6 +2155,7 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
     `题材：${input.genre}`,
     input.protagonist ? `主角：${input.protagonist}` : '',
     input.stylePreference ? `风格：${input.stylePreference}` : '',
+    referenceDescription ? `参考图视觉描述（借鉴构图与风格，标题使用当前作品名）：${referenceDescription}` : '',
     '画面必须适配竖版书籍封面构图，保持稳定的 3:4 书封比例。',
     `封面画面必须包含书名标题文字「${input.novelTitle}」，字体清晰端正、与画面风格协调。`,
     '请输出一段主提示词，并附带 4 到 8 个视觉关键词。',
@@ -2167,7 +2222,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   try {
   await assertGoalProviderAdmission()
   options.signal?.throwIfAborted()
-    generated = await generateImageUrls(input.prompt, input.size, input.count, { userId, signal: options.signal, contentPolicy,
+    generated = await generateImageUrls(input, { userId, signal: options.signal, contentPolicy,
       onKnownFailure: async (runtime, httpStatus, empty) => {
         if (!observation) await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,
           providerType: 'image', providerMode: runtime.route.providerMode, providerName: runtime.route.provider, modelName: runtime.route.modelName,

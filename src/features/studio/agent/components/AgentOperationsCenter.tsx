@@ -300,7 +300,7 @@ export default function AgentOperationsCenter({
             ))}
           </nav>
 
-          <div className={cn('min-h-0 flex-1', embedded ? 'mt-5' : 'overflow-y-auto px-4 py-5 sm:px-7 sm:py-7')}>
+          <div className={cn('min-h-0 flex-1', embedded ? 'mt-5' : 'overflow-y-auto px-4 py-5 pb-[calc(1.25rem+var(--bottom-bar-inset))] sm:px-7 sm:py-7')}>
             <div className="studio-settings-card py-5">
               {error ? <div role="alert" className="mb-5 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">{error}</div> : null}
               {notice ? <div role="status" className="mb-5 border-l-2 border-[#71857c] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--text-secondary)]">{notice}</div> : null}
