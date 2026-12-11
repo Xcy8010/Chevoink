@@ -1,3 +1,4 @@
+import { rejectedMemorySection } from './memory-retry-target.js'
 import { z } from 'zod'
 import { REVIEW_OUTCOMES } from '../../../shared/review-lifecycle.js'
 import type { AgentExecutionOutbox } from '@prisma/client'
@@ -104,7 +105,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const grant = (await import('./native-tool-policy.js')).readNativeToolAdmission(operation)?.grant
         ?? current.configuration.toolAuthority.find(item => item.name === operation.action)
       return [{ type: 'tool.call', messageId, callId: input.data.input.callId, toolName: operation.action,
-        title: humanizeAgentVisibleText(operation.action), args: input.data.input.args, autoApproved: grant?.permission === 'allow' && !grant.alwaysConfirm }]
+        title: humanizeAgentVisibleText(operation.action), args: (operation.action === 'memory_save' && rejectedMemorySection(operation.inputSnapshot)?.args) || input.data.input.args, autoApproved: grant?.permission === 'allow' && !grant.alwaysConfirm }]
     }
   }
   if (previous.state.phase === 'awaiting_operation' && frame.state.phase === 'idle') {

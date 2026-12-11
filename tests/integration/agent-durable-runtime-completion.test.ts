@@ -269,14 +269,14 @@ describe.runIf(available)('durable explicit memory save', () => {
     }
   }))
 
-  it.each(['create', 'update', 'unread', 'stale', 'missing', 'rollback', 'stopped'] as const)('%s fences explicit card writes', async scenario => {
+  it.each(['create', 'update', 'stored-type', 'blank-type', 'unread', 'stale', 'missing', 'rollback', 'stopped'] as const)('%s fences explicit card writes', async scenario => {
     await fixture(async f => {
       const lease = await claim(f)
       const title = '原角色卡'
       const seeded = scenario !== 'create' ? await storyMemory.saveStoryMemory({ userId: f.userId, novelId: f.novelId, runId: f.runId,
         sourceChapterId: null, memoryType: 'characterCard', layer: 'L1', title, content: '原角色事实', importance: 70, confidence: 1, status: 'confirmed',
         evidence: { sourceType: 'author_input', sourceId: f.runId, confidence: 1 } }) : null
-      const read = !['create', 'unread'].includes(scenario)
+      const read = !['create', 'unread', 'stored-type', 'blank-type'].includes(scenario)
       const tools = [memorySearchTool, memorySaveTool]
       await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
@@ -285,7 +285,7 @@ describe.runIf(available)('durable explicit memory save', () => {
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: '更新角色事实' }, { role: 'assistant', content: null, toolCalls: [
             ...(read ? [{ id: 'memory-read', name: 'memory_search', arguments: JSON.stringify({ query: title }) }] : []),
-            { id: 'memory-write', name: 'memory_save', arguments: JSON.stringify({ memoryType: 'characterCard', title, content: '新的角色事实', importance: 80, ...(seeded ? { memoryId: seeded.id } : {}) }) },
+            { id: 'memory-write', name: 'memory_save', arguments: JSON.stringify({ memoryType: scenario === 'stored-type' ? undefined : scenario === 'blank-type' ? '  ' : 'characterCard', title, content: '新的角色事实', importance: 80, ...(seeded ? { memoryId: seeded.id } : {}) }) },
           ] }], successfulToolSignatures: [] } })
       if (read) {
         const result = await executeDurableToolStep(lease, new AbortController().signal)
@@ -297,7 +297,7 @@ describe.runIf(available)('durable explicit memory save', () => {
       if (scenario === 'stopped') await pauseDurableTask(f.userId, f.runId)
       if (scenario === 'rollback') vi.spyOn(runtimeOperations, 'commitOperationEffect').mockImplementationOnce(async (token, operationId, hash, work) =>
         runtimeOperations.commitOperationEffect(token, operationId, hash, async tx => { await work(tx); throw new Error('fixture memory rollback') }))
-      const invoke = () => executeDurableToolStep(lease, new AbortController().signal)
+      const invoke = () => executeDurableToolStep(lease, new AbortController().signal, scenario === 'blank-type' ? 'memory-write' : undefined)
       if (scenario === 'stopped' || scenario === 'rollback') await expect(invoke()).rejects.toThrow()
       else {
         const result = await invoke()
@@ -305,7 +305,7 @@ describe.runIf(available)('durable explicit memory save', () => {
       }
       const cards = await prisma.projectMemoryEntry.findMany({ where: { novelId: f.novelId, title } })
       expect(cards).toHaveLength(scenario === 'missing' ? 0 : 1)
-      if (scenario === 'create' || scenario === 'update' || scenario === 'unread') {
+      if (scenario === 'create' || scenario === 'update' || scenario === 'stored-type' || scenario === 'blank-type' || scenario === 'unread') {
         expect(cards[0]).toMatchObject({ content: '新的角色事实', status: 'inferred', reviewStatus: 'none' })
         if (seeded) expect(cards[0].id).toBe(seeded.id)
       } else if (cards.length) expect(cards[0].content).toBe(scenario === 'stale' ? '作者刚更新' : '原角色事实')

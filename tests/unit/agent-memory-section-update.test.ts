@@ -1,6 +1,9 @@
 import type { Prisma } from '@prisma/client'
 import { expect, it, vi } from 'vitest'
 
+import type { AgentMessagePart } from '../../shared/contracts/index.js'
+import { projectMemoryRetryTargets, rejectedMemorySection } from '../../api/lib/agent/memory-retry-target.js'
+import { typedMemorySaveParameters } from '../../api/lib/agent/memory-tool-parameters.js'
 import { normalizeToolInput } from '../../api/lib/agent/tools/input-validation.js'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 import { memorySaveTool } from '../../api/lib/agent/tools/write-tools.js'
@@ -68,4 +71,36 @@ it.each([
     savedMemoryId: original.id, summary: '更新记忆「老周」', output: expect.stringContaining('老周（memoryId=zhou-card）'),
     display: { kind: 'memoryCard', memoryId: original.id, memoryType: original.memoryType, title: original.title },
   })
+})
+
+
+it('keeps the published r120 type requirement while accepting an identified card in new calls', () => {
+  const args = { title: '角色', content: '新状态', importance: 70, memoryId: 'a', section: '当前处境' }
+  expect(typedMemorySaveParameters.safeParse(args).success).toBe(false)
+  expect(memorySaveTool.parameters.safeParse(args).success).toBe(true)
+  expect(memorySaveTool.parameters.safeParse({ ...args, memoryId: undefined }).success).toBe(false)
+  expect(memorySaveTool.parameters.safeParse({ ...args, memoryType: 'unrecognized' }).success).toBe(false)
+})
+
+it('projects only the identified section of a rejected memory save on history read', async () => {
+  const rawArguments = JSON.stringify({ memoryId: 'a', section: '当前处境', title: 'private title', content: 'private content' })
+  const input = { callId: 'first', rejection: { code: 'TOOL_SCHEMA_INVALID', rawArguments } }
+  expect(rejectedMemorySection({ input: { ...input, rejection: { ...input.rejection, rawArguments: '{' } } })).toBeNull()
+  expect(rejectedMemorySection({ input: { ...input, rejection: { ...input.rejection, rawArguments: '{"section":"当前处境"}' } } })).toBeNull()
+  const part = { type: 'tool-call' as const, callId: 'first', toolName: 'memory_save', title: '', status: 'failed' as const, args: {}, summary: '参数校验失败' }
+  const rows: Array<{ runId: string; parts: AgentMessagePart[] }> = [{ runId: 'run', parts: [{ ...part }] }, { runId: 'other', parts: [{ ...part }] }]
+  const findMany = vi.fn().mockResolvedValue([{ originRunId: 'run', inputSnapshot: { input } }])
+  await projectMemoryRetryTargets('owner', rows, { agentOperation: { findMany } } as unknown as Prisma.TransactionClient)
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ action: 'memory_save', taskRoot: { userId: 'owner' } }) }))
+  expect(rows[0].parts[0]).toMatchObject({ args: { memoryId: 'a', section: '当前处境' } })
+  expect(rows[0].parts[0]).not.toHaveProperty('args.content')
+  expect(rows[1].parts[0]).toMatchObject({ args: {} })
+  const ambiguous = [{ runId: 'run', parts: [{ ...part }] }]
+  findMany.mockResolvedValueOnce([{ originRunId: 'run', inputSnapshot: { input } },
+    { originRunId: 'run', inputSnapshot: { input: { callId: input.callId } } }])
+  await projectMemoryRetryTargets('owner', ambiguous, { agentOperation: { findMany } } as unknown as Prisma.TransactionClient)
+  expect(ambiguous[0].parts[0].args).toEqual({})
+  ambiguous.push({ runId: 'run', parts: [{ ...part }] })
+  await projectMemoryRetryTargets('owner', ambiguous, { agentOperation: { findMany } } as unknown as Prisma.TransactionClient)
+  expect(ambiguous.map(row => row.parts[0].args)).toEqual([{}, {}])
 })

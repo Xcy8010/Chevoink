@@ -13,7 +13,7 @@ import { accountProfileTool, accountPreferencesGetTool, accountPreferencesUpdate
 import { readEffectiveNativeTooling, readNativeToolAdmission, type NativeToolAdmission } from './native-tool-policy.js'
 import { z } from 'zod'
 import { originalToolParameterSchemas } from './tool-schema.js'
-import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters } from './memory-tool-parameters.js'
+import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters, typedMemorySaveParameters } from './memory-tool-parameters.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { env } from '../../config/env.js'
 import { requestToolApproval, pollToolApproval, readCommitReviewApproval, readToolApprovalOutcome } from './runtime-approval.js'
@@ -273,6 +273,8 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
         tool = { ...tool, parameters: isSave ? legacyMemorySaveParameters : legacyMemorySearchParameters }
       } else if (isSave && !('renameTo' in fields) && !('restoreTitle' in fields)) {
         tool = { ...tool, parameters: previousMemorySaveParameters }
+      } else if (isSave && (published.function.parameters.required as string[] | undefined)?.includes('memoryType')) {
+        tool = { ...tool, parameters: typedMemorySaveParameters }
       }
     }
     if (!historicalWriter && (sourceContract || published !== definition || call.name === 'agent_configure') && !validateToolInput(toolWithNativeView(tool, published), normalized).success) {

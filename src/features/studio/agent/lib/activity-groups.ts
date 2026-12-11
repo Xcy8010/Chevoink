@@ -27,6 +27,7 @@ export type ActivityGroup = {
   completed?: boolean
   unfinished?: boolean
   unsettled?: ActivityCall
+  retriedBy?: ActivityCall
   staleReviewCalls?: Set<ActivityCall>
   reviewChapterRevisions?: ReadonlyMap<string, number>
 }
@@ -136,7 +137,48 @@ function observedChapterVersion(part: ActivityCall) {
   return activityReviewVersion(part)
 }
 
-function findUnsettledCall(calls: ActivityCall[], stale: ReadonlySet<ActivityCall>) {
+/** A later durable report can retry a failed tool. Keep its original receipt
+ * in details and project the confirmed outcome onto the earlier headline. */
+function recoveredDurableCalls(groups: Array<{ group: ActivityGroup; scope: string }>) {
+  const recovered = new Map<ActivityCall, ActivityCall>()
+  const pending = new Map<string, Map<string, ActivityCall[]>>()
+  for (const { group, scope } of groups) {
+    if (!group.serial) continue
+    const owner = JSON.stringify([scope, group.runId])
+    for (const call of group.calls) {
+      if (call.preparing || activityReviewVersion(call) || activityReviewProblem(call)) continue
+      const failed = call.status === 'failed'
+      if (!failed && (!pending.has(owner) || call.status !== 'success' || hasActivityFailure(call) || call.display?.kind === 'question')) continue
+      const keys = [activityAttemptKey(call)]
+      const args = call.args as { memoryId?: unknown; section?: unknown } | undefined
+      // Invalid arguments never reached storage. A confirmed write to this
+      // same card section supplies the missing outcome even after a correction.
+      if (call.toolName === 'memory_save' && typeof args?.section === 'string' &&
+        (failed ? call.summary === '参数校验失败' : call.display?.kind === 'memoryCard')) {
+        const card = call.display?.kind === 'memoryCard' ? call.display.memoryId : args.memoryId
+        if (typeof card === 'string' && card && args.section.trim()) keys.push(JSON.stringify(['memory-section', card, args.section.trim()]))
+      }
+      for (const key of keys) {
+        if (!key) continue
+        if (failed) {
+          const entries = pending.get(owner) ?? new Map<string, ActivityCall[]>()
+          const attempts = entries.get(key) ?? []
+          attempts.push(call)
+          entries.set(key, attempts)
+          pending.set(owner, entries)
+        } else {
+          const entries = pending.get(owner)!
+          for (const attempt of entries.get(key) ?? []) recovered.set(attempt, call)
+          entries.delete(key)
+          if (!entries.size) { pending.delete(owner); break }
+        }
+      }
+    }
+  }
+  return recovered
+}
+
+function findUnsettledCall(calls: ActivityCall[], stale: ReadonlySet<ActivityCall>, recovered: ReadonlyMap<ActivityCall, ActivityCall>) {
   // Concurrent attempts have their own receipts. An already settled sibling
   // cannot substitute for a call that is still executing.
   const running = calls.find(part => !part.preparing && part.status === 'running')
@@ -148,7 +190,7 @@ function findUnsettledCall(calls: ActivityCall[], stale: ReadonlySet<ActivityCal
   const successes = new Map<string, ActivityCall>()
   for (let index = calls.length - 1; index >= 0; index--) {
     const part = calls[index]
-    if (part.preparing) continue
+    if (part.preparing || recovered.has(part)) continue
     const key = activityAttemptKey(part)
     if (!incomplete(part)) {
       if (key && !successes.has(key)) successes.set(key, part)
@@ -423,14 +465,15 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
         : current && !current.closed && previousCall?.runId === sourceRunId ? sectionWriteRelation(current.calls.at(-1), part) : undefined
       // A new public report separates presented steps even when the next
       // operation continues writing to the same file in the same batch.
-      const startsReportedStep = (serial || current?.serial) && publicTextSinceAction
-      if (startsReportedStep && writeRelation === 'continued' && openBatch) {
+      const serialStep = serial || current?.serial
+      const startsReportedStep = serialStep && publicTextSinceAction
+      if (writeRelation === 'continued' && openBatch && (startsReportedStep || serialStep && current !== openBatch.owner.group)) {
         openBatch.owner.group.writeContinuesInNextStep = true
       }
       const batch = startsReportedStep ? undefined : openBatch
       const relation = startsReportedStep ? undefined : writeRelation
       if (relation === 'unbound') continue
-      if (batch && relation === 'continued' && current !== batch.owner.group) {
+      if (!serialStep && batch && relation === 'continued' && current !== batch.owner.group) {
         // A version check between chunks stays a separate read. The next
         // explicit append updates the original file operation in place.
         if (current) current.closed = true
@@ -439,7 +482,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
         previousCall = batch.owner
       }
       const leavingBatch = batch && current === batch.owner.group && relation !== 'continued'
-      if (batch && relation !== 'continued' && nextStage.phase !== 'read') batch.owner.group.closed = true
+      if (!serialStep && batch && relation !== 'continued' && nextStage.phase !== 'read') batch.owner.group.closed = true
       const changesStage = current && (publicTextSinceAction || previousCall?.messageId !== message.id && ['save', 'write', 'revise'].includes(nextStage.phase))
         && !sameAgentToolStage(getAgentToolPresentation(current.calls[current.stageStart].toolName), nextStage)
       // A batch has a specific check and coverage headline. A neighboring
@@ -454,14 +497,15 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       }
       // Related calls without a report belong to the same step. The progressing
       // receipt updates its label while earlier calls stay in the details.
-      const newSerialStep = relation !== 'continued' && (serial || current?.serial) && (startsReportedStep || separate)
-      if (!current || current.closed || newSerialStep || leavingBatch || relation === 'different' || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)) {
+      const startsStep = serialStep ? startsReportedStep
+        : leavingBatch || relation === 'different' || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)
+      if (!current || current.closed || startsStep) {
         if (current && !(leavingBatch && nextStage.phase === 'read')) current.closed = true
         current = { id: JSON.stringify([message.id, part.callId]), runId: message.runId, messageId: message.id,
           firstCallId: part.callId, calls: [], callKeys: [], receiptKeys: [], stageStart: 0, childrenByCall: new Map(), reportsAfterCall: new Map(), ...(serial ? { serial: true } : title ? { title } : {}) }
         groups.push({ group: current, scope })
         stageReports = []
-      } else if (separate && (changesStage || proposedTitle)) {
+      } else if (!serialStep && separate && (changesStage || proposedTitle)) {
         current.title = title
         current.stageStart = current.calls.length
         current.readLabel = undefined
@@ -473,8 +517,9 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       publicTextSinceAction = false
       if (writeBatchId(part)) {
         group.writeSegments ??= new Map()
-        if (relation === 'continued' && previousCall?.group === group) {
-          group.writeSegments.set(identity, group.writeSegments.get(previousCall.key) ?? previousCall.key)
+        const writeOwner = batch?.owner ?? previousCall
+        if (relation === 'continued' && writeOwner?.group === group) {
+          group.writeSegments.set(identity, group.writeSegments.get(writeOwner.key) ?? writeOwner.key)
           for (const report of stageReports) report.beforeWriteSegment = true
           stageReports = []
         } else group.writeSegments.set(identity, identity)
@@ -519,6 +564,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       }
     }
   }
+  const recovered = recoveredDurableCalls(groups)
   for (const { group, scope } of groups) {
     const sourceRunId = runByScope.get(scope) ?? group.runId
     lastGroupByRun.set(sourceRunId, group)
@@ -531,7 +577,8 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
     }))
     group.staleReviewCalls = stale
     const stageCalls = group.calls.slice(group.stageStart)
-    group.unsettled = findUnsettledCall(stageCalls, stale)
+    group.unsettled = findUnsettledCall(stageCalls, stale, recovered)
+    group.retriedBy = recovered.get(stageCalls.at(-1)!)
     group.unfinished = Boolean(group.unsettled) || group.calls.some(part => !part.preparing && part.status === 'running') || stageCalls.every(part => part.preparing)
     group.completed = completedRuns.has(sourceRunId)
     if (group.title && !group.closed && !group.completed) activeByRun.set(sourceRunId, group)
@@ -567,7 +614,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
         // Only the most recent visible action can carry the wait for the next
         // step. Keep failures and individual tool receipts in their real state.
         if (!group.closed && !group.completed && !group.unfinished
-          && !group.serial && !runningByRun.has(runId) && part.status === 'success') continuingByRun.set(runId, group)
+          && !runningByRun.has(runId) && part.status === 'success') continuingByRun.set(runId, group)
         else continuingByRun.delete(runId)
       } else if (part.type === 'context-compaction' || (part.type === 'text' && !hidden?.has(textIndex))) {
         continuingByRun.delete(runId)

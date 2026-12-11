@@ -295,9 +295,13 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters,
 
 const glyphSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
 
-function ActivityStatusText({ text, live, groupId, ticket, settle }: {
-  text: string; live: boolean; groupId: string; ticket?: string; settle?: ActivityMotion['settle']
+function ActivityStatusText({ text, live: streamLive, completing, groupId, ticket, settle }: {
+  text: string; live: boolean; completing: boolean; groupId: string; ticket?: string; settle?: ActivityMotion['settle']
 }) {
+  // The reply owns the stream as soon as its first glyph appears. The outgoing
+  // label can finish its own ink without holding a presentation ticket.
+  const [completionInk] = useState(completing)
+  const live = streamLive || completionInk
   const [revealing, setRevealing] = useState(() => live && document.visibilityState !== 'hidden'
     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const length = !revealing || !live ? 0 : glyphSegmenter ? Array.from(glyphSegmenter.segment(text)).length : Array.from(text).length
@@ -340,7 +344,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const grouped = calls.length - group.stageStart > 1
   const unresolved = group.unsettled
   const running = runActive ? [...calls].reverse().find(part => part.status === 'running') : undefined
-  const part = running ?? unresolved ?? calls.at(-1)
+  const part = running ?? unresolved ?? group.retriedBy ?? calls.at(-1)
   const iconPart = running ?? (group.title ? calls[group.stageStart] : part)
   const importWaiting = calls.find(call => isOpenImport(call, runActive))
   const waitingForAnswer = runActive && calls.some(call => call.toolName === 'ask_user' && call.status === 'running')
@@ -356,13 +360,14 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const latestDisplay = observedReviewDisplay(part?.display, group.reviewChapterRevisions, chapters)
   const written = latestDisplay?.kind === 'planFile' || latestDisplay?.kind === 'planDiff'
     || group.writeSegments && latestDisplay?.kind === 'chapterDiff'
-  const continuingStatus = continuing && !(part?.status === 'success' && written)
+  const continuingStatus = continuing && (group.serial || !(part?.status === 'success' && written))
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
   if (currentBatch) {
     label = reviewBatchHeadline(currentBatch)
   } else if (runActive && continuingStatus && !running && !namedInProgress && !waiting && part) {
-    label = group.readLabel === '查看创作资料' ? '核对创作资料' : getAgentToolPresentation(part.toolName).label
+    label = group.serial ? agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
+      : group.readLabel === '查看创作资料' ? '核对创作资料' : getAgentToolPresentation(part.toolName).label
   } else if (group.title) {
     const title = group.title
     if (waitingForAnswer) label = `等待你回答 · ${title}`
@@ -389,11 +394,15 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const motionAllowed = ownsMotion && !activityMotion?.suspended
   const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
   // A terminal receipt can clear the live set in the same paint as its final label.
+  const paintedProgress = useRef<string>()
+  const completing = paintedProgress.current === group.id && !shimmer && !waiting && !group.unfinished
+    && part?.status === 'success' && !readOnly && !activityMotion?.suspended && (ownsMotion || !activityMotion?.groupId)
   const wasLive = useRef(false)
   const callIdentity = JSON.stringify([part?.subagentCallId, part?.callId, part?.toolName])
   useLayoutEffect(() => {
+    paintedProgress.current = shimmer ? group.id : undefined
     wasLive.current = Boolean(animateLive)
-  }, [animateLive])
+  }, [animateLive, shimmer, group.id])
 
   return <div className="min-w-0" data-author-activity data-author-step>
     <button type="button" aria-expanded={open} aria-controls={detailsId}
@@ -401,17 +410,19 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
       className="agent-activity-step min-h-7 w-fit max-w-full text-left text-sm font-medium leading-7 text-[var(--text-secondary)] focus-visible:underline focus-visible:outline-none">
       <span className="agent-activity-line items-center">
         {iconPart && <ActivityToolIcon part={iconPart} moving={motionAllowed && showingActivity} className="h-4 w-4" />}
-        <span className="min-w-0 break-words text-balance">
-          <span aria-live={group.title || active || running ? 'polite' : undefined}
-            data-activity-continuing={runActive && continuingStatus && !waiting && !settledBatch || undefined}
-            data-activity-preparing={showingActivity && running?.preparing || undefined}
-            data-activity-running={showingActivity && !running?.preparing || undefined}
-            className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
-            {label && <ActivityStatusText key={JSON.stringify([callIdentity, label])} text={label} groupId={group.id}
-              live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
-              ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
+        <span className="flex min-w-0 items-center">
+          <span className="min-w-0 truncate" title={label}>
+            <span aria-live={group.title || active || running ? 'polite' : undefined}
+              data-activity-continuing={runActive && continuingStatus && !waiting && !settledBatch || undefined}
+              data-activity-preparing={showingActivity && running?.preparing || undefined}
+              data-activity-running={showingActivity && !running?.preparing || undefined}
+              className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
+              {label && <ActivityStatusText key={JSON.stringify([callIdentity, label])} text={label} groupId={group.id} completing={completing}
+                live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
+                ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
+            </span>
           </span>
-          <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 inline-block h-3.5 w-3.5 align-text-bottom motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />
+          <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 h-3.5 w-3.5 shrink-0 motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />
         </span>
       </span>
     </button>
@@ -517,7 +528,7 @@ export const AuthorActivityParts = memo(function AuthorActivityParts({
         if (!part.text) return null
         // A progress row can settle in the same paint that public text arrives.
         // Show the beginning immediately and keep revealing the rest in place.
-        const opening = textOffset === 0 ? /^\s*.{1,3}/su.exec(part.text)?.[0].length ?? 0 : 0
+        const opening = /^\s*.{1,3}/su.exec(part.text)?.[0].length ?? 0
         const text = part.text.slice(0, Math.max(opening, revealed.text.length - textOffset))
         textOffset += part.text.length
         const inProcess = collapseText || index < lastToolIndex

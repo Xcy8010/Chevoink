@@ -189,6 +189,14 @@ async function findMemoryTarget(
   return db.projectMemoryEntry.findFirst(criteria)
 }
 
+export async function resolveExistingMemoryType(db: Prisma.TransactionClient, novelId: string, userId: string, memoryId: string | undefined) {
+  const card = memoryId && await db.projectMemoryEntry.findFirst({
+    where: { id: memoryId, novelId, novel: { authorId: userId } }, select: { memoryType: true },
+  })
+  if (!card) throw new DataAccessError(409, 'MEMORY_TARGET_MISSING', '原卡片不存在或不属于本作品，未写入记忆。')
+  return card.memoryType
+}
+
 export async function findAvailableStoryMemory(db: Prisma.TransactionClient, input: MemoryIdentity & { novelId: string; memoryId?: string | null }) {
   return findMemoryTarget(db, input, await currentStoryMemoryWhere(db, input.novelId))
 }

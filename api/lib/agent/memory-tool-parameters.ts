@@ -35,14 +35,24 @@ export const previousMemorySaveParameters = legacyMemorySaveParameters.extend({
   knownBy: z.array(z.string().min(1)).nullable().optional().describe('已知此事实的人物卡 ID；[] 表示仅作者知情，null 表示公开，省略沿用该段设置'),
 })
 
-export const memorySaveParameters = previousMemorySaveParameters.extend({
+const namedCardParameters = previousMemorySaveParameters.extend({
   title: legacyMemorySaveParameters.shape.title.describe('建卡时填对象名称；有 memoryId 的小节更新沿用原卡名'),
   renameTo: z.string().trim().min(1).max(120).optional().describe('确需将既有档案更名时填写新名称，必须带原 memoryId；可指定起效章'),
   restoreTitle: z.string().trim().min(1).max(120).optional().describe('作者要求纠正误名时，填该卡上一有效名称并带原 memoryId；保留改名历史，移除误名的别名'),
-}).superRefine((value, ctx) => {
+})
+
+function validateRename(value: { renameTo?: string; restoreTitle?: string; memoryId?: string }, ctx: z.RefinementCtx) {
   if ((value.renameTo || value.restoreTitle) && (!value.memoryId || value.renameTo && value.restoreTitle)) {
     ctx.addIssue({ code: 'custom', path: ['memoryId'], message: '改名或纠正误名时须提供原卡 ID，且一次只执行其中一种。' })
   }
+}
+
+export const typedMemorySaveParameters = namedCardParameters.superRefine(validateRename)
+export const memorySaveParameters = namedCardParameters.extend({
+  memoryType: storyMemoryTypeSchema.optional().describe('建卡时填记忆类型，更新已知 memoryId 时可省略并沿用原卡类型'),
+}).superRefine((value, ctx) => {
+  validateRename(value, ctx)
+  if (!value.memoryType && !value.memoryId?.trim()) ctx.addIssue({ code: 'custom', path: ['memoryType'], message: '创建卡片时请指定记忆类型。' })
 })
 
 export const memorySearchParameters = legacyMemorySearchParameters.extend({

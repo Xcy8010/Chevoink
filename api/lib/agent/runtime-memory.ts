@@ -4,7 +4,7 @@ import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
 import { collectDurableToolEvidence } from './runtime-evidence.js'
 import { prepareOperationInTransaction, commitOperationEffectInTransaction } from './runtime-operations.js'
-import { applyMemoryExtractionJob, findAvailableStoryMemory, findMissingMemorySectionTarget } from './story-memory.js'
+import { applyMemoryExtractionJob, findAvailableStoryMemory, findMissingMemorySectionTarget, resolveExistingMemoryType } from './story-memory.js'
 import type { ProjectMemoryEntry } from '@prisma/client'
 import type { ToolContext, AgentTool, ToolResult } from './tools/types.js'
 import { prepareToolCursorOperation } from './runtime-tool-cursor.js'
@@ -39,7 +39,8 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
     await lockNovelActiveScope(tx, root.novelId)
     const memoryId = typeof effective.memoryId === 'string' ? effective.memoryId : null
     const title = tool.name === 'memory_relation_save' ? `${effective.fromName}→${effective.toName}:${effective.relationType}` : String(effective.title).trim()
-    const memoryType = tool.name === 'memory_relation_save' ? 'relationshipState' : tool.name === 'memory_event_save' ? 'timelineEvent' : effective.memoryType as ProjectMemoryEntry['memoryType']
+    const memoryType = tool.name === 'memory_relation_save' ? 'relationshipState' : tool.name === 'memory_event_save' ? 'timelineEvent' : (effective.memoryType as ProjectMemoryEntry['memoryType'] | undefined)
+      ?? await resolveExistingMemoryType(tx, root.novelId, ctx.userId, memoryId ?? undefined)
     const sourceChapterId = typeof effective.sourceChapterId === 'string' ? effective.sourceChapterId : undefined
     const identityKey = typeof effective.identityKey === 'string' ? effective.identityKey : undefined
     let target = await findAvailableStoryMemory(tx, { novelId: root.novelId, memoryType, title, memoryId, sourceChapterId, identityKey })
@@ -70,7 +71,7 @@ export async function executeDurableMemorySave(ctx: ToolContext, tool: AgentTool
       ? await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind: 'chapter', id: sourceChapterId })
       : null
     const result = await tool.execute({ ...ctx, durableMemory: undefined, transaction: tx,
-      durableMemoryEvidence: { recoverSectionTarget, observedSourceRevision: observedSource?.kind === 'chapter' ? observedSource.revision : undefined } }, effective)
+      durableMemoryEvidence: { recoverSectionTarget, observedSourceRevision: observedSource?.kind === 'chapter' ? observedSource.revision : undefined } }, tool.name === 'memory_save' && !effective.memoryType ? { ...effective, memoryType } : effective)
     const saved = result.savedMemoryId ? await tx.projectMemoryEntry.findFirst({ where: { id: result.savedMemoryId, novelId: root.novelId } }) : null
     if (!saved) return runtimeError('RUNTIME_RECEIPT_INVALID', '记忆写入未返回本作品可核对的卡片。')
     ctx.signal.throwIfAborted()

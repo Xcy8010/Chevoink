@@ -1287,6 +1287,8 @@ it('keeps durable steps and assistant reports in order, live and after replay', 
   expect(tools()[1].compareDocumentPosition(screen.getByText(advance.text)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(screen.getByText(advance.text).compareDocumentPosition(tools()[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(projectActivityGroups([message(messageId, final)]).waitingAfterFailureByRun.has('r')).toBe(false)
+  expect(tools()[2].querySelector('[data-activity-continuing]')).toBeTruthy()
+  view.rerender(show(final))
   const order = Array.from(view.container.querySelectorAll('.agent-activity-step, p')).map(node => node.textContent)
   view.rerender(<Transcript key="restored" messages={completed([message(messageId, structuredClone(final))])} />)
   expect(Array.from(view.container.querySelectorAll('.agent-activity-step, p')).map(node => node.textContent)).toEqual(order)
@@ -1294,6 +1296,87 @@ it('keeps durable steps and assistant reports in order, live and after replay', 
   view.rerender(show([named, earlier, draft, writing]))
   expect(screen.getByRole('button', { name: '《第二十一章细纲》的保存结果尚未确认' })).toBeTruthy()
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
+})
+
+it('keeps different durable tools in one mounted row through private thinking, until the next reply starts painting', () => {
+  const id = 'dm-' + '1'.repeat(48)
+  const opening = { type: 'text', text: '我先核对前文。' } as const
+  const next = { type: 'text', text: '我已核对前文，接下来写新章。' } as const
+  const last = call('context', 'execution_context_read')
+  const first: AgentMessagePart[] = [opening, call('novel', 'novel_get_context'), call('read', 'chapter_read')]
+  const show = (parts: AgentMessagePart[], target?: string) => <Transcript active="r" messages={[message(id, parts)]}
+    textRevealTargets={target ? { [id]: target } : undefined} />
+  const view = render(show([...first, { ...last, status: 'running' }]))
+  const row = screen.getByRole('button')
+  view.rerender(show([...first, last, reasoning]))
+  expect(screen.getByRole('button')).toBe(row)
+  expect(row.querySelector('[data-activity-continuing].agent-processing-shimmer')).toBeTruthy()
+  fireEvent.click(row)
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(3)
+  view.rerender(show([...first, last, next], opening.text + next.text))
+  expect(screen.getByRole('button', { expanded: true })).toBe(row)
+  expect(row.querySelector('[data-activity-continuing]')).toBeNull()
+  const completionInk = row.querySelector('[data-activity-ink]')
+  expect(completionInk?.textContent).toMatch(/^已/)
+  fireEvent.click(row)
+  expect(row.querySelector('[data-activity-ink]')).toBe(completionInk)
+  fireEvent(completionInk!, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  fireEvent.click(row)
+  expect(row.querySelector('[data-activity-ink]')).toBeNull()
+  expect(Array.from(view.container.querySelectorAll('p')).some(p => p.textContent?.startsWith('我已核'))).toBe(true)
+})
+
+it('settles a durable failed save from a later success for the same card section and retains the original receipt', () => {
+  const card = (id: string, section: string, toolId: string) => call(toolId, 'memory_save', {
+    args: { memoryId: id, section, memoryType: 'characterCard' },
+    display: { kind: 'memoryCard', memoryId: id, memoryType: 'characterCard', title: '卡片' },
+  })
+  const failed = call('invalid', 'memory_save', {
+    status: 'failed', summary: '参数校验失败', args: { memoryId: 'card-a', section: '当前处境' },
+  })
+  const start = message('dm-' + '2'.repeat(48), [{ type: 'text', text: '整理设定。' }, card('card-b', '当前处境', 'other'), failed])
+  const follow = (retry: ActivityCall, otherRun = false) => message('dm-' + '3'.repeat(48), [{ type: 'text', text: '补记。' }, retry], otherRun ? 'another' : 'r')
+  const show = (retry: ActivityCall, otherRun = false) => <Transcript messages={completed([start, follow(retry, otherRun)])} />
+  const view = render(show(card('card-b', '当前处境', 'wrong-card')))
+  const row = screen.getByRole('button', { name: /有未完成项/ })
+  fireEvent.click(row)
+  view.rerender(show(card('card-a', '关键经历', 'wrong-section')))
+  expect(row.textContent).toMatch(/有未完成项/)
+  view.rerender(show(card('card-a', '当前处境', 'other-run'), true))
+  expect(row.textContent).toMatch(/有未完成项/)
+  view.rerender(show(card('card-a', '当前处境', 'retry')))
+  expect(row.textContent).toBe('已保存记忆「卡片」')
+  expect(row.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
+  expect(screen.getByText('保存创作设定未完成')).toBeTruthy()
+})
+
+it('keeps a continued file write with its new report when an intervening read precedes the append', () => {
+  const durable = (id: string, parts: AgentMessagePart[]) => message('dm-' + id.repeat(48), parts)
+  const firstWrite = call('first', 'plan_save', { args: { writeBatchId: 'draft' },
+    display: { kind: 'planFile', title: '细纲', artifactId: 'outline', content: '开场' } })
+  const secondWrite = call('second', 'plan_save', { args: { planId: 'outline', writeBatchId: 'draft', mode: 'append', writeBatchFinal: true },
+    display: { kind: 'planDiff', title: '细纲', beforeTitle: '细纲', artifactId: 'outline', before: '开场', after: '开场和结尾' } })
+  const first = durable('1', [{ type: 'text', text: '我先写开场。' }, firstWrite])
+  const next = durable('2', [{ type: 'text', text: '我再核对结尾并补全。' }, call('read', 'chapter_read'), secondWrite])
+  const result = projectActivityGroups([first, next])
+  const start = result.byMessage.get(first.id)?.get('first')
+  const end = result.byMessage.get(next.id)?.get('second')
+  expect(start?.calls.map(call => call.callId)).toEqual([firstWrite.callId])
+  expect(start?.writeContinuesInNextStep).toBe(true)
+  expect(end?.calls.map(p => p.callId)).toEqual(['read', 'second'])
+})
+
+it('uses the matching later tool result across two durable reports while retaining unrelated failures', () => {
+  const durable = (id: string, parts: AgentMessagePart[]) => message('dm-' + id.repeat(48), parts)
+  const edit = call('edit', 'chapter_edit_range', { status: 'failed', args: { chapterId: 'draft', oldText: '旧句', newText: '新句' } })
+  const first = durable('1', [{ type: 'text', text: '整理这一段。' }, edit])
+  const retry = (newText: string) => durable('2', [{ type: 'text', text: '重新保存。' },
+    { ...edit, callId: 'retry', status: 'success', args: { chapterId: 'draft', oldText: '旧句', newText } }])
+  expect(projectActivityGroups([first, retry('另一个改动')]).byMessage.get(first.id)?.get('edit')?.unsettled?.callId).toBe(edit.callId)
+  const corrected = projectActivityGroups([first, retry('新句')]).byMessage.get(first.id)?.get('edit')
+  expect(corrected?.unsettled).toBeUndefined()
+  expect(corrected?.retriedBy?.status).toBe('success')
+  expect(corrected?.calls[0].status).toBe('failed')
 })
 
 it('keeps different chapter batch checks openable under their own headlines even with a shared activity title', () => {

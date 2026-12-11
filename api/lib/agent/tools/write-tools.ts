@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 
 import { DataAccessError, prisma } from '../../prisma.js'
-import { saveStoryMemory } from '../story-memory.js'
+import { resolveExistingMemoryType, saveStoryMemory } from '../story-memory.js'
 import { defineTool, type ToolResult } from './types.js'
 import { executeDurablePlanSave } from './durable-plan.js'
 import { resolveMemorySource } from './memory-source.js'
@@ -47,7 +47,8 @@ export const memorySaveTool = defineTool({
     // Only established equivalent names; unknown types still fail schema validation.
     if (typeof result.memoryType === 'string') {
       const aliases: Record<string, string> = { world_setting: 'worldbuilding', setting: 'worldbuilding', world_building: 'worldbuilding', character_card: 'characterCard', chapter_summary: 'chapterSummary', story_bible: 'storyBible' }
-      result.memoryType = aliases[result.memoryType] ?? result.memoryType
+      const type = result.memoryType.trim()
+      result.memoryType = type ? aliases[type] ?? type : undefined
     }
     result.title = result.title ?? result.name ?? result.subject
     result.content = result.content ?? result.text ?? result.body ?? result.summary
@@ -77,10 +78,11 @@ export const memorySaveTool = defineTool({
   readOnly: false,
   async execute(ctx, args) {
     const evidence = await resolveMemorySource(ctx, args)
+    const memoryType = args.memoryType ?? await resolveExistingMemoryType(ctx.transaction ?? prisma, ctx.novelId, ctx.userId, args.memoryId)
     const result = await saveStoryMemory({
       userId: ctx.userId, novelId: ctx.novelId, runId: ctx.runId,
-      sourceChapterId: args.sourceChapterId ?? null, memoryType: args.memoryType,
-      layer: ['novelSummary', 'storyBible', 'authorProfile', 'continuityRule'].includes(args.memoryType) ? 'L3' : ['chapterSummary', 'volumeSummary', 'storyArc', 'sceneState', 'relationshipState'].includes(args.memoryType) ? 'L2' : 'L1',
+      sourceChapterId: args.sourceChapterId ?? null, memoryType,
+      layer: ['novelSummary', 'storyBible', 'authorProfile', 'continuityRule'].includes(memoryType) ? 'L3' : ['chapterSummary', 'volumeSummary', 'storyArc', 'sceneState', 'relationshipState'].includes(memoryType) ? 'L2' : 'L1',
       title: args.title, content: args.content, importance: args.importance,
       confidence: evidence.confidence, status: 'inferred', explicitSave: true,
       recoverSectionTarget: ctx.durableMemoryEvidence?.recoverSectionTarget
@@ -94,8 +96,8 @@ export const memorySaveTool = defineTool({
     }, ctx.transaction)
     return {
       savedMemoryId: result.id,
-      display: { kind: 'memoryCard', memoryId: result.id, memoryType: args.memoryType, title: result.title },
-      output: `已${result.action === 'created' ? '保存' : '更新'}创作记忆 [${args.memoryType}] ${result.title}（memoryId=${result.id}）。`,
+      display: { kind: 'memoryCard', memoryId: result.id, memoryType, title: result.title },
+      output: `已${result.action === 'created' ? '保存' : '更新'}创作记忆 [${memoryType}] ${result.title}（memoryId=${result.id}）。`,
       summary: `${result.action === 'created' ? '沉淀' : '更新'}记忆「${result.title}」`,
     }
   },

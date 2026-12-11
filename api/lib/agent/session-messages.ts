@@ -29,6 +29,7 @@ import { historyClientRequest } from './message-client-request.js'
 import { sessionHistoryHead } from './session-history-head.js'
 import type { AgentHistoryHead } from '../../../shared/contracts/agent-queue.js'
 import { loadMessageTimings } from './message-timing.js'
+import { projectMemoryRetryTargets } from './memory-retry-target.js'
 import { projectLegacyQualityBodyChanges } from './quality-body-change-history.js'
 import { QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROOT_STATUS } from './run-slots.js'
 import { readNextPromptText } from '../../../shared/contracts/agent-next-prompt.js'
@@ -396,6 +397,7 @@ export async function listLoopSessionMessages(
       })
     }
 
+    await projectMemoryRetryTargets(userId, pagedMessages)
     const [runState, todoSnapshot] = await Promise.all([
       getSessionRunState(sessionId, !options.beforeRunStartedAt),
       readHistoryTodoSnapshot(userId, sessionId),
@@ -470,6 +472,7 @@ export async function listLoopSessionMessages(
     })
   }
 
+  await projectMemoryRetryTargets(userId, messages)
   return {
     messages,
     ...await getSessionRunState(sessionId, true),

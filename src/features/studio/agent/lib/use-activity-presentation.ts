@@ -118,11 +118,12 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
     if (!liveReceipts?.size) setPlayed(previous => Object.keys(previous).length ? {} : previous)
   }, [liveReceipts])
 
-  const previousProse = useRef<{ shown: Map<string, string>; groups: Set<string>; waiting?: string }>({ shown: new Map(), groups: new Set() })
+  const previousProse = useRef<{ shown: Map<string, string>; beforeTool: Map<string, string>; groups: Set<string>; waiting?: string }>({ shown: new Map(), beforeTool: new Map(), groups: new Set() })
   const [paintedProse, setPaintedProse] = useState<string>()
   const frame = useMemo(() => {
     const shownProse = new Map<string, string>()
     const shownGroups = new Set<string>()
+    const beforeTool = new Map<string, string>()
     let waitingForPaint: string | undefined
     let precedingProse: { id: string; text: string; run?: string | null } | undefined
     const passed = new Set<string>()
@@ -149,6 +150,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           if (!group || (part.preparing && run !== activeRunId)) continue
           if (owner && owner.groupId !== group.id) { end = index; clipped = true; break }
           shownGroups.add(group.id)
+          if (visible) beforeTool.set(message.id, visible)
           if (lastVisibleGroup && lastVisibleGroup !== group.id) passed.add(lastVisibleGroup)
           lastVisibleGroup = group.id
           if (owner) continue
@@ -185,7 +187,10 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
           visible += projected.text
           shownProse.set(message.id, visible)
           precedingProse = { id: message.id, text: visible, run }
-          if (revealTargets && message.id in revealTargets && !settled[message.id]?.startsWith(visible)) owner = { messageId: message.id, text: visible }
+          // A new paragraph may start revealing in a message whose earlier
+          // prose and tools were already painted as restored history.
+          if (revealTargets && message.id in revealTargets && !settled[message.id]?.startsWith(visible)
+            && !previousProse.current.beforeTool.get(message.id)?.startsWith(visible)) owner = { messageId: message.id, text: visible }
         }
       }
       // A quiet interval between text deltas can outlast the glyph animation.
@@ -195,10 +200,10 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
       if (end === message.parts.length) shown.push(message)
       else if (end) shown.push({ ...message, parts: message.parts.slice(0, end) })
     }
-    return { shown: clipped ? shown : messages, passed, owner, shownProse, shownGroups, waitingForPaint }
+    return { shown: clipped ? shown : messages, passed, owner, shownProse, beforeTool, shownGroups, waitingForPaint }
   }, [messages, revealTargets, replyIndex, complete, activeRunId, approvalId, settled, played, liveReceipts, openReportIds, paintedOpenIds, paintedProse])
   useLayoutEffect(() => {
-    previousProse.current = { shown: frame.shownProse, groups: frame.shownGroups, waiting: frame.waitingForPaint }
+    previousProse.current = { shown: frame.shownProse, beforeTool: frame.beforeTool, groups: frame.shownGroups, waiting: frame.waitingForPaint }
   }, [frame])
   useLayoutEffect(() => {
     const key = frame.waitingForPaint
