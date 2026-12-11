@@ -683,11 +683,23 @@ export function discardAgentSessionHistory(sessionId: string) {
   sessionMessagesCache.delete(sessionId)
 }
 
-export function discardAgentRunHistory(sessionId: string, runId: string) {
+export function discardAgentRunHistory(sessionId: string, runId: string, dismissedRunIds = [runId]) {
   const store = useAgentStore.getState()
-  if (store.loadedSessionId !== sessionId || isRunActive(store.phase)) return
-  const messages = store.messages.filter(message => (message.runTiming?.sourceRunId ?? message.runId) !== runId)
-  if (store.runId === runId || store.resumeableRunId === runId) {
+  const dismissed = new Set(dismissedRunIds)
+  const remaining = (messages: AgentUIMessage[]) => messages.filter(message => message.runId !== runId)
+  if (dismissed.has(store.sessionSignals[sessionId]?.runId)) {
+    const sessionSignals = { ...store.sessionSignals }
+    delete sessionSignals[sessionId]
+    useAgentStore.setState({ sessionSignals })
+  }
+  if (store.loadedSessionId !== sessionId) {
+    const cached = sessionMessagesCache.get(sessionId)
+    if (cached) writeSessionMessagesCache(sessionId, remaining(cached.messages), cached.todos)
+    return
+  }
+  if (isRunActive(store.phase)) return
+  const messages = remaining(store.messages)
+  if (dismissed.has(store.runId ?? '') || dismissed.has(store.resumeableRunId ?? '')) {
     store.restoreMessages(messages, sessionId)
     return
   }

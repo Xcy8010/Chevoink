@@ -1682,11 +1682,9 @@ export function AgentPanel({
           : await resolveTargetMessageId(confirmAction.messageId)
         if (confirmAction.kind === 'deleteMessage') {
           const removed = await deleteAgentSessionMessage(sessionId, targetMessageId)
-          if (viewSession.current === sessionId) {
-            streamGeneration.current++
-            discardAgentRunHistory(sessionId, removed.runId)
-            await reloadMessages()
-          }
+          if (viewSession.current === sessionId) streamGeneration.current++
+          discardAgentRunHistory(sessionId, removed.runId, removed.dismissedRunIds)
+          if (viewSession.current === sessionId) await reloadMessages()
         } else {
           const result = await rollbackAgentSessionMessage(sessionId, targetMessageId)
           if (result.protectedChapters?.length) {

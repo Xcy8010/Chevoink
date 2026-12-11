@@ -1,5 +1,5 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { MODEL_RECEIPT_PENDING_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
@@ -9,7 +9,7 @@ import { ZodError } from 'zod'
 import { readAuthorEnded } from './author-ended.js'
 import { readRunOutcome } from './run-outcome.js'
 import type { AgentHistoryNextPrompt, AgentRun, AgentTodoSnapshot } from '../../../shared/contracts/index.js'
-import { getTaskRunIds } from './task-lineage.js'
+import { getTaskRunIds, isRetryTurnDeleted, retryTurnRunIds } from './task-lineage.js'
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
@@ -153,8 +153,8 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
     const at = typeof body.ts === 'string' && Number.isFinite(Date.parse(body.ts)) ? body.ts : event.createdAt.toISOString()
     if (event.type === 'run.paused') {
       if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
-      const legacyRateLimit = body.reason === 'needs_input' && run.errorMessage?.startsWith('执行遇到异常，已暂停并保留原始进度。')
-      if (run.taskRootId && (body.reason === 'connection_lost' || legacyRateLimit)) {
+      const legacyProviderPause = body.reason === 'needs_input' && run.errorMessage?.startsWith('执行遇到异常，已暂停并保留原始进度。')
+      if (run.taskRootId && (body.reason === 'connection_lost' || legacyProviderPause)) {
         const eventPause = await prisma.agentExecutionOutbox.findFirst({
           where: { runId: run.id, taskRootId: run.taskRootId, type: 'run.paused', createdAt: { lte: event.createdAt } },
           orderBy: { sequence: 'desc' }, select: { payload: true },
@@ -190,9 +190,9 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
                 && rejected.outcome === 'failed' && Object.keys(rejected).length === 2
                 && attempt.resultHash && runtimeJsonHash(rejected) === attempt.resultHash) {
                 const receipt = rejected.result
-                if (receipt && typeof receipt === 'object' && !Array.isArray(receipt)
-                  && receipt.httpStatus === 429 && Object.keys(receipt).length === 1) {
-                  return { code: 'AI_PROVIDER_RATE_LIMIT', message: PROVIDER_ROUTES_EXHAUSTED_MESSAGE, at }
+                if (receipt && typeof receipt === 'object' && !Array.isArray(receipt) && Object.keys(receipt).length === 1) {
+                  if (receipt.httpStatus === 401) return { code: 'AI_PROVIDER_AUTH_ERROR', message: PROVIDER_AUTH_ERROR_MESSAGE, at }
+                  if (receipt.httpStatus === 429) return { code: 'AI_PROVIDER_RATE_LIMIT', message: PROVIDER_ROUTES_EXHAUSTED_MESSAGE, at }
                 }
               }
             }
@@ -201,6 +201,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
       }
       const message = pauseExplanation(String(body.reason))
       if (message && body.reason === 'provider_routes_exhausted') return { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message, at }
+      if (message && body.reason === 'provider_auth_error') return { code: 'AI_PROVIDER_AUTH_ERROR', message, at }
       if (message) pause = { code: String(body.reason), message, at }
     } else if (typeof body.code === 'string' && typeof body.message === 'string' && (body.recoverable !== true || body.code === 'run_paused')) {
       return { code: body.code, message: projectAgentToolSummary(body.message, 'failed'), at }
@@ -242,7 +243,9 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
   const payload = terminal?.payload
   const succeeded = payload && typeof payload === 'object' && !Array.isArray(payload) && payload.status === 'succeeded' ? payload : null
   const nextPrompt = readNextPromptText(succeeded?.nextPrompt) ?? (succeeded ? supplementedNextPrompt(run?.nextPromptSupplement) : undefined)
-  const interruption = run && !ending.authorEnded ? await readRunInterruption(run) : undefined
+  const resumable = run && !ending.authorEnded && (run.status === 'failed' || run.status === 'paused')
+    && !await isRetryTurnDeleted(prisma, { ...run, sessionId })
+  const interruption = run && resumable ? await readRunInterruption(run) : undefined
   return { ...(interruption ? { interruption } : {}), activeRunId: durableActive ? run.id : null, ...(durableActive ? { activeRunLastSeq: await activeRunLastSeq(run.id) } : {}),
     ...(durableActive && hasIndependentObservation(run.taskRoot) ? { observerIndependent: true as const } : {}),
     ...(run && ['paused', 'failed', 'completed', 'cancelled'].includes(run.status)
@@ -251,7 +254,7 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
     ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } :
       includeNextPrompt && run?.status === 'completed' && (!payload || succeeded) && pendingNextPromptSupplement(run.nextPromptSupplement, run.finishedAt)
         ? { pendingNextPromptRunId: run.id } : {}),
-    resumeRunId: !ending.authorEnded && run && (run.status === 'failed' || run.status === 'paused') ? run.id : null }
+    resumeRunId: resumable && run ? run.id : null }
 }
 
 /** 读取当前逻辑任务的权威清单，避免会话旧消息和衍生副本覆盖真实状态。 */
@@ -507,23 +510,33 @@ async function findOwnedSessionMessage(userId: string, sessionId: string, messag
   return { session, message }
 }
 
-/** 删除一轮对话：按消息所属 run 整轮删除（级联清理消息/事件），不恢复工作区内容 */
+/** 删除选中的对话，并清除同一请求各次重试的错误提示。 */
 export async function deleteLoopSessionMessage(
   userId: string,
   sessionId: string,
   messageId: string,
-): Promise<{ deleted: true; runId: string }> {
+): Promise<{ deleted: true; runId: string; dismissedRunIds: string[] }> {
   const { message } = await findOwnedSessionMessage(userId, sessionId, messageId)
 
-  await prisma.$transaction(async (tx) => {
-    await prepareChildGrantDeletion(tx, userId, [message.runId])
-    await tx.projectMemoryEntry.deleteMany({ where: { runId: message.runId } })
-    await tx.agentArtifact.deleteMany({ where: { runId: message.runId } })
-    await tx.agentRun.deleteMany({ where: { id: message.runId } })
+  const dismissedRunIds = await prisma.$transaction(async (tx) => {
+    // Deletion and retry cannot both admit work for the same source request.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
+    const scope = { sessionId, userId, ...MAIN_RUN_FILTER }
+    if (await tx.agentRun.count({ where: { ...scope, status: { in: ['queued', 'running', 'awaiting_approval'] } } })) {
+      throw new DataAccessError(409, 'RUN_IN_PROGRESS', '当前会话有任务正在执行，请先停止后再操作。')
+    }
+    const source = await tx.agentRun.findFirst({ where: { ...scope, id: message.runId }, select: { id: true, taskRootId: true } })
+    if (!source) throw new DataAccessError(404, 'NOT_FOUND', '消息不存在或已被删除。')
+    const related = source.taskRootId ? await retryTurnRunIds(tx, source.taskRootId, source.id) : [source.id]
+    await prepareChildGrantDeletion(tx, userId, [source.id])
+    await tx.projectMemoryEntry.deleteMany({ where: { runId: source.id } })
+    await tx.agentArtifact.deleteMany({ where: { runId: source.id } })
+    await tx.agentRun.deleteMany({ where: { ...scope, id: source.id } })
     await tx.agentSession.update({ where: { id: sessionId }, data: { updatedAt: new Date() } })
+    return related
   })
 
-  return { deleted: true, runId: message.runId }
+  return { deleted: true, runId: message.runId, dismissedRunIds }
 }
 
 type CollectedRollback =

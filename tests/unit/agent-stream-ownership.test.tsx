@@ -202,6 +202,48 @@ it('reconnects every ten seconds to the same event cursor and delivers a replaye
   expect(Source.opened).toHaveLength(3)
 })
 
+it.each(['web', 'android'])('resumes on attempt four and starts a second outage at one (%s)', platform => {
+  vi.useFakeTimers()
+  if (platform === 'android') vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.18')
+  const stop = vi.spyOn(agentApi, 'stopDisconnectedAgentRun')
+  const received = vi.fn()
+  const hook = renderHook(() => useAgentStream(received))
+  act(() => {
+    hook.result.current.connect('run-a', 0, 'owner-grant', platform === 'android' ? true : undefined)
+    Source.opened[0].send(resultEvent(1))
+    Source.opened[0].onerror?.()
+  })
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(hook.result.current.reconnectAttempt).toBe(attempt)
+    expect(Source.opened[attempt].url).toMatch(/\/run-a\/stream\?since=1$/)
+  }
+
+  const recovered = Source.opened[4]
+  act(() => {
+    recovered.onopen?.()
+    recovered.send(resultEvent(2))
+  })
+  expect(hook.result.current.reconnectingRunId).toBeNull()
+  expect(hook.result.current.reconnectAttempt).toBe(0)
+  expect(useAgentStore.getState()).toMatchObject({ phase: 'running', lastSeq: 2 })
+
+  act(() => recovered.onerror?.())
+  expect(hook.result.current.reconnectAttempt).toBe(1)
+  act(() => vi.advanceTimersByTime(10_000))
+  expect(hook.result.current.reconnectAttempt).toBe(1)
+  expect(Source.opened[5].url).toMatch(/\/run-a\/stream\?since=2$/)
+  act(() => {
+    Source.opened[5].send(resultEvent(2))
+    Source.opened[5].send(resultEvent(3))
+    vi.advanceTimersByTime(60_000)
+  })
+  expect(hook.result.current.reconnectAttempt).toBe(0)
+  expect(received.mock.calls.map(([event]) => event.seq)).toEqual([1, 2, 3])
+  expect(stop).not.toHaveBeenCalled()
+  expect(Source.opened).toHaveLength(6)
+})
+
 it('keeps application errors separate from a broken connection and cancels retries on switch or unmount', () => {
   vi.useFakeTimers()
   const reconcile = vi.fn()

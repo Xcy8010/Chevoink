@@ -29,6 +29,32 @@ export async function previousHistoryTask(userId: string, sessionId: string, run
   return { runIds: runs.map(run => run.id), requestId: runs[0]?.requestId ?? null }
 }
 
+/** A continuation shares failure state with its original request. It may
+ * also contain separate author messages or saved work of its own. */
+export async function retryTurnRunIds(db: Prisma.TransactionClient, taskRootId: string, runId: string) {
+  const links = await db.agentExecutionOutbox.findMany({ where: { taskRootId, type: 'run.resume.queued' },
+    orderBy: { sequence: 'asc' }, select: { runId: true, payload: true } })
+  const origins = new Map<string, string>()
+  for (const { runId, payload } of links) {
+    if (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.runId === runId && typeof payload.sourceRunId === 'string') {
+      origins.set(runId, origins.get(payload.sourceRunId) ?? payload.sourceRunId)
+    }
+  }
+  const original = origins.get(runId) ?? runId
+  return [original, ...[...origins].filter(([, source]) => source === original).map(([retryId]) => retryId)]
+}
+
+/** Failed attempts may survive deletion to keep their journal and saved work. */
+export async function isRetryTurnDeleted(db: Prisma.TransactionClient, { id, sessionId, taskRootId }: {
+  id: string; sessionId: string; taskRootId: string | null
+}) {
+  if (!taskRootId) return false
+  const runIds = await retryTurnRunIds(db, taskRootId, id)
+  return runIds.length > 1 && await db.agentRun.count({
+    where: { id: { in: runIds }, sessionId, taskRootId, ...MAIN_RUN_FILTER },
+  }) < runIds.length
+}
+
 /** A conversation contains many unrelated tasks. Only explicit continuation retains TaskSpec.id. */
 export async function getTaskRunIds(sessionId: string, runId: string, db: Prisma.TransactionClient = prisma): Promise<string[]> {
   const run = await db.agentRun.findFirst({ where: { id: runId, sessionId }, select: { taskSpec: true } })

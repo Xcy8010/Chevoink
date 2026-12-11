@@ -27,6 +27,7 @@ import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasonin
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
+import { PROVIDER_AUTH_ERROR_MESSAGE } from '../../shared/agent-interruption.js'
 import type { ToolHistoryReceipt } from './agent/runtime-model-history.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
 import { STALE_PERSONALIZATION_REQUEST } from './agent/runtime-personalization.js'
@@ -1304,8 +1305,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     throw new DataAccessError(
       502,
-      'AI_PROVIDER_ERROR',
-      '模型服务暂时不可用。',
+      response.status === 401 ? 'AI_PROVIDER_AUTH_ERROR' : 'AI_PROVIDER_ERROR',
+      response.status === 401 ? PROVIDER_AUTH_ERROR_MESSAGE : '模型服务暂时不可用。',
     )
   }
 

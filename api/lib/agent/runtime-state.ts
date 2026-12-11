@@ -226,7 +226,14 @@ export async function saveExecutionStateInTransaction(tx: RuntimeTx, token: RunL
   return executionStateWrite(token, input)(tx)
 }
 
-function executionStateWrite(token: RunLeaseToken, input: { expectedRevision: number; expectedHash: string; snapshot: unknown }) {
+/** Explicit resume admission holds the source run and task locks and has
+ * created the replacement run. The confirmed rejection has no model delivery. */
+export function appendModelRetryFrameInTransaction(tx: RuntimeTx, resumed: { taskRootId: string; runId: string }, frame: Awaited<ReturnType<typeof readExecutionFrame>>) {
+  return executionStateWrite(resumed, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
+    snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } })(tx)
+}
+
+function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, input: { expectedRevision: number; expectedHash: string; snapshot: unknown }) {
   const lease = { ...token }, snapshot = parseSnapshot(input.snapshot)
   const revision = input.expectedRevision, expectedHash = input.expectedHash
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= 2147483647 || !/^[a-f0-9]{64}$/.test(expectedHash)) runtimeError('RUNTIME_STATE_INVALID', '执行版本或摘要无效。')

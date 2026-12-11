@@ -4,6 +4,8 @@ export const REVIEW_RETRY_DECISION = '任务要求的检查还没有返回结果
 
 export const MODEL_RECEIPT_PENDING_MESSAGE = '模型连接中断，原请求结果仍需核对。'
 
+export const PROVIDER_AUTH_ERROR_MESSAGE = '供应商模型认证失败，请联系管理员或稍后重试。'
+
 export const PROVIDER_ROUTES_EXHAUSTED_MESSAGE = '模型供应商过于繁忙，请稍后重试'
 
 export type AgentInterruption = { code: string; message: string; at: string }
@@ -12,6 +14,7 @@ export function pauseExplanation(reason?: string) {
   switch (reason) {
     case 'provider_routes_exhausted': return PROVIDER_ROUTES_EXHAUSTED_MESSAGE
     case 'model_receipt_pending': return MODEL_RECEIPT_PENDING_MESSAGE
+    case 'provider_auth_error': return PROVIDER_AUTH_ERROR_MESSAGE
     case 'approval_timeout': return '等待确认的时间到了。你的进度已经保留。'
     case 'connection_lost': return AGENT_RECONNECT_STOP_MESSAGE
     case 'model_stalled': return '模型连续几次没有写出新内容，任务停在了上一步。'
@@ -31,7 +34,8 @@ export function interruptionMessage(code: string | null, message: string) {
     case 'review_retry_decision': return REVIEW_RETRY_DECISION
     case 'credits_settlement_pending': return '上一次使用的额度还在核对。已经保存的内容还在，请等核对完成后再试。'
     case 'credits_reserved': return '有一部分额度正在给其他任务使用。等那些任务结束后，可以再试。'
-    case 'ai_provider_auth_error': return '模型服务商没有接受这次连接。请检查模型设置，或换一个可用模型。'
+    case 'provider_auth_error':
+    case 'ai_provider_auth_error': return PROVIDER_AUTH_ERROR_MESSAGE
   }
   if (message === '服务更新导致任务中断。点击输入框启动按钮可继续原任务。') return '服务器重启了，这次任务停在了上一步。已经保存的内容还在。'
   return message

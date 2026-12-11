@@ -176,7 +176,7 @@ export async function pauseDurableTask(userId: string, runId: string) {
 
 /** Internal executor handoff, after heartbeat cleanup. A stale worker cannot
  * pause a replacement owner or a newer saved execution frame. */
-type AttentionPauseReason = 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' | 'provider_routes_exhausted' | 'model_receipt_pending'
+type AttentionPauseReason = 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' | 'provider_routes_exhausted' | 'provider_auth_error' | 'model_receipt_pending'
 
 export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: AttentionPauseReason = 'model_stalled') {
   const lease = { ...token }
@@ -241,7 +241,7 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
     const reason = expiredDevice ? 'model_receipt_pending' : attention?.reason ?? 'user_stop'
     const errorMessage = reason === 'model_stalled' ? MODEL_STALLED_MESSAGE
-      : reason.startsWith('review_') || reason === 'provider_routes_exhausted' || reason === 'model_receipt_pending' ? pauseExplanation(reason) : reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE
+      : reason.startsWith('review_') || reason === 'provider_routes_exhausted' || reason === 'provider_auth_error' || reason === 'model_receipt_pending' ? pauseExplanation(reason) : reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE
         : reason === 'user_stop' ? '任务已由用户暂停，原始状态与已提交内容保留。'
           : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
     await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage } })

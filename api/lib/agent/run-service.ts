@@ -1442,9 +1442,10 @@ async function continueLoopRunLocked(
     const pause = await prisma.agentExecutionOutbox.findFirst({ where: { taskRootId: run.taskRootId, type: 'run.paused',
       payload: { path: ['runIds'], array_contains: [runId] } }, orderBy: { sequence: 'desc' }, select: { id: true } })
     if (!pause) throw new DataAccessError(409, 'RESUME_PAUSE_MISSING', '这次暂停的记录不完整，暂时接不上。请在输入框写一下接下来要做什么。')
-    const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id, ...(activation ? { activation } : {}) })
-    // The original saved frame is the only input. No assembleContext, new user
-    // message, model/skill selection, or fresh budget is allowed on this path.
+    const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id,
+      ...(activation ? { activation } : { refreshRejectedModel: true }) })
+    // Resume keeps the saved task input and budget. A corrected model
+    // configuration can only apply to a new request after a confirmed rejection.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
       if (!executionLocation) ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {

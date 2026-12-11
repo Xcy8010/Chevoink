@@ -33,6 +33,7 @@ it('counts failed retries within the task across a remount, caps at five minutes
 
 it.each([
   ['provider_routes_exhausted', '模型供应商过于繁忙，请稍后重试', true],
+  ['provider_auth_error', '供应商模型认证失败，请联系管理员或稍后重试。', true],
   ['model_receipt_pending', '模型连接中断，原请求结果仍需核对。', true],
   ['connection_lost', '失败详情不应成为外部请求。', false],
 ])('opens the existing feedback form with diagnostics for %s', (code, message, retryOffered) => {
@@ -63,6 +64,11 @@ it.each([
   view.unmount()
   client.clear()
   send.mockRestore()
+})
+
+it('shows authentication failures as model service errors', () => {
+  render(<AgentInterruptionNotice code="AI_PROVIDER_AUTH_ERROR" message="上游请求失败" at={null} identity="provider-auth" />)
+  expect(screen.getByText('供应商模型认证失败，请联系管理员或稍后重试。')).toBeTruthy()
 })
 
 it('leaves provider credentials and URLs out of the diagnostic draft', () => {

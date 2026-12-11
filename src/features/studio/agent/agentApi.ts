@@ -428,8 +428,8 @@ export function forkAgentSession(
 export function deleteAgentSessionMessage(
   sessionId: string,
   messageId: string,
-): Promise<{ deleted: true; runId: string }> {
-  return requestData<{ deleted: true; runId: string }>(
+): Promise<{ deleted: true; runId: string; dismissedRunIds?: string[] }> {
+  return requestData<{ deleted: true; runId: string; dismissedRunIds?: string[] }>(
     `/api/agent/sessions/${sessionId}/messages/${messageId}`,
     { method: 'DELETE' },
   )

@@ -107,7 +107,8 @@ export async function beginDurableChat(input: {
       }
       const unsent = parsed.data.outcome === 'cancelled'
       const code = parsed.data.outcome === 'cancelled' ? parsed.data.result.code : parsed.data.result.code
-        ?? ([408, 504].includes(parsed.data.result.httpStatus) ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_ERROR')
+        ?? (parsed.data.result.httpStatus === 401 ? 'AI_PROVIDER_AUTH_ERROR'
+            : [408, 504].includes(parsed.data.result.httpStatus) ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_ERROR')
       const eventKey = unsent ? `provider.not_dispatched:${saved.id}` : `result:${saved.id}:${saved.resultHash}`
       const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey } })
       const expected = unsent ? { attemptId: saved.id, requestHash: saved.requestHash, code, resultHash: saved.resultHash }

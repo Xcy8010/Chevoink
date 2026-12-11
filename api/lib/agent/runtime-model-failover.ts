@@ -3,6 +3,12 @@ import type { AgentOperation } from '@prisma/client'
 import { z } from 'zod'
 import type { WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
 import { env } from '../../config/env.js'
+import { getModelTierRuntime } from '../credits.js'
+import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
+import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
+import { modelReasoningEffortSchema } from '../../../shared/contracts/agent-model-assignments.js'
+import { tokenPriceSchema } from '../billing/token-price.js'
+import { resolveSessionContextWindow } from './context-budget.js'
 import { readModelRoutes } from '../model-route-config.js'
 import { PROVIDER_ROUTES_EXHAUSTED_MESSAGE } from '../../../shared/agent-interruption.js'
 import { readWeightedRoutes } from '../model-weighted-config.js'
@@ -78,11 +84,11 @@ export function rejectedRouteCanFailOver(status: number, usage: Usage | null) {
   return [408, 500, 502, 503, 504].includes(status) && explicitlyZero
 }
 
-export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseToken, state: Execution, operation: AgentOperation) {
+export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
   const model = state.configuration.model
-  if (model.tier !== 'lite' || operation.kind !== 'provider' || operation.status !== 'failed'
-    || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== lease.taskRootId
-    || operation.action !== 'workspaceAgent' || operation.parentOperationId || lease.parent) return null
+  if (operation.kind !== 'provider' || operation.status !== 'failed'
+    || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id
+    || operation.action !== 'workspaceAgent' || operation.parentOperationId) return null
   const attempt = await tx.agentProviderAttempt.findUnique({
     where: { operationId_attemptKey: { operationId: operation.id, attemptKey: '1' } }, include: { usageReceipt: true },
   })
@@ -90,7 +96,7 @@ export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseTo
   const failure = rejectedReceipt.safeParse(attempt.result)
   if (!failure.success || failure.data.result.code || !rejectedRouteCanFailOver(failure.data.result.httpStatus, attempt.usageReceipt)) return null
   const receipt = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `result:${attempt.id}:${attempt.resultHash}` } })
-  if (receipt?.taskRootId !== lease.taskRootId || receipt.runId !== attempt.runId || receipt.operationId !== operation.id
+  if (receipt?.taskRootId !== state.root.id || receipt.runId !== attempt.runId || receipt.operationId !== operation.id
     || receipt.type !== 'provider.result.recorded'
     || runtimeJson(receipt.payload).hash !== runtimeJson({ attemptId: attempt.id, status: 'failed', resultHash: attempt.resultHash }).hash
     || runtimeJson(attempt.result).hash !== attempt.resultHash
@@ -99,7 +105,72 @@ export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseTo
     || attempt.provider !== model.provider || attempt.model !== model.modelName) {
     return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型拒绝回执无法核对。')
   }
+  return { attempt, httpStatus: failure.data.result.httpStatus }
+}
 
+type RejectedRoute = NonNullable<Awaited<ReturnType<typeof readRejectedRoute>>>
+
+export async function confirmRejectedModelRoute(tx: RuntimeTx, taskRootId: string, { attempt }: RejectedRoute) {
+  if (attempt.membershipReservedMilli) await tx.agentProviderAttempt.update({ where: { id: attempt.id },
+    data: { membershipReservedMilli: 0, membershipReservationExpiresAt: null } })
+  await tx.agentExecutionOutbox.upsert({
+    where: { eventKey: `model-route-rejection:${attempt.id}` }, update: {},
+    create: { id: randomUUID(), taskRootId, operationId: attempt.operationId, runId: attempt.runId,
+      eventKey: `model-route-rejection:${attempt.id}`, type: 'model.route.rejection_confirmed',
+      payload: { attemptId: attempt.id, resultHash: attempt.resultHash } },
+  })
+}
+
+/** Explicit retry can adopt a corrected revision of the same model configuration.
+ * The admitted rate and failed operation stay on their original receipts. */
+export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution) {
+  const previous = state.configuration.model
+  const tier = creditModelTierSchema.parse(previous.tier)
+  const custom = tier === 'custom'
+  const id = custom ? previous.customModelId : previous.modelConfigId
+  const revision = custom ? previous.customModelRevision : previous.modelConfigRevision
+  const pending = state.frame.state.pendingOperationId
+  if (!id || !revision || !pending || state.frame.state.phase !== 'awaiting_operation') return null
+  const current = await tx.aiModelConfig.findFirst({
+    where: { id, ownerUserId: custom ? state.root.userId : null, enabled: true, archivedAt: null, revision: { gt: revision } },
+    select: { revision: true },
+  })
+  if (!current) return null
+  const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } })
+  const rejected = await readRejectedRoute(tx, state, operation)
+  if (!rejected) return null
+  const captured = (operation.inputSnapshot as { input?: { billing?: unknown } })?.input?.billing
+  const price = tokenPriceSchema.safeParse(previous.tokenPrice ?? captured)
+  if (!price.success || price.data.modelTier !== tier) return null
+
+  const runtime = selectWeightedModelRuntime(await getModelTierRuntime(tier, state.root.userId, custom ? id : null,
+    modelReasoningEffortSchema.parse(previous.reasoningEffort), undefined, false, price.data))
+  if (runtime.tier !== tier || (custom ? runtime.customModelRevision !== current.revision
+    : runtime.modelConfigId !== id || runtime.modelConfigRevision !== current.revision)) return null
+
+  const modelName = runtime.modelName ?? env.aiTextModel
+  const route = { provider: runtime.provider, model: modelName,
+    endpoint: `${(runtime.baseUrl ?? env.aiTextBaseUrl).replace(/\/$/, '')}/chat/completions`,
+    reasoningEffort: runtime.reasoningEffort,
+    ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
+    ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}) }
+  const { physicalRouteId: _physicalRoute, weightedRoute: _weightedRoute, toolCallingProtocol: _protocol, ...retained } = previous
+  return { rejected, configuration: { ...state.configuration, model: { ...retained, modelName, provider: route.provider,
+    reasoningEffort: route.reasoningEffort,
+    ...(route.toolCallingProtocol ? { toolCallingProtocol: route.toolCallingProtocol } : {}),
+    ...(route.weightedRoute ? { weightedRoute: route.weightedRoute } : {}),
+    ...(custom ? { customModelRevision: current.revision } : { modelConfigRevision: current.revision }),
+    maxOutputTokens: Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens),
+    contextWindowTokens: resolveSessionContextWindow(env.agentContextWindowTokens, runtime.contextWindowTokens),
+    routeRevision: modelRouteRevision(route), tokenPrice: price.data } } }
+}
+
+export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseToken, state: Execution, operation: AgentOperation) {
+  const model = state.configuration.model
+  if (model.tier !== 'lite' || lease.parent) return null
+  const rejected = await readRejectedRoute(tx, state, operation)
+  if (!rejected) return null
+  const { attempt, httpStatus } = rejected
   const config = await frozenLiteConfig(tx, model)
   if (!config) return null
   const routes = routeChoices(config)
@@ -123,15 +194,8 @@ export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseTo
     ?? (sameRun || tried.has(currentId) ? undefined : current)
   // The same authenticated, zero-use rejection that permits the next route
   // also ends this attempt's temporary hold; its receipt is kept unchanged.
-  if (attempt.membershipReservedMilli) await tx.agentProviderAttempt.update({ where: { id: attempt.id },
-    data: { membershipReservedMilli: 0, membershipReservationExpiresAt: null } })
-  await tx.agentExecutionOutbox.upsert({
-    where: { eventKey: `model-route-rejection:${attempt.id}` }, update: {},
-    create: { id: randomUUID(), taskRootId: lease.taskRootId, operationId: operation.id, runId: attempt.runId,
-      eventKey: `model-route-rejection:${attempt.id}`, type: 'model.route.rejection_confirmed',
-      payload: { attemptId: attempt.id, resultHash: attempt.resultHash } },
-  })
-  if (!next) return { exhaustedRoutes: frame }
+  await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
+  if (!next) return { exhaustedRoutes: frame, httpStatus }
 
   const { weightedRoute: _oldWeighted, ...previous } = model
   const resolved = { provider: next.provider, model: next.modelName, endpoint: `${next.baseUrl.replace(/\/$/, '')}/chat/completions`,
@@ -147,7 +211,7 @@ export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseTo
     data: { configuration: configuration.value, configurationHash } })
   await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), type: 'model.route.failed_over', taskRootId: lease.taskRootId,
     runId: lease.runId, operationId: operation.id, eventKey: `model-route-failed-over:${operation.id}`, payload: {
-      from: currentId, to: next.id, httpStatus: failure.data.result.httpStatus, historyHash, countsInRun: sameRun,
+      from: currentId, to: next.id, httpStatus, historyHash, countsInRun: sameRun,
       attemptId: attempt.id, fromHash: state.head.configurationHash, toHash: configurationHash,
     } } })
   return { refreshed }

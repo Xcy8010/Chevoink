@@ -4,12 +4,14 @@ import { assertAgentManuscriptCurrent, assertAgentManuscriptRevisionCurrent } fr
 import { env } from '../../config/env.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { databaseNow, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
-import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
+import { appendModelRetryFrameInTransaction, readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
 import { readTaskBudgetInTransaction, taskTurnLimit } from './runtime-budget.js'
 import { durablePauseSchema } from './runtime-common.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
+import { confirmRejectedModelRoute, readCorrectedModelForRetry } from './runtime-model-failover.js'
 import { hasIndependentObservation } from './execution-placement.js'
+import { isRetryTurnDeleted } from './task-lineage.js'
 
 const pausePayload = durablePauseSchema
 const resumePayload = z.object({ sourceRunId: z.string(), runId: z.string(), pauseEventId: z.string(),
@@ -18,6 +20,7 @@ const live = ['queued', 'running', 'awaiting_approval'] as const
 type ResumeInput = {
   userId: string; runId: string; pauseEventId: string
   activation?: { goalId: string; epoch: bigint }
+  refreshRejectedModel?: true
   /** Internal-only continuation authorized by the locked goal action transaction. */
   goalContinuation?: { goalId: string; epoch: bigint }
 }
@@ -71,6 +74,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
       return runtimeError('GOAL_VERSION_CONFLICT', '原目标继续授权已变化。')
   }
   const { run, root } = await lockRunRoot(tx, captured.userId, captured.runId)
+  if (captured.refreshRejectedModel && await isRetryTurnDeleted(tx, run)) return runtimeError('RUN_HISTORY_DELETED', '这轮对话已删除。')
   if (await tx.agentChildExecutionGrant.findFirst({ where: { childRun: { taskRootId: root.id } } })) return runtimeError('RUNTIME_CHILD_SOURCE_REQUIRED', '子任务只能由原父任务恢复，不能从普通继续入口取得新的执行授权。')
   if (goalContinuation) {
     if (!hasIndependentObservation(root)) return runtimeError('GOAL_VERSION_CONFLICT', '缺少原目标执行位置，不能创建新任务。')
@@ -127,6 +131,9 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // A pause is required to revoke every old owner; do not repair a corrupt fence
   // by silently granting another executable run.
   if (await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })) runtimeError('RUNTIME_STATE_CONFLICT', '暂停的所有权撤销尚未完整，不能恢复。')
+  const retry = captured.refreshRejectedModel && !activationGoal && !goalContinuation && !questionRequestId
+    ? await readCorrectedModelForRetry(tx, state) : null
+  const model = (retry?.configuration ?? state.configuration).model
   const now = await databaseNow(tx)
   const resumed = await tx.agentRun.create({ data: { id: resumedRunId, userId: run.userId, sessionId: run.sessionId,
     novelId: run.novelId, manuscriptRevision: run.manuscriptRevision, chapterId: run.chapterId, engine: 'loop', mode: state.configuration.mode === 'build' ? 'act' : state.configuration.mode,
@@ -136,9 +143,21 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     // Make queued recovery discoverable in the admission transaction, even
     // if the process exits before the dispatcher first acquires its lease.
     executionLease: { create: {} },
-    modelTier: state.configuration.model.tier, customModelId: state.configuration.model.customModelId,
-    modelConfigId: state.configuration.model.modelConfigId, modelConfigRevision: state.configuration.model.modelConfigRevision,
-    reasoningEffort: state.configuration.model.reasoningEffort, createdAt: now } })
+    modelTier: model.tier, customModelId: model.customModelId,
+    modelConfigId: model.modelConfigId, modelConfigRevision: model.modelConfigRevision,
+    reasoningEffort: model.reasoningEffort, createdAt: now } })
+  let frame = state.frame
+  let configurationHash = state.head.configurationHash
+  if (retry) {
+    await confirmRejectedModelRoute(tx, root.id, retry.rejected)
+    frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame)
+    const configuration = runtimeJson(retry.configuration).value
+    configurationHash = runtimeJson({ configuration, inputHash: root.inputHash }).hash
+    await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration, configurationHash } })
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      operationId: retry.rejected.attempt.operationId, eventKey: `model-config-retry:${resumed.id}`, type: 'model.route.config_retried',
+      payload: { attemptId: retry.rejected.attempt.id, fromHash: state.head.configurationHash, toHash: configurationHash } } })
+  }
   await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'active' } })
   if (activationGoal) {
     const index = activationGoal.continuationIndex + 1
@@ -152,9 +171,9 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
       phase: 'executing', reasonCode: null, nextEligibleAt: null, activeSince: now }, 'activation.continued')
   }
   await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId: resumed.id, eventKey, type: 'run.resume.queued',
-    payload: { sourceRunId: run.id, runId: resumed.id, pauseEventId: pause.id, revision: state.frame.revision,
-      snapshotHash: state.frame.snapshotHash, configurationHash: state.head.configurationHash } } })
-  // Budget, original request/configuration and frames remain untouched. Zero
+    payload: { sourceRunId: run.id, runId: resumed.id, pauseEventId: pause.id, revision: frame.revision,
+      snapshotHash: frame.snapshotHash, configurationHash } } })
+  // Budget, original request and historical frames remain untouched. Zero
   // balance or unresolved usage does not erase results: provider admission still
   // controls new spending separately. This does not approve pending tool effects.
   return { run: resumed, taskRootId: root.id, replay: false as const }

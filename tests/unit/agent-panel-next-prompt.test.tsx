@@ -7,7 +7,7 @@ import * as clipboard from '../../src/lib/clipboard'
 import { AgentPanel } from '../../src/features/studio/agent/components/AgentPanel'
 import { WorkConversationContext } from '../../src/features/studio/components/work-conversation-context'
 import WorkPerspective from '../../src/features/studio/components/WorkPerspective'
-import { discardAgentSessionHistory, readSessionMessagesCache, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
+import { discardAgentRunHistory, discardAgentSessionHistory, readSessionMessagesCache, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 import type { AgentUIMessage } from '../../shared/contracts/agent-events'
 
 const remote = vi.hoisted(() => ({ changed: undefined as undefined | ((id: string) => void) }))
@@ -1063,23 +1063,26 @@ it.each([false, true])('preserves a retry through stale history and recovers a l
   client.clear()
 })
 
-it('clears a deleted failed round before the replacement history arrives', async () => {
+it.each([false, true])('clears a deleted failed round before replacement history arrives (retried: %s)', async retried => {
   const sessionId = 'synthetic-delete-interruption'
   const runId = 'failed-delete-round'
+  const failed = retried ? 'failed-delete-retry' : runId
   const message = { id: 'failed-delete-author', runId, role: 'user' as const, createdAt: '2026-12-08T00:00:00Z',
     parts: [{ type: 'text' as const, text: '删除前这条失败的对话' }] }
   const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
   let resolveHistory: ((result: Response) => void) | undefined
   const fetch = vi.fn<typeof globalThis.fetch>((input, init) => {
     const path = String(input)
-    if (init?.method === 'DELETE' && path.includes('/messages/' + message.id)) return Promise.resolve(response({ deleted: true, runId }))
+    if (init?.method === 'DELETE' && path.includes('/messages/' + message.id)) {
+      return Promise.resolve(response({ deleted: true, runId, ...(retried ? { dismissedRunIds: [runId, failed] } : {}) }))
+    }
     if (path.includes('/sessions/' + sessionId + '/messages')) return new Promise(resolve => { resolveHistory = resolve })
     return Promise.resolve(response(null))
   })
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', fetch)
   useAgentStore.getState().restoreMessages([message], sessionId)
-  useAgentStore.getState().noteResumeableRun(runId, { code: 'AI_PROVIDER_ROUTES_EXHAUSTED',
+  useAgentStore.getState().noteResumeableRun(failed, { code: 'AI_PROVIDER_ROUTES_EXHAUSTED',
     message: '服务拒绝', at: message.createdAt })
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
   const view = render(<QueryClientProvider client={client}><ToastProvider>
@@ -1091,12 +1094,27 @@ it('clears a deleted failed round before the replacement history arrives', async
   await waitFor(() => expect(resolveHistory).toBeTypeOf('function'))
   expect(screen.queryByText('模型供应商过于繁忙，请稍后重试')).toBeNull()
   expect(screen.queryByText('删除前这条失败的对话')).toBeNull()
+  expect(useAgentStore.getState().resumeableRunId).toBeNull()
   expect(readSessionMessagesCache(sessionId)).toBeNull()
   await act(async () => {
     resolveHistory?.(response({ messages: [], activeRunId: null, resumeRunId: null }))
   })
   view.unmount()
   client.clear()
+})
+
+it('keeps the original cached message when a retry with shared timing is deleted offscreen', () => {
+  const sessionId = 'synthetic-delete-shared-timing'
+  const retryId = 'retry-with-failure'
+  const original: AgentUIMessage = { id: 'original-in-shared-timing', runId: 'first-attempt', role: 'user',
+    createdAt: '2026-12-08T00:00:00Z', parts: [{ type: 'text', text: '原请求' }],
+    runTiming: { sourceRunId: retryId, scopeId: 'root:original-task', elapsedMs: 30_000, activeSince: null, status: 'paused', lastSeq: 3 } }
+  const followup: AgentUIMessage = { ...original, id: 'followup-in-shared-timing', runId: retryId,
+    parts: [{ type: 'text', text: '后来补充的要求' }] }
+  useAgentStore.getState().restoreMessages([original, followup], sessionId)
+  useAgentStore.getState().restoreMessages([], 'another-conversation')
+  discardAgentRunHistory(sessionId, retryId, [retryId, original.runId])
+  expect(readSessionMessagesCache(sessionId)).toEqual([original])
 })
 
 it('ignores a history response that arrives after its task conversation was deleted', async () => {
