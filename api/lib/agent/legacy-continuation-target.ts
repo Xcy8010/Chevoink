@@ -9,7 +9,7 @@ export type { LegacyContinuationRetirement } from '../../../shared/contracts/age
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 export function isLegacyContinuationRun(run: AgentRun): boolean {
   const request = object(run.startRequest)
-  return typeof request.prompt === 'string' && isContinuationRequest(request.prompt)
+  return request.newTask !== true && typeof request.prompt === 'string' && isContinuationRequest(request.prompt)
     && !request.selection && (!Array.isArray(request.attachments) || request.attachments.length === 0)
 }
 

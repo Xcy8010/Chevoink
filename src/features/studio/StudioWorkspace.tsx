@@ -98,7 +98,7 @@ import type { AgentTaskWindowState, StoredAgentWorkspaceSnapshot } from './lib/w
 import { getPlatformCapabilities, subscribePlatformLifecycle } from './platform-capabilities.js'
 import { resolveWorkViewer, useWorkPanelState, writeWorkPanelUi } from './components/use-work-panel-state'
 import { reconcilePlanSelection } from './components/work-plan-selection'
-import { consumeSessionDeepLink, matchesTaskWindow, selectInitialTask, selectTaskFallback } from './lib/initial-task-selection'
+import { consumeSessionDeepLink, matchesTaskWindow, selectInitialTask, selectRememberedTaskId, selectTaskFallback } from './lib/initial-task-selection'
 import { createCatalogActions } from './components/catalog-actions'
 import { useChapterPersistence } from './components/use-chapter-persistence'
 import { useWorkspaceNovelTransition } from './components/use-workspace-novel-transition'
@@ -338,7 +338,9 @@ export default function StudioWorkspace() {
     mountSnapshot.current = { novelId: activeNovelId, data: readStoredAgentWorkspace(activeNovelId) }
   }
   const mountData = mountSnapshot.current?.data
-  const mountSession = searchParams.get('session') ?? historyVisit?.taskId ?? null
+  const readRememberedTask = (tasks: AgentTaskWindowState[], activeId: string | null | undefined, visit: WorkspaceVisit | null) =>
+    selectRememberedTaskId(tasks, activeId, visit, id => hasComposerDraft(`${taskScopeOwner}:${activeNovelId}:${id}`))
+  const mountSession = searchParams.get('session') ?? readRememberedTask(mountData?.tasks ?? [], mountData?.activeTaskId, historyVisit)
   const [agentSessionId, setAgentSessionId] = useState<string | null>(() =>
     selectInitialTask(mountData?.tasks ?? [], mountData?.activeTaskId, mountSession)?.sessionId ?? null,
   )
@@ -751,7 +753,7 @@ export default function StudioWorkspace() {
     setAgentArtifacts(restoredArtifacts)
     setActiveAgentArtifactId(activeArtifactId)
     setTaskReadNotice(null)
-    if (requestedSessionId) setSearchParams(current => consumeSessionDeepLink(current, requestedSessionId), { replace: true })
+    if (requestedSessionId) rememberResolvedTaskLink(requestedSessionId, currentTaskWindow)
   }
 
   function pruneTemporaryTaskWindows(nextActiveTaskId: string) {
@@ -883,14 +885,13 @@ export default function StudioWorkspace() {
     setAgentStateNovelId(activeNovelId)
 
     const deepLink = searchParams.get('session')
-    const requestedSessionId = deepLink ?? historyVisit?.taskId ?? null
-    // 侧栏在其它作品点「新建对话/新建任务」会带 ?session=new 跳过来：置顶一个干净的新对话窗口
-    const requestNewTask = requestedSessionId === 'new'
     const snapshot = mountSnapshot.current?.novelId === activeNovelId
       ? mountSnapshot.current.data
       : readStoredAgentWorkspace(activeNovelId)
     mountSnapshot.current = null
     const storedTasks = snapshot?.tasks ?? []
+    const requestedSessionId = deepLink ?? readRememberedTask(storedTasks, snapshot?.activeTaskId, historyVisit)
+    const requestNewTask = deepLink === 'new'
     const restoreBlankId = !deepLink && historyVisit?.blankTask && !selectInitialTask(storedTasks, null, requestedSessionId)
       ? requestedSessionId : null
     const transfer = requestNewTask ? searchParams.get('guestDraft') : null
@@ -946,7 +947,7 @@ export default function StudioWorkspace() {
         if (sessions.length === 0) {
           if (requestedSessionId && !requestNewTask && !selectInitialTask(aliveSnapshotTasks, null, requestedSessionId)) throw new Error('目标任务暂不可用，请重试。')
           if (aliveSnapshotTasks.length === snapshotTasks.length && initialTaskWindow) {
-            if (deepLink && requestNewTask) setSearchParams(current => consumeSessionDeepLink(current, deepLink), { replace: true })
+            if (deepLink && requestNewTask) rememberResolvedTaskLink(deepLink, initialTaskWindow)
             return
           }
           const fallbackTasks = aliveSnapshotTasks.length > 0 ? aliveSnapshotTasks : [createLocalAgentTaskWindow()]
@@ -1010,7 +1011,7 @@ export default function StudioWorkspace() {
         resolvingTaskId = nextTaskWindow.id
         // Keep the original target across a retry, even if a server session has since gone away.
         if (deepLink && (requestNewTask || nextTaskWindow.loaded || !nextTaskWindow.sessionId)) {
-          setSearchParams(current => consumeSessionDeepLink(current, deepLink), { replace: true })
+          rememberResolvedTaskLink(deepLink, nextTaskWindow)
         }
         void loadTaskArtifacts(nextTaskWindow, deepLink)
       } catch {
@@ -3832,6 +3833,16 @@ export default function StudioWorkspace() {
       blankTask: Boolean(task?.temporary && !task.sessionId), perspective }
   }
 
+  function rememberResolvedTaskLink(requestedId: string, task: AgentTaskWindowState) {
+    const current = new URLSearchParams(window.location.search)
+    const next = consumeSessionDeepLink(current, requestedId)
+    if (next === current) return
+    const state = window.history.state?.usr
+    const visit = readWorkspaceVisit(state, taskScopeOwner, activeNovelId)
+    setSearchParams(next, { replace: true, state: { ...state, workspaceVisit: makeVisit(task, visit?.perspective ?? workspacePerspective) },
+      preventScrollReset: true })
+  }
+
   function pushWorkspaceVisit(task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective']) {
     const prior = makeVisit(activeAgentTaskWindow, workspacePerspective)
     const target = makeVisit(task, perspective)
@@ -3947,8 +3958,9 @@ export default function StudioWorkspace() {
     setWorkspacePerspective(historyVisit.perspective)
     if (!desktopLayout) setMobileView(historyVisit.perspective === 'work' ? 'assistant' : 'editor')
     // On mount and cross-work navigation the hydration effect already resolves this entry.
-    if (previous.key !== location.key && previous.novelId === activeNovelId && historyVisit.taskId) {
-      void handleSelectAgentTaskWindow(historyVisit.taskId, { restore: true, blankTask: historyVisit.blankTask })
+    if (previous.key !== location.key && previous.novelId === activeNovelId) {
+      const taskId = readRememberedTask(agentTaskWindows, activeAgentTaskWindowId, historyVisit)
+      if (taskId) void handleSelectAgentTaskWindow(taskId, { restore: true, blankTask: historyVisit.blankTask && taskId === historyVisit.taskId })
     }
     // The browser entry drives restoration. Data fetching and read receipts must never replay it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3958,11 +3970,11 @@ export default function StudioWorkspace() {
     if (!activeAgentTaskWindow || agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
     const stored = readWorkspaceVisit(window.history.state?.usr, taskScopeOwner, activeNovelId)
     if (!stored?.taskId || (activeAgentTaskWindow.sessionId && stored.taskId !== activeAgentTaskWindow.sessionId
-      && matchesTaskWindow(activeAgentTaskWindow, stored.taskId))) {
+      && matchesTaskWindow(activeAgentTaskWindow, readRememberedTask(agentTaskWindows, activeAgentTaskWindowId, stored) ?? stored.taskId))) {
       rememberWorkspaceVisit(makeVisit(activeAgentTaskWindow, workspacePerspective))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.key, searchParams, activeAgentTaskWindow, workspacePerspective, activeNovelId, agentStateNovelId, taskScopeOwner, agentSessionsResolving, sessionResolutionError])
+  }, [location.key, searchParams, activeAgentTaskWindow, activeAgentTaskWindowId, agentTaskWindows, workspacePerspective, activeNovelId, agentStateNovelId, taskScopeOwner, agentSessionsResolving, sessionResolutionError])
 
   async function handleRenameAgentTaskWindow(taskWindowId: string, nextTitle: string) {
     const normalizedTitle = nextTitle.trim().slice(0, 160)

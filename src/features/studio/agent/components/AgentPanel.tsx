@@ -1397,7 +1397,11 @@ export function AgentPanel({
           }
           const current = useAgentStore.getState()
           if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(true)
-          if (!cardCommand && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
+          const latestStatus = queueQuery.data?.latestRunStatus
+          const stopped = current.activeSessionId === resolvedSessionId && (current.phase === 'paused' || current.phase === 'failed')
+            || current.loadedSessionId === resolvedSessionId && Boolean(current.resumeableRunId || current.authorEnded)
+            || latestStatus === 'paused' || latestStatus === 'failed' || latestStatus === 'cancelled'
+          if (!cardCommand && !stopped && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.

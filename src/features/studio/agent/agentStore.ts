@@ -1832,7 +1832,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted' || event.reason === 'model_receipt_pending')
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
               ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},

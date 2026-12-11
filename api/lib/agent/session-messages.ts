@@ -1,6 +1,7 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
+import { hasProviderServiceUnavailableReceipt } from './runtime-model-failover.js'
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
@@ -170,7 +171,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
       if (run.taskRootId && (body.reason === 'connection_lost' || legacyProviderPause)) {
         const eventPause = await prisma.agentExecutionOutbox.findFirst({
           where: { runId: run.id, taskRootId: run.taskRootId, type: 'run.paused', createdAt: { lte: event.createdAt } },
-          orderBy: { sequence: 'desc' }, select: { payload: true },
+          orderBy: { sequence: 'desc' }, select: { payload: true, sequence: true },
         })
         const boundary = durablePauseSchema.safeParse(eventPause?.payload).data
         if (boundary && (boundary.reason === 'connection_lost' || boundary.reason === 'needs_input') && boundary.reason === body.reason) {
@@ -189,6 +190,9 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
               })
               if (unknownModel) return { code: 'model_receipt_pending', message: MODEL_RECEIPT_PENDING_MESSAGE, at }
             } else {
+              if (eventPause && await hasProviderServiceUnavailableReceipt(prisma, run.taskRootId, snapshot.pendingOperationId, eventPause.sequence)) {
+                return { code: 'provider_service_unavailable', message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
+              }
               const attempt = await prisma.agentProviderAttempt.findFirst({
                 where: { operationId: snapshot.pendingOperationId, runId: run.id, dispatchedAt: { lte: event.createdAt },
                   operation: { ...source, originRunId: run.id } },

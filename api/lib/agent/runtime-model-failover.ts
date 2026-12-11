@@ -108,6 +108,30 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
   return { attempt, httpStatus: failure.data.result.httpStatus }
 }
 
+const unavailableResultHash = runtimeJson({ outcome: 'failed', result: { httpStatus: 503 } }).hash
+
+/** A confirmed HTTP failure explains a pause. It does not prove zero usage or permit another dispatch. */
+export async function hasProviderServiceUnavailableReceipt(
+  db: Pick<RuntimeTx, 'agentProviderAttempt' | 'agentExecutionOutbox'>,
+  taskRootId: string, operationId: string, beforeSequence?: bigint,
+) {
+  const attempt = await db.agentProviderAttempt.findFirst({
+    where: { operationId, attemptKey: '1', status: 'failed', resultHash: unavailableResultHash,
+      dispatchedAt: { not: null }, completedAt: { not: null },
+      operation: { taskRootId, kind: 'provider', action: 'workspaceAgent', status: 'failed', parentOperationId: null } },
+    select: { id: true, runId: true, result: true },
+  })
+  if (!attempt || runtimeJson(attempt.result).hash !== unavailableResultHash) return false
+  const event = await db.agentExecutionOutbox.findFirst({
+    where: { eventKey: `result:${attempt.id}:${unavailableResultHash}`, taskRootId, operationId, runId: attempt.runId,
+      type: 'provider.result.recorded', sequence: { lt: beforeSequence } },
+    select: { payload: true },
+  })
+  return Boolean(event && runtimeJson(event.payload).hash === runtimeJson({
+    attemptId: attempt.id, status: 'failed', resultHash: unavailableResultHash,
+  }).hash)
+}
+
 type RejectedRoute = NonNullable<Awaited<ReturnType<typeof readRejectedRoute>>>
 
 export async function confirmRejectedModelRoute(tx: RuntimeTx, taskRootId: string, { attempt }: RejectedRoute) {
@@ -119,6 +143,14 @@ export async function confirmRejectedModelRoute(tx: RuntimeTx, taskRootId: strin
       eventKey: `model-route-rejection:${attempt.id}`, type: 'model.route.rejection_confirmed',
       payload: { attemptId: attempt.id, resultHash: attempt.resultHash } },
   })
+}
+
+export function readOriginalModelPrice(
+  model: Pick<Execution['configuration']['model'], 'tier' | 'tokenPrice'>, operation: AgentOperation,
+) {
+  const billing = (operation.inputSnapshot as { input?: { billing?: unknown } })?.input?.billing
+  const price = tokenPriceSchema.safeParse(model.tokenPrice ?? billing)
+  return price.success && price.data.modelTier === model.tier ? price.data : null
 }
 
 /** Explicit retry can adopt a corrected revision of the same model configuration.
@@ -139,12 +171,11 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
   const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } })
   const rejected = await readRejectedRoute(tx, state, operation)
   if (!rejected) return null
-  const captured = (operation.inputSnapshot as { input?: { billing?: unknown } })?.input?.billing
-  const price = tokenPriceSchema.safeParse(previous.tokenPrice ?? captured)
-  if (!price.success || price.data.modelTier !== tier) return null
+  const price = readOriginalModelPrice(previous, operation)
+  if (!price) return null
 
   const runtime = selectWeightedModelRuntime(await getModelTierRuntime(tier, state.root.userId, custom ? id : null,
-    modelReasoningEffortSchema.parse(previous.reasoningEffort), undefined, false, price.data))
+    modelReasoningEffortSchema.parse(previous.reasoningEffort), undefined, false, price))
   if (runtime.tier !== tier || (custom ? runtime.customModelRevision !== current.revision
     : runtime.modelConfigId !== id || runtime.modelConfigRevision !== current.revision)) return null
 
@@ -162,7 +193,7 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
     ...(custom ? { customModelRevision: current.revision } : { modelConfigRevision: current.revision }),
     maxOutputTokens: Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens),
     contextWindowTokens: resolveSessionContextWindow(env.agentContextWindowTokens, runtime.contextWindowTokens),
-    routeRevision: modelRouteRevision(route), tokenPrice: price.data } } }
+    routeRevision: modelRouteRevision(route), tokenPrice: price } } }
 }
 
 export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseToken, state: Execution, operation: AgentOperation) {

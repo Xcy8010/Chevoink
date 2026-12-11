@@ -18,6 +18,17 @@ export function matchesTaskWindow(task: TaskIdentity, id: string) {
   return task.id === id || task.sessionId === id || task.localDraftId === id
 }
 
+export function selectRememberedTaskId(
+  tasks: TaskIdentity[], activeId: string | null | undefined,
+  visit: { taskId: string | null; blankTask: boolean } | null, hasDraft: (taskId: string) => boolean,
+): string | null {
+  if (!visit?.taskId) return null
+  const id = visit.taskId
+  if (!visit.blankTask || tasks.some(task => matchesTaskWindow(task, id)) || hasDraft(id)) return id
+  // Older entries may still point to a blank draft that was promoted without saving its alias.
+  return tasks.find(task => activeId && matchesTaskWindow(task, activeId))?.sessionId ?? id
+}
+
 export function selectInitialTask<T extends TaskIdentity>(
   tasks: T[], activeId: string | null | undefined, requestedId: string | null,
 ): T | null {

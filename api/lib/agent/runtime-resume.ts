@@ -9,7 +9,8 @@ import { readTaskBudgetInTransaction, taskTurnLimit } from './runtime-budget.js'
 import { durablePauseSchema } from './runtime-common.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
-import { confirmRejectedModelRoute, readCorrectedModelForRetry } from './runtime-model-failover.js'
+import { confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readRejectedRoute } from './runtime-model-failover.js'
+import { PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import { isRetryTurnDeleted } from './task-lineage.js'
 
@@ -131,9 +132,31 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // A pause is required to revoke every old owner; do not repair a corrupt fence
   // by silently granting another executable run.
   if (await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })) runtimeError('RUNTIME_STATE_CONFLICT', '暂停的所有权撤销尚未完整，不能恢复。')
-  const retry = captured.refreshRejectedModel && !activationGoal && !goalContinuation && !questionRequestId
-    ? await readCorrectedModelForRetry(tx, state) : null
-  const model = (retry?.configuration ?? state.configuration).model
+  const explicitRetry = captured.refreshRejectedModel && !activationGoal && !goalContinuation && !questionRequestId
+  const pending = state.frame.state.pendingOperationId
+  const unavailable = explicitRetry && pending && state.frame.state.phase === 'awaiting_operation'
+    && await hasProviderServiceUnavailableReceipt(tx, root.id, pending)
+  const retry = explicitRetry && !unavailable ? await readCorrectedModelForRetry(tx, state) : null
+  let configuration = retry?.configuration ?? state.configuration
+  let reopen = retry?.rejected
+  if (pending && unavailable) {
+    const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } })
+    const rejected = await readRejectedRoute(tx, state, operation)
+    if (!rejected) return runtimeError('AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
+    const model = configuration.model
+    const price = readOriginalModelPrice(model, operation)
+    if (!price) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型请求的计费回执不完整，请核对后重试。')
+    if (model.tier === 'custom') {
+      const current = await tx.aiModelConfig.findFirst({ where: { id: model.customModelId ?? '', ownerUserId: root.userId }, select: { revision: true } })
+      if (!current || current.revision !== model.customModelRevision) {
+        return runtimeError('MODEL_CONFIGURATION_CHANGED', '原自定义模型的配置已变更，请在输入框发送新请求。')
+      }
+    }
+    if (!model.tokenPrice) configuration = { ...configuration, model: { ...model, tokenPrice: price } }
+    // Lite resumes through its existing confirmed-rejection route sweep.
+    if (model.tier !== 'lite') reopen = rejected
+  }
+  const model = configuration.model
   const now = await databaseNow(tx)
   const resumed = await tx.agentRun.create({ data: { id: resumedRunId, userId: run.userId, sessionId: run.sessionId,
     novelId: run.novelId, manuscriptRevision: run.manuscriptRevision, chapterId: run.chapterId, engine: 'loop', mode: state.configuration.mode === 'build' ? 'act' : state.configuration.mode,
@@ -148,12 +171,16 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     reasoningEffort: model.reasoningEffort, createdAt: now } })
   let frame = state.frame
   let configurationHash = state.head.configurationHash
-  if (retry) {
-    await confirmRejectedModelRoute(tx, root.id, retry.rejected)
+  if (reopen) {
+    await confirmRejectedModelRoute(tx, root.id, reopen)
     frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame)
-    const configuration = runtimeJson(retry.configuration).value
-    configurationHash = runtimeJson({ configuration, inputHash: root.inputHash }).hash
-    await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration, configurationHash } })
+  }
+  if (configuration !== state.configuration) {
+    const frozen = runtimeJson(configuration).value
+    configurationHash = runtimeJson({ configuration: frozen, inputHash: root.inputHash }).hash
+    await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration: frozen, configurationHash } })
+  }
+  if (retry) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
       operationId: retry.rejected.attempt.operationId, eventKey: `model-config-retry:${resumed.id}`, type: 'model.route.config_retried',
       payload: { attemptId: retry.rejected.attempt.id, fromHash: state.head.configurationHash, toHash: configurationHash } } })

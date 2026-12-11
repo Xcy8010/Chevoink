@@ -27,7 +27,7 @@ import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasonin
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
-import { PROVIDER_AUTH_ERROR_MESSAGE } from '../../shared/agent-interruption.js'
+import { PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../shared/agent-interruption.js'
 import type { ToolHistoryReceipt } from './agent/runtime-model-history.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
 import { STALE_PERSONALIZATION_REQUEST } from './agent/runtime-personalization.js'
@@ -1299,10 +1299,13 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     const modelAccessDenied = !durable && tier === 'lite' && Boolean(params.physicalRouteId)
       && response.status === 403
+    const workspaceUnavailable = response.status === 503 && ['workspaceAgent', 'agentLoopTurn'].includes(params.usageLog.action)
     if (cleanRejection && routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied)
       && (durable || await hasKnownZeroProviderRejection(prepared?.id, params.usageLog.userId, response.status))) {
-      throw new ModelRouteRejected(response.status, response.headers.get('retry-after'), undefined, modelAccessDenied)
+      throw new ModelRouteRejected(response.status, response.headers.get('retry-after'),
+        workspaceUnavailable ? PROVIDER_SERVICE_UNAVAILABLE_MESSAGE : undefined, modelAccessDenied)
     }
+    if (workspaceUnavailable && !durable) throw new DataAccessError(502, 'AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
     throw new DataAccessError(
       502,
       response.status === 401 ? 'AI_PROVIDER_AUTH_ERROR' : 'AI_PROVIDER_ERROR',

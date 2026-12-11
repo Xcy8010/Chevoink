@@ -13,6 +13,8 @@ import { acquireDeviceRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { continueLoopRun } from '../../api/lib/agent/run-service.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
+import { recordProviderUsage } from '../../api/lib/agent/runtime-operations.js'
+import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { available, claim, fixture } from '../support/agent-durable-runtime-fixture.js'
 
 const first = { provider: 'openrouter', model: 'fixture-denied', baseUrl: 'https://denied.invalid/v1' }
@@ -149,12 +151,16 @@ describe.runIf(available)('Light Agent routing with persisted provider receipts'
   }, 30_000)
 })
 
-describe.runIf(available)('Explicit retry after editing a provider model', () => {
+describe.runIf(available)('Explicit retries preserve the original task and attempt receipts', () => {
   it.each([
-    { placement: 'cloud', rejected: true },
-    { placement: 'device', rejected: true },
-    { placement: 'cloud', rejected: false },
-  ] as const)('$placement uses the corrected revision only after a known rejection ($rejected)', async ({ placement, rejected }) => {
+    { placement: 'cloud', rejection: 401 },
+    { placement: 'device', rejection: 401 },
+    { placement: 'cloud', rejection: null },
+    { placement: 'cloud', rejection: 503 },
+    { placement: 'device', rejection: 503 },
+  ] as const)('$placement handles retry after provider outcome $rejection', async ({ placement, rejection }) => {
+    const unavailable = rejection === 503
+    const rejected = rejection !== null
     const tier = `builtin_${randomUUID().replaceAll('-', '').slice(0, 16)}` as const
     const config = await prisma.aiModelConfig.create({ data: { key: randomUUID(), tier, enabled: true, selectable: true,
       provider: first.provider, modelName: first.model, baseUrl: first.baseUrl, apiKeyCiphertext: encryptSecret('fixture-key-denied'),
@@ -195,10 +201,11 @@ describe.runIf(available)('Explicit retry after editing a provider model', () =>
           snapshot: { version: 1, turn: 0, phase: 'idle', nextOperationSequence: 0, checkpointIndex: 0, pendingOperationId: null,
             messages: [{ role: 'user', content: '请简短解释什么是章节标题。' }], successfulToolSignatures: [] },
         })
+        let serviceRecovered = false
         const fetcher = vi.fn(async (_url: string, request: RequestInit) => {
-          if (JSON.parse(String(request.body)).model === first.model) {
+          if (JSON.parse(String(request.body)).model === first.model && !serviceRecovered) {
             if (!rejected) throw new Error('synthetic interrupted provider request')
-            return Response.json({ error: { message: 'synthetic invalid model' } }, { status: 401 })
+            return Response.json({ error: { message: 'synthetic provider rejection' } }, { status: rejection })
           }
           const chunk = { choices: [{ delta: { content: '这是章节的名字。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 700, completion_tokens: 500 } }
           return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n')
@@ -208,7 +215,27 @@ describe.runIf(available)('Explicit retry after editing a provider model', () =>
         const before = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
         expect(before.status).toBe(rejected ? 'failed' : 'unknown')
         const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
-        expect(pause).toMatchObject({ payload: { reason: rejected ? 'provider_auth_error' : 'model_receipt_pending' } })
+        expect(pause).toMatchObject({ payload: { reason: unavailable ? 'provider_service_unavailable'
+          : rejected ? 'provider_auth_error' : 'model_receipt_pending' } })
+        if (unavailable) {
+          await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({
+            code: 'AI_PROVIDER_SERVICE_UNAVAILABLE', message: '模型供应商服务出现故障或临时维护，请稍后重试',
+          })
+          expect(fetcher).toHaveBeenCalledOnce()
+          expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+          expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: before.id } })).toBeNull()
+          await recordProviderUsage({ userId: f.userId, attemptId: before.id, requestHash: before.requestHash,
+            revision: 1, usage: { source: 'reported', promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 } })
+          if (placement === 'cloud') {
+            const old = await loadExecutionState(f.userId, f.runId)
+            const { tokenPrice: _historicPrice, ...model } = old.configuration.model
+            const configuration = runtimeJson({ ...old.configuration, model }).value
+            await prisma.agentExecutionState.update({ where: { taskRootId: f.rootId }, data: {
+              configuration, configurationHash: runtimeJson({ configuration, inputHash: old.root.inputHash }).hash,
+            } })
+          }
+          serviceRecovered = true
+        }
         const corrected = await prisma.$transaction(async tx => {
           const revised = await tx.aiModelConfig.update({ where: { id: config.id }, data: { revision: { increment: 1 },
             modelName: backup.model, baseUrl: backup.baseUrl, multiplierBps: 20000, apiKeyCiphertext: encryptSecret('fixture-key-healthy') } })
@@ -220,6 +247,7 @@ describe.runIf(available)('Explicit retry after editing a provider model', () =>
         const [firstRetry, secondRetry] = await Promise.all([resumeDurableTask(request), resumeDurableTask(request)])
         expect(firstRetry.run.id).toBe(secondRetry.run.id)
         if (retry) expect(retry).toMatchObject({ runId: firstRetry.run.id, executionLocation: 'device' })
+        await prisma.agentRun.update({ where: { id: firstRetry.run.id }, data: { status: 'running', startedAt: new Date() } })
         await deliver(await getLease(firstRetry.run.id))
         if (!rejected) {
           expect(fetcher).toHaveBeenCalledOnce()
@@ -232,12 +260,13 @@ describe.runIf(available)('Explicit retry after editing a provider model', () =>
           authorization: new Headers(init.headers).get('authorization') }))
         expect(requests.map(row => [row.url, row.body.model, row.authorization])).toEqual([
           [first.baseUrl + '/chat/completions', first.model, 'Bearer fixture-key-denied'],
-          [backup.baseUrl + '/chat/completions', backup.model, 'Bearer fixture-key-healthy'],
+          unavailable ? [first.baseUrl + '/chat/completions', first.model, 'Bearer fixture-key-denied']
+            : [backup.baseUrl + '/chat/completions', backup.model, 'Bearer fixture-key-healthy'],
         ])
         expect(requests[1].body.messages).toEqual(requests[0].body.messages)
         expect(await prisma.agentProviderAttempt.findUnique({ where: { id: before.id } })).toMatchObject({
           status: 'failed', operationId: before.operationId, resultHash: before.resultHash,
-          result: { outcome: 'failed', result: { httpStatus: 401 } },
+          result: { outcome: 'failed', result: { httpStatus: rejection } },
         })
         const after = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: firstRetry.run.id } })
         expect(after.status).toBe('succeeded')
@@ -248,7 +277,10 @@ describe.runIf(available)('Explicit retry after editing a provider model', () =>
         expect(fees[0].deltaMilli).toBeLessThan(0)
         expect(await getTaskCreditUsage(f.userId, firstRetry.run.id)).toMatchObject({ unresolvedProviderAttempts: 0 })
         const state = await loadExecutionState(f.userId, firstRetry.run.id)
-        expect(state.configuration.model).toMatchObject({ modelName: backup.model, modelConfigRevision: corrected.revision, tokenPrice })
+        expect(state.configuration.model).toMatchObject({
+          modelName: unavailable ? first.model : backup.model,
+          modelConfigRevision: unavailable ? config.revision : corrected.revision, tokenPrice,
+        })
         expect(state.frame.state.messages.at(-1)).toMatchObject({ role: 'assistant', content: '这是章节的名字。' })
       }, undefined, '请简短解释什么是章节标题。')
     } finally {

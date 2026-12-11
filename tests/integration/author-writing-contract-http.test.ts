@@ -47,6 +47,7 @@ import { qualityAnalyzeTool } from '../../api/lib/agent/tools/humanity-quality-t
 import { inspectCriticResponse } from '../../api/lib/agent/quality-evidence.js'
 import { terminalCoverageInput, readTerminalCoverageState } from '../../api/lib/agent/terminal-fact-coverage.js'
 import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
+import { isLegacyContinuationRun } from '../../api/lib/agent/legacy-continuation-target.js'
 import { taskScopeBindTool } from '../../api/lib/agent/tools/task-scope-tools.js'
 import { readOriginalTaskRequest } from '../../api/lib/agent/original-request.js'
 
@@ -302,7 +303,7 @@ describe.skipIf(!available)('fresh independent reads and effect-scoped writes ov
         { chapterId: before[3].id, oldText: '走廊无人。', newText: '不得越出前轮对象。' }), { code: 'AUTHOR_LOCAL_SCOPE' })
       await expectToolDenied(chapterWriteTool.execute({ ...next, callId: 'continued-whole' }, { chapterId: before[3].id, content: '不得整章覆盖。' }), { code: 'AUTHOR_LOCAL_SCOPE' })
     }, false, '窗边还留着灯。\n门开了。\n走廊无人。'))
-  it('routes pure continue-writing to the same unfinished task without a new root, input or usage identity', () => fixture(
+  it('continues explicitly from the same unfinished task without a new root, input or usage identity', () => fixture(
     '修改第4章正文', async ctx => {
       const source = await prisma.agentRun.findUniqueOrThrow({ where: { id: ctx.runId } })
       if (source.runtimeProtocolVersion === 1 && source.taskRootId) await pauseDurableTask(ctx.userId, source.id)
@@ -315,9 +316,9 @@ describe.skipIf(!available)('fresh independent reads and effect-scoped writes ov
       const identity = source.taskRootId ? await prisma.agentTaskRoot.findUniqueOrThrow({ where: { id: source.taskRootId },
         select: { inputHash: true, specSnapshot: true, requestSnapshot: true, sourceMessageId: true, budget: true, operations: true } }) : null
       const messages = await prisma.agentMessage.findMany({ where: { runId: source.id }, orderBy: { id: 'asc' } })
-      const response = await request(app).post('/api/agent/runs')
+      const response = await request(app).post(`/api/agent/runs/${source.id}/continue`)
         .set('Cookie', `chevoink_session=${buildSessionTokens(ctx.userId, 0).accessToken}`)
-        .send({ novelId: ctx.novelId, sessionId: ctx.sessionId, prompt: '继续写', mode: 'build' })
+        .send({})
       expect(response.status).toBe(200)
       const resumedId = response.body.data.runId as string
       if (!source.taskRootId) expect(resumedId).toBe(source.id)
@@ -333,6 +334,38 @@ describe.skipIf(!available)('fresh independent reads and effect-scoped writes ov
       } else expect(await prisma.agentRun.count({ where: { sessionId: ctx.sessionId } })).toBe(1)
       expect(await prisma.agentMessage.findMany({ where: { runId: source.id }, orderBy: { id: 'asc' } })).toEqual(messages)
       if (resumedId !== source.id) expect(await prisma.agentMessage.count({ where: { runId: resumedId, role: 'user' } })).toBe(0)
+    }))
+  it.each([
+    { status: 'paused', prompt: '继续' },
+    { status: 'failed', prompt: '继续写' },
+    { status: 'cancelled', prompt: '请继续' },
+  ] as const)('admits "$prompt" as new input in the same session after $status', ({ status, prompt }) => fixture(
+    '修改第4章正文', async (ctx, before) => {
+      const source = await prisma.agentRun.findUniqueOrThrow({ where: { id: ctx.runId } })
+      if (source.taskRootId) await pauseDurableTask(ctx.userId, source.id)
+      const old = await prisma.agentRun.update({ where: { id: source.id }, data: { status, usage: { totalTokens: 1234 } } })
+      const messages = await prisma.agentMessage.findMany({ where: { runId: old.id }, orderBy: { id: 'asc' } })
+      const pending = await prisma.agentQueuedRequest.create({ data: { id: randomUUID(), userId: ctx.userId, sessionId: ctx.sessionId,
+        payload: { sessionId: ctx.sessionId, novelId: ctx.novelId, mode: 'build', prompt: '合成待发需求' } } })
+      const response = await request(app).post('/api/agent/runs')
+        .set('Cookie', `chevoink_session=${buildSessionTokens(ctx.userId, 0).accessToken}`)
+        .send({ novelId: ctx.novelId, sessionId: ctx.sessionId, prompt, mode: 'build' })
+      expect(response.status).toBe(200)
+      expect(response.body.data.resumed).toBeUndefined()
+      const next = await prisma.agentRun.findUniqueOrThrow({ where: { id: response.body.data.runId } })
+      expect(next.id).not.toBe(old.id)
+      expect(next.sessionId).toBe(old.sessionId)
+      expect(next.startRequest).toMatchObject({ prompt, newTask: true })
+      expect(taskSpecSchema.parse(next.taskSpec).id).not.toBe(taskSpecSchema.parse(old.taskSpec).id)
+      expect(isLegacyContinuationRun(next)).toBe(false)
+      if (old.taskRootId) expect(next.taskRootId).not.toBe(old.taskRootId)
+      expect(await prisma.agentMessage.findFirstOrThrow({ where: { runId: next.id, role: 'user' } }))
+        .toMatchObject({ sessionId: ctx.sessionId, parts: [{ type: 'text', text: prompt }] })
+      expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: old.id } })).toEqual(old)
+      expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: pending.id } }))
+        .toMatchObject({ payload: pending.payload, status: 'held', revision: pending.revision + 1, runId: null })
+      expect(await prisma.agentMessage.findMany({ where: { runId: old.id }, orderBy: { id: 'asc' } })).toEqual(messages)
+      expect(await prisma.chapter.findMany({ where: { novelId: ctx.novelId }, orderBy: { orderIndex: 'asc' } })).toEqual(before)
     }))
   it('preserves explicit novel and volume metadata operations with their original version checks', () => fixture(
     '请修改作品简介并更新第1卷标题。', async (ctx, before) => {

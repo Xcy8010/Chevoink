@@ -4,7 +4,7 @@ import type { DeviceChapterResult } from '../../../shared/contracts/agent-device
 import type { DeviceEffectIntent } from '../../../shared/contracts/agent-device-effect.js'
 import { selectWeightedModelRuntime, resolveWeightedModelRuntime } from '../model-weighted-routing.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
-import { PROVIDER_AUTH_ERROR_MESSAGE } from '../../../shared/agent-interruption.js'
+import { pauseExplanation } from '../../../shared/agent-interruption.js'
 import { contextUsageSchema } from '../../../shared/contracts/context-compaction-contracts.js'
 import { currentNativeToolViews, readFrozenModelToolViews, readPreparedModelRequest } from './runtime-tool-view.js'
 import { resolveResponsesEndpoint } from '../ai-responses-route.js'
@@ -30,7 +30,7 @@ import { executeDurableToolStep } from './runtime-tool-step.js'
 import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQuestionReceipt } from './runtime-question.js'
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
-import { advanceRejectedModelRoute, readRejectedRoute, resolveDurablePhysicalRoute, ROUTES_EXHAUSTED_MESSAGE } from './runtime-model-failover.js'
+import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
 import { hasIndependentObservation, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
 import { callDurableContextSummary } from './runtime-semantic-call.js'
@@ -63,10 +63,10 @@ import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
 const reasoning = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const durableModelTier = creditModelTierSchema
 
-function rejectedModelPause(frame: Awaited<ReturnType<typeof readExecutionFrame>>, authFailed: boolean) {
-  return { kind: 'needs_attention' as const, frame, ...(authFailed
-    ? { pauseReason: 'provider_auth_error' as const, reason: PROVIDER_AUTH_ERROR_MESSAGE }
-    : { pauseReason: 'provider_routes_exhausted' as const, reason: ROUTES_EXHAUSTED_MESSAGE }) }
+function rejectedModelPause(frame: Awaited<ReturnType<typeof readExecutionFrame>>, httpStatus: number) {
+  const pauseReason = httpStatus === 401 ? 'provider_auth_error'
+    : httpStatus === 503 ? 'provider_service_unavailable' : 'provider_routes_exhausted'
+  return { kind: 'needs_attention' as const, frame, pauseReason, reason: pauseExplanation(pauseReason)! }
 }
 
 function recordedPauseReason(reason: string | undefined, inputRequired: boolean) {
@@ -76,6 +76,7 @@ function recordedPauseReason(reason: string | undefined, inputRequired: boolean)
     case 'model_receipt_pending':
     case 'provider_routes_exhausted':
     case 'provider_auth_error':
+    case 'provider_service_unavailable':
     case 'connection_lost':
       return reason
     default:
@@ -423,7 +424,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     // result is still unknown can only wait for its original evidence.
     if (lease.device && ['failed', 'cancelled'].includes(operation.status)) {
       const rejected = await readRejectedRoute(tx, state, operation)
-      return rejected?.httpStatus === 401 ? { rejectedAuth: state.frame } : { terminalProvider: state.frame }
+      if (rejected?.httpStatus === 401) return { rejectedProvider: state.frame, httpStatus: 401 }
+      if (!lease.parent && await hasProviderServiceUnavailableReceipt(tx, state.root.id, operation.id)) {
+        return { rejectedProvider: state.frame, httpStatus: 503 }
+      }
+      return { terminalProvider: state.frame }
     }
     if (operation.status !== 'prepared') return null
     if (await tx.agentProviderAttempt.count({ where: { operationId: operation.id, OR: [{ dispatchedAt: { not: null } }, { status: { not: 'prepared' } }] } })) return null
@@ -445,11 +450,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   await wakeDurableChildren(lease)
   if (prepared && 'boundary' in prepared) return { kind: 'needs_attention' as const, frame: prepared.frame!, ...prepared.boundary! }
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
-  if (prepared && 'exhaustedRoutes' in prepared) return rejectedModelPause(prepared.exhaustedRoutes!, prepared.httpStatus === 401)
+  if (prepared && 'exhaustedRoutes' in prepared) return rejectedModelPause(prepared.exhaustedRoutes!, prepared.httpStatus!)
   if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
     pauseReason: 'model_receipt_pending' as const, frame: prepared.interruptedProvider!,
     reason: '模型连接中断，原请求结果仍需核对。' }
-  if (prepared && 'rejectedAuth' in prepared) return rejectedModelPause(prepared.rejectedAuth!, true)
+  if (prepared && 'rejectedProvider' in prepared) return rejectedModelPause(prepared.rejectedProvider!, prepared.httpStatus!)
   if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
   if (!prepared) {
@@ -504,6 +509,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     { userId: lease.userId, runId: lease.runId, modelConfigId: configuration.model.modelConfigId, modelConfigRevision: configuration.model.modelConfigRevision, provider: configuration.model.provider, modelName: configuration.model.modelName }, false, configuration.model.tokenPrice), configuration.model.weightedRoute)
   const runtime = await resolveDurablePhysicalRoute(weightedRuntime, configuration.model)
   if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
+  if (tier.data === 'custom' && configuration.model.customModelRevision != null
+    && runtime.customModelRevision !== configuration.model.customModelRevision) {
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '原自定义模型的配置已变更，请在输入框发送新请求。')
+  }
   const currentWindow = runtime.contextWindowTokens ?? env.agentContextWindowTokens
   const routeWindow = Math.min(prepared?.admittedContext?.contextWindowTokens ?? configuration.model.contextWindowTokens ?? currentWindow, currentWindow)
   const window = prepared ? routeWindow : resolveSessionContextWindow(env.agentContextWindowTokens, currentWindow)
@@ -619,14 +628,17 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       const nextRoute = await withRunLease(lease, async tx => {
         const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
         const op = await tx.agentOperation.findUnique({ where: { id: state.frame.state.pendingOperationId ?? '' } })
-        return op?.operationKey === operationKey ? advanceRejectedModelRoute(tx, lease, state, op) : null
+        if (op?.operationKey === operationKey) {
+          const alternative = await advanceRejectedModelRoute(tx, lease, state, op)
+          if (alternative) return alternative
+          if (!lease.parent && await hasProviderServiceUnavailableReceipt(tx, state.root.id, op.id)) {
+            return { exhaustedRoutes: state.frame, httpStatus: 503 }
+          }
+        }
+        return error.code === 'AI_PROVIDER_AUTH_ERROR' ? { exhaustedRoutes: state.frame, httpStatus: 401 } : null
       })
       if (nextRoute && 'refreshed' in nextRoute) return { kind: 'context' as const, frame: nextRoute.refreshed }
-      if (nextRoute && 'exhaustedRoutes' in nextRoute) return rejectedModelPause(nextRoute.exhaustedRoutes!, nextRoute.httpStatus === 401)
-      if (error.code === 'AI_PROVIDER_AUTH_ERROR') {
-        const { frame } = await withRunLease(lease, tx => readExecutionStateInTransaction(tx, lease.taskRootId))
-        return rejectedModelPause(frame, true)
-      }
+      if (nextRoute && 'exhaustedRoutes' in nextRoute) return rejectedModelPause(nextRoute.exhaustedRoutes!, nextRoute.httpStatus)
     }
     if (!(error instanceof DataAccessError) || error.code !== STALE_PERSONALIZATION_REQUEST) {
       const interrupted = await withRunLease(lease, async tx => {

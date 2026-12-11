@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { readStoredAgentWorkspace, writeStoredAgentWorkspace } from '../../src/features/studio/lib/agent-persistence'
 import { createLocalAgentTaskWindow, getAgentWorkspaceStorageKey } from '../../src/features/studio/lib/agent-session'
-import { selectInitialTask } from '../../src/features/studio/lib/initial-task-selection'
+import { selectInitialTask, selectRememberedTaskId } from '../../src/features/studio/lib/initial-task-selection'
 import type { AgentArtifact } from '../../src/features/studio/types'
 
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
@@ -31,6 +31,17 @@ it('restores a saved conversation from an older Settings or browser entry after 
 
   const restored = readStoredAgentWorkspace('novel')
   expect(selectInitialTask(restored?.tasks ?? [], restored?.activeTaskId, draftId)?.sessionId).toBe(task.sessionId)
+})
+
+it('returns to the last open saved chat when an older entry lost its promoted draft ID', () => {
+  const other = createLocalAgentTaskWindow({ id: 'other', sessionId: 'other' })
+  const recent = createLocalAgentTaskWindow({ id: 'recent', sessionId: 'recent' })
+  const draft = createLocalAgentTaskWindow({ id: 'old-draft' })
+  const visit = { taskId: draft.id, blankTask: true }
+  expect(selectRememberedTaskId([other, recent], recent.id, visit, () => false)).toBe(recent.id)
+  expect(selectRememberedTaskId([other, recent, draft], recent.id, visit, () => false)).toBe(draft.id)
+  expect(selectRememberedTaskId([other, recent], recent.id, visit, () => true)).toBe(draft.id)
+  expect(selectRememberedTaskId([other, recent], recent.id, { ...visit, blankTask: false }, () => false)).toBe(draft.id)
 })
 
 it('存储已满时保持上次快照，不让错误传出到创作区', () => {

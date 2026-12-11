@@ -1,7 +1,7 @@
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
-import { freezeWritingScope, readWritingScope } from './writing-scope.js'
+import { freezeWritingScope } from './writing-scope.js'
 import { enableAgentWritingScope } from './agent-writing-scope.js'
 import { readLegacyAttachmentResumeNote } from './legacy-attachment-resume.js'
 import { hasNovelDirectionDelivery, isEmptyNovelMetadata } from './novel-initialization.js'
@@ -9,7 +9,8 @@ import { isInternalAgentArtifact } from './artifact-visibility.js'
 import { syncBuiltinSkillCatalog } from './skills/service.js'
 import { readAuthorEnded } from './author-ended.js'
 import { readRunOutcome } from './run-outcome.js'
-import { hasAuthorEnded, isContinuationRequest, isWritingContinuationRequest } from './completion-guard.js'
+import { hasAuthorEnded } from './completion-guard.js'
+import { PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { isLegacyContinuationRun, readLegacyContinuationResolution, type LegacyContinuationRetirement } from './legacy-continuation-target.js'
 import type { Response } from 'express'
 import { randomUUID } from 'node:crypto'
@@ -57,6 +58,7 @@ import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
 import { assertTaskAuthorizationRuntimeReady } from './task-authorization.js'
 import { assertLegacyRuntimeCompatible } from './runtime-identity.js'
 import { fenceLocallyStoppedLegacyRun, pauseDurableTask, pauseDurableTaskForAttention, pauseLegacyOrphanRun, recoverLegacyOrphanRun } from './runtime-lifecycle.js'
+import { hasProviderServiceUnavailableReceipt } from './runtime-model-failover.js'
 import { resumeDurableTask } from './runtime-resume.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { activeChapterScope } from '../data/internal.js'
@@ -413,9 +415,16 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
     // close its run; an expired worker must never pause a replacement worker.
     if (lease && (!controller.signal.aborted || controller.signal.reason instanceof NetworkStop)) {
       try {
-        const { frame } = await withRunLease(lease, tx => readExecutionStateInTransaction(tx, lease!.taskRootId))
+        const connectionLost = controller.signal.reason instanceof NetworkStop
+        const { frame, serviceUnavailable } = await withRunLease(lease, async tx => {
+          const { frame } = await readExecutionStateInTransaction(tx, lease!.taskRootId)
+          const pending = frame.state.pendingOperationId
+          const serviceUnavailable = !connectionLost && frame.state.phase === 'awaiting_operation' && Boolean(pending
+            && await hasProviderServiceUnavailableReceipt(tx, lease!.taskRootId, pending))
+          return { frame, serviceUnavailable }
+        })
         await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
-          controller.signal.reason instanceof NetworkStop ? 'connection_lost' : 'needs_input')
+          connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable' : 'needs_input')
       } catch (pauseError) {
         // A database outage or lost lease cannot be repaired by an unfenced
         // status update. Retain the original failure for the caller/recovery.
@@ -487,23 +496,6 @@ export async function startLoopRunLocked(
   }
 
   await assertManagedAttachmentsAccess(input.attachments, userId)
-
-  // A plain human Continue reuses the saved contract, progress and budget.
-  if (options.humanOrigin === 'http' && !options.goal && !options.queuedRequest && !options.completedQuestion && !session.spawnedFromRunId
-    && !input.publicWebQuestion && !input.selection && !input.attachments?.length && (isContinuationRequest(input.prompt) || isWritingContinuationRequest(input.prompt))) {
-    const previous = await prisma.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, sessionId: session.id }, orderBy: { createdAt: 'desc' } })
-    if (previous && ['paused', 'failed', 'running', 'awaiting_approval'].includes(previous.status)) {
-      const writingResume = isWritingContinuationRequest(input.prompt)
-      const prior = writingResume ? await prisma.$transaction(tx => readWritingScope(tx, { userId, novelId: session.novelId, runId: previous.id })) : null
-      const contract = writingResume ? taskSpecSchema.safeParse(prior?.spec).data : null
-      if (!writingResume || contract && ['write', 'revise'].includes(contract.intent) && contract.scope.authorEffects?.manuscript !== false
-        && prior?.writing?.kind === 'bounded' && contract.scope.localEditBoundary?.kind !== 'needs_input') {
-        const resumed = await continueLoopRunLocked(userId, previous.id, input.modelSelectionExplicit
-          ? { modelTier: input.modelTier, customModelId: input.customModelId, reasoningEffort: input.reasoningEffort } : undefined)
-        return { ...resumed, resumed: true }
-      }
-    }
-  }
 
   if (steering) await assertManagedAttachmentsAccess(steering.attachments, userId)
 
@@ -654,6 +646,17 @@ export async function startLoopRunLocked(
     if (await tx.agentRun.count({ where: { ...MAIN_RUN_FILTER, userId, ...interactiveRunSlots } }) >= concurrencyLimit) {
       throw new DataAccessError(409, 'RUN_LIMIT', `同时进行的任务数已达上限（${concurrencyLimit}），请稍后再试。`)
     }
+    const freshAuthorRequest = options.humanOrigin === 'http' && !options.goal && !options.completedQuestion
+      && !options.schedule && !session.spawnedFromRunId && options.concurrencyScope !== 'orchestration'
+    if (freshAuthorRequest && !queuedRequest) {
+      const latest = await tx.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, sessionId: session.id, userId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { status: true } })
+      if (latest && ['paused', 'failed', 'cancelled'].includes(latest.status)) {
+        // A new task must not release requests the previous stop left waiting.
+        await tx.agentQueuedRequest.updateMany({ where: { sessionId: session.id, userId, status: 'pending', priority: { lte: 0 } },
+          data: { status: 'held', revision: { increment: 1 }, error: '原任务已停止，这条需求已保留。请在队列中选择发送。' } })
+      }
+    }
     let clientPlacementProtocol = options.humanOrigin === 'http' && !queuedRequest ? options.clientPlacementProtocol : undefined
     if (queuedRequest) {
       const [claimed] = await tx.agentQueuedRequest.updateManyAndReturn({
@@ -681,7 +684,8 @@ export async function startLoopRunLocked(
     // options. Its effective default belongs in the frozen task contract.
     const startInput = freshGoal ? input : { ...input, creativeFreedom }
     const startRequest = JSON.parse(JSON.stringify({ ...(options.humanOrigin === 'http' && !options.goal && options.concurrencyScope !== 'orchestration'
-      ? withHumanAdmission(startInput, clientPlacementProtocol) : startInput), ...(authorSteering ? { authorSteering } : {}),
+      ? { ...withHumanAdmission(startInput, clientPlacementProtocol), ...(freshAuthorRequest ? { newTask: true } : {}) } : startInput),
+      ...(authorSteering ? { authorSteering } : {}),
       customModelAdmission: modelTier === 'custom' && input.customModelId && modelRuntime.customModelRevision
         ? { id: input.customModelId, revision: modelRuntime.customModelRevision } : undefined })) as Prisma.InputJsonValue
     let created = await tx.agentRun.create({ ...runData, data: { ...runData.data, startRequest, manuscriptRevision: manuscript.manuscriptRevision } })
@@ -1460,6 +1464,11 @@ async function continueLoopRunLocked(
     throw new DataAccessError(400, 'VALIDATION_ERROR', '仅循环引擎任务支持续跑。')
   }
 
+  if (run.errorMessage === PROVIDER_SERVICE_UNAVAILABLE_MESSAGE) {
+    const unsettled = await prisma.aiUsageLog.findFirst({ where: { userId, agentRunId: runId, action: 'agentLoopTurn',
+      billingStatus: { in: ['prepared', 'authorized_pending', 'pending_usage', 'pending_settlement'] } }, select: { id: true } })
+    if (unsettled) throw new DataAccessError(409, 'AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
+  }
   if (run.status !== 'paused' && run.status !== 'failed') {
     throw new DataAccessError(409, 'RUN_NOT_PAUSED', '仅暂停或中断的任务可以继续。')
   }

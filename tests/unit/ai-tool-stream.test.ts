@@ -9,7 +9,8 @@ import { AGENT_CONTENT_POLICY, AGENT_PROVIDER_REFUSAL_MESSAGE } from '../../api/
 vi.mock('../../api/lib/credits.js', () => ({ assertCreditAccess: vi.fn(), reserveTokenCredits: vi.fn(), consumeTokenCredits: vi.fn(async () => ({ chargedMilli: 0 })) }))
 vi.mock('../../api/lib/agent/personalization.js', () => ({ getPersonalizationMemoryEpoch: vi.fn(async () => 2) }))
 vi.mock('../../api/lib/app-releases.js', () => ({ hasAgentPersonalizationCapability: vi.fn(async () => false) }))
-vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, aiUsageLog: { create: vi.fn(async () => ({ id: 'usage' })), findUnique: vi.fn(async () => null), update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })) }, agentGoalUsage: { findUnique: vi.fn(async () => null) } } }))
+vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, aiUsageLog: { create: vi.fn(async () => ({ id: 'usage' })), findUnique: vi.fn(async () => null), update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })) }, agentGoalUsage: { findUnique: vi.fn(async () => null) },
+  agentGoalExecution: { findUnique: vi.fn(async () => null) } } }))
 vi.mock('../../api/lib/billing/resolve-token-price.js', async original => ({ ...await original<object>(),
   resolveTokenPrice: async () => ({ version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 }) }))
 import { buildProviderToolChoice, chatWithTools, generateTextCompletion } from '../../api/lib/ai-service.js'
@@ -32,6 +33,18 @@ function stream(text: string) {
   } }))))
 }
 const invoke = () => chatWithTools({ messages: [], tools: [], providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
+
+it('reports a real HTTP 503 distinctly for a legacy main model turn', async () => {
+  const fetcher = vi.fn(async () => Response.json({ error: { message: 'synthetic provider rejection' } }, { status: 503 }))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(chatWithTools({ messages: [{ role: 'user', content: '合成任务' }], tools: [], providerApiKey: 'fake-test-key',
+    usageLog: { userId: 'test', agentRunId: 'synthetic-run', targetType: 'agentRun', targetId: 'synthetic-run', action: 'agentLoopTurn' } }))
+    .rejects.toMatchObject({ code: 'AI_PROVIDER_SERVICE_UNAVAILABLE', message: '模型供应商服务出现故障或临时维护，请稍后重试' })
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(prisma.aiUsageLog.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ billingStatus: 'pending_usage', usageSource: 'unknown' }),
+  }))
+})
 
 it.each([
   ['native', ['low', 'high'], true, 'low'],

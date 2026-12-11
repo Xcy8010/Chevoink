@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ find: vi.fn(), count: vi.fn(), message: vi.fn(), execute: vi.fn(), active: vi.fn(() => false), prepare: vi.fn(),
   resolveContinuation: vi.fn(), session: vi.fn(),
-  activeRun: vi.fn(), catalog: vi.fn(),
+  activeRun: vi.fn(), catalog: vi.fn(), usage: vi.fn(),
   terminal: vi.fn(), runUpdate: vi.fn(), creditAccess: vi.fn(), tierRuntime: vi.fn(), goal: vi.fn(), binding: vi.fn(), receiptWait: vi.fn(),
   lockGoal: vi.fn(), activationSource: vi.fn(), reconcile: vi.fn(), resumeDurable: vi.fn(), pause: vi.fn(),
   transaction: vi.fn(), tx: { $queryRaw: vi.fn(), agentRun: { findFirst: vi.fn() }, agentGoalExecution: { findUnique: vi.fn(async () => null) } },
@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({ find: vi.fn(), count: vi.fn(), message: vi.fn(
 vi.mock('../../api/lib/agent/events.js', () => ({ prepareRunEventResume: mocks.prepare }))
 vi.mock('../../api/lib/prisma.js', () => ({
   DataAccessError: class extends Error { constructor(public status: number, public code: string, message: string) { super(message) } },
-  prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, agentSession: { findFirst: mocks.session }, agentTaskRoot: { findFirst: async () => ({ executionLocation: null, placementProtocolVersion: null }) }, aiModelConfig: { findFirst: mocks.catalog }, agentRunEvent: { findFirst: mocks.terminal }, $transaction: mocks.transaction, agentRun: { findFirst: mocks.find, count: mocks.count, update: mocks.runUpdate }, agentGoal: { findFirst: mocks.goal }, agentGoalExecution: { findUnique: mocks.binding }, agentMessage: { findFirst: mocks.message }, agentQueuedRequest: { findFirst: vi.fn(async () => null) }, agentExecutionOutbox: { findFirst: mocks.pause } },
+  prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, agentSession: { findFirst: mocks.session }, agentTaskRoot: { findFirst: async () => ({ executionLocation: null, placementProtocolVersion: null }) }, aiModelConfig: { findFirst: mocks.catalog }, agentRunEvent: { findFirst: mocks.terminal }, $transaction: mocks.transaction, agentRun: { findFirst: mocks.find, count: mocks.count, update: mocks.runUpdate }, agentGoal: { findFirst: mocks.goal }, agentGoalExecution: { findUnique: mocks.binding }, agentMessage: { findFirst: mocks.message }, aiUsageLog: { findFirst: mocks.usage }, agentQueuedRequest: { findFirst: vi.fn(async () => null) }, agentExecutionOutbox: { findFirst: mocks.pause } },
 }))
 vi.mock('../../api/lib/agent/legacy-continuation-target.js', () => ({
   isLegacyContinuationRun: (run: { startRequest?: { prompt?: string } }) => run.startRequest?.prompt === '继续',
@@ -24,7 +24,7 @@ vi.mock('../../api/lib/agent/goal-activation.js', async importOriginal => ({ ...
 vi.mock('../../api/lib/agent/goal-activation-supervisor.js', () => ({ reconcileGoalActivation: mocks.reconcile }))
 vi.mock('../../api/lib/agent/runtime-resume.js', () => ({ resumeDurableTask: mocks.resumeDurable }))
 vi.mock('../../api/lib/agent/review-resume-readiness.js', () => ({ readReviewReceiptWait: mocks.receiptWait }))
-import { continueActivatedGoalRun, continueLoopRun, startLoopRun } from '../../api/lib/agent/run-service.js'
+import { continueActivatedGoalRun, continueLoopRun } from '../../api/lib/agent/run-service.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import * as writingScope from '../../api/lib/agent/writing-scope.js'
 const run = { id: 'run19', sessionId: 's', userId: 'u', novelId: 'n', chapterId: 'c19', status: 'paused', engine: 'loop', mode: 'build', inputSummary: 'truncated', modelTier: 'speed', reasoningEffort: 'high', customModelId: null }
@@ -69,14 +69,23 @@ function activatedFixture(durable = false) {
   return goal
 }
 describe('continue API exact target', () => {
-  it.each(['继续', '继续任务', '请继续执行当前任务。'])('a new bare Continue %s resumes the saved task instead of creating a new task or paid model configuration', async prompt => {
+  it('an explicit retry resumes the saved task using its original input', async () => {
     mocks.find.mockReset().mockResolvedValue(run)
-    expect(await startLoopRun('u', { sessionId: 's', novelId: 'n', mode: 'build', prompt }, { humanOrigin: 'http' }))
-      .toMatchObject({ runId: run.id, status: 'running' })
+    expect(await continueLoopRun('u', run.id)).toMatchObject({ runId: run.id, status: 'running' })
     expect(mocks.execute).toHaveBeenCalledOnce()
     expect(mocks.execute.mock.calls[0][0]).toMatchObject({ runId: run.id, resume: true, authorContinue: { eventId: 'pause-72', afterSeq: 72 } })
     expect(mocks.execute.mock.calls[0][0].prompt).toContain('写第19章')
     expect(mocks.runUpdate).not.toHaveBeenCalled()
+  })
+  it('keeps an explicit legacy retry paused while the original 503 usage is unsettled', async () => {
+    const message = '模型供应商服务出现故障或临时维护，请稍后重试'
+    mocks.find.mockReset().mockResolvedValue({ ...run, errorMessage: message, status: 'failed' })
+    mocks.usage.mockResolvedValue({ id: 'original-usage' })
+    await expect(continueLoopRun('u', run.id)).rejects.toMatchObject({ code: 'AI_PROVIDER_SERVICE_UNAVAILABLE', message })
+    expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      userId: 'u', agentRunId: run.id, action: 'agentLoopTurn',
+    }) }))
+    expect(mocks.execute).not.toHaveBeenCalled()
   })
   it('an authenticated read-only legacy Continue wrapper returns to the original run and keeps its saved state', async () => {
     const source = { ...run, runtimeProtocolVersion: 0, taskRootId: null, currentTurn: 18, usage: { totalTokens: 5000 } }

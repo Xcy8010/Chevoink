@@ -1347,8 +1347,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     } else if (!params.resume) await persistMessage(userMessageId, runId, params.sessionId, 'user', userParts)
 
     const ownedGoalExecution = await readGoalExecution(params.userId, runId)
-    const continuingTask = Boolean(params.resume || params.internalGoalContinuation) || (!ownedGoalExecution && isContinuationRequest(params.prompt))
-    // Typed “continue” starts a new run but must retain the original task scope/constraints.
+    const newTask = storedStart && typeof storedStart === 'object' && !Array.isArray(storedStart) && storedStart.newTask === true
+    const continuingTask = Boolean(params.resume || params.internalGoalContinuation) || (!newTask && !ownedGoalExecution && isContinuationRequest(params.prompt))
+    // Only historical admissions may infer continuation from the message text.
     const previousTask = !ownedGoalExecution && !params.resume && continuingTask && !storedRun.taskSpec
       ? await prisma.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, sessionId: params.sessionId, userId: params.userId, novelId: params.novelId, id: { not: runId }, engine: 'loop' }, orderBy: { createdAt: 'desc' }, select: { id: true, taskSpec: true, taskRootId: true, runtimeProtocolVersion: true, usage: true, currentTurn: true, startedAt: true } })
       : null
