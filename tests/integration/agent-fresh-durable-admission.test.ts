@@ -405,7 +405,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       providerRequests.push(JSON.parse(String(init.body)))
       const lookUp = providerRequests.length === 1
       const reader = { id: 'open-authorized-tool', name: 'execution_context_read',
-        arguments: JSON.stringify({ toolNames: [lookUp ? 'volume_list' : 'structure_outline'] }) }
+        arguments: JSON.stringify({ toolNames: lookUp ? '["volume_list"]' : ['structure_outline'] }) }
       const calls = lookUp ? [reader] : [{ id: 'read-volumes', name: 'volume_list', arguments: '{}' }, reader]
       const payload = { choices: [{ delta: { tool_calls: calls.map((call, index) => ({
         index, id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
@@ -736,6 +736,61 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       resolveProvider()
       await Promise.allSettled([stream, work])
     }
+  }), 30_000)
+
+  it.each(['fresh', 'resumed'] as const)('finishes a %s cloud task when the supplier encodes tool names as a JSON string', scenario => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt, membershipPlan: 'pro69',
+      subscriptionStartedAt: new Date(Date.now() - 3600_000), subscriptionEndsAt: new Date(Date.now() + 3600_000) } })
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好' },
+      { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, include: { taskRoot: true } })
+    expect(run.taskRoot).toMatchObject({ executionLocation: 'cloud', specSnapshot: { scope: { cloudToolWindowProtocol: 1 } } })
+    const toolCalls = [
+      { index: 0, id: 'load-tools', type: 'function', function: { name: 'execution_context_read', arguments: JSON.stringify({ toolNames: '["volume_list"]' }) } },
+      { index: 1, id: 'read-chapter', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } },
+    ]
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 35, completion_tokens: 10 } }) + '\n\ndata: [DONE]\n\n'))
+      .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"你好。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n'))
+    vi.stubGlobal('fetch', fetcher)
+    if (scenario === 'resumed') {
+      vi.spyOn(executor, 'runReviewedDurableExecution').mockImplementationOnce(async (lease, signal) => {
+        for (let step = 0; step < 8; step++) {
+          const result = await executor.executeDurableStep(lease, signal)
+          if (result.kind === 'model') throw new DataAccessError(409, 'SYNTHETIC_TOOL_STEP_PAUSE', 'Pause after the saved model turn')
+        }
+        throw new Error('Expected the first model turn before pausing')
+      })
+    }
+    await realBootstrap.dispatchFreshDurableRun(f.userId, runId)
+    let terminalRunId = runId
+    if (scenario === 'resumed') {
+      const paused = await loadExecutionState(f.userId, runId)
+      expect(paused.frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, messages: expect.arrayContaining([
+        expect.objectContaining({ role: 'assistant', toolCalls: expect.arrayContaining([expect.objectContaining({ id: 'load-tools' })]) }),
+      ]) })
+      expect(fetcher).toHaveBeenCalledOnce()
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+      const resumed = await resumeDurableTask({ userId: f.userId, runId, pauseEventId: pause.id, refreshRejectedModel: true })
+      expect(resumed.taskRootId).toBe(run.taskRoot!.id)
+      terminalRunId = resumed.run.id
+      await runService.executePersistedLoopRun(f.userId, terminalRunId)
+    }
+    const operations = await prisma.agentOperation.findMany({ where: { taskRootId: run.taskRoot!.id, kind: 'tool' },
+      select: { action: true, status: true } })
+    expect(operations).toEqual(expect.arrayContaining([
+      { action: 'execution_context_read', status: 'succeeded' },
+      { action: 'chapter_read', status: 'succeeded' },
+    ]))
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: terminalRunId } })).toMatchObject({ status: 'completed' })
+    expect(await prisma.agentProviderAttempt.count({ where: { runId } })).toBe(scenario === 'resumed' ? 1 : 2)
+    expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: run.taskRoot!.id } } })).toBe(2)
+    expect(fetcher).toHaveBeenCalledTimes(2)
   }), 30_000)
 
   it('keeps a Pro cloud task and its exact unsent local model attempt until the original connector is available', () => fixture(async f => {

@@ -10,6 +10,10 @@ export const PROVIDER_SERVICE_UNAVAILABLE_MESSAGE = '模型供应商服务出现
 
 export const PROVIDER_ROUTES_EXHAUSTED_MESSAGE = '模型供应商过于繁忙，请稍后重试'
 
+const TASK_EXECUTION_PAUSED_MESSAGE = '任务已暂停，已保存的进度仍在。'
+const MODEL_STALLED_MESSAGE = '模型连续多轮未生成新内容，本次任务已暂停。已保存的进度仍在。'
+const SERVER_RESTART_MESSAGE = '服务重启中断了本次任务，已保存的进度仍在。'
+
 export type AgentInterruption = { code: string; message: string; at: string }
 
 export function pauseExplanation(reason?: string) {
@@ -20,9 +24,9 @@ export function pauseExplanation(reason?: string) {
     case 'provider_service_unavailable': return PROVIDER_SERVICE_UNAVAILABLE_MESSAGE
     case 'approval_timeout': return '等待确认的时间到了。你的进度已经保留。'
     case 'connection_lost': return AGENT_RECONNECT_STOP_MESSAGE
-    case 'model_stalled': return '模型连续几次没有写出新内容，任务停在了上一步。'
+    case 'model_stalled': return MODEL_STALLED_MESSAGE
     case 'review_retry_decision': return REVIEW_RETRY_DECISION
-    case 'needs_input': return '任务停在了上一步。你可以补充要求，或稍后重试。'
+    case 'needs_input': return TASK_EXECUTION_PAUSED_MESSAGE
     default: return null
   }
 }
@@ -42,6 +46,12 @@ export function interruptionMessage(code: string | null, message: string) {
     case 'provider_service_unavailable':
     case 'ai_provider_service_unavailable': return PROVIDER_SERVICE_UNAVAILABLE_MESSAGE
   }
-  if (message === '服务更新导致任务中断。点击输入框启动按钮可继续原任务。') return '服务器重启了，这次任务停在了上一步。已经保存的内容还在。'
-  return message
+  // Existing sessions and cached clients may still supply the previous text.
+  switch (message) {
+    case '任务停在了上一步。你可以补充要求，或稍后重试。': return TASK_EXECUTION_PAUSED_MESSAGE
+    case '模型连续几次没有写出新内容，任务停在了上一步。': return MODEL_STALLED_MESSAGE
+    case '服务更新导致任务中断。点击输入框启动按钮可继续原任务。':
+    case '服务器重启了，这次任务停在了上一步。已经保存的内容还在。': return SERVER_RESTART_MESSAGE
+    default: return message
+  }
 }

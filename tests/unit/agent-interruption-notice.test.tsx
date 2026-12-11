@@ -66,6 +66,16 @@ it.each([
   send.mockRestore()
 })
 
+it.each([
+  ['needs_input', '任务停在了上一步。你可以补充要求，或稍后重试。', '任务已暂停，已保存的进度仍在。'],
+  ['model_stalled', '模型连续几次没有写出新内容，任务停在了上一步。', '模型连续多轮未生成新内容，本次任务已暂停。已保存的进度仍在。'],
+  [null, '服务器重启了，这次任务停在了上一步。已经保存的内容还在。', '服务重启中断了本次任务，已保存的进度仍在。'],
+])('updates historical interruption copy for %s', (code, previous, current) => {
+  render(<AgentInterruptionNotice code={code} message={previous} at={null} identity="historical-pause" />)
+  expect(screen.getByText(current)).toBeTruthy()
+  if (code) expect(pauseExplanation(code)).toBe(current)
+})
+
 it('shows authentication failures as model service errors', () => {
   render(<AgentInterruptionNotice code="AI_PROVIDER_AUTH_ERROR" message="上游请求失败" at={null} identity="provider-auth" />)
   expect(screen.getByText('供应商模型认证失败，请联系管理员或稍后重试。')).toBeTruthy()

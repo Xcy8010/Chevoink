@@ -1,4 +1,5 @@
 import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
+import { isDeviceExecutionPlacement } from './execution-placement.js'
 import { readEffectiveNativeTooling, readNativeToolAdmission } from './native-tool-policy.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { incompleteWriteGuidance, writeCutoffCounts, writeFamily } from './write-sections.js'
@@ -331,7 +332,9 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
       const views = await verifiedAssistantToolViews(tx, token.taskRootId, frame, current.configuration.tools, originalTask.scope)
       const definition = views.find(tool => tool.function.name === input.action)
       const raw = coerceToolArgumentEnvelope(call!.arguments ? parseToolArgsTolerant(call!.arguments, false) : {})
-      const sourceTool = (await import('./tools/registry.js')).getToolByName(input.action)
+      const sourceTool = input.action === 'execution_context_read'
+        ? (await import('./tools/task-context-tools.js')).executionContextReadForTask(originalTask.scope, isDeviceExecutionPlacement(current.root))
+        : (await import('./tools/registry.js')).getToolByName(input.action)
       // Decode the same supported representations as live dispatch before
       // validating the actual published contract. Do not use the adapter's
       // final parse here: it may strip custom fields before they are checked.
