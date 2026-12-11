@@ -53,7 +53,7 @@ export function useAgentWindowConfiguration(novelId: string, sessionId: string |
   const [saveError, setSaveError] = useState<{ scope: string; message: string } | null>(null)
   const scope = sessionId ?? `draft:${novelId}:${draftScope}`
   const key = windowConfigurationQueryKey(scope)
-  const query = useQuery({ queryKey: key,
+  const query = useQuery<AgentWindowConfigurationPayload>({ queryKey: key,
     queryFn: async ({ signal }) => {
       const value = await requestJson<AgentWindowConfigurationPayload>(`/api/agent/sessions/${encodeURIComponent(sessionId!)}/configuration`, { signal })
       const queue = pending.get(sessionId!)
@@ -89,12 +89,17 @@ export function useAgentWindowConfiguration(novelId: string, sessionId: string |
     void work.catch(error => setSaveError({ scope, message: error instanceof Error ? error.message : '窗口配置保存失败。' }))
     return work
   }
-  return { configuration, title: query.data?.title, revision: query.data?.revision ?? 0,
+  return { configuration, source: dataForScope?.source, title: query.data?.title, revision: query.data?.revision ?? 0,
     loading: Boolean(sessionId) && !dataForScope && query.isPending,
     readyForScope: Boolean(dataForScope),
     error: (saveError?.scope === scope ? saveError.message : null) ?? (!dataForScope && query.error instanceof Error ? query.error.message : null), update,
     ready: async () => { await pending.get(sessionId ?? '')?.tail; if (!dataForScope && query.error) throw query.error; if (sessionId && (query.isPending || !dataForScope)) throw new Error('窗口配置尚未载入，请稍后重试。') },
-    promote: (targetSessionId: string) => saveWindowConfiguration(client, targetSessionId, configuration),
+    promote: (targetSessionId: string, dropUnavailableModel = false) => {
+      const model = dropUnavailableModel ? null : configuration.model
+      if (model || configuration.creativeFreedom !== DEFAULT_CREATIVE_FREEDOM) {
+        return saveWindowConfiguration(client, targetSessionId, { ...configuration, model })
+      }
+    },
     refresh: () => client.invalidateQueries({ queryKey: key }),
   }
 }

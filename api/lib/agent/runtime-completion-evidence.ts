@@ -121,7 +121,7 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       ...pendingOperations.filter(item => !missing?.operationIds.includes(item.id) && !budget.pendingOptionalSummaries.some(summary => summary.operationId === item.id)).map(item => ({ code: 'unresolved_operation', reference: item.id })),
       ...subtasks.filter(item => !['completed', 'cancelled'].includes(item.status)).map(item => ({ code: 'unresolved_subtask', reference: item.id })),
       ...limitedChildren.map(item => ({ code: 'limited_child_delivery', reference: item.childRunId })),
-      ...(budget.unresolvedAttempts !== BigInt((missing?.attemptIds.length ?? 0) + budget.pendingOptionalSummaries.length) ? [{ code: 'unresolved_usage', reference: root.id }] : []),
+      ...(budget.unresolvedAttempts !== BigInt((missing?.attemptIds.length ?? 0) + budget.pendingOptionalSummaries.length + budget.pendingAuthorRetries) ? [{ code: 'unresolved_usage', reference: root.id }] : []),
     ]
     // Ending the conversation defers known unfinished work without marking
     // any output or todo complete. Unknown effects and child fences stay live.

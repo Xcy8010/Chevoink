@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { patchModelAssignmentsSchema } from '../../shared/contracts/agent-model-assignments.js'
 import { patchAgentWindowConfigurationSchema } from '../../shared/contracts/agent-window-configuration.js'
 import { getWindowConfiguration, patchWindowConfiguration } from '../lib/agent/window-configuration.js'
-import { getModelAssignments, patchModelAssignments } from '../lib/agent/model-assignments.js'
+import { getModelAssignments, patchModelAssignments, readRecentComposerModel } from '../lib/agent/model-assignments.js'
 import { readAgentCreationState } from '../lib/agent/creation-state.js'
 import { storyMemoryTypeSchema } from '../lib/agent/memory-tool-parameters.js'
 
@@ -105,7 +105,8 @@ router.get('/model-assignments', async (req, res) => {
   try {
     const userId = requireSessionUserId(req)
     const novelId = z.string().trim().min(1).max(64).optional().parse(req.query.novelId)
-    res.json(buildSuccess(requestId, await getModelAssignments(userId, novelId)))
+    const assignments = await getModelAssignments(userId, novelId)
+    res.json(buildSuccess(requestId, novelId ? { ...assignments, recentModel: await readRecentComposerModel(userId) } : assignments))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
 router.patch('/model-assignments', async (req, res) => {

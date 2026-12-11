@@ -36,6 +36,7 @@ export function saveModelRoutes(input: ModelRouteInput[], metadata: unknown, eff
 }
 
 export class ModelRouteRejected extends DataAccessError {
+  readonly retryAfterMs: number
   readonly cooldownMs: number
   constructor(readonly upstreamStatus: number, retryAfter?: string | null, message = '模型服务暂时不可用。',
     readonly modelAccessDenied = false) {
@@ -45,6 +46,7 @@ export class ModelRouteRejected extends DataAccessError {
     const delay = retryAfter ? /^\d+(?:\.\d+)?$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now() : 0
     // 没有 Retry-After 时，TPM/RPM 的滑动窗口通常至少要等一分钟；30 秒会在
     // 仍被限流时再次发同一请求。服务端明确给出的更长等待时间必须保留。
+    this.retryAfterMs = Number.isFinite(delay) ? Math.max(0, delay) : 0
     const minimum = upstreamStatus === 429 ? 60_000 : 30_000
     this.cooldownMs = Math.max(minimum, Math.min(300_000, Number.isFinite(delay) ? delay : 0))
   }

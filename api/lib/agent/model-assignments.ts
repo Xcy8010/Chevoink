@@ -3,6 +3,7 @@ import { agentModelSelectionSchema, frozenModelAssignmentsSchema, modelAssignmen
   type AgentModelSelection, type FrozenModelAssignments, type ModelAssignments, type ModelAssignmentsPayload, type PatchModelAssignments } from '../../../shared/contracts/agent-model-assignments.js'
 import { assertCreditAccess, getModelTierRuntime } from '../credits.js'
 import { DataAccessError, prisma } from '../prisma.js'
+import { MAIN_RUN_FILTER } from './runtime-child.js'
 
 /** A newly selected model without an effort uses its configured native default. */
 export async function resolveAssignedModel(userId: string, input: AgentModelSelection, needsVision = false, requireSelectable = false) {
@@ -33,6 +34,35 @@ export async function getModelAssignments(userId: string, novelId?: string, db: 
   for (const [key, selection] of Object.entries(novel?.assignments ?? {})) effective[key as keyof ModelAssignments] = { selection, source: 'novel' }
   return { version: 1, global, novel, effective }
 }
+/** Most recently started author task with evidence of a main model turn. */
+export async function readRecentComposerModel(userId: string, db: Prisma.TransactionClient = prisma): Promise<AgentModelSelection | null> {
+  const run = await db.agentRun.findFirst({
+    where: { userId, ...MAIN_RUN_FILTER, engine: 'loop', startedAt: { not: null },
+      session: { spawnedFromRunId: null }, scheduleRuns: { none: {} },
+      OR: [{ runtimeProtocolVersion: 0, currentTurn: { gt: 0 } }, { taskRoot: { operations: { some: {
+        kind: 'provider', action: 'workspaceAgent', parentOperationId: null, attempts: { some: { dispatchedAt: { not: null } } },
+      } } } }] },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { modelTier: true, customModelId: true, reasoningEffort: true },
+  })
+  if (!run) return null
+  return agentModelSelectionSchema.safeParse({ modelTier: run.modelTier, ...(run.customModelId ? { customModelId: run.customModelId } : {}),
+    reasoningEffort: run.reasoningEffort }).data ?? null
+}
+
+/** Restore a composer preference only while it is still selectable by this author. */
+export async function resolveComposerModelChoice(userId: string, selection: AgentModelSelection): Promise<AgentModelSelection | null> {
+  try {
+    const runtime = await getModelTierRuntime(selection.modelTier, userId, selection.customModelId, selection.reasoningEffort, undefined, true)
+    return { ...selection, reasoningEffort: runtime.reasoningEffort }
+  } catch (error) {
+    if (!(error instanceof DataAccessError)) throw error
+    if (error.code === 'REASONING_EFFORT_UNSUPPORTED') return { ...selection, reasoningEffort: undefined }
+    if (['MODEL_TIER_UNAVAILABLE', 'MODEL_ARCHIVED', 'MODEL_PLAN_REQUIRED', 'CUSTOM_MODEL_NOT_FOUND'].includes(error.code)) return null
+    throw error
+  }
+}
+
 export async function freezeModelAssignments(userId: string, novelId?: string): Promise<FrozenModelAssignments | undefined> {
   const payload = await getModelAssignments(userId, novelId)
   const assignments = mergeModelAssignments(payload.global.assignments, payload.novel?.assignments ?? {})

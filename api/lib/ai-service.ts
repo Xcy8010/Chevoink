@@ -1270,7 +1270,9 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     const cache = extractCacheTokens(observedUsage ?? {})
     const cleanRejection = !response.redirected && !Object.keys(payload).some(field => ['output', 'choices', 'content'].includes(field))
-    await durable?.rejected(response.status, { quotaExceeded: quotaRejected, ...((reportedPrompt != null || reportedCompletion != null || quotaRejected || payload.usage != null || !cleanRejection) ? { usage: {
+    await durable?.rejected(response.status, { quotaExceeded: quotaRejected,
+      cleanQuotaRefusal: quotaRejected && response.status === 402 && cleanRejection && payload.usage == null,
+      ...((reportedPrompt != null || reportedCompletion != null || quotaRejected || payload.usage != null || !cleanRejection) ? { usage: {
       source: cleanRejection && reportedPrompt != null && reportedCompletion != null ? 'reported' : 'unknown',
       promptTokens: reportedPrompt ?? null, completionTokens: reportedCompletion ?? null,
       cacheHitTokens: cache.hit, cacheMissTokens: cache.miss,

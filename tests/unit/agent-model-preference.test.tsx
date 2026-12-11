@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStreamEvent } from '../../shared/contracts/index.js'
+import type { AgentStreamEvent, CreditModelOption } from '../../shared/contracts/index.js'
 import type { ModelAssignmentsPayload } from '../../shared/contracts/agent-model-assignments.js'
 import type { AgentWindowConfigurationPayload } from '../../shared/contracts/agent-window-configuration.js'
 import { resolveComposerModelEffort, useAgentModelPreference } from '../../src/features/studio/agent/useAgentModelPreference'
@@ -16,10 +16,12 @@ function payload(main = true): ModelAssignmentsPayload {
   return { version: 1, global: { revision: 1, assignments: {} }, novel: { revision: 0, assignments: {} },
     effective: main ? { main: { source: 'global', selection: { modelTier: 'custom', customModelId: 'custom-a', reasoningEffort: 'medium' } } } : {} }
 }
-function mount(novelId = 'novel-a', sessionId = 'session-a') {
+function mount(novelId = 'novel-a', sessionId: string | null = 'session-a', builtIn?: CreditModelOption[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  return renderHook(({ novelId, sessionId }) => useAgentModelPreference(novelId, sessionId), { initialProps: { novelId, sessionId }, wrapper })
+  return renderHook(({ novelId, sessionId, builtIn }) => useAgentModelPreference(novelId, sessionId, '', builtIn && { builtIn }), {
+    initialProps: { novelId, sessionId, builtIn }, wrapper,
+  })
 }
 const configuration = (seq = 2, runId = 'run-a'): AgentStreamEvent & { type: 'run.configuration' } => ({ type: 'run.configuration', runId, seq, ts: new Date().toISOString(), modelTier: 'ultimate', customModelId: null, reasoningEffort: 'high', creativeFreedom: 'bold', modelSelectionExplicit: true })
 beforeEach(() => {
@@ -41,7 +43,43 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => {}); cleanup(); vi.unstubAllGlobals() })
 
+const speed: CreditModelOption = { tier: 'speed', label: '极速', available: true, selectedByDefault: false, multiplier: 1,
+  reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high', visionEnabled: false }
+const platformDefault: CreditModelOption = { ...speed, tier: 'standard', label: '标准', selectedByDefault: true,
+  reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'medium' }
+
 describe('Agent model preference ownership', () => {
+  it.each([null, 'unused'])('uses the latest previously used model and effort in a fresh window %s', async sessionId => {
+    windows.set('unused', { sessionId: 'unused', novelId: 'novel-a', title: '新任务', revision: 0, source: 'default',
+      configuration: { model: null, creativeFreedom: 'stable' } })
+    api.assignments.mockResolvedValue({ ...payload(), recentModel: { modelTier: 'speed', reasoningEffort: 'low' } })
+    const { result } = mount('novel-a', sessionId, [speed, platformDefault])
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current).toMatchObject({ modelTier: 'speed', preferredEffort: 'low', inheritMain: false })
+  })
+
+  it('uses the administrator model for an empty window instead of the first listed model', async () => {
+    api.assignments.mockResolvedValue({ ...payload(false), recentModel: null })
+    const { result } = mount('novel-a', null, [speed, platformDefault])
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current).toMatchObject({ modelTier: 'standard', explicit: false })
+    expect(resolveComposerModelEffort(result.current.preferredEffort, false, undefined, platformDefault)).toBe('medium')
+  })
+
+  it.each([false, true])('replaces an unavailable saved model with the administrator model (hidden=%s)', async hidden => {
+    windows.set('session-a', { sessionId: 'session-a', novelId: 'novel-a', title: '原任务', revision: 1, source: 'saved',
+      configuration: { model: { modelTier: 'speed', reasoningEffort: 'low' }, creativeFreedom: 'stable' } })
+    const options = hidden ? [platformDefault] : [{ ...speed, available: false }, platformDefault]
+    const { result } = mount('novel-a', 'session-a', options)
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current).toMatchObject({ modelTier: 'standard', preferredEffort: undefined, inheritMain: false, unavailable: false })
+    expect(resolveComposerModelEffort(result.current.preferredEffort, false, undefined, platformDefault)).toBe('medium')
+  })
+
+  it('uses the current model default when the old effort is no longer supported', () => {
+    expect(resolveComposerModelEffort('max', true, undefined, platformDefault)).toBe('medium')
+  })
+
   it.each([true, false])('refreshes inherited assignments after server configuration while preserving explicit window choice=%s', async explicit => {
     if (explicit) windows.set('session-a', { sessionId: 'session-a', novelId: 'novel-a', title: 'A', revision: 1,
       configuration: { model: { modelTier: 'custom', customModelId: 'custom-a', reasoningEffort: 'medium' }, creativeFreedom: 'balanced' } })

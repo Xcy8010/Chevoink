@@ -17,6 +17,8 @@ import { decryptSecret } from '../secret-box.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import type { RunLeaseToken } from './runtime-lease.js'
 import { modelRouteRevision } from './runtime-model-cursor.js'
+import { STALE_PERSONALIZATION_REQUEST } from './runtime-personalization.js'
+import { isExplicitlyZeroProviderUsage, type ProviderUsage } from './model-route-rejection-evidence.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
 
 export { PROVIDER_ROUTES_EXHAUSTED_MESSAGE as ROUTES_EXHAUSTED_MESSAGE }
@@ -71,20 +73,17 @@ export async function resolveDurablePhysicalRoute<T extends PhysicalRuntime>(run
 }
 
 const rejectedReceipt = z.object({ outcome: z.literal('failed'), result: z.object({
-  httpStatus: z.number().int(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(),
+  httpStatus: z.number().int(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(), cleanQuotaRefusal: z.literal(true).optional(),
 }).strict() }).strict()
 
-type Usage = { source: string; promptTokens: number | null; completionTokens: number | null;
-  cacheHitTokens: number | null; cacheMissTokens: number | null }
-
-export function rejectedRouteCanFailOver(status: number, usage: Usage | null) {
-  const explicitlyZero = usage?.source === 'reported' && usage.promptTokens === 0 && usage.completionTokens === 0
-    && !usage.cacheHitTokens && !usage.cacheMissTokens
+export function rejectedRouteCanFailOver(status: number, usage: ProviderUsage | null) {
+  const explicitlyZero = isExplicitlyZeroProviderUsage(usage)
   if ([401, 403, 404, 429].includes(status)) return usage === null || explicitlyZero
   return [408, 500, 502, 503, 504].includes(status) && explicitlyZero
 }
 
-export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
+export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operation: AgentOperation,
+  purpose: 'route' | 'quota_retry' | 'author_retry' = 'route') {
   const model = state.configuration.model
   if (operation.kind !== 'provider' || operation.status !== 'failed'
     || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id
@@ -94,7 +93,13 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
   })
   if (!attempt?.dispatchedAt || attempt.status !== 'failed' || !attempt.resultHash) return null
   const failure = rejectedReceipt.safeParse(attempt.result)
-  if (!failure.success || failure.data.result.code || !rejectedRouteCanFailOver(failure.data.result.httpStatus, attempt.usageReceipt)) return null
+  if (!failure.success) return null
+  const { code, httpStatus } = failure.data.result
+  if (purpose === 'author_retry') {
+    if (!attempt.completedAt || httpStatus < 400 || httpStatus > 599
+      || !canSeparateFailedUsage(attempt.usageReceipt, failure.data.result)) return null
+  } else if (purpose === 'quota_retry' ? code !== 'AI_PROVIDER_QUOTA_EXCEEDED'
+    : code || !rejectedRouteCanFailOver(httpStatus, attempt.usageReceipt)) return null
   const receipt = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `result:${attempt.id}:${attempt.resultHash}` } })
   if (receipt?.taskRootId !== state.root.id || receipt.runId !== attempt.runId || receipt.operationId !== operation.id
     || receipt.type !== 'provider.result.recorded'
@@ -108,28 +113,110 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
   return { attempt, httpStatus: failure.data.result.httpStatus }
 }
 
+const retryableBeforeDispatch = z.enum(['CREDITS_EXHAUSTED', 'CREDITS_RESERVED', 'CREDITS_ACCOUNT_SUSPENDED',
+  'CREDITS_GLOBALLY_PAUSED', STALE_PERSONALIZATION_REQUEST, 'RUNTIME_CONTENTION_TIMEOUT', 'MODEL_AUTO_RETRY_EXPIRED'])
+const unsentRetryResult = z.object({ outcome: z.literal('cancelled'),
+  result: z.object({ code: retryableBeforeDispatch, dispatched: z.literal(false) }).strict(),
+}).strict()
+
+export async function canRetryUnsentModel(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
+  if (operation.status !== 'cancelled' || operation.kind !== 'provider' || operation.action !== 'workspaceAgent'
+    || operation.parentOperationId || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id) return false
+  const attempt = await readUnsentAttempt(tx, operation)
+  return Boolean(attempt && attempt.provider === state.configuration.model.provider && attempt.model === state.configuration.model.modelName)
+}
+
+async function readUnsentAttempt(tx: RuntimeTx, operation: AgentOperation, beforeSequence?: bigint) {
+  const [attempt, otherAttempt] = await tx.agentProviderAttempt.findMany({ where: { operationId: operation.id }, take: 2 })
+  if (!attempt || otherAttempt || attempt.attemptKey !== '1' || attempt.status !== 'cancelled'
+    || attempt.dispatchedAt || !attempt.completedAt || !attempt.resultHash) return false
+  const terminal = unsentRetryResult.safeParse(attempt.result)
+  if (!terminal.success) return false
+  const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `provider.not_dispatched:${attempt.id}` } })
+  const verified = event?.taskRootId === operation.taskRootId && (beforeSequence === undefined || event.sequence < beforeSequence)
+    && event.operationId === operation.id && event.runId === attempt.runId
+    && event.type === 'provider.not_dispatched' && runtimeJson(event.payload).hash === runtimeJson({
+      attemptId: attempt.id, requestHash: attempt.requestHash, resultHash: attempt.resultHash, code: terminal.data.result.code,
+    }).hash && runtimeJson(attempt.result).hash === attempt.resultHash
+    && attempt.requestSnapshot && runtimeJson(attempt.requestSnapshot).hash === attempt.requestHash
+    && operation.inputSnapshot && runtimeJson(operation.inputSnapshot).hash === operation.inputHash
+  return verified ? attempt : null
+}
+
+// Projection is read-only. The current model or usage may have changed since
+// the retry, so match the original terminal event and admission in sequence.
+export async function isRecordedModelRetry(tx: RuntimeTx, taskRootId: string, operationId: string, before: bigint) {
+  const operation = await tx.agentOperation.findFirst({ where: { id: operationId, taskRootId,
+    kind: 'provider', action: 'workspaceAgent', parentOperationId: null } })
+  if (!operation?.inputSnapshot || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return false
+  if (operation.status === 'cancelled') return Boolean(await readUnsentAttempt(tx, operation, before))
+  if (operation.status !== 'failed') return false
+  const failure = await readProviderFailureReceipt(tx, taskRootId, operationId, before)
+  if (!failure) return false
+  if (await hasAuthorRetry(tx, taskRootId, operationId, failure, before)) return true
+  const confirmation = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `model-route-rejection:${failure.id}` } })
+  return confirmation?.taskRootId === taskRootId && confirmation.operationId === operationId && confirmation.runId === failure.runId
+    && confirmation.type === 'model.route.rejection_confirmed' && confirmation.sequence < before
+    && runtimeJson(confirmation.payload).hash === runtimeJson({ attemptId: failure.id, resultHash: failure.resultHash }).hash
+}
+
+// An explicit author action can issue a separate request after a terminal
+// HTTP failure. It never converts missing usage to zero or releases a hold.
+export function canSeparateFailedUsage(usage: ProviderUsage | null, result: { httpStatus: number; code?: string; cleanQuotaRefusal?: true }) {
+  // Malformed usage, redirects and partial responses also produce 'unknown'.
+  // Legacy 402 receipts without independent proof of a clean refusal remain pending.
+  if (!usage) return result.code !== 'AI_PROVIDER_QUOTA_EXCEEDED' && result.httpStatus !== 402
+  return isExplicitlyZeroProviderUsage(usage) || (result.cleanQuotaRefusal === true && result.httpStatus === 402
+    && result.code === 'AI_PROVIDER_QUOTA_EXCEEDED' && usage.source === 'unknown'
+    && usage.promptTokens === null && usage.completionTokens === null && usage.cacheHitTokens === null && usage.cacheMissTokens === null)
+}
+
+export async function hasAuthorRetry(tx: RuntimeTx, taskRootId: string, operationId: string,
+  failure: NonNullable<Awaited<ReturnType<typeof readProviderFailureReceipt>>>, before?: bigint) {
+  if (failure.rejection.httpStatus < 400 || failure.rejection.httpStatus > 599) return false
+  const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `model-author-retry:${failure.id}` } })
+  if (!event || event.taskRootId !== taskRootId || event.operationId !== operationId || event.type !== 'model.author_retried'
+    || (before !== undefined && event.sequence >= before)) return false
+  const parsed = z.object({ attemptId: z.literal(failure.id), resultHash: z.literal(failure.resultHash!),
+    failedRunId: z.literal(failure.runId), sourceRunId: z.string(), pauseId: z.string() }).strict().safeParse(event.payload)
+  if (!parsed.success) return false
+  const resume = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `resume:${parsed.data.pauseId}` } })
+  return resume?.type === 'run.resume.queued' && resume.taskRootId === taskRootId && resume.runId === event.runId
+    && resume.sequence > event.sequence && z.object({ sourceRunId: z.literal(parsed.data.sourceRunId),
+      pauseEventId: z.literal(parsed.data.pauseId), runId: z.literal(event.runId) }).safeParse(resume.payload).success
+}
+
 const unavailableResultHash = runtimeJson({ outcome: 'failed', result: { httpStatus: 503 } }).hash
 
-/** A confirmed HTTP failure explains a pause. It does not prove zero usage or permit another dispatch. */
-export async function hasProviderServiceUnavailableReceipt(
-  db: Pick<RuntimeTx, 'agentProviderAttempt' | 'agentExecutionOutbox'>,
-  taskRootId: string, operationId: string, beforeSequence?: bigint,
-) {
+type ProviderFailureDb = Pick<RuntimeTx, 'agentProviderAttempt' | 'agentExecutionOutbox'>
+
+/** Match the terminal HTTP receipt and its event for this exact main request. */
+export async function readProviderFailureReceipt(db: ProviderFailureDb, taskRootId: string, operationId: string,
+  beforeSequence?: bigint, expectedResultHash?: string) {
   const attempt = await db.agentProviderAttempt.findFirst({
-    where: { operationId, attemptKey: '1', status: 'failed', resultHash: unavailableResultHash,
+    where: { operationId, attemptKey: '1', status: 'failed', resultHash: expectedResultHash ?? { not: null },
       dispatchedAt: { not: null }, completedAt: { not: null },
       operation: { taskRootId, kind: 'provider', action: 'workspaceAgent', status: 'failed', parentOperationId: null } },
-    select: { id: true, runId: true, result: true },
+    select: { id: true, runId: true, result: true, resultHash: true, usageReceipt: true },
   })
-  if (!attempt || runtimeJson(attempt.result).hash !== unavailableResultHash) return false
+  if (!attempt?.resultHash || runtimeJson(attempt.result).hash !== attempt.resultHash) return null
+  const parsed = rejectedReceipt.safeParse(attempt.result)
+  if (!parsed.success) return null
+  const resultHash = attempt.resultHash
   const event = await db.agentExecutionOutbox.findFirst({
-    where: { eventKey: `result:${attempt.id}:${unavailableResultHash}`, taskRootId, operationId, runId: attempt.runId,
+    where: { eventKey: `result:${attempt.id}:${resultHash}`, taskRootId, operationId, runId: attempt.runId,
       type: 'provider.result.recorded', sequence: { lt: beforeSequence } },
     select: { payload: true },
   })
-  return Boolean(event && runtimeJson(event.payload).hash === runtimeJson({
-    attemptId: attempt.id, status: 'failed', resultHash: unavailableResultHash,
-  }).hash)
+  return event && runtimeJson(event.payload).hash === runtimeJson({
+    attemptId: attempt.id, status: 'failed', resultHash,
+  }).hash ? { ...attempt, rejection: parsed.data.result } : null
+}
+
+/** A confirmed HTTP failure explains a pause. It does not prove zero usage or permit another dispatch. */
+export async function hasProviderServiceUnavailableReceipt(db: ProviderFailureDb,
+  taskRootId: string, operationId: string, beforeSequence?: bigint) {
+  return Boolean(await readProviderFailureReceipt(db, taskRootId, operationId, beforeSequence, unavailableResultHash))
 }
 
 type RejectedRoute = NonNullable<Awaited<ReturnType<typeof readRejectedRoute>>>
@@ -155,7 +242,7 @@ export function readOriginalModelPrice(
 
 /** Explicit retry can adopt a corrected revision of the same model configuration.
  * The admitted rate and failed operation stay on their original receipts. */
-export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution) {
+export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution, confirmedRejection?: RejectedRoute) {
   const previous = state.configuration.model
   const tier = creditModelTierSchema.parse(previous.tier)
   const custom = tier === 'custom'
@@ -169,7 +256,7 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
   })
   if (!current) return null
   const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } })
-  const rejected = await readRejectedRoute(tx, state, operation)
+  const rejected = confirmedRejection ?? await readRejectedRoute(tx, state, operation)
   if (!rejected) return null
   const price = readOriginalModelPrice(previous, operation)
   if (!price) return null

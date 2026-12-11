@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { AgentQuestionDecision, PendingAgentQuestion } from '../../../../../shared/contracts/agent-events.js'
+import { interruptionNeedsStatusCheck } from '../../../../../shared/agent-interruption.js'
 import { AgentApiError, continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
 import { isRunActive, useAgentStore, type AgentRunPhase, type PendingApproval, type PendingQuestion } from '../agentStore'
 
@@ -86,6 +87,13 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
       connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken, result.observerIndependent)
     }, '刚才没有继续成功，请稍后再试。', error => {
       setContinuingRunId(null)
+      if (error instanceof AgentApiError && error.code) {
+        const code = error.code === 'AI_PROVIDER_SERVICE_UNAVAILABLE' ? 'provider_service_receipt_pending' : error.code
+        if (interruptionNeedsStatusCheck(code)) {
+          useAgentStore.getState().noteResumeableRun(target, { code, message: error.message, at: new Date().toISOString() })
+          return true
+        }
+      }
       if (onCreditExhausted && error instanceof AgentApiError && error.code === 'CREDITS_EXHAUSTED') {
         onCreditExhausted()
         return true

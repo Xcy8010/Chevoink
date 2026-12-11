@@ -230,10 +230,11 @@ export async function saveExecutionStateInTransaction(tx: RuntimeTx, token: RunL
  * created the replacement run. The confirmed rejection has no model delivery. */
 export function appendModelRetryFrameInTransaction(tx: RuntimeTx, resumed: { taskRootId: string; runId: string }, frame: Awaited<ReturnType<typeof readExecutionFrame>>) {
   return executionStateWrite(resumed, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-    snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } })(tx)
+    snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } }, true)(tx)
 }
 
-function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, input: { expectedRevision: number; expectedHash: string; snapshot: unknown }) {
+function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
+  input: { expectedRevision: number; expectedHash: string; snapshot: unknown }, explicitModelRetry = false) {
   const lease = { ...token }, snapshot = parseSnapshot(input.snapshot)
   const revision = input.expectedRevision, expectedHash = input.expectedHash
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= 2147483647 || !/^[a-f0-9]{64}$/.test(expectedHash)) runtimeError('RUNTIME_STATE_INVALID', '执行版本或摘要无效。')
@@ -278,7 +279,12 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
       if (!operation.inputSnapshot || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原操作输入回执损坏。')
       if (operation.kind === 'provider' && operation.status === 'cancelled' && after.phase === 'idle'
         && runtimeJsonHash({ ...before, phase: 'idle', pendingOperationId: null }) === snapshot.hash) {
-        await assertUnsentPersonalizationRequest(tx, lease.taskRootId, operation.id)
+        if (explicitModelRetry) {
+          const { canRetryUnsentModel } = await import('./runtime-model-failover.js')
+          if (!await canRetryUnsentModel(tx, current, operation)) {
+            return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原请求未派发的回执无法核对，暂不能重试。')
+          }
+        } else await assertUnsentPersonalizationRequest(tx, lease.taskRootId, operation.id)
       } else if (operation.kind === 'provider') {
         const attempt = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: operation.status, dispatchedAt: { not: null } }, orderBy: { createdAt: 'desc' } })
         if (!attempt?.result || !attempt.resultHash || runtimeJsonHash(attempt.result) !== attempt.resultHash) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原模型结果回执，不能跳过。')

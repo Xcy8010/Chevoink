@@ -114,6 +114,7 @@ import { GoalEditorDialog, type GoalEditBase } from './GoalEditorDialog'
 import { AgentQueueTray } from './AgentQueueTray'
 import type { ActivityChapters } from './AuthorActivityParts'
 import { AuthorRequestBubble } from './AuthorRequestBubble'
+import { useProcessingHint } from '../useProcessingHint'
 import { AuthorThinking } from './AuthorThinking'
 import { AgentProcessRegion } from './AgentProcessRegion'
 import { useMessageBlockExpansion } from './use-message-block-expansion'
@@ -750,18 +751,6 @@ export function AgentPanel({
     return () => document.removeEventListener('mousedown', close)
   }, [taskMenuOpen])
   const qualityMode: StoryCompilerMode = 'premium'
-  const modelPreference = useAgentModelPreference(novelId, sessionId, voiceScopeKey)
-  const windowConfiguration = modelPreference.windowConfiguration
-  const creativeFreedom = windowConfiguration.configuration.creativeFreedom
-  const setCreativeFreedom = (value: CreativeFreedom) => { void windowConfiguration.update({ creativeFreedom: value }).catch(() => {}) }
-  const { modelTier, customModelId, reasoningSelections, inheritMain, explicit: modelSelectionExplicit, setFallbackTier } = modelPreference
-  configurationHandler.current = event => {
-    modelPreference.applyConfiguration(event)
-  }
-  preferenceRefresh.current = () => {
-    void queryClient.invalidateQueries({ queryKey: ['agent', 'window-configuration'] })
-    void queryClient.invalidateQueries({ queryKey: ['agent', 'model-assignments'] })
-  }
   /** 用户气泡附件图片的大图预览 */
   const [attachmentPreview, setAttachmentPreview] = useState<{ url: string; name: string } | null>(null)
   const [admissionCreditBlock, setAdmissionCreditBlock] = useState<{scope: string; code: string} | null>(null)
@@ -872,7 +861,13 @@ export function AgentPanel({
       durableWorkStarted = true
     }
   }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
-  const showThinkingAfterRun = !liveInputWaiting && (showResumeThinking
+  const lastBlock = lastAssistantId ? blockInfoById.get(lastAssistantId) : undefined
+  // Keep the existing tool animation in charge until it hands off. Only an
+  // already visible, silent reply needs the same fallback as an opening wait.
+  const silentReply = useProcessingHint(displayedMessages, livePresentationRun, panelPhase, !working,
+    Boolean(lastBlock?.hasAuthorOutput && livePresentationRun && lastBlock.runIds?.includes(livePresentationRun)
+      && !Object.keys(presentedRevealTargets ?? {}).length && !presentation.motion.groupId && !presentation.motion.ticket))
+  const showThinkingAfterRun = !liveInputWaiting && (showResumeThinking || silentReply
     || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
   const toolMotion = showThinkingAfterRun || liveInputWaiting || stoppingCurrentRun || observingInterrupted
     ? { ...presentation.motion, suspended: true as const } : presentation.motion
@@ -892,6 +887,20 @@ export function AgentPanel({
     enabled: inviteDialogOpen || quotaDialogOpen,
   })
   const customModelsQuery = useQuery({ queryKey: ['credits', 'custom-models'], queryFn: fetchCustomModels, staleTime: 30_000 })
+  const modelPreference = useAgentModelPreference(novelId, sessionId, voiceScopeKey, {
+    builtIn: creditSummaryQuery.data?.models, custom: customModelsQuery.data?.models,
+  })
+  const windowConfiguration = modelPreference.windowConfiguration
+  const creativeFreedom = windowConfiguration.configuration.creativeFreedom
+  const setCreativeFreedom = (value: CreativeFreedom) => { void windowConfiguration.update({ creativeFreedom: value }).catch(() => {}) }
+  const { modelTier, customModelId, reasoningSelections, inheritMain, explicit: modelSelectionExplicit } = modelPreference
+  configurationHandler.current = event => {
+    modelPreference.applyConfiguration(event)
+  }
+  preferenceRefresh.current = () => {
+    void queryClient.invalidateQueries({ queryKey: ['agent', 'window-configuration'] })
+    void queryClient.invalidateQueries({ queryKey: ['agent', 'model-assignments'] })
+  }
   // 与技能区共享同一份缓存；skill2 未开通时接口直接报错，此处静默让「+」菜单不展示技能分组
   const skillsQuery = useQuery({
     queryKey: ['studio', novelId, 'skills'],
@@ -999,7 +1008,8 @@ export function AgentPanel({
     try {
       const snapshot = await actOnAgentGoal(sessionId, goal.id, {
         requestId: crypto.randomUUID(), expectedStateVersion: goal.stateVersion, action: 'resume',
-        model: buildGoalResumeModel(modelTier, customModelId, selectedReasoningEffort),
+        model: modelPreference.fallback && windowConfiguration.configuration.model
+          ? undefined : buildGoalResumeModel(modelTier, customModelId, selectedReasoningEffort),
       })
       if (viewSession.current !== sessionId || useAgentStore.getState().goal?.id !== goal.id) return
       setGoalSnapshot(snapshot, sessionId)
@@ -1013,7 +1023,7 @@ export function AgentPanel({
     } finally {
       if (viewSession.current === sessionId && useAgentStore.getState().goal?.id === goal.id) setGoalBusy(false)
     }
-  }, [customModelId, goal, goalBusy, modelTier, selectedReasoningEffort, sessionId, setGoalSnapshot])
+  }, [customModelId, goal, goalBusy, modelPreference.fallback, modelTier, selectedReasoningEffort, sessionId, setGoalSnapshot, windowConfiguration.configuration.model])
 
   const handleGoalSubmit = useCallback(async (objective: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string) => {
     if (goal && goal.status !== 'cancelled' && goal.status !== 'completed') {
@@ -1038,7 +1048,7 @@ export function AgentPanel({
             modelTier: modelTier === 'basic' ? undefined : modelTier,
             customModelId: modelTier === 'custom' ? customModelId ?? undefined : undefined,
             reasoningEffort: selectedReasoningEffort,
-            ...(modelSelectionExplicit ? { modelSelectionExplicit: true as const } : {}),
+            ...(modelPreference.sendModelExplicit ? { modelSelectionExplicit: true as const } : {}),
           } : {}),
           pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
           pinnedSubagentId,
@@ -1052,7 +1062,7 @@ export function AgentPanel({
       setGoalMode(false)
       if (!sessionId) {
         // Creation already succeeded; a preference save failure must not replay it.
-        try { await windowConfiguration.promote(snapshot.sessionId) }
+        try { await windowConfiguration.promote(snapshot.sessionId, modelPreference.fallback) }
         catch (error) { setActionError(error instanceof Error ? error.message : '窗口配置保存失败。') }
         onGoalSessionCreated?.(snapshot.sessionId, objective)
       }
@@ -1064,7 +1074,7 @@ export function AgentPanel({
     } finally {
       setGoalBusy(false)
     }
-  }, [customModelId, goal, inheritMain, modelSelectionExplicit, modelTier, novelId, onGoalSessionCreated, openGoalEditor, selectedReasoningEffort, sessionId, setGoalMode, setGoalSnapshot, windowConfiguration])
+  }, [customModelId, goal, inheritMain, modelPreference.sendModelExplicit, modelPreference.fallback, modelTier, novelId, onGoalSessionCreated, openGoalEditor, selectedReasoningEffort, sessionId, setGoalMode, setGoalSnapshot, windowConfiguration])
 
   const handleGoalSave = useCallback(async (objective: string, base?: GoalEditBase) => {
     if (!goal || !sessionId || !base || base.id !== goal.id || base.sessionId !== sessionId) return
@@ -1141,29 +1151,18 @@ export function AgentPanel({
   }, [goal, handleGoalAction, handleGoalOpen, handleGoalResume, setGoalMode])
 
   useEffect(() => {
-    const options = creditSummaryQuery.data?.models
-    if (!inheritMain && !modelSelectionExplicit && modelTier !== 'custom' && options && !creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier) && !options.some(item => item.tier === modelTier && item.available)) {
-      const available = options.filter(item => item.available)
-      setFallbackTier(available.find(item => item.selectedByDefault)?.tier ?? available.find(item => item.tier === 'speed')?.tier ?? available[0]?.tier ?? 'speed')
-    }
-  }, [creditSummaryQuery.data?.models, creditSummaryQuery.data?.archivedModelTiers, inheritMain, modelSelectionExplicit, modelTier, setFallbackTier])
-
-  useEffect(() => {
-    if (modelTier !== 'custom') return
-    const selected = customModelsQuery.data?.models.find((model) => model.id === customModelId && model.enabled)
-    if (!inheritMain && !modelSelectionExplicit && customModelsQuery.data && !selected) setFallbackTier('speed')
-  }, [customModelId, customModelsQuery.data, inheritMain, modelSelectionExplicit, modelTier, setFallbackTier])
-
-  useEffect(() => {
     if (errorCode === 'credits_exhausted' || errorCode === 'credits_globally_paused' || errorCode === 'credits_account_suspended') {
       void refetchCredits()
     }
   }, [errorCode, refetchCredits])
 
   useEffect(() => {
-    if (previousActiveRef.current && !active) void refetchCredits()
+    if (previousActiveRef.current && !active) {
+      void refetchCredits()
+      void queryClient.invalidateQueries({ queryKey: ['agent', 'model-assignments'] })
+    }
     previousActiveRef.current = active
-  }, [active, refetchCredits])
+  }, [active, queryClient, refetchCredits])
 
   const copyInviteLink = useCallback(async () => {
     const url = referralQuery.data?.inviteUrl
@@ -1345,12 +1344,12 @@ export function AgentPanel({
       let ensuredSessionId = sessionId
       try {
         if (cardCommand) queueRetry.current = { signature: retryKey, id: clientRequestId }
-        if (!cardCommand && !targetRunId && !inheritMain && creditSummaryQuery.data?.archivedModelTiers?.includes(modelTier)) throw new Error('原模型已归档，请明确重新选择后发送；输入草稿已保留。')
+        if (!cardCommand && !targetRunId && modelPreference.unavailable) throw new Error('暂无可用模型，请先选择已配置的模型。')
         await windowConfiguration.ready()
         if (!ensuredSessionId) {
           ensuredSessionId = await ensureSession()
           useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId })
-          await windowConfiguration.promote(ensuredSessionId)
+          await windowConfiguration.promote(ensuredSessionId, modelPreference.fallback)
           if (viewScope.current === voiceScopeKey || viewSession.current === ensuredSessionId) lazySessionRef.current = ensuredSessionId
         }
         const resolvedSessionId = ensuredSessionId
@@ -1376,7 +1375,7 @@ export function AgentPanel({
               modelTier,
               customModelId: modelTier === 'custom' ? customModelId ?? undefined : undefined,
               reasoningEffort: selectedReasoningEffort,
-              ...(modelSelectionExplicit ? { modelSelectionExplicit: true as const } : {}),
+              ...(modelPreference.sendModelExplicit ? { modelSelectionExplicit: true as const } : {}),
             } : {}),
             // 作者在「+」菜单里点选的技能：本轮绕过评分门槛必定装载
             pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
@@ -1484,7 +1483,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelSelectionExplicit, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, creditSummaryQuery.data?.archivedModelTiers],
+    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference.sendModelExplicit, modelPreference.unavailable, modelPreference.fallback],
   )
 
 
@@ -1492,7 +1491,7 @@ export function AgentPanel({
     && ((Boolean(runId) && (panelPhase === 'paused' || panelPhase === 'failed')) || (!runId && Boolean(resumeableRunId)))
   const modelCatalog = modelTier === 'custom' ? customModelsQuery : creditSummaryQuery
   const modelReadError = modelPreference.loadError ?? (!modelCatalog.data && modelCatalog.error instanceof Error ? modelCatalog.error.message : null)
-  const modelLabelPending = !modelReadError && (sessionResolving || modelPreference.loading || (!modelCatalog.data && modelCatalog.isPending))
+  const modelLabelPending = !modelReadError && (sessionResolving || modelPreference.loading || modelPreference.catalogPending || (!modelCatalog.data && modelCatalog.isPending))
   const abnormalStop = panelPhase === 'failed' || Boolean(canContinue && errorCode)
   const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : handleContinue : undefined
   const retryRunId = runId ?? resumeableRunId
@@ -2316,22 +2315,16 @@ export function AgentPanel({
           running={active}
           nextPrompt={nextPrompt?.text}
           onContinue={abnormalStop ? undefined : retryRun}
-          disabled={composerScopePending || modelPreference.loading || Boolean(modelPreference.loadError)}
+          disabled={composerScopePending || modelLabelPending || Boolean(modelPreference.loadError)}
           draftReadOnly={composerScopePending || (modelPreference.loading && (!voiceScopeKey || sessionResolving))}
           modelLoading={modelLabelPending}
-          modelLabelOverride={modelReadError ? '读取失败' : modelCatalog.data && !selectedModelCapability ? '当前模型' : undefined}
+          modelLabelOverride={modelReadError ? '读取失败' : modelPreference.unavailable ? '暂无可用模型' : undefined}
           onSend={handleSend}
           creativeFreedom={creativeFreedom}
           onCreativeFreedomChange={setCreativeFreedom}
           qualityMode={qualityMode}
           modelTier={modelTier}
-          modelOptions={creditSummaryQuery.data?.models ?? [
-            { tier: 'lite', label: '轻量', multiplier: 0, available: false, selectedByDefault: false, reasoningEfforts: ['low', 'high', 'max'], defaultReasoningEffort: 'high', visionEnabled: false },
-            { tier: 'speed', label: '极速', multiplier: 1, available: true, selectedByDefault: true, reasoningEfforts: ['low', 'high', 'max'], defaultReasoningEffort: 'high', visionEnabled: false },
-            { tier: 'standard', label: '标准', multiplier: 1.1, available: false, selectedByDefault: false, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false },
-            { tier: 'performance', label: '性能', multiplier: 1.8, available: false, selectedByDefault: false, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false },
-            { tier: 'ultimate', label: '极致', multiplier: 4.8, available: false, selectedByDefault: false, reasoningEfforts: ['high'], defaultReasoningEffort: 'high', visionEnabled: false },
-          ]}
+          modelOptions={creditSummaryQuery.data?.models ?? []}
           onModelTierChange={tier => chooseContinueModel(modelPreference.selectModelTier(tier))}
           customModels={customModelsQuery.data?.models ?? []}
           customModelId={customModelId}

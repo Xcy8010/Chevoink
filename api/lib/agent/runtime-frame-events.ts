@@ -110,7 +110,17 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
   }
   if (previous.state.phase === 'awaiting_operation' && frame.state.phase === 'idle') {
     const [appended, ...followup] = frame.state.messages.slice(previous.state.messages.length)
-    if (!appended) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行归约事件不符合消息追加合同。')
+    if (!appended) {
+      // A rejected or never-sent request produced no assistant message. Only
+      // its verified cursor reset can be presented as model progress.
+      if (previous.state.pendingOperationId && previous.snapshotHash === frame.previousHash
+        && runtimeJson({ ...previous.state, phase: 'idle', pendingOperationId: null }).hash === frame.snapshotHash
+        && await (await import('./runtime-model-failover.js')).isRecordedModelRetry(tx, source.taskRootId,
+          previous.state.pendingOperationId, source.sequence)) {
+        return [{ type: 'execution.progress', revision: frame.revision, stage: 'model' }]
+      }
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '执行归约事件不符合消息追加合同。')
+    }
     if (appended.role === 'user') {
       const operation = await tx.agentOperation.findFirst({ where: { id: previous.state.pendingOperationId!, taskRootId: source.taskRootId },
         include: { effectReceipt: true } })

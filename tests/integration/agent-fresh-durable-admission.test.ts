@@ -738,7 +738,41 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     }
   }), 30_000)
 
-  it.each(['fresh', 'resumed'] as const)('finishes a %s cloud task when the supplier encodes tool names as a JSON string', scenario => fixture(async f => {
+  it.each([[503, '继续'], [402, '请另外解释标题'], [400, '换一个思路']] as const)(
+    'processes a fresh prompt after HTTP %s without retrying the stopped run (%s)', (status, prompt) => fixture(async f => {
+      await ready(f)
+      vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+      const window = credits.getCreditWindow()
+      await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+        periodStartedAt: window.startedAt, periodEndsAt: window.endsAt, membershipPlan: 'pro69',
+        subscriptionStartedAt: new Date(Date.now() - 3600_000), subscriptionEndsAt: new Date(Date.now() + 3600_000) } })
+      const start = (prompt: string) => startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt },
+        { humanOrigin: 'http', clientPlacementProtocol: 1 })
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce(Response.json({ error: status === 402 ? { code: 'insufficient_quota' } : { message: 'synthetic' } },
+          { status, headers: { 'Retry-After': '60' } }))
+        .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"新请求已处理。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n'))
+      vi.stubGlobal('fetch', fetcher)
+      const first = await start('原请求')
+      await realBootstrap.dispatchFreshDurableRun(f.userId, first.runId)
+      const old = await prisma.agentRun.findUniqueOrThrow({ where: { id: first.runId } })
+      expect(['paused', 'failed']).toContain(old.status)
+      const failed = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: old.id, status: 'failed' } })
+      const fresh = await start(prompt)
+      expect(fresh.runId).not.toBe(old.id)
+      await realBootstrap.dispatchFreshDurableRun(f.userId, fresh.runId)
+      const result = await prisma.agentRun.findUniqueOrThrow({ where: { id: fresh.runId } })
+      expect(result.taskRootId).not.toBe(old.taskRootId)
+      expect(result.status).toBe('completed')
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(String(fetcher.mock.calls[1][1].body)).messages.at(-1).content).toContain(prompt)
+      expect(await prisma.agentProviderAttempt.findUnique({ where: { id: failed.id } })).toEqual(failed)
+      const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 10 })
+      expect(history.interruption).toBeFalsy()
+      expect(history.messages.flatMap(message => message.parts)).toContainEqual(expect.objectContaining({ type: 'text', text: '新请求已处理。' }))
+    }), 30000)
+
+  it.each(['fresh', 'resumed', 'automatic', 'manual'] as const)('finishes a %s cloud task when the supplier encodes tool names as a JSON string', scenario => fixture(async f => {
     await ready(f)
     vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
     const window = credits.getCreditWindow()
@@ -756,7 +790,11 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 35, completion_tokens: 10 } }) + '\n\ndata: [DONE]\n\n'))
-      .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"你好。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n'))
+    if (scenario === 'automatic' || scenario === 'manual') fetcher.mockResolvedValueOnce(Response.json({
+      error: { message: 'synthetic outage after tool completion' },
+      ...(scenario === 'automatic' ? { usage: { prompt_tokens: 0, completion_tokens: 0 } } : {}),
+    }, { status: 503, headers: scenario === 'manual' ? { 'Retry-After': '50' } : {} }))
+    fetcher.mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"你好。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n'))
     vi.stubGlobal('fetch', fetcher)
     if (scenario === 'resumed') {
       vi.spyOn(executor, 'runReviewedDurableExecution').mockImplementationOnce(async (lease, signal) => {
@@ -781,6 +819,12 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       terminalRunId = resumed.run.id
       await runService.executePersistedLoopRun(f.userId, terminalRunId)
     }
+    if (scenario === 'manual') {
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+      const resumed = await resumeDurableTask({ userId: f.userId, runId, pauseEventId: pause.id, refreshRejectedModel: true })
+      terminalRunId = resumed.run.id
+      await runService.executePersistedLoopRun(f.userId, terminalRunId)
+    }
     const operations = await prisma.agentOperation.findMany({ where: { taskRootId: run.taskRoot!.id, kind: 'tool' },
       select: { action: true, status: true } })
     expect(operations).toEqual(expect.arrayContaining([
@@ -788,9 +832,15 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       { action: 'chapter_read', status: 'succeeded' },
     ]))
     expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: terminalRunId } })).toMatchObject({ status: 'completed' })
-    expect(await prisma.agentProviderAttempt.count({ where: { runId } })).toBe(scenario === 'resumed' ? 1 : 2)
-    expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: run.taskRoot!.id } } })).toBe(2)
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    const count = scenario === 'automatic' || scenario === 'manual' ? 3 : 2
+    expect(operations.filter(op => op.action === 'chapter_read')).toHaveLength(1)
+    expect(operations.filter(op => op.action === 'execution_context_read')).toHaveLength(1)
+    const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 10 })
+    expect(history.interruption).toBeFalsy()
+    expect(history.messages.flatMap(message => message.parts).filter(part => part.type === 'text' && part.text === '你好。')).toHaveLength(1)
+    expect(await prisma.agentProviderAttempt.count({ where: { runId } })).toBe(scenario === 'resumed' ? 1 : scenario === 'manual' ? 2 : count)
+    expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: run.taskRoot!.id } } })).toBe(count)
+    expect(fetcher).toHaveBeenCalledTimes(count)
   }), 30_000)
 
   it('keeps a Pro cloud task and its exact unsent local model attempt until the original connector is available', () => fixture(async f => {

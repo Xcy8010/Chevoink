@@ -1,6 +1,6 @@
 import type { PlanId } from '../../shared/membership.js'
 import { modelPlanFlags } from '../../shared/model-plan-scope.js'
-import { assertModelPlanAccess, readCurrentModelPlan } from './model-plan.js'
+import { assertModelPlanAccess, readCurrentModelPlan, readCurrentPlan } from './model-plan.js'
 import { membershipSpendable } from './membership-reservations.js'
 import { AGENT_CONTEXT_WINDOW_TOKENS } from '../../shared/agent-context-window.js'
 import { modelPublicCopy } from '../../shared/model-public-copy.js'
@@ -239,13 +239,15 @@ export async function updateCreditPhoneEligibility(tx: Prisma.TransactionClient,
   }
 }
 
-async function listPublicModelOptions(tester: boolean, now: number, plan: PlanId = 'free'): Promise<CreditModelOption[]> {
+async function listPublicModelOptions(tester: boolean, now: number, plan: PlanId = 'free', includePricing = true): Promise<CreditModelOption[]> {
   const configs = await prisma.aiModelConfig.findMany({
     where: { ownerUserId: null, tier: { not: null } },
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     select: { archivedAt: true, tier: true, provider: true, displayName: true, modelName: true, baseUrl: true, apiKeyCiphertext: true, multiplierBps: true, enabled: true, selectable: true, isDefault: true, metadata: true },
   })
-  const activePrices = await getActiveTokenPrices(configs.flatMap(item => isBuiltInModelTier(item.tier) ? [item.tier] : []))
+  const activePrices: Awaited<ReturnType<typeof getActiveTokenPrices>> = includePricing
+    ? await getActiveTokenPrices(configs.flatMap(item => isBuiltInModelTier(item.tier) ? [item.tier] : []))
+    : new Map()
   if (configs.length === 0) return MODEL_FALLBACKS.map(item => {
     const price = item.multiplier === 0 ? undefined : activePrices.get(item.tier)
     return { ...item, pricing: price ? presentLedgerPrice({ pricingVersion: price.version, rateCardId: price.rateCardId, rates: price.rates, v1CeilingBps: price.v1CeilingBps }).pricing : null }
@@ -268,6 +270,15 @@ async function listPublicModelOptions(tester: boolean, now: number, plan: PlanId
       ...capabilities,
     }]
   })
+}
+
+export async function getDefaultAgentModelTier(userId: string): Promise<Exclude<CreditModelTier, 'basic' | 'custom'>> {
+  const now = new Date()
+  const [tester, plan] = await Promise.all([isEffectiveTester(prisma, userId), readCurrentPlan(userId, now)])
+  const models = (await listPublicModelOptions(tester, now.getTime(), plan, false)).filter(model => model.available)
+  const selected = models.find(model => model.selectedByDefault) ?? models[0]
+  if (!selected || selected.tier === 'basic') throw new DataAccessError(409, 'MODEL_SELECTION_REQUIRED', '暂无可用的内置模型，请选择已配置的自定义模型。')
+  return selected.tier
 }
 
 function milliToCredits(value: number): number {

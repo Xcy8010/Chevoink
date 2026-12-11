@@ -8,6 +8,10 @@ export const PROVIDER_AUTH_ERROR_MESSAGE = '供应商模型认证失败，请联
 
 export const PROVIDER_SERVICE_UNAVAILABLE_MESSAGE = '模型供应商服务出现故障或临时维护，请稍后重试'
 
+export const PROVIDER_QUOTA_USAGE_PENDING_MESSAGE = '供应商因额度不足拒绝了上一次请求。原请求的用量仍待核对，暂时无法重试。'
+
+export const MODEL_RETRY_BLOCKED_MESSAGE = '原模型请求的回执尚不足以重试，已保存的进度仍在。'
+
 export const PROVIDER_ROUTES_EXHAUSTED_MESSAGE = '模型供应商过于繁忙，请稍后重试'
 
 const TASK_EXECUTION_PAUSED_MESSAGE = '任务已暂停，已保存的进度仍在。'
@@ -15,6 +19,11 @@ const MODEL_STALLED_MESSAGE = '模型连续多轮未生成新内容，本次任�
 const SERVER_RESTART_MESSAGE = '服务重启中断了本次任务，已保存的进度仍在。'
 
 export type AgentInterruption = { code: string; message: string; at: string }
+
+export function interruptionNeedsStatusCheck(code: string | null) {
+  return ['model_receipt_pending', 'ai_provider_quota_usage_pending', 'provider_service_receipt_pending',
+    'model_retry_blocked', 'credits_settlement_pending'].includes(code?.toLowerCase() ?? '')
+}
 
 export function pauseExplanation(reason?: string) {
   switch (reason) {
@@ -44,6 +53,7 @@ export function interruptionMessage(code: string | null, message: string) {
     case 'provider_auth_error':
     case 'ai_provider_auth_error': return PROVIDER_AUTH_ERROR_MESSAGE
     case 'provider_service_unavailable':
+    case 'provider_service_receipt_pending':
     case 'ai_provider_service_unavailable': return PROVIDER_SERVICE_UNAVAILABLE_MESSAGE
   }
   // Existing sessions and cached clients may still supply the previous text.
@@ -52,6 +62,6 @@ export function interruptionMessage(code: string | null, message: string) {
     case '模型连续几次没有写出新内容，任务停在了上一步。': return MODEL_STALLED_MESSAGE
     case '服务更新导致任务中断。点击输入框启动按钮可继续原任务。':
     case '服务器重启了，这次任务停在了上一步。已经保存的内容还在。': return SERVER_RESTART_MESSAGE
-    default: return message
+    default: return message.includes('任务停在了上一步') ? TASK_EXECUTION_PAUSED_MESSAGE : message
   }
 }

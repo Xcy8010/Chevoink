@@ -30,6 +30,8 @@ import { executeDurableToolStep } from './runtime-tool-step.js'
 import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQuestionReceipt } from './runtime-question.js'
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
+import { ModelRouteRejected } from '../model-route-pool.js'
+import { planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
 import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
 import { hasIndependentObservation, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
@@ -408,6 +410,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       const stale = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: 'cancelled', dispatchedAt: null,
         result: { path: ['result', 'code'], equals: STALE_PERSONALIZATION_REQUEST } }, select: { id: true } })
       if (stale) {
+        // Replacing this unsent operation would lose the automatic retry's
+        // dispatch fence. Keep its verified cursor for explicit author retry.
+        if (await readModelRecoverySource(tx, lease, operation.operationKey)) {
+          return { rejectedProvider: state.frame, httpStatus: 503 }
+        }
         const { frame } = state
         const refreshed = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
           snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } })
@@ -624,6 +631,12 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: 'workspaceAgent', modelTier: tier.data, multiplierBps: price.multiplierBps, turn: frame.state.turn + 1 },
   }).then(result => ({ kind: 'model' as const, result }), async error => {
     signal.throwIfAborted()
+    if (error instanceof DataAccessError && ['MODEL_AUTO_RETRY_EXPIRED', 'MODEL_RECEIPT_PENDING'].includes(error.code)) {
+      const currentFrame = await withRunLease(lease, async tx => (await readExecutionStateInTransaction(tx, lease.taskRootId)).frame)
+      return error.code === 'MODEL_AUTO_RETRY_EXPIRED' ? rejectedModelPause(currentFrame, 503)
+        : { kind: 'needs_attention' as const, frame: currentFrame, pauseReason: 'model_receipt_pending' as const,
+          reason: pauseExplanation('model_receipt_pending')! }
+    }
     if (error instanceof DataAccessError && ['AI_PROVIDER_ERROR', 'AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_AUTH_ERROR'].includes(error.code)) {
       const nextRoute = await withRunLease(lease, async tx => {
         const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
@@ -631,12 +644,21 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         if (op?.operationKey === operationKey) {
           const alternative = await advanceRejectedModelRoute(tx, lease, state, op)
           if (alternative) return alternative
+          if (error instanceof ModelRouteRejected) {
+            const plan = await planModelRecovery(tx, lease, state, op, error.retryAfterMs)
+            if (plan) return plan
+          }
           if (!lease.parent && await hasProviderServiceUnavailableReceipt(tx, state.root.id, op.id)) {
             return { exhaustedRoutes: state.frame, httpStatus: 503 }
           }
         }
         return error.code === 'AI_PROVIDER_AUTH_ERROR' ? { exhaustedRoutes: state.frame, httpStatus: 401 } : null
       })
+      if (nextRoute && 'recovery' in nextRoute && nextRoute.recovery) {
+        const recovered = await recoverTransientModel(lease, signal, nextRoute.recovery)
+        if (recovered) return { kind: 'context' as const, frame: recovered }
+        return rejectedModelPause(nextRoute.recovery.exhaustedRoutes, nextRoute.recovery.httpStatus)
+      }
       if (nextRoute && 'refreshed' in nextRoute) return { kind: 'context' as const, frame: nextRoute.refreshed }
       if (nextRoute && 'exhaustedRoutes' in nextRoute) return rejectedModelPause(nextRoute.exhaustedRoutes!, nextRoute.httpStatus)
     }

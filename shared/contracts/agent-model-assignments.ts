@@ -48,6 +48,7 @@ export const patchModelAssignmentsSchema = z.object({ scope: z.enum(['global', '
 export type PatchModelAssignments = z.infer<typeof patchModelAssignmentsSchema>
 export type ModelAssignmentsPayload = {
   version: 1
+  recentModel?: AgentModelSelection | null
   global: { revision: number; assignments: ModelAssignments }
   novel: { revision: number; assignments: ModelAssignments } | null
   effective: Partial<Record<ModelAssignmentTask, { selection: AgentModelSelection; source: 'global' | 'novel' }>>

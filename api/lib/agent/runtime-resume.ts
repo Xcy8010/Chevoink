@@ -9,8 +9,9 @@ import { readTaskBudgetInTransaction, taskTurnLimit } from './runtime-budget.js'
 import { durablePauseSchema } from './runtime-common.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
-import { confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readRejectedRoute } from './runtime-model-failover.js'
-import { PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
+import { canRetryUnsentModel, confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readProviderFailureReceipt, readRejectedRoute } from './runtime-model-failover.js'
+import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
+import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import { isRetryTurnDeleted } from './task-lineage.js'
 
@@ -134,15 +135,35 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   if (await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })) runtimeError('RUNTIME_STATE_CONFLICT', '暂停的所有权撤销尚未完整，不能恢复。')
   const explicitRetry = captured.refreshRejectedModel && !activationGoal && !goalContinuation && !questionRequestId
   const pending = state.frame.state.pendingOperationId
-  const unavailable = explicitRetry && pending && state.frame.state.phase === 'awaiting_operation'
-    && await hasProviderServiceUnavailableReceipt(tx, root.id, pending)
-  const retry = explicitRetry && !unavailable ? await readCorrectedModelForRetry(tx, state) : null
+  const pendingOperation = explicitRetry && pending && state.frame.state.phase === 'awaiting_operation'
+    ? await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } }) : null
+  const operation = pendingOperation?.kind === 'provider' && pendingOperation.action === 'workspaceAgent'
+    && pendingOperation.parentOperationId === null ? pendingOperation : null
+  if (operation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
+    return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
+  }
+  const quota = operation?.status === 'failed' ? await readRejectedRoute(tx, state, operation, 'quota_retry') : null
+  const ordinary = operation?.status === 'failed' ? await readRejectedRoute(tx, state, operation) : null
+  const quotaReady = quota && isExplicitlyZeroProviderUsage(quota.attempt.usageReceipt)
+  const authorRetry = operation?.status === 'failed' && !ordinary && !quotaReady && budget.policy.version === 3
+    && await readProviderFailureReceipt(tx, root.id, operation.id, pause.sequence)
+    && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
+    && !await tx.agentChildExecutionGrant.findFirst({ where: { childRun: { taskRootId: root.id } } })
+    ? await readRejectedRoute(tx, state, operation, 'author_retry') : null
+  if (quota && !quotaReady && !authorRetry) {
+    return runtimeError('AI_PROVIDER_QUOTA_USAGE_PENDING', PROVIDER_QUOTA_USAGE_PENDING_MESSAGE)
+  }
+  const unavailable = operation?.status === 'failed' && !quota && await hasProviderServiceUnavailableReceipt(tx, root.id, operation.id)
+  const rejected = authorRetry ?? quota ?? ordinary
+  const unsent = operation?.status === 'cancelled' && await canRetryUnsentModel(tx, state, operation)
+  if ((operation?.status === 'failed' && !rejected) || (operation?.status === 'cancelled' && !unsent)) {
+    if (unavailable) return runtimeError('AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
+    return runtimeError('MODEL_RETRY_BLOCKED', MODEL_RETRY_BLOCKED_MESSAGE)
+  }
+  const retry = rejected && !unavailable ? await readCorrectedModelForRetry(tx, state, rejected) : null
   let configuration = retry?.configuration ?? state.configuration
   let reopen = retry?.rejected
-  if (pending && unavailable) {
-    const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } })
-    const rejected = await readRejectedRoute(tx, state, operation)
-    if (!rejected) return runtimeError('AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
+  if (operation && (rejected || unsent)) {
     const model = configuration.model
     const price = readOriginalModelPrice(model, operation)
     if (!price) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型请求的计费回执不完整，请核对后重试。')
@@ -153,8 +174,8 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
       }
     }
     if (!model.tokenPrice) configuration = { ...configuration, model: { ...model, tokenPrice: price } }
-    // Lite resumes through its existing confirmed-rejection route sweep.
-    if (model.tier !== 'lite') reopen = rejected
+    // Lite keeps its verified route sweep for non-quota HTTP failures.
+    if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
   const model = configuration.model
   const now = await databaseNow(tx)
@@ -171,8 +192,13 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     reasoningEffort: model.reasoningEffort, createdAt: now } })
   let frame = state.frame
   let configurationHash = state.head.configurationHash
-  if (reopen) {
-    await confirmRejectedModelRoute(tx, root.id, reopen)
+  if (authorRetry) {
+    const { attempt } = authorRetry
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      operationId: attempt.operationId, eventKey: `model-author-retry:${attempt.id}`, type: 'model.author_retried',
+      payload: { attemptId: attempt.id, resultHash: attempt.resultHash, failedRunId: attempt.runId, sourceRunId: run.id, pauseId: pause.id } } })
+  } else if (reopen) await confirmRejectedModelRoute(tx, root.id, reopen)
+  if (reopen || unsent) {
     frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame)
   }
   if (configuration !== state.configuration) {

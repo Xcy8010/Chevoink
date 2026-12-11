@@ -11,7 +11,7 @@ import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { attachRunToDurableTask,initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
 import { revokeRunLease,withRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
-import { commitOperationEffect,markProviderDispatched,prepareOperation,prepareProviderAttempt,recordProviderResult } from '../../api/lib/agent/runtime-operations.js'
+import { commitOperationEffect,markProviderDispatched,markProviderNotDispatched,prepareOperation,prepareProviderAttempt,recordProviderResult } from '../../api/lib/agent/runtime-operations.js'
 import { reduceExecutionReceipt } from '../../api/lib/agent/runtime-reducer.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { initializeExecutionState,loadExecutionState,saveExecutionState } from '../../api/lib/agent/runtime-state.js'
@@ -24,8 +24,31 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('explicit durable resume admission', () => {
+  it('returns to model dispatch instead of replaying an attempt that ran out of credits before dispatch', () => fixture(async f => {
+    const lease = await claim(f)
+    const initial = await initializeExecutionState(lease, { configuration: {
+      version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high',
+        routeRevision: 'a'.repeat(64), tokenPrice: { version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 } },
+      tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [],
+    }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+      messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] } })
+    const operation = await prepareOperation(lease, { key: 'exec:0', kind: 'provider', action: 'workspaceAgent', input: {} })
+    const frame = await saveExecutionState(lease, { expectedRevision: initial.frame.revision, expectedHash: initial.frame.snapshotHash,
+      snapshot: { ...initial.frame.state, turn: 1, nextOperationSequence: 1, phase: 'awaiting_operation', pendingOperationId: operation.id } })
+    const attempt = await prepareProviderAttempt(lease, { operationId: operation.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
+    await markProviderNotDispatched({ userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash, code: 'CREDITS_EXHAUSTED' })
+    await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'needs_input')
+    const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+    const resumed = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true })
+    expect(resumed.taskRootId).toBe(f.rootId)
+    expect((await loadExecutionState(f.userId, resumed.run.id)).frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, nextOperationSequence: 1 })
+    expect(await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: attempt.id } })).toMatchObject({ status: 'cancelled', dispatchedAt: null })
+  }))
+
   it.each([
     { status: 401, laterRequest: false },
+    { status: 402, laterRequest: false },
     { status: 429, laterRequest: false },
     { status: 429, laterRequest: true },
     { status: 503, laterRequest: false },
@@ -46,12 +69,21 @@ describe.runIf(available)('explicit durable resume admission', () => {
       const attempt = await prepareProviderAttempt(lease, { operationId: operation.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
       await markProviderDispatched(lease, attempt.id)
       const recordFailure = () => recordProviderResult({ userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash,
-        outcome: 'failed', result: { httpStatus: status } })
+        outcome: 'failed', result: { httpStatus: status, ...(status === 402 ? { code: 'AI_PROVIDER_QUOTA_EXCEEDED' } : {}) } })
       if (!lateReceipt) await recordFailure()
       const pending = laterRequest ? await prepareOperation(lease, { key: 'exec:1', kind: 'provider', action: 'workspaceAgent', input: {} }) : null
       const pausedFrame = pending ? await saveExecutionState(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
         snapshot: { ...frame.state, turn: 2, nextOperationSequence: 2, pendingOperationId: pending.id } }) : frame
       await pauseDurableTaskForAttention(lease, { expectedRevision: pausedFrame.revision, expectedHash: pausedFrame.snapshotHash }, 'needs_input')
+      if (status === 402) {
+        // Old releases could record an invalid provider usage response with no usage row at all.
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+        expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: attempt.id } })).toBeNull()
+        await expect(resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true }))
+          .rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_USAGE_PENDING' })
+        expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+        return
+      }
       if (lateReceipt) await recordFailure()
       registerActiveRun(f.runId, { userId: f.userId, sessionId: f.sessionId, controller: new AbortController() })
       try {
@@ -60,7 +92,7 @@ describe.runIf(available)('explicit durable resume admission', () => {
         const expected = {
           401: { code: 'AI_PROVIDER_AUTH_ERROR', message: '供应商模型认证失败，请联系管理员或稍后重试。' },
           429: { code: 'AI_PROVIDER_RATE_LIMIT', message: '模型供应商过于繁忙，请稍后重试' },
-          503: { code: 'provider_service_unavailable', message: '模型供应商服务出现故障或临时维护，请稍后重试' },
+          503: { code: 'provider_service_receipt_pending', message: '模型供应商服务出现故障或临时维护，请稍后重试' },
         }[status]
         expect(history).toMatchObject({ activeRunId: null, resumeRunId: f.runId,
           interruption: laterRequest || lateReceipt ? { code: 'needs_input' } : expected })

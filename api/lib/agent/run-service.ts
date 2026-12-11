@@ -67,7 +67,7 @@ import { recoverRunElapsedMs } from './checkpoint.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { assertAdmittedModelVersion, assertQueuedModelVersion, assertRunModelNotArchived, freshSystemModelTier } from '../model-lifecycle.js'
 import { readBoundModelPrice, tokenPriceSchema } from '../billing/token-price.js'
-import { assertCreditAccess, getModelTierRuntime } from '../credits.js'
+import { assertCreditAccess, getDefaultAgentModelTier, getModelTierRuntime } from '../credits.js'
 import { getRunEventBus, loadPersistedEvents, prepareRunEventResume, loadServerRunNotices, publicRunEvent } from './events.js'
 import {
   countActiveRunsByUser,
@@ -96,7 +96,7 @@ import { admitGoalRun, bindGoalRun, type GoalRunAdmission } from './goal-run-adm
 import { assertGoalFence, readGoalExecution } from './goal-fence.js'
 import { readHumanAdmission, withHumanAdmission } from './goal-activation-authority.js'
 import { addNextPromptInstruction, allowsModelNextPrompt, allowsNextPrompt } from './next-prompt.js'
-import { freezeModelAssignments, resolveAssignedModel } from './model-assignments.js'
+import { freezeModelAssignments, readRecentComposerModel, resolveAssignedModel, resolveComposerModelChoice } from './model-assignments.js'
 import { getWindowConfiguration } from './window-configuration.js'
 import { frozenModelAssignmentsSchema, agentModelSelectionSchema } from '../../../shared/contracts/agent-model-assignments.js'
 import { buildTaskSpec } from './task-spec.js'
@@ -502,8 +502,13 @@ export async function startLoopRunLocked(
   const originalAdmissionInput = input
   if (options.humanOrigin === 'http' && !options.goal && !session.spawnedFromRunId) {
     const window = await getWindowConfiguration(userId, session.id)
+    let model = window.configuration.model
+    if (!input.modelSelectionExplicit && !options.queuedRequest && options.concurrencyScope !== 'orchestration') {
+      if (!model && window.source === 'default' && (!input.modelTier || input.modelTier === 'speed')) model = await readRecentComposerModel(userId)
+      if (model) model = await resolveComposerModelChoice(userId, model) ?? { modelTier: await getDefaultAgentModelTier(userId) }
+    }
     input = { ...input,
-      ...(!input.modelSelectionExplicit && window.configuration.model ? { ...window.configuration.model, modelSelectionExplicit: true as const } : {}),
+      ...(!input.modelSelectionExplicit && model ? { ...model, customModelId: model.customModelId, reasoningEffort: model.reasoningEffort, modelSelectionExplicit: true as const } : {}),
       ...(input.creativeFreedom === undefined ? { creativeFreedom: window.configuration.creativeFreedom } : {}),
     }
   }
@@ -526,8 +531,10 @@ export async function startLoopRunLocked(
   }
   input = { ...input, ...(modelAssignments ? { modelAssignments } : {}) }
   const creativeFreedom = input.creativeFreedom ?? DEFAULT_CREATIVE_FREEDOM
-  if (!input.modelSelectionExplicit && (!input.modelTier || input.modelTier === 'speed') && !options.queuedRequest && !options.goal) {
-    input = { ...input, modelTier: await freshSystemModelTier('speed') as CreditModelTier }
+  if (!input.modelSelectionExplicit && (!input.modelTier || input.modelTier === 'speed') && !options.queuedRequest && !options.goal
+    && (!networkAdmission || !assigned)) {
+    input = { ...input, modelTier: networkAdmission ? await getDefaultAgentModelTier(userId) : await freshSystemModelTier('speed') as CreditModelTier,
+      ...(networkAdmission ? { reasoningEffort: undefined } : {}) }
   }
   const modelTier = input.modelTier ?? 'speed'
   if (input.pinnedSubagentId) {

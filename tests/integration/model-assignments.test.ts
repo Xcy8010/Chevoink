@@ -13,7 +13,7 @@ import { prisma } from '../../api/lib/prisma.js'
 import { encryptSecret } from '../../api/lib/secret-box.js'
 import { verifyTestDatabase } from '../support/database-preflight.js'
 import { isTestDatabaseRequired } from '../support/database-availability.js'
-import { getModelAssignments, patchModelAssignments, freezeModelAssignments } from '../../api/lib/agent/model-assignments.js'
+import { getModelAssignments, patchModelAssignments, freezeModelAssignments, readRecentComposerModel } from '../../api/lib/agent/model-assignments.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { withHumanAdmission } from '../../api/lib/agent/goal-activation-authority.js'
 import { initializeDurableTask } from '../../api/lib/agent/runtime-identity.js'
@@ -38,7 +38,7 @@ import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 import { preflightNovelImport, prepareNovelImport } from '../../api/lib/novel-import-service.js'
-import { ensureCreditAccount } from '../../api/lib/credits.js'
+import { ensureCreditAccount, getDefaultAgentModelTier } from '../../api/lib/credits.js'
 import { setPublicBetaEnabled } from '../../api/lib/credit-policy.js'
 import type { DynamicBuiltInModelTier } from '../../shared/contracts/model-tier.js'
 
@@ -96,6 +96,39 @@ function previousConfigurationParameters() {
 }
 
 describe.runIf(available)('model assignments and native configuration real isolated PG', () => {
+  it('uses the configured administrator default from the current selectable catalog', () => fixture(async f => {
+    const key = randomUUID()
+    const tier = `builtin_${key.replaceAll('-', '').slice(0, 16)}` as const
+    const model = await prisma.aiModelConfig.create({ data: { key, tier, enabled: true, selectable: true, isDefault: true, sortOrder: -9999,
+      provider: 'openai', displayName: '主创作模型', modelName: 'default-model', baseUrl: 'https://fixture.invalid/v1',
+      apiKeyCiphertext: encryptSecret('isolated-never-used'), multiplierBps: 10000 } })
+    try {
+      expect(await getDefaultAgentModelTier(f.userId)).toBe(tier)
+      await prisma.aiModelConfig.update({ where: { id: model.id }, data: { selectable: false } })
+      const fallback = await getDefaultAgentModelTier(f.userId).catch(error => {
+        expect(error).toMatchObject({ code: 'MODEL_SELECTION_REQUIRED' })
+        return null
+      })
+      expect(fallback).not.toBe(tier)
+    } finally {
+      await prisma.aiModelConfig.delete({ where: { id: model.id } })
+    }
+  }))
+
+  it('finds the last used model and effort across the author’s works without using an unstarted run', () => fixture(async f => {
+    const otherWindow = await prisma.agentSession.create({ data: { userId: f.userId, novelId: f.otherNovelId, title: '另一作品' } })
+    const fields = { userId: f.userId, engine: 'loop', mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator' } as const
+    await prisma.agentRun.createMany({ data: [
+      { ...fields, sessionId: f.sessionId, novelId: f.novelId, modelTier: 'speed', reasoningEffort: 'high',
+        startedAt: new Date('2026-11-01'), createdAt: new Date('2026-11-01'), currentTurn: 1 },
+      { ...fields, sessionId: otherWindow.id, novelId: f.otherNovelId, modelTier: 'custom', customModelId: f.modelB, reasoningEffort: 'medium',
+        startedAt: new Date('2026-11-02'), createdAt: new Date('2026-11-02'), currentTurn: 2 },
+      { ...fields, sessionId: f.sessionId, novelId: f.novelId, modelTier: 'speed', reasoningEffort: 'low', createdAt: new Date('2026-11-03') },
+    ] })
+    expect(await readRecentComposerModel(f.userId)).toEqual({ modelTier: 'custom', customModelId: f.modelB, reasoningEffort: 'medium' })
+    expect(await readRecentComposerModel(randomUUID())).toBeNull()
+  }))
+
   it.each(['sql-null', 'json-null', 'policy'] as const)('stores session-owned preferences with %s CAS while preserving permission edits', async initial => fixture(async f => {
     const permissions = { network: 'deny', contentWrite: 'ask', bulkWrite: 'deny', publish: 'deny', destructive: 'ask' } as const
     await prisma.agentSession.update({ where: { id: f.sessionId }, data: { toolPolicy: initial === 'sql-null' ? Prisma.DbNull : initial === 'json-null' ? Prisma.JsonNull : permissions } })

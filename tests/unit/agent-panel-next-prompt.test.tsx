@@ -10,6 +10,12 @@ import WorkPerspective from '../../src/features/studio/components/WorkPerspectiv
 import { discardAgentRunHistory, discardAgentSessionHistory, readSessionMessagesCache, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 import type { AgentUIMessage } from '../../shared/contracts/agent-events'
 
+function seedPanelModels(client: QueryClient, sessionId: string, novelId = 'book') {
+  client.setQueryData(['agent', 'model-assignments', 'novel:' + novelId, novelId + ':' + sessionId], { effective: {} })
+  client.setQueryData(['credits', 'summary'], { models: [{ tier: 'speed', label: '极速', available: true, selectedByDefault: true,
+    reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high', multiplier: 1 }] })
+}
+
 const remote = vi.hoisted(() => ({ changed: undefined as undefined | ((id: string) => void) }))
 vi.mock('../../src/features/studio/agent/useAgentGoalStream', () => {
   const connect = vi.fn(), disconnect = vi.fn()
@@ -143,6 +149,12 @@ it('keeps the loaded timeline visible on the first render of a remote activity h
   act(() => apply({ type: 'text.delta', runId, seq: 6, ts, messageId, delta: '我先核对细纲。' }))
   expect(screen.queryByText('正在思考')).toBeNull()
   await waitFor(() => expect(screen.getByText('我先核对细纲。')).toBeTruthy())
+  // A silent model can be retrying internally. No extra stream event is needed.
+  expect(await screen.findByText('正在思考', {}, { timeout: 3000 })).toBeTruthy()
+  act(() => apply({ type: 'tool.call', runId, seq: 7, ts, messageId, callId: 'lookup', toolName: 'chapter_read', title: '查看章节', args: {} }))
+  await waitFor(() => expect(screen.queryByText('正在思考')).toBeNull())
+  act(() => apply({ type: 'run.paused', runId, seq: 8, ts, reason: 'provider_service_unavailable' }))
+  expect(screen.queryByText('正在思考')).toBeNull()
 })
 
 it('reoffers only readable suggestion text after Tab acceptance and clearing', () => {
@@ -153,7 +165,7 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ success: true, data: null })))
   vi.stubGlobal('fetch', fetch)
   const queryClient = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
-  queryClient.setQueryData(['agent', 'model-assignments', `novel:${novelId}`], { effective: {} })
+  seedPanelModels(queryClient, sessionId, novelId)
   queryClient.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
   useAgentStore.getState().restoreMessages([], sessionId, null, nextPrompt)
   useAgentStore.setState({ currentTurn: 6, usage: { ...useAgentStore.getState().usage, totalTokens: 268_471 } })
@@ -235,7 +247,7 @@ it.each([true, false])('shows the original thinking animation until resumed outp
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).includes('/continue') ? continuation : Promise.resolve(encode(null))))
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
-  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  seedPanelModels(client, sessionId)
   client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
   client.setQueryData(['credits', 'summary'], { models: [] })
   const ts = new Date().toISOString()
@@ -309,7 +321,7 @@ it('refreshes a stale Continue button without replaying a request or displaying 
   vi.stubGlobal('fetch', fetch)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
-  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  seedPanelModels(client, sessionId)
   client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
   client.setQueryData(['credits', 'summary'], { models: [] })
   useAgentStore.getState().restoreMessages([], sessionId)
@@ -336,7 +348,7 @@ it.each([false, true])('offers the next instruction after visible text settles, 
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
-  client.setQueryData(['agent', 'model-assignments', 'novel:' + novelId], { effective: {} })
+  seedPanelModels(client, sessionId, novelId)
   client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
   restoreActiveRunHistory([], runId, sessionId, null, null, 0)
   render(<QueryClientProvider client={client}><ToastProvider>
@@ -388,7 +400,7 @@ it.each(['draft', 'another task', 'new turn', 'restored same turn', 'request fai
     vi.stubGlobal('fetch', fetch)
     const posts = () => fetch.mock.calls.filter(([url]) => String(url).endsWith('/next-prompt'))
     const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
-    client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+    seedPanelModels(client, sessionId)
     client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
     const store = useAgentStore.getState()
     const history = [{ id: 'final', role: 'assistant' as const, runId, createdAt: new Date().toISOString(), parts: [{ type: 'text' as const, text: '已保存作品资料。' }] }]
@@ -459,7 +471,7 @@ it.each(['same task', 'switch away'] as const)('reopens a pending prediction wit
   })
   vi.stubGlobal('fetch', fetch)
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
-  client.setQueryData(['agent', 'model-assignments', 'novel:book'], { effective: {} })
+  seedPanelModels(client, sessionId)
   client.setQueryData(['agent', 'window-configuration', sessionId], { configuration: { creativeFreedom: 'balanced', model: null } })
   const panel = (id: string) => <QueryClientProvider client={client}><ToastProvider>
     <AgentPanel novelId="book" novelName="合成作品" sessionId={id} voiceScopeKey={id} ensureSession={async () => id} />

@@ -23,7 +23,8 @@ function retryAvailableAt(failedAt: number, record: RetryRecord) {
 }
 
 export function AgentInterruptionNotice({ code, message, at, identity, runId, retry }: {
-  code: string | null; message: string; at: string | null; identity: string; runId?: string | null; retry?: () => Promise<void>
+  code: string | null; message: string; at: string | null; identity: string; runId?: string | null
+  retry?: () => Promise<void>
 }) {
   const key = 'chevoink:agent:retry:' + identity
   const [clock, setClock] = useState(() => ({ now: Date.now() }))
@@ -50,7 +51,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   }, [key])
   const onRetry = async () => {
     const current = readRetry(key), now = Date.now()
-    if (!retry || pending || now < retryAvailableAt(failedAt, current)) return
+    if (!canRetry || !retry || pending || now < retryAvailableAt(failedAt, current)) return
     const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
     recent.set(key, next)
     try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the in-memory deadline. */ }
@@ -82,7 +83,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
-      {retry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
+      {canRetry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
         {pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
       </button>}

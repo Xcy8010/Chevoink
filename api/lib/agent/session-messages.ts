@@ -1,7 +1,8 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
-import { hasProviderServiceUnavailableReceipt } from './runtime-model-failover.js'
+import { canSeparateFailedUsage, readProviderFailureReceipt, readRejectedRoute, rejectedRouteCanFailOver } from './runtime-model-failover.js'
+import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
@@ -14,7 +15,7 @@ import { getTaskRunIds, isRetryTurnDeleted, retryTurnRunIds } from './task-linea
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
-import { durablePauseSchema, isRuntimeSerializationConflict, runtimeJsonHash } from './runtime-common.js'
+import { durablePauseSchema, isRuntimeSerializationConflict } from './runtime-common.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import type { AgentRollbackChapterRef, AgentRollbackImpactPreview, AgentRollbackResult, AgentRollbackSnapshot, AgentUIMessage } from '../../../shared/contracts/index.js'
 import type { AgentMessagePart } from '../../../shared/contracts/index.js'
@@ -168,13 +169,15 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
     if (event.type === 'run.paused') {
       if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
       const legacyProviderPause = body.reason === 'needs_input' && run.errorMessage?.startsWith('执行遇到异常，已暂停并保留原始进度。')
-      if (run.taskRootId && (body.reason === 'connection_lost' || legacyProviderPause)) {
+      const modelReceiptPause = body.reason === 'model_receipt_pending'
+      if (run.taskRootId && (body.reason === 'connection_lost' || legacyProviderPause || modelReceiptPause
+        || body.reason === 'provider_service_unavailable')) {
         const eventPause = await prisma.agentExecutionOutbox.findFirst({
           where: { runId: run.id, taskRootId: run.taskRootId, type: 'run.paused', createdAt: { lte: event.createdAt } },
           orderBy: { sequence: 'desc' }, select: { payload: true, sequence: true },
         })
         const boundary = durablePauseSchema.safeParse(eventPause?.payload).data
-        if (boundary && (boundary.reason === 'connection_lost' || boundary.reason === 'needs_input') && boundary.reason === body.reason) {
+        if (eventPause && boundary && boundary.reason !== 'user_stop' && boundary.reason === body.reason) {
           const frame = await prisma.agentExecutionFrame.findUnique({
             where: { taskRootId_revision: { taskRootId: run.taskRootId, revision: boundary.sourceRevision } },
             select: { snapshot: true, snapshotHash: true },
@@ -182,6 +185,29 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
           const snapshot = frame?.snapshot as { pendingOperationId?: string } | null | undefined
           if (frame?.snapshotHash === boundary.sourceHash && snapshot?.pendingOperationId) {
             const source = { taskRootId: run.taskRootId, kind: 'provider', action: 'workspaceAgent', parentOperationId: null }
+            if (modelReceiptPause) {
+              const operation = await prisma.agentOperation.findFirst({ where: { id: snapshot.pendingOperationId, ...source } })
+              // A correction to an earlier rejection blocked the replacement
+              // before dispatch. The cancelled request cannot produce a reply.
+              if (operation?.status === 'cancelled') {
+                return { code: 'MODEL_RETRY_BLOCKED', message: MODEL_RETRY_BLOCKED_MESSAGE, at }
+              }
+              const retryable = operation?.status === 'failed' && await prisma.$transaction(async tx => {
+                const state = await readExecutionStateInTransaction(tx, source.taskRootId)
+                const rejected = await readRejectedRoute(tx, state, operation)
+                if (rejected) return true
+                const quota = await readRejectedRoute(tx, state, operation, 'quota_retry')
+                return quota && isExplicitlyZeroProviderUsage(quota.attempt.usageReceipt)
+              }).catch(error => {
+                const code = historyEnrichmentFailureCode(error, 'RUNTIME_RECEIPT_INVALID')
+                if (!code) throw error
+                console.warn('[agent-history-retry-status]', { runId: run.id, code })
+                return false
+              })
+              if (operation?.status === 'succeeded' || retryable) {
+                return { code: 'model_receipt_ready', message: '原模型请求已有可核对的回执，可以继续任务。', at }
+              }
+            }
             if (body.reason === 'connection_lost') {
               const unknownModel = await prisma.agentProviderAttempt.findFirst({
                 where: { operationId: snapshot.pendingOperationId, status: 'unknown', dispatchedAt: { lte: event.createdAt },
@@ -190,27 +216,22 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
               })
               if (unknownModel) return { code: 'model_receipt_pending', message: MODEL_RECEIPT_PENDING_MESSAGE, at }
             } else {
-              if (eventPause && await hasProviderServiceUnavailableReceipt(prisma, run.taskRootId, snapshot.pendingOperationId, eventPause.sequence)) {
-                return { code: 'provider_service_unavailable', message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
-              }
-              const attempt = await prisma.agentProviderAttempt.findFirst({
-                where: { operationId: snapshot.pendingOperationId, runId: run.id, dispatchedAt: { lte: event.createdAt },
-                  operation: { ...source, originRunId: run.id } },
-                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-                select: { result: true, resultHash: true, status: true, completedAt: true },
-              })
-              // Older builds sometimes projected a supplier rejection as a generic pause.
-              // Only the failed receipt from this exact pause boundary can explain it.
-              const rejected = attempt?.result
-              if (attempt?.status === 'failed' && attempt.completedAt && attempt.completedAt <= event.createdAt
-                && rejected && typeof rejected === 'object' && !Array.isArray(rejected)
-                && rejected.outcome === 'failed' && Object.keys(rejected).length === 2
-                && attempt.resultHash && runtimeJsonHash(rejected) === attempt.resultHash) {
-                const receipt = rejected.result
-                if (receipt && typeof receipt === 'object' && !Array.isArray(receipt) && Object.keys(receipt).length === 1) {
-                  if (receipt.httpStatus === 401) return { code: 'AI_PROVIDER_AUTH_ERROR', message: PROVIDER_AUTH_ERROR_MESSAGE, at }
-                  if (receipt.httpStatus === 429) return { code: 'AI_PROVIDER_RATE_LIMIT', message: PROVIDER_ROUTES_EXHAUSTED_MESSAGE, at }
+              const failure = await readProviderFailureReceipt(prisma, run.taskRootId, snapshot.pendingOperationId, eventPause.sequence)
+              if (failure) {
+                const { code, httpStatus } = failure.rejection
+                const reportedZero = isExplicitlyZeroProviderUsage(failure.usageReceipt)
+                if (code === 'AI_PROVIDER_QUOTA_EXCEEDED') return canSeparateFailedUsage(failure.usageReceipt, failure.rejection)
+                  ? { code, message: '所选模型供应商额度不足，恢复额度后可重试。', at }
+                  : { code: 'AI_PROVIDER_QUOTA_USAGE_PENDING', message: PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, at }
+                if (httpStatus === 503) return { code: reportedZero ? 'provider_service_unavailable' : 'provider_service_receipt_pending',
+                  message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
+                if (!rejectedRouteCanFailOver(httpStatus, failure.usageReceipt)) {
+                  if (httpStatus >= 400 && httpStatus < 600 && canSeparateFailedUsage(failure.usageReceipt, failure.rejection))
+                    return { code: 'provider_service_unavailable', message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
+                  return { code: 'MODEL_RETRY_BLOCKED', message: MODEL_RETRY_BLOCKED_MESSAGE, at }
                 }
+                if (httpStatus === 401) return { code: 'AI_PROVIDER_AUTH_ERROR', message: PROVIDER_AUTH_ERROR_MESSAGE, at }
+                if (httpStatus === 429) return { code: 'AI_PROVIDER_RATE_LIMIT', message: PROVIDER_ROUTES_EXHAUSTED_MESSAGE, at }
               }
             }
           }

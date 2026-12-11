@@ -2,16 +2,20 @@ import { randomUUID } from 'node:crypto'
 import { nextDeviceEffect } from '../../shared/contracts/agent-device-effect.js'
 import { readDeviceEffectCursor } from '../../api/lib/agent/runtime-device-effects.js'
 import { describe, expect, it, vi } from 'vitest'
-import { prisma } from '../../api/lib/prisma.js'
+import { DataAccessError, prisma } from '../../api/lib/prisma.js'
+import { STALE_PERSONALIZATION_REQUEST } from '../../api/lib/agent/runtime-personalization.js'
 import { encryptSecret } from '../../api/lib/secret-box.js'
 import { captureAdminModelVersion } from '../../api/lib/model-lifecycle.js'
 import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
 import { advanceDeviceExecution, runDurableExecution, runReviewedDurableExecution } from '../../api/lib/agent/runtime-executor.js'
+import { publishCommittedHistory } from '../../api/lib/agent/runtime-event-projection.js'
 import { initializeExecutionState, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
+import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
-import { acquireDeviceRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { acquireDeviceRunLease, renewRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { continueLoopRun } from '../../api/lib/agent/run-service.js'
+import { listLoopSessionMessages } from '../../api/lib/agent/session-messages.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import { recordProviderUsage } from '../../api/lib/agent/runtime-operations.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
@@ -155,11 +159,40 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
   it.each([
     { placement: 'cloud', rejection: 401 },
     { placement: 'device', rejection: 401 },
+    { placement: 'cloud', rejection: 401, sameRevision: true },
+    { placement: 'cloud', rejection: 400 },
+    { placement: 'cloud', rejection: 400, guard: 'partial' },
+    { placement: 'cloud', rejection: 400, guard: 'invalid' },
+    { placement: 'device', rejection: 402, guard: 'partial' },
+    { placement: 'cloud', rejection: 400, guard: 'late-cost' },
+    { placement: 'cloud', rejection: 400, guard: 'repaused' },
+    { placement: 'cloud', rejection: 503, pendingUsage: true },
+    { placement: 'device', rejection: 402, pendingUsage: true },
+    { placement: 'cloud', rejection: 500, automatic: 'recover' },
+    { placement: 'cloud', rejection: 504, automatic: 'recover' },
+    { placement: 'cloud', rejection: 503, automatic: 'recover' },
+    { placement: 'device', rejection: 502, automatic: 'recover' },
+    { placement: 'cloud', rejection: 503, automatic: 'abort' },
+    { placement: 'cloud', rejection: 503, automatic: 'timeout' },
+    { placement: 'device', rejection: 503, automatic: 'late' },
+    { placement: 'device', rejection: 503, automatic: 'corrected' },
+    { placement: 'device', rejection: 503, automatic: 'stale' },
+    { placement: 'cloud', rejection: 503, automatic: 'cooldown' },
     { placement: 'cloud', rejection: null },
     { placement: 'cloud', rejection: 503 },
     { placement: 'device', rejection: 503 },
-  ] as const)('$placement handles retry after provider outcome $rejection', async ({ placement, rejection }) => {
+    { placement: 'cloud', rejection: 402 },
+    { placement: 'device', rejection: 402 },
+  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard)', async scenario => {
+    const { placement, rejection } = scenario
+    const automatic = 'automatic' in scenario ? scenario.automatic : null
     const unavailable = rejection === 503
+    const quota = rejection === 402
+    const setupRejected = rejection === 400
+    const sameRevision = 'sameRevision' in scenario || quota && placement === 'device'
+    const guard = 'guard' in scenario ? scenario.guard : null
+    const pendingUsage = 'pendingUsage' in scenario || setupRejected
+    const resumeOriginalModel = unavailable || sameRevision || pendingUsage
     const rejected = rejection !== null
     const tier = `builtin_${randomUUID().replaceAll('-', '').slice(0, 16)}` as const
     const config = await prisma.aiModelConfig.create({ data: { key: randomUUID(), tier, enabled: true, selectable: true,
@@ -180,7 +213,8 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           deviceName: 'synthetic device', expiresAt: new Date(Date.now() + 60_000) } })
         const getLease = (runId: string) => placement === 'cloud' ? claim({ ...f, runId })
           : acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
-        const signal = new AbortController().signal
+        const controller = new AbortController()
+        const signal = controller.signal
         const deliver = async (lease: Awaited<ReturnType<typeof getLease>>) => {
           if (placement === 'cloud') { await runReviewedDurableExecution(lease, signal); return }
           let progress: Awaited<ReturnType<typeof advanceDeviceExecution>> = 'progress'
@@ -205,22 +239,136 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
         const fetcher = vi.fn(async (_url: string, request: RequestInit) => {
           if (JSON.parse(String(request.body)).model === first.model && !serviceRecovered) {
             if (!rejected) throw new Error('synthetic interrupted provider request')
-            return Response.json({ error: { message: 'synthetic provider rejection' } }, { status: rejection })
+            const error = quota ? { code: 'insufficient_quota' } : { message: 'synthetic provider rejection' }
+            if (guard === 'partial') return Response.json({ error, choices: [{ message: { content: 'partial' } }] }, { status: rejection })
+            if (guard === 'invalid') return Response.json({ error, usage: { prompt_tokens: -1 } }, { status: rejection })
+            if (automatic) {
+              serviceRecovered = automatic === 'recover' || automatic === 'late'
+              return Response.json({ error, ...(automatic === 'late' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 0 } }) },
+                { status: rejection, ...(automatic === 'cooldown' ? { headers: { 'Retry-After': '50' } } : {}) })
+            }
+            return Response.json({ error }, { status: rejection })
           }
           const chunk = { choices: [{ delta: { content: '这是章节的名字。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 700, completion_tokens: 500 } }
           return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n')
         })
         vi.stubGlobal('fetch', fetcher)
-        await deliver(lease)
+        if (automatic) {
+          if (automatic === 'corrected' || automatic === 'stale') {
+            for (let step = 0; step < 12 && !fetcher.mock.calls.length; step++) {
+              const cursor = await readDeviceEffectCursor(lease)
+              expect(await advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('progress')
+            }
+            const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, status: 'failed' } })
+            if (automatic === 'stale') {
+              const operations = await import('../../api/lib/agent/runtime-operations.js')
+              vi.spyOn(operations, 'markProviderDispatched').mockRejectedValueOnce(
+                new DataAccessError(409, STALE_PERSONALIZATION_REQUEST, 'stale before dispatch'))
+              await deliver(lease)
+              expect(fetcher).toHaveBeenCalledOnce()
+              const held = await loadExecutionState(f.userId, f.runId)
+              expect(held.frame.state.phase).toBe('awaiting_operation')
+              expect(await prisma.agentProviderAttempt.findFirst({ where: { operationId: held.frame.state.pendingOperationId! } }))
+                .toMatchObject({ status: 'cancelled', dispatchedAt: null })
+              expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: f.runId, type: 'run.paused' } }))
+                .toMatchObject({ payload: { reason: 'provider_service_unavailable' } })
+              return
+            }
+            await recordProviderUsage({ userId: f.userId, attemptId: original.id, requestHash: original.requestHash,
+              revision: 2, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
+            await deliver(lease)
+            expect(fetcher).toHaveBeenCalledOnce()
+            expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: f.runId, type: 'run.paused' } }))
+              .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
+            await publishCommittedHistory(f.userId, f.runId)
+            expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
+              interruption: { code: 'MODEL_RETRY_BLOCKED' },
+            })
+            expect(await getTaskCreditUsage(f.userId, f.runId)).toMatchObject({ unresolvedProviderAttempts: 1 })
+            return
+          }
+          if (automatic === 'timeout') await renewRunLease(lease, 90000)
+          const began = Date.now()
+          const task = deliver(lease)
+          if (automatic === 'abort' || automatic === 'late') {
+            const failed = await vi.waitFor(async () => {
+              const attempt = await prisma.agentProviderAttempt.findFirst({ where: { runId: f.runId, status: 'failed' } })
+              if (!attempt) throw new Error('Waiting for synthetic rejection')
+              return attempt
+            }, { timeout: 8000 })
+            expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'run.paused' } })).toBe(0)
+            if (automatic === 'abort') {
+              controller.abort(new Error('cancel synthetic task'))
+              await expect(task).rejects.toThrow('cancel synthetic task')
+              expect(fetcher).toHaveBeenCalledOnce()
+              expect((await loadExecutionState(f.userId, f.runId)).frame.state.pendingOperationId).toBe(failed.operationId)
+              return
+            }
+            await recordProviderUsage({ userId: f.userId, attemptId: failed.id, requestHash: failed.requestHash,
+              revision: 1, usage: { source: 'reported', promptTokens: 0, completionTokens: 0, cacheHitTokens: null, cacheMissTokens: null } })
+          }
+          await task
+          if (automatic === 'timeout') expect(Date.now() - began).toBeGreaterThanOrEqual(41000)
+          const paused = automatic === 'timeout' || automatic === 'cooldown'
+          const count = automatic === 'cooldown' ? 1 : automatic === 'timeout' ? 6 : 2
+          expect(fetcher).toHaveBeenCalledTimes(count)
+          const attempts = await prisma.agentProviderAttempt.findMany({ where: { runId: f.runId }, orderBy: { createdAt: 'asc' } })
+          expect(attempts.map(item => item.status)).toEqual(Array.from({ length: count }, (_, i) =>
+            paused || i < count - 1 ? 'failed' : 'succeeded'))
+          expect(new Set(attempts.map(item => item.operationId)).size).toBe(count)
+          expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'model.transient.retried' } })).toBe(count - 1)
+          expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'run.paused' } })).toBe(paused ? 1 : 0)
+          const fees = await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId,
+            idempotencyKey: { in: attempts.map(item => 'operation:' + item.operationId) } } })
+          expect(fees).toHaveLength(paused ? 0 : 1)
+          expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+          await publishCommittedHistory(f.userId, f.runId)
+          if (paused) {
+            expect((await loadExecutionState(f.userId, f.runId)).frame.state.pendingOperationId).toBe(attempts.at(-1)!.operationId)
+            expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
+              interruption: { code: 'provider_service_unavailable' },
+            })
+          } else {
+            const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
+            expect(history.messages.flatMap(item => item.parts).filter(part => part.type === 'text' && part.text === '这是章节的名字。')).toHaveLength(1)
+            expect(fees[0].idempotencyKey).toBe('operation:' + attempts.at(-1)!.operationId)
+            expect((await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)).toMatchObject({ content: '这是章节的名字。' })
+            expect(JSON.parse(String(fetcher.mock.calls[1][1].body)).messages).toEqual(JSON.parse(String(fetcher.mock.calls[0][1].body)).messages)
+          }
+          return
+        }
+        if (quota || setupRejected) {
+          await expect(deliver(lease)).rejects.toMatchObject({ code: guard === 'invalid' ? 'AI_USAGE_INVALID' : quota ? 'AI_PROVIDER_QUOTA_EXCEEDED' : 'AI_PROVIDER_ERROR' })
+          const { frame } = await loadExecutionState(f.userId, f.runId)
+          await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'needs_input')
+        } else await deliver(lease)
         const before = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
         expect(before.status).toBe(rejected ? 'failed' : 'unknown')
         const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
         expect(pause).toMatchObject({ payload: { reason: unavailable ? 'provider_service_unavailable'
-          : rejected ? 'provider_auth_error' : 'model_receipt_pending' } })
-        if (unavailable) {
-          await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({
-            code: 'AI_PROVIDER_SERVICE_UNAVAILABLE', message: '模型供应商服务出现故障或临时维护，请稍后重试',
+          : quota || setupRejected ? 'needs_input' : rejected ? 'provider_auth_error' : 'model_receipt_pending' } })
+        if (guard === 'partial' || guard === 'invalid') {
+          await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: quota ? 'AI_PROVIDER_QUOTA_USAGE_PENDING' : 'MODEL_RETRY_BLOCKED' })
+          expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+          expect(fetcher).toHaveBeenCalledOnce()
+          return
+        }
+        if (quota) {
+          const savedUsage = await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: before.id } })
+          const recordUsage = (revision: number, promptTokens: number | null, completionTokens: number | null) =>
+            recordProviderUsage({ userId: f.userId, attemptId: before.id, requestHash: before.requestHash,
+              revision, usage: { source: promptTokens === null ? 'unknown' : 'reported', promptTokens, completionTokens,
+                cacheHitTokens: promptTokens, cacheMissTokens: completionTokens } })
+          if (!savedUsage) await recordUsage(1, null, null)
+          const accounting = await prisma.agentProviderUsageReceipt.findUniqueOrThrow({ where: { attemptId: before.id } })
+          expect(accounting).toMatchObject({ source: 'unknown', settlementStatus: 'pending' })
+          expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
+            resumeRunId: f.runId, interruption: { code: 'AI_PROVIDER_QUOTA_EXCEEDED' },
           })
+          if (!pendingUsage) await recordUsage(accounting.revision + 1, 0, 0)
+          serviceRecovered = resumeOriginalModel
+        }
+        if (unavailable && !pendingUsage) {
           expect(fetcher).toHaveBeenCalledOnce()
           expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
           expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: before.id } })).toBeNull()
@@ -236,38 +384,72 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           }
           serviceRecovered = true
         }
-        const corrected = await prisma.$transaction(async tx => {
+        if (sameRevision || pendingUsage) serviceRecovered = true
+        const corrected = sameRevision || pendingUsage ? config : await prisma.$transaction(async tx => {
           const revised = await tx.aiModelConfig.update({ where: { id: config.id }, data: { revision: { increment: 1 },
             modelName: backup.model, baseUrl: backup.baseUrl, multiplierBps: 20000, apiKeyCiphertext: encryptSecret('fixture-key-healthy') } })
           await captureAdminModelVersion(tx, revised)
           return revised
         })
         const request = { userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true as const }
+        if (pendingUsage && unavailable) {
+          // An older client already resumed once without clearing the failed cursor.
+          const legacy = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id })
+          await prisma.agentRun.update({ where: { id: legacy.run.id }, data: { status: 'running', startedAt: new Date() } })
+          const old = await loadExecutionState(f.userId, legacy.run.id)
+          await pauseDurableTaskForAttention(await getLease(legacy.run.id), {
+            expectedRevision: old.frame.revision, expectedHash: old.frame.snapshotHash }, 'needs_input')
+          request.runId = legacy.run.id
+          request.pauseEventId = (await prisma.agentExecutionOutbox.findFirstOrThrow({
+            where: { runId: legacy.run.id, type: 'run.paused' } })).id
+          expect(fetcher).toHaveBeenCalledOnce()
+        }
+        if (!rejected) {
+          await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+          expect(fetcher).toHaveBeenCalledOnce()
+          expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+          expect(await prisma.agentProviderAttempt.count({ where: { operationId: before.operationId } })).toBe(1)
+          return
+        }
         const retry = placement === 'device' ? await continueLoopRun(f.userId, f.runId) : null
         const [firstRetry, secondRetry] = await Promise.all([resumeDurableTask(request), resumeDurableTask(request)])
         expect(firstRetry.run.id).toBe(secondRetry.run.id)
         if (retry) expect(retry).toMatchObject({ runId: firstRetry.run.id, executionLocation: 'device' })
         await prisma.agentRun.update({ where: { id: firstRetry.run.id }, data: { status: 'running', startedAt: new Date() } })
-        await deliver(await getLease(firstRetry.run.id))
-        if (!rejected) {
+        if (guard === 'late-cost' || guard === 'repaused') {
+          let dispatchRunId = firstRetry.run.id
+          if (guard === 'repaused') {
+            const held = await loadExecutionState(f.userId, dispatchRunId)
+            await pauseDurableTaskForAttention(await getLease(dispatchRunId), {
+              expectedRevision: held.frame.revision, expectedHash: held.frame.snapshotHash }, 'needs_input')
+            const latest = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: dispatchRunId, type: 'run.paused' } })
+            const again = await resumeDurableTask({ userId: f.userId, runId: dispatchRunId, pauseEventId: latest.id, refreshRejectedModel: true })
+            dispatchRunId = again.run.id
+            await prisma.agentRun.update({ where: { id: dispatchRunId }, data: { status: 'running', startedAt: new Date() } })
+          }
+          await recordProviderUsage({ userId: f.userId, attemptId: before.id, requestHash: before.requestHash,
+            revision: 1, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
+          await deliver(await getLease(dispatchRunId))
           expect(fetcher).toHaveBeenCalledOnce()
-          expect(await prisma.agentProviderAttempt.count({ where: { operationId: before.operationId } })).toBe(1)
-          expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'model.route.config_retried' } })).toBe(0)
+          expect(await prisma.agentProviderAttempt.count({ where: { runId: dispatchRunId, dispatchedAt: { not: null } } })).toBe(0)
+          expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: dispatchRunId, type: 'run.paused' } }))
+            .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
           return
         }
-
+        await deliver(await getLease(firstRetry.run.id))
         const requests = fetcher.mock.calls.map(([url, init]) => ({ url, body: JSON.parse(String(init.body)),
           authorization: new Headers(init.headers).get('authorization') }))
         expect(requests.map(row => [row.url, row.body.model, row.authorization])).toEqual([
           [first.baseUrl + '/chat/completions', first.model, 'Bearer fixture-key-denied'],
-          unavailable ? [first.baseUrl + '/chat/completions', first.model, 'Bearer fixture-key-denied']
+          resumeOriginalModel ? [first.baseUrl + '/chat/completions', first.model, 'Bearer fixture-key-denied']
             : [backup.baseUrl + '/chat/completions', backup.model, 'Bearer fixture-key-healthy'],
         ])
         expect(requests[1].body.messages).toEqual(requests[0].body.messages)
         expect(await prisma.agentProviderAttempt.findUnique({ where: { id: before.id } })).toMatchObject({
           status: 'failed', operationId: before.operationId, resultHash: before.resultHash,
-          result: { outcome: 'failed', result: { httpStatus: rejection } },
+          result: { outcome: 'failed', result: { httpStatus: rejection, ...(quota ? { code: 'AI_PROVIDER_QUOTA_EXCEEDED' } : {}) } },
         })
+        await publishCommittedHistory(f.userId, firstRetry.run.id)
         const after = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: firstRetry.run.id } })
         expect(after.status).toBe('succeeded')
         expect(after.operationId).not.toBe(before.operationId)
@@ -275,17 +457,30 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           idempotencyKey: { in: [before.operationId, after.operationId].map(id => 'operation:' + id) } } })
         expect(fees).toEqual([expect.objectContaining({ idempotencyKey: 'operation:' + after.operationId, deltaMilli: expect.any(Number) })])
         expect(fees[0].deltaMilli).toBeLessThan(0)
-        expect(await getTaskCreditUsage(f.userId, firstRetry.run.id)).toMatchObject({ unresolvedProviderAttempts: 0 })
+        expect(await getTaskCreditUsage(f.userId, firstRetry.run.id)).toMatchObject({ unresolvedProviderAttempts: pendingUsage ? 1 : 0 })
+        if (pendingUsage) {
+          expect(await prisma.agentProviderAttempt.findUnique({ where: { id: before.id } })).toMatchObject({
+            membershipReservedMilli: before.membershipReservedMilli, membershipReservationExpiresAt: before.membershipReservationExpiresAt })
+          expect(await prisma.agentExecutionOutbox.count({ where: { operationId: before.operationId, type: 'model.author_retried' } })).toBe(1)
+          expect(await prisma.agentExecutionOutbox.count({ where: { operationId: before.operationId, type: 'model.route.rejection_confirmed' } })).toBe(0)
+        }
         const state = await loadExecutionState(f.userId, firstRetry.run.id)
         expect(state.configuration.model).toMatchObject({
-          modelName: unavailable ? first.model : backup.model,
-          modelConfigRevision: unavailable ? config.revision : corrected.revision, tokenPrice,
+          modelName: resumeOriginalModel ? first.model : backup.model,
+          modelConfigRevision: resumeOriginalModel ? config.revision : corrected.revision, tokenPrice,
         })
         expect(state.frame.state.messages.at(-1)).toMatchObject({ role: 'assistant', content: '这是章节的名字。' })
+        if (quota || sameRevision) {
+          const usage = await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: before.id } })
+          await recordProviderUsage({ userId: f.userId, attemptId: before.id, requestHash: before.requestHash, revision: (usage?.revision ?? 0) + 1,
+            usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
+          expect(await getTaskCreditUsage(f.userId, firstRetry.run.id)).toMatchObject({ unresolvedProviderAttempts: 1 })
+          expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + before.operationId } })).toBe(0)
+        }
       }, undefined, '请简短解释什么是章节标题。')
     } finally {
       await prisma.aiModelConfigVersion.deleteMany({ where: { modelConfigId: config.id } })
       await prisma.aiModelConfig.delete({ where: { id: config.id } })
     }
-  }, 30_000)
+  }, 75_000)
 })

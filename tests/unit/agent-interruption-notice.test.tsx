@@ -34,7 +34,6 @@ it('counts failed retries within the task across a remount, caps at five minutes
 it.each([
   ['provider_routes_exhausted', '模型供应商过于繁忙，请稍后重试', true],
   ['provider_auth_error', '供应商模型认证失败，请联系管理员或稍后重试。', true],
-  ['model_receipt_pending', '模型连接中断，原请求结果仍需核对。', true],
   ['connection_lost', '失败详情不应成为外部请求。', false],
 ])('opens the existing feedback form with diagnostics for %s', (code, message, retryOffered) => {
   const send = vi.spyOn(feedback, 'submitFeedback')
@@ -67,6 +66,7 @@ it.each([
 })
 
 it.each([
+  [null, '任务停在了上一步……', '任务已暂停，已保存的进度仍在。'],
   ['needs_input', '任务停在了上一步。你可以补充要求，或稍后重试。', '任务已暂停，已保存的进度仍在。'],
   ['model_stalled', '模型连续几次没有写出新内容，任务停在了上一步。', '模型连续多轮未生成新内容，本次任务已暂停。已保存的进度仍在。'],
   [null, '服务器重启了，这次任务停在了上一步。已经保存的内容还在。', '服务重启中断了本次任务，已保存的进度仍在。'],
@@ -74,6 +74,15 @@ it.each([
   render(<AgentInterruptionNotice code={code} message={previous} at={null} identity="historical-pause" />)
   expect(screen.getByText(current)).toBeTruthy()
   if (code) expect(pauseExplanation(code)).toBe(current)
+})
+
+it.each(['model_receipt_pending', 'AI_PROVIDER_QUOTA_USAGE_PENDING', 'provider_service_receipt_pending',
+  'MODEL_RETRY_BLOCKED', 'credits_settlement_pending'])('submits an actual retry for %s', async code => {
+  const retry = vi.fn(async () => {})
+  render(<AgentInterruptionNotice code={code} message="等待核对" at={null} identity={code} retry={retry} />)
+  expect(screen.queryByRole('button', { name: '核对状态' })).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
+  expect(retry).toHaveBeenCalledOnce()
 })
 
 it('shows authentication failures as model service errors', () => {

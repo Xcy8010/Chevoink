@@ -354,6 +354,9 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
         estimateChatMessagesTokens([{ role: 'user', content: JSON.stringify(request) }]),
         typeof output === 'number' && Number.isSafeInteger(output) && output > 0 ? output : 32768)
       : undefined
+    if (!operation.parentOperationId && operation.action === 'workspaceAgent') {
+      await (await import('./runtime-model-recovery.js')).assertModelRecoveryDispatch(tx, token, operation.operationKey)
+    }
     const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt, ...reservation } })
     await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'dispatched' } })
     return { dispatchGranted: true, attempt: updated }
