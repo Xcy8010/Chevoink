@@ -8,6 +8,7 @@ import type { AgentArtifact } from '../types'
 export type AgentTaskWindowState = {
   id: string
   sessionId: string | null
+  localDraftId?: string
   title: string
   prompt: string
   artifacts: AgentArtifact[]
@@ -25,6 +26,7 @@ export type AgentTaskWindowState = {
 export type StoredAgentTaskWindowSnapshot = {
   id: string
   sessionId: string | null
+  localDraftId?: string
   title: string
   prompt: string
   artifacts: AgentArtifact[]

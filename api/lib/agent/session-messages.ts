@@ -4,7 +4,7 @@ import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prom
 import { publicAgentProgressPart } from '../../../shared/agent-progress.js'
 import { loadServerRunNotices } from './events.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { ZodError } from 'zod'
 import { readAuthorEnded } from './author-ended.js'
 import { readRunOutcome } from './run-outcome.js'
@@ -13,7 +13,7 @@ import { getTaskRunIds, isRetryTurnDeleted, retryTurnRunIds } from './task-linea
 import { loadSessionTodoItems } from './tools/todo-tools.js'
 import { readDurableTodoItems } from './tools/durable-todo.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
-import { durablePauseSchema, runtimeJsonHash } from './runtime-common.js'
+import { durablePauseSchema, isRuntimeSerializationConflict, runtimeJsonHash } from './runtime-common.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import type { AgentRollbackChapterRef, AgentRollbackImpactPreview, AgentRollbackResult, AgentRollbackSnapshot, AgentUIMessage } from '../../../shared/contracts/index.js'
 import type { AgentMessagePart } from '../../../shared/contracts/index.js'
@@ -65,15 +65,24 @@ function visibleHistoryParts(parts: AgentMessagePart[], run: { runtimeProtocolVe
   })
 }
 
-function canReadCommittedHistory(error: unknown) {
-  return error instanceof ZodError || error instanceof DataAccessError && [
+const HISTORY_PROJECTION_BUDGET_MS = 1500
+
+function historyEnrichmentFailureCode(error: unknown, invalidSchemaCode: string) {
+  if (error instanceof ZodError) return invalidSchemaCode
+  if (error instanceof DataAccessError && [
     'RUNTIME_CONTENTION_TIMEOUT', 'RUNTIME_STATE_CONFLICT', 'RUNTIME_STATE_REQUIRED', 'RUNTIME_RECEIPT_INVALID',
-  ].includes(error.code)
+  ].includes(error.code)) return error.code
+  if (error instanceof Prisma.PrismaClientKnownRequestError && (
+    error.code === 'P2028' || isRuntimeSerializationConflict(error)
+    || error.code === 'P2010' && ['55P03', '57014'].includes(String(error.meta?.code))
+  )) return error.code
 }
 
 async function synchronizeDurableHistory(userId: string, runs: Array<{ id: string; runtimeProtocolVersion: number; taskRootId: string | null }>) {
   const durableRuns = runs.filter(run => run.runtimeProtocolVersion === 1 && run.taskRootId)
-  if (!durableRuns.length) return
+  if (!durableRuns.length) return true
+  let complete = true
+  const deadline = Date.now() + HISTORY_PROJECTION_BUDGET_MS
   const roots = new Set<string>()
   const questionWaits = await prisma.agentExecutionOutbox.findMany({
     where: { runId: { in: durableRuns.map(run => run.id) }, type: 'question.parked' },
@@ -82,15 +91,19 @@ async function synchronizeDurableHistory(userId: string, runs: Array<{ id: strin
   const questionRuns = new Set(questionWaits.map(event => event.runId))
   for (const run of durableRuns) {
     if (!run.taskRootId || roots.has(run.taskRootId) && !questionRuns.has(run.id)) continue
+    if (Date.now() >= deadline) return false
     roots.add(run.taskRootId)
     // Saved messages remain readable while a separate event projection is blocked.
     try {
-      await publishCommittedHistory(userId, run.id)
+      if (!await publishCommittedHistory(userId, run.id, deadline)) return false
     } catch (error) {
-      if (!canReadCommittedHistory(error)) throw error
-      console.warn('[agent-history-projection]', { runId: run.id, code: error instanceof DataAccessError ? error.code : 'INVALID_EVENT_SCHEMA' })
+      const code = historyEnrichmentFailureCode(error, 'INVALID_EVENT_SCHEMA')
+      if (!code) throw error
+      if (code === 'RUNTIME_CONTENTION_TIMEOUT' || error instanceof Prisma.PrismaClientKnownRequestError) complete = false
+      console.warn('[agent-history-projection]', { runId: run.id, code })
     }
   }
+  return complete
 }
 
 /**
@@ -282,8 +295,9 @@ async function readHistoryTodoSnapshot(userId: string, sessionId: string) {
   try {
     return await loadCurrentTodoSnapshot(userId, sessionId)
   } catch (error) {
-    if (!canReadCommittedHistory(error)) throw error
-    console.warn('[agent-history-todo]', { sessionId, code: error instanceof DataAccessError ? error.code : 'INVALID_TODO_SCHEMA' })
+    const code = historyEnrichmentFailureCode(error, 'INVALID_TODO_SCHEMA')
+    if (!code) throw error
+    console.warn('[agent-history-todo]', { sessionId, code })
     return undefined
   }
 }
@@ -304,6 +318,7 @@ export async function listLoopSessionMessages(
   messages: AgentUIMessage[]
   interruption?: AgentInterruption
   historyHead?: AgentHistoryHead
+  historySyncPending?: true
   activeRunId: string | null
   observerIndependent?: true
   /** Presentation watermark. Clients still replay every event to rebuild tool state. */
@@ -360,7 +375,7 @@ export async function listLoopSessionMessages(
     const latestLoop = runs.find(run => run.engine === 'loop')
     const historyHead = !options.beforeRunStartedAt && (latestLoop || !hasMore) ? sessionHistoryHead(session.updatedAt, latestLoop) : undefined
     const pageRuns = runs.slice(0, runLimit)
-    await synchronizeDurableHistory(userId, pageRuns)
+    const historyComplete = await synchronizeDurableHistory(userId, pageRuns)
     const journalRun = !options.beforeRunStartedAt && pageRuns[0]?.runtimeProtocolVersion === 1 ? pageRuns[0] : null
     const journalThroughSeq = journalRun ? await activeRunLastSeq(journalRun.id) : undefined
     const pageRunIds = pageRuns.map((run) => run.id)
@@ -408,6 +423,7 @@ export async function listLoopSessionMessages(
     return {
       messages: pagedMessages,
       ...(historyHead && { historyHead }),
+      ...(!historyComplete && { historySyncPending: true as const }),
       ...runState,
       ...(runState.observerIndependent && journalRun?.id === runState.activeRunId ? { activeRunHistoryThroughSeq: journalThroughSeq } : {}),
       todoSnapshot,
@@ -423,7 +439,7 @@ export async function listLoopSessionMessages(
   const durableRuns = await prisma.agentRun.findMany({ where: { sessionId, ...MAIN_RUN_FILTER, runtimeProtocolVersion: 1, taskRootId: { not: null } },
     orderBy: { createdAt: 'desc' }, distinct: ['taskRootId'], take: 2000,
     select: { id: true, runtimeProtocolVersion: true, taskRootId: true } })
-  await synchronizeDurableHistory(userId, durableRuns)
+  const historyComplete = await synchronizeDurableHistory(userId, durableRuns)
   const newestRecords = await prisma.agentMessage.findMany({
     where: { sessionId, run: MAIN_RUN_FILTER },
     // 必须先取最新窗口再恢复为时间正序。旧实现按 asc + take 会永久截掉
@@ -478,6 +494,7 @@ export async function listLoopSessionMessages(
   await projectMemoryRetryTargets(userId, messages)
   return {
     messages,
+    ...(!historyComplete && { historySyncPending: true as const }),
     ...await getSessionRunState(sessionId, true),
     todoSnapshot: await readHistoryTodoSnapshot(userId, sessionId),
     pagination: { hasMore: false, earliestRunStartedAt: null },

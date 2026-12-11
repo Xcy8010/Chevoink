@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { readStoredAgentWorkspace, writeStoredAgentWorkspace } from '../../src/features/studio/lib/agent-persistence'
 import { createLocalAgentTaskWindow, getAgentWorkspaceStorageKey } from '../../src/features/studio/lib/agent-session'
+import { selectInitialTask } from '../../src/features/studio/lib/initial-task-selection'
 import type { AgentArtifact } from '../../src/features/studio/types'
 
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
@@ -20,6 +21,16 @@ it('未编辑的工件正文只写一次；编辑前原文和旧版快照均可�
   expect(writeStoredAgentWorkspace('novel', snapshot)).toBe(true)
   expect(JSON.parse(localStorage.getItem(key)!).tasks[0].artifacts[0].rawContent).toBeNull()
   expect(readStoredAgentWorkspace('novel')?.tasks[0].artifacts).toEqual(task.artifacts)
+})
+
+it('restores a saved conversation from an older Settings or browser entry after a remount', () => {
+  const draftId = 'local-agent-task-first-send'
+  const task = createLocalAgentTaskWindow({ id: 'saved-session', sessionId: 'saved-session', localDraftId: draftId })
+  const other = createLocalAgentTaskWindow({ id: 'other-session', sessionId: 'other-session' })
+  expect(writeStoredAgentWorkspace('novel', { tasks: [other, task], activeTaskId: other.id })).toBe(true)
+
+  const restored = readStoredAgentWorkspace('novel')
+  expect(selectInitialTask(restored?.tasks ?? [], restored?.activeTaskId, draftId)?.sessionId).toBe(task.sessionId)
 })
 
 it('存储已满时保持上次快照，不让错误传出到创作区', () => {

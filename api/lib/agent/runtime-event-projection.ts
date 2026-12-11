@@ -28,10 +28,14 @@ export async function publishDurableEvents(userId: string, runId: string, limit 
   return (await projectDurableBatch(userId, runId, limit)).events
 }
 
-export async function publishCommittedHistory(userId: string, runId: string) {
-  while ((await projectDurableBatch(userId, runId, 200)).moreSources) {
-    // The source cursor advances independently of the number of emitted UI events.
+export async function publishCommittedHistory(userId: string, runId: string, deadline?: number) {
+  // History views share a short budget across runs. Small transactions can commit
+  // progress without making the author's saved messages wait for the whole outbox.
+  const batchSize = deadline === undefined ? 200 : 20
+  while (deadline === undefined || Date.now() < deadline) {
+    if (!(await projectDurableBatch(userId, runId, batchSize, deadline)).moreSources) return true
   }
+  return false
 }
 
 export async function readDurableRunGroupUsage(tx: RuntimeTx, rootId: string) {
@@ -43,10 +47,17 @@ export async function readDurableRunGroupUsage(tx: RuntimeTx, rootId: string) {
   return { promptTokens: usage._sum.promptTokens ?? 0, completionTokens: usage._sum.completionTokens ?? 0 }
 }
 
-async function projectDurableBatch(userId: string, runId: string, limit: number) {
+async function projectDurableBatch(userId: string, runId: string, limit: number, deadline?: number) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) runtimeError('RUNTIME_INPUT_INVALID', '事件批次大小无效。')
   const contentionScope = await readParentContentionScope(userId, runId)
   return runtimeTransaction(async tx => {
+    if (deadline !== undefined) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) runtimeError('RUNTIME_CONTENTION_TIMEOUT', '数据库等待已超时，尚未执行。')
+      const timeout = `${remaining}ms`
+      // Prisma cannot interrupt a PostgreSQL statement while it is waiting on a lock.
+      await tx.$queryRaw`SELECT set_config('lock_timeout', ${timeout}, true), set_config('statement_timeout', ${timeout}, true)`
+    }
     const deleted = await (await import('./runtime-novel-delete-events.js')).readDeletedNovelEvents(tx, userId, runId, 0, limit)
     if (deleted) return { events: deleted, moreSources: false }
     const { run, root } = await lockRunRoot(tx, userId, runId)
@@ -315,7 +326,7 @@ async function projectDurableBatch(userId: string, runId: string, limit: number)
       }
     }
     return { events, moreSources: sources.length === limit }
-  }, { contentionScope })
+  }, { contentionScope, transactionDeadline: deadline })
 }
 
 /** A same-run bootstrap retry supersedes only its actual old pause. Both

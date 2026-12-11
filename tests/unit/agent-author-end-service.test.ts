@@ -108,6 +108,7 @@ describe('author-ended run API boundary', () => {
     const result = await listAgentSessionsData('user', 'novel')
     expect(result.items[0]).toMatchObject({ hasAgentHistory: true, latestMessagePreview: '可见回复。' })
     expect(result.items[0]).not.toHaveProperty('runs')
+    expect(db.agentSession.findMany.mock.calls.at(-1)?.[0]).not.toHaveProperty('take')
     expect(JSON.stringify(result)).not.toContain('HIDDEN_PROTOCOL')
     expect(db.agentSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { userId: 'user', novelId: 'novel', status: 'active' },

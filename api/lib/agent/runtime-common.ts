@@ -78,6 +78,7 @@ export function isRuntimeSerializationConflict(error: unknown): boolean {
 /** The callback is database-only: it may retry. Never put a provider/network call here. */
 export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>, options: {
   contentionBackoff?: boolean; contentionScope?: ParentContentionScope; signal?: AbortSignal; deadline?: number; timeoutMs?: 20000
+  transactionDeadline?: number
 } = {}): Promise<T> {
   options = { ...options, ...(options.contentionScope ? { contentionScope: { ...options.contentionScope } } : {}) }
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -85,13 +86,16 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       // Permit wait and connection acquisition share the original 5s allowance.
       // No Serializable snapshot exists while queued. Each retry releases its
       // permit after rollback, before the unchanged contention delay below.
-      const deadline = Math.min(Date.now() + 5000, options.deadline ?? Infinity)
+      const deadline = Math.min(Date.now() + 5000, options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
       const permit = options.contentionScope ? await parentContentionGate.acquire(options.contentionScope, { deadline, signal: options.signal }) : undefined
       try {
         if (permit && options.signal?.aborted) runtimeError('RUNTIME_CONTENTION_ABORTED', '数据库等待已取消，尚未执行。')
-        const maxWait = permit ? Math.floor(deadline - Date.now()) : 5000
+        const now = Date.now()
+        const remaining = (options.transactionDeadline ?? Infinity) - now
+        const maxWait = Math.min(permit ? Math.floor(deadline - now) : 5000, remaining)
         if (maxWait <= 0) runtimeError('RUNTIME_CONTENTION_TIMEOUT', '数据库等待已超时，尚未执行。')
-        return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait, timeout: options.timeoutMs ?? 10000 })
+        const timeout = Math.min(options.timeoutMs ?? 10000, remaining)
+        return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait, timeout })
       } finally { permit?.release() }
     } catch (error) {
       // Raw SELECT ... FOR UPDATE can surface PostgreSQL serialization/deadlock

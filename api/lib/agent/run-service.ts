@@ -2133,7 +2133,7 @@ function buildAgentRunResultPayload(
   }
 }
 
-export async function listAgentSessionsData(userId: string, novelId?: string, options?: { query?: string; includeArchived?: boolean; ids?: string[] }) {
+export async function listAgentSessionsData(userId: string, novelId?: string, options?: { query?: string; includeArchived?: boolean; ids?: string[]; includeEmpty?: boolean }) {
   const query = options?.query?.trim()
   const items = await prisma.agentSession.findMany({
     where: {
@@ -2162,11 +2162,14 @@ export async function listAgentSessionsData(userId: string, novelId?: string, op
       },
     },
     orderBy: [{ pinnedAt: 'desc' }, { updatedAt: 'desc' }, { id: 'asc' }],
-    take: 100,
+    // The open work needs a complete list to reconcile its saved windows.
+    ...(novelId ? {} : { take: 100 }),
   })
 
-  // 空且未命名的会话不进入列表：只有产生过对话（lastRunAt）或已被命名的会话才保留展示
-  const visible = items.filter((session) => session.lastRunAt || !isDefaultSessionTitle(session.title))
+  // Older and durable runs can have history without ever updating lastRunAt.
+  const visible = options?.includeEmpty ? items : items.filter(
+    (session) => session.runs?.length || session.lastRunAt || !isDefaultSessionTitle(session.title),
+  )
 
   return {
     items: visible.map(({ runs, ...session }) => {

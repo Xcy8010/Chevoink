@@ -332,7 +332,7 @@ type AgentStoreState = {
   restoreMessages: (messages: AgentUIMessage[], sessionId?: string | null, snapshot?: AgentTodoSnapshot | null, nextPrompt?: AgentNextPrompt, observedCompletedRunId?: string | null, pendingNextPromptRunId?: string) => void
   reconcileTodoSnapshot: (snapshot: AgentTodoSnapshot, sessionId: string, runId: string, expectedVersion: number) => void
   /** 加载更早对话：把更早轮次前插合并（按 id 去重），不触碰进行中的 run */
-  prependMessages: (messages: AgentUIMessage[]) => void
+  prependMessages: (messages: AgentUIMessage[], refreshIds?: ReadonlySet<string>) => void
     /** 标记指定会话开始/结束历史水合：与 loadedSessionId 一同构成加载态判定依据 */
   beginSessionHydration: (sessionId: string) => void
   endSessionHydration: (sessionId: string) => void
@@ -1026,14 +1026,26 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   setGoalMode: (value) => set({ goalMode: value }),
 
-  prependMessages: (incoming) =>
+  prependMessages: (incoming, refreshIds) =>
     set((state) => {
       const known = new Set(state.messages.map((message) => message.id))
-      const older = decorateAcceptedMessages(incoming.map(projectStoredMessage)).filter((message) => !known.has(message.id))
+      const older = decorateAcceptedMessages(incoming.map(projectStoredMessage)).filter((message) =>
+        !known.has(message.id) || Boolean(refreshIds?.has(message.id) && message.runId !== state.runId))
       if (older.length === 0) {
         return {}
       }
-      const merged = [...older, ...state.messages]
+      let merged = [...older, ...state.messages]
+      if (refreshIds) {
+        // A reader may have opened an earlier page while this page was pending.
+        // Insert its refreshed rows at their original time, leaving live rows intact.
+        const updatedIds = new Set(older.map(message => message.id))
+        const retained = state.messages.filter(message => !updatedIds.has(message.id))
+        const first = older[0]
+        const index = retained.findIndex(message => message.createdAt > first.createdAt
+          || message.createdAt === first.createdAt && message.id > first.id)
+        const before = index < 0 ? retained.length : index
+        merged = [...retained.slice(0, before), ...older, ...retained.slice(before)]
+      }
       const derived = deriveSessionStateFromMessages(merged)
       return {
         messages: merged,

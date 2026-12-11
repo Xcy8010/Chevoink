@@ -269,7 +269,15 @@ router.get('/sessions', async (req: Request, res: Response): Promise<void> => {
     const novelId = typeof req.query.novelId === 'string' ? req.query.novelId : undefined
     const query = typeof req.query.q === 'string' ? req.query.q : undefined
     const includeArchived = req.query.includeArchived === 'true'
+    const restoreSessionId = req.query.restoreSessionId === undefined ? null
+      : parseBody(z.string().trim().min(1).max(64), req.query.restoreSessionId, '请提供需要恢复的会话 ID。')
+    if (restoreSessionId && !novelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '恢复会话时需要作品 ID。')
     const payload = await listAgentSessionsData(userId, novelId, { query, includeArchived })
+    // A bounded navigation list may omit the exact session a browser entry owns.
+    if (restoreSessionId && !payload.items.some(item => item.id === restoreSessionId)) {
+      const restored = await listAgentSessionsData(userId, novelId, { ids: [restoreSessionId], includeEmpty: true })
+      payload.items.push(...restored.items)
+    }
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)

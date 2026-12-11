@@ -149,10 +149,10 @@ export async function requestData<T>(path: string, options?: RequestDataOptions)
   }
 }
 
-export async function listWritingAgentSessions(novelId: string): Promise<ListAgentSessionsResponse['data']['items']> {
-  const data = await requestData<ListAgentSessionsResponse['data']>(
-    `/api/agent/sessions?novelId=${encodeURIComponent(novelId)}`,
-  )
+export async function listWritingAgentSessions(novelId: string, restoreSessionId?: string | null): Promise<ListAgentSessionsResponse['data']['items']> {
+  const query = new URLSearchParams({ novelId })
+  if (restoreSessionId) query.set('restoreSessionId', restoreSessionId)
+  const data = await requestData<ListAgentSessionsResponse['data']>(`/api/agent/sessions?${query}`)
   return data.items
 }
 

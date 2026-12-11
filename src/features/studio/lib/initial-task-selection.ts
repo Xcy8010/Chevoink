@@ -12,9 +12,15 @@ export function consumeSessionDeepLink(params: URLSearchParams, requestedId: str
   return next
 }
 
-export function selectInitialTask<T extends { id: string; sessionId: string | null }>(
+type TaskIdentity = { id: string; sessionId: string | null; localDraftId?: string }
+
+export function matchesTaskWindow(task: TaskIdentity, id: string) {
+  return task.id === id || task.sessionId === id || task.localDraftId === id
+}
+
+export function selectInitialTask<T extends TaskIdentity>(
   tasks: T[], activeId: string | null | undefined, requestedId: string | null,
 ): T | null {
-  if (requestedId) return tasks.find(task => task.id === requestedId || task.sessionId === requestedId) ?? null
-  return tasks.find(task => task.id === activeId) ?? tasks[0] ?? null
+  if (requestedId) return tasks.find(task => matchesTaskWindow(task, requestedId)) ?? null
+  return (activeId ? tasks.find(task => matchesTaskWindow(task, activeId)) : null) ?? tasks[0] ?? null
 }

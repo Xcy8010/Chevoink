@@ -322,10 +322,11 @@ export function AgentPanel({
   const pendingQuestion = storeLoadedSessionId === sessionId && !pendingApproval
     ? (streamedQuestion && !streamedQuestion.longWait ? streamedQuestion : savedQuestion)
     : null
-  const [historyErrorSessionId, setHistoryErrorSessionId] = useState<string | null>(null)
+  const [historyReadIssue, setHistoryReadIssue] = useState<{ sessionId: string; partial?: true } | null>(null)
+  const historyIssue = historyReadIssue?.sessionId === sessionId ? historyReadIssue : null
   const conversationReady = messages.length > 0
   const conversationLoading = !conversationReady && (sessionId
-    ? storeLoadedSessionId !== sessionId && historyErrorSessionId !== sessionId
+    ? storeLoadedSessionId !== sessionId && !historyIssue
     : sessionResolving)
   const { scrollRef, scrollContentRef, returnFrameRef, pinnedToBottomRef, lastScrollTopRef, handleMessagesScroll, captureRemoteViewport } = useMessageScroll({
     scopeKey: sendScope, messages, pendingApproval, pendingQuestion, conversationLoading, collapsed: workConversation.collapsed,
@@ -507,6 +508,17 @@ export function AgentPanel({
   }, [connectGoal, disconnectGoal, sessionId, setGoalSnapshot])
 
   const appliedHistory = useRef<string | null>(null)
+  const pendingHistoryRetry = useRef<{ revision: string; attempts: number } | null>(null)
+  const recordHistoryRead = useCallback((scope: string, revision: string | null, pending?: true) => {
+    setHistoryReadIssue(pending ? { sessionId: scope, partial: true } : null)
+    if (pending) {
+      appliedHistory.current = null
+      if (revision && pendingHistoryRetry.current?.revision !== revision) pendingHistoryRetry.current = { revision, attempts: 0 }
+    } else {
+      pendingHistoryRetry.current = null
+      if (revision) appliedHistory.current = revision
+    }
+  }, [])
   const observedLiveInput = useRef<string | null>(null)
   // Server dispatch works even with no browser open. Discover each new run and
   // hydrate its history before connecting, including runs finished between polls.
@@ -530,6 +542,11 @@ export function AgentPanel({
     const verifyResume = remoteActive && !sameActive && stopped?.runId === latestId && queueQuery.dataUpdatedAt > (stopped?.observedAt ?? 0)
     if (appliedHistory.current === revision && !verifyResume && !missingLiveInput) return
     if (!latestId && !live.messages.length) { appliedHistory.current = revision; return }
+    const pendingRetry = pendingHistoryRetry.current
+    if (pendingRetry?.revision === revision && !verifyResume && !missingLiveInput) {
+      if (pendingRetry.attempts >= 3) return
+      pendingRetry.attempts++
+    }
     let cancelled = false
     // A slow history read survives repeated wakeups. The scoped key prevents old sessions sharing results.
     void queryClient.fetchQuery({
@@ -563,6 +580,10 @@ export function AgentPanel({
         const last = payload.messages.at(-1)
         const observedRun = payload.historyHead?.latestRunId ?? payload.activeRunId ?? payload.resumeRunId ?? last?.runTiming?.sourceRunId ?? last?.runId
         if (!latestId || observedRun !== latestId || (remoteActive && !payload.activeRunId)) return
+        if (payload.historySyncPending) {
+          recordHistoryRead(sessionId, revision, payload.historySyncPending)
+          return
+        }
       }
       // Keep pages the reader explicitly loaded before this recent-history window.
       const overlap = payload.messages[0] ? now.messages.findIndex(message => message.id === payload.messages[0].id) : -1
@@ -573,7 +594,7 @@ export function AgentPanel({
       const history = keepOlderPages ? [...older, ...payload.messages] : payload.messages
       captureRemoteViewport()
       if (!keepOlderPages && payload.pagination) setOlderPagination({ hasMore: payload.pagination.hasMore, before: payload.pagination.earliestRunStartedAt })
-      appliedHistory.current = revision
+      recordHistoryRead(sessionId, revision, payload.historySyncPending)
       if (payload.activeRunId) {
         // A continued run keeps its id. Replaying a previous pause would close the new subscription.
         const cursor = Math.max(payload.activeRunReplayAfterSeq ?? 0, lastTerminal.current?.runId === payload.activeRunId ? lastTerminal.current.seq : 0)
@@ -594,7 +615,7 @@ export function AgentPanel({
       }
     }).catch(() => { /* Next queue poll retries; never erase existing history. */ })
     return () => { cancelled = true }
-  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, disconnect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt])
+  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, disconnect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt, recordHistoryRead])
 
   // 开始/结束时仅同步当前任务清单；请求期间有新待办事件或切换任务则丢弃响应。
   const todoSyncStage = phase === 'starting' ? null : isRunActive(phase) ? 'active' : 'settled'
@@ -616,18 +637,20 @@ export function AgentPanel({
 
   // 更早对话分页：每页最多 50 轮 run，用户手动点击顶部按钮加载更早内容
   const [olderPagination, setOlderPagination] = useState<{ hasMore: boolean; before: string | null } | null>(null)
+  const [pendingOlderPages, setPendingOlderPages] = useState<Array<{ before: string; insertedIds: Set<string> }>>([])
   const [loadingOlder, setLoadingOlder] = useState(false)
-  useLayoutEffect(() => { setLoadingOlder(false); setOlderPagination(null) }, [sendScope])
+  useLayoutEffect(() => { setLoadingOlder(false); setOlderPagination(null); setPendingOlderPages([]) }, [sendScope])
   const [historyReadAttempt, setHistoryReadAttempt] = useState(0)
   const retryHistorySession = useRef<string | null>(null)
   const refreshHistory = useCallback(() => {
     if (!sessionId) return
     retryHistorySession.current = sessionId
-    setHistoryErrorSessionId(null)
+    pendingHistoryRetry.current = null
+    setHistoryReadIssue(current => current?.sessionId === sessionId && current.partial ? current : null)
     setHistoryReadAttempt(value => value + 1)
   }, [sessionId])
   useEffect(() => {
-    if (!sessionId || historyErrorSessionId !== sessionId) return
+    if (!sessionId || !historyIssue || historyIssue.partial) return
     const resumeRead = () => { if (document.visibilityState === 'visible') refreshHistory() }
     window.addEventListener('online', resumeRead)
     document.addEventListener('visibilitychange', resumeRead)
@@ -635,12 +658,11 @@ export function AgentPanel({
       window.removeEventListener('online', resumeRead)
       document.removeEventListener('visibilitychange', resumeRead)
     }
-  }, [sessionId, historyErrorSessionId, refreshHistory])
-  const historyReadNotice = sessionId && historyErrorSessionId === sessionId ? {
-    message: '对话记录暂未同步。',
+  }, [sessionId, historyIssue, refreshHistory])
+  const historyReadNotice = historyIssue ? {
+    message: historyIssue.partial ? '部分对话仍待同步。' : '对话记录暂未同步。',
     retry: refreshHistory,
   } : null
-  const readNotice = historyReadNotice ?? taskReadNotice
   const [conversationSkeleton, setConversationSkeleton] = useState<{ sessionId: string | null; visible: boolean }>({ sessionId: null, visible: false })
   useEffect(() => {
     if (!conversationLoading) {
@@ -1198,7 +1220,7 @@ export function AgentPanel({
     // 面板重挂载（沉浸切换/路由往返）时：若 store 中仍有本会话的活跃 run，续接 SSE 直播而非重置，
     // 避免冲掉进行中的任务状态（后端 run 独立运行，事件支持 sinceSeq 续传）
     const live = useAgentStore.getState()
-    if (live.runId && isRunActive(live.phase) && live.activeSessionId === sessionId) {
+    if (!retrying && live.runId && isRunActive(live.phase) && live.activeSessionId === sessionId) {
       connect(live.runId, live.lastSeq)
       return
     }
@@ -1230,7 +1252,7 @@ export function AgentPanel({
     const cached = retrying ? null : cachedHistory
     const cachedRunCount = new Set(cachedHistory?.map(message => message.runId) ?? []).size
     const historyRunLimit = Math.min(200, Math.max(INITIAL_HISTORY_RUN_LIMIT, cachedRunCount))
-    setHistoryErrorSessionId(null)
+    setHistoryReadIssue(current => current?.sessionId === sessionId && current.partial ? current : null)
     // 切到别的会话才丢弃分支信息，回到同一会话时保留，避免提示闪一下再出现
     setForkInfo((current) => (current && current.sessionId === sessionId ? current : null))
     if (cached) {
@@ -1264,9 +1286,10 @@ export function AgentPanel({
         const live = useAgentStore.getState()
         if (shouldKeepLiveSessionMessages(live.runId, live.phase, live.activeSessionId, sessionId)) {
           // 新会话首次发送会与空历史请求并发；直播态始终比更早发出的历史快照新。
+          if (retrying) recordHistoryRead(sessionId, null, payload.historySyncPending)
           return
         }
-        if (payload.historyHead) appliedHistory.current = historyRevisionKey(sessionId, payload.historyHead)
+        recordHistoryRead(sessionId, payload.historyHead ? historyRevisionKey(sessionId, payload.historyHead) : null, payload.historySyncPending)
         if (activeRunId) {
           // Keep saved tools and changes; a legacy live bus may replay only this attempt.
           restoreActiveRunHistory(history, activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq, payload.activeRunHistoryThroughSeq)
@@ -1285,7 +1308,7 @@ export function AgentPanel({
           if (shouldKeepLiveSessionMessages(live.runId, live.phase, live.activeSessionId, sessionId)
             || !failSessionHistoryHydration(sessionId, historyRunId)) return
           // Keep this session's saved journal; only an empty failed hydration resets ownership.
-          setHistoryErrorSessionId(sessionId)
+          setHistoryReadIssue({ sessionId })
           setOlderPagination(null)
         }
       })
@@ -1301,7 +1324,7 @@ export function AgentPanel({
       // 兜底：会话切换/面板卸载时结束水合标记，不让加载态悬挂
       useAgentStore.getState().endSessionHydration(sessionId)
     }
-  }, [sessionId, connect, disconnect, pinnedToBottomRef, lastScrollTopRef, historyReadAttempt])
+  }, [sessionId, connect, disconnect, pinnedToBottomRef, lastScrollTopRef, historyReadAttempt, recordHistoryRead])
 
 
   const handleSend = useCallback(
@@ -1588,11 +1611,13 @@ export function AgentPanel({
       // 同时清掉分页游标，防止顶部按钮残留过期状态
       const beforeRunId = useAgentStore.getState().runId
       const generation = streamGeneration.current
-      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, interruption } = await fetchAgentSessionMessages(sessionId)
+      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, interruption, historySyncPending } = await fetchAgentSessionMessages(sessionId)
       const store = useAgentStore.getState()
       if (viewSession.current !== sessionId || store.loadedSessionId !== sessionId || store.runId !== beforeRunId
         || generation !== streamGeneration.current) return
       setOlderPagination(null)
+      setPendingOlderPages([])
+      recordHistoryRead(sessionId, null, historySyncPending)
       useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt, undefined, pendingNextPromptRunId)
       useAgentStore.getState().setAuthorEnded(authorEnded ?? null)
       useAgentStore.getState().setRunOutcome(restoredOutcome ?? null)
@@ -1600,18 +1625,13 @@ export function AgentPanel({
     } catch {
       /* 拉取失败保留现有消息 */
     }
-  }, [sessionId])
+  }, [sessionId, recordHistoryRead])
 
   // 加载更早对话：按 run 轮次向前翻页（50 轮/页），把视口重新对准加载前的首条消息避免跳动
-  const loadOlderMessages = useCallback(async () => {
-    if (!sessionId || !olderPagination?.hasMore || loadingOlder) {
-      return
-    }
-    const before = olderPagination.before
-    if (!before) {
-      setOlderPagination(null)
-      return
-    }
+  const loadOlderMessages = useCallback(async (retry = false) => {
+    const pending = retry ? pendingOlderPages[0] : undefined
+    const before = retry ? pending?.before : olderPagination?.before
+    if (!sessionId || !before || loadingOlder || (!retry && !olderPagination?.hasMore)) return
     const owner = paginationOwner.current
     const anchorId = useAgentStore.getState().messages[0]?.id ?? null
     pinnedToBottomRef.current = false
@@ -1619,8 +1639,17 @@ export function AgentPanel({
     try {
       const payload = await fetchAgentSessionMessages(sessionId, { runLimit: 50, beforeRunStartedAt: before })
       if (paginationOwner.current !== owner || viewSession.current !== sessionId || useAgentStore.getState().loadedSessionId !== sessionId) return
-      setOlderPagination(payload.pagination ? { hasMore: payload.pagination.hasMore, before: payload.pagination.earliestRunStartedAt } : null)
-      useAgentStore.getState().prependMessages(payload.messages)
+      const store = useAgentStore.getState()
+      if (!pending) setOlderPagination(payload.pagination ? { hasMore: payload.pagination.hasMore, before: payload.pagination.earliestRunStartedAt } : null)
+      if (payload.historySyncPending || pending) {
+        const existing = new Set(store.messages.map(message => message.id))
+        const insertedIds = new Set(pending?.insertedIds)
+        for (const message of payload.messages) if (!existing.has(message.id)) insertedIds.add(message.id)
+        setPendingOlderPages(pages => payload.historySyncPending
+          ? pending ? pages.map(page => page.before === before ? { before, insertedIds } : page) : [...pages, { before, insertedIds }]
+          : pages.filter(page => page.before !== before))
+      }
+      store.prependMessages(payload.messages, pending?.insertedIds)
       if (anchorId) {
         // content-visibility 虚拟化下前插内容高度初始为估算值：多帧对齐锚点直到布局稳定
         const alignAnchor = () => {
@@ -1640,7 +1669,11 @@ export function AgentPanel({
     } finally {
       if (paginationOwner.current === owner) setLoadingOlder(false)
     }
-  }, [sessionId, olderPagination, loadingOlder, pinnedToBottomRef, scrollRef, lastScrollTopRef])
+  }, [sessionId, olderPagination, pendingOlderPages, loadingOlder, pinnedToBottomRef, scrollRef, lastScrollTopRef])
+  const readNotice = historyReadNotice ?? taskReadNotice ?? (pendingOlderPages.length ? {
+    message: '部分更早的对话仍待同步。',
+    retry: () => { void loadOlderMessages(true) },
+  } : null)
 
   // 刚发出的用户消息在本地是临时 id（local-*），服务端落库用的是另一个 uuid：
   // 直接拿临时 id 调删除/回退/预览会 404「消息不存在或已被删除」，先按 runId 对齐到真实 id

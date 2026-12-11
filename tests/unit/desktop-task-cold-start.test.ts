@@ -27,6 +27,14 @@ it.each([{ snapshot: [] }, { snapshot: [{ id: 'cached-other', sessionId: 'cached
 
 })
 
+it('reopens the same conversation when the Settings entry still refers to its former local draft', () => {
+  const temporaryId = 'local-agent-task-before-first-send'
+  const current = { id: 'saved-session', sessionId: 'saved-session', localDraftId: temporaryId }
+  const unrelated = { id: 'another-session', sessionId: 'another-session' }
+  expect(selectInitialTask([unrelated, current], unrelated.id, temporaryId)).toBe(current)
+  expect(selectInitialTask([unrelated], unrelated.id, temporaryId)).toBeNull()
+})
+
 it('limits fallback to settled same-novel navigation without an explicit target', () => {
   const tasks = [{ id: 'existing' }]
   expect(selectTaskFallback(tasks, null, null, true, true)).toBeNull()

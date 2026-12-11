@@ -776,6 +776,42 @@ it('keeps previously opened pages at completion and reconciles a confirmed delet
   await waitFor(() => expect(useAgentStore.getState().messages.map(row => row.id)).toEqual(visible.map(row => row.id)))
 })
 
+it('shows saved rows from a pending older page and reconciles it after the reader moves farther back', async () => {
+  const sessionId = 'pending-older-page'
+  const row = (id: string, day: string, text: string) => ({
+    id, runId: 'run-' + id, role: 'user', createdAt: `2026-11-${day}T00:00:00Z`, parts: [{ type: 'text', text }],
+  })
+  const recent = row('recent', '05', '最近消息')
+  const saved = row('saved', '03', '已保存的旧消息')
+  const oldest = row('oldest', '01', '更早一页的消息')
+  let complete = false
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', async (resource: RequestInfo | URL) => {
+    const url = new URL(String(resource), 'http://localhost')
+    if (!url.pathname.endsWith('/messages')) return response(null)
+    const before = url.searchParams.get('before')
+    if (!before) return response({ messages: [recent], activeRunId: null, pagination: { hasMore: true, earliestRunStartedAt: recent.createdAt } })
+    if (before === saved.createdAt) return response({ messages: [oldest], activeRunId: null, pagination: { hasMore: false, earliestRunStartedAt: oldest.createdAt } })
+    return response({ messages: complete ? [{ ...saved, parts: [{ type: 'text', text: '补齐后的旧消息' }] }] : [saved],
+      historySyncPending: complete ? undefined : true, activeRunId: null, pagination: { hasMore: true, earliestRunStartedAt: saved.createdAt } })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+
+  fireEvent.click(await screen.findByRole('button', { name: '加载更早对话' }))
+  await screen.findByText('已保存的旧消息')
+  fireEvent.click(screen.getByRole('button', { name: '加载更早对话' }))
+  await screen.findByText('更早一页的消息')
+  complete = true
+  fireEvent.click(screen.getByRole('button', { name: '重试', exact: true }))
+  await screen.findByText('补齐后的旧消息')
+  expect(screen.queryByText('部分更早的对话仍待同步。')).toBeNull()
+  expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([oldest.id, saved.id, recent.id])
+})
+
 it('automatically recovers a temporary history read failure after reload', async () => {
   const sessionId = 'transient-history'
   const message = { id: 'm-reload', runId: 'r-reload', role: 'user' as const, createdAt: '',
@@ -794,6 +830,39 @@ it('automatically recovers a temporary history read failure after reload', async
   await screen.findByText('重新显示已保存的对话')
   expect(reads).toBe(2)
   expect(screen.queryByText('对话记录暂未同步。')).toBeNull()
+})
+
+it('applies a completed reply after pending projection even when the history revision is unchanged', async () => {
+  const sessionId = 'pending-history-projection'
+  const head = { latestRunId: 'completed-run', latestRunStatus: 'completed', historyRevision: 'same-revision' }
+  const saved = { id: 'saved-input', runId: head.latestRunId, role: 'user', createdAt: '2026-11-28T00:00:00Z',
+    parts: [{ type: 'text', text: '已经保存的需求' }] }
+  const reply = { ...saved, id: 'late-reply', role: 'assistant', parts: [{ type: 'text', text: '补齐后的答复' }] }
+  let complete = false
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const requests = vi.fn<typeof globalThis.fetch>(async resource => {
+    const url = String(resource)
+    if (url.endsWith('/queue')) return response({ ...head, items: [] })
+    if (url.includes('/messages?runLimit=10')) return response({
+      activeRunId: null, historyHead: head, messages: complete ? [saved, reply] : [saved], historySyncPending: complete ? undefined : true,
+    })
+    return response(null)
+  })
+  vi.stubGlobal('fetch', requests)
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+
+  await screen.findByText('已经保存的需求')
+  await screen.findByText('部分对话仍待同步。')
+  complete = true
+  act(() => remote.changed?.(sessionId))
+  await screen.findByText('补齐后的答复')
+  expect(screen.queryByText('部分对话仍待同步。')).toBeNull()
+  expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([saved.id, reply.id])
+  expect(requests.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
 })
 
 it.each([false, true])('retries the same message history in place after a failed read (cached=%s)', async cached => {

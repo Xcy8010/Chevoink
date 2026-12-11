@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { describe,expect,it,vi } from 'vitest'
 import { env } from '../../api/config/env.js'
 import { deregisterActiveRun,getActiveRun,registerActiveRun } from '../../api/lib/agent/active-runs.js'
-import { continueLoopRun,deleteAgentSessionData,startLoopRun,stopLoopRun } from '../../api/lib/agent/run-service.js'
+import { continueLoopRun,deleteAgentSessionData,listAgentSessionsData,startLoopRun,stopLoopRun } from '../../api/lib/agent/run-service.js'
 import { withConnectionOwner } from '../../api/lib/agent/connection-owner.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import * as runtimeExecutor from '../../api/lib/agent/runtime-executor.js'
@@ -129,6 +129,57 @@ describe.runIf(available)('explicit durable resume admission', () => {
       expect(history.messages).toContainEqual(expect.objectContaining({ id: f.sourceMessageId, parts: [{ type: 'text', text: '修改本章' }] }))
       expect(await prisma.agentEventProjection.count({ where: { sourceId: source.id } })).toBe(0)
       await expect(listLoopSessionMessages('another-user', f.sessionId, { runLimit: 10 })).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    })
+  })
+
+  it('lists saved runs with default labels and reads committed messages while the execution root is locked', async () => {
+    await fixture(async f => {
+      const { listLoopSessionMessages } = await import('../../api/lib/agent/session-messages.js')
+      await prisma.agentSession.update({ where: { id: f.sessionId }, data: { title: '旧作品 写作会话', lastRunAt: null } })
+      const empty = await prisma.agentSession.create({ data: { userId: f.userId, novelId: f.novelId, title: '新任务' } })
+      const listed = await listAgentSessionsData(f.userId, f.novelId)
+      expect(listed.items).toMatchObject([{ id: f.sessionId, hasAgentHistory: true }])
+      expect((await listAgentSessionsData(f.userId, f.novelId, { ids: [empty.id], includeEmpty: true })).items)
+        .toMatchObject([{ id: empty.id, hasAgentHistory: false }])
+      expect(await listAgentSessionsData('another-user', f.novelId, { ids: [empty.id], includeEmpty: true })).toEqual({ items: [] })
+      expect(await listAgentSessionsData(f.userId, 'another-work', { ids: [empty.id], includeEmpty: true })).toEqual({ items: [] })
+      await prisma.agentSession.update({ where: { id: empty.id }, data: { status: 'archived' } })
+      expect(await listAgentSessionsData(f.userId, f.novelId, { ids: [empty.id], includeEmpty: true })).toEqual({ items: [] })
+
+      const lease = await claim(f)
+      await initializeExecutionState(lease, { configuration: {
+        version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [],
+      }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] } })
+      const pending = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'execution.state.saved' } })
+      let entered!: () => void
+      let release!: () => void
+      const locked = new Promise<void>(resolve => { entered = resolve })
+      const finish = new Promise<void>(resolve => { release = resolve })
+      const lock = prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM agent_task_roots WHERE id = ${f.rootId} FOR UPDATE`
+        entered()
+        await finish
+      }, { timeout: 15_000 })
+      try {
+        await Promise.race([locked, lock])
+        const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 10 })
+        expect(history.messages).toContainEqual(expect.objectContaining({
+          id: f.sourceMessageId, parts: [{ type: 'text', text: '修改本章' }],
+        }))
+        expect(history.activeRunId).toBe(f.runId)
+        expect(history.historySyncPending).toBe(true)
+        expect(await prisma.agentEventProjection.count({ where: { sourceId: pending.id } })).toBe(0)
+      } finally {
+        release()
+        await lock
+      }
+      const recovered = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 10 })
+      expect(recovered.historySyncPending).toBeUndefined()
+      expect(recovered.messages.some(message => message.id === f.sourceMessageId)).toBe(true)
+      expect(await prisma.agentEventProjection.count({ where: { sourceId: pending.id } })).toBe(1)
     })
   })
 

@@ -98,7 +98,7 @@ import type { AgentTaskWindowState, StoredAgentWorkspaceSnapshot } from './lib/w
 import { getPlatformCapabilities, subscribePlatformLifecycle } from './platform-capabilities.js'
 import { resolveWorkViewer, useWorkPanelState, writeWorkPanelUi } from './components/use-work-panel-state'
 import { reconcilePlanSelection } from './components/work-plan-selection'
-import { consumeSessionDeepLink, selectInitialTask, selectTaskFallback } from './lib/initial-task-selection'
+import { consumeSessionDeepLink, matchesTaskWindow, selectInitialTask, selectTaskFallback } from './lib/initial-task-selection'
 import { createCatalogActions } from './components/catalog-actions'
 import { useChapterPersistence } from './components/use-chapter-persistence'
 import { useWorkspaceNovelTransition } from './components/use-workspace-novel-transition'
@@ -789,11 +789,11 @@ export default function StudioWorkspace() {
 
   useEffect(() => {
     const fallbackTaskWindow = selectTaskFallback(agentTaskWindows, activeAgentTaskWindowId,
-      searchParams.get('session'), agentSessionsResolving || Boolean(sessionResolutionError), agentStateNovelId === activeNovelId)
+      searchParams.get('session') ?? historyVisit?.taskId ?? null, agentSessionsResolving || Boolean(sessionResolutionError), agentStateNovelId === activeNovelId)
     if (fallbackTaskWindow) {
       applyAgentTaskWindowState(fallbackTaskWindow)
     }
-  }, [activeAgentTaskWindowId, agentTaskWindows, searchParams, agentSessionsResolving, sessionResolutionError, agentStateNovelId, activeNovelId, applyAgentTaskWindowState])
+  }, [activeAgentTaskWindowId, agentTaskWindows, searchParams, historyVisit?.taskId, agentSessionsResolving, sessionResolutionError, agentStateNovelId, activeNovelId, applyAgentTaskWindowState])
 
   useEffect(() => {
     const requestedPanel = searchParams.get('panel')
@@ -891,8 +891,8 @@ export default function StudioWorkspace() {
       : readStoredAgentWorkspace(activeNovelId)
     mountSnapshot.current = null
     const storedTasks = snapshot?.tasks ?? []
-    const restoreBlankId = !deepLink && historyVisit?.blankTask && !storedTasks.some(task =>
-      task.id === requestedSessionId || task.sessionId === requestedSessionId) ? requestedSessionId : null
+    const restoreBlankId = !deepLink && historyVisit?.blankTask && !selectInitialTask(storedTasks, null, requestedSessionId)
+      ? requestedSessionId : null
     const transfer = requestNewTask ? searchParams.get('guestDraft') : null
     // A refresh during resolution must reopen the very same local composer.
     const transferredId = transfer ? `local-agent-task-guest-${transfer}` : null
@@ -910,6 +910,8 @@ export default function StudioWorkspace() {
       freshTaskWindow ??
       selectInitialTask(snapshotTasks, snapshot?.activeTaskId, requestedSessionId)
     applyAgentTaskWindowState(initialTaskWindow)
+    const restoreSessionId = initialTaskWindow?.sessionId ?? (!requestNewTask && (deepLink || historyVisit?.blankTask === false)
+      ? requestedSessionId : null)
 
     let cancelled = false
     let resolvingTaskId = initialTaskWindow?.id ?? null
@@ -918,7 +920,7 @@ export default function StudioWorkspace() {
       const selectionRevision = taskSelectionRevision.current
       const stillSelected = () => !cancelled && selectionRevision === taskSelectionRevision.current
       try {
-        const sessions = await listWritingAgentSessions(activeNovelId).catch((error: unknown) => {
+        const sessions = await listWritingAgentSessions(activeNovelId, restoreSessionId).catch((error: unknown) => {
           const selected = initialTaskWindow
           if (!selected?.sessionId || error instanceof ApiClientError && [401, 403, 404].includes(error.status)) throw error
           if (stillSelected() && appliedAgentTaskWindowIdRef.current === selected.id) {
@@ -934,15 +936,15 @@ export default function StudioWorkspace() {
           return
         }
 
-        // 服务端会话列表是唯一真相：本地快照里 sessionId 已不存在的任务窗口（会话被删除后残留）
-        // 必须剔除，否则会拿着僵尸 sessionId 反复 404（拉消息/发消息都报「会话不存在或无权访问」），刷新也无法自愈
+        // The server also resolves the selected session by ID when its normal list omits it.
+        // Keep local drafts and discard stale cached sessions only after this response succeeds.
         const validSessionIds = new Set(sessions.map((session) => session.id))
         const aliveSnapshotTasks = snapshotTasks.filter(
           (taskWindow) => !taskWindow.sessionId || validSessionIds.has(taskWindow.sessionId),
         )
 
         if (sessions.length === 0) {
-          if (deepLink && !requestNewTask && !selectInitialTask(aliveSnapshotTasks, null, deepLink)) throw new Error('目标任务暂不可用，请重试。不会自动创建新任务。')
+          if (requestedSessionId && !requestNewTask && !selectInitialTask(aliveSnapshotTasks, null, requestedSessionId)) throw new Error('目标任务暂不可用，请重试。')
           if (aliveSnapshotTasks.length === snapshotTasks.length && initialTaskWindow) {
             if (deepLink && requestNewTask) setSearchParams(current => consumeSessionDeepLink(current, deepLink), { replace: true })
             return
@@ -950,7 +952,6 @@ export default function StudioWorkspace() {
           const fallbackTasks = aliveSnapshotTasks.length > 0 ? aliveSnapshotTasks : [createLocalAgentTaskWindow()]
           setAgentTaskWindows(fallbackTasks)
           applyAgentTaskWindowState(fallbackTasks[0] ?? null)
-          if (historyVisit) rememberWorkspaceVisit(makeVisit(fallbackTasks[0], historyVisit.perspective))
           return
         }
 
@@ -982,10 +983,8 @@ export default function StudioWorkspace() {
           return [...current, buildAgentTaskWindowFromSession(session)]
         }, dedupeAgentTaskWindows(aliveSnapshotTasks)))
 
-        const nextTaskWindow =
-          (freshTaskWindow ? mergedTasks.find((taskWindow) => taskWindow.id === freshTaskWindow.id) : null) ??
-          (requestedSessionId ? mergedTasks.find((taskWindow) => taskWindow.sessionId === requestedSessionId || taskWindow.id === requestedSessionId) : null) ??
-          (deepLink && !requestNewTask ? null : selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id, null))
+        const nextTaskWindow = selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id,
+          freshTaskWindow?.id ?? requestedSessionId)
 
         if (!nextTaskWindow && requestedSessionId && !requestNewTask) throw new Error('目标任务暂不可用，请重试。不会自动切换到其它任务。')
 
@@ -1009,9 +1008,6 @@ export default function StudioWorkspace() {
           applyAgentTaskWindowState(nextTaskWindow)
         }
         resolvingTaskId = nextTaskWindow.id
-        if (historyVisit && !deepLink && nextTaskWindow.id !== requestedSessionId && nextTaskWindow.sessionId !== requestedSessionId) {
-          rememberWorkspaceVisit(makeVisit(nextTaskWindow, historyVisit.perspective))
-        }
         // Keep the original target across a retry, even if a server session has since gone away.
         if (deepLink && (requestNewTask || nextTaskWindow.loaded || !nextTaskWindow.sessionId)) {
           setSearchParams(current => consumeSessionDeepLink(current, deepLink), { replace: true })
@@ -3884,16 +3880,20 @@ export default function StudioWorkspace() {
   async function handleSelectAgentTaskWindow(taskWindowId: string, {
     restore = false, blankTask = false, perspective = workspacePerspective,
   }: { restore?: boolean; blankTask?: boolean; perspective?: WorkspaceVisit['perspective'] } = {}) {
+    if (taskWindowId === activeAgentTaskWindowId || taskWindowId === agentSessionId
+      || activeAgentTaskWindow?.localDraftId === taskWindowId) {
+      if (restore) {
+        ++taskSelectionRevision.current
+        setSessionResolutionError(null)
+      } else pushWorkspaceVisit(activeAgentTaskWindow, perspective)
+      return
+    }
+
     if (agentRunState.active) {
       setAgentRunState((current) => ({
         ...current,
         statusText: 'AI 生成中，暂时无法切换任务窗口。',
       }))
-      return
-    }
-
-    if (taskWindowId === activeAgentTaskWindowId || taskWindowId === agentSessionId) {
-      if (!restore) pushWorkspaceVisit(activeAgentTaskWindow, perspective)
       return
     }
 
@@ -3905,15 +3905,12 @@ export default function StudioWorkspace() {
 
     // 已归档任务恢复后本地窗口已被回收：按服务端会话现场补建窗口再打开，
     // 否则从归档内容切回来时点击会没有反应
-    const existing = agentTaskWindows.find(task => task.id === taskWindowId || task.sessionId === taskWindowId)
+    const existing = agentTaskWindows.find(task => matchesTaskWindow(task, taskWindowId))
     if (!existing) {
       try {
-        const session = blankTask ? null : (await listWritingAgentSessions(activeNovelId)).find(item => item.id === taskWindowId)
+        const session = blankTask ? null : (await listWritingAgentSessions(activeNovelId, taskWindowId)).find(item => item.id === taskWindowId)
         if (!selectionIsCurrent()) return
-        if (!blankTask && !session) {
-          if (restore) rememberWorkspaceVisit(makeVisit(activeAgentTaskWindow, perspective))
-          return
-        }
+        if (!blankTask && !session) throw new Error('目标任务暂不可用。')
         const materializedTaskWindow = session ? buildAgentTaskWindowFromSession(session) : createLocalAgentTaskWindow({ id: taskWindowId })
         if (!restore) pushWorkspaceVisit(materializedTaskWindow, perspective)
         setAgentTaskWindows((current) => [
@@ -3922,7 +3919,10 @@ export default function StudioWorkspace() {
         ])
         await loadAgentTaskWindow(materializedTaskWindow.id, materializedTaskWindow)
       } catch {
-        if (selectionIsCurrent()) toast.error('任务读取失败，请重新选择任务。')
+        if (selectionIsCurrent()) {
+          if (restore) setSessionResolutionError('任务读取失败，请重试。已保存的对话保留，不会自动切换到其它任务。')
+          else toast.error('任务读取失败，请重新选择任务。')
+        }
       }
       return
     }
@@ -3938,7 +3938,12 @@ export default function StudioWorkspace() {
     if (previous.key !== location.key && workspaceDialog && !workspaceDialogBusy) setWorkspaceDialog(null)
     if (navigationType !== 'POP' || !historyVisit) return
     if ((previous.surface || studioSurface) && previous.visit?.novelId === historyVisit.novelId
-      && previous.visit.taskId === historyVisit.taskId && previous.visit.perspective === historyVisit.perspective) return
+      && previous.visit.perspective === historyVisit.perspective) {
+      const previousId = previous.visit.taskId
+      const currentId = historyVisit.taskId
+      if (previousId === currentId || (activeAgentTaskWindow && previousId && currentId
+        && matchesTaskWindow(activeAgentTaskWindow, previousId) && matchesTaskWindow(activeAgentTaskWindow, currentId))) return
+    }
     setWorkspacePerspective(historyVisit.perspective)
     if (!desktopLayout) setMobileView(historyVisit.perspective === 'work' ? 'assistant' : 'editor')
     // On mount and cross-work navigation the hydration effect already resolves this entry.
@@ -3952,7 +3957,8 @@ export default function StudioWorkspace() {
   useEffect(() => {
     if (!activeAgentTaskWindow || agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
     const stored = readWorkspaceVisit(window.history.state?.usr, taskScopeOwner, activeNovelId)
-    if (!stored || (stored.taskId === activeAgentTaskWindow.id && activeAgentTaskWindow.sessionId && stored.taskId !== activeAgentTaskWindow.sessionId)) {
+    if (!stored?.taskId || (activeAgentTaskWindow.sessionId && stored.taskId !== activeAgentTaskWindow.sessionId
+      && matchesTaskWindow(activeAgentTaskWindow, stored.taskId))) {
       rememberWorkspaceVisit(makeVisit(activeAgentTaskWindow, workspacePerspective))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4202,7 +4208,7 @@ export default function StudioWorkspace() {
       const matched = currentTaskWindow?.id
       if (!matched) return current
       return current.map((taskWindow) => taskWindow.id === matched
-        ? { ...taskWindow, id: sessionId, sessionId, title: taskWindow.customNamed ? taskWindow.title : title,
+        ? { ...taskWindow, id: sessionId, sessionId, localDraftId: taskWindow.localDraftId ?? taskWindow.id, title: taskWindow.customNamed ? taskWindow.title : title,
           temporary: false, loaded: true, updatedAt: now, createdAt: now }
         : taskWindow)
     })
@@ -4246,6 +4252,7 @@ export default function StudioWorkspace() {
               ...taskWindow,
               id: createdSession.id,
               sessionId: createdSession.id,
+              localDraftId: taskWindow.localDraftId ?? taskWindow.id,
               title: taskWindow.customNamed ? taskWindow.title : createdSession.title,
               temporary: false,
               loaded: true,

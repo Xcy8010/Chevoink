@@ -56,6 +56,7 @@ export function readStoredAgentWorkspace(novelId: string): StoredAgentWorkspaceS
               ...task,
               id: typeof task.id === 'string' ? task.id : undefined,
               sessionId: typeof task.sessionId === 'string' ? task.sessionId : null,
+              localDraftId: typeof task.localDraftId === 'string' ? task.localDraftId : undefined,
               title: typeof task.title === 'string' ? task.title : DEFAULT_AGENT_TASK_TITLE,
               prompt: typeof task.prompt === 'string' ? task.prompt : '',
               artifacts: Array.isArray(task.artifacts) ? task.artifacts.map(artifact =>

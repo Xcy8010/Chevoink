@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../src/app/api-client.js'
-import { getWritingAgentSessionHistory } from '../../src/features/studio/api.js'
+import { getWritingAgentSessionHistory, listWritingAgentSessions } from '../../src/features/studio/api.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -21,6 +21,18 @@ it('retries one temporary workspace-history failure once and returns its project
   await expect(pending).resolves.toEqual([])
   expect(fetchMock).toHaveBeenCalledTimes(2)
   expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/sessions/session-a/history/workspace')
+})
+
+it('requests the exact remembered session along with the work list', async () => {
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  const session = { id: 'remembered-session', novelId: 'work-a', hasAgentHistory: true }
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    success: true, data: { items: [session] },
+  }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await expect(listWritingAgentSessions('work-a', session.id)).resolves.toEqual([session])
+  expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/sessions?novelId=work-a&restoreSessionId=remembered-session')
 })
 
 it('does not retry authorization failures', async () => {

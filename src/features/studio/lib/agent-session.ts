@@ -114,6 +114,7 @@ export function createLocalAgentTaskWindow(overrides?: Partial<AgentTaskWindowSt
   return {
     id: overrides?.id ?? `local-agent-task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     sessionId: overrides?.sessionId ?? null,
+    localDraftId: overrides?.localDraftId,
     title: overrides?.title?.trim() || DEFAULT_AGENT_TASK_TITLE,
     prompt: overrides?.prompt ?? '',
     artifacts: overrides?.artifacts ?? [],
@@ -163,6 +164,7 @@ export function choosePreferredAgentTaskWindow(
   return {
     ...alternate,
     ...preferredByTime,
+    localDraftId: preferredByTime.localDraftId ?? alternate.localDraftId,
     title: preferredByTime.customNamed ? preferredByTime.title : alternate.customNamed ? alternate.title : preferredByTime.title,
     prompt:
       preferredByTime.prompt.trim().length >= alternate.prompt.trim().length ? preferredByTime.prompt : alternate.prompt,

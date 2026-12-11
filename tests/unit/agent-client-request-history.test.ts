@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { historyClientRequest } from '../../api/lib/agent/message-client-request'
 import { startAgentLoopRunSchema } from '../../shared/contracts/schemas'
@@ -43,21 +44,26 @@ it('binds an explicit steering message to its own saved source id without leakin
   expect(historyClientRequest({ ...steering, id: 'another-author' }, 'owner')).toEqual({})
 })
 
-const db = vi.hoisted(() => ({ agentRunEvent: { findFirst: vi.fn() }, agentSession: { findFirst: vi.fn() }, agentRun: { findMany: vi.fn(), findFirst: vi.fn() }, agentMessage: { findMany: vi.fn(), findFirst: vi.fn() }, $transaction: vi.fn() }))
+const db = vi.hoisted(() => ({ agentRunEvent: { findFirst: vi.fn() }, agentSession: { findFirst: vi.fn() }, agentRun: { findMany: vi.fn(), findFirst: vi.fn() }, agentMessage: { findMany: vi.fn(), findFirst: vi.fn() }, agentExecutionOutbox: { findMany: vi.fn() }, $transaction: vi.fn() }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: db, DataAccessError: class extends Error { constructor(public status: number, public code: string, message: string) { super(message) } } }))
 vi.mock('../../api/lib/agent/events.js', () => ({ loadServerRunNotices: async () => new Set() }))
 vi.mock('../../api/lib/agent/message-timing.js', () => ({ loadMessageTimings: async () => new Map() }))
 vi.mock('../../api/lib/agent/quality-body-change-history.js', () => ({ projectLegacyQualityBodyChanges: async (_user: string, records: unknown[]) => records }))
 vi.mock('../../api/lib/agent/runtime-event-projection.js', () => ({ publishCommittedHistory: vi.fn() }))
-vi.mock('../../api/lib/agent/active-runs.js', () => ({ getActiveRunIdBySession: () => null, hasActiveRunInSession: () => false }))
+vi.mock('../../api/lib/agent/active-runs.js', () => ({ getActiveRun: () => undefined, getActiveRunIdBySession: () => null, hasActiveRunInSession: () => false }))
 vi.mock('../../api/lib/agent/runtime-child.js', () => ({ MAIN_RUN_FILTER: { incomingChildGrant: { is: null } }, prepareChildGrantDeletion: vi.fn() }))
 import { listLoopSessionMessages } from '../../api/lib/agent/session-messages'
+import { publishCommittedHistory } from '../../api/lib/agent/runtime-event-projection.js'
+
 beforeEach(() => {
   vi.clearAllMocks()
   db.agentSession.findFirst.mockResolvedValue({ id: 'session', updatedAt: new Date(0), forkedFromSessionId: null })
   db.agentRun.findFirst.mockResolvedValue(null)
+  db.agentRunEvent.findFirst.mockResolvedValue(null)
+  db.agentExecutionOutbox.findMany.mockResolvedValue([])
+  vi.mocked(publishCommittedHistory).mockReset()
   db.agentRun.findMany.mockImplementation(async (query: { where: { runtimeProtocolVersion?: number } }) => query.where.runtimeProtocolVersion === 1 ? [] : [{ id: 'run', runtimeProtocolVersion: 0, taskRootId: null, createdAt: new Date('2026-11-05T00:00:00Z') }])
-  db.$transaction.mockImplementation(async (body: (tx: typeof db) => unknown) => body(db))
+  db.$transaction.mockReset().mockImplementation(async (body: (tx: typeof db) => unknown) => body(db))
   const run = { userId: 'owner', startRequest: request, runtimeProtocolVersion: 0, taskRoot: null, status: 'completed', finishedAt: null, goalExecution: null, messages: [{ id: 'author' }] }
   const author = { id: 'author', role: 'user', runId: 'run', parts: [{ type: 'text', text: request.prompt }], createdAt: new Date('2026-11-05T00:00:00Z'), run }
   const assistant = { ...author, id: 'assistant', role: 'assistant', createdAt: new Date('2026-11-05T00:00:01Z') }
@@ -98,6 +104,27 @@ it('exposes only a fresh pending suggestion on the current successful run', asyn
   const original = await read(Date.now(), 'succeeded', '帮我列出全书大纲。')
   expect(original.nextPrompt?.text).toBe('帮我列出全书大纲。')
   expect(original.pendingNextPromptRunId).toBeUndefined()
+})
+
+it.each([undefined, 10])('serves saved history if the projection and todo transactions expire (runLimit=%s)', async runLimit => {
+  const expired = new Prisma.PrismaClientKnownRequestError('fixture expired', { code: 'P2028', clientVersion: 'test' })
+  db.agentRun.findMany.mockResolvedValue([{ id: 'run', engine: 'loop', createdAt: new Date(0), runtimeProtocolVersion: 1, taskRootId: 'root' }])
+  vi.mocked(publishCommittedHistory).mockRejectedValueOnce(expired)
+  db.$transaction.mockRejectedValueOnce(expired)
+
+  const history = await listLoopSessionMessages('owner', 'session', { runLimit })
+
+  expect(history.messages.map(message => message.id)).toEqual(['author', 'assistant'])
+  expect(history.todoSnapshot).toBeUndefined()
+  expect(history.historySyncPending).toBe(true)
+  expect(publishCommittedHistory).toHaveBeenCalledOnce()
+  expect(publishCommittedHistory).toHaveBeenCalledWith('owner', 'run', expect.any(Number))
+})
+
+it('does not hide a failure to read the saved messages themselves', async () => {
+  const failure = new Error('fixture history read failed')
+  db.agentMessage.findMany.mockRejectedValueOnce(failure)
+  await expect(listLoopSessionMessages('owner', 'session', { runLimit: 10 })).rejects.toBe(failure)
 })
 
 it('rejects a different owner before loading any run correlation or messages', async () => {
