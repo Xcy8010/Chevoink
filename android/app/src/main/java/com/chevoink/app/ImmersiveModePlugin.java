@@ -381,15 +381,18 @@ public class ImmersiveModePlugin extends Plugin {
 
     @Override
     protected void handleOnResume() {
-        if (normalState != null) applyImmersive(getActivity().getWindow());
-        ViewCompat.requestApplyInsets(getActivity().getWindow().getDecorView());
-        scheduleAppearanceRefresh();
+        refreshWindowPresentation();
     }
 
     @Override
     protected void handleOnConfigurationChanged(Configuration newConfig) {
-        if (normalState != null) applyImmersive(getActivity().getWindow());
-        ViewCompat.requestApplyInsets(getActivity().getWindow().getDecorView());
+        refreshWindowPresentation();
+    }
+
+    private void refreshWindowPresentation() {
+        Window window = getActivity().getWindow();
+        if (normalState != null) applyImmersive(window);
+        else ViewCompat.requestApplyInsets(window.getDecorView());
         scheduleAppearanceRefresh();
     }
 
@@ -471,8 +474,10 @@ public class ImmersiveModePlugin extends Plugin {
         }
 
         @Override public void apply(int color, boolean dark) {
-            window.setFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
-                    edgeToEdge ? BAR_FLAGS : FITTED_BAR_FLAGS);
+            // setFlags dispatches a window update even if the mask is already correct.
+            int mask = edgeToEdge ? BAR_FLAGS : FITTED_BAR_FLAGS;
+            int flags = WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+            if ((window.getAttributes().flags & mask) != flags) window.setFlags(flags, mask);
             window.setStatusBarColor(edgeToEdge ? Color.TRANSPARENT : color);
             // API 24–25 cannot use dark navigation buttons on a light surface.
             int edgeNavigationColor = Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 && !navigationDark ? 0x99000000 : Color.TRANSPARENT;
@@ -509,6 +514,10 @@ public class ImmersiveModePlugin extends Plugin {
         }
 
         @Override public void apply(int color, boolean dark) {
+            // On resume the existing canvas usually already has the requested color.
+            Drawable background = view.getBackground();
+            if (background instanceof ColorDrawable solid && solid.getColor() == color
+                    && solid.getColorFilter() == null && view.getBackgroundTintList() == null) return;
             setBackgroundPreservingPadding(new ColorDrawable(color));
         }
 

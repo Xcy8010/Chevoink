@@ -20,6 +20,23 @@ import static org.junit.Assert.*;
 public class NativeCanvasBackgroundTest {
     private static final int NIGHT = 0xff111318, BLACK = 0xff000000, THEME = 0xff303030;
 
+    @Test public void resumeKeepsMatchingCanvasAndRepairsExternalRepaint() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            View parent = new View(InstrumentationRegistry.getInstrumentation().getTargetContext());
+            ImmersiveModePlugin.CanvasTarget target = new ImmersiveModePlugin.CanvasTarget(parent);
+            target.apply(NIGHT, true);
+            Drawable original = parent.getBackground();
+            parent.setPadding(0, 51, 0, 312);
+            target.apply(NIGHT, true);
+            assertSame(original, parent.getBackground());
+            parent.setBackgroundColor(THEME);
+            target.apply(NIGHT, true);
+            assertNotSame(original, parent.getBackground());
+            assertEquals(NIGHT, ((ColorDrawable) parent.getBackground()).getColor());
+            assertPadding(parent, 0, 51, 0, 312);
+        });
+    }
+
     @Test public void paintsExposedParentAndDecorWithoutChangingPaddingOrMutatingSnapshot() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
