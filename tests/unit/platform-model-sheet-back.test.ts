@@ -2,7 +2,51 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { subscribePlatformLifecycle } from '../../src/features/studio/platform-capabilities'
 
-afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals() })
+afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
+
+it('refreshes once per Android foreground after paint, ignoring late wakeups and cancelling stale frames', () => {
+  vi.useFakeTimers()
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.18')
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  let nativeActivity!: (state: { isActive: boolean }) => void
+  vi.stubGlobal('Capacitor', { Plugins: { App: { addListener(event: string, callback: typeof nativeActivity) {
+    if (event === 'appStateChange') nativeActivity = callback
+    return { remove: vi.fn() }
+  } } } })
+  const onResume = vi.fn()
+  const dispose = subscribePlatformLifecycle({ onBack: vi.fn(), onResume })
+  const visibility = (state: DocumentVisibilityState) => {
+    visible.mockReturnValue(state)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  visibility('hidden')
+  nativeActivity({ isActive: false })
+  nativeActivity({ isActive: true })
+  vi.advanceTimersByTime(100)
+  expect(onResume).not.toHaveBeenCalled()
+  visibility('visible')
+  vi.advanceTimersToNextFrame()
+  expect(onResume).not.toHaveBeenCalled()
+  vi.advanceTimersToNextFrame()
+  expect(onResume).toHaveBeenCalledOnce()
+  nativeActivity({ isActive: true })
+  vi.advanceTimersByTime(100)
+  expect(onResume).toHaveBeenCalledOnce()
+  visibility('hidden')
+  visibility('visible')
+  vi.advanceTimersToNextFrame()
+  nativeActivity({ isActive: false })
+  vi.advanceTimersByTime(100)
+  expect(onResume).toHaveBeenCalledOnce()
+  nativeActivity({ isActive: true })
+  vi.advanceTimersByTime(100)
+  expect(onResume).toHaveBeenCalledTimes(2)
+  visibility('hidden')
+  visibility('visible')
+  dispose()
+  vi.advanceTimersByTime(100)
+  expect(onResume).toHaveBeenCalledTimes(2)
+})
 
 it('Android back dismisses the foreground model sheet before leaving the workspace', async () => {
   let back: (() => void) | undefined

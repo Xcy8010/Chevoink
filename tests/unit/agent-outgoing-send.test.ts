@@ -8,6 +8,7 @@ import { activateComposerDraft } from '../../src/features/studio/agent/composer-
 import type { AgentUIMessage } from '../../shared/contracts/index'
 import { runElapsedMs } from '../../shared/agent-timing'
 import { projectBlockTimings, projectMessages } from '../../src/features/studio/agent/lib/message-projection'
+import { liveInputRequest } from '../../shared/contracts/agent-queue'
 
 afterEach(() => { useOutgoingMessages.setState({ items: [], requestClocks: [] }); useAgentStore.getState().resetRun(); vi.useRealTimers() })
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
@@ -29,7 +30,7 @@ function sending(overrides: Record<string, unknown> = {}) {
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
     inheritMain: true, creditSummaryQuery: { data: null }, modelTier: 'speed', customModelId: null, selectedReasoningEffort: 'high', modelSelectionExplicit: false,
-    modelPreference: { unavailable: false, fallback: false, sendModelExplicit: false },
+    liveInputRequest, modelPreference: { unavailable: false, fallback: false, sendModelExplicit: false, hasPickedModel: () => false, acknowledgePick: vi.fn() },
     windowConfiguration: { ready: vi.fn().mockResolvedValue(undefined), promote: vi.fn().mockResolvedValue(undefined) },
     ensureSession: vi.fn().mockResolvedValue('session-a'), viewScope: { current: 'u:a:local-task' }, viewSession: { current: null as string | null }, lazySessionRef: { current: null },
     chapterId: null, selection: null, queueRetry: { current: null }, queueQuery: { data: { items: [] }, refetch: vi.fn() },
@@ -41,6 +42,27 @@ function sending(overrides: Record<string, unknown> = {}) {
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+it.each(['running', 'awaiting_approval', 'awaiting_input', 'paused', 'failed', 'idle'] as const)('keeps picker intent separate from in-run input during %s', async phase => {
+  const first = { id: 'one', runId: 'old', role: 'user' as const, parts: [], createdAt: new Date().toISOString(), requestModel: { modelTier: 'speed' as const } }
+  useAgentStore.setState({ runId: 'old', phase, activeSessionId: 'session-a', loadedSessionId: 'session-a', messages: [first] })
+  const acknowledgePick = vi.fn()
+  const requestModel = { modelTier: 'custom', customModelId: 'next', picked: true }
+  const { context, send } = sending({ sessionId: 'session-a', viewSession: { current: 'session-a' }, inheritMain: false,
+    modelTier: 'custom', customModelId: 'next', modelPreference: { hasPickedModel: () => true, acknowledgePick, sendModelExplicit: true },
+    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'new', requestModel }) })
+  await send()
+  if (['running', 'awaiting_approval', 'awaiting_input'].includes(phase)) {
+    expect(context.startAgentLoopRun).not.toHaveBeenCalled()
+    const payload = context.enqueueAgentRequest.mock.calls[0][0]
+    expect(payload.targetRunId).toBe('old')
+    for (const key of ['customModelId', 'modelTier', 'reasoningEffort', 'modelSelectionExplicit', 'composerModelPicked']) expect(payload.input).not.toHaveProperty(key)
+    expect(acknowledgePick).not.toHaveBeenCalled()
+  } else {
+    expect(context.startAgentLoopRun).toHaveBeenCalledWith(expect.objectContaining({ customModelId: 'next', composerModelPicked: true }))
+    expect(acknowledgePick).toHaveBeenCalledOnce()
+    expect(projectMessages(useAgentStore.getState().messages).modelChanges.size).toBe(1)
+  }
+})
 it('attaches a typed Continue receipt at the server cursor without duplicating the author turn', async () => {
   const store = useAgentStore.getState()
   store.beginRun('current', '写好第46章', 'session-a')

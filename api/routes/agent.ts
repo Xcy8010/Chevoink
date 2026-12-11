@@ -985,6 +985,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
       customModelId: body.customModelId,
       reasoningEffort: body.reasoningEffort,
       modelSelectionExplicit: body.modelSelectionExplicit,
+      composerModelPicked: body.composerModelPicked,
       pinnedSkillIds: body.pinnedSkillIds,
       pinnedSubagentId: body.pinnedSubagentId,
     }, { humanOrigin: 'http', clientPlacementProtocol: readClientPlacementProtocol(req.get(agentExecutionProtocolHeader)) }))

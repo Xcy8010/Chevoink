@@ -26,6 +26,7 @@ function mount(novelId = 'novel-a', sessionId: string | null = 'session-a', buil
 const configuration = (seq = 2, runId = 'run-a'): AgentStreamEvent & { type: 'run.configuration' } => ({ type: 'run.configuration', runId, seq, ts: new Date().toISOString(), modelTier: 'ultimate', customModelId: null, reasoningEffort: 'high', creativeFreedom: 'bold', modelSelectionExplicit: true })
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   windows.clear()
   api.assignments.mockReset().mockResolvedValue(payload())
   api.request.mockReset().mockImplementation(async (path: string, options?: RequestInit) => {
@@ -153,6 +154,21 @@ describe('Agent model preference ownership', () => {
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.modelTier).toBe('standard')
     expect(result.current.explicit).toBe(true)
+  })
+  it('remembers a manual selection across reload and only consumes the matching pick', async () => {
+    const original = mount()
+    await waitFor(() => expect(original.result.current.loading).toBe(false))
+    expect(original.result.current.hasPickedModel()).toBe(false)
+    await act(async () => { original.result.current.selectModelTier('standard'); await original.result.current.windowConfiguration.ready() })
+    const acknowledgeOld = original.result.current.acknowledgePick
+    original.unmount()
+    const { result } = mount()
+    await waitFor(() => expect(result.current.hasPickedModel()).toBe(true))
+    await act(async () => { result.current.selectModelTier('ultimate'); await result.current.windowConfiguration.ready() })
+    acknowledgeOld()
+    expect(result.current.hasPickedModel()).toBe(true)
+    result.current.acknowledgePick()
+    expect(result.current.hasPickedModel()).toBe(false)
   })
   it('keeps the newly chosen custom id when the composer batches custom and tier callbacks', async () => {
     const { result } = mount()

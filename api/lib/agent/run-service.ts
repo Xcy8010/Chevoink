@@ -95,6 +95,7 @@ import { withUserRunLock } from './run-lock.js'
 import { admitGoalRun, bindGoalRun, type GoalRunAdmission } from './goal-run-admission.js'
 import { assertGoalFence, readGoalExecution } from './goal-fence.js'
 import { readHumanAdmission, withHumanAdmission } from './goal-activation-authority.js'
+import { authorRequestModel } from './message-client-request.js'
 import { addNextPromptInstruction, allowsModelNextPrompt, allowsNextPrompt } from './next-prompt.js'
 import { freezeModelAssignments, readRecentComposerModel, resolveAssignedModel, resolveComposerModelChoice } from './model-assignments.js'
 import { getWindowConfiguration } from './window-configuration.js'
@@ -855,7 +856,8 @@ export async function startLoopRunLocked(
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
   if (!executionLocation) ownScheduledConnection(run.id)
-  if (executionLocation === 'device') return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, executionLocation, observerIndependent: true }
+  const requestModel = authorRequestModel(run)
+  if (executionLocation === 'device') return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, executionLocation, observerIndependent: true, requestModel }
   if (initializeFreshDurable) {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, run.id))
       .catch(() => console.error('[agent-loop] 初始化派发未确认', { runId: run.id }))
@@ -905,6 +907,7 @@ export async function startLoopRunLocked(
   return {
     runId: run.id,
     sessionId: session.id,
+    requestModel,
     runGoalId: options.goal?.goalId ?? null,
     status: 'running',
     streamUrl: `/api/agent/runs/${run.id}/stream`,

@@ -107,6 +107,22 @@ export function observeNativeInsets(listener: (insets: ImmersiveInsets) => void)
   const splash = plugin?.enableEdgeToEdge ? document.getElementById('app-loading') : null
   const splashParent = splash?.parentNode
   let releaseSplashWait: (() => void) | undefined
+  let revealFrame: number | undefined
+  let revealTimeout: number | undefined
+  const revealContent = () => {
+    if (revealTimeout === undefined) return
+    window.clearTimeout(revealTimeout)
+    revealTimeout = undefined
+    if (revealFrame !== undefined) window.cancelAnimationFrame(revealFrame)
+    document.documentElement.removeAttribute('data-native-layout-pending')
+  }
+  const revealAfterLayout = () => {
+    if (revealTimeout === undefined || revealFrame !== undefined) return
+    // ResizeObserver updates the space reserved for the fixed header.
+    revealFrame = window.requestAnimationFrame(() => {
+      revealFrame = window.requestAnimationFrame(revealContent)
+    })
+  }
   const splashFinished = splash && splashParent && new Promise<void>(resolve => {
     // The WebView changes bounds when switching from fitted to edge-to-edge.
     // Keep that transition out of the visible startup splash.
@@ -114,12 +130,17 @@ export function observeNativeInsets(listener: (insets: ImmersiveInsets) => void)
     const splashGone = () => !splash.isConnected && !document.querySelector('.boot-splash')
     const observer = new MutationObserver(() => {
       if (frame !== undefined || !splashGone()) return
+      // Keep the startup background until the WebView and its fixed controls
+      // agree on their new bounds. A stalled bridge must not block the page.
+      document.documentElement.setAttribute('data-native-layout-pending', '')
+      revealTimeout = window.setTimeout(revealContent, 400)
       // DOM removal runs before paint. Resizing the Android surface here can
       // move the last composited logo by the height of the status bar.
       frame = window.requestAnimationFrame(() => {
         frame = window.requestAnimationFrame(() => {
           frame = undefined
           if (splashGone()) releaseSplashWait?.()
+          else revealContent()
         })
       })
     })
@@ -131,7 +152,9 @@ export function observeNativeInsets(listener: (insets: ImmersiveInsets) => void)
     observer.observe(splashParent, { childList: true, subtree: true })
   })
   // Capacitor's injected bridge can return a synchronous handle or a Promise.
-  const subscription = Promise.resolve().then(() => plugin?.addListener?.('insetsChanged', publishInsets)).then(async value => {
+  const subscription = Promise.resolve().then(() => plugin?.addListener?.('insetsChanged', insets => {
+    if (!disposed && publishInsets(insets) && insets.edgeToEdge) revealAfterLayout()
+  })).then(async value => {
     if (disposed) await value?.remove()
     else handle = value
   }).catch(() => { /* Older bridges can expose no listener. */ })
@@ -143,8 +166,14 @@ export function observeNativeInsets(listener: (insets: ImmersiveInsets) => void)
       try {
         const insets = await plugin.enableEdgeToEdge()
         if (disposed) return
-        if (publishInsets(insets)) return
+        if (publishInsets(insets)) {
+          // enableEdgeToEdge returns target bounds. Only insetsChanged
+          // confirms that Android has actually laid out the larger WebView.
+          if (!handle || !insets.edgeToEdge) revealAfterLayout()
+          return
+        }
       } catch { /* Fitted layout remains available on older shells. */ }
+      revealContent()
     }
     if (!disposed) await refreshNativeInsets()
   }
@@ -155,6 +184,7 @@ export function observeNativeInsets(listener: (insets: ImmersiveInsets) => void)
   return () => {
     disposed = true
     releaseSplashWait?.()
+    revealContent()
     insetListeners.delete(listener)
     void handle?.remove().catch(() => {})
   }

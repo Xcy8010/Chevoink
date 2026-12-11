@@ -21,12 +21,13 @@ const titles = {
 export default function StudioMobileHeader({ view, navigationOpen, animatedTabs = false, onOpenNavigation, onSelectView, onBack, onExit, backLabel = '返回工作台' }: Props) {
   const systemSurfaceRef = useNativeSystemSurface<HTMLElement>()
   const primary = view === 'assistant' || view === 'editor'
-  const buttonClass = 'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none'
+  const iconClass = 'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none'
+  const buttonClass = cn(iconClass, 'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)]')
   return (
     <header ref={systemSurfaceRef} data-studio-region="mobile-header" className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[max(8px,var(--safe-left,0px))] pr-[max(8px,var(--safe-right,0px))] pt-[var(--safe-top,0px)]">
       <div className="grid h-14 grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
         {primary ? (
-          <button type="button" data-studio-mobile-primary-control aria-label="打开创作区导航" aria-expanded={navigationOpen} aria-controls="studio-mobile-navigation" onClick={onOpenNavigation} className={buttonClass}>
+          <button type="button" data-studio-mobile-primary-control aria-label="打开创作区导航" aria-expanded={navigationOpen} aria-controls="studio-mobile-navigation" onClick={onOpenNavigation} className={cn(iconClass, 'bg-transparent active:text-[var(--text-primary)] [-webkit-tap-highlight-color:transparent]')}>
             <Menu className="h-5 w-5" />
           </button>
         ) : (

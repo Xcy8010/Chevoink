@@ -765,6 +765,13 @@ body.autohide-scrollbars *:not([data-scrolling='true'])::-webkit-scrollbar-thumb
 }
 
 #app-loading[data-revealing] { pointer-events: none; }
+html[data-native-layout-pending] body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: var(--startup-surface, var(--boot-background));
+}
 @media (prefers-reduced-motion: no-preference) {
   #app-loading[data-revealing] {
     animation: boot-handoff 240ms cubic-bezier(.32, 0, .2, 1) both;

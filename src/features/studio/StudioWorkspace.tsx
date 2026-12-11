@@ -4,7 +4,7 @@ import { appReleaseSupports } from '@/features/app-releases/bootstrap'
 import { StudioPresence } from './components/StudioPresence'
 import { createPortal } from 'react-dom'
 import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
-import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
 import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './agent/composer-drafts'
@@ -199,7 +199,8 @@ export default function StudioWorkspace() {
     queryFn: () => fetchAgentSessions(),
     staleTime: 15_000,
     refetchInterval: 30_000,
-    refetchOnWindowFocus: true,
+    // subscribePlatformLifecycle also covers WebViews that only notify Capacitor.
+    refetchOnWindowFocus: false,
   })
 
   const [currentNovel, setCurrentNovel] = useState<Novel | null>(null)
@@ -542,8 +543,9 @@ export default function StudioWorkspace() {
     if (mobileMoreOpen) refreshWorkspaceNavigation()
   }, [mobileMoreOpen, refreshWorkspaceNavigation])
 
-  useEffect(() => subscribePlatformLifecycle({
-    onBack: () => {
+  const workspaceBack = useRef<() => void>()
+  useLayoutEffect(() => {
+    workspaceBack.current = () => {
       if (missingPublishFields.length) setMissingPublishFields([])
       else if (visibleDeleteNovel) {
         if (!deletingNovel.current) setDeleteNovelTarget(null)
@@ -555,13 +557,17 @@ export default function StudioWorkspace() {
       else if (localToolPanel) setActiveToolPanel(null)
       else if (mobileView !== 'assistant') setMobileView(mobileBackView)
       else navigate('/')
-    },
+    }
+  })
+
+  useEffect(() => subscribePlatformLifecycle({
+    onBack: () => workspaceBack.current?.(),
     onResume: () => {
       // SSE 以 seq 去重续传；这里只失效查询缓存，不重新启动 run，避免 APP 切后台造成重复写入。
       void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId] })
       refreshWorkspaceNavigation()
     },
-  }), [activeChangeSetId, activeNovelId, localToolPanel, studioSurface, missingPublishFields, mobileBackView, mobileMoreOpen, mobileView, navigate, queryClient, refreshWorkspaceNavigation, visibleDeleteNovel, workspaceDialog])
+  }), [activeNovelId, queryClient, refreshWorkspaceNavigation])
 
   const createNovelMutation = useMutation({
     mutationFn: (requestedTitle: string) =>

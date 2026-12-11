@@ -51,6 +51,23 @@ export function useAgentModelPreference(novelId: string, sessionId: string | nul
   const choiceRef = useRef({ scope, choice })
   choiceRef.current = { scope, choice }
   const modelKey = choice.modelTier === 'custom' ? `custom:${choice.customModelId ?? ''}` : `tier:${choice.modelTier}`
+  // Preserve a pending pick through navigation and reload. Live input never consumes it.
+  const pickKey = 'chevoink:pending-model:' + scope
+  const localPick = useRef<{ key: string; model: string } | null>(null)
+  function rememberPick(model: string) {
+    if (!sessionId) return
+    localPick.current = { key: pickKey, model }
+    try { sessionStorage.setItem(pickKey, model) } catch { /* In-memory choice still works. */ }
+  }
+  function pickedModel() {
+    try { return sessionStorage.getItem(pickKey) }
+    catch { return localPick.current?.key === pickKey ? localPick.current.model : null }
+  }
+  function acknowledgePick() {
+    if (pickedModel() !== modelKey) return
+    if (localPick.current?.key === pickKey) localPick.current = null
+    try { sessionStorage.removeItem(pickKey) } catch { /* Storage unavailable. */ }
+  }
   const effectiveReasoningSelections = choice.reasoningEffort ? { ...efforts[scope], [modelKey]: choice.reasoningEffort } : efforts[scope] ?? {}
   const saveChoice = (model: ModelChoice) => {
     if (model.modelTier === 'basic') return
@@ -61,10 +78,12 @@ export function useAgentModelPreference(novelId: string, sessionId: string | nul
 
   const selectModelTier = (tier: CreditModelTier) => {
     const id = tier === 'custom' ? choiceRef.current.choice.customModelId ?? null : null
+    if (tier !== 'basic') rememberPick(tier === 'custom' ? 'custom:' + id : 'tier:' + tier)
     const selectedEffort = efforts[scope]?.[tier === 'custom' ? `custom:${id ?? ''}` : `tier:${tier}`]
     return saveChoice({ modelTier: tier, customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
   }
   const selectCustomModel = (id: string | null) => {
+    if (id) rememberPick('custom:' + id)
     const selectedEffort = efforts[scope]?.[`custom:${id ?? ''}`]
     return saveChoice({ modelTier: 'custom', customModelId: id, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) })
   }
@@ -88,6 +107,7 @@ export function useAgentModelPreference(novelId: string, sessionId: string | nul
     : !explicit && !assignments.data && assignments.error instanceof Error ? assignments.error.message : null
   const loading = Boolean(novelId) && (windowConfiguration.loading || !explicit && assignments.isPending && !assignments.data)
   return { modelTier: choice.modelTier, customModelId: choice.customModelId ?? null, reasoningSelections: effectiveReasoningSelections,
+    hasPickedModel: () => explicit && pickedModel() === modelKey, acknowledgePick,
     preferredEffort: choice.reasoningEffort, explicit, inheritMain, sendModelExplicit, unavailable, catalogPending, fallback,
     importAssignment: assignments.data?.effective.import_analysis?.selection,
     loading, loadError,

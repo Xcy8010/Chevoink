@@ -37,6 +37,16 @@ it('projects only the owned first author message and never an assistant, later a
   expect(historyClientRequest(record(), 'another-user')).toEqual({})
   expect(historyClientRequest(record({ run: { userId: 'owner', messages: [{ id: 'author' }], startRequest: {} } }), 'owner')).toEqual({})
 })
+it('projects the original public model only on the owned request and skips non-model commands', () => {
+  const startRequest = { ...request, modelTier: 'custom', customModelId: 'mine', modelSelectionExplicit: true, composerModelPicked: true, modelName: 'internal' }
+  const run = { ...record().run, modelTier: 'standard', startRequest }
+  const author = record({ run })
+  expect(historyClientRequest(author, 'owner')).toEqual({ clientRequestId: marker, requestModel: { modelTier: 'custom', customModelId: 'mine', picked: true } })
+  expect(historyClientRequest(author, 'another')).toEqual({})
+  expect(historyClientRequest({ ...author, id: 'live-extra' }, 'owner')).not.toHaveProperty('requestModel')
+  expect(historyClientRequest(record({ run: { ...run, startRequest: { ...startRequest, prompt: '查询重置卡' } } }), 'owner')).not.toHaveProperty('requestModel')
+  expect(historyClientRequest(record({ run: { ...run, startRequest: null } }), 'owner').requestModel).toEqual({ modelTier: 'standard' })
+})
 it('binds an explicit steering message to its own saved source id without leaking it onto automatic goal input', () => {
   const steering = record({ id: 'steering', run: { userId: 'owner', messages: [{ id: 'system-auto' }], startRequest: { mode: 'build', authorSteering: { sourceMessageId: 'steering', admission: request } } } })
   expect(historyClientRequest(steering, 'owner')).toEqual({ clientRequestId: marker })
@@ -69,6 +79,19 @@ beforeEach(() => {
   const assistant = { ...author, id: 'assistant', role: 'assistant', createdAt: new Date('2026-11-05T00:00:01Z') }
   db.agentMessage.findMany.mockImplementation(async (query: { orderBy: Array<{ createdAt?: string }> }) => query.orderBy[0].createdAt === 'desc' ? [assistant, author] : [author, assistant])
   db.agentMessage.findFirst.mockResolvedValue({ id: 'author' })
+})
+it.each([false, true])('keeps the page readable when looking up the previous model (timeout=%s)', async timeout => {
+  const createdAt = new Date('2026-11-05T00:00:00Z')
+  const run = { ...record().run, modelTier: 'standard', startRequest: { ...request, modelTier: 'standard', composerModelPicked: true, modelSelectionExplicit: true },
+    status: 'completed', runtimeProtocolVersion: 0, taskRoot: null, goalExecution: null }
+  db.agentRun.findMany.mockResolvedValueOnce([{ id: 'run', createdAt }, { id: 'old', createdAt: new Date(0) }])
+  db.agentMessage.findMany.mockResolvedValueOnce([{ ...record({ run }), runId: 'run', parts: [], createdAt }])
+  if (timeout) db.agentMessage.findFirst.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('expired', { code: 'P2028', clientVersion: 'test' }))
+  else db.agentMessage.findFirst.mockResolvedValueOnce({ run: { modelTier: 'speed', startRequest: { prompt: 'earlier' } } })
+  const history = await listLoopSessionMessages('owner', 'session', { runLimit: 1 })
+  expect(history.messages[0].requestModel).toEqual({ modelTier: 'standard', picked: true })
+  expect(history.messages[0].previousRequestModel).toEqual(timeout ? undefined : { modelTier: 'speed' })
+  expect(JSON.stringify(history)).not.toContain('earlier')
 })
 it.each([undefined, 20])('returns correlation only on the author in actual owned history projection (runLimit=%s)', async runLimit => {
   const history = await listLoopSessionMessages('owner', 'session', { runLimit })

@@ -49,7 +49,7 @@ import { readCreditResetCardCommand } from '../../../../../shared/credit-reset-c
 import { fetchCustomModels, fetchReferral } from '@/features/account/credits-api'
 import { useModelCreditSummary } from '@/features/account/use-model-prices'
 import type { NovelImportModelSelection } from '../../../../../shared/contracts/novel-import.js'
-import { isPlainRunContinuation } from '../../../../../shared/contracts/agent-queue.js'
+import { isPlainRunContinuation, liveInputRequest } from '../../../../../shared/contracts/agent-queue.js'
 import { AgentCreditLimitCard, AgentCreditLimitNotice } from './AgentCreditLimit'
 import { useAgentCreditLimit } from '../hooks/use-agent-credit-limit'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
@@ -114,6 +114,7 @@ import { GoalEditorDialog, type GoalEditBase } from './GoalEditorDialog'
 import { AgentQueueTray } from './AgentQueueTray'
 import type { ActivityChapters } from './AuthorActivityParts'
 import { AuthorRequestBubble } from './AuthorRequestBubble'
+import { ModelChangeNotice } from './ModelChangeNotice'
 import { useProcessingHint } from '../useProcessingHint'
 import { AuthorThinking } from './AuthorThinking'
 import { AgentProcessRegion } from './AgentProcessRegion'
@@ -298,7 +299,7 @@ export function AgentPanel({
   const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null, currentTurn)
   const lastUserRequest = [...messages].reverse().find(message => message.role === 'user' && !message.liveInput)
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
-  const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
+  const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId, modelChanges, lastUserId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
   const openReportIds = useAgentStore(state => state.openReportIds)
   const resumeAwaitingOutput = useAgentStore(state => state.resumeAwaitingOutput)
@@ -1035,6 +1036,7 @@ export function AgentPanel({
     setActionError(null)
     try {
       await windowConfiguration.ready()
+      const picked = modelPreference.hasPickedModel()
       const input = {
         requestId: crypto.randomUUID(),
         objective,
@@ -1049,6 +1051,7 @@ export function AgentPanel({
             customModelId: modelTier === 'custom' ? customModelId ?? undefined : undefined,
             reasoningEffort: selectedReasoningEffort,
             ...(modelPreference.sendModelExplicit ? { modelSelectionExplicit: true as const } : {}),
+            ...(picked ? { composerModelPicked: true as const } : {}),
           } : {}),
           pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
           pinnedSubagentId,
@@ -1057,6 +1060,7 @@ export function AgentPanel({
       const snapshot = sessionId
         ? await createAgentGoal(sessionId, input)
         : await createAgentGoalForNovel(novelId, input)
+      if (picked) modelPreference.acknowledgePick()
       setGoalSnapshot(snapshot, snapshot.sessionId, 0, true)
       setGoalDetail(null)
       setGoalMode(false)
@@ -1074,7 +1078,7 @@ export function AgentPanel({
     } finally {
       setGoalBusy(false)
     }
-  }, [customModelId, goal, inheritMain, modelPreference.sendModelExplicit, modelPreference.fallback, modelTier, novelId, onGoalSessionCreated, openGoalEditor, selectedReasoningEffort, sessionId, setGoalMode, setGoalSnapshot, windowConfiguration])
+  }, [customModelId, goal, inheritMain, modelPreference, modelTier, novelId, onGoalSessionCreated, openGoalEditor, selectedReasoningEffort, sessionId, setGoalMode, setGoalSnapshot, windowConfiguration])
 
   const handleGoalSave = useCallback(async (objective: string, base?: GoalEditBase) => {
     if (!goal || !sessionId || !base || base.id !== goal.id || base.sessionId !== sessionId) return
@@ -1337,6 +1341,7 @@ export function AgentPanel({
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
       const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
+      const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
       const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
@@ -1376,6 +1381,7 @@ export function AgentPanel({
               customModelId: modelTier === 'custom' ? customModelId ?? undefined : undefined,
               reasoningEffort: selectedReasoningEffort,
               ...(modelPreference.sendModelExplicit ? { modelSelectionExplicit: true as const } : {}),
+              ...(picked ? { composerModelPicked: true as const } : {}),
             } : {}),
             // 作者在「+」菜单里点选的技能：本轮绕过评分门槛必定装载
             pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
@@ -1383,7 +1389,9 @@ export function AgentPanel({
           }
           const enqueue = async (requireActiveOnly: boolean) => {
             queueRetry.current = { signature: retryKey, id: clientRequestId }
-            const receipt = await enqueueAgentRequest({ id: clientRequestId, input, ...(targetRunId ? { targetRunId } : requireActiveOnly ? { requireActiveOnly: true } : {}) })
+            const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly ? liveInputRequest(input) : input,
+              ...(targetRunId ? { targetRunId } : requireActiveOnly ? { requireActiveOnly: true } : {}) })
+            if (picked && !requireActiveOnly && !receipt.targetRunId) modelPreference.acknowledgePick()
             const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
             if (receipt.targetRunId && receipt.messageId) {
               if (sent) useAgentStore.getState().mergeLiveInputs(resolvedSessionId, [{ ...sent.message, id: receipt.messageId, runId: receipt.targetRunId,
@@ -1444,10 +1452,11 @@ export function AgentPanel({
           }
           return
         }
+        if (picked && result.requestModel?.picked) modelPreference.acknowledgePick()
         useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId, runId: result.runId, status: 'sent' })
         if (viewSession.current !== sessionId && viewSession.current !== ensuredSessionId) return
         if (viewScope.current !== voiceScopeKey && viewSession.current !== ensuredSessionId) return
-        useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId)
+        useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId, result.requestModel)
         const admittedState = useAgentStore.getState()
         if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId, 0, result.connectionStopToken)
       } catch (error) {
@@ -1483,7 +1492,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference.sendModelExplicit, modelPreference.unavailable, modelPreference.fallback],
+    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
   )
 
 
@@ -2048,6 +2057,7 @@ export function AgentPanel({
                 // continuation context into another author request.
                 if (!shouldRenderAuthorMessage(message)) return null
                 const waitingForLiveReply = message.id === liveInputWaiting
+                const previousModel = modelChanges.get(message.id)
                 const block = blockByAuthorId.get(message.id)
                 const preparing = !message.liveInput && !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
                   && (message.delivery?.status === 'sending' || message.requestTiming?.status === 'running' || working && message.runId === runId)
@@ -2068,8 +2078,10 @@ export function AgentPanel({
                   key={message.presentationId ?? message.id}
                   data-agent-author-turn=""
                   id={`agent-message-${message.id}`}
-                  className={cn('flex min-w-0 max-w-full flex-col items-end gap-1.5', waitingForLiveReply && 'group/message', !message.delivery && message.id !== messages.filter(item => item.role === 'user').at(-1)?.id && 'agent-msg-cv')}
+                  className={cn('flex min-w-0 max-w-full flex-col items-end gap-1.5', waitingForLiveReply && 'group/message', !message.delivery && message.id !== lastUserId && 'agent-msg-cv')}
                 >
+                  {previousModel && message.requestModel && <ModelChangeNotice from={previousModel} to={message.requestModel}
+                    models={creditSummaryQuery.data?.models} customModels={customModelsQuery.data?.models} />}
                   <div className={cn('flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5', !waitingForLiveReply && 'group/message')}
                     onTouchStart={() => startLongPress(message.id)}
                     onTouchEnd={cancelLongPress}

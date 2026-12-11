@@ -40,6 +40,9 @@ export function shouldRenderAuthorMessage(message: AgentUIMessage): boolean {
 export function projectMessages(messages: readonly AgentUIMessage[]) {
   const blockInfoById = new Map<string, MessageBlock>()
   const blockByAuthorId = new Map<string, MessageBlock>()
+  const modelChanges = new Map<string, NonNullable<AgentUIMessage['requestModel']>>()
+  let previousModel: AgentUIMessage['requestModel']
+  let lastUserId: string | undefined
   let authorId: string | undefined
   let ids: string[] = []
   let assistantIds: string[] = []
@@ -64,6 +67,7 @@ export function projectMessages(messages: readonly AgentUIMessage[]) {
     runIds = new Set()
   }
   for (const message of messages) {
+    if (shouldRenderAuthorMessage(message)) lastUserId = message.id
     if (message.role === 'assistant') {
       // A run boundary is not a goal boundary. Explicit ordinary/new-goal
       // ownership still separates adjacent assistant messages.
@@ -87,6 +91,11 @@ export function projectMessages(messages: readonly AgentUIMessage[]) {
     } else {
       flush()
       authorId = message.id
+      const current = message.requestModel
+      const before = previousModel ?? message.previousRequestModel
+      if (current?.picked && before && (before.modelTier !== current.modelTier
+        || before.customModelId !== current.customModelId)) modelChanges.set(message.id, before)
+      if (current) previousModel = current
     }
   }
   flush()
@@ -98,5 +107,5 @@ export function projectMessages(messages: readonly AgentUIMessage[]) {
       break
     }
   }
-  return { blockInfoById, blockByAuthorId, recentConversationText, lastAssistantId }
+  return { blockInfoById, blockByAuthorId, recentConversationText, lastAssistantId, modelChanges, lastUserId }
 }

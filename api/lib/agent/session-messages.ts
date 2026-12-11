@@ -27,7 +27,7 @@ import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
 import { getActiveRun, getActiveRunIdBySession, hasActiveRunInSession } from './active-runs.js'
 import { publishCommittedHistory } from './runtime-event-projection.js'
 import { MAIN_RUN_FILTER, prepareChildGrantDeletion } from './runtime-child.js'
-import { historyClientRequest } from './message-client-request.js'
+import { authorRequestModel, historyClientRequest } from './message-client-request.js'
 import { sessionHistoryHead } from './session-history-head.js'
 import type { AgentHistoryHead } from '../../../shared/contracts/agent-queue.js'
 import { loadMessageTimings } from './message-timing.js'
@@ -36,7 +36,7 @@ import { projectLegacyQualityBodyChanges } from './quality-body-change-history.j
 import { QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROOT_STATUS } from './run-slots.js'
 import { readNextPromptText } from '../../../shared/contracts/agent-next-prompt.js'
 
-const historyRunState = { select: { userId: true, startRequest: true, runtimeProtocolVersion: true, status: true, finishedAt: true, taskRoot: { select: { status: true } },
+const historyRunState = { select: { userId: true, startRequest: true, modelTier: true, customModelId: true, runtimeProtocolVersion: true, status: true, finishedAt: true, taskRoot: { select: { status: true } },
   goalExecution: { select: { goalId: true, trigger: true } },
   messages: { where: { NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 1, select: { id: true } } } } satisfies Prisma.AgentRunDefaultArgs
 
@@ -65,6 +65,27 @@ function visibleHistoryParts(parts: AgentMessagePart[], run: { runtimeProtocolVe
     // failed in execution storage: an unknown result still needs reconciliation.
     return stopped && part.status === 'running' ? { ...visible, status: 'failed' as const, summary: run.taskRoot?.status === 'paused' ? '已停止' : '已中断' } : visible
   })
+}
+
+async function restoreBoundaryModel(userId: string, sessionId: string, messages: AgentUIMessage[]) {
+  const first = messages.find(message => message.requestModel && !message.goalContinuation)
+  if (!first?.requestModel?.picked) return
+  const createdAt = new Date(first.createdAt)
+  const previous = await prisma.agentMessage.findFirst({
+    where: {
+      sessionId, role: 'user', NOT: { id: { startsWith: 'live-' } },
+      OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: first.id } }],
+      run: { ...MAIN_RUN_FILTER, userId, modelPriceSnapshot: { not: Prisma.DbNull } },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { run: { select: { modelTier: true, customModelId: true, startRequest: true } } },
+  }).catch(error => {
+    const code = historyEnrichmentFailureCode(error, 'INVALID_MODEL_HISTORY')
+    if (!code) throw error
+    console.warn('[agent-history-model]', { sessionId, code })
+    return null
+  })
+  if (previous) first.previousRequestModel = authorRequestModel(previous.run)
 }
 
 const HISTORY_PROJECTION_BUDGET_MS = 1500
@@ -440,6 +461,7 @@ export async function listLoopSessionMessages(
       })
     }
 
+    if (hasMore) await restoreBoundaryModel(userId, sessionId, pagedMessages)
     await projectMemoryRetryTargets(userId, pagedMessages)
     const [runState, todoSnapshot] = await Promise.all([
       getSessionRunState(sessionId, !options.beforeRunStartedAt),
@@ -516,6 +538,7 @@ export async function listLoopSessionMessages(
     })
   }
 
+  if (records.length >= 2000) await restoreBoundaryModel(userId, sessionId, messages)
   await projectMemoryRetryTargets(userId, messages)
   return {
     messages,

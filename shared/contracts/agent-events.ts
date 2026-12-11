@@ -619,7 +619,17 @@ export type AgentRunTiming = {
   lastSeq: number
 }
 
+/** Public model identity captured at admission. Provider routes stay private. */
+export type AuthorRequestModel = {
+  modelTier: import('./credits.js').CreditModelTier
+  customModelId?: string
+  picked?: true
+}
+
 export interface AgentUIMessage {
+  requestModel?: AuthorRequestModel
+  /** Comparison across the oldest visible turn of a paginated transcript. */
+  previousRequestModel?: AuthorRequestModel
   liveInput?: true
   /** Optional client display correlation; never an operation or authorization identity. */
   clientRequestId?: string
@@ -667,6 +677,8 @@ export interface StartAgentLoopRunRequest {
   modelTier?: import('./credits.js').CreditModelTier
   clientTimeZone?: string
   modelSelectionExplicit?: true
+  /** Display intent only. Automatic fallback and inherited choices omit it. */
+  composerModelPicked?: true
   /** 自定义模型配置 id；仅 modelTier=custom 时生效，后端校验归属。 */
   customModelId?: EntityId
   /** 用户为当前模型选择的推理强度；后端按该模型允许档位校验，不信任客户端。 */
@@ -692,6 +704,7 @@ export interface AgentReviewReceiptWait {
 }
 
 export interface StartAgentLoopRunResponse {
+  requestModel?: AuthorRequestModel
   executionLocation?: 'device' | 'cloud'
   connectionStopToken?: string
   /** Losing this observer cannot stop the admitted execution. */

@@ -65,11 +65,37 @@ export function subscribePlatformLifecycle(handlers: { onBack: () => void; onRes
     if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
     else handlers.onBack()
   })
-  void add('appStateChange', (state) => { if (state.isActive) handlers.onResume() })
-  const visibility = () => { if (document.visibilityState === 'visible') handlers.onResume() }
+  // Capacitor and Chromium report the same foreground transition separately.
+  // Give the existing workspace a paint before starting the query refresh.
+  let resumed = false
+  let resumeFrame: number | undefined
+  const activity = (active: boolean) => {
+    if (disposed) return
+    if (!active) {
+      resumed = false
+      if (resumeFrame !== undefined) window.cancelAnimationFrame(resumeFrame)
+      resumeFrame = undefined
+      return
+    }
+    if (resumed || document.visibilityState !== 'visible') return
+    resumed = true
+    if (!isNativeApp()) {
+      handlers.onResume()
+      return
+    }
+    resumeFrame = window.requestAnimationFrame(() => {
+      resumeFrame = window.requestAnimationFrame(() => {
+        resumeFrame = undefined
+        if (document.visibilityState === 'visible') handlers.onResume()
+      })
+    })
+  }
+  void add('appStateChange', state => { if (typeof state.isActive === 'boolean') activity(state.isActive) })
+  const visibility = () => activity(document.visibilityState === 'visible')
   document.addEventListener('visibilitychange', visibility)
   return () => {
     disposed = true
+    if (resumeFrame !== undefined) window.cancelAnimationFrame(resumeFrame)
     document.removeEventListener('visibilitychange', visibility)
     for (const listener of listeners) void listener.remove?.()
   }

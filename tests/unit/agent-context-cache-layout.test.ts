@@ -934,6 +934,34 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(compactSessionContext).not.toHaveBeenCalled()
   })
 
+  it('carries verified quotes into a smaller model on the next request without inheriting prior reasoning or pending work', async () => {
+    const quote = '[older-reply] 渡船末班是九点。'
+    const oversized = '[long-reply] ' + '江'.repeat(3_000)
+    const checkpoint = { id: 'shared-checkpoint', runId: 'wide-model-run', summary: {
+      assistantExcerpts: [oversized, quote], completed: [], toolReceipts: [],
+      goals: ['旧任务目标'], pending: ['旧待办'],
+    } }
+    vi.mocked(loadContextCheckpoint).mockResolvedValueOnce({ checkpoint: checkpoint as never,
+      sourceEndedAt: new Date('2026-11-01'), sourceEndMessageId: 'archived-tail' })
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue([
+      { id: 'reply', role: 'assistant', runId: 'wide-model-run', parts: [
+        { type: 'text', text: '上一轮在渡口结束。' }, { type: 'reasoning', text: '前一模型专属推理' },
+      ] },
+      { id: 'author', role: 'user', runId: 'wide-model-run', parts: [{ type: 'text', text: '保留渡船时刻。' }] },
+    ] as never)
+    const result = await assembleContext({ ...buildInput(), modelTier: 'custom', modelName: 'small-text-model',
+      attachments: [], contextWindowTokens: 32_000, maxOutputTokens: 4096 })
+    const historical = result.messages.find(message => String(message.content).includes('checkpointId=shared-checkpoint'))
+    expect(historical).toMatchObject({ role: 'user', content: expect.stringContaining(quote) })
+    expect(historical?.content).toContain('仅供参考')
+    const content = result.messages.map(message => String(message.content)).join('\n')
+    expect(content).toContain('上一轮在渡口结束。')
+    expect(content).toContain('保留渡船时刻。')
+    for (const excluded of [oversized, '旧任务目标', '旧待办', '前一模型专属推理']) expect(content).not.toContain(excluded)
+    expect(historyAndMaterialTokens(result)).toBeLessThanOrEqual(32_000 * 0.18)
+    expect(compactSessionContext).not.toHaveBeenCalled()
+  })
+
   it('counts a prior checkpoint and a filled history in the same fresh budget while retaining the checkpoint recovery identity', async () => {
     const input = { ...buildInput(), contextWindowTokens: 258_000, maxOutputTokens: 8192 }
     const latestAuthor = '今后保留母舰的旧名。'

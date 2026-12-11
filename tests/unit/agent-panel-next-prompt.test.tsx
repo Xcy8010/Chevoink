@@ -531,6 +531,9 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
     if (url.endsWith('/queue') && init?.method === 'POST') {
       const request = JSON.parse(String(init.body)) as { id: string; targetRunId: string; input: { prompt: string } }
       expect(request.targetRunId).toBe(runId)
+      expect(request.input).not.toHaveProperty('modelTier')
+      expect(request.input).not.toHaveProperty('reasoningEffort')
+      expect(request.input).not.toHaveProperty('composerModelPicked')
       second = { ...first, id: 'live-' + request.id, createdAt: times[2], parts: [{ type: 'text', text: request.input.prompt }] }
       return admission.then(() => encode({ id: request.id, targetRunId: runId, messageId: second!.id, messageCreatedAt: second!.createdAt }))
     }

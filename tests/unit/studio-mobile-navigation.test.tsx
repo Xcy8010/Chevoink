@@ -27,6 +27,8 @@ describe('mobile workspace header', () => {
     const exit = vi.fn()
     const view = render(<StudioMobileHeader view="assistant" navigationOpen={false} onOpenNavigation={open} onSelectView={select} onBack={vi.fn()} onExit={exit} />)
     const menu = screen.getByRole('button', { name: '打开创作区导航' })
+    expect(menu.className).not.toMatch(/(?:hover|active):bg-/)
+    expect(menu.className).toContain('focus-visible:outline')
     expect(menu.getAttribute('aria-expanded')).toBe('false')
     expect(screen.getByRole('button', { name: '工作台' }).getAttribute('aria-pressed')).toBe('true')
     const tabs = within(screen.getByRole('navigation', { name: '创作视图' })).getAllByRole('button')

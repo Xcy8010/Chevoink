@@ -320,7 +320,7 @@ type AgentStoreState = {
   /** 事件 reducer：live 与 replay 共用同一构建逻辑 */
   applyEvent: (event: AgentStreamEvent) => void
   mergeLiveInputs: (sessionId: string, messages: AgentUIMessage[]) => void
-  beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null) => void
+  beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null, requestModel?: AgentUIMessage['requestModel']) => void
   /** 续接服务端仍在进行的 run（刷新后恢复）：不追加用户消息，从 seq 0 重放事件重建直播 */
   resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; journalThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
@@ -791,11 +791,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }
     return changed ? { messages } : state
   }),
-  beginRun: (runId, userPrompt, sessionId, attachments, runGoalId = null, optimisticMessageId, expectedPreviousRunId) =>
+  beginRun: (runId, userPrompt, sessionId, attachments, runGoalId = null, optimisticMessageId, expectedPreviousRunId, requestModel) =>
     set((state) => {
       const existingUser = state.messages.some(message => message.role === 'user' && message.runId === runId)
       const userMessage: AgentUIMessage = {
           id: optimisticMessageId ?? `local-${Date.now()}`,
+          requestModel,
           runId,
           role: 'user' as const,
           goalId: runGoalId,

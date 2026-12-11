@@ -58,11 +58,11 @@ describe('native system-bar safe-area ownership', () => {
     const splash = document.createElement('div')
     splash.id = 'app-loading'
     document.body.append(splash)
-    const enableEdgeToEdge = vi.fn(async () => ({ ...normal, edgeToEdge: true }))
+    const enableEdgeToEdge = vi.fn(async () => ({ ...normal, top: 38, bottom: 24, edgeToEdge: true }))
     installBridge(true, enableEdgeToEdge)
     const frames: FrameRequestCallback[] = []
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
-    stop = observeNativeInsets(() => {})
+    stop = setupSafeAreaFallback()
     const authSplash = document.createElement('div')
     authSplash.className = 'boot-splash'
     try {
@@ -72,19 +72,57 @@ describe('native system-bar safe-area ownership', () => {
       splash.remove()
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(enableEdgeToEdge).not.toHaveBeenCalled()
+      expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(false)
       authSplash.remove()
       await new Promise(resolve => setTimeout(resolve, 0))
+      expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(true)
       expect(frames).toHaveLength(1)
       frames.shift()!(0)
       await Promise.resolve()
       expect(enableEdgeToEdge).not.toHaveBeenCalled()
       frames.shift()!(16)
       await waitFor(() => expect(enableEdgeToEdge).toHaveBeenCalledOnce())
+      expect(document.documentElement.style.getPropertyValue('--safe-top')).toBe('38px')
+      expect(document.documentElement.style.getPropertyValue('--bottom-bar-inset')).toBe('24px')
+      expect(frames).toHaveLength(0)
+      notify(normal)
+      expect(frames).toHaveLength(0)
+      notify({ ...normal, top: 36, bottom: 24, edgeToEdge: true })
+      expect(document.documentElement.style.getPropertyValue('--safe-top')).toBe('36px')
+      frames.shift()!(32)
+      expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(true)
+      frames.shift()!(48)
+      expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(false)
     } finally {
       raf.mockRestore()
       splash.remove()
       authSplash.remove()
     }
+  })
+
+  it('reveals the fitted page if the shell rejects the geometry change', async () => {
+    const splash = document.createElement('div')
+    splash.id = 'app-loading'
+    document.body.append(splash)
+    installBridge(true, async () => { throw Error('Unsupported window') })
+    stop = setupSafeAreaFallback()
+    splash.remove()
+    await waitFor(() => expect(getInsets).toHaveBeenCalledOnce())
+    expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(false)
+    expect(document.documentElement.style.getPropertyValue('--safe-top')).toBe('0px')
+  })
+
+  it('bounds the startup handoff when the native layout notification is missing', async () => {
+    const splash = document.createElement('div')
+    splash.id = 'app-loading'
+    document.body.append(splash)
+    const enable = vi.fn(async () => ({ ...normal, top: 32, edgeToEdge: true }))
+    installBridge(true, enable)
+    stop = setupSafeAreaFallback()
+    splash.remove()
+    await waitFor(() => expect(enable).toHaveBeenCalledOnce())
+    await waitFor(() => expect(document.documentElement.hasAttribute('data-native-layout-pending')).toBe(false))
+    expect(document.documentElement.style.getPropertyValue('--safe-top')).toBe('32px')
   })
 
   it('accepts the real injected synchronous listener handle and cleans it up', async () => {

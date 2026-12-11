@@ -222,6 +222,27 @@ it('retains the summary toggle, arrow and collapsed process content', () => {
   expect(summary.getAttribute('aria-expanded')).toBe('false')
 })
 
+it('reuses unchanged history timestamps through foreground refreshes and formats new values', () => {
+  const format = vi.spyOn(Date.prototype, 'toLocaleString')
+  const history = (last: number) => Array.from({ length: 100 }, (_, index) => (
+    <MessageTime key={index} value={new Date(2026, 9, 18, 12, index === 99 ? last : index).toISOString()} label="发送时间" />
+  ))
+  try {
+    const { rerender } = render(<>{history(10)}</>)
+    format.mockClear()
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    rerender(<>{history(10)}</>)
+    expect(format).not.toHaveBeenCalled()
+    rerender(<>{history(11)}</>)
+    expect(format).toHaveBeenCalledOnce()
+  } finally {
+    format.mockRestore()
+  }
+})
+
 it('updates both user and assistant labels at midnight and across New Year with one calendar timer', () => {
   vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 59))
   const value = new Date(2026, 11, 31, 23, 59).toISOString()

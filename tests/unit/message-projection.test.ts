@@ -8,7 +8,22 @@ const message = (id: string, role: AgentUIMessage['role'], parts: AgentUIMessage
 
 describe('message presentation projection', () => {
   it('handles empty conversations without inventing a last assistant', () => {
-    expect(projectMessages([])).toEqual({ blockInfoById: new Map(), blockByAuthorId: new Map(), recentConversationText: '', lastAssistantId: undefined })
+    expect(projectMessages([])).toEqual({ blockInfoById: new Map(), blockByAuthorId: new Map(), recentConversationText: '', lastAssistantId: undefined, modelChanges: new Map(), lastUserId: undefined })
+  })
+
+  it('marks only an admitted manual change and ignores supplements, automatic choices and repeated picks', () => {
+    const first = { ...message('first', 'user'), requestModel: { modelTier: 'standard', picked: true } } as const
+    const next = { ...message('next', 'user'), requestModel: { modelTier: 'custom', customModelId: 'a', picked: true } } as const
+    const result = projectMessages([
+      first, { ...next, id: 'extra', liveInput: true }, message('card', 'user'), next,
+      { ...next, id: 'again' }, { ...next, id: 'second-custom', requestModel: { ...next.requestModel, customModelId: 'b' } },
+      { ...first, id: 'fallback', requestModel: { modelTier: 'speed' } },
+      { ...first, id: 'goal', goalId: 'g', goalContinuation: true },
+      { ...first, id: 'new-request' },
+    ])
+    expect([...result.modelChanges]).toEqual([['next', first.requestModel], ['second-custom', next.requestModel], ['new-request', { modelTier: 'speed' }]])
+    expect(projectMessages([next]).modelChanges.size).toBe(0)
+    expect(projectMessages([{ ...next, previousRequestModel: first.requestModel }]).modelChanges.get('next')).toEqual(first.requestModel)
   })
 
   it('preserves consecutive assistant blocks and excludes text and private reasoning from operation counts', () => {

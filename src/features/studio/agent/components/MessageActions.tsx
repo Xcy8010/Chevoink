@@ -1,15 +1,18 @@
 import { Check, Copy, Trash2, Undo2 } from 'lucide-react'
+import { memo } from 'react'
 import { cn } from '@/lib/utils'
 import { formatMessageTime } from '../lib/message-time'
 import { useLocalCalendarDay } from '../useLocalCalendarDay'
 
-export function MessageTime({ value, label, className }: { value?: string | null; label: string; className?: string }) {
+// Refreshing the workspace should not reformat every historical timestamp.
+// The shared calendar subscription still wakes each label across midnight.
+export const MessageTime = memo(function MessageTime({ value, label, className }: { value?: string | null; label: string; className?: string }) {
   useLocalCalendarDay()
   const time = formatMessageTime(value)
   if (!time || !value) return null
   const date = new Date(value)
   return <time dateTime={value} title={`${label}：${date.toLocaleString('zh-CN', { hour12: false })}`} aria-label={`${label} ${time}`} className={cn('text-xs tabular-nums text-[var(--text-tertiary)]', className)}>{time}</time>
-}
+})
 
 /** One hover/focus target owns all actions; touch keeps the existing long press. */
 export function UserMessageActions({ createdAt, visible, copied, disabled, onCopy, onRollback, onDelete }: {

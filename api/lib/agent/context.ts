@@ -2,7 +2,7 @@ import { creativeRequest, yes } from './creative-reply.js'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { PLAN_SAVE_GUIDANCE, WRITE_SECTION_GUIDANCE } from './write-sections.js'
 import { AGENT_TOOL_EXECUTION_POLICY, CHAPTER_MEMORY_GUIDANCE } from './tool-execution-guidance.js'
-import { restoreSemanticHistory } from './semantic-compaction.js'
+import { restoreSemanticHistory, SEMANTIC_HISTORY_EXCERPT_HEADING } from './semantic-compaction.js'
 import { createHash } from 'node:crypto'
 import { planLinkFields } from './novel-plan-contract.js'
 import type { AgentExecutionMode, CreditModelTier } from '../../../shared/contracts/index.js'
@@ -622,6 +622,15 @@ function priorCheckpointHistory(checkpoint: ContextCheckpoint, budget: number): 
       kept.unshift(line)
       message.content = proposed
     }
+  }
+  // Manual compaction stores verified quotes with their source message IDs.
+  // Carry whole quotes in the remaining space after deliveries and receipts.
+  let separator = '\n' + SEMANTIC_HISTORY_EXCERPT_HEADING + '\n'
+  for (const quote of checkpoint.summary.assistantExcerpts ?? []) {
+    const proposed: string = message.content + separator + quote
+    if (estimateChatMessageTokens({ role: 'user', content: proposed }) > budget) continue
+    message.content = proposed
+    separator = '\n'
   }
   return [message]
 }

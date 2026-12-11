@@ -27,6 +27,13 @@ export type AgentQueueAction = 'edit' | 'delete' | 'steer' | 'new' | 'fork'
 export type EnqueueAgentRequest = { id: string; input: StartAgentLoopRunRequest; targetRunId?: string; requireActiveOnly?: true }
 export type EnqueueAgentResult = { id: string; targetRunId?: string; messageId?: string; messageCreatedAt?: string }
 
+/** In-run input belongs to the locked execution, even if a second tab changed the picker. */
+export function liveInputRequest(input: StartAgentLoopRunRequest): StartAgentLoopRunRequest {
+  const { modelTier: _tier, customModelId: _custom, reasoningEffort: _effort, modelSelectionExplicit: _explicit,
+    composerModelPicked: _picked, modelAssignments: _assignments, ...message } = input
+  return message
+}
+
 // A bare acknowledgment adds no new work. Do not infer this from any
 // sentence that also supplies instructions, a selection or an attachment.
 export function isPlainRunContinuation(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'attachments' | 'selection'>) {

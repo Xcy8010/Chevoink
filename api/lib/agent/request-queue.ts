@@ -2,7 +2,7 @@ import { assertGovernanceAllowed } from '../governance-access.js'
 import type { AgentQueuedRequest, Prisma } from '@prisma/client'
 import { startAgentLoopRunSchema, type StartAgentLoopRunRequest } from '../../../shared/contracts/index.js'
 import type { AgentQueueAction, AgentQueueSnapshot, EnqueueAgentResult } from '../../../shared/contracts/agent-queue.js'
-import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
+import { isPlainRunContinuation, liveInputRequest } from '../../../shared/contracts/agent-queue.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
@@ -91,7 +91,7 @@ async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: 
     throw new DataAccessError(400, 'VALIDATION_ERROR', '这段选文对应的章节不在当前作品中。')
   }
   const messageId = liveRunMessageId(id, input.clientRequestId)
-  const payload: Prisma.InputJsonValue = JSON.parse(JSON.stringify({ ...input, targetRunId }))
+  const payload: Prisma.InputJsonValue = JSON.parse(JSON.stringify({ ...liveInputRequest(input), targetRunId }))
   if (revision === undefined) {
     await tx.agentQueuedRequest.create({ data: { id, userId, sessionId: input.sessionId, payload, status: 'in_run' } })
   } else {
