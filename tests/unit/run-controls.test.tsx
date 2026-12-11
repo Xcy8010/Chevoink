@@ -6,7 +6,8 @@ import type { PendingQuestion } from '../../src/features/studio/agent/agentStore
 import type { PendingAgentQuestion } from '../../shared/contracts/agent-events'
 
 const mocks = vi.hoisted(() => ({ resume: vi.fn(), stop: vi.fn(), approval: vi.fn(), question: vi.fn(), begin: vi.fn(), restore: vi.fn(), clearQuestion: vi.fn(), refreshQuestion: vi.fn() }))
-vi.mock('../../src/features/studio/agent/agentApi', () => ({
+vi.mock('../../src/features/studio/agent/agentApi', async importOriginal => ({
+  AgentApiError: (await importOriginal<typeof import('../../src/features/studio/agent/agentApi')>()).AgentApiError,
   continueAgentLoopRun: mocks.resume, stopAgentLoopRun: mocks.stop,
   resolveAgentApproval: mocks.approval, resolveAgentQuestion: mocks.question,
 }))

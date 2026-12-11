@@ -29,6 +29,7 @@ function sending(overrides: Record<string, unknown> = {}) {
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
     inheritMain: true, creditSummaryQuery: { data: null }, modelTier: 'speed', customModelId: null, selectedReasoningEffort: 'high', modelSelectionExplicit: false,
+    modelPreference: { unavailable: false, fallback: false, sendModelExplicit: false },
     windowConfiguration: { ready: vi.fn().mockResolvedValue(undefined), promote: vi.fn().mockResolvedValue(undefined) },
     ensureSession: vi.fn().mockResolvedValue('session-a'), viewScope: { current: 'u:a:local-task' }, viewSession: { current: null as string | null }, lazySessionRef: { current: null },
     chapterId: null, selection: null, queueRetry: { current: null }, queueQuery: { data: { items: [] }, refetch: vi.fn() },

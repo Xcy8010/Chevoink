@@ -377,6 +377,8 @@ it.each([false, true])('offers the next instruction after visible text settles, 
     expect(document.querySelector('[data-task-header]')?.textContent).not.toContain('回复中')
     expect(screen.queryByRole('button', { name: '复制回复' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Agent 提示词' }).getAttribute('contenteditable')).toBe('true')
+    // Avoid repeated full accessibility-tree scans starving animation frames under coverage.
+    await waitFor(() => expect(useAgentStore.getState().textRevealTargets.final).toBeFalsy(), { timeout: 5000 })
     await waitFor(() => expect(option()).toBeTruthy(), { timeout: 3000 })
     expect(document.querySelector('[data-task-header]')?.textContent).not.toContain('已完成')
     expect(screen.getByRole('button', { name: '复制回复' })).toBeTruthy()
