@@ -204,12 +204,13 @@ it('shows thinking after a failed plan save only while the Agent is working', as
     applyEvent({ type: 'tool.call', seq: 2, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', title: '保存计划', args: { title: '第二十一章细纲' } })
     applyEvent({ type: 'tool.result', seq: 3, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', ok: false, summary: '合成保存失败' })
   })
-  await screen.findByRole('button', { name: '《第二十一章细纲》未保存' })
+  const step = await screen.findByRole('button', { name: '《第二十一章细纲》未保存' })
   const thinking = await screen.findByText('正在思考')
   expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
   act(() => useAgentStore.getState().applyEvent({ type: 'tool.call', seq: 4, ts, runId, messageId,
     callId: 'check', toolName: 'memory_search', title: '核对设定', args: {} }))
-  await screen.findByRole('button', { name: '正在核对前文' })
+  expect(await screen.findByRole('button', { name: '正在查找作品设定' })).toBe(step)
+  expect(step.querySelector('[data-activity-running]')).toBeTruthy()
   expect(screen.queryByText('正在思考')).toBeNull()
   act(() => {
     const { applyEvent } = useAgentStore.getState()
