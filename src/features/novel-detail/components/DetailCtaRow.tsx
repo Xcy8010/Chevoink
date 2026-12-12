@@ -15,7 +15,7 @@ type DetailCtaRowProps = {
 }
 
 const secondaryButtonClass =
-  'press-feedback inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]'
+  'press-feedback inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 text-sm font-medium text-[var(--text-primary)] mobile:gap-1 mobile:px-2 transition-colors hover:border-[var(--border-strong)]'
 
 /** 作品操作组：开始阅读/继续阅读 + 加入书架 + 收藏 + 分享（+编辑/返回创作区）；
  * compact 模式下收藏与分享收进右侧 … 菜单，底栏只保留核心动作 */
@@ -99,7 +99,7 @@ export default function DetailCtaRow({ state, compact = false }: DetailCtaRowPro
         type="button"
         onClick={handleContinueReading}
         disabled={!firstPublishedChapter || isStartingThis}
-        className="press-feedback inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[var(--radius-pill)] bg-[var(--color-brand)] px-5 text-sm font-medium text-white transition-colors hover:bg-[var(--color-brand-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+        className="press-feedback inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[var(--radius-pill)] bg-[var(--color-brand)] px-5 text-sm font-medium text-[var(--text-contrast)] transition-colors mobile:gap-1 mobile:px-1 hover:bg-[var(--color-brand-hover)] disabled:cursor-not-allowed disabled:opacity-60"
       >
         <BookOpen className="h-4 w-4" />
         {primaryLabel}

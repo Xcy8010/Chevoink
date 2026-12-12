@@ -1,12 +1,13 @@
 import { PlanName } from '@/components/PlanName'
-import { Heart, MessageSquareMore, Share2, Trash2 } from 'lucide-react'
+import { MessageSquareMore, Share2, Trash2 } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import type { Comment } from '../../../../shared/contracts/index.js'
 import { useToast } from '@/components/ui/toast-context'
-import { createComment, deleteComment, setCommentLike } from '@/features/community/api'
+import { createComment, deleteComment } from '@/features/community/api'
+import CommentLikeButton from './CommentLikeButton'
 import Avatar from '@/features/community/components/Avatar'
 import ShareToFriendSheet from '@/features/community/components/ShareToFriendSheet'
 import { formatCompactCount, formatRelativeTime } from '@/features/community/utils'
@@ -77,8 +78,6 @@ function buildThreads(comments: Comment[]): { threads: CommentThread[]; byId: Ma
 export default function CommentList({ comments, onReplied, onReply }: CommentListProps) {
   const toast = useToast()
   const sessionUser = useShellStore((shell) => shell.sessionUser)
-  // 点赞乐观状态：key=commentId，未记录时以服务端 likedByViewer 为准
-  const [likedMap, setLikedMap] = useState<Record<string, boolean>>({})
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
   const [replyDraft, setReplyDraft] = useState('')
   const [isReplying, setIsReplying] = useState(false)
@@ -87,16 +86,6 @@ export default function CommentList({ comments, onReplied, onReply }: CommentLis
   const [shareTarget, setShareTarget] = useState<Comment | null>(null)
 
   const { threads, byId } = useMemo(() => buildThreads(comments), [comments])
-
-  const handleToggleLike = (comment: Comment) => {
-    const current = likedMap[comment.id] ?? Boolean(comment.likedByViewer)
-    const next = !current
-    setLikedMap((prev) => ({ ...prev, [comment.id]: next }))
-    setCommentLike(comment.id, next).catch((error) => {
-      setLikedMap((prev) => ({ ...prev, [comment.id]: current }))
-      toast.error(error instanceof Error ? error.message : '操作失败，请稍后再试')
-    })
-  }
 
   const handleToggleReply = (comment: Comment) => {
     setReplyTargetId((prev) => (prev === comment.id ? null : comment.id))
@@ -146,11 +135,6 @@ export default function CommentList({ comments, onReplied, onReply }: CommentLis
     comment: Comment,
     options: { isReply: boolean; isLastReply?: boolean; hasReplies?: boolean },
   ) => {
-    const liked = likedMap[comment.id] ?? Boolean(comment.likedByViewer)
-    const likeCount = Math.max(
-      0,
-      comment.likeCount + Number(liked) - Number(Boolean(comment.likedByViewer)),
-    )
     const parent = options.isReply && comment.parentId ? byId.get(comment.parentId) ?? null : null
 
     return (
@@ -194,17 +178,7 @@ export default function CommentList({ comments, onReplied, onReply }: CommentLis
           ) : null}
           <p className="mt-2 text-sm leading-7 text-[var(--text-primary)]">{comment.content}</p>
           <div className="mt-3 flex items-center gap-4 text-xs text-[var(--text-tertiary)]">
-            <button
-              type="button"
-              onClick={() => handleToggleLike(comment)}
-              className={cn(
-                'press-feedback inline-flex items-center gap-1 transition-colors',
-                liked ? 'text-[var(--color-brand)]' : 'hover:text-[var(--text-primary)]',
-              )}
-            >
-              <Heart className={cn('h-3.5 w-3.5', liked && 'fill-current')} />
-              {formatCompactCount(likeCount)}
-            </button>
+            <CommentLikeButton comment={comment} />
             <button
               type="button"
               onClick={(event) => {

@@ -50,13 +50,13 @@ beforeEach(() => {
 const input = { prompt: 'Synthetic cover title', size: '768x1024' as const, count: 1 }
 const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.webp'
 
-it('sends the authorized image bytes to the OpenAI-compatible edits endpoint', async () => {
+it.each([false, true])('sends the authorized image bytes to the OpenAI-compatible edits endpoint (editOriginal=%s)', async editOriginal => {
   const original = { buffer: Buffer.from([1, 4, 8, 16]), mime: 'image/webp' }
   vi.mocked(readManagedImage).mockResolvedValue(original)
   const runtime = await resolveCoverImageRuntime()
   runtime.route = { ...runtime.route, modelName: 'gpt-image-2', baseUrl: 'https://images.invalid/v1/images/generations', quality: 'high' }
 
-  const request = await prepareCoverProviderRequest(runtime, { ...input, referenceImageUrl, count: 2 }, 'owner')
+  const request = await prepareCoverProviderRequest(runtime, { ...input, referenceImageUrl, count: 2, editOriginal }, 'owner')
   await requestCoverImages(runtime, request)
 
   expect(readManagedImage).toHaveBeenCalledExactlyOnceWith(referenceImageUrl, 'owner')
@@ -71,6 +71,15 @@ it('sends the authorized image bytes to the OpenAI-compatible edits endpoint', a
   const image = body.get('image')
   expect(image.type).toBe('image/webp')
   expect(Buffer.from(await image.arrayBuffer())).toEqual(original.buffer)
+})
+
+it('cannot downgrade an original edit into a text-only generation', async () => {
+  vi.mocked(readManagedImage).mockResolvedValue({ buffer: Buffer.from('pixels'), mime: 'image/webp' })
+  const runtime = await resolveCoverImageRuntime()
+  await expect(prepareCoverProviderRequest(runtime, { ...input, referenceImageUrl, editOriginal: true }, 'owner'))
+    .rejects.toMatchObject({ code: 'COVER_EDIT_UNSUPPORTED' })
+  expect(describeImageWithVision).not.toHaveBeenCalled()
+  expect(mocks.fetch).not.toHaveBeenCalled()
 })
 
 it('uses a visual description with a text-only image route', async () => {
@@ -198,4 +207,18 @@ it('rejects saving a positive image activity at zero base, while accepting expli
   expect(mocks.update).not.toHaveBeenCalled()
   await expect(updateAdminModel('admin', 'image', { activities: { ...activities, rules: [{ ...activities.rules[0], multiplierBps: 0 }] } })).resolves.toBeUndefined()
   expect((await resolveCoverImageRuntime()).price?.amountMilli).toBe(0)
+})
+
+it('passes multiple authorized originals in numbered multipart order without separate vision calls', async () => {
+  const other = '/api/uploads/agent-attachments/owner/other.webp'
+  vi.mocked(readManagedImage).mockImplementation(async url => ({ buffer: Buffer.from(url === other ? 'B' : 'A'), mime: 'image/webp' }))
+  const runtime = await resolveCoverImageRuntime()
+  runtime.route = { ...runtime.route, modelName: 'gpt-image-2', baseUrl: 'https://images.invalid/v1/images/generations' }
+  const request = await prepareCoverProviderRequest(runtime, { ...input, referenceImageUrl, additionalReferenceImageUrls: [other] }, 'owner')
+  await requestCoverImages(runtime, request)
+  const body = mocks.fetch.mock.calls[0][1].body as FormData
+  expect(body.has('image')).toBe(false)
+  expect(await Promise.all(body.getAll('image[]').map(file => (file as Blob).text()))).toEqual(['A', 'B'])
+  expect(readManagedImage).toHaveBeenNthCalledWith(2, other, 'owner')
+  expect(describeImageWithVision).not.toHaveBeenCalled()
 })

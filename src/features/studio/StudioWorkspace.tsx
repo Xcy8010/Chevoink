@@ -89,7 +89,7 @@ import type { AgentArtifact, AgentLocalRollbackSnapshot, AgentRunState, ChapterD
 
 
 
-import { buildArtifactsFromHistory, mergeHydratedArtifactsWithCurrentSnapshot, mergeRestoredArtifactsWithSnapshot, readStoredAgentWorkspace, writeStoredAgentWorkspace } from './lib/agent-persistence.js'
+import { buildArtifactsFromHistory, mergeHydratedArtifactsWithCurrentSnapshot, mergeRestoredArtifactsWithSnapshot, createWorkspaceSnapshotWriter, readStoredAgentWorkspace } from './lib/agent-persistence.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, BOOTSTRAP_NOVEL_TITLE, DEFAULT_NOVEL_ID, STUDIO_LAST_NOVEL_STORAGE_KEY, buildAgentTaskWindowFromSession, createLocalAgentTaskWindow, dedupeAgentTaskWindows, formatDateTime, formatWordCount, isBootstrapNovel, pickFallbackAgentTaskWindow, resolveNovelTitleState, shouldDisplayListedAgentSession, shouldShowWorkspaceNovel } from './lib/agent-session.js'
 import { buildChapterDraft, buildLocalChapterCreateInput, buildCoverForm, buildNovelFormState, buildNovelUpdatePayload, buildProjectNotes, createIdleAgentRunState, isNovelFormDirty } from './lib/form-state.js'
 import { buildCatalogPreview, buildChapterReviewDescription, buildPendingChapterReview, buildServerPlanFile, mergeServerPlanFile, buildWorkspacePlanFiles, mergeWorkspacePlanFiles, mergeCatalogContentWithChapters, removeChapterAndCompact, replaceChapterItem, toChapterListItem, upsertChapterItem } from './lib/plan-review.js'
@@ -333,7 +333,7 @@ export default function StudioWorkspace() {
   // 惰性初始化：从快照同步恢复当前会话 id，避免跨路由返回时 AgentPanel 先以 null 挂载冲掉进行中的任务直播
   // The same snapshot contains every task's artifacts. Parse it once for the
   // initial state and hand it to the first hydration effect.
-  const snapshotWriteFailure = useRef<string | null>(null)
+  const [snapshotWriter] = useState(createWorkspaceSnapshotWriter)
   const mountSnapshot = useRef<{ novelId: string; data: StoredAgentWorkspaceSnapshot | null } | null | undefined>(undefined)
   if (mountSnapshot.current === undefined) {
     mountSnapshot.current = { novelId: activeNovelId, data: readStoredAgentWorkspace(activeNovelId) }
@@ -1105,19 +1105,17 @@ export default function StudioWorkspace() {
       ),
     )
 
-    const saved = writeStoredAgentWorkspace(activeNovelId, meaningfulTasks.length ? {
+    const keepCatalog = catalogDocument?.manualTitle || catalogDocument?.manualContent
+    const result = snapshotWriter.save(taskScopeOwner, activeNovelId, meaningfulTasks.length || keepCatalog ? {
       tasks: meaningfulTasks,
       activeTaskId: activeAgentTaskWindowId,
       selectedTreeItemId,
       catalogDocument,
     } : null)
-    if (saved) {
-      snapshotWriteFailure.current = null
-    } else if (snapshotWriteFailure.current !== activeNovelId) {
-      snapshotWriteFailure.current = activeNovelId
+    if (result === 'warn') {
       toast.info('本机未能保存本次工作区快照。关闭前请保存正在编辑的内容。')
     }
-  }, [activeAgentTaskWindowId, activeNovelId, agentStateNovelId, agentTaskWindows, catalogDocument, selectedTreeItemId, taskScopeOwner, agentSessionsResolving, sessionResolutionError, toast])
+  }, [activeAgentTaskWindowId, activeNovelId, agentStateNovelId, agentTaskWindows, catalogDocument, selectedTreeItemId, taskScopeOwner, agentSessionsResolving, sessionResolutionError, snapshotWriter, toast])
 
   async function handleWorkspaceDialogConfirm() {
     if (!workspaceDialog) {
@@ -1987,11 +1985,19 @@ export default function StudioWorkspace() {
     ? (viewerChapterId === selectedChapterId ? chapterStreamingPreview : undefined)
     : documentStreamingPreview
   const selectChapterFromToolRef = useRef(handleSelectChapter)
-  const { handleSelectPlanFromTree: selectPlanFromTree, handleRequestDeletePlan, handleRequestCreatePlan, handleCreatePlanFile, handleSavePlanSettings, handleRenamePlan, handleWorkspaceDocumentChange } = createPlanDocumentActions({
+  const { handleSelectPlanFromTree: selectPlanFromTree, handleRequestDeletePlan, handleRequestCreatePlan, handleCreatePlanFile, handleSavePlanSettings, handleRenamePlan, handleWorkspaceDocumentChange: changeWorkspaceDocument } = createPlanDocumentActions({
     isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
     onRequestCreate: () => setPlanCreateOwner(workspaceOwnerRef.current), onPlansChanged: refreshPlanLinks, savePlanMetadata, syncScope: `${activeNovelId}:${workspaceOwnerRef.current.epoch}`,
     activeNovelId, savedPlanFiles, agentArtifacts, selectedTreeItemId, catalogPreview, setSelectedTreeItemId, setWorkViewer, setMobileView, setActiveAgentArtifactId, setAgentArtifacts, setServerPlanFiles, setChapterSaveState, setChapterSaveMessage, setAgentRunState, setWorkspaceDialog, setCatalogDocument, updateAgentArtifact, schedulePlanServerSync,
   })
+  const documentOwner = workspaceOwnerRef.current
+  function handleWorkspaceDocumentChange(next: Parameters<typeof changeWorkspaceDocument>[0]) {
+    if (workspaceOwnerRef.current !== documentOwner) return
+    if (selectedTreeItemId === 'catalog' || selectedTreeItemId?.startsWith('plan:')) {
+      snapshotWriter.documentEdited(taskScopeOwner, activeNovelId, activeAgentTaskWindowId)
+    }
+    changeWorkspaceDocument(next)
+  }
   const handleSelectPlanFromTree = (planId: string) => { openWorkDocument(taskUiScope); selectPlanFromTree(planId) }
   const selectPlanFromToolRef = useRef(handleSelectPlanFromTree)
   const selectAgentTaskWindowFromToolRef = useRef(handleSelectAgentTaskWindow)
@@ -2218,9 +2224,8 @@ export default function StudioWorkspace() {
       current
         ? {
             ...current,
-            novelTitle: updatedNovel.title,
+            novelTitle: updatedNovel.displayTitle?.trim() || updatedNovel.title,
             summary: updatedNovel.summary,
-            prompt: updatedNovel.coverPrompt ?? current.prompt,
           }
         : current,
     )
@@ -2891,7 +2896,7 @@ export default function StudioWorkspace() {
   }
 
   const { coverPromptMutation, coverImageMutation, coverUploadMutation, coverSelectMutation } = useCoverActions({
-    activeNovelId, currentNovel, coverForm, isActiveNovel: (novelId) => workspaceOwnerRef.current.novelId === novelId,
+    activeNovelId, currentNovel, coverForm, isActiveNovel: ((owner) => (novelId) => workspaceOwnerRef.current === owner && owner.novelId === novelId)(workspaceOwnerRef.current),
     setCoverForm, setCoverMessage, setCoverAssets, setSelectedCoverId, setCurrentNovel, syncStudioPayload,
   })
 
@@ -4400,7 +4405,7 @@ export default function StudioWorkspace() {
         lastGeneratedPrompt={promptForThisWork ? coverPromptMutation.data?.prompt : undefined}
         coverMessage={coverMessage}
         generatingPrompt={promptForThisWork && coverPromptMutation.isPending}
-        generatingImage={imageForThisWork && coverImageMutation.isPending}
+        generatingImage={imageForThisWork && coverImageMutation.isPending && !coverPromptMutation.isPending}
         generationStartedAt={coverImageMutation.submittedAt}
         selectingCover={coverSelectMutation.isPending}
         uploadingCover={coverUploadMutation.isPending}
@@ -4416,11 +4421,14 @@ export default function StudioWorkspace() {
             return false
           }
         }}
-        onGeneratePrompt={(reference) => {
-          if (!requestStudioPhoneVerification()) coverPromptMutation.mutate({ novelId: activeNovelId, draftPrompt: coverForm.prompt, reference })
-        }}
-        onGenerateImages={(reference, prompt) => {
-          if (!requestStudioPhoneVerification()) coverImageMutation.mutate({ novelId: activeNovelId, draftPrompt: coverForm.prompt, reference, prompt })
+        onGenerateImages={async (reference, previousDesign, editOriginal) => {
+          if (requestStudioPhoneVerification() || currentNovel.id !== activeNovelId) return false
+          try {
+            const result = await coverImageMutation.mutateAsync({ novelId: activeNovelId, draftPrompt: coverForm.prompt, reference, previousDesign, editOriginal })
+            return result.images.length > 0
+          } catch {
+            return false
+          }
         }}
         onSelectAsset={setSelectedCoverId}
         onApplyAsset={asset => coverSelectMutation.mutate(asset)}
@@ -5295,4 +5303,3 @@ export default function StudioWorkspace() {
     </>
   )
 }
-

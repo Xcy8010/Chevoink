@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import type { ChatCompletionResult } from '../ai-service.js'
-import { runtimeError, runtimeJson } from './runtime-common.js'
+import { isRuntimeSerializationConflict, runtimeError, runtimeJson } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { markProviderDispatched, markProviderNotDispatched, prepareProviderAttempt, recordProviderResult, recordProviderUsage, type ProviderUsageObservation } from './runtime-operations.js'
 import { preparePricedProviderOperation, settleProviderOperation, type DurableTokenPrice } from './runtime-settlement.js'
@@ -11,7 +11,7 @@ import { reduceExecutionReceipt } from './runtime-reducer.js'
 import { prepareAuxiliaryModelOperation, type AuxiliaryModelStep } from './runtime-auxiliary-model.js'
 import { observeGoalUsage } from './goal-budget.js'
 import { readGoalExecution } from './goal-fence.js'
-import { estimateChatMessagesTokens } from './context-budget.js'
+import { estimateProviderRequestTokens } from './context-budget.js'
 import { DataAccessError } from '../prisma.js'
 import { LocalModelTransportError } from '../local-model-broker.js'
 import { persistProviderPreview } from './runtime-provider-preview.js'
@@ -125,7 +125,7 @@ export async function beginDurableChat(input: {
     let goalTokenEstimate: number | undefined
     if (goalContext) {
       const output = providerRequestOutputLimit(request as Parameters<typeof providerRequestOutputLimit>[0])
-      const estimate = estimateChatMessagesTokens([{ role: 'user', content: JSON.stringify(request) }])
+      const estimate = estimateProviderRequestTokens(request)
       const reserve = typeof output === 'number' && Number.isSafeInteger(output) && output > 0 ? output : 32768
       goalTokenEstimate = estimate + reserve
     }
@@ -151,7 +151,8 @@ export async function beginDurableChat(input: {
       // hold the operation rather than guessing that it was sent.
       try {
         const closed = await markProviderNotDispatched({ userId: input.userId, attemptId: attempt.id, requestHash: attempt.requestHash,
-          code: typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'RUNTIME_PRE_DISPATCH_FAILED' })
+          code: isRuntimeSerializationConflict(error) ? 'RUNTIME_UNSENT_SAVE_CONFLICT'
+            : typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'RUNTIME_PRE_DISPATCH_FAILED' })
         // A reservation may exist when recovering a row created by an older
         // executor. Release it only after the same helper proves the attempt
         // was closed without a dispatch timestamp; an ambiguous commit must

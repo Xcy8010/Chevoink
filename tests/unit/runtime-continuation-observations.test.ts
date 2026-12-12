@@ -58,6 +58,23 @@ beforeEach(() => {
   mocks.budget.mockReset(); mocks.budget.mockImplementation(async () => { if (mocks.denied) throw mocks.denied })
 })
 describe('native repeated observations preserve progress truth without a task-stop count', () => {
+  it('counts each truncated plan round once across old and new receipts, without retrying a partial todo', async () => {
+    for (const index of [1, 2, 3]) {
+      const source = observedBatch(index)
+      const calls = ['plan_save', 'todo_write', 'plan_save'].map((name, i) => ({
+        id: 'cut-' + index + '-' + i, name, arguments: '{"content":"' + '稿'.repeat(8192), incomplete: true,
+      }))
+      source.state.messages = [{ role: 'assistant', content: null, toolCalls: calls }, ...calls.map(call => ({
+        role: 'tool' as const, toolCallId: call.id, content: formatDurableToolObservation(call.name,
+          incompleteWriteGuidance(call.name, call.arguments.length, index > 1, index === 1)!),
+      }))]
+      source.snapshotHash = runtimeJson(source.state).hash
+      const result = await advanceDurableToolStagnation(lease)
+      if (index < 3) expect(result).toBeNull()
+      else expect(result).toMatchObject({ kind: 'needs_attention', reason: expect.stringContaining('计划') })
+      expect(mocks.events.at(-1)?.payload.writeCutoffs).toMatchObject({ plan: index, chapter: 0 })
+    }
+  })
   it('pauses only a repeatedly truncated writer after observed failures, counting a batch once and preserving reads', async () => {
     cutoff(1, false)
     expect(await advanceDurableToolStagnation(lease)).toBeNull()

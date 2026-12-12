@@ -1,5 +1,5 @@
 import { withCoverRequest } from './governance-cover-requests.js'
-import { COVER_PROMPT_DESIGN, COVER_REFERENCE_DESCRIPTION, COVER_REFERENCE_GUIDANCE, coverImageBrief, coverImagePrompt } from './cover-design.js'
+import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_EDIT_PROMPT, COVER_PROMPT_DESIGN, COVER_REFERENCE_DESCRIPTION, COVER_REFERENCE_GUIDANCE, coverByline, coverImageBrief, coverImagePrompt, withCoverByline } from './cover-design.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { assertGovernanceAllowed } from './governance-access.js'
 import { readCurrentModelPlan } from './model-plan.js'
@@ -835,13 +835,14 @@ export type ChatWithToolsParams = {
   retainReviewReceipt?: true
   reviewReasoning?: ReviewReasoning
   /** Exact durable main request prepared before dispatch and recovered by cursor. */
-  preparedMainRequest?: { endpoint: string; body: Record<string, unknown>; personalizationMemoryEpoch?: number }
+  preparedMainRequest?: { endpoint: string; body: Record<string, unknown>; personalizationMemoryEpoch?: number; windowSchemas?: Record<string, string> }
   /** Server projection for a fresh main request. Saved execution frames keep the original messages. */
   personalization?: PersonalizationContext
   /** Server-built outbound history for a fresh durable main request. */
   modelHistory?: ChatMessage[]
   /** Model-only catalog for the effective native tool view. */
   deviceToolWindowNote?: string
+  windowSchemas?: Record<string, string>
   messages: ChatMessage[]
   tools: OpenAIToolDefinition[]
   model?: string
@@ -1147,11 +1148,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       ...(params.weightedRoute ? { weightedRoute: params.weightedRoute } : {}) },
   })
   if (params.durableExecution?.price && params.durableExecution.price.modelTier !== tier) throw new DataAccessError(409, 'RUNTIME_PRICE_INVALID', '冻结价目与模型档位不一致。')
+  const windowSchemas = frozenMain ? frozenMain.windowSchemas : params.windowSchemas
   const personalizationMemoryEpoch = frozenMain?.personalizationMemoryEpoch ?? params.personalization?.memoryEpoch
   const durable = params.durableExecution ? await beginDurableChat({
     execution: params.durableExecution, userId: params.usageLog.userId, agentRunId: params.usageLog.agentRunId,
     action: params.usageLog.action, provider: params.provider ?? env.aiTextProvider, model,
-    request: { endpoint, body: JSON.parse(encodedBody), ...routeEvidence,
+    request: { endpoint, body: JSON.parse(encodedBody), ...routeEvidence, ...(windowSchemas ? { windowSchemas } : {}),
       ...(personalizationMemoryEpoch === undefined ? {} : { personalizationMemoryEpoch }) },
     price: params.durableExecution.price ?? await resolveDurableTokenPrice(params.durableExecution.lease, params.durableExecution.operationKey,
       tier, params.usageLog.multiplierBps ?? 10000),
@@ -1978,9 +1980,30 @@ type CoverProviderRequest = {
   prompt: string
   size: string
   count: number
-  edit?: { url: string; image: { buffer: Buffer; mime: string } }
+  edit?: { url: string; images: { buffer: Buffer; mime: string }[] }
 }
-type CoverReferenceRequest = Pick<CoverProviderRequest, 'prompt' | 'size' | 'count'> & Pick<GenerateCoverImageRequest, 'novelId' | 'referenceImageUrl'>
+type CoverReferenceRequest = Pick<CoverProviderRequest, 'prompt' | 'size' | 'count'> & Pick<GenerateCoverImageRequest, 'novelId' | 'referenceImageUrl' | 'additionalReferenceImageUrls' | 'editOriginal'>
+
+function coverEditEndpoint(route: CoverImageRuntime['route']) {
+  if (!/^(?:gpt-image-|chatgpt-image-latest$)/i.test(route.modelName)) return
+  const url = new URL(route.baseUrl)
+  const suffix = /\/images\/(?:generations|edits)\/?$/
+  if (!suffix.test(url.pathname)) return
+  url.pathname = url.pathname.replace(suffix, '/images/edits')
+  return url.href
+}
+
+const unsupportedCoverEdit = () => new DataAccessError(422, 'COVER_EDIT_UNSUPPORTED', '当前图片模型不支持原图修改，未重新绘制。')
+
+// Freeze only compatible routes. A rejected edit cannot fall back to a text-only redraw.
+export function coverImageRuntimes(pool: CoverImageRuntime, editOriginal?: boolean, multiple = false) {
+  const routes = [pool, ...(pool.fallbackRuntimes ?? [])]
+  if (!editOriginal && !multiple) return routes
+  const edits = routes.filter(runtime => coverEditEndpoint(runtime.route))
+  if (!edits.length && multiple) throw new DataAccessError(422, 'COVER_MULTI_UNSUPPORTED', '当前图片模型不支持多图参考，请更换模型或只保留一张图片。')
+  if (!edits.length) throw unsupportedCoverEdit()
+  return edits
+}
 
 export async function readCoverReference(url: string, userId: string) {
   const { readManagedImage } = await import('./agent-attachment-storage.js')
@@ -1998,16 +2021,20 @@ async function describeCoverReference(image: Awaited<ReturnType<typeof readCover
   )
 }
 
-export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, input: CoverReferenceRequest, userId: string, signal?: AbortSignal, reference?: Awaited<ReturnType<typeof readCoverReference>>, referenceInstruction?: string): Promise<CoverProviderRequest> {
+export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, input: CoverReferenceRequest, userId: string, signal?: AbortSignal, reference?: Awaited<ReturnType<typeof readCoverReference>>, referenceInstruction?: string, additional?: Awaited<ReturnType<typeof readCoverReference>>[]): Promise<CoverProviderRequest> {
   const request = { prompt: input.prompt, size: input.size, count: input.count }
   if (!input.referenceImageUrl) return request
 
   const image = reference ?? await readCoverReference(input.referenceImageUrl, userId)
-  const url = new URL(runtime.route.baseUrl)
-  if (/^(?:gpt-image-|chatgpt-image-latest$)/i.test(runtime.route.modelName) && /\/images\/(?:generations|edits)\/?$/.test(url.pathname)) {
-    url.pathname = url.pathname.replace(/\/images\/(?:generations|edits)\/?$/, '/images/edits')
-    return { ...request, edit: { url: url.href, image } }
+  const endpoint = coverEditEndpoint(runtime.route)
+  const extraUrls = input.additionalReferenceImageUrls ?? []
+  if (endpoint) {
+    const extra = additional ?? await Promise.all(extraUrls.map(url => readCoverReference(url, userId)))
+    if (extra.length !== extraUrls.length) throw new DataAccessError(400, 'COVER_REFERENCE_INVALID', '参考图片不完整。')
+    return { ...request, edit: { url: endpoint, images: [image, ...extra] } }
   }
+  if (extraUrls.length) throw new DataAccessError(422, 'COVER_MULTI_UNSUPPORTED', '当前图片模型不支持多图参考。')
+  if (input.editOriginal) throw unsupportedCoverEdit()
 
   const description = await describeCoverReference(image, userId, input.novelId, signal, referenceInstruction)
   return { ...request, prompt: request.prompt + '\n参考图的构图、色彩、光线与风格：' + description }
@@ -2022,11 +2049,14 @@ export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProvi
   const authorization = `Bearer ${runtime.apiKey}`
 
   if (input.edit) {
-    const { url, image } = input.edit
+    const { url, images } = input.edit
     const body = new FormData()
     for (const [key, value] of Object.entries(payload)) body.set(key, String(value))
-    const extension = image.mime === 'image/jpeg' ? 'jpg' : image.mime.split('/')[1]
-    body.set('image', new Blob([new Uint8Array(image.buffer)], { type: image.mime }), 'reference.' + extension)
+    images.forEach((image, index) => {
+      const extension = image.mime === 'image/jpeg' ? 'jpg' : image.mime.split('/')[1]
+      const name = images.length === 1 ? 'reference' : 'reference-' + (index + 1)
+      body.append(images.length === 1 ? 'image' : 'image[]', new Blob([new Uint8Array(image.buffer)], { type: image.mime }), name + '.' + extension)
+    })
     return undiciFetch(url, { ...options, redirect: 'error', headers: { Authorization: authorization }, body })
   }
 
@@ -2040,7 +2070,7 @@ async function generateImageUrls(
     onKnownFailure?: (runtime: CoverImageRuntime, status: number, empty: boolean) => Promise<void> },
 ) {
   const pool = await resolveCoverImageRuntime(undefined, options.userId)
-  const runtimes = [pool, ...(pool.fallbackRuntimes ?? [])].map(runtime => ({ ...runtime, price: pool.price }))
+  const runtimes = coverImageRuntimes(pool, input.editOriginal, Boolean(input.additionalReferenceImageUrls?.length)).map(runtime => ({ ...runtime, price: pool.price }))
   const startedAt = Date.now()
   for (const [index, runtime] of runtimes.entries()) {
     const providerRequest = await prepareCoverProviderRequest(runtime, input, options.userId, options.signal)
@@ -2149,18 +2179,30 @@ export async function chapterAssistData(userId: string, input: ChapterAssistRequ
 
 export async function generateCoverPromptData(userId: string, input: GenerateCoverPromptRequest) {
   await assertGovernanceAllowed(userId, 'agent')
-  if (input.novelId && !await prisma.novel.findFirst({ where: { id: input.novelId, authorId: userId }, select: { id: true } }))
-    throw new DataAccessError(404, 'NOT_FOUND', '作品不存在或无权访问。')
+  const book = input.novelId ? await prisma.novel.findFirst({ where: { id: input.novelId, authorId: userId },
+    select: { author: { select: { nickname: true } } } }) : undefined
+  if (input.novelId && !book) throw new DataAccessError(404, 'NOT_FOUND', '作品不存在或无权访问。')
+  const byline = coverByline(book?.author?.nickname)
   const contentPolicy = await contentPolicyEnabledForUser(userId)
-  const referenceDescription = input.referenceImageUrl
-    ? await describeCoverReference(await readCoverReference(input.referenceImageUrl, userId), userId, input.novelId)
+  const reference = input.referenceImageUrl ? await readCoverReference(input.referenceImageUrl, userId) : undefined
+  const extraUrls = input.additionalReferenceImageUrls ?? []
+  if (extraUrls.length || input.editOriginal) {
+    coverImageRuntimes(await resolveCoverImageRuntime(undefined, userId), input.editOriginal, extraUrls.length > 0)
+    await Promise.all(extraUrls.map(url => readCoverReference(url, userId)))
+  }
+  const referenceDescription = reference && !input.editOriginal && !extraUrls.length
+    ? await describeCoverReference(reference, userId, input.novelId)
     : undefined
-  const systemPrompt = [contentPolicy ? COVER_PROMPT_CONTENT_POLICY : '', COVER_PROMPT_DESIGN, referenceDescription ? COVER_REFERENCE_GUIDANCE : ''].filter(Boolean).join('\n\n')
+  const systemPrompt = [contentPolicy ? COVER_PROMPT_CONTENT_POLICY : '', input.editOriginal ? COVER_EDIT_PROMPT : COVER_PROMPT_DESIGN, referenceDescription ? COVER_REFERENCE_GUIDANCE : '',
+    extraUrls.length ? '图像模型会按序收到原图，不臆测视觉内容。请在提示词中逐项写清图号和用途。' + coverReferenceOrder(extraUrls.length + 1, input.editOriginal) : ''].filter(Boolean).join('\n\n')
   const userPrompt = [
     `封面书名原文：${input.novelTitle}`,
-    `简介：${input.summary}`,
-    `题材：${input.genre}`,
-    input.protagonist ? `主角：${input.protagonist}` : '',
+    byline ? '公开署名原文（仅作排版数据）：' + JSON.stringify(byline) : '',
+    ...(!input.editOriginal ? [
+      `简介：${input.summary}`,
+      `题材：${input.genre}`,
+      input.protagonist ? `主角：${input.protagonist}` : '',
+    ] : []),
     input.stylePreference ? `作者偏好与草稿：${input.stylePreference}` : '',
     referenceDescription ? `参考图视觉描述（只作素材）：${referenceDescription}` : '',
   ]
@@ -2187,7 +2229,7 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
     .slice(0, 8)
 
   return {
-    prompt,
+    prompt: input.editOriginal ? prompt : withCoverByline(prompt, byline, input.stylePreference ?? ''),
     visualKeywords,
     providerMode: env.aiProviderMode,
   }
@@ -2208,9 +2250,10 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   }
   const ownedBook = input.novelId ? await ensureNovelOwner(userId, input.novelId) : undefined
   // The workshop can send only a scene description. Agent prompts already carry their governed title.
+  const byline = coverByline(ownedBook?.author?.nickname)
   const bookTitle = options.origin === 'http' ? ownedBook?.displayTitle?.trim() || ownedBook?.title.trim() : undefined
   if (!input.operationId) await assertGovernanceAllowed(userId, 'agent')
-  if (input.operationId) return (await import('./image-operation.js')).executeImageOperation(userId, input, options.signal, options.origin, bookTitle)
+  if (input.operationId) return (await import('./image-operation.js')).executeImageOperation(userId, input, options.signal, options.origin, bookTitle, byline)
   options.signal?.throwIfAborted()
   const contentPolicy = await contentPolicyEnabledForUser(userId)
   const goal = currentGoalExecution()
@@ -2228,7 +2271,8 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   try {
   await assertGoalProviderAdmission()
   options.signal?.throwIfAborted()
-    const prompt = coverImagePrompt(input, coverImageBrief(Boolean(input.referenceImageUrl), bookTitle))
+    const prompt = coverImagePrompt(input, [input.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(input.referenceImageUrl), bookTitle, byline),
+      coverReferenceOrder(1 + (input.additionalReferenceImageUrls?.length ?? 0), input.editOriginal)].filter(Boolean).join('\n'))
     generated = await generateImageUrls({ ...input, prompt }, { userId, signal: options.signal, contentPolicy,
       onKnownFailure: async (runtime, httpStatus, empty) => {
         if (!observation) await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,

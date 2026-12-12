@@ -550,7 +550,8 @@ export function AgentComposer({
     for (const menu of [attachmentMenuRef, modelMenuRef, creativeModeRef]) menu.current?.removeAttribute('open')
   }
 
-  const imageCount = attachments.filter((attachment) => attachment.kind === 'image').length
+  const imageAttachments = attachments.filter((attachment) => attachment.kind === 'image')
+  const imageCount = imageAttachments.length
   const fileCount = attachments.filter((attachment) => attachment.kind === 'file').length
   const imageFull = imageCount >= MAX_AGENT_IMAGE_COUNT
   const fileFull = fileCount >= MAX_AGENT_FILE_COUNT
@@ -1259,6 +1260,9 @@ export function AgentComposer({
                   alt={attachment.name}
                   className="h-14 w-14 rounded-lg border border-[var(--border-subtle)] object-cover"
                 />
+                {imageCount > 1 && <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-[11px] text-white">
+                  图{imageAttachments.indexOf(attachment) + 1}
+                </span>}
                 <button
                   type="button"
                   disabled={voiceActive}

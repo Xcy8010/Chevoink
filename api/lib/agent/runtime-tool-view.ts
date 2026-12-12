@@ -141,6 +141,7 @@ const functionDefinition = z.object({ name: z.string(), strict: z.boolean().opti
 const toolViews = z.array(z.object({ type: z.literal('function'), function: functionDefinition }).strict())
 const responsesToolViews = z.array(functionDefinition.extend({ type: z.literal('function') }))
 const frozenModelRequest = z.object({ input: z.object({ request: z.object({
+  windowSchemas: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
   endpoint: z.string().optional(), body: z.record(z.string(), z.unknown()), personalizationMemoryEpoch: z.number().int().nonnegative().optional(),
 }) }) })
 const successful = z.object({ outcome: z.literal('succeeded'), result: durableChatResultSchema }).strict()
@@ -152,9 +153,9 @@ function modelRequestSnapshot(snapshot: unknown) {
 }
 
 export function readPreparedModelRequest(snapshot: unknown) {
-  const { endpoint, body, personalizationMemoryEpoch } = modelRequestSnapshot(snapshot)
+  const { endpoint, body, personalizationMemoryEpoch, windowSchemas } = modelRequestSnapshot(snapshot)
   if (!endpoint) return runtimeError('RUNTIME_RECEIPT_INVALID', '原主模型请求快照缺少接口地址。')
-  return { endpoint, body, ...(personalizationMemoryEpoch === undefined ? {} : { personalizationMemoryEpoch }) }
+  return { endpoint, body, ...(windowSchemas ? { windowSchemas } : {}), ...(personalizationMemoryEpoch === undefined ? {} : { personalizationMemoryEpoch }) }
 }
 
 export function readFrozenModelToolViews(snapshot: unknown): NativeToolView[] {
@@ -218,6 +219,29 @@ export async function readAssistantToolViews(tx: RuntimeTx, taskRootId: string, 
 /** The authenticated actual request owns the schema. Execution permission is
  * checked separately against real role/session/delegation grants. */
 export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: string, frame: Awaited<ReturnType<typeof readExecutionFrame>>,
-  _frozen: readonly NativeToolView[], _scope: TaskSpec['scope']): Promise<NativeToolView[]> {
-  return readAssistantToolViews(tx, taskRootId, frame)
+  frozen: readonly NativeToolView[], scope: TaskSpec['scope']): Promise<NativeToolView[]> {
+  const snapshot = await readAssistantModelSnapshot(tx, taskRootId, frame)
+  const views = readFrozenModelToolViews(snapshot)
+  if (frame.state.liveInputPhase === 'reply' || !(scope.cloudToolWindowProtocol || scope.deviceToolWindowProtocol)
+    || !views.some(tool => tool.function.name === 'execution_context_read')) return views
+  const { windowSchemas } = modelRequestSnapshot(snapshot)
+  // Old requests and restricted phases have no catalog evidence. Never infer
+  // permission from model text, previous tool names or a different turn.
+  if (!windowSchemas) return views
+  const source = [...frame.state.messages].reverse().find(message => message.role !== 'tool')
+  if (source?.role !== 'assistant') return views
+  const missing = new Set(source.toolCalls?.map(call => call.name))
+  for (const tool of views) missing.delete(tool.function.name)
+  const candidates = frozen.filter(tool => missing.has(tool.function.name) && Object.prototype.hasOwnProperty.call(windowSchemas, tool.function.name))
+  // An existing task may have gained a built-in through its live policy.
+  // It must match the same authenticated schema as a frozen definition.
+  for (const name of missing) {
+    if (!Object.prototype.hasOwnProperty.call(windowSchemas, name) || candidates.some(tool => tool.function.name === name)) continue
+    const { getToolByName, toOpenAITools } = await import('./tools/registry.js')
+    const tool = getToolByName(name)
+    if (tool) candidates.push(toOpenAITools([tool], scope)[0])
+  }
+  if (!candidates.length) return views
+  const restored = await currentNativeToolViews(candidates, scope)
+  return views.concat(restored.filter(tool => runtimeJson(tool.function.parameters).hash === windowSchemas[tool.function.name]))
 }

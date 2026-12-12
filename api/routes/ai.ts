@@ -15,6 +15,14 @@ import { getTtsVoicesPayload, synthesizeTtsBatchData } from '../lib/tts-service.
 
 const router = Router()
 
+const coverSource = {
+  referenceImageUrl: z.string().optional(),
+  additionalReferenceImageUrls: z.array(z.string().trim().min(1).max(1024)).min(1).max(3).optional(),
+  editOriginal: z.boolean().optional(),
+}
+const hasEditSource = (input: { editOriginal?: boolean; referenceImageUrl?: string; additionalReferenceImageUrls?: string[] }) =>
+  (!input.editOriginal && !input.additionalReferenceImageUrls) || Boolean(input.referenceImageUrl?.trim())
+
 const coverPromptSchema = z.object({
   novelId: z.string().min(1).max(64).optional(),
   novelTitle: z.string().min(1),
@@ -22,8 +30,8 @@ const coverPromptSchema = z.object({
   genre: z.string().min(1),
   protagonist: z.string().optional(),
   stylePreference: z.string().optional(),
-  referenceImageUrl: z.string().optional(),
-})
+  ...coverSource,
+}).refine(hasEditSource)
 
 const coverImageSchema = z.object({
   operationId: z.string().min(1).max(100).regex(/^[A-Za-z0-9:_-]+$/),
@@ -31,8 +39,8 @@ const coverImageSchema = z.object({
   count: z.number().int().min(1),
   novelId: z.string().nullable().optional(),
   negativePrompt: z.string().nullable().optional(),
-  referenceImageUrl: z.string().optional(),
-})
+  ...coverSource,
+}).refine(hasEditSource)
 
 /** 非空文本：对齐路由原 `!body.x?.trim()` 判定（空串与纯空白均拒绝，值原样透传） */
 const nonEmptyText = z.string().refine((value) => value.trim().length > 0)
@@ -83,6 +91,8 @@ router.post('/cover-prompt', async (req: Request, res: Response): Promise<void> 
       protagonist: body.protagonist?.trim() || undefined,
       stylePreference: body.stylePreference?.trim() || undefined,
       referenceImageUrl: body.referenceImageUrl,
+      ...(body.additionalReferenceImageUrls ? { additionalReferenceImageUrls: body.additionalReferenceImageUrls } : {}),
+      ...(body.editOriginal ? { editOriginal: true } : {}),
     })
 
     res.status(200).json(buildSuccess(requestId, payload))
@@ -109,6 +119,8 @@ router.post('/cover-image', async (req: Request, res: Response): Promise<void> =
       novelId: body.novelId ?? null,
       negativePrompt: body.negativePrompt ?? null,
       referenceImageUrl: body.referenceImageUrl,
+      ...(body.additionalReferenceImageUrls ? { additionalReferenceImageUrls: body.additionalReferenceImageUrls } : {}),
+      ...(body.editOriginal ? { editOriginal: true } : {}),
     }, { origin:'http' })
 
     res.status(200).json(buildSuccess(requestId, payload))

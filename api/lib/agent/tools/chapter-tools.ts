@@ -251,7 +251,7 @@ export const chapterCreateTool = defineTool({
   name: 'chapter_create',
   title: '新建章节',
   description:
-    '创建空章节。任务已确定章节时只传 title，默认使用实际章名。未确定时，position 是全书章序；卷内章序用 volumeId 或 volumeOrder 和 positionInVolume。省略位置时接着写下一个未建目标；没有指定范围时追加到末尾。新卷用 volume_create。用返回的 chapterId 调用 chapter_write 保存正文，写完这一章再建下一章。',
+    '创建空章节，续写只传 {"title":"章名"}。全书定位示例 {"title":"章名","position":8}，省略所有卷字段。作者指定卷内位置才传 positionInVolume 和已知的 volumeId 或 volumeOrder，此时省略 position。新卷用 volume_create。返回 chapterId 后用 chapter_write 保存，再建下一章。',
   coerceArgs(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const args = { ...raw } as Record<string, unknown>

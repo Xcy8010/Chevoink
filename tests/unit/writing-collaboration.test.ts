@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { DataAccessError } from '../../api/lib/prisma.js'
-const original = vi.hoisted(() => ({ prompt: '完成指定的两章并复查', taskId: 'task' }))
+const original = vi.hoisted(() => ({ prompt: '完成指定的两章并复查', taskId: 'task', spec: { intent: 'write' } }))
 const native = vi.hoisted(() => ({ state: vi.fn(), evidence: vi.fn(), snapshot: vi.fn() }))
 vi.mock('../../api/lib/agent/original-request.js', () => ({ originalTaskRunIds: vi.fn(async () => ['original', 'continue']) }))
 vi.mock('../../api/lib/agent/writing-scope.js', () => ({ readEffectiveWritingRequest: vi.fn(async () => original) }))
@@ -62,6 +62,41 @@ it('retains completed batch review version and status during restore without sug
   expect(digest).toContain('"lastRead":{"revision":3,"range":{"start":10,"end":20}}')
   expect(digest).not.toContain('"continuity":"未调用"')
   expect(digest).toContain('"humanity":"未调用"')
+})
+it.each([false, true])('directs local readback only for a corrected reviewed chapter and keeps unrelated reads out of the work list (%s)', async readAfter => {
+  const db = database()
+  const call = (toolName: string, display: object) => ({ type: 'tool-call', status: 'success', toolName, display })
+  const write = (chapterId: string, revision: number, before = '') => call('chapter_write',
+    { kind: 'chapterDiff', chapterId, before, after: content, appliedDirectly: true, revision })
+  const book = (id: string, orderIndex: number, revision: number) => ({ id, orderIndex, revision, title: id, content })
+  db.chapter.findMany.mockResolvedValue([book('reference', 1, 1), book('first', 2, 3), book('next', 3, 3)])
+  const parts = [call('chapter_read', { chapterId: 'reference', kind: 'chapterRef', revision: 1 }),
+    write('first', 2), write('next', 2), call('chapter_review_batch', { kind: 'reviewBatch', reviewType: 'continuity',
+      chapters: [{ chapterId: 'first', revision: 2, status: 'complete' }, { chapterId: 'next', revision: 2, status: 'incomplete' }] }),
+    call('chapter_read', { chapterId: 'first', kind: 'chapterRef', revision: 2 }),
+    write('first', 3, '需要改的地方'), write('next', 3, '需要改的地方')]
+  if (readAfter) parts.push(call('chapter_read', { chapterId: 'first', kind: 'chapterRef', revision: 3, range: { start: 0, end: 40 } }))
+  db.agentMessage.findMany.mockResolvedValue([{ parts: parts as never }])
+  const digest = await readWritingCollaborationDigest(db as unknown as Prisma.TransactionClient, subject, true)
+  const [reference, first, next] = JSON.parse(digest.split('当前章节：')[1].split('\n')[0])
+  expect(reference.referenceOnly).toBe(true)
+  expect(reference).not.toHaveProperty('continuity')
+  expect(first.afterReview).toContain(readAfter ? '改后已有回读' : 'chapter_read')
+  expect(first.batchReviewReceipts.continuity).toEqual({ version: 2, status: 'complete' })
+  expect(next.batchReviewReceipts.continuity.status).toBe('incomplete')
+  expect(next).not.toHaveProperty('afterReview')
+  expect(digest).toContain('chapter_review_batch')
+  expect(digest).toContain('只有作者指定回改')
+  expect(digest).toContain('严重矛盾')
+  expect(digest).not.toContain('需要改的地方')
+})
+it.each([2, 3])('does not count an unchanged rewrite as progress or repeat stale advice (saved revision %i)', async revision => {
+  const db = database()
+  db.agentMessage.findMany.mockResolvedValue([{ parts: [{ type: 'tool-call', toolName: 'chapter_write', status: 'success',
+    display: { kind: 'chapterDiff', chapterId: 'chapter', appliedDirectly: true, revision, before: content, after: content } as never }] }])
+  const digest = await readWritingCollaborationDigest(db as unknown as Prisma.TransactionClient, subject, true)
+  expect(digest.includes('不要再整章重发')).toBe(revision === 3)
+  expect(digest).not.toContain('writtenInTask')
 })
 it('reports empty native creations from durable evidence even when UI projection has not run', async () => {
   const db = database(); db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })

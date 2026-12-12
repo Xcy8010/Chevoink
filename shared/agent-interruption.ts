@@ -36,6 +36,7 @@ export function pauseExplanation(reason?: string) {
     case 'model_stalled': return MODEL_STALLED_MESSAGE
     case 'review_retry_decision': return REVIEW_RETRY_DECISION
     case 'server_timeout': return '服务器处理任务超时，请重试。'
+    case 'save_conflict': return '保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。'
     case 'child_incomplete': return '子任务尚未完成，请查看子任务的执行情况。'
     case 'operation_pending': return '有操作尚未确认，请检查任务详情后重试。'
     case 'needs_input': return TASK_EXECUTION_PAUSED_MESSAGE

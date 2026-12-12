@@ -196,3 +196,17 @@ it.each(['explicit-stale', 'metadata-only-concurrent'] as const)('never replaces
   await expect(operation).rejects.toMatchObject({ code: 'PLAN_REVISION_CONFLICT' })
   expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
 })
+
+it('saves adjacent complete sections as one append without losing the version guard', async () => {
+  const content = '## 第二幕\n沈禾冒雨折返北堤，找到了钥匙。\n\n## 第三幕\n旧灯塔亮起，她把钥匙放进锁孔。'
+  const combined = { ...args(), content }
+  const saved = await planSaveTool.execute(ctx, combined)
+  const after = original.content + '\n\n' + content
+  expect(saved.display).toMatchObject({ kind: 'planDiff', before: original.content, after })
+  expect(prisma.agentArtifact.updateMany).toHaveBeenCalledTimes(1)
+  expect(saved.output).toContain(hash(after))
+  vi.mocked(prisma.agentArtifact.findFirst).mockResolvedValue({ ...original, content: after } as never)
+  expect((await planSaveTool.execute(ctx, { ...combined, expectedContentHash: hash(after) })).display)
+    .toMatchObject({ kind: 'planDiff', before: after, after })
+  expect(prisma.agentArtifact.updateMany).toHaveBeenCalledTimes(1)
+})

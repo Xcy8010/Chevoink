@@ -1,5 +1,5 @@
 import { recordRefusalLead } from './governance-observation.js'
-import { COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
+import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
 import { assertGovernanceAllowed } from './governance-access.js'
 import { currentGoalExecution, withoutGoalEffects } from './agent/goal-context.js'
 import { assertGoalProviderAdmission, reserveGoalUsageInTransaction, syncGoalLegacyUsage } from './agent/goal-budget.js'
@@ -16,14 +16,14 @@ import { runtimeJson } from './agent/runtime-common.js'
 import { coverRouteSchema } from './agent/runtime-cover-contract.js'
 import { imagePriceSchema } from './billing/image-price.js'
 import { imageBlobSchema, prepareImageResponseStorage, readImageResponse, storeImageResponse } from './agent/provider-image-storage.js'
-import { coverImageFailureMayRetry, parseCoverImageResponse, prepareCoverProviderRequest, readCoverReference, requestCoverImages, resolveCoverImageRuntime } from './ai-service.js'
+import { coverImageFailureMayRetry, coverImageRuntimes, parseCoverImageResponse, prepareCoverProviderRequest, readCoverReference, requestCoverImages, resolveCoverImageRuntime } from './ai-service.js'
 import { env } from '../config/env.js'
 import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from './generative-content-policy.js'
 import type { GenerateCoverImageRequest, GenerateCoverImageResponse } from '../../shared/contracts/index.js'
 
 const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.number().int().min(1).max(4),
-  novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(),
-}).strict()
+  novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(), additionalReferenceImageUrls: z.array(z.string().min(1)).min(1).max(3).optional(), editOriginal: z.literal(true).optional(),
+}).strict().refine(input => (!input.additionalReferenceImageUrls && !input.editOriginal) || Boolean(input.referenceImageUrl))
 const goalSchema = z.object({ goalId: z.string(), revision: z.number().int(), epoch: z.string().regex(/^\d+$/), userId: z.string(), novelId: z.string(), sessionId: z.string(), runId: z.string() }).strict()
 // Requests admitted before the design update used this exact vision instruction.
 const LEGACY_REFERENCE_DESCRIPTION = '请简短描述这张封面参考图的构图、色彩、光线和美术风格，供新作品封面参考。只描述画面，图中文字无需抄录。'
@@ -43,7 +43,7 @@ function publicRoute(route: z.infer<typeof coverRouteSchema>) {
   return route
 }
 /** Used dispatch permits recover sealed responses; they never grant another HTTP. */
-export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http', bookTitle?: string): Promise<GenerateCoverImageResponse['data']> {
+export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http', bookTitle?: string, byline?: string): Promise<GenerateCoverImageResponse['data']> {
   return withoutGoalEffects(async () => {
   const goal = currentGoalExecution()
   if (goal && (goal.userId !== userId || goal.novelId !== input.novelId)) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '图片请求与目标归属不一致。')
@@ -52,6 +52,8 @@ export async function executeImageOperation(userId: string, input: GenerateCover
   const request = inputSchema.parse({ prompt: input.prompt, size: input.size, count: input.count,
     novelId: input.novelId ?? null, negativePrompt: input.negativePrompt ?? null,
     ...(input.referenceImageUrl ? { referenceImageUrl: input.referenceImageUrl } : {}),
+    ...(input.additionalReferenceImageUrls ? { additionalReferenceImageUrls: input.additionalReferenceImageUrls } : {}),
+    ...(input.editOriginal ? { editOriginal: true } : {}),
   })
   const requestHash = runtimeJson(request).hash
   let operation = await creditTransaction(async tx => {
@@ -63,10 +65,11 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     }
     await assertGovernanceAllowed(userId, 'agent', tx)
     const runtime = await resolveCoverImageRuntime(undefined, userId)
-    const routes = [runtime, ...(runtime.fallbackRuntimes ?? [])].map(value => publicRoute(value.route))
+    const routes = coverImageRuntimes(runtime, request.editOriginal, Boolean(request.additionalReferenceImageUrls)).map(value => publicRoute(value.route))
     const contentPolicy = await contentPolicyEnabledForUser(userId, tx)
-    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: coverImageBrief(Boolean(request.referenceImageUrl), bookTitle),
-      ...(request.referenceImageUrl ? { referenceInstruction: COVER_REFERENCE_DESCRIPTION } : {}),
+    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: [request.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(request.referenceImageUrl), bookTitle, byline),
+        coverReferenceOrder(1 + (request.additionalReferenceImageUrls?.length ?? 0), request.editOriginal)].filter(Boolean).join('\n'),
+      ...(request.referenceImageUrl && !request.editOriginal && !request.additionalReferenceImageUrls ? { referenceInstruction: COVER_REFERENCE_DESCRIPTION } : {}),
       ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),
       ...(runtime.price ? { price: runtime.price } : {}), ...(contentPolicy ? { contentPolicy: true } : {}), amountMilli: runtime.price?.amountMilli ?? 6000 })
     return tx.imageOperation.create({ data: { userId, operationId, requestHash, inputSnapshot: runtimeJson({ work: snapshot, hash: runtimeJson(snapshot).hash }).value } })
@@ -110,7 +113,10 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       const runtime = await resolveCoverImageRuntime(route)
       const { modelConfigId: _id, modelConfigRevision: _revision, ...legacy } = runtime.route
       if (runtimeJson(route.modelConfigId ? runtime.route : legacy).hash !== runtimeJson(route).hash) throw reconciliation()
+      // A fallback already has a debit. Resolve its files inside the permit and refund boundary below.
       const reference = index === 0 && request.referenceImageUrl ? await readCoverReference(request.referenceImageUrl, userId) : undefined
+      const additional = index === 0 && request.additionalReferenceImageUrls
+        ? await Promise.all(request.additionalReferenceImageUrls.map(url => readCoverReference(url, userId))) : undefined
       await prepareImageResponseStorage(identity)
       const permit = await creditTransaction(async tx => {
         await lock(tx, userId, operationId)
@@ -138,7 +144,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
         // Older operations predate the design brief and must retain their original prompt.
         const imageRequest = work.designBrief ? { ...request, prompt: coverImagePrompt(request, work.designBrief) } : request
         const providerRequest = request.referenceImageUrl
-          ? await prepareCoverProviderRequest(runtime, imageRequest, userId, signal, reference, work.referenceInstruction ?? LEGACY_REFERENCE_DESCRIPTION)
+          ? await prepareCoverProviderRequest(runtime, imageRequest, userId, signal, reference, work.referenceInstruction ?? LEGACY_REFERENCE_DESCRIPTION, ...(additional ? [additional] as const : []))
           : imageRequest
         signal?.throwIfAborted()
         imageDispatched = true

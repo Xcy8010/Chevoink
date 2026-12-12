@@ -7,7 +7,7 @@ import { DataAccessError, prisma } from '../../prisma.js'
 import { recalculateNovelStats } from '../../data/internal.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../../shared/contracts/novel-tags.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, getMissingNovelPublishFields, NOVEL_PUBLISH_FIELDS, novelPublishMetadataMessage } from '../../../../shared/contracts/novel-publish.js'
-import { AGENT_COVER_DESIGN } from '../../cover-design.js'
+import { AGENT_COVER_DESIGN, coverByline, withCoverByline } from '../../cover-design.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { defineTool } from './types.js'
 
@@ -210,7 +210,7 @@ export const coverPromptSetTool = defineTool({
   async execute(ctx, args) {
     const novel = await (ctx.transaction ?? prisma).novel.findFirst({
       where: { id: ctx.novelId, authorId: ctx.userId },
-      select: { coverPrompt: true, title: true, displayTitle: true },
+      select: { coverPrompt: true, title: true, displayTitle: true, author: { select: { nickname: true } } },
     })
 
     if (!novel) {
@@ -218,7 +218,7 @@ export const coverPromptSetTool = defineTool({
     }
 
     // 服务端强制保险：与 cover_generate 同一口径，落库的提示词必须要求封面带书名标题文字
-    const finalPrompt = enforceCoverTitleInPrompt(args.prompt.trim(), novel.title, novel.displayTitle)
+    const finalPrompt = withCoverByline(enforceCoverTitleInPrompt(args.prompt.trim(), novel.title, novel.displayTitle), coverByline(novel.author?.nickname))
 
     await (ctx.transaction ?? prisma).novel.update({ where: { id: ctx.novelId }, data: { coverPrompt: finalPrompt } })
 

@@ -171,6 +171,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         const transport = vi.spyOn(ai, 'requestCoverImages').mockImplementation(async (selected, input) => {
           expect(input).toMatchObject({ count: 1, size: FIXED_NOVEL_COVER_SIZE })
           expect(input.prompt).toContain('持久执行测试')
+          expect(input.prompt).toContain('durable-runtime-fixture 著')
           if (scenario === 'unknown') throw Error('original response lost')
           if (scenario === 'partial-body') return new Response(new ReadableStream({ start(stream) {
             stream.enqueue(new TextEncoder().encode('{"data":[')); stream.error(Error('body disconnected'))
@@ -277,6 +278,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       const transport = vi.spyOn(ai, 'requestCoverImages').mockImplementation(async (_runtime, input) => {
         expect(input).toMatchObject({ count: 2, size: FIXED_NOVEL_COVER_SIZE })
         expect(input.prompt).toContain('持久执行测试')
+        expect(input.prompt).toContain('durable-runtime-fixture 著')
         if (scenario === 'unknown' || scenario === 'unknown-refund-recovery') throw Error('lost image response')
         if (scenario === 'cancel-after-response') signal.abort(Error('author cancelled'))
         const data = ['empty', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario) ? [] : scenario === 'storage-pending' ? [{ b64_json: 'a'.repeat(3 * 1024 * 1024) }]

@@ -20,6 +20,14 @@ describe('StudioSkeleton responsive layout', () => {
   const markup = renderToStaticMarkup(createElement(StudioSkeleton))
   const { document } = parseHTML(markup)
 
+  it('shows the route frame immediately through each stage of studio entry', () => {
+    for (const device of ['mobile', 'desktop']) {
+      const frame = document.querySelector('[data-studio-skeleton="' + device + '"]')
+      expect(frame).toBeTruthy()
+      expect(frame?.classList.contains('studio-pending')).toBe(false)
+    }
+  })
+
   it('centers the desktop new-task placeholder and keeps the mobile input docked', () => {
     const location = { pathname: '/studio', search: '' }
     vi.stubGlobal('window', { innerWidth: 1440, location, localStorage: { getItem: () => null } })
@@ -81,8 +89,8 @@ describe('StudioSkeleton responsive layout', () => {
       expect(composer.innerHTML).not.toMatch(/mt-(12|14)/)
     }
     const commands = document.querySelector('[data-studio-region="desktop-command-bar"]')!
-    expect(commands.children[1].hasAttribute('data-studio-history')).toBe(true)
-    expect(commands.children[1].children).toHaveLength(2)
+    expect(commands.children[0].hasAttribute('data-studio-history')).toBe(true)
+    expect(commands.children[0].children).toHaveLength(2)
     expect(commands.lastElementChild?.hasAttribute('data-studio-command-menus')).toBe(true)
     expect(commands.lastElementChild?.children).toHaveLength(6)
   })
@@ -108,14 +116,8 @@ describe('StudioSkeleton responsive layout', () => {
   it('provides a desktop Work skeleton with the fused workspace sidebar and centered conversation', () => {
     expect(markup).toContain('data-studio-skeleton="desktop"')
     const commands = document.querySelector('[data-studio-region="desktop-command-bar"]')!
-    const rail = document.querySelector('[data-studio-region="desktop-activity-rail"]')!
-    expect(commands.nextElementSibling?.firstElementChild).toBe(rail)
-    expect(rail.className).toContain('w-[52px]')
-    expect(rail.querySelector(':scope > span')?.className).toContain('w-6')
-    const slots = rail.querySelectorAll(':scope > div')
-    expect(slots).toHaveLength(10)
-    expect(Array.from(slots).every(slot => slot.className.includes('h-9 w-9'))).toBe(true)
-    expect(rail.nextElementSibling?.getAttribute('data-studio-region')).toBe('desktop-workspace-sidebar')
+    expect(document.querySelector('[data-studio-region="desktop-activity-rail"]')).toBeNull()
+    expect(commands.nextElementSibling?.firstElementChild?.getAttribute('data-studio-region')).toBe('desktop-workspace-sidebar')
     expect(markup).toContain('data-studio-region="desktop-workspace-sidebar"')
     expect(markup).not.toContain('data-studio-region="desktop-task-rail"')
     expect(markup).toContain('data-studio-region="desktop-conversation"')

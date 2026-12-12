@@ -1,12 +1,10 @@
 import { PlanName } from '@/components/PlanName'
-import { CornerDownRight, Heart, LoaderCircle, MessageSquare, Pencil, Send, Star, Trash2, X } from 'lucide-react'
+import { CornerDownRight, LoaderCircle, MessageSquare, Pencil, Send, Star, Trash2, X } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
-import { useState } from 'react'
 
 import Empty from '@/components/Empty'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
-import { useToast } from '@/components/ui/toast-context'
-import { setCommentLike } from '@/features/community/api'
+import CommentLikeButton from '@/features/community/components/CommentLikeButton'
 import Avatar from '@/features/community/components/Avatar'
 import { getAuthorName, getCommentBody } from '@/features/discover/api'
 import { formatRelativeTime } from '@/features/community/utils'
@@ -42,9 +40,6 @@ function StarRow({ value, sizeClass = 'h-4 w-4' }: { value: number; sizeClass?: 
 
 /** 作品评论区：评分汇总 + 评星输入 + 评论列表（点赞数 + 回复入口） */
 export default function NovelComments({ state }: NovelCommentsProps) {
-  const toast = useToast()
-  // 点赞乐观状态：key=commentId，未记录时以服务端 likedByViewer 为准；给自己点赞也允许
-  const [likedMap, setLikedMap] = useState<Record<string, boolean>>({})
   const {
     commentsQuery,
     novelComments,
@@ -67,20 +62,6 @@ export default function NovelComments({ state }: NovelCommentsProps) {
 
   const ratingCount = detail?.novel?.ratingCount ?? 0
   const ratingAverage = detail?.novel?.ratingAverage ?? null
-
-  const handleToggleLike = (comment: (typeof novelComments)[number]) => {
-    if (!sessionUser) {
-      toast.error('登录后才能点赞')
-      return
-    }
-    const current = likedMap[comment.id] ?? Boolean(comment.likedByViewer)
-    const next = !current
-    setLikedMap((prev) => ({ ...prev, [comment.id]: next }))
-    setCommentLike(comment.id, next).catch((error) => {
-      setLikedMap((prev) => ({ ...prev, [comment.id]: current }))
-      toast.error(error instanceof Error ? error.message : '操作失败，请稍后再试')
-    })
-  }
 
   return (
     <div>
@@ -106,91 +87,70 @@ export default function NovelComments({ state }: NovelCommentsProps) {
         </div>
       ) : null}
 
-      <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-3">
-        {editingComment ? (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--color-brand-soft)] px-3 py-2 text-xs text-[var(--color-brand)]">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <Pencil className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">正在编辑我的评论</span>
-            </span>
-            <button
-              type="button"
-              onClick={handleCancelEditComment}
-              className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-[var(--surface-default)]"
-              aria-label="取消编辑"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-        {replyTarget ? (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--color-brand-soft)] px-3 py-2 text-xs text-[var(--color-brand)]">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+      <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--surface-default)] p-3 transition-colors focus-within:border-[var(--color-brand)] sm:p-4">
+        <div className="flex items-center gap-2 sm:gap-3">
+          <Avatar name={sessionUser?.nickname ?? '游客'} src={sessionUser?.avatarUrl ?? null} size="sm" />
+          {replyTarget ? (
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+              <CornerDownRight className="size-3.5 shrink-0" />
               <span className="truncate">回复 {getAuthorName(replyTarget.author)}：{getCommentBody(replyTarget)}</span>
             </span>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
+              <span className="shrink-0 text-xs text-[var(--text-secondary)]">
+                {editingComment ? '修改评分' : '为作品打分'}
+              </span>
+              <div className="flex" role="group" aria-label="作品评分">
+                {[1, 2, 3, 4, 5].map(star => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setRatingDraft(star === ratingDraft ? 0 : star)}
+                    className="press-feedback grid h-8 w-6 place-items-center rounded motion-safe:transition-transform motion-safe:hover:scale-110 sm:w-8"
+                    aria-label={`${star} 星`}
+                    aria-pressed={ratingDraft === star}
+                  >
+                    <Star className={`size-5 transition-colors ${
+                      star <= ratingDraft ? 'fill-amber-400 text-amber-400' : 'text-[var(--text-tertiary)]'
+                    }`} />
+                  </button>
+                ))}
+              </div>
+              {ratingDraft > 0 && <span className="truncate text-xs font-medium text-amber-500 [@media(max-width:359px)]:sr-only">{RATING_LABELS[ratingDraft]}</span>}
+            </div>
+          )}
+          {(editingComment || replyTarget) && (
             <button
               type="button"
-              onClick={() => setReplyTarget(null)}
-              className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-[var(--surface-default)]"
-              aria-label="取消回复"
+              onClick={editingComment ? handleCancelEditComment : () => setReplyTarget(null)}
+              className="grid size-8 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
+              aria-label={editingComment ? '取消编辑' : '取消回复'}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="size-4" />
             </button>
-          </div>
-        ) : null}
-        {!replyTarget ? (
-          <div className="mb-2 flex items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--surface-default)] px-3 py-2">
-            <span className="mr-1 text-xs text-[var(--text-tertiary)]">为作品打分</span>
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button
-                key={star}
-                type="button"
-                onClick={() => setRatingDraft(star === ratingDraft ? 0 : star)}
-                className="press-feedback rounded p-0.5 transition-transform hover:scale-110"
-                aria-label={`${star} 星`}
-              >
-                <Star
-                  className={`h-5 w-5 transition-colors ${
-                    star <= ratingDraft ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
-                  }`}
-                />
-              </button>
-            ))}
-            <span className="ml-1 text-xs font-medium text-amber-500">
-              {ratingDraft > 0 ? RATING_LABELS[ratingDraft] : ''}
-            </span>
-          </div>
-        ) : null}
-        <div className="flex items-start gap-3">
-          <Avatar name={sessionUser?.nickname ?? '游客'} src={sessionUser?.avatarUrl ?? null} size="sm" />
-          <div className="min-w-0 flex-1">
-            <textarea
-              value={commentDraft}
-              onChange={(event) => setCommentDraft(event.target.value)}
-              rows={2}
-              placeholder={sessionUser ? '写下你的想法，和作者聊聊这本书...' : '登录后参与讨论...'}
-              className="w-full resize-none rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-3 py-2 text-sm leading-6 text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-tertiary)] focus:border-[var(--color-brand)]"
-            />
-            <div className="mt-2 flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-tertiary)]">
-                {commentDraft.length > 0 ? `${commentDraft.length} 字` : '友善交流，理性讨论'}
-              </span>
-              <button
-                type="button"
-                onClick={handleSubmitComment}
-                disabled={!commentDraft.trim() || createCommentMutation.isPending}
-                className="press-feedback inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-pill)] bg-[var(--color-brand)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--color-brand-hover)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {createCommentMutation.isPending ? (
-                  <LoaderCircle className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                {editingComment ? '保存修改' : '发表评论'}
-              </button>
-            </div>
-          </div>
+          )}
+        </div>
+        <textarea
+          value={commentDraft}
+          onChange={event => setCommentDraft(event.target.value)}
+          rows={2}
+          aria-label={editingComment ? '编辑评论' : replyTarget ? '回复评论' : '作品评论'}
+          placeholder={sessionUser ? '写下你的想法，和作者聊聊这本书...' : '登录后参与讨论...'}
+          className="my-3 block w-full resize-none border-0 bg-transparent p-0 text-sm leading-6 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
+        />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-[var(--text-tertiary)]">
+            {commentDraft.length > 0 ? `${commentDraft.length} 字` : '友善交流，理性讨论'}
+          </span>
+          <button
+            type="button"
+            onClick={handleSubmitComment}
+            disabled={!commentDraft.trim() || createCommentMutation.isPending}
+            className="press-feedback inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--radius-pill)] bg-[var(--color-brand)] px-4 text-sm font-medium text-[var(--text-contrast)] transition-colors hover:bg-[var(--color-brand-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {createCommentMutation.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />}
+            {editingComment ? '保存修改' : '发表评论'}
+          </button>
         </div>
       </div>
 
@@ -227,25 +187,7 @@ export default function NovelComments({ state }: NovelCommentsProps) {
               </div>
               <p className="mt-3 text-sm leading-7 text-[var(--text-primary)]">{getCommentBody(comment)}</p>
               <div className="mt-3 flex items-center gap-4 text-xs text-[var(--text-tertiary)]">
-                {(() => {
-                  const liked = likedMap[comment.id] ?? Boolean(comment.likedByViewer)
-                  const likeCount = Math.max(
-                    0,
-                    comment.likeCount + Number(liked) - Number(Boolean(comment.likedByViewer)),
-                  )
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => handleToggleLike(comment)}
-                      className={`press-feedback inline-flex items-center gap-1 transition-colors ${
-                        liked ? 'text-[var(--color-brand)]' : 'hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} />
-                      {likeCount > 0 ? likeCount : '点赞'}
-                    </button>
-                  )
-                })()}
+                <CommentLikeButton comment={comment} />
                 <button
                   type="button"
                   onClick={() => {

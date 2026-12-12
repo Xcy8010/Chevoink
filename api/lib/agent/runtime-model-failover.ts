@@ -113,34 +113,44 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
   return { attempt, httpStatus: failure.data.result.httpStatus }
 }
 
+export const PRE_DISPATCH_FAILURE = 'RUNTIME_PRE_DISPATCH_FAILED'
 const retryableBeforeDispatch = z.enum(['CREDITS_EXHAUSTED', 'CREDITS_RESERVED', 'CREDITS_ACCOUNT_SUSPENDED',
-  'CREDITS_GLOBALLY_PAUSED', STALE_PERSONALIZATION_REQUEST, 'RUNTIME_CONTENTION_TIMEOUT', 'MODEL_AUTO_RETRY_EXPIRED'])
+  'CREDITS_GLOBALLY_PAUSED', STALE_PERSONALIZATION_REQUEST, 'RUNTIME_CONTENTION_TIMEOUT', 'MODEL_AUTO_RETRY_EXPIRED',
+  'RUNTIME_UNSENT_SAVE_CONFLICT', PRE_DISPATCH_FAILURE])
 const unsentRetryResult = z.object({ outcome: z.literal('cancelled'),
   result: z.object({ code: retryableBeforeDispatch, dispatched: z.literal(false) }).strict(),
 }).strict()
 
-export async function canRetryUnsentModel(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
+export async function readRetryableUnsentModel(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
   if (operation.status !== 'cancelled' || operation.kind !== 'provider' || operation.action !== 'workspaceAgent'
-    || operation.parentOperationId || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id) return false
-  const attempt = await readUnsentAttempt(tx, operation)
-  return Boolean(attempt && attempt.provider === state.configuration.model.provider && attempt.model === state.configuration.model.modelName)
+    || operation.parentOperationId || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id) return null
+  const receipt = await readUnsentModelReceipt(tx, operation)
+  const model = state.configuration.model
+  return receipt && receipt.attempt.provider === model.provider && receipt.attempt.model === model.modelName ? receipt : null
 }
 
-async function readUnsentAttempt(tx: RuntimeTx, operation: AgentOperation, beforeSequence?: bigint) {
+export async function canRetryUnsentModel(tx: RuntimeTx, state: Execution, operation: AgentOperation) {
+  return Boolean(await readRetryableUnsentModel(tx, state, operation))
+}
+
+export async function readUnsentModelReceipt(tx: RuntimeTx, operation: AgentOperation, beforeSequence?: bigint) {
+  if (operation.status !== 'cancelled' || operation.kind !== 'provider' || operation.action !== 'workspaceAgent'
+    || operation.parentOperationId) return null
   const [attempt, otherAttempt] = await tx.agentProviderAttempt.findMany({ where: { operationId: operation.id }, take: 2 })
   if (!attempt || otherAttempt || attempt.attemptKey !== '1' || attempt.status !== 'cancelled'
-    || attempt.dispatchedAt || !attempt.completedAt || !attempt.resultHash) return false
+    || attempt.dispatchedAt || !attempt.completedAt || !attempt.resultHash) return null
   const terminal = unsentRetryResult.safeParse(attempt.result)
-  if (!terminal.success) return false
+  if (!terminal.success) return null
+  const { code } = terminal.data.result
   const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `provider.not_dispatched:${attempt.id}` } })
   const verified = event?.taskRootId === operation.taskRootId && (beforeSequence === undefined || event.sequence < beforeSequence)
     && event.operationId === operation.id && event.runId === attempt.runId
     && event.type === 'provider.not_dispatched' && runtimeJson(event.payload).hash === runtimeJson({
-      attemptId: attempt.id, requestHash: attempt.requestHash, resultHash: attempt.resultHash, code: terminal.data.result.code,
+      attemptId: attempt.id, requestHash: attempt.requestHash, resultHash: attempt.resultHash, code,
     }).hash && runtimeJson(attempt.result).hash === attempt.resultHash
     && attempt.requestSnapshot && runtimeJson(attempt.requestSnapshot).hash === attempt.requestHash
     && operation.inputSnapshot && runtimeJson(operation.inputSnapshot).hash === operation.inputHash
-  return verified ? attempt : null
+  return verified ? { attempt, code } : null
 }
 
 // Projection is read-only. The current model or usage may have changed since
@@ -149,7 +159,7 @@ export async function isRecordedModelRetry(tx: RuntimeTx, taskRootId: string, op
   const operation = await tx.agentOperation.findFirst({ where: { id: operationId, taskRootId,
     kind: 'provider', action: 'workspaceAgent', parentOperationId: null } })
   if (!operation?.inputSnapshot || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return false
-  if (operation.status === 'cancelled') return Boolean(await readUnsentAttempt(tx, operation, before))
+  if (operation.status === 'cancelled') return Boolean(await readUnsentModelReceipt(tx, operation, before))
   if (operation.status !== 'failed') return false
   const failure = await readProviderFailureReceipt(tx, taskRootId, operationId, before)
   if (!failure) return false

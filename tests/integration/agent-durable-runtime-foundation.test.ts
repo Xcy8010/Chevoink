@@ -6,7 +6,7 @@ import { deregisterActiveRun,registerActiveRun } from '../../api/lib/agent/activ
 import { recoverStaleLoopRuns,stopLoopRun } from '../../api/lib/agent/run-service.js'
 import { readTaskBudget,taskTurnLimit } from '../../api/lib/agent/runtime-budget.js'
 import { commitRuntimeCheckpoint } from '../../api/lib/agent/runtime-checkpoint.js'
-import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
+import { durablePauseSchema, runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { assertLegacyRuntimeCompatible,attachRunToDurableTask,initializeDurableTask,startLegacyRuntimeRun } from '../../api/lib/agent/runtime-identity.js'
 import { acquireRunLease,renewRunLease,revokeRunLease,withRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { fenceLocallyStoppedLegacyRun,pauseDurableTask,pauseLegacyOrphanRun,recoverLegacyOrphanRun } from '../../api/lib/agent/runtime-lifecycle.js'
@@ -736,6 +736,32 @@ describe.skipIf(!available)('B0 durable runtime foundation (real isolated PG)', 
       const winner = results.find(result => result.status === 'fulfilled') as PromiseFulfilledResult<Awaited<ReturnType<typeof claim>>>
       expect(await acquireRunLease(winner.value)).toEqual(winner.value)
       await renewRunLease(winner.value)
+    })
+  })
+
+  it('retries only rolled-back P2034 writes on a standalone lease and surfaces an exhausted save conflict', async () => {
+    await fixture(async f => {
+      const token = await claim(f)
+      const revision = async () => (await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).manuscriptRevision
+      const initial = await revision()
+      const conflict = () => new Prisma.PrismaClientKnownRequestError('synthetic serialization collision', {
+        code: 'P2034', clientVersion: Prisma.prismaVersion.client,
+      })
+      let attempts = 0
+      const save = (failures: number) => withRunLease(token, async tx => {
+        await tx.agentRun.update({ where: { id: f.runId }, data: { manuscriptRevision: { increment: 1 } } })
+        if (++attempts <= failures) throw conflict()
+      })
+      await save(2)
+      expect(attempts).toBe(3)
+      expect(await revision()).toBe(initial + 1)
+      attempts = 0
+      await expect(save(3)).rejects.toMatchObject({ code: 'P2034' })
+      expect(attempts).toBe(3)
+      expect(await revision()).toBe(initial + 1)
+      await expect(withRunLease(token, async () => 'available')).resolves.toBe('available')
+      expect(durablePauseSchema.parse({ reason: 'save_conflict', runIds: [f.runId], sourceRevision: 2,
+        sourceHash: 'b'.repeat(64) }).reason).toBe('save_conflict')
     })
   })
 

@@ -47,7 +47,7 @@ export async function assertBatchReviewSources(tx: RuntimeTx, lease: RunLeaseTok
 
 export const chapterReviewBatchTool = defineTool({
   name: action, title: '批量章节复查',
-  description: '对同一作品至少两个已保存章节集中审阅，一次检查共享上下文并逐章返回原文证据。reviewType 分别为 continuity（连续性）、quality（人类感）、custom（使用 skillIds 指定审阅技能）。默认用于连写多章的首轮检查，只读正文。章节过长时按工具提示拆成相邻小批，余下单章用对应单章检查工具；修订后按需回读改动处和相关前文。若作者明确要求独立终稿检查或提交必须通过对应正式检查，使用原来的单章检查入口取得正式回执。',
+  description: '对同一作品至少两个已保存章节集中审阅，一次检查共享上下文并逐章返回原文证据。reviewType 分别为 continuity（连续性）、quality（人类感）、custom（使用 skillIds 指定审阅技能）。仅作首轮只读检查，勿用来确认修改是否生效。章节过长时按工具提示拆成相邻小批，余下单章用对应单章检查工具；改后用 chapter_read 核对改动处和相关前文。若作者明确要求独立终稿检查或提交必须通过对应正式检查，使用原来的单章检查入口取得正式回执。',
   parameters: batchReviewArgsSchema,
   permission: { plan: 'deny', build: 'allow', review: 'allow' },
   readOnly: true,

@@ -5,6 +5,8 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useToast } from '@/components/ui/toast-context'
 import { requestJson } from '@/app/api-client'
 import { copyToClipboard } from '@/lib/clipboard'
+import { patchReaction, refreshAfterWrite } from '@/features/community/reaction-cache'
+import { refreshComments } from '@/features/community/comment-cache'
 import { deleteComment, setNovelFavorite, updateComment } from '@/features/community/api'
 import {
   asArray,
@@ -334,8 +336,7 @@ export function useNovelDetailState() {
       setEditingComment(null)
       setRatingDraft(0)
       toast.success(wasEditing ? '评论已更新' : '评论已发表')
-      await queryClient.invalidateQueries({ queryKey: ['comments', 'novel', novelId] })
-      await queryClient.invalidateQueries({ queryKey: ['novel-detail', novelId] })
+      if (novelId) await refreshComments(queryClient, 'novel', novelId, sessionUser?.id)
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : '评论发表失败，请稍后再试。')
@@ -351,8 +352,7 @@ export function useNovelDetailState() {
         setRatingDraft(0)
       }
       toast.success('评论已删除')
-      await queryClient.invalidateQueries({ queryKey: ['comments', 'novel', novelId] })
-      await queryClient.invalidateQueries({ queryKey: ['novel-detail', novelId] })
+      if (novelId) await refreshComments(queryClient, 'novel', novelId, sessionUser?.id)
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : '删除失败，请稍后再试。')
@@ -361,7 +361,9 @@ export function useNovelDetailState() {
 
   const favoritedByViewer = Boolean(detail?.novel?.favoritedByViewer)
 
+  const favoriteKey = ['novel-favorite', novelId]
   const toggleFavoriteMutation = useMutation({
+    mutationKey: favoriteKey,
     mutationFn: async () => {
       if (!detail?.novel) {
         throw new Error('作品详情还没有准备好，请稍后再试。')
@@ -369,25 +371,22 @@ export function useNovelDetailState() {
       return setNovelFavorite(detail.novel.id, !favoritedByViewer)
     },
     onSuccess: (result) => {
-      queryClient.setQueryData(['novel-detail', novelId], (current: typeof detailQuery.data) =>
-        current
-          ? {
-              ...current,
-              novel: {
-                ...current.novel,
-                favoritedByViewer: result.favorited,
-                favoriteCount: result.favoriteCount,
-              },
-            }
-          : current,
-      )
+      patchReaction<NonNullable<typeof detail>>(queryClient, ['novel-detail', novelId], current => ({
+        ...current,
+        novel: {
+          ...current.novel,
+          favoritedByViewer: result.favorited,
+          favoriteCount: result.favoriteCount,
+        },
+      }))
       if (result.favorited) {
         toast.success('已收藏这部作品')
       } else {
         toast.info('已取消收藏')
       }
       // 个人页「收藏」面板的列表同步刷新
-      void queryClient.invalidateQueries({ queryKey: ['profile', 'favorite-novels'] })
+      void refreshAfterWrite(queryClient, ['profile', 'favorite-novels'])
+      if (canEditNovelPage) void refreshAfterWrite(queryClient, ['account', 'my-novels', sessionUser?.id])
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : '操作失败，请稍后再试。')
@@ -511,7 +510,7 @@ export function useNovelDetailState() {
       return
     }
 
-    if (toggleFavoriteMutation.isPending) {
+    if (queryClient.isMutating({ mutationKey: favoriteKey })) {
       return
     }
 

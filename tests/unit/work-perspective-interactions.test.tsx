@@ -74,6 +74,33 @@ it('keeps the activity dock beside the scrollbar without narrowing the conversat
   expect(dock.style.width).toBe('296px')
 })
 
+it('keeps the chat and task card on the same progress through a fold and a quick reversal', () => {
+  const base = { ...props(), viewer: undefined, rightOpen: false }
+  const view = render(<WorkPerspective {...base} />)
+  const main = view.container.querySelector<HTMLElement>('[data-work-conversation]')!
+  const dock = view.container.querySelector<HTMLElement>('.work-activity-dock')!
+  function progress() {
+    const value = Number(main.style.getPropertyValue('--work-agent-dock-progress'))
+    expect(Number.parseFloat(dock.style.width)).toBeCloseTo(296 * value, 2)
+    expect(Number(dock.style.opacity)).toBeCloseTo(value, 4)
+    return value
+  }
+  act(() => vi.advanceTimersByTime(240))
+  view.rerender(<WorkPerspective {...base} activityDockExpanded={false} />)
+  expect(progress()).toBe(1)
+  act(() => vi.advanceTimersByTime(80))
+  const middle = progress()
+  expect(middle).toBeGreaterThan(0)
+  expect(middle).toBeLessThan(1)
+  view.rerender(<WorkPerspective {...base} />)
+  expect(progress()).toBe(middle)
+  act(() => vi.advanceTimersByTime(240))
+  expect(progress()).toBe(1)
+  view.rerender(<WorkPerspective {...base} activityDockExpanded={false} />)
+  act(() => vi.advanceTimersByTime(240))
+  expect(progress()).toBe(0)
+})
+
 it('reports the actual dock state to the conversation when the layout or preference changes', () => {
   function DockState() {
     return <output aria-label="Dock state">{useWorkConversation().activityDock ?? 'unavailable'}</output>

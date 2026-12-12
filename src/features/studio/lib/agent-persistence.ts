@@ -31,6 +31,30 @@ export function writeStoredAgentWorkspace(novelId: string, snapshot: StoredAgent
   }
 }
 
+// Background hydration and task selection also persist a snapshot. Only a
+// change from the document editor can turn that failure into a user warning.
+export function createWorkspaceSnapshotWriter() {
+  let edit: { owner: string; novelId: string; taskId: string | null } | undefined
+  let warned: { owner: string; novelId: string } | undefined
+  return {
+    documentEdited(owner: string, novelId: string, taskId: string | null) {
+      edit = { owner, novelId, taskId }
+    },
+    save(owner: string, novelId: string, snapshot: StoredAgentWorkspaceSnapshot | null) {
+      const pending = edit
+      edit = undefined
+      if (writeStoredAgentWorkspace(novelId, snapshot)) {
+        warned = undefined
+        return 'saved'
+      }
+      if (!snapshot || pending?.owner !== owner || pending.novelId !== novelId || pending.taskId !== snapshot.activeTaskId
+        || (warned?.owner === owner && warned.novelId === novelId)) return 'silent'
+      warned = { owner, novelId }
+      return 'warn'
+    },
+  }
+}
+
 export function readStoredAgentWorkspace(novelId: string): StoredAgentWorkspaceSnapshot | null {
   if (typeof window === 'undefined') {
     return null

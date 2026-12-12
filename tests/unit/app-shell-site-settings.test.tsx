@@ -2,7 +2,10 @@
 import { SiteInformation } from '../../src/features/site-content/public'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { useContext, useState } from 'react'
+import { StudioRailContext } from '../../src/components/layout/studio-rail-context'
+import { StudioSkeleton } from '../../src/components/ui/Skeleton'
+import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import AppShell from '../../src/components/layout/AppShell'
 import LegalPage from '../../src/features/site-content/LegalPage'
@@ -26,6 +29,37 @@ function Probe(){const location=useLocation();return <output data-testid="curren
 function mount(content?: React.ReactNode, entries: NonNullable<React.ComponentProps<typeof MemoryRouter>['initialEntries']> = ['/']){const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}});render(<QueryClientProvider client={client}><MemoryRouter initialEntries={entries}><AppShell title="首页" description="页面说明"><Probe/><SiteInformation/>{content}</AppShell></MemoryRouter></QueryClientProvider>);return client}
 beforeEach(()=>{vi.clearAllMocks();useShellStore.setState({authStatus:'guest',sessionUser:null,quickCreateOpen:false});vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});vi.spyOn(window,'scrollTo').mockImplementation(()=>{});Object.defineProperty(HTMLElement.prototype,'scrollTo',{configurable:true,value:vi.fn()});mocks.request.mockResolvedValue(data())})
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()})
+
+function StudioEntry() {
+  const railRef = useContext(StudioRailContext)
+  const { pathname } = useLocation()
+  const [ready, setReady] = useState(false)
+  if (!pathname.startsWith('/studio')) return null
+  if (ready) return <aside ref={railRef} aria-label="创作区活动栏"><Link to="/">退出创作区</Link></aside>
+  return <><StudioSkeleton /><button onClick={() => setReady(true)}>完成创作区加载</button></>
+}
+
+it('keeps the original site rail during studio loading and hands off to exactly one workspace rail', () => {
+  useShellStore.setState({ authStatus: 'checking' })
+  mount(<StudioEntry />)
+  const rail = screen.getByLabelText('站点侧栏')
+  fireEvent.click(within(rail).getByRole('button', { name: '展开侧边栏' }))
+  const entry = within(rail).getByRole('link', { name: '创作区' })
+  fireEvent.click(entry)
+  expect(screen.getByLabelText('站点侧栏')).toBe(rail)
+  expect(rail.getAttribute('data-expanded')).toBe('true')
+  expect(entry.getAttribute('aria-current')).toBe('page')
+  expect(rail.querySelector('.skeleton-shimmer')).toBeNull()
+  expect(document.querySelector('[data-studio-skeleton="desktop"]')).toBeTruthy()
+  fireEvent.click(within(rail).getByRole('link', { name: '首页' }))
+  expect(screen.getByLabelText('站点侧栏')).toBe(rail)
+  fireEvent.click(entry)
+  fireEvent.click(screen.getByText('完成创作区加载'))
+  expect(screen.queryByLabelText('站点侧栏')).toBeNull()
+  expect(screen.getAllByLabelText('创作区活动栏')).toHaveLength(1)
+  fireEvent.click(screen.getByText('退出创作区'))
+  expect(screen.getByLabelText('站点侧栏')).toBeTruthy()
+})
 
 it('hides the mobile bottom bar and its reserved space on either policy, returning to settings or the public home', async () => {
   mount(<LegalPage />, ['/settings', { pathname: '/legal', search: '?kind=privacy', state: { fromSettings: true } }])

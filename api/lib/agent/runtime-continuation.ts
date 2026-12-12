@@ -200,9 +200,14 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
     for (const call of assistant.toolCalls) {
       const family = writeFamily(call.name)
       if (!call.incomplete || !family) continue
-      const guidance = incompleteWriteGuidance(call.name, call.arguments.length, previous?.runId === lease.runId && Boolean(counts[family]))!
+      const repeated = previous?.runId === lease.runId && Boolean(counts[family])
+      const guidance = incompleteWriteGuidance(call.name, call.arguments.length, repeated)!
+      // A worker may finish the batch that the preceding release rejected.
+      // Accept only the exact historic receipt, never a prefix or prose match.
+      const historic = family === 'plan' && incompleteWriteGuidance(call.name, call.arguments.length, repeated, true)
       if (observed.some(message => message.role === 'tool' && message.toolCallId === call.id &&
-        message.content === formatDurableToolObservation(call.name, guidance))) recordWriteCutoff(cutoffs, family, call.arguments.length)
+        (message.content === formatDurableToolObservation(call.name, guidance) ||
+          historic && message.content === formatDurableToolObservation(call.name, historic)))) recordWriteCutoff(cutoffs, family, call.arguments.length)
     }
     if (counts.plan || counts.chapter || cutoffs.size) for (const effect of effects) {
       const family = writeFamily(effect.action)

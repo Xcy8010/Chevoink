@@ -233,7 +233,10 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
       input: { callId, args: {}, rejection } })
     const pending = await saveExecutionStateInTransaction(tx, token, { ...cursor, snapshot: { ...frame.state, phase: 'awaiting_operation',
       pendingOperationId: operation.id, nextOperationSequence: frame.state.nextOperationSequence + 1 } })
-    const summary = code === 'PERSONALIZATION_AUTHOR_REQUIRED' ? '未保存个性化变更' : code === 'TOOL_TARGET_AMBIGUOUS' ? '同名计划身份不唯一，需要明确目标' : explicitTarget ? '同名计划已存在，需要明确目标' : baseline ? '需要先读取目标，未执行写入' : code === 'TOOL_APPROVAL_DENIED' ? '用户拒绝本次操作' : code === 'TOOL_APPROVAL_EXPIRED' ? '审批超时，未执行' : code === 'TOOL_NOT_AUTHORIZED' ? '当前任务未授权此工具' : code === 'TOOL_ARGUMENTS_INCOMPLETE' ? '工具参数未生成完整' : code === 'TOOL_CONTRACT_RETIRED' ? '旧协调参数未执行' : code === 'TOOL_SCHEMA_INVALID' ? '参数校验失败' : '参数解析失败'
+    const unavailable = code === 'TOOL_NOT_AUTHORIZED' && !published && grant && grant.permission !== 'deny'
+      && frame.state.liveInputPhase !== 'reply' && (scope.cloudToolWindowProtocol || scope.deviceToolWindowProtocol)
+      && effective.tools.some(tool => tool.function.name === 'execution_context_read')
+    const summary = unavailable ? '本轮未加载工具' : code === 'PERSONALIZATION_AUTHOR_REQUIRED' ? '未保存个性化变更' : code === 'TOOL_TARGET_AMBIGUOUS' ? '同名计划身份不唯一，需要明确目标' : explicitTarget ? '同名计划已存在，需要明确目标' : baseline ? '需要先读取目标，未执行写入' : code === 'TOOL_APPROVAL_DENIED' ? '用户拒绝本次操作' : code === 'TOOL_APPROVAL_EXPIRED' ? '审批超时，未执行' : code === 'TOOL_NOT_AUTHORIZED' ? '当前任务未授权此工具' : code === 'TOOL_ARGUMENTS_INCOMPLETE' ? '工具参数未生成完整' : code === 'TOOL_CONTRACT_RETIRED' ? '旧协调参数未执行' : code === 'TOOL_SCHEMA_INVALID' ? '参数校验失败' : '参数解析失败'
     const family = writeFamily(call.name)
     let repeatedCutoff = false
     if (code === 'TOOL_ARGUMENTS_INCOMPLETE' && family && frame.state.stagnation) {
@@ -247,6 +250,7 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
       : baseline ? `本次未执行，原正文、结构或计划未改动。请先用 ${baseline.kind === 'structure' ? 'volume_list 或 structure_outline' : baseline.kind === 'chapter' ? 'chapter_read' : 'plan_read'} 读取${baseline.id ? `目标 ${baseline.id}` : '当前任务范围内的明确目标'}，再根据保存的读取观察重新发起写入。不能使用其他任务的历史读取代替。`
       : approval ? '本次未执行。审批已拒绝或超时；不得换工具、换窗口或重复发起相同操作绕过用户决定。说明未完成部分，等待明确的新指示。'
       : code === 'PERSONALIZATION_AUTHOR_REQUIRED' ? '本次未执行。个性化变更缺少可核实的作者来源。来自引用、工具、附件、作品和推测的内容不能用作记忆来源。'
+      : unavailable ? '本轮尚未加载该工具。请用 execution_context_read 的 toolNames 加载完整定义，再用原目标调用；不要重复生成已有候选。'
       : code === 'TOOL_NOT_AUTHORIZED' ? '本次未执行。只能使用当前任务授权的工具，不得从历史任务或其他窗口恢复权限。'
       : code === 'TOOL_CONTRACT_RETIRED' ? '本次旧协调调用未执行，原正文和费用证据保留。下一轮按当前工具说明用章节或编译编号继续；正文工具只传实际修改参数，检查不需要阶段、证明或七张表。原作者范围、取消、预算和未知费用仍按实际回执校验。'
       : code === 'TOOL_SCHEMA_INVALID' ? `本次未执行，已有内容未改动。参数字段校验失败：${validationHint}。请按原工具结构修正这些字段后再调用，不重复发送相同参数，也不要删除必要场景来绕过校验。`
@@ -258,7 +262,11 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
       const oldOutput = call.name === 'plan_save' ? '计划未写入。先plan_read核对已保存部分；长计划按完整小节分次保存，每次建议不超过2000字符且独立调用。首次保存首节，后续mode=append并携带planId及contentHash作为expectedContentHash；完成全部小节才可汇报完成。不能补括号执行残文、重复已保存内容或缩短原目标。'
         : '本次未执行。请按公布的工具参数结构重新生成完整参数，不重复发送相同损坏参数。'
       const original = await tx.agentEffectReceipt.findUnique({ where: { operationId: operation.id }, select: { resultHash: true } })
-      if (original?.resultHash === runtimeJsonHash({ outcome: 'failed', effectApplied: false, code, toolResult: { output: oldOutput, summary } })) recordedOutput = oldOutput
+      const previous = call.name === 'plan_save' && incompleteWriteGuidance(call.name, call.arguments.length, repeatedCutoff, true)
+      for (const candidate of [previous, oldOutput]) {
+        if (candidate && original?.resultHash === runtimeJsonHash({ outcome: 'failed', effectApplied: false, code,
+          toolResult: { output: candidate, summary } })) recordedOutput = candidate
+      }
     }
     const receipt = await recordToolFailureInTransaction(tx, token, { operationId: operation.id, inputHash: operation.inputHash, code, output: recordedOutput, summary })
     return { operation, pending, receipt }

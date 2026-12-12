@@ -29,11 +29,17 @@ function isTerminalEvent(event: AgentStreamEvent): boolean {
 }
 
 /** 合并同一帧内相邻的同源 delta：text/reasoning 拼接文本，tool.delta 取最新进度；跨源保持原顺序 */
-function mergePendingEvents(pending: AgentStreamEvent[]): AgentStreamEvent[] {
+function mergePendingEvents(pending: Array<{ event: AgentStreamEvent }>, runId: string | null, sequence: number): AgentStreamEvent[] {
   const merged: AgentStreamEvent[] = []
-
-  for (const event of pending) {
+  for (const { event } of pending) {
+    // A stale delta must not hitchhike on a newer cumulative update.
+    if (event.runId !== runId || !Number.isSafeInteger(event.seq) || event.seq <= sequence) continue
+    sequence = event.seq
     const last = merged[merged.length - 1]
+    if (event.durableTiming !== undefined || last?.durableTiming !== undefined) {
+      merged.push(event)
+      continue
+    }
 
     if (
       last &&
@@ -52,7 +58,9 @@ function mergePendingEvents(pending: AgentStreamEvent[]): AgentStreamEvent[] {
       event.type === 'tool.delta' &&
       last.type === 'tool.delta' &&
       last.messageId === event.messageId &&
-      last.callId === event.callId
+      last.callId === event.callId &&
+      (!last.draft || event.draft) &&
+      (!last.toolName || event.toolName === last.toolName)
     ) {
       // argsChars 是累计值，只保留最新一条
       merged[merged.length - 1] = event
@@ -154,16 +162,8 @@ export function useAgentStream(
     const pending = pendingRef.current
     pendingRef.current = []
 
-    // Filter before concatenation: an old/duplicate delta must not hitchhike
-    // inside the text of a newer merged event.
     const current = useAgentStore.getState()
-    let sequence = current.lastSeq
-    const accepted = pending.filter(({ event }) => {
-      if (event.runId !== current.runId || !Number.isSafeInteger(event.seq) || event.seq <= sequence) return false
-      sequence = event.seq
-      return true
-    })
-    for (const event of mergePendingEvents(accepted.map(item => item.event))) {
+    for (const event of mergePendingEvents(pending, current.runId, current.lastSeq)) {
       deliver(event, pending[0].onEvent)
     }
   }, [deliver])

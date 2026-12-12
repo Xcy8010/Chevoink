@@ -631,3 +631,45 @@ it('delivers deferred tool cleanup after preparation and before the next receipt
     ['tool.delta', 1], ['tool.deferred', 2], ['tool.result', 3],
   ])
 })
+
+it('updates only the active progress slot and drops duplicate or foreign notifications', () => {
+  const delta = { type: 'tool.delta', ts: '', runId: 'run-a', messageId: 'live', callId: 'save', toolName: 'chapter_write', argsChars: 12, seq: 1 } as const
+  const { applyEvent } = useAgentStore.getState()
+  const listener = vi.fn()
+  const unsubscribe = useAgentStore.subscribe(listener)
+  try {
+    applyEvent(delta)
+    const current = useAgentStore.getState()
+    applyEvent(delta)
+    applyEvent({ ...delta, runId: 'other', seq: 90 })
+    expect(useAgentStore.getState()).toBe(current)
+    expect(listener).toHaveBeenCalledTimes(1)
+    applyEvent({ ...delta, seq: 2 })
+    expect(useAgentStore.getState().lastSeq).toBe(2)
+    expect(useAgentStore.getState().messages).toBe(current.messages)
+    applyEvent({ ...delta, seq: 3, argsChars: 80 })
+    expect(useAgentStore.getState().messages[0].parts).toMatchObject([{ callId: 'save', progressChars: 80 }])
+    expect(current.messages[0].parts).toMatchObject([{ callId: 'save', progressChars: 12 }])
+  } finally { unsubscribe() }
+})
+
+it('keeps an earlier tool draft when the final progress delta in a frame carries only a count', () => {
+  let frame: FrameRequestCallback | undefined
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const received = vi.fn()
+  const hook = renderHook(() => useAgentStream(received))
+  act(() => { hook.result.current.connect('run-a') })
+  const source = Source.opened[0]
+  const delta = { type: 'tool.delta', ts: '', runId: 'run-a', messageId: 'live', callId: 'save', toolName: 'chapter_write' } as const
+  const draft = { kind: 'chapter', toolName: 'chapter_write', targetId: 'c', content: '旧灯塔的钟响了。' } as const
+  act(() => {
+    source.send({ ...delta, argsChars: 13, seq: 1, draft })
+    source.send({ ...delta, argsChars: 24, seq: 2 })
+    source.send({ ...delta, argsChars: 36, seq: 3 })
+    frame?.(0)
+  })
+  expect(received.mock.calls.map(([event]) => event.seq)).toEqual([1, 3])
+  expect(useAgentStore.getState().liveToolDrafts.save).toEqual(draft)
+  expect(useAgentStore.getState().messages[0].parts).toMatchObject([{ progressChars: 36 }])
+})

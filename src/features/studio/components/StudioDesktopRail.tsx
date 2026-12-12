@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
 import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
+import { StudioRailContext } from '@/components/layout/studio-rail-context'
 import { DesktopDestinationLinks } from '@/components/layout/DesktopNavigation'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
 import { membershipQuota } from '@/features/account/membership-usage'
@@ -23,6 +24,7 @@ type Props = {
 }
 
 export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Props) {
+  const railRef = useContext(StudioRailContext)
   const credits = useStudioCredits(60_000)
   const autoFollow = useAgentStore(state => state.autoFollow)
   const setAutoFollow = useAgentStore(state => state.setAutoFollow)
@@ -89,7 +91,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
 
   const hintBox = hint?.getBoundingClientRect()
   const creditHint = hint?.classList.contains('studio-credit-button')
-  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <aside className="studio-desktop-rail" aria-label="创作区活动栏"
+  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <aside ref={railRef} className="studio-desktop-rail" aria-label="创作区活动栏"
     onMouseOver={event => showHint(event.target)}
     onMouseOut={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
     onFocus={event => showHint(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHint(null) }}

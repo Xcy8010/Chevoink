@@ -9,12 +9,14 @@ import { readEffectiveWritingRequest } from './writing-scope.js'
 import { qualityReportCheckedCurrentContent } from './quality-report-contract.js'
 import type { ChatMessage } from '../ai-service.js'
 
-const SEQUENTIAL_WRITING_GUIDANCE = '创作协作：连写多章默认逐章建写：chapter_create 按目标位置建空章，chapter_write 用返回的 chapterId 写完本章，再建下一章。已有章按真实 ID 复用，回读前章只作参考。保留逐章保存回执。清单按实际交付安排；共用检查集中记录，保存和检查各按自己的回执更新，例行可选检查不自动形成待办。'
+const SEQUENTIAL_WRITING_GUIDANCE = '创作协作：连写多章默认逐章建写：chapter_create 按目标位置建空章，chapter_write 用返回的 chapterId 写完本章，再建下一章。已有章按真实 ID 复用，回读前章只作参考。保留逐章保存回执。清单按实际交付安排；共用检查集中记录，保存和检查各按自己的回执更新，例行可选检查不自动形成待办。已有同版本、同范围的有效资料直接使用。独立的只读查询可在同一轮提出，按各自回执核对；有依赖、付费、确认和写入操作依序执行。'
 const PREVIOUS_WRITING_GUIDANCE = '创作协作：完整理解原作者目标；多章按原目标保存并保留逐章交付回执。待办记录作者要求的产物和检查，例行的可选检查不自动形成待办。需要新章时先用 chapter_create 建立仅标题的空章，再把真实 chapterId 交给 chapter_write；已有章节、准备和正文复用，不重复创建或覆盖已完成稿。'
+const forwardWriting = '多章续写以推进到作者指定的最后一章为主。已经写好的前章只作承接依据，回读不等于要改。可在新章自然交代的细节就向前写；只有作者要求回改，或原文证实存在影响主线的严重事实、因果、人物知情或时间矛盾且无法在新章化解，才在授权内最小修正旧章，随即返回当前进度。不要因润色建议、报告过期或担心遗漏而来回重写、复查。'
 export const WRITING_COLLABORATION_GUIDANCE = `${SEQUENTIAL_WRITING_GUIDANCE}
+${forwardWriting}
 按实际子任务发现并加载 Skill：目录元数据不等于已使用，写作、连续性审阅和表达质量各有职责；进入新子任务时读取相应 phase 的说明，并用于当前产出，不机械加载全部技能。按原请求与具体风险决定检查；作者明确要求的检查按要求完成，局部修改只核对实际受影响的要求。
 完整新章或大幅修订保存后，在交付前分别判断两类复查是否有价值。衔接复查用 continuity_validate 核对前文事实、因果、时间线和人物知道什么；人类感复查用 quality_analyze 核对人物声口、情绪铺垫、叙述节奏和表达的自然度。两项都需要时先对同一版已保存正文取得只读报告（readOnly=true），集中判断后再统一局部修改。本次连写两章及以上时，优先用已获准的 chapter_review_batch 检查成组的已保存章节。不同检查各自给结论，每章的已有有效结果直接复用。作者指定的审阅 Skill 随批次提交；作者指定审阅子 Agent 时，按批次给同一个子 Agent 准确的章节 ID、顺序和审阅范围，请逐章给出证据。
-修改保存后，用 chapter_read 按需回读改动范围和受影响的前文。具体问题仍存在或修改引入了矛盾时，定位、修正并回读相关位置。核对完成即可交付；只有作者要求独立检查最终版本时，才调用相应检查，范围以实际影响为准。首轮报告记录所检正文；局部回读只能说明实际核对的位置。可选的风格意见留在报告里。部分检查失败时保留可用结果，其他正文与章节继续，未知请求先核对原回执。`
+首轮复查后已修改并保存的章节，下一步用 chapter_read 查看改动处和受影响的前文，不再调批量或单章复查。具体问题仍存在或修改引入了矛盾时，定位、修正并回读相关位置。核对完成就继续下一章或交付。作者要求独立终检或正式提交需要的检查仍按要求执行。首轮报告记录所检正文；局部回读只能说明实际核对的位置。可选的风格意见留在报告里。部分检查失败时保留可用结果，其他正文与章节继续，未知请求先核对原回执。`
 
 const LEGACY_WRITING_COLLABORATION_GUIDANCE = `创作协作：完整理解原作者目标；多章用原待办逐章保留正文、连续性、人类感和意见处置的完成状态，不把保存或一种检查当作全部完成。需要新章时先用 chapter_create 建立仅标题的空章，再把真实 chapterId 交给 chapter_write；已有章节、准备和正文复用，不重复创建或覆盖已完成稿。
 按实际子任务发现并加载 Skill：目录元数据不等于已使用，写作、连续性审阅和表达质量各有职责；进入新子任务时读取相应 phase 的说明，并用于当前产出，不机械加载全部技能。按原请求与具体风险决定检查；作者明确要求的检查按要求完成，局部修改只核对实际受影响的要求。
@@ -24,8 +26,9 @@ const LEGACY_WRITING_COLLABORATION_GUIDANCE = `创作协作：完整理解原作
 export function writingCollaborationGuidance(reviewWorkflow: boolean, sequential: boolean) {
   if (reviewWorkflow) return sequential ? WRITING_COLLABORATION_GUIDANCE
     : PREVIOUS_WRITING_GUIDANCE + WRITING_COLLABORATION_GUIDANCE.slice(SEQUENTIAL_WRITING_GUIDANCE.length)
-  return sequential ? SEQUENTIAL_WRITING_GUIDANCE + LEGACY_WRITING_COLLABORATION_GUIDANCE.slice(LEGACY_WRITING_COLLABORATION_GUIDANCE.indexOf('\n'))
+  const legacy = sequential ? SEQUENTIAL_WRITING_GUIDANCE + LEGACY_WRITING_COLLABORATION_GUIDANCE.slice(LEGACY_WRITING_COLLABORATION_GUIDANCE.indexOf('\n'))
     : LEGACY_WRITING_COLLABORATION_GUIDANCE
+  return legacy + '\n' + forwardWriting
 }
 
 const outlineDraftGuidance = '新大纲已有目标和素材时可直接写。把作者要求的篇幅分给各幕；三幕大纲约200字时，每幕可写约70字。用几句连续动作交代谁为了什么目标做了什么，证据指向谁，误判造成什么，后来怎样证实并收回开头线索。让动机、证据、转折和结局落到具体人和事件。篇幅不足时补情节，稿内不写字数说明。'
@@ -35,7 +38,9 @@ export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outl
   if (!intent) return messages
   const firstConversation = messages.findIndex(message => message.role !== 'system')
   const position = firstConversation < 0 ? messages.length : firstConversation
-  const guidance: ChatMessage = { role: 'system', content: intent === 'outline' ? outlineDraftGuidance : chapterDraftGuidance }
+  const policy = messages.some(message => message.role === 'system' && message.content.includes(forwardWriting))
+  const guidance: ChatMessage = { role: 'system', content: intent === 'outline' ? outlineDraftGuidance
+    : chapterDraftGuidance + (policy ? '' : forwardWriting) }
   return [...messages.slice(0, position), guidance, ...messages.slice(position)]
 }
 
@@ -55,6 +60,8 @@ export function projectModelCollaborationFacts(messages: ChatMessage[]): ChatMes
 }
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const hash = (content: string) => createHash('sha256').update(content).digest('hex')
+const chapterEvidence = new Set(['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_read',
+  'continuity_validate', 'quality_analyze', 'chapter_review_batch'])
 
 /** Task-owned observations only. This does not schedule checks, certify goals,
  * create semantic progress, or decide whether any tool is permitted. */
@@ -64,6 +71,12 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
   const guidance = writingCollaborationGuidance(reviewWorkflow, sequentialWritingEnabled(original.spec))
   const runIds = await originalTaskRunIds(db, subject, original)
   const touched = new Set<string>()
+  const acted = new Set<string>()
+  const reviewed = new Set<string>()
+  const changedAfterReview = new Map<string, number>()
+  const written = new Set<string>()
+  const corrections = new Map<string, Set<number>>()
+  const unchanged = new Map<string, number>()
   const chapterReads = new Map<string, { revision: number; range?: { start: number; end: number } }>()
   const revised = new Map<string, number>()
   const batchReviews = new Map<string, Map<string, { version: number; status: string }>>()
@@ -78,13 +91,32 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
         reviews.set(display.reviewType, { version: row.revision, status: row.status })
         batchReviews.set(row.chapterId, reviews)
         touched.add(row.chapterId)
+        if (row.status === 'complete') reviewed.add(row.chapterId)
       }
       return
     }
-    if (!['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_read', 'continuity_validate', 'quality_analyze'].includes(String(name))) return
+    if (!chapterEvidence.has(String(name)) || name === 'chapter_review_batch') return
     const id = typeof display.chapterId === 'string' ? display.chapterId : input.chapterId
     if (typeof id !== 'string') return
     touched.add(id)
+    if (name !== 'chapter_read') acted.add(id)
+    const outcome = object(result).reviewOutcome
+    if ((name === 'continuity_validate' || name === 'quality_analyze') &&
+      (outcome === 'complete' || outcome === 'decision_required' || display.kind === 'chapterDiff')) reviewed.add(id)
+    if (name === 'chapter_write' && display.kind === 'chapterDiff' && display.appliedDirectly === true
+      && typeof display.revision === 'number' && typeof display.before === 'string' && display.before === display.after) {
+      unchanged.set(id, display.revision)
+    }
+    if (display.kind === 'chapterDiff' && display.appliedDirectly === true && typeof display.revision === 'number'
+      && display.after !== display.before) {
+      written.add(id)
+      if (name !== 'chapter_append' && typeof display.before === 'string' && display.before.trim()) {
+        const versions = corrections.get(id) ?? new Set<number>()
+        versions.add(display.revision)
+        corrections.set(id, versions)
+      }
+      if (reviewed.has(id)) changedAfterReview.set(id, display.revision)
+    }
     if (name === 'chapter_edit_range' && display.kind === 'chapterDiff' && display.appliedDirectly
       && typeof display.revision === 'number' && display.after !== display.before) revised.set(id, display.revision)
     if (name === 'chapter_read' && display.kind === 'chapterRef' && typeof display.revision === 'number' && !display.archiveOnly) {
@@ -100,7 +132,7 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
     const evidence = await (await import('./runtime-evidence.js')).collectDurableToolEvidence(db, run.taskRootId, state.frame.revision)
     // The evidence list was verified in this transaction. Read its details by
     // page in the same snapshot, retaining original effect order for "last read".
-    const successful = evidence.effects.filter(effect => effect.outcome === 'succeeded')
+    const successful = evidence.effects.filter(effect => effect.outcome === 'succeeded' && chapterEvidence.has(effect.action))
     for (let offset = 0; offset < successful.length; offset += 64) {
       const page = successful.slice(offset, offset + 64)
       const rows = await db.agentOperation.findMany({
@@ -127,6 +159,9 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
   const chapters = await db.chapter.findMany({ where: { id: { in: [...touched] }, authorId: subject.userId, ...activeChapterScope(subject.novelId) },
     orderBy: { orderIndex: 'asc' }, select: { id: true, title: true, revision: true, content: true, orderIndex: true } })
   const facts = []
+  const latestWritten = chapters.filter(chapter => written.has(chapter.id) && chapter.content.trim()).at(-1)
+  const continuing = object(original.spec).intent === 'write' && !!latestWritten && written.size > 1
+  let needsFocus = false
   for (const chapter of chapters) {
     const [artifact, quality] = await Promise.all([
       db.agentArtifact.findFirst({ where: { runId: { in: runIds }, artifactType: 'continuityReview',
@@ -158,17 +193,32 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
       : !qualityReportCheckedCurrentContent(quality, chapter.revision, chapter.content) ? '当前正文尚无完整独立报告' : '正文版本报告已取得，仍需核对上下文与意见'
     const batch = batchReviews.get(chapter.id)
     const read = chapterReads.get(chapter.id)
+    const referenceOnly = !acted.has(chapter.id) && !batch && !artifact && !quality
+    const revisedAfterCheck = changedAfterReview.get(chapter.id) === chapter.revision
+    const edits = corrections.get(chapter.id)
+    if (continuing && edits?.has(chapter.revision) &&
+      (edits.size > 1 || chapter.orderIndex < latestWritten.orderIndex)) needsFocus = true
     facts.push({ chapterId: chapter.id, orderIndex: chapter.orderIndex, title: chapter.title, revision: chapter.revision,
       body: chapter.content.trim() ? '当前已有保存正文' : '空章，正文未写入',
-      ...(artifact || !batch?.has('continuity') ? { continuity } : {}),
-      ...(quality || !batch?.has('quality') ? { humanity: qualityState } : {}),
+      ...(written.has(chapter.id) ? { writtenInTask: true } : {}),
+      ...(unchanged.get(chapter.id) === chapter.revision ? {
+        unchanged: '这版正文与传入内容相同。不要再整章重发。只查看需要核实的位置，按原目标继续。',
+      } : {}),
+      ...(compact && referenceOnly ? { referenceOnly: true } : {
+        ...(artifact || !batch?.has('continuity') ? { continuity } : {}),
+        ...(quality || !batch?.has('quality') ? { humanity: qualityState } : {}),
+      }),
+      ...(revisedAfterCheck ? { afterReview: read?.revision === chapter.revision
+        ? '改后已有回读，按已读范围判断，能推进就续写' : '改后用 chapter_read 查看改动处，勿例行再调复查' } : {}),
       ...(batch ? { batchReviewReceipts: Object.fromEntries(batch) } : {}),
       ...(reviewWorkflow && read ? { lastRead: read } : {}),
       ...(reviewWorkflow && revised.get(chapter.id) === chapter.revision && read?.revision !== chapter.revision
         ? { readback: '本次修改已保存，尚未回读这个版本的改动处' } : {}) })
   }
-  if (compact) return [COLLABORATION_MARKER, "原目标：" + original.prompt, "当前章节：" + JSON.stringify(facts),
-    "复用已有回执，继续原请求尚缺的内容。检查按实际需要，按当前补记规则和真实保存结果交付。"].join('\n')
+  if (compact) return [COLLABORATION_MARKER, '原目标：' + original.prompt, '当前章节：' + JSON.stringify(facts),
+    'referenceOnly 仅为回读记录。以上均非新增待办。按真实保存进度推进原要求下一项，按需补记。',
+    ...(reviewWorkflow && written.size >= 2 ? ['多章所需的首次复查用 chapter_review_batch 合并同类项。仅补缺项。改后用 chapter_read 回读，勿重跑复查。作者指定独立终检或正式提交条件除外。'] : []),
+    ...(needsFocus ? ['前文已有修订。继续原目标中尚未写完的章节。只有作者指定回改，或原文证实有无法向前化解的严重矛盾时，才在授权内最小修正旧章。'] : [])].join('\n')
   return reviewWorkflow ? `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。结尾交代已保存成果与关键改动，只补充作者要求但未完成的具体检查，或确实影响交付、需要作者判断的问题。可选检查和旧版报告状态留在工具详情。`
     : `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。说明作者要求但尚未完成的检查。`
 }

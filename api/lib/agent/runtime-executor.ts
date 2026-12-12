@@ -1,5 +1,5 @@
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
-import { applyDeviceModelToolWindow, deviceToolWork, readRequestedDeviceTools } from './runtime-device-tool-window.js'
+import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import type { DeviceEffectIntent } from '../../../shared/contracts/agent-device-effect.js'
 import { selectWeightedModelRuntime, resolveWeightedModelRuntime } from '../model-weighted-routing.js'
@@ -69,6 +69,14 @@ function rejectedModelPause(frame: Awaited<ReturnType<typeof readExecutionFrame>
   const pauseReason = httpStatus === 401 ? 'provider_auth_error'
     : httpStatus === 503 ? 'provider_service_unavailable' : 'provider_routes_exhausted'
   return { kind: 'needs_attention' as const, frame, pauseReason, reason: pauseExplanation(pauseReason)! }
+}
+
+async function applyModelRecovery(lease: RunLeaseToken, signal: AbortSignal, decision: NonNullable<Awaited<ReturnType<typeof planModelRecovery>>>) {
+  const recovered = decision.recovery && await recoverTransientModel(lease, signal, decision.recovery)
+  if (recovered) return { kind: 'context' as const, frame: recovered }
+  if ('httpStatus' in decision.failure) return rejectedModelPause(decision.frame, decision.failure.httpStatus)
+  return { kind: 'needs_attention' as const, frame: decision.frame, authorInputRequired: true,
+    reason: '模型请求未发送，任务已暂停。可以重试原任务。' }
 }
 
 function recordedPauseReason(reason: string | undefined, inputRequired: boolean) {
@@ -407,6 +415,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (isDurablePublicWebOperation(operation)) return { publicWeb: operation }
     if (operation.kind !== 'provider') return null
     if (operation.status === 'cancelled') {
+      const recovery = await planModelRecovery(tx, lease, state, operation, 0)
+      if (recovery) return { recovery }
       const stale = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: 'cancelled', dispatchedAt: null,
         result: { path: ['result', 'code'], equals: STALE_PERSONALIZATION_REQUEST } }, select: { id: true } })
       if (stale) {
@@ -456,6 +466,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   })
   await wakeDurableChildren(lease)
   if (prepared && 'boundary' in prepared) return { kind: 'needs_attention' as const, frame: prepared.frame!, ...prepared.boundary! }
+  if (prepared && 'recovery' in prepared) return applyModelRecovery(lease, signal, prepared.recovery!)
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
   if (prepared && 'exhaustedRoutes' in prepared) return rejectedModelPause(prepared.exhaustedRoutes!, prepared.httpStatus!)
   if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
@@ -571,8 +582,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const canReadArchive = tools.some(tool => tool.function.name === 'execution_context_read')
   const archiveEnabled = !prepared && !replyingToInput && canReadArchive
     && effectiveTools?.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm) === true
-  const draft = originalSpec.intent === 'plan' ? 'outline'
-    : originalSpec.scope.authorEffects?.manuscript ? 'chapter' : undefined
+  const draft = draftDeliveryTarget(originalSpec)
   const history = (messages: ChatMessage[]) => replyingToInput ? messages
     : withDraftDeliveryGuidance(projectModelCollaborationFacts(projectDurableModelHistory(messages, archiveEnabled)), draft)
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
@@ -606,7 +616,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
   const result = await chatWithTools({ messages: frame.state.messages, tools, ...(!prepared && !replyingToInput ? { modelHistory: history(frame.state.messages) } : {}),
-    ...(note ? { deviceToolWindowNote: note } : {}),
+    ...(note ? { deviceToolWindowNote: note,
+      // Bind omitted schemas to this request without sending them to the provider.
+      windowSchemas: Object.fromEntries(candidateTools.filter(tool => !tools.includes(tool))
+        .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
+    } : {}),
     toolChoice: !prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
@@ -645,8 +659,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
           const alternative = await advanceRejectedModelRoute(tx, lease, state, op)
           if (alternative) return alternative
           if (error instanceof ModelRouteRejected) {
-            const plan = await planModelRecovery(tx, lease, state, op, error.retryAfterMs)
-            if (plan) return plan
+            const recovery = await planModelRecovery(tx, lease, state, op, error.retryAfterMs)
+            if (recovery) return { recovery }
           }
           if (!lease.parent && await hasProviderServiceUnavailableReceipt(tx, state.root.id, op.id)) {
             return { exhaustedRoutes: state.frame, httpStatus: 503 }
@@ -654,24 +668,27 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         }
         return error.code === 'AI_PROVIDER_AUTH_ERROR' ? { exhaustedRoutes: state.frame, httpStatus: 401 } : null
       })
-      if (nextRoute && 'recovery' in nextRoute && nextRoute.recovery) {
-        const recovered = await recoverTransientModel(lease, signal, nextRoute.recovery)
-        if (recovered) return { kind: 'context' as const, frame: recovered }
-        return rejectedModelPause(nextRoute.recovery.exhaustedRoutes, nextRoute.recovery.httpStatus)
-      }
+      if (nextRoute && 'recovery' in nextRoute) return applyModelRecovery(lease, signal, nextRoute.recovery!)
       if (nextRoute && 'refreshed' in nextRoute) return { kind: 'context' as const, frame: nextRoute.refreshed }
       if (nextRoute && 'exhaustedRoutes' in nextRoute) return rejectedModelPause(nextRoute.exhaustedRoutes!, nextRoute.httpStatus)
     }
     if (!(error instanceof DataAccessError) || error.code !== STALE_PERSONALIZATION_REQUEST) {
       const interrupted = await withRunLease(lease, async tx => {
-        const { root, frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
-        if (lease.parent || !hasIndependentObservation(root)) return null
-        const unknown = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId ?? '',
-          taskRootId: lease.taskRootId, operationKey, action: 'workspaceAgent', kind: 'provider', status: 'unknown' }, select: { id: true } })
-        return unknown ? frame : null
+        if (lease.parent) return null
+        const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
+        const { root, frame } = state
+        const operation = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId ?? '',
+          taskRootId: lease.taskRootId, operationKey, action: 'workspaceAgent', kind: 'provider', parentOperationId: null,
+          status: { in: ['cancelled', 'unknown'] } } })
+        if (operation?.status === 'cancelled') {
+          const recovery = await planModelRecovery(tx, lease, state, operation, 0)
+          if (recovery) return { recovery }
+        }
+        return operation?.status === 'unknown' && hasIndependentObservation(root) ? { frame } : null
       })
-      if (interrupted) return { kind: 'needs_attention' as const, pauseReason: 'model_receipt_pending' as const,
-        frame: interrupted, reason: pauseExplanation('model_receipt_pending')! }
+      if (interrupted?.recovery) return applyModelRecovery(lease, signal, interrupted.recovery)
+      if (interrupted?.frame) return { kind: 'needs_attention' as const, pauseReason: 'model_receipt_pending' as const,
+        frame: interrupted.frame, reason: pauseExplanation('model_receipt_pending')! }
       throw error
     }
     // Proceed only after cleanup actually committed. An unknown cleanup

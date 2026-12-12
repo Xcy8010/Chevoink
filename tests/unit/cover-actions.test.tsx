@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react'
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastContext } from '../../src/components/ui/toast-context'
 import { buildCoverForm, buildProjectNotes } from '../../src/features/studio/lib/form-state'
 import { useCoverActions } from '../../src/features/studio/components/use-cover-actions'
@@ -16,7 +16,8 @@ const compress = vi.hoisted(() => vi.fn())
 vi.mock('../../src/features/studio/agent/agent-attachments', () => ({ compressAgentImage: compress }))
 vi.mock('../../src/features/home/local-shelf', () => ({ updateShelfCover: image.shelf }))
 vi.mock('../../src/features/studio/api', () => ({ generateCoverPrompt: api.prompt, generateCoverImages: api.images, uploadNovelCover: api.upload, updateNovelMeta: api.update }))
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+beforeEach(() => { api.prompt.mockResolvedValue({ prompt: '专用设计稿' }) })
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals() })
 
 function fixture(overrides: Partial<Parameters<typeof useCoverActions>[0]> = {}) {
   const state: Parameters<typeof useCoverActions>[0] = {
@@ -49,12 +50,12 @@ const payload: StudioPayload = { novel, chapters: [], volumes: [], draftChapter:
 
 const request = { novelId: 'novel', draftPrompt: 'Cover' }
 
-it('leaves the visual style open for an unclassified work and keeps explicit preferences and saved prompts', async () => {
+it('leaves the visual style open for an unclassified work and keeps preferences without pre-filling an old design', async () => {
   const defaults = buildCoverForm(novel, buildProjectNotes(novel))
   expect(defaults).toMatchObject({ genre: '小说', stylePreference: '', prompt: '' })
   const existing = { ...novel, categoryName: '历史', coverPrompt: '保留手写的封面描述' }
   const preferred = buildCoverForm(existing, { ...buildProjectNotes(existing), stylePreference: '克制电影感' })
-  expect(preferred).toMatchObject({ genre: '历史', stylePreference: '克制电影感', prompt: existing.coverPrompt })
+  expect(preferred).toMatchObject({ genre: '历史', stylePreference: '克制电影感', prompt: '', count: 2 })
 
   api.prompt.mockResolvedValue({ prompt: '按作品题材构思的提示词' })
   const { result } = fixture({ coverForm: defaults })
@@ -63,20 +64,24 @@ it('leaves the visual style open for an unclassified work and keeps explicit pre
   expect(api.images).not.toHaveBeenCalled()
 })
 
-it('normalizes prompt inputs and updates the composer after success', async () => {
+it('normalizes prompt inputs and sends the composed prompt before clearing the unchanged draft', async () => {
   api.prompt.mockResolvedValue({ prompt: 'Generated', negativePrompt: 'Exclude', visualKeywords: ['blue'] })
   const { result, state } = fixture()
-  await act(async () => { await result.current.coverPromptMutation.mutateAsync(request) })
+  api.images.mockResolvedValue({ images: [asset] })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Generated', negativePrompt: 'Exclude' }))
   expect(api.prompt).toHaveBeenCalledWith({ novelId: 'novel', novelTitle: 'Title', summary: 'Summary', genre: 'fantasy', protagonist: undefined, stylePreference: 'Cover' })
   const update = vi.mocked(state.setCoverForm).mock.calls[0][0]
-  expect(typeof update === 'function' ? update(state.coverForm) : update).toEqual({ ...state.coverForm, prompt: 'Generated', negativePrompt: 'Exclude' })
+  expect(typeof update === 'function' ? update(state.coverForm) : update).toEqual({ ...state.coverForm, prompt: '' })
+  const newer = { ...state.coverForm!, prompt: 'newer' }
+  expect(typeof update === 'function' ? update(newer) : update).toBe(newer)
 })
 
 it('keeps the fixed image size and clears generation state after a failed request', async () => {
   api.images.mockRejectedValue(new Error('provider unavailable'))
   const { result, state } = fixture()
   await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('provider unavailable') })
-  expect(api.images).toHaveBeenCalledWith({ prompt: 'Cover', size: '768x1024', count: 1, novelId: 'novel' })
+  expect(api.images).toHaveBeenCalledWith({ prompt: '专用设计稿', size: '768x1024', count: 1, novelId: 'novel' })
   expect(result.current.coverImageMutation.isPending).toBe(false)
   expect(state.setCoverAssets).not.toHaveBeenCalled()
 })
@@ -91,6 +96,7 @@ it('keeps the existing cover loading state and only shows the refusal after the 
   expect(state.setCoverMessage).toHaveBeenCalledExactlyOnceWith('')
   expect(toast.error).not.toHaveBeenCalled()
 
+  await waitFor(() => expect(api.images).toHaveBeenCalledOnce())
   await act(async () => {
     rejectRequest(new Error(refusal))
     await settled
@@ -101,7 +107,7 @@ it('keeps the existing cover loading state and only shows the refusal after the 
 it('does not call the provider before the prompt form exists', async () => {
   const { result } = fixture({ coverForm: null })
   await act(async () => { await expect(result.current.coverPromptMutation.mutateAsync(request)).rejects.toThrow('封面参数尚未准备完成') })
-  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('请先生成或补充封面提示词') })
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('封面参数尚未准备完成') })
   expect(api.prompt).not.toHaveBeenCalled()
   expect(api.images).not.toHaveBeenCalled()
 })
@@ -204,17 +210,16 @@ it('uses the same uploaded reference for prompt assistance and original-image ge
   const { result } = fixture()
 
   await act(async () => {
-    await result.current.coverPromptMutation.mutateAsync({ ...request, reference })
-    await result.current.coverImageMutation.mutateAsync({ ...request, reference, prompt: 'Use the blue palette' })
+    await result.current.coverImageMutation.mutateAsync({ ...request, reference, draftPrompt: 'Use the blue palette' })
   })
 
   expect(api.attach).toHaveBeenCalledExactlyOnceWith({ kind: 'image', name: 'reference.png', dataUrl: 'data:image/png;base64,fixture' })
   expect(api.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ referenceImageUrl }))
-  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use the blue palette', referenceImageUrl }))
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'New prompt informed by the reference', referenceImageUrl }))
   expect(api.upload).not.toHaveBeenCalled()
 })
 
-it('generates with a large reference and an empty composer without a separate prompt request', async () => {
+it('generates with a large reference and an empty composer with automatic prompt preparation', async () => {
   const reference = new File([new Uint8Array(6 * 1024 * 1024)], 'reference.png', { type: 'image/png' })
   const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.webp'
   compress.mockResolvedValue('data:image/jpeg;base64,fixture')
@@ -225,8 +230,8 @@ it('generates with a large reference and an empty composer without a separate pr
   await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, reference, draftPrompt: '' }) })
 
   expect(compress).toHaveBeenCalledExactlyOnceWith(reference)
-  expect(api.prompt).not.toHaveBeenCalled()
-  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: expect.stringContaining('《Title》'), referenceImageUrl }))
+  expect(api.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ referenceImageUrl }))
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: '专用设计稿', referenceImageUrl }))
   expect(api.upload).not.toHaveBeenCalled()
 })
 
@@ -235,4 +240,55 @@ it('leaves the selected cover unchanged when no novel is loaded', async () => {
   await act(async () => { await expect(result.current.coverSelectMutation.mutateAsync(asset)).rejects.toThrow('作品信息尚未加载完成') })
   expect(api.update).not.toHaveBeenCalled()
   expect(state.setSelectedCoverId).not.toHaveBeenCalled()
+})
+
+it.each(['继续生成', '重新生成'])('uses current book data and the previous design for %s', async draftPrompt => {
+  api.images.mockResolvedValue({ images: [asset] })
+  const currentNovel = { ...novel, summary: '旧渡口失踪案', categoryName: '悬疑', tags: ['推理'], displayTitle: '渡口' }
+  const { result } = fixture({ currentNovel, coverForm: buildCoverForm(currentNovel, buildProjectNotes(currentNovel)) })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, draftPrompt, previousDesign: '红色船票' }) })
+  expect(api.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    novelTitle: '渡口', genre: '悬疑', summary: '旧渡口失踪案', stylePreference: expect.stringContaining('红色船票'),
+  }))
+  expect(api.prompt.mock.calls[0][0].stylePreference).not.toContain(draftPrompt)
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: '专用设计稿', count: 2 }))
+})
+
+it('stops before image generation on a prompt refusal or a work switch', async () => {
+  let active = true
+  const { result } = fixture({ isActiveNovel: () => active })
+  api.prompt.mockRejectedValueOnce(new Error('refused'))
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('refused') })
+  api.prompt.mockImplementationOnce(async () => { active = false; return { prompt: 'new' } })
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('作品已切换') })
+  expect(api.images).not.toHaveBeenCalled()
+})
+
+it('uploads a managed cover once, binding both edit stages to that exact source', async () => {
+  const url = '/api/uploads/novel-covers/123.png'
+  const fetchImage = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['png'], { type: 'image/png' }) }))
+  vi.stubGlobal('fetch', fetchImage)
+  image.read.mockResolvedValue('data:image/png;base64,fixture')
+  api.attach.mockResolvedValue({ url: '/attachment.png' })
+  api.images.mockResolvedValue({ images: [asset] })
+  const { result } = fixture()
+  await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, reference: url, editOriginal: true }) })
+  expect(fetchImage).toHaveBeenCalledExactlyOnceWith(url, { redirect: 'error' })
+  expect(api.attach).toHaveBeenCalledOnce()
+  for (const call of [api.prompt, api.images]) expect(call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ editOriginal: true, referenceImageUrl: '/attachment.png' }))
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('keeps the same ordered reference list for prompt and image generation', async () => {
+  const { result } = fixture()
+  api.attach.mockResolvedValueOnce({ url: '/a.png' }).mockResolvedValueOnce({ url: '/b.png' })
+  api.images.mockResolvedValue({ images: [asset] })
+  const reference = ['a', 'b'].map(name => new File([name], name + '.png', { type: 'image/png' }))
+  const draftPrompt = '图一参考取景，图二只参考字形'
+  await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, reference, draftPrompt }) })
+  for (const call of [api.prompt, api.images]) expect(call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    referenceImageUrl: '/a.png', additionalReferenceImageUrls: ['/b.png'],
+  }))
+  expect(api.prompt.mock.calls[0][0].stylePreference).toContain(draftPrompt)
+  expect(api.attach).toHaveBeenCalledTimes(2)
 })

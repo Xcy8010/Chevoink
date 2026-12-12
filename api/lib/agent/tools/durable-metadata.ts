@@ -42,7 +42,8 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
       return runtimeJson({ toolResult: result }).value
     }
     const directMetadataWrite = tool.name === 'novel_update_meta' && isExplicitNovelMetadataRequest(originalPrompt(root.requestSnapshot) ?? '')
-    if (directMetadataWrite) {
+    const coverPrompt = tool.name === 'cover_prompt_set'
+    if (directMetadataWrite || coverPrompt) {
       // A set-fields command already identifies its target. Read the actual row
       // in this transaction instead of requiring a redundant model read turn.
       await tx.$queryRaw`SELECT id FROM novels WHERE id = ${ctx.novelId} AND author_id = ${ctx.userId} FOR UPDATE`
@@ -53,7 +54,10 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
     const baseline = await readObservedBaseline(tx, root.id, cursor.expectedRevision, { kind, id: ctx.novelId })
     const currentHash = charterWrite ? storyCharterHash(await getStoryCharterBundle(ctx.userId, ctx.novelId, tx, true))
       : target ? novelMetadataHash(target) : null
-    if (!target || (baseline ? baseline.kind !== kind || baseline.hash !== currentHash : !directMetadataWrite)) {
+    // A first draft has no previous prompt to overwrite. A changed snapshot
+    // or an existing prompt still requires a fresh read before replacement.
+    const firstPrompt = coverPrompt && !target?.coverPrompt?.trim()
+    if (!target || (baseline ? baseline.kind !== kind || baseline.hash !== currentHash : !directMetadataWrite && !firstPrompt)) {
       return runtimeError('METADATA_BASELINE_REQUIRED', charterWrite ? '创作宪章已变化或尚未读取，请先读取当前宪章再保存。' : '作品设置已变化或尚未读取，请先读取最新作品上下文再修改。')
     }
     const result = await tool.execute({ ...ctx, durableMetadata: undefined, transaction: tx }, effective)

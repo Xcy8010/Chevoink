@@ -1,4 +1,4 @@
-import { estimateChatMessagesTokens } from './context-budget.js'
+import { estimateProviderRequestTokens } from './context-budget.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
@@ -351,7 +351,7 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
     const reservation = price?.success && price.data.modelTier !== 'custom'
       && (price.data.version !== 'credits-v1-exact' || price.data.multiplierBps > 0)
       ? await (await import('../credits.js')).getFormalProviderWallet(tx, token.userId, dispatchedAt, price.data,
-        estimateChatMessagesTokens([{ role: 'user', content: JSON.stringify(request) }]),
+        estimateProviderRequestTokens(request),
         typeof output === 'number' && Number.isSafeInteger(output) && output > 0 ? output : 32768)
       : undefined
     if (!operation.parentOperationId && operation.action === 'workspaceAgent') {

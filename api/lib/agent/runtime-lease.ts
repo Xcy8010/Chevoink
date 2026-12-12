@@ -126,7 +126,11 @@ async function assertCurrentLease(tx: RuntimeTx, token: RunLeaseToken, taskRootI
 export async function withRunLease<T>(token: RunLeaseToken, work: (tx: RuntimeTx) => Promise<T>, options?: { timeoutMs?: 20000 }): Promise<T> {
   const captured = { ...token }
   const contentionScope = await readParentContentionScope(captured.userId, captured.runId, true)
-  return runtimeTransaction(tx => withRunLeaseInTransaction(tx, captured, work), { contentionBackoff: Boolean(captured.parent || captured.device), contentionScope, deadline: contentionScope?.deadline, ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) })
+  // Standalone cloud runs otherwise take competing serializable snapshots
+  // for the writer and the history projector on the same run.
+  return runtimeTransaction(tx => withRunLeaseInTransaction(tx, captured, work), { contentionBackoff: true,
+    contentionScope: contentionScope ?? { userId: captured.userId, parentRootId: 'run:' + captured.runId },
+    deadline: contentionScope?.deadline, ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) })
 }
 
 /** A parked executor has unwound its heartbeat and relinquishes ownership in
@@ -151,7 +155,8 @@ export async function withManuscriptRunLease<T>(token: RunLeaseToken, work: (tx:
     const { lockWritingRunLineage } = await import('./writing-scope.js')
     await lockWritingRunLineage(tx, { userId: captured.userId, novelId: run.novelId, runId: captured.runId })
     return withRunLeaseInTransaction(tx, captured, work)
-  }, { contentionBackoff: Boolean(captured.parent || captured.device), contentionScope, deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}) })
+  }, { contentionBackoff: true, contentionScope: contentionScope ?? { userId: captured.userId, parentRootId: 'run:' + captured.runId },
+    deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}) })
 }
 
 /** Allows a dedicated adapter to acquire user/manuscript/session/goal first.
@@ -178,10 +183,13 @@ export async function withRunLeaseInTransaction<T>(tx: RuntimeTx, token: RunLeas
 export async function renewRunLease(token: RunLeaseToken, ttlMs = 30000): Promise<void> {
   token = { ...token }
   ttl(ttlMs)
-  await withRunLease(token, async tx => {
+  // A valid manuscript transaction can outlast the 5s local permit wait.
+  // Keep the original standalone heartbeat path and both ownership checks.
+  const contentionScope = await readParentContentionScope(token.userId, token.runId, true)
+  await runtimeTransaction(tx => withRunLeaseInTransaction(tx, token, async tx => {
     const now = await databaseNow(tx)
     await tx.agentRunLease.update({ where: { runId: token.runId }, data: { expiresAt: new Date(now.getTime() + ttlMs) } })
-  })
+  }), { contentionBackoff: true, contentionScope, deadline: contentionScope?.deadline })
 }
 
 /** Yield ownership after the local executor has fully unwound. Unlike stop,

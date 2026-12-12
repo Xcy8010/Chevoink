@@ -174,7 +174,7 @@ export const chapterReadTool = defineTool({
   name: 'chapter_read',
   title: '读取章节正文',
   description:
-    '读取指定章节的正文。已知全书第N章可直接传 chapterOrder=N，无需猜测ID；卷内序号不能当全书序号。chapterId只能来自已返回的当前作品目录，不可与首次 novel_get_context 同批猜测ID。支持 offset/limit 按字符分段读取（正文超过6000字时建议分段）。写作或改写前先读相关章节，禁止盲写。',
+    '读取指定章节的正文。首轮复查后的修改用此工具回读改动处，核对无误即继续写下一章。已知全书第N章可直接传 chapterOrder=N，无需猜测ID；卷内序号不能当全书序号。chapterId只能来自已返回的当前作品目录，不可与首次 novel_get_context 同批猜测ID。支持 offset/limit 按字符分段读取（正文超过6000字时建议分段）。写作或改写前先读相关章节，禁止盲写。',
   parameters: z.object({
     chapterId: z.string().optional().describe('章节 ID，可从 novel_get_context 的章节列表获取；缺省时默认读当前正在编辑的章节'),
     chapterOrder: z.number().int().positive().optional().describe('全书章节序号（不是卷内序号）；知道第N章时直接用它定位。与chapterId同时提供时必须指向同一章'),

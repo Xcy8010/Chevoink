@@ -15,7 +15,7 @@ function canAnimate() {
     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 }
 
-export function useStudioPresence<T>(value: T | null) {
+export function useStudioPresence<T>(value: T | null, duration = exitDuration) {
   const open = value != null && value !== false
   const previous = useRef<T | null>(null)
   const [retained, setRetained] = useState(open)
@@ -33,9 +33,9 @@ export function useStudioPresence<T>(value: T | null) {
       setRetained(false)
     }
     if (!canAnimate()) { release(); return }
-    const timer = window.setTimeout(release, exitDuration)
+    const timer = window.setTimeout(release, duration)
     return () => window.clearTimeout(timer)
-  }, [open, retained])
+  }, [open, retained, duration])
   const phase: Phase = open ? 'open' : 'closing'
   return { rendered: open ? value : retained ? previous.current : null, phase }
 }

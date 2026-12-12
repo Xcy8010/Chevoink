@@ -347,7 +347,7 @@ export function StudioSkeleton() {
       aria-label="创作区加载中"
     >
       {/* 手机端：顶部双视图导航、实际任务控件与底部输入区。 */}
-      <div className="studio-pending flex min-h-0 flex-1 flex-col lg:hidden" data-studio-skeleton="mobile">
+      <div className="flex min-h-0 flex-1 flex-col lg:hidden" data-studio-skeleton="mobile">
         <div ref={mobileSystemSurfaceRef} className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[max(8px,var(--safe-left,0px))] pr-[max(8px,var(--safe-right,0px))] pt-[var(--safe-top,0px)]" data-studio-region="mobile-header">
           <div className="grid h-14 grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
             <div data-studio-nav-key="menu" className="grid size-11 place-items-center"><Skeleton className="size-5" /></div>
@@ -387,9 +387,8 @@ export function StudioSkeleton() {
       </div>
 
       {/* 桌面端：作品与任务融合侧栏固定在左侧，命令栏保留唯一折叠入口。 */}
-      <div className="studio-pending hidden min-h-0 flex-1 flex-col lg:flex" data-studio-skeleton="desktop">
+      <div className="hidden min-h-0 flex-1 flex-col lg:flex" data-studio-skeleton="desktop">
         <div className="studio-skeleton-command flex h-9 shrink-0 items-center gap-[5px] px-2" data-studio-region="desktop-command-bar">
-          <div className="grid w-9 place-items-center"><Skeleton className="h-4 w-4 rounded" /></div>
           <div className="flex gap-0.5" data-studio-history>{[0, 1].map(index => <div key={index} className="grid w-8 place-items-center"><Skeleton className="size-4 rounded" /></div>)}</div>
           <div className="h-4 w-px bg-[var(--border-subtle)]" />
           <div className="flex items-center gap-0.5" data-studio-command-menus>{Array.from({ length: 6 }, (_, index) => <div key={index} className="grid w-10 place-items-center"><Skeleton className="h-3 w-6" /></div>)}</div>
@@ -400,14 +399,6 @@ export function StudioSkeleton() {
         </div>
 
         <div className="flex min-h-0 flex-1">
-        <div data-studio-region="desktop-activity-rail" className="flex w-[52px] shrink-0 flex-col items-center gap-2 border-r border-[var(--border-subtle)] bg-[var(--studio-rail-bg)] py-3">
-          {Array.from({ length: perspective === 'ide' ? 9 : 6 }, (_, index) => <div key={index} className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>)}
-          <span aria-hidden="true" className="h-px w-6 shrink-0 bg-[var(--studio-rail-rule,var(--border-subtle))]" />
-          <div className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>
-          <div className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>
-          <div className="mt-auto grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-full" /></div>
-          <div className="grid h-9 w-9 place-items-center"><Skeleton className="h-7 w-7 rounded-full" /></div>
-        </div>
         {perspective === 'work' && readWorkspaceSidebarOpen() && <aside className="flex shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--app-bg)]" data-studio-region="desktop-workspace-sidebar" style={{ width: readWorkspaceSidebarWidth() }}>
           <div className="flex h-12 shrink-0 items-center gap-5 px-5"><Skeleton className="h-4 w-16" /><Skeleton className="ml-auto size-4" /><Skeleton className="size-4" /></div>
           <div className="flex h-[34px] shrink-0 items-center gap-2 px-5"><Skeleton className="size-4" /><Skeleton className="h-3 w-14" /></div>
@@ -455,7 +446,7 @@ export function StudioSkeleton() {
                 </div>
               </div>
             </div>
-            <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--app-bg)] px-4">
+            <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--app-bg)] px-4" data-studio-region="ide-conversation">
               <div className="flex h-[3.25rem] shrink-0 items-center gap-2">
                 <Skeleton className="h-5 w-5 rounded-full" />
                 <Skeleton className="h-3.5 w-28" />

@@ -143,9 +143,13 @@ function recoveredDurableCalls(groups: Array<{ group: ActivityGroup; scope: stri
   const recovered = new Map<ActivityCall, ActivityCall>()
   const pending = new Map<string, Map<string, ActivityCall[]>>()
   for (const { group, scope } of groups) {
-    if (!group.serial) continue
     const owner = JSON.stringify([scope, group.runId])
     for (const call of group.calls) {
+      // Only serial receipts can reconcile arbitrary calls across groups.
+      // A bound cover selection or the current book's single field is also
+      // identifiable in streamed messages, before durable history arrives.
+      if (!group.serial && !['cover_prompt_set', 'cover_apply'].includes(call.toolName)
+        && getAgentToolPresentation(call.toolName).phase !== 'read') continue
       if (call.preparing || activityReviewVersion(call) || activityReviewProblem(call)) continue
       const failed = call.status === 'failed'
       if (!failed && (!pending.has(owner) || call.status !== 'success' || hasActivityFailure(call) || call.display?.kind === 'question')) continue

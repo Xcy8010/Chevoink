@@ -3,14 +3,15 @@ import { assertGovernanceAllowed } from '../../governance-access.js'
 import { recordRefusalLead } from '../../governance-observation.js'
 import { z } from 'zod'
 import { FIXED_NOVEL_COVER_SIZE } from '../../../../shared/contracts/index.js'
-import { coverImageFailureMayRetry, parseCoverImageResponse, requestCoverImages, resolveCoverImageRuntime } from '../../ai-service.js'
+import { coverImageRuntimes, prepareCoverProviderRequest, coverImageFailureMayRetry, parseCoverImageResponse, requestCoverImages, resolveCoverImageRuntime } from '../../ai-service.js'
 import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from '../../generative-content-policy.js'
 import { consumeCreditsInTransaction, recordImageRefundIntentInTransaction, reconcileCreditRefunds } from '../../credits.js'
 import { createCoverAssetsInTransaction, recoverCoverAssetStorageData } from '../../data-access.js'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { withoutGoalEffects } from '../goal-context.js'
 import { syncGoalDurableUsage } from '../goal-budget.js'
-import { coverChargeKey, coverChildSchema, coverProjection, coverRequest, coverRouteWork, coverWorkSchema, type CoverWork } from '../runtime-cover-contract.js'
+import { coverReferenceOrder, coverByline, coverImageBrief } from '../../cover-design.js'
+import { coverProviderPrompt, coverChargeKey, coverChildSchema, coverProjection, coverRequest, coverRouteWork, coverWorkSchema, type CoverWork } from '../runtime-cover-contract.js'
 import { readCoverUnit, writeCoverUnit } from '../runtime-cover-accounting.js'
 import type { RuntimeTx } from '../runtime-common.js'
 import { imageBlobSchema, prepareImageResponseStorage, readImageResponse, storeImageResponse } from '../provider-image-storage.js'
@@ -20,7 +21,7 @@ import { prepareToolCursorOperation, readAdmittedToolOperation } from '../runtim
 import { assertCurrentToolPolicy, prepareOperationInTransaction, prepareProviderAttempt, markProviderDispatchedInTransaction,
   recordProviderResult, lockOwnedAttempt, commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } from '../runtime-reducer.js'
-import { coverGenerateTool } from './cover-tools.js'
+import { coverAttachments, coverGenerateTool } from './cover-tools.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import { coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
@@ -111,6 +112,14 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     const comparableRoute = work.route.modelConfigId ? runtime.route : legacyRoute
     if (runtimeJson(comparableRoute).hash !== runtimeJson(work.route).hash) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '图片服务路由已变化，尚未派发。')
     ctx.signal.throwIfAborted()
+    const payload = { prompt: coverProviderPrompt(work), size: work.size, count: work.count }
+    // Resolve only owned local image bytes before the debit. Never invoke a vision fallback here.
+    if (work.references) coverImageRuntimes({ ...runtime, fallbackRuntimes: [] }, true, work.references.length > 1)
+    const providerRequest = work.references ? await prepareCoverProviderRequest(runtime, {
+      ...payload, referenceImageUrl: work.references[0].url,
+      additionalReferenceImageUrls: work.references.slice(1).map(item => item.url),
+    }, ctx.userId, ctx.signal) : payload
+    ctx.signal.throwIfAborted()
     await prepareImageResponseStorage(identity)
     const permit = await withManuscriptRunLease(lease, async tx => {
       await assertGovernanceAllowed(ctx.userId, 'agent', tx)
@@ -138,7 +147,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     // No await/abort after the committed permit and before the single HTTP.
     // Transport/partial body/storage failure keeps the original attempt unknown.
     try {
-      const response = await requestCoverImages(runtime, { prompt: work.prompt, size: work.size, count: work.count }, ctx.signal)
+      const response = await requestCoverImages(runtime, providerRequest, ctx.signal)
       saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () { /* Complete empty HTTP body. */ })())
     } catch (error) {
       await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown').catch(() => undefined)
@@ -232,17 +241,23 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   })
   let work = admission.work
   if (!work && !admission.coverDenied) {
-    const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true } })
+    const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true, author: { select: { nickname: true } } } })
     if (!novel) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品不存在或无权访问。')
     const parsed = coverGenerateTool.parameters.parse(args), count = admission.coverConsentSource ? 1 : parsed.count ?? 1
     const prompt = enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
-    const runtime = await resolveCoverImageRuntime(undefined, ctx.userId); assertPublicRoute(runtime.route)
-    for (const candidate of runtime.fallbackRuntimes ?? []) assertPublicRoute(candidate.route)
+    const urls = await coverAttachments(ctx, parsed.referenceImageNumbers)
+    const references = urls?.map((url, i) => ({ number: parsed.referenceImageNumbers![i], url }))
+    const runtime = await resolveCoverImageRuntime(undefined, ctx.userId)
+    const routes = references ? coverImageRuntimes(runtime, true, references.length > 1) : [runtime, ...(runtime.fallbackRuntimes ?? [])]
+    for (const candidate of routes) assertPublicRoute(candidate.route)
     const contentPolicy = await contentPolicyEnabledForUser(ctx.userId)
-    work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, ...novel, prompt,
-      count, size: FIXED_NOVEL_COVER_SIZE, assetIds: Array.from({ length: count }, () => randomUUID()), route: runtime.route,
+    work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, title: novel.title, displayTitle: novel.displayTitle, prompt,
+      ...(references && { references }),
+      designBrief: [coverImageBrief(Boolean(references), novel.displayTitle?.trim() || novel.title, coverByline(novel.author.nickname)),
+        coverReferenceOrder(references?.length ?? 0)].filter(Boolean).join('\n'),
+      count, size: FIXED_NOVEL_COVER_SIZE, assetIds: Array.from({ length: count }, () => randomUUID()), route: routes[0].route,
       ...(contentPolicy ? { contentPolicy: true } : {}),
-      ...(runtime.fallbackRuntimes?.length ? { fallbackRoutes: runtime.fallbackRuntimes.map(candidate => candidate.route) } : {}) })
+      ...(routes.length > 1 ? { fallbackRoutes: routes.slice(1).map(candidate => candidate.route) } : {}) })
   }
   const prepare = (denied: boolean, tx?: RuntimeTx) => prepareToolCursorOperation(lease, capability.cursor,
     { key: capability.operationKey, action: tool.name, callId: ctx.callId,

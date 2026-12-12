@@ -82,7 +82,7 @@ import { ownScheduledConnection, stopOwnedConnection, NetworkStop } from './conn
 import { chooseNewExecutionPlacement, hasIndependentObserverLifetime, isCloudExecutionPlacement, isDeviceExecutionPlacement, readRunExecutionPlacement } from './execution-placement.js'
 import { acquireRunLease, releaseRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
-import { databaseNow, runtimeFailureDetail, runtimeJsonHash, runtimeTransaction } from './runtime-common.js'
+import { databaseNow, isRuntimeSerializationConflict, runtimeFailureDetail, runtimeJsonHash, runtimeTransaction } from './runtime-common.js'
 import { executeAgentRun } from './loop.js'
 import { resolveApproval, resolveQuestionAnswer } from './permissions.js'
 import { resolveDurableApproval } from './runtime-approval.js'
@@ -435,7 +435,8 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
           return { frame, serviceUnavailable }
         })
         await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
-          connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable' : timedOut ? 'server_timeout' : 'needs_input')
+          connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable'
+            : isRuntimeSerializationConflict(error) ? 'save_conflict' : timedOut ? 'server_timeout' : 'needs_input')
       } catch (pauseError) {
         // A database outage or lost lease cannot be repaired by an unfenced
         // status update. Retain the original failure for the caller/recovery.

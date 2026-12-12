@@ -11,8 +11,7 @@
 }
 
 .cover-workshop button { -webkit-tap-highlight-color: transparent; }
-.cover-workshop button:focus-visible,
-.cover-workshop select:focus-visible {
+.cover-workshop button:focus-visible {
   outline: 2px solid var(--text-secondary);
   outline-offset: 2px;
 }
@@ -54,8 +53,6 @@
 .cover-workshop-icon:hover,
 .cover-workshop-action:hover,
 .cover-workshop-empty:hover .cover-workshop-action,
-.cover-workshop-rate:hover,
-.cover-workshop-count select:hover,
 .cover-workshop-menu button:hover { background: var(--cover-control); }
 
 .cover-workshop-menu {
@@ -363,13 +360,14 @@
   background: var(--studio-composer-bg);
 }
 .cover-workshop-desktop .cover-workshop-composer { border-radius: 22px; padding: 16px 12px 12px; }
-.cover-workshop-composer:focus-within { border-color: var(--text-tertiary); }
+.cover-workshop-composer:focus-within { border-color: var(--cover-line); outline: none; box-shadow: none; }
 .cover-workshop-composer textarea {
   display: block;
   width: 100%;
   min-height: 44px;
   max-height: 24dvh;
-  resize: vertical;
+  field-sizing: content;
+  resize: none;
   background: transparent;
   color: inherit;
   font-size: 16px;
@@ -378,40 +376,39 @@
   outline: none;
 }
 .cover-workshop-composer textarea::placeholder { color: var(--text-secondary); }
-.cover-workshop-composer-actions { gap: 4px; flex-wrap: wrap; padding-top: 8px; }
+.cover-workshop-composer-actions { gap: 8px; padding-top: 6px; }
 .cover-workshop-composer-actions .cover-workshop-action { color: var(--cover-muted); }
-.cover-workshop-action + :is(.cover-workshop-rate,.cover-workshop-count,.cover-workshop-send) { margin-inline-start: auto; }
-.cover-workshop-rate,
-.cover-workshop-count select {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 44px;
-  min-width: 44px;
-  border-radius: 99px;
-  padding: 0 8px;
-  color: var(--cover-muted);
-  white-space: nowrap;
-  background: transparent;
-  font-size: 13px;
-  cursor: pointer;
+.cover-workshop-tools { position: relative; margin-inline-start: auto; }
+.cover-workshop-quantity { gap: 4px; font-size: 13px; }
+.cover-workshop-quantity svg { width: 14px; height: 14px; }
+.cover-workshop-quantities {
+  top: auto;
+  bottom: calc(100% + 6px);
+  min-width: 108px;
+  max-height: min(200px, 44dvh);
 }
-.cover-workshop-rate svg { width: 14px; height: 14px; }
-.cover-workshop-count option { background: var(--cover-sheet); }
-.cover-workshop-send { padding-inline: 18px; font-weight: 600; }
-@container cover-composer (width < 520px) {
-  .cover-workshop-assist span,
-  .cover-workshop-rate span { display: none; }
-  .cover-workshop-composer-actions .cover-workshop-action { min-width: 44px; padding-inline: 8px; }
-  .cover-workshop-composer-actions .cover-workshop-action svg { width: 19px; height: 19px; }
-  .cover-workshop-rate, .cover-workshop-count select { padding-inline: 4px; }
-  .cover-workshop-send { padding-inline: 14px; }
+.cover-workshop-quantities button { justify-content: space-between; }
+.cover-workshop-send {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--surface-contrast);
+  color: var(--text-contrast);
+  place-items: center;
+  transition: opacity .15s;
 }
-@container cover-composer (width < 360px) {
-  .cover-workshop-composer-actions:has(.cover-workshop-count) .cover-workshop-reference span { display: none; }
-  .cover-workshop-composer-actions { gap: 2px; }
-}
+.cover-workshop-send:hover:not(:disabled) { opacity: .85; }
+.cover-workshop-send svg { width: 20px; height: 20px; }
+.cover-workshop-mobile .cover-workshop-send { width: 44px; height: 44px; }
+.cover-workshop-source { display: flex; gap: 2px; }
+.cover-workshop-source button { min-height: 36px; padding: 0 8px; color: var(--cover-muted); border-radius: 7px; }
+.cover-workshop-source button[aria-pressed=true] { background: var(--cover-sheet); color: var(--text-primary); font-weight: 600; }
+.cover-workshop-mobile .cover-workshop-result-actions .cover-workshop-action { padding-inline: 6px; }
+.cover-workshop-mobile .cover-workshop-result-actions .cover-workshop-action svg { display: none; }
+.cover-workshop-mobile .cover-workshop-result-actions { gap: 2px; }
+.cover-workshop-mobile .cover-workshop-result { gap: 6px; }
 .keyboard-open .cover-workshop-mobile .cover-workshop-composer-actions { padding-top: 4px; }
 .keyboard-open .cover-workshop-mobile .cover-workshop-composer textarea { max-height: max(44px, calc((100dvh - var(--keyboard-inset, 0px)) * .2)); }
 .cover-workshop-attachment {
@@ -424,6 +421,18 @@
   background: var(--cover-control);
   padding: 4px;
   font-size: 12px;
+}
+.cover-workshop-multiple { flex-wrap: wrap; background: transparent; padding: 0; }
+.cover-workshop-references { display: flex; gap: 8px; min-width: 0; }
+.cover-workshop-reference { position: relative; flex: none; display: flex; }
+.cover-workshop-multiple .cover-workshop-attachment-preview img { width: 52px; height: 56px; object-fit: cover; }
+.cover-workshop-attachment-preview span {
+  position: absolute; inset: auto auto 2px 2px; padding: 0 4px; border-radius: 4px; font-size: 11px;
+  color: white; background: rgb(0 0 0 / 72%);
+}
+.cover-workshop-reference .cover-workshop-remove {
+  position: absolute; top: -4px; right: -4px; width: 24px; height: 24px;
+  display: grid; place-items: center; border-radius: 50%; color: white; background: rgb(0 0 0 / 76%);
 }
 .cover-workshop-attachment-preview { flex: none; border-radius: 6px; overflow: hidden; }
 .cover-workshop-attachment-preview img { display: block; width: 44px; height: 44px; object-fit: contain; }

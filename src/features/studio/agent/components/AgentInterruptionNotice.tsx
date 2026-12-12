@@ -78,7 +78,10 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
     <span className="agent-interruption-copy flex min-w-0 flex-1 items-center gap-2.5">
       <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
-      <span className="agent-interruption-text min-w-0 break-words">{shownMessage}</span>
+      <span className="agent-interruption-text min-w-0 break-words"><span>{shownMessage}</span>
+        {canRetry && ['model_receipt_pending', 'model_retry_blocked'].includes(code?.toLowerCase() ?? '') &&
+          <span className="block text-xs text-[var(--text-secondary)]">重试会先核对上次结果，确认前不会重复发送。发送新要求会开始新任务。</span>}
+      </span>
     </span>
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}

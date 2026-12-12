@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../shared/contracts/agent-device-tool-window.js'
 import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import type { OpenAIToolDefinition } from '../ai-service.js'
+import { requiresManuscriptDelivery } from './task-spec.js'
+import { parseAuthorWritingRequest } from './author-writing-request.js'
 import { estimateToolDefinitionTokens } from './context-budget.js'
 import { readEffectiveNativeTooling } from './native-tool-policy.js'
 import { runtimeError, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
@@ -19,6 +21,19 @@ const selectionInput = z.object({ input: z.object({ normalization: z.object({ so
 const previousSelectionInput = z.object({ input: z.object({ callId: z.string(), normalization: z.object({ sourceRevision: z.number().int().nonnegative(), sourceSnapshotHash: z.string() }) }) })
 const selectionOutput = z.object({ toolResult: z.object({ deviceRequestedTools: z.array(z.string().min(1)) }) })
 
+/** A legacy plan label can refer to writing from an outline. Use the same
+ * affirmative evidence as new tasks for presentation only. Never change a
+ * stored task, its authority, the saved tool catalog or an admitted request. */
+export function draftDeliveryTarget(task: TaskSpec): 'outline' | 'chapter' | undefined {
+  if (task.intent !== 'plan') return task.scope.authorEffects?.manuscript ? 'chapter' : undefined
+  const [goal] = task.goals
+  if (!task.scope.authorEffects && !task.authorization && !task.writingPacing && task.goals.length === 1 && goal && goal.length < 1000) {
+    const effects = parseAuthorWritingRequest(goal).evidence.operations.filter(op => op.accepted && op.polarity === 'affirmative')
+    if (effects.some(op => op.kind === 'write') && !effects.some(op => op.kind === 'artifact')) return 'chapter'
+  }
+  return 'outline'
+}
+
 export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority: readonly ProjectedToolAuth[],
   task: TaskSpec, requested?: RequestedTools): DeviceToolWindowWork | null {
   if (!(task.scope.deviceToolWindowProtocol || task.scope.cloudToolWindowProtocol) || !authority.some(grant => grant.name === 'execution_context_read'
@@ -27,16 +42,37 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
   const definitions = tools.map(tool => ({ name: tool.function.name, estimatedTokens: estimateToolDefinitionTokens([tool]) }))
   const sizes = new Map(definitions.map(tool => [tool.name, tool.estimatedTokens]))
   const readerSize = sizes.get('execution_context_read') ?? 0
-  const primary = task.intent === 'plan' ? ['plan_read', 'plan_save'] : []
-  const current = new Set([...(requested?.current ?? []), ...primary].filter(name => sizes.has(name)))
+  const delivery = draftDeliveryTarget(task)
+  // The fallback intent is also 'write' for greetings and advice. Respect
+  // the task's no-delivery pacing before prioritizing the manuscript tools.
+  const manuscript = requiresManuscriptDelivery(task) || delivery === 'chapter'
+  const primary = delivery === 'outline' ? ['plan_read', 'plan_save'] : []
+  const current = new Set([...(requested?.current ?? []), ...primary].filter(name => name !== 'execution_context_read' && sizes.has(name)))
   let used = readerSize + [...current].reduce((sum, name) => sum + (sizes.get(name) ?? 0), 0)
-  const recent = requested?.recent.filter(name => {
+  // A reordered lookup of the same catalog used to evict a different subset
+  // on every turn. Keep explicit requests first, then pack the verified
+  // working set in catalog order. Never introduce a grant through this hint.
+  const seen = new Set(requested?.recent)
+  const cover = seen.has('cover_apply') && (seen.has('ask_user') || seen.has('view_image'))
+  if (cover) seen.add('novel_get_context')
+  // A batch needs to be discoverable *before* the model chooses a single
+  // review. Only offer a definition already present in this effective scope.
+  if (manuscript && !cover && sizes.has('chapter_review_batch')) {
+    // Keep creation, saving and reading usable in the same window as the
+    // initial review. Prioritize the actual writing tools on tight budgets.
+    seen.add('chapter_read').add('chapter_write').add('chapter_review_batch')
+    if (task.intent !== 'revise') seen.add('chapter_create')
+  }
+  const priority = cover ? ['cover_apply', 'novel_get_context']
+    : manuscript ? ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'chapter_append'] : []
+  const recent = [...new Set([...priority, ...sizes.keys()])].filter(name => {
+    if (!seen.has(name) || name === 'execution_context_read') return false
     const size = sizes.get(name)
     if (!size || current.has(name) || (used + size > namedToolLimit && used !== readerSize)) return false
     used += size
     return true
-  }) ?? []
-  const focus = task.intent === 'write' || task.intent === 'revise' ? 'manuscript'
+  })
+  const focus = manuscript ? 'manuscript'
     : task.intent === 'research_analysis' ? 'research' : 'general'
   return {
     viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance: namedToolLimit,
@@ -130,7 +166,7 @@ export function applyDeviceModelToolWindow(tools: OpenAIToolDefinition[], select
   const names = new Set(expected.names)
   return { tools: tools.filter(tool => names.has(tool.function.name)),
     note: expected.names.length < work.tools.length ? [
-      '工具目录。已提供定义的可直接调用，其余用 execution_context_read 的 toolNames 加载。',
+      '工具目录仅供选择，不是待办或授权。按作者当下要求行动。直接答复或举例时沿用原作具体设定，涉及改动以最近确认的内容为准，资料够用就直接回答，不擅自写入。只要求聊天交付时，遵照人称、字数和句数直接给出成稿，不调用工具。确需操作时可调用已提供定义的工具，其余用 execution_context_read 的 toolNames 加载。',
       work.tools.map(tool => tool.name).join('、'),
     ].join('\n') : undefined }
 }

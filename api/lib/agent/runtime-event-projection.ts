@@ -410,7 +410,7 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
       await tx.agentEventProjection.createMany({ data: replayProjections })
     }
     return { events, moreSources: consumed < sources.length || sources.length === limit }
-  }, { contentionScope, transactionDeadline: deadline })
+  }, { contentionScope: contentionScope ?? { userId, parentRootId: 'run:' + runId }, transactionDeadline: deadline })
 }
 
 /** A same-run bootstrap retry supersedes only its actual old pause. Both

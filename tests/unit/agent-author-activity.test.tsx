@@ -1326,6 +1326,42 @@ it('keeps different durable tools in one mounted row through private thinking, u
   expect(Array.from(view.container.querySelectorAll('p')).some(p => p.textContent?.startsWith('我已核'))).toBe(true)
 })
 
+it.each(['live', 'dm-' + '1'.repeat(48)])('settles a corrected cover draft across an intervening read (%s)', id => {
+  const draft = call('draft', 'cover_prompt_set', { status: 'failed', args: { prompt: '旧稿' } })
+  const read = call('read', 'novel_get_context', { args: {} })
+  const save = call('save', 'cover_prompt_set', { args: { prompt: '更新稿' } })
+  const generated = call('generated', 'cover_generate', { display: { kind: 'coverImages', images: [{ id: 'one', url: '/one.png' }] } })
+  const messages = completed([message(id, [draft, read, save, generated])])
+  const view = render(<Transcript messages={messages} />)
+  expect(screen.queryByRole('button', { name: /有未完成项/ })).toBeNull()
+  expect(projectActivityGroups(messages).byMessage.get(id)?.get('draft')?.unfinished).toBe(false)
+  view.unmount()
+})
+
+it('matches a retried bookshelf read by its exact page, even across live progress groups', () => {
+  const first = message('one', [call('failed', 'account_novels', { args: { offset: 0, limit: 10 }, status: 'failed' })])
+  const pending = (offset: number) => projectActivityGroups([first, message('two', [
+    { type: 'text', text: '重新读取。' }, call('retry', 'account_novels', { args: { offset, limit: 10 } }),
+  ])]).byMessage.get('one')?.get('failed')?.unfinished
+  expect(pending(10)).toBe(true)
+  expect(pending(0)).toBe(false)
+})
+
+it('only settles application of the same candidate in the same run and keeps a later failure', () => {
+  const id = 'dm-' + '3'.repeat(48)
+  const failed = call('failed', 'cover_apply', { status: 'failed', args: { assetId: 'a' } })
+  const first = message(id, [failed])
+  const retry = (asset: string, run = 'r') => message('dm-' + '4'.repeat(48), [
+    { type: 'text', text: '重新应用。' }, call('retry', 'cover_apply', { args: { coverAssetId: asset } }),
+  ], run)
+  const group = (next: AgentUIMessage) => projectActivityGroups([first, next]).byMessage.get(id)?.get('failed')
+  expect(group(retry('b'))?.unsettled?.callId).toBe('failed')
+  expect(group(retry('a', 'other'))?.unsettled?.callId).toBe('failed')
+  expect(group(retry('a'))?.retriedBy?.callId).toBe('retry')
+  const last = message(id, [call('ok', 'cover_apply', { args: { coverAssetId: 'a' } }), failed])
+  expect(projectActivityGroups([last]).byMessage.get(id)?.get('failed')?.unsettled?.callId).toBe('failed')
+})
+
 it('settles a durable failed save from a later success for the same card section and retains the original receipt', () => {
   const card = (id: string, section: string, toolId: string) => call(toolId, 'memory_save', {
     args: { memoryId: id, section, memoryType: 'characterCard' },

@@ -8,6 +8,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useToast } from '@/components/ui/toast-context'
 import AppImage from '@/components/ui/AppImage'
 import { deletePost, setPostBookmark, setPostLike } from '@/features/community/api'
+import { refreshAfterWrite } from '../reaction-cache'
+import { useReaction } from '../useReaction'
 import { patchPostInCaches, removePostFromCaches } from '@/features/community/post-cache'
 import Avatar from '@/features/community/components/Avatar'
 import AuthorReferenceCard from '@/features/community/components/AuthorReferenceCard'
@@ -39,24 +41,16 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
   const toast = useToast()
   const queryClient = useQueryClient()
   const [expanded, setExpanded] = useState(false)
-  const [liked, setLiked] = useState(Boolean(post.likedByViewer))
-  const [favorited, setFavorited] = useState(Boolean(post.bookmarkedByViewer))
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [openBelow, setOpenBelow] = useState(false)
   const [shareMenuOpen, setShareMenuOpen] = useState(false)
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const isOwnPost = useShellStore((state) => state.sessionUser?.id === post.author.id)
+  const viewerId = useShellStore(state => state.sessionUser?.id)
+  const isOwnPost = viewerId === post.author.id
   const shareMenuRef = useRef<HTMLDivElement>(null)
 
-  // 服务端 viewer 状态刷新后同步本地状态
-  useEffect(() => {
-    setLiked(Boolean(post.likedByViewer))
-  }, [post.likedByViewer])
-  useEffect(() => {
-    setFavorited(Boolean(post.bookmarkedByViewer))
-  }, [post.bookmarkedByViewer])
   useEffect(() => {
     if (!timeline || !shareMenuOpen) return
     const handlePointerDown = (event: PointerEvent) => {
@@ -78,43 +72,22 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
   const fullContent = compact ? post.excerpt : post.content
   const shouldTruncate = !flat && !expanded && fullContent.length > TRUNCATE_THRESHOLD
   const imageUrls = post.imageUrls.filter(Boolean)
-  // 以服务端计数为基线，叠加本地乐观增量
-  const likeCount = Math.max(0, post.likeCount + Number(liked) - Number(Boolean(post.likedByViewer)))
-  const favoriteCount = Math.max(0, post.favoriteCount + Number(favorited) - Number(Boolean(post.bookmarkedByViewer)))
+  const like = useReaction('post-like', post.id, post.likedByViewer, post.likeCount, async next => {
+    const data = await setPostLike(post.id, next)
+    patchPostInCaches(queryClient, post.id, { likedByViewer: data.liked, likeCount: data.likeCount })
+    void refreshAfterWrite(queryClient, ['community', 'liked-posts', viewerId])
+    if (isOwnPost) void refreshAfterWrite(queryClient, ['account', 'my-posts', viewerId])
+  })
+  const bookmark = useReaction('post-bookmark', post.id, post.bookmarkedByViewer, post.favoriteCount, async next => {
+    const data = await setPostBookmark(post.id, next)
+    patchPostInCaches(queryClient, post.id, { bookmarkedByViewer: data.bookmarked, favoriteCount: data.favoriteCount })
+    void refreshAfterWrite(queryClient, ['community', 'bookmarked-posts', viewerId])
+    if (isOwnPost) void refreshAfterWrite(queryClient, ['account', 'my-posts', viewerId])
+  })
+  const { active: liked, count: likeCount } = like
+  const { active: favorited, count: favoriteCount } = bookmark
 
   const openDetail = () => navigate(`/post/${post.id}`, timeline ? { state: { communitySearch: search } } : undefined)
-
-  const handleToggleLike = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    const next = !liked
-    setLiked(next)
-    setPostLike(post.id, next)
-      .then((data) => {
-        // 把服务端权威状态写回所有含该帖子的缓存，保证列表与详情页点赞一致
-        patchPostInCaches(queryClient, post.id, { likedByViewer: data.liked, likeCount: data.likeCount })
-      })
-      .catch((error) => {
-        setLiked(!next)
-        toast.error(error instanceof Error ? error.message : '操作失败，请稍后再试')
-      })
-  }
-
-  const handleToggleBookmark = (event: React.MouseEvent) => {
-    event.stopPropagation()
-    const next = !favorited
-    setFavorited(next)
-    setPostBookmark(post.id, next)
-      .then((data) => {
-        patchPostInCaches(queryClient, post.id, {
-          bookmarkedByViewer: data.bookmarked,
-          favoriteCount: data.favoriteCount,
-        })
-      })
-      .catch((error) => {
-        setFavorited(!next)
-        toast.error(error instanceof Error ? error.message : '操作失败，请稍后再试')
-      })
-  }
 
   const handleShare = async (event: React.MouseEvent) => {
     event.stopPropagation()
@@ -398,7 +371,9 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
           <button
             type="button"
             aria-label="点赞"
-            onClick={handleToggleLike}
+            aria-pressed={liked}
+            aria-disabled={like.busy}
+            onClick={event => { event.stopPropagation(); like.toggle() }}
             className={actionButtonClass(liked)}
           >
             <Heart
@@ -424,7 +399,9 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
           <button
             type="button"
             aria-label="收藏"
-            onClick={handleToggleBookmark}
+            aria-pressed={favorited}
+            aria-disabled={bookmark.busy}
+            onClick={event => { event.stopPropagation(); bookmark.toggle() }}
             className={actionButtonClass(favorited)}
           >
             <Star

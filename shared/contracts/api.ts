@@ -490,6 +490,8 @@ export type GenerateCoverPromptRequest = {
   protagonist?: string
   stylePreference?: string
   referenceImageUrl?: string
+  additionalReferenceImageUrls?: string[]
+  editOriginal?: boolean
 }
 
 export type GenerateCoverPromptResponse = ApiSuccess<{
@@ -507,6 +509,8 @@ export type GenerateCoverImageRequest = {
   novelId?: string | null
   negativePrompt?: string | null
   referenceImageUrl?: string
+  additionalReferenceImageUrls?: string[]
+  editOriginal?: boolean
 }
 
 export type GenerateCoverImageResponse = ApiSuccess<{

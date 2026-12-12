@@ -11,6 +11,8 @@ import { PostDetailSkeleton } from '@/components/ui/Skeleton'
 import Button from '@/components/ui/Button'
 import { createComment, getPostDetail, listPosts } from '@/features/community/api'
 import { formatCompactCount, formatRelativeTime } from '@/features/community/utils'
+import { refreshComments } from '@/features/community/comment-cache'
+import { useShellStore } from '@/store/useShellStore'
 import CommentList from '@/features/community/components/CommentList'
 import PostCard from '@/features/community/components/PostCard'
 import { useDeviceType } from '@/hooks/useDeviceType'
@@ -21,8 +23,14 @@ import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
  * 桌面端右侧挂一列扁平的相关讨论，不做卡片套卡片。
  */
 export default function PostDetailPage() {
-  const queryClient = useQueryClient()
   const { postId } = useParams()
+  return <PostDetailContent key={postId} postId={postId} />
+}
+
+function PostDetailContent({ postId }: { postId?: string }) {
+  const queryClient = useQueryClient()
+  const viewerId = useShellStore(shell => shell.sessionUser?.id)
+  const refreshThread = () => postId && refreshComments(queryClient, 'post', postId, viewerId)
   const { state } = useLocation()
   const communitySearch = typeof state?.communitySearch === 'string' && state.communitySearch.startsWith('?')
     ? state.communitySearch
@@ -50,10 +58,7 @@ export default function PostDetailPage() {
     onSuccess: async () => {
       setDraftComment('')
       setReplyTarget(null)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['community', 'post-detail', postId] }),
-        queryClient.invalidateQueries({ queryKey: ['community', 'posts'] }),
-      ])
+      await refreshThread()
     },
   })
 
@@ -182,9 +187,7 @@ export default function PostDetailPage() {
               {comments.length > 0 ? (
                 <CommentList
                   comments={comments}
-                  onReplied={() => {
-                    void queryClient.invalidateQueries({ queryKey: ['community', 'post-detail', postId] })
-                  }}
+                  onReplied={refreshThread}
                   onReply={isDesktop ? undefined : handleReplyComment}
                 />
               ) : (

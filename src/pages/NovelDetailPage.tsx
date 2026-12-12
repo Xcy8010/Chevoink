@@ -1,6 +1,7 @@
+import { useParams } from 'react-router-dom'
 import { ApiClientError } from '@/app/api-client'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
-import { Skeleton, SkeletonCover, SkeletonText } from '@/components/ui/Skeleton'
+import NovelDetailSkeleton from '@/features/novel-detail/components/NovelDetailSkeleton'
 import { useDevice } from '@/components/layout/device-context'
 import EditNovelDialog from '@/features/novel-detail/components/EditNovelDialog'
 import NovelDetailDesktop from '@/features/novel-detail/layouts/NovelDetailDesktop'
@@ -9,35 +10,12 @@ import NovelDetailTablet from '@/features/novel-detail/layouts/NovelDetailTablet
 import { useNovelDetailState } from '@/features/novel-detail/useNovelDetailState'
 import NovelCoverCropDialog from '@/features/studio/components/NovelCoverCropDialog'
 
-function NovelDetailSkeleton() {
-  return (
-    <div className="space-y-5">
-      <div className="grid gap-5 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 md:grid-cols-[160px_minmax(0,1fr)]">
-        <SkeletonCover className="aspect-[20/27] w-full md:w-[160px]" />
-        <div className="space-y-4">
-          <Skeleton className="h-4 w-40" />
-          <Skeleton className="h-8 w-2/3" />
-          <Skeleton className="h-4 w-32" />
-          <SkeletonText lines={3} />
-          <div className="flex gap-3 pt-2">
-            <Skeleton className="h-11 w-32 rounded-[var(--radius-pill)]" />
-            <Skeleton className="h-11 w-36 rounded-[var(--radius-pill)]" />
-          </div>
-        </div>
-      </div>
-      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5">
-        <Skeleton className="h-5 w-48" />
-        <div className="mt-4 space-y-2">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-        </div>
-      </div>
-    </div>
-  )
+export default function NovelDetailPage() {
+  const { novelId } = useParams()
+  return <NovelDetailContent key={novelId} />
 }
 
-export default function NovelDetailPage() {
+function NovelDetailContent() {
   const { device } = useDevice()
   const state = useNovelDetailState()
 

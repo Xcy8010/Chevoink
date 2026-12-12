@@ -520,8 +520,17 @@ function planFolderWriteReceipt(message: Pick<AgentUIMessage, 'id' | 'runId' | '
 
 // Browser state and caches retain returned reasoning separately from reply prose.
 function projectStoredParts(parts: AgentMessagePart[]): AgentMessagePart[] {
-  return parts.flatMap(part => part.type === 'tool-call' && part.preparing
-    ? [part] : projectAgentAuthorParts([part]))
+  // Project each contiguous settled span once. Preparing parts keep their
+  // transient identity in the store until the matching tool receipt arrives.
+  const first = parts.findIndex(part => part.type === 'tool-call' && part.preparing)
+  if (first < 0) return projectAgentAuthorParts(parts)
+  const visible = projectAgentAuthorParts(parts.slice(0, first))
+  for (let i = first; i < parts.length; i++) {
+    const part = parts[i]
+    if (part.type === 'tool-call' && part.preparing) visible.push(part)
+    else visible.push(...projectAgentAuthorParts([part]))
+  }
+  return visible
 }
 
 function projectStoredMessage(message: AgentUIMessage): AgentUIMessage {
@@ -538,7 +547,8 @@ function matchesToolEvent(part: AgentMessagePart, event: { callId: string; subag
 
 /** Reconnection may start mid-message. Restore only its exact owned assistant message. */
 function ensureAssistantMessage(messages: AgentUIMessage[], event: { messageId: string; runId: string; ts: string }, goalId: string | null): AgentUIMessage[] | null {
-  const existing = messages.find(message => message.id === event.messageId)
+  const last = messages.at(-1)
+  const existing = last?.id === event.messageId ? last : messages.find(message => message.id === event.messageId)
   if (existing) return messageBelongsToRun(existing, event.runId) && existing.role === 'assistant' ? messages : null
   return [...messages, { id: event.messageId, runId: event.runId, role: 'assistant', goalId, parts: [], createdAt: event.ts,
     runTiming: messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === event.runId)?.runTiming }]
@@ -549,9 +559,14 @@ function updateMessageParts(
   messageId: string,
   update: (parts: AgentMessagePart[]) => AgentMessagePart[],
 ): AgentUIMessage[] {
-  return messages.map((message) =>
-    message.id === messageId ? { ...message, parts: projectStoredParts(update(message.parts)) } : message,
-  )
+  const index = messages.at(-1)?.id === messageId ? messages.length - 1 : messages.findIndex(item => item.id === messageId)
+  if (index < 0) return messages
+  const message = messages[index]
+  const parts = update(message.parts)
+  if (parts === message.parts) return messages
+  const next = messages.slice()
+  next[index] = { ...message, parts: projectStoredParts(parts) }
+  return next
 }
 
 /** Reasoning may have distinct segments on either side of actual tool calls. */
@@ -1383,11 +1398,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       const event = publicAgentProgressEvent(incomingEvent)
       // 重放/重连去重：只接受更新的 seq
       if (event.seq <= state.lastSeq && event.runId === state.runId) {
-        return {}
+        return state
       }
       // A late stream from another run cannot change the current message,
       // cursor or draft lifecycle, including preparation-end cleanup.
-      if (event.runId !== state.runId && (event.durableTiming !== undefined || ['run.started', 'message.start', 'activity.title', 'text.delta', 'text.final', 'reasoning.delta', 'tool.call', 'tool.result', 'tool.delta', 'tool.deferred', 'tool.preparation.end', 'step.finish', 'run.paused', 'run.question_wait', 'run.finished', 'error'].includes(event.type))) return {}
+      if (event.runId !== state.runId && (event.durableTiming !== undefined || ['run.started', 'message.start', 'activity.title', 'text.delta', 'text.final', 'reasoning.delta', 'tool.call', 'tool.result', 'tool.delta', 'tool.deferred', 'tool.preparation.end', 'step.finish', 'run.paused', 'run.question_wait', 'run.finished', 'error'].includes(event.type))) return state
 
       // Only accepted live transitions may advance the local request clock.
       if (state.trackLocalRequestTiming && state.motionAfterSeq !== null && event.seq > state.motionAfterSeq) useOutgoingMessages.getState().observeEvent(event)
@@ -1669,10 +1684,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         case 'tool.delta': {
           // Late or foreign previews cannot resurrect stopped tasks or settled calls.
           if (event.runId !== state.runId || !isRunActive(state.phase)) return {}
-          const messages = ensureAssistantMessage(state.messages, event, state.runGoalId)
-          if (!messages) return {}
-          const existing = messages.find(message => message.id === event.messageId)?.parts
-            .find(part => matchesToolEvent(part, event))
+          const messages = ensureAssistantMessage(timedMessages, event, state.runGoalId)
+          if (!messages) return state
+          const last = messages.at(-1)
+          const message = last?.id === event.messageId ? last : messages.find(item => item.id === event.messageId)
+          const tail = message?.parts.at(-1)
+          const existing = tail && matchesToolEvent(tail, event) ? tail : message?.parts.find(part => matchesToolEvent(part, event))
           if (existing?.type === 'tool-call' && existing.status !== 'running') return base
           const toolName = event.toolName ?? event.draft?.toolName
           return {
@@ -1685,11 +1702,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
                 type: 'tool-call', callId: event.callId, toolName, title: getAgentToolPresentation(toolName).label,
                 args: null, status: 'running', preparing: true, progressChars: event.argsChars,
               }]
-              return parts.map((part) =>
-                matchesToolEvent(part, event) && part.status === 'running'
-                  ? { ...part, progressChars: event.argsChars }
-                  : part,
-              )
+              if (existing?.type !== 'tool-call' || existing.progressChars === event.argsChars) return parts
+              const next = parts.slice()
+              next[existing === tail ? parts.length - 1 : parts.indexOf(existing)] = { ...existing, progressChars: event.argsChars }
+              return next
             }),
           }
         }
@@ -1833,7 +1849,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'server_timeout' || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'server_timeout' || event.reason === 'save_conflict' || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
               ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},

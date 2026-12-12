@@ -20,6 +20,7 @@ import {
 import SettingsSkeleton from '@/app/routes/settings/settings-skeleton'
 import DiscoverIntro from '@/features/discover/DiscoverIntro'
 import Home from '@/pages/Home'
+import NovelDetailSkeleton from '@/features/novel-detail/components/NovelDetailSkeleton'
 import StudioPage from '@/pages/StudioPage'
 import GuestStudio from '@/features/studio/GuestStudio'
 import { CommunityPageSkeleton } from '@/features/community/components/CommunityPageLayout'
@@ -157,6 +158,7 @@ export const appRoutes: AppRouteDefinition[] = [
     title: '先了解这部作品，再决定要不要一口气读下去',
     description: '书名、简介、目录和互动信息都收在同一页，帮助你更快做阅读决定。',
     element: <NovelDetailPage />,
+    fallback: <NovelDetailSkeleton />,
   },
   {
     path: '/novel/:novelId/read/:chapterId',

@@ -1,7 +1,7 @@
 
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
-import { projectDurableModelHistory } from '../../api/lib/agent/runtime-model-history.js'
+import { projectDurableModelHistory, trackModelHistoryReceipt } from '../../api/lib/agent/runtime-model-history.js'
 import { toProviderMessages } from '../../api/lib/agent/tool-turn-history.js'
 import { COLLABORATION_MARKER, projectModelCollaborationFacts, withDraftDeliveryGuidance } from '../../api/lib/agent/writing-collaboration.js'
 
@@ -76,4 +76,54 @@ it('places draft guidance once in the stable prefix and keeps the author prompt 
   expect(outline[1]).toMatchObject({ role: 'system', content: expect.stringContaining('篇幅不足时补情节') })
   expect(chapter.slice(2)).toEqual(messages.slice(1))
   expect(withDraftDeliveryGuidance(messages, undefined)).toBe(messages)
+})
+
+it.each(['skill_load', 'volume_list'])('only deduplicates confirmed repeat %s receipts with a usable reader', name => {
+  const old = round('old', name)
+  const middle = ['1', '2', '3', '4'].flatMap(id => round(id, 'other', undefined, undefined, id.repeat(64)))
+  const original = [user, ...old, ...middle, ...round('new', name)]
+  const projected = projectDurableModelHistory(original, true)
+  expect(projected[2].content).toContain('"operationId":"old"')
+  expect(projected.at(-1)?.content).toBe(raw)
+  expect(projectDurableModelHistory(original, false)).toBe(original)
+  const changed = [user, ...old, ...middle, ...round('new', name, undefined, undefined, 'f'.repeat(64))]
+  expect(projectDurableModelHistory(changed, true)[2].content).toBe(raw)
+})
+
+it('retires a confirmed long plan body but keeps version, receipt, decision, recent work and archive evidence', () => {
+  expect(trackModelHistoryReceipt('plan_save')).toBe(true)
+  const saved = round('segment', 'plan_save')
+  if (saved[0].role !== 'assistant' || saved[1].role !== 'tool') throw Error('invalid fixture')
+  saved[0].content = '按原定计划继续第二幕。'
+  saved[0].toolCalls![0].arguments = JSON.stringify({ title: '大纲', content: raw, mode: 'append' })
+  saved[1].content = 'planId=plan-1，contentHash=' + 'a'.repeat(64)
+  const recent = ['1', '2', '3', '4'].flatMap(id => round(id, 'other'))
+  const input = [user, ...saved, ...recent]
+  const before = structuredClone(input)
+  const projected = projectDurableModelHistory(input, true)
+  expect(projected[1]).toMatchObject({ role: 'assistant', content: saved[0].content })
+  expect(projected[2].content).toContain(saved[1].content)
+  expect(projected[2].content).toContain('"operationId":"segment"')
+  expect(projected[2].content).toContain('"messageIndex":1')
+  expect(projected[2].content).not.toContain(raw)
+  expect(projected.slice(-8)).toEqual(recent)
+  expect(input).toEqual(before)
+  expect(projectDurableModelHistory(input, false)).toBe(input)
+  expect(projectDurableModelHistory(input.slice(0, -2), true)).toEqual(input.slice(0, -2))
+  saved[1].historyReceipt = undefined
+  expect(projectDurableModelHistory(input, true)).toBe(input)
+})
+
+it('preserves an idempotent plan acknowledgement without promoting a result hash to a plan version', () => {
+  const [request, response] = round('known', 'plan_save')
+  if (request.role !== 'assistant' || response.role !== 'tool') throw Error('invalid fixture')
+  request.toolCalls![0].arguments = JSON.stringify({ planId: 'draft', mode: 'append', content: raw })
+  response.content = 'planId=draft 的末尾已有本次完整小节。继续下一节，不要重复追加，也不能据此声称整份计划完成。'
+  const recent = ['1', '2', '3', '4'].flatMap(id => round(id, 'other'))
+  const [entry] = projectDurableModelHistory([request, response, ...recent], true)
+  const record = JSON.parse(String(entry.content).split('\n').at(-1)!)
+  expect(record.source).toEqual(response.historyReceipt!.assistant)
+  expect(record.writes[0]).toMatchObject({ tool: 'plan_save', operationId: 'known', observation: response.content })
+  expect(record.writes[0]).not.toHaveProperty('contentHash')
+  expect(record.writes[0]).not.toHaveProperty('planHash')
 })

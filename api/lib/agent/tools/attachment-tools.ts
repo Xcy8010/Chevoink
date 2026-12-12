@@ -154,7 +154,10 @@ export async function readViewImageInput(ctx: ToolContext, args: { url: string; 
     }
   }
 
-  return { image: { buffer, mime }, displayUrl, question: args.focus?.trim() || '请详细描述这张图片的内容：主体、场景、文字（如有，逐字列出）、构图与风格，供网文写作与封面校验参考。' }
+  const focus = args.focus?.trim() || '请详细描述这张图片的内容：主体、场景、文字（如有，逐字列出）、构图与风格，供网文写作与封面校验参考。'
+  const audit = displayUrl.startsWith(NOVEL_COVER_PREFIX)
+    ? '\n另外请分别逐字抄录画面中实际可见的书名和作者署名，区分未出现与无法辨认，不可根据提示补全。指出缩略图可读性、遮挡、杂字和明暗问题。' : ''
+  return { image: { buffer, mime }, displayUrl, question: focus + audit }
 }
 
 export function visionObservation(displayUrl: string, description: string): ToolResult {

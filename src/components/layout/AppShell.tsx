@@ -13,6 +13,8 @@ import { BookOpen, Compass, FileText, LoaderCircle, LogOut, MessageSquareMore, S
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
 import { MessageUnreadContext } from './message-unread-context'
+import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
+import { StudioRailContext } from './studio-rail-context'
 import SiteRail from './SiteRail'
 import ThemeMenu from './ThemeMenu'
 import './site-shell.css'
@@ -104,6 +106,9 @@ export default function AppShell({ title, description, children }: AppShellProps
   const [bottomNavRefreshing, setBottomNavRefreshing] = useState(false)
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false)
   const [headerFocus, setHeaderFocus] = useState<'search' | 'controls' | null>(null)
+  const desktopStudio = useDesktopStudioLayout()
+  const [workspaceRail, setWorkspaceRail] = useState<HTMLElement | null>(null)
+  const enteringStudio = desktopStudio && !workspaceRail && (isAuthenticated || authStatus === 'checking')
   const mobileHeader = useDeviceType() === 'mobile'
   // 手机收起顶栏后仍可使用搜索，桌面顶栏则需要为搜索保持可见。
   const keepHeaderVisible = Boolean(siteHost) || headerFocus === 'controls' || (!mobileHeader && (isSettingsRoute || headerSearchOpen || headerFocus === 'search'))
@@ -325,7 +330,7 @@ export default function AppShell({ title, description, children }: AppShellProps
       )}
       {/* IDE 式布局：侧边栏贴视口左缘常驻文档流，收起/展开只变宽度，右侧内容区随之自然靠拢 */}
       <div className="flex min-h-0 flex-1">
-        {!mobileHeader && !isStudioRoute && !isAuthRoute && !isReaderRoute && (
+        {!mobileHeader && !isAuthRoute && !isReaderRoute && (!isStudioRoute || enteringStudio) && (
           <SiteRail account={accountActions}>
             <nav aria-label="站点导航" className="site-more-links">
               <Link to="/me"><BookOpen />个人书架</Link>
@@ -420,7 +425,7 @@ export default function AppShell({ title, description, children }: AppShellProps
                   </p>
                 </section>
               ) : null}
-              {children}
+              <StudioRailContext.Provider value={setWorkspaceRail}>{children}</StudioRailContext.Provider>
             </div>
           </main>
         </div>

@@ -23,6 +23,76 @@ import { chapterSplitTool, chapterMergeTool, chapterMoveTool, volumeCreateTool }
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
 
 describe('actual native permissions after a clipped historical catalog', () => {
+  it.each(['ask', 'allow', 'deny', 'changed-schema', 'existing-prompt'] as const)('applies the effective %s policy to a single candidate outside the visible tool window', async scenario => {
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
+    await fixture(async f => {
+      const permission = scenario === 'ask' ? 'ask' : 'allow'
+      const lease = await claim(f), signal = new AbortController().signal, window = getCreditWindow()
+      await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 10000, dailyUsedMilli: 0,
+        bonusBalanceMilli: 0, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+      await prisma.agentSession.update({ where: { id: f.sessionId }, data: { toolPolicy: { network: 'allow', contentWrite: permission,
+        bulkWrite: permission, publish: permission, destructive: 'allow' } } })
+      const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }
+      const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: modelRouteRevision(route) },
+        tools: [{ type: 'function', function: { name: 'chapter_read', description: chapterReadTool.description,
+          parameters: z.toJSONSchema(chapterReadTool.parameters, { io: 'input' }) } }],
+        toolAuthority: [{ name: 'chapter_read', permission: 'allow', alwaysConfirm: false, dangerous: false }], protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0,
+        checkpointIndex: 0, phase: 'idle', pendingOperationId: null, messages: [{ role: 'user', content: '将候选一设为封面' }], successfulToolSignatures: [] } })
+      const tooling = await withRunLease(lease, tx => readEffectiveNativeTooling(tx, lease, initial.configuration, f.spec))
+      const asset = await prisma.coverAsset.create({ data: { ownerUserId: f.userId, novelId: f.novelId,
+        sourceType: 'ai_generated', imageUrl: '/api/uploads/novel-covers/only.png' } })
+      const tools = tooling.tools.filter(tool => tool.function.name === 'execution_context_read')
+      const omitted = ['cover_prompt_set', 'cover_apply', 'novel_get_context']
+      const windowSchemas = Object.fromEntries(tooling.tools.filter(t => omitted.includes(t.function.name))
+        .map(t => [t.function.name, runtimeJson(t.function.parameters).hash]))
+      expect(Object.keys(windowSchemas).sort()).toEqual([...omitted].sort())
+      if (scenario === 'changed-schema') windowSchemas.cover_apply = '0'.repeat(64)
+      if (scenario === 'existing-prompt') await prisma.novel.update({ where: { id: f.novelId }, data: { coverPrompt: '作者先前保存的设计' } })
+      const frame = initial.frame, cursor = { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, key = `exec:${frame.state.nextOperationSequence}`
+      await validateModelCursor(lease, cursor, { operationKey: key, messages: frame.state.messages, tools, tier: 'speed', route })
+      const request = { endpoint: route.endpoint, body: { tools }, windowSchemas }
+      const price = { version: 'credits-v2-itemized' as const, modelTier: 'speed' as const, multiplierBps: 10000,
+        rateCardId: 'restored-tool-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } }
+      const model = await prepareModelCursorOperation(lease, cursor, { key, action: 'model_request', request: runtimeJson(request).value, price })
+      const attempt = await prepareProviderAttempt(lease, { operationId: model.operation.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request })
+      await markProviderDispatched(lease, attempt.id)
+      const identity = { userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
+      const call = { id: 'draft', name: 'cover_prompt_set', arguments: JSON.stringify({ prompt: '寒衣小吏回望朱门' }) }
+      await recordProviderUsage({ ...identity, revision: 1, usage: reported })
+      await recordProviderResult({ ...identity, outcome: 'succeeded', result: { content: '', reasoning: '', finishReason: 'tool_calls', toolCalls: [
+        call, { id: 'apply', name: 'cover_apply', arguments: JSON.stringify(scenario === 'allow' ? { coverAssetId: asset.id } : { assetId: asset.id }) },
+        { id: 'check', name: 'novel_get_context', arguments: '{}' }],
+        usage: { promptTokens: 10, completionTokens: 0, totalTokens: 10, promptCacheHitTokens: null, promptCacheMissTokens: null } } })
+      await settleProviderOperation({ ...identity, lease })
+      await reduceExecutionReceipt(lease, { expectedRevision: model.pending.revision, expectedHash: model.pending.snapshotHash, operationId: model.operation.id })
+      const blocked = scenario === 'deny' || scenario === 'changed-schema'
+      if (scenario === 'deny') await prisma.agentSession.update({ where: { id: f.sessionId }, data: { toolPolicy: { publish: 'deny' } } })
+      for (const callId of ['draft', 'apply']) {
+        if (permission === 'ask') {
+          const waiting = await executeDurableToolStep(lease, signal)
+          expect(waiting.kind).toBe('waiting_approval')
+          if (waiting.kind !== 'waiting_approval') throw Error('Expected actual write confirmation')
+          await resolveDurableApproval({ userId: f.userId, runId: f.runId, requestId: waiting.approvalId, callId, approved: true, alwaysAllow: false })
+        }
+        const result = await executeDurableToolStep(lease, signal)
+        expect(result).toMatchObject({ kind: 'tool' })
+        if (callId === 'apply' ? blocked : scenario === 'existing-prompt') expect(result).toMatchObject({ result: { outcome: 'failed' } })
+        else expect(result).not.toMatchObject({ result: { outcome: 'failed' } })
+      }
+      expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'tool', result: {
+        output: expect.stringContaining(blocked ? '正式封面：暂无' : asset.imageUrl),
+      } })
+      expect(await prisma.novel.findUniqueOrThrow({ where: { id: f.novelId } })).toMatchObject({
+        coverPrompt: scenario === 'existing-prompt' ? '作者先前保存的设计' : expect.stringContaining('durable-runtime-fixture 著'),
+        coverAssetId: blocked ? null : asset.id,
+      })
+      expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(1)
+      expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'idle' })
+      expect(fetch).not.toHaveBeenCalled()
+    }, undefined, '将候选一设为封面', { cloudToolWindowProtocol: 1 })
+  })
+
   it.each(['allow', 'ask'] as const)('%s restores volume creation, preserves approval and resumes the exact prepared operation', async permission => {
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
     await fixture(async f => {

@@ -51,8 +51,10 @@ it('uses saved prose for review and scoped readback without blocking delivery on
   const spec = task('写下一章。')
   const text = taskOperatingGuidance(spec, 'build')!
   expect(text).toContain('同一版已保存正文取得只读报告')
-  expect(text).toContain('修改保存后，用 chapter_read 按需回读改动范围')
-  expect(text).toContain('只有作者要求独立检查最终版本')
+  expect(text).toContain('下一步用 chapter_read 查看改动处和受影响的前文')
+  expect(text).toContain('不再调批量或单章复查')
+  expect(text).toContain('作者要求独立终检或正式提交需要的检查仍按要求执行')
+  expect(text).toContain('核对完成就继续下一章或交付')
   expect(text).toContain('优先用已获准的 chapter_review_batch')
   expect(text).not.toMatch(/重试 2 次|预算 3 次|只落盘一次/)
 })
@@ -76,9 +78,11 @@ it('uses the frozen review workflow only for admitted production tasks', () => {
     const admitted = task('写下一章。')
     admitted.scope.chapterReviewWorkflow = 1
     const test = taskOperatingGuidance(admitted, 'build')
-    expect(stable).toContain('先处理相关意见并集中修订，再核验当前最终版本')
+    expect(stable).toContain('改后用 chapter_read 查看受影响处，核对后推进下一章')
+    expect(stable).toContain('仅作者要求独立终检或正式流程要求时再复查')
+    expect(stable).toContain('授权内最小修正旧章')
     expect(stable).not.toContain('chapter_review_batch')
-    expect(test).toContain('修改保存后，用 chapter_read 按需回读改动范围')
+    expect(test).toContain('下一步用 chapter_read 查看改动处和受影响的前文')
     expect(test).toContain('chapter_review_batch')
   } finally {
     env.appEnv = previous

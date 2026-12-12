@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { Prisma } from '@prisma/client'
 import { nextDeviceEffect } from '../../shared/contracts/agent-device-effect.js'
 import { readDeviceEffectCursor } from '../../api/lib/agent/runtime-device-effects.js'
 import { describe, expect, it, vi } from 'vitest'
 import { DataAccessError, prisma } from '../../api/lib/prisma.js'
+import { env } from '../../api/config/env.js'
+import * as appReleases from '../../api/lib/app-releases.js'
 import { STALE_PERSONALIZATION_REQUEST } from '../../api/lib/agent/runtime-personalization.js'
 import { encryptSecret } from '../../api/lib/secret-box.js'
 import { captureAdminModelVersion } from '../../api/lib/model-lifecycle.js'
@@ -13,8 +16,8 @@ import { initializeExecutionState, loadExecutionState } from '../../api/lib/agen
 import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
 import { acquireDeviceRunLease, renewRunLease } from '../../api/lib/agent/runtime-lease.js'
-import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
-import { continueLoopRun } from '../../api/lib/agent/run-service.js'
+import { resumeDurableTask, resumeDurableTaskInTransaction } from '../../api/lib/agent/runtime-resume.js'
+import { continueLoopRun, startLoopRun } from '../../api/lib/agent/run-service.js'
 import { listLoopSessionMessages } from '../../api/lib/agent/session-messages.js'
 import { readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
 import { recordProviderUsage } from '../../api/lib/agent/runtime-operations.js'
@@ -176,16 +179,25 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'cloud', rejection: 503, automatic: 'timeout' },
     { placement: 'device', rejection: 503, automatic: 'late' },
     { placement: 'device', rejection: 503, automatic: 'corrected' },
+    { placement: 'device', rejection: 503, automatic: 'resumed' },
     { placement: 'device', rejection: 503, automatic: 'stale' },
     { placement: 'cloud', rejection: 503, automatic: 'cooldown' },
+    { placement: 'cloud', rejection: null, unsent: 'recover' },
+    { placement: 'cloud', rejection: null, unsent: 'collision' },
+    { placement: 'cloud', rejection: 503, unsent: 'manual' },
+    { placement: 'device', rejection: null, unsent: 'fresh' },
+    { placement: 'cloud', rejection: null, unknown: 'stream_error' },
+    { placement: 'cloud', rejection: null, unknown: 'aborted' },
     { placement: 'cloud', rejection: null },
     { placement: 'cloud', rejection: 503 },
     { placement: 'device', rejection: 503 },
     { placement: 'cloud', rejection: 402 },
     { placement: 'device', rejection: 402 },
-  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard)', async scenario => {
+  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard, $unsent, $unknown)', async scenario => {
     const { placement, rejection } = scenario
     const automatic = 'automatic' in scenario ? scenario.automatic : null
+    const unsent = 'unsent' in scenario ? scenario.unsent : null
+    const unknown = 'unknown' in scenario ? scenario.unknown : null
     const unavailable = rejection === 503
     const quota = rejection === 402
     const setupRejected = rejection === 400
@@ -206,7 +218,9 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           modelTier: tier, reasoningEffort, modelConfigId: config.id, modelConfigRevision: config.revision,
         } })
         const window = getCreditWindow()
-        await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+        await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt,
+          ...(unsent === 'fresh' ? { membershipPlan: 'pro69', subscriptionStartedAt: new Date(Date.now() - 3600_000),
+            subscriptionEndsAt: new Date(Date.now() + 3600_000) } : {}) } })
         const tokenVersion = (await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })).tokenVersion
         const deviceId = randomUUID()
         if (placement === 'device') await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
@@ -235,31 +249,212 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           snapshot: { version: 1, turn: 0, phase: 'idle', nextOperationSequence: 0, checkpointIndex: 0, pendingOperationId: null,
             messages: [{ role: 'user', content: '请简短解释什么是章节标题。' }], successfulToolSignatures: [] },
         })
-        let serviceRecovered = false
+        let serviceRecovered = unsent === 'recover' || unsent === 'fresh'
+        let answeringNewPrompt = false
         const fetcher = vi.fn(async (_url: string, request: RequestInit) => {
           if (JSON.parse(String(request.body)).model === first.model && !serviceRecovered) {
+            if (unknown) {
+              let sent = false
+              return new Response(new ReadableStream({
+                pull(stream) {
+                  if (!sent) {
+                    sent = true
+                    const first = { choices: [{ delta: { content: '章节标题是' }, finish_reason: null }] }
+                    stream.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(first) + '\n\n'))
+                    return
+                  }
+                  const failure = new Error(unknown === 'aborted' ? 'synthetic aborted after dispatch' : 'synthetic broken stream')
+                  if (unknown === 'aborted') controller.abort(failure)
+                  stream.error(failure)
+                },
+              }, { highWaterMark: 0 }))
+            }
             if (!rejected) throw new Error('synthetic interrupted provider request')
             const error = quota ? { code: 'insufficient_quota' } : { message: 'synthetic provider rejection' }
             if (guard === 'partial') return Response.json({ error, choices: [{ message: { content: 'partial' } }] }, { status: rejection })
             if (guard === 'invalid') return Response.json({ error, usage: { prompt_tokens: -1 } }, { status: rejection })
-            if (automatic) {
+            if (automatic || unsent === 'manual') {
               serviceRecovered = automatic === 'recover' || automatic === 'late'
               return Response.json({ error, ...(automatic === 'late' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 0 } }) },
                 { status: rejection, ...(automatic === 'cooldown' ? { headers: { 'Retry-After': '50' } } : {}) })
             }
             return Response.json({ error }, { status: rejection })
           }
-          const chunk = { choices: [{ delta: { content: '这是章节的名字。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 700, completion_tokens: 500 } }
+          const content = answeringNewPrompt ? '卷名是这一卷的名称。' : '这是章节的名字。'
+          const chunk = { choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 700, completion_tokens: 500 } }
           return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n')
         })
         vi.stubGlobal('fetch', fetcher)
+        const verifyNewPrompt = async (attemptId: string) => {
+          answeringNewPrompt = true
+          serviceRecovered = true
+          const initialCalls = fetcher.mock.calls.length
+          const held = await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: attemptId } })
+          const originalRollout = env.agentDurableRolloutUserIds
+          env.agentDurableRolloutUserIds = [f.userId]
+          vi.spyOn(appReleases, 'hasAgentCloudObserverLifetimeCapability').mockResolvedValue(true)
+          vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(false)
+          try {
+            const prompt = '请另行用一句话解释什么是卷名。'
+            const fresh = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, prompt, mode: 'build',
+              modelTier: tier, modelSelectionExplicit: true, reasoningEffort }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+            const run = await vi.waitFor(async () => {
+              const result = await prisma.agentRun.findUniqueOrThrow({ where: { id: fresh.runId } })
+              expect(result.status).toBe('completed')
+              return result
+            }, { timeout: 10000 })
+            expect(run.taskRootId).toBeTruthy()
+            expect(run.taskRootId).not.toBe(f.rootId)
+            expect((await loadExecutionState(f.userId, run.id)).frame.state.messages.at(-1)?.content).toBe('卷名是这一卷的名称。')
+            expect(fetcher).toHaveBeenCalledTimes(initialCalls + 1)
+            expect(JSON.parse(String(fetcher.mock.calls[initialCalls][1].body)).messages.at(-1).content).toContain(prompt)
+            expect(await prisma.agentProviderAttempt.findUnique({ where: { id: held.id } })).toEqual(held)
+            await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: 'STALE_RESUME_TARGET' })
+            expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId, dispatchedAt: { not: null } } })).toBe(initialCalls)
+          } finally { env.agentDurableRolloutUserIds = originalRollout }
+        }
+        if (unsent) {
+          // Fault at the durable dispatch marker. Actual network requests
+          // still go through the production adapter and the synthetic gateway.
+          const operations = await import('../../api/lib/agent/runtime-operations.js')
+          const dispatch = operations.markProviderDispatched
+          const marker = vi.spyOn(operations, 'markProviderDispatched')
+          const fault = new Error('synthetic pre-dispatch failure')
+          if (unsent === 'recover') marker.mockRejectedValueOnce(fault)
+          if (unsent === 'collision') {
+            const rollback = new Prisma.PrismaClientKnownRequestError('synthetic conflict at dispatch marker',
+              { code: 'P2034', clientVersion: Prisma.prismaVersion.client })
+            marker.mockRejectedValueOnce(rollback)
+            await expect(deliver(lease)).rejects.toMatchObject({ code: 'P2034' })
+            const initial = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
+            expect(initial).toMatchObject({ status: 'cancelled', dispatchedAt: null,
+              result: { result: { dispatched: false, code: 'RUNTIME_UNSENT_SAVE_CONFLICT' } } })
+            expect(fetcher).not.toHaveBeenCalled()
+            const { frame } = await loadExecutionState(f.userId, f.runId)
+            await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'save_conflict')
+            const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+            const retry = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true })
+            await prisma.agentRun.update({ where: { id: retry.run.id }, data: { status: 'running', startedAt: new Date() } })
+            serviceRecovered = true
+            await deliver(await getLease(retry.run.id))
+            expect(fetcher).toHaveBeenCalledOnce()
+            expect((await loadExecutionState(f.userId, retry.run.id)).frame.state.messages.at(-1)?.content).toBe('这是章节的名字。')
+            return
+          }
+          if (unsent === 'manual') marker.mockImplementationOnce(dispatch).mockRejectedValue(fault)
+          if (unsent === 'manual') await renewRunLease(lease, 90000)
+          if (unsent === 'fresh') {
+            marker.mockRejectedValueOnce(fault)
+            const close = operations.markProviderNotDispatched
+            vi.spyOn(operations, 'markProviderNotDispatched').mockImplementationOnce(async input => {
+              const receipt = await close(input)
+              controller.abort(new Error('synthetic worker stops after unsent receipt'))
+              return receipt
+            })
+            await expect(deliver(lease)).rejects.toThrow('synthetic worker stops after unsent receipt')
+            const held = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, status: 'cancelled' } })
+            const current = await loadExecutionState(f.userId, f.runId)
+            await pauseDurableTaskForAttention(lease, { expectedRevision: current.frame.revision, expectedHash: current.frame.snapshotHash }, 'needs_input')
+            expect(fetcher).not.toHaveBeenCalled()
+            await verifyNewPrompt(held.id)
+            return
+          }
+          const began = Date.now()
+          await deliver(lease)
+          const attempts = await prisma.agentProviderAttempt.findMany({ where: { runId: f.runId }, orderBy: { createdAt: 'asc' } })
+          const cancelled = attempts.filter(attempt => attempt.status === 'cancelled')
+          expect(cancelled).toHaveLength(unsent === 'manual' ? 5 : 1)
+          for (const attempt of cancelled) {
+            expect(attempt).toMatchObject({ dispatchedAt: null, result: {
+              outcome: 'cancelled', result: { code: 'RUNTIME_PRE_DISPATCH_FAILED', dispatched: false },
+            } })
+            expect(await prisma.agentExecutionOutbox.findUnique({ where: { eventKey: `provider.not_dispatched:${attempt.id}` } }))
+              .toMatchObject({ operationId: attempt.operationId, type: 'provider.not_dispatched' })
+            expect(await prisma.agentProviderUsageReceipt.count({ where: { attemptId: attempt.id } })).toBe(0)
+            expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + attempt.operationId } })).toBe(0)
+          }
+          expect(fetcher).toHaveBeenCalledOnce()
+          expect(attempts.filter(attempt => attempt.dispatchedAt)).toHaveLength(1)
+          expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'model.transient.retried' } }))
+            .toBe(unsent === 'manual' ? 5 : 1)
+          if (unsent === 'recover') {
+            expect(attempts.map(attempt => attempt.status)).toEqual(['cancelled', 'succeeded'])
+            expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+            expect((await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)?.content).toBe('这是章节的名字。')
+            await publishCommittedHistory(f.userId, f.runId)
+            return
+          }
+          expect(Date.now() - began).toBeGreaterThanOrEqual(41000)
+          const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+          expect(pause.payload).toMatchObject({ reason: 'needs_input' })
+          const request = { userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true as const }
+          const [retry, duplicate] = await Promise.all([resumeDurableTask(request), resumeDurableTask(request)])
+          expect(duplicate.run.id).toBe(retry.run.id)
+          expect(retry.taskRootId).toBe(f.rootId)
+          expect(retry.run.id).not.toBe(f.runId)
+          await prisma.agentRun.update({ where: { id: retry.run.id }, data: { status: 'running', startedAt: new Date() } })
+          serviceRecovered = true
+          marker.mockRestore()
+          await deliver(await getLease(retry.run.id))
+          expect(fetcher).toHaveBeenCalledTimes(2)
+          expect(JSON.parse(String(fetcher.mock.calls[1][1].body)).messages).toEqual(JSON.parse(String(fetcher.mock.calls[0][1].body)).messages)
+          expect(await prisma.agentProviderAttempt.findUnique({ where: { id: cancelled.at(-1)!.id } })).toEqual(cancelled.at(-1))
+          const recovered = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: retry.run.id } })
+          expect(recovered).toMatchObject({ status: 'succeeded', dispatchedAt: expect.any(Date) })
+          expect((await loadExecutionState(f.userId, retry.run.id)).frame.state.messages.at(-1)?.content).toBe('这是章节的名字。')
+          await publishCommittedHistory(f.userId, retry.run.id)
+          return
+        }
+        if (unknown === 'aborted') {
+          await expect(deliver(lease)).rejects.toThrow('synthetic aborted after dispatch')
+          const current = await loadExecutionState(f.userId, f.runId)
+          await pauseDurableTaskForAttention(lease, { expectedRevision: current.frame.revision, expectedHash: current.frame.snapshotHash }, 'model_receipt_pending')
+        }
         if (automatic) {
-          if (automatic === 'corrected' || automatic === 'stale') {
+          if (automatic === 'corrected' || automatic === 'stale' || automatic === 'resumed') {
             for (let step = 0; step < 12 && !fetcher.mock.calls.length; step++) {
               const cursor = await readDeviceEffectCursor(lease)
               expect(await advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('progress')
             }
             const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, status: 'failed' } })
+            if (automatic === 'resumed') {
+              const operations = await import('../../api/lib/agent/runtime-operations.js')
+              vi.spyOn(operations, 'markProviderDispatched').mockRejectedValueOnce(new Error('before wire'))
+              for (let step = 0; step < 10; step++) {
+                const cursor = await readDeviceEffectCursor(lease)
+                expect(await advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('progress')
+                if (await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'model.transient.retried' } }) === 2) break
+              }
+              const { frame } = await loadExecutionState(f.userId, f.runId)
+              expect(frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null })
+              await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'connection_lost')
+              const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+              // Check the goal continuation admission in isolation. Roll it
+              // back before the regular author retry uses the same pause.
+              const rollback = new Error('end temporary goal admission')
+              await expect(prisma.$transaction(async tx => {
+                const goal = await tx.agentGoal.create({ data: { userId: f.userId, sessionId: f.sessionId, novelId: f.novelId,
+                  currentRunId: f.runId, epoch: 2n, executionOptions: {} } })
+                await tx.agentGoalRevision.create({ data: { goalId: goal.id, revision: 1, objective: 'synthetic',
+                  request: {}, authorityHash: 'a'.repeat(64), sourceActionId: randomUUID() } })
+                await tx.agentGoalExecution.create({ data: { goalId: goal.id, goalRevision: 1, epoch: 1n, runId: f.runId,
+                  taskRootId: f.rootId, continuationIndex: 1, trigger: 'author', sourceEventId: randomUUID() } })
+                const resumed = await resumeDurableTaskInTransaction(tx, { userId: f.userId, runId: f.runId,
+                  pauseEventId: pause.id, goalContinuation: { goalId: goal.id, epoch: 2n } })
+                expect(await tx.agentExecutionOutbox.count({ where: { runId: resumed.run.id, type: 'model.transient.author_resumed' } })).toBe(1)
+                throw rollback
+              })).rejects.toBe(rollback)
+              const retry = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true })
+              expect(await prisma.agentExecutionOutbox.count({ where: { runId: retry.run.id, type: 'model.transient.author_resumed' } })).toBe(1)
+              await recordProviderUsage({ userId: f.userId, attemptId: original.id, requestHash: original.requestHash,
+                revision: 2, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
+              await prisma.agentRun.update({ where: { id: retry.run.id }, data: { status: 'running', startedAt: new Date() } })
+              await deliver(await getLease(retry.run.id))
+              expect(fetcher).toHaveBeenCalledOnce()
+              expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: retry.run.id, type: 'run.paused' } }))
+                .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
+              return
+            }
             if (automatic === 'stale') {
               const operations = await import('../../api/lib/agent/runtime-operations.js')
               vi.spyOn(operations, 'markProviderDispatched').mockRejectedValueOnce(
@@ -341,7 +536,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           await expect(deliver(lease)).rejects.toMatchObject({ code: guard === 'invalid' ? 'AI_USAGE_INVALID' : quota ? 'AI_PROVIDER_QUOTA_EXCEEDED' : 'AI_PROVIDER_ERROR' })
           const { frame } = await loadExecutionState(f.userId, f.runId)
           await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'needs_input')
-        } else await deliver(lease)
+        } else if (unknown !== 'aborted') await deliver(lease)
         const before = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
         expect(before.status).toBe(rejected ? 'failed' : 'unknown')
         const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
@@ -409,6 +604,11 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           expect(fetcher).toHaveBeenCalledOnce()
           expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
           expect(await prisma.agentProviderAttempt.count({ where: { operationId: before.operationId } })).toBe(1)
+          if (unknown) {
+            expect(before).toMatchObject({ dispatchedAt: expect.any(Date),
+              result: { outcome: 'unknown', result: { reason: unknown, content: '章节标题是' } } })
+            await verifyNewPrompt(before.id)
+          }
           return
         }
         const retry = placement === 'device' ? await continueLoopRun(f.userId, f.runId) : null

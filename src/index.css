@@ -258,12 +258,18 @@ html.dark[data-desktop-frame='studio'] :is(body, .studio-workspace) {
   border-inline-start: 1px solid color-mix(in srgb, var(--border-subtle) 70%, var(--studio-sidebar-bg));
   overflow: hidden;
 }
+/* The shell still owns the real left rail during entry, including its top button. */
+[data-studio-route] .site-rail.studio-desktop-rail { display: none; }
+@media (min-width: 1024px) {
+  [data-studio-route]:has([data-studio-skeleton='desktop']) .site-rail.studio-desktop-rail { display: flex; }
+}
+.studio-skeleton-command { --studio-rail-width: 0px; }
 /* Keep the web rail continuous above its navigation and join the panel dividers at the toolbar. */
 html:not([data-desktop-frame]) :is(.studio-web-caption, .studio-skeleton-command) {
   position: relative;
   background-color: var(--studio-sidebar-bg);
 }
-html:not([data-desktop-frame]) :is(.studio-web-caption, .studio-skeleton-command)::before {
+html:not([data-desktop-frame]) .studio-web-caption::before {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
@@ -281,7 +287,7 @@ html:not([data-desktop-frame]) :is(.studio-web-caption, .studio-skeleton-command
   pointer-events: none;
 }
 html:not([data-desktop-frame]) :is(.studio-web-caption, .studio-skeleton-command) > * { position: relative; }
-.studio-web-caption .desktop-history, html:not([data-desktop-frame]) .studio-skeleton-command [data-studio-history] {
+.studio-web-caption .desktop-history {
   margin-inline-start: 11px;
 }
 html:not([data-desktop-frame]) .studio-web-caption[data-surface-open] {
@@ -764,8 +770,30 @@ html[data-native-layout-pending] body::after {
     animation: boot-content-settle 240ms cubic-bezier(.2, .65, .3, 1) both;
   }
 }
-html:not([data-boot-platform="windows"]) #app-loading[data-revealing] ~ #root [data-studio-skeleton].studio-pending {
-  animation-delay: -200ms;
+/* Animate the stable route shell once, across /studio and its work redirect.
+   Keep the frame visible even when the lazy boundary replaces its fallback. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-studio-reduced-motion='true']) [data-studio-route] .app-main-content:has([data-studio-skeleton]) {
+    animation: studio-entry 200ms cubic-bezier(.22, .76, .21, 1);
+  }
+  /* The initial visit may resolve to a blank composer or to an existing task.
+     Reveal only the conversation placeholders after that quick handoff. */
+  html:not([data-studio-reduced-motion='true']) [data-studio-skeleton] :is(
+    [data-studio-region='desktop-conversation'], [data-studio-region='mobile-conversation'], [data-studio-region='ide-conversation']
+  ) {
+    animation: studio-conversation-in 180ms 70ms cubic-bezier(.22, .76, .21, 1) backwards;
+  }
+  html:not([data-studio-reduced-motion='true']) [data-studio-route] [data-studio-content-focus] {
+    animation: studio-entry 160ms ease-out;
+  }
+}
+@keyframes studio-conversation-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: none; }
+}
+@keyframes studio-entry {
+  from { opacity: .82; }
+  to { opacity: 1; }
 }
 @keyframes boot-handoff {
   from { opacity: 1; }
@@ -1109,8 +1137,6 @@ html[data-studio-reduced-motion='true'] .studio-settings-page * {
 }
 
 .work-split-column { transition: none; }
-.work-activity-dock { transition: opacity 160ms, clip-path 160ms; clip-path: inset(0 0 0 100%); opacity: 0; }
-.work-activity-dock.is-visible { clip-path: inset(0); opacity: 1; }
 .work-inspector-column { container: work-inspector / inline-size; }
 .studio-chapter-viewer { container: chapter-viewer / inline-size; }
 @container chapter-viewer (max-width: 480px) {
@@ -1141,7 +1167,6 @@ html[data-studio-reduced-motion='true'] .studio-settings-page * {
 }
 @keyframes work-composer-reveal { from { opacity: .4; translate: 0 12px; } to { opacity: 1; translate: 0 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .work-split-column, .work-activity-dock { transition: none; }
   .work-agent-compact { animation: none; }
 }
 
@@ -1202,11 +1227,17 @@ html[data-studio-resizing='true'] .studio-resizable-panel[data-sidebar-folding='
 
 /* With both right panels collapsed, place the column slightly toward the task dock. */
 .work-agent-frame {
-  --work-agent-column-width: min(54rem, calc(var(--work-agent-chat-width, 100vw) + var(--work-agent-rail-width, 0px) - 2 * var(--work-agent-dock-reserve, 0px)));
+  /* Interpolate the capped endpoints. Animating the reserve inside min() delays
+     resizing until the card is almost open, then reflows the whole column. */
+  --work-agent-space: calc(var(--work-agent-chat-width, 100vw) + var(--work-agent-rail-width, 0px));
+  --work-agent-wide: min(54rem, var(--work-agent-space));
+  --work-agent-docked: min(54rem, var(--work-agent-space) - 2 * var(--work-agent-dock-reserve, 0px));
+  --work-agent-column-width: calc(var(--work-agent-wide) + (var(--work-agent-docked) - var(--work-agent-wide)) * var(--work-agent-dock-progress, 1));
+  --work-agent-rest-shift: calc(var(--work-agent-rail-width, 0px) / 2);
   --work-agent-column-shift: clamp(
     0px,
     calc((var(--work-agent-chat-width, 0px) - var(--work-agent-column-width) - 32px) / 2),
-    max(var(--work-agent-rail-width, 0px) / 2, var(--work-agent-center-reserve, 0px) / 2 - var(--work-agent-optical-offset))
+    var(--work-agent-rest-shift) + max(0px, var(--work-agent-center-reserve, 0px) / 2 - var(--work-agent-optical-offset) - var(--work-agent-rest-shift)) * var(--work-agent-dock-progress, 1)
   );
 }
 .work-agent-frame .work-agent-compact {
@@ -1336,6 +1367,10 @@ body.autohide-scrollbars .agent-conversation-scroll--mobile:not([data-scrolling=
 .agent-floating-footer [data-agent-capsule-track] { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; transition: grid-template-rows 230ms ease, opacity 175ms ease; pointer-events: none; }
 .agent-floating-footer [data-agent-capsule-track][data-hidden=true] { grid-template-rows: 0fr; opacity: 0; }
 .agent-capsule-clip { min-height: 0; overflow: clip; }
+/* The footer is bottom-aligned. Shrinking the row slides both capsules
+   behind the composer edge. Keep them visible through the first part. */
+.work-agent-frame [data-agent-capsule-track] { transition-timing-function: cubic-bezier(.32, 0, .18, 1), ease-out; }
+.work-agent-frame [data-agent-capsule-track][data-dock-expanded=true] { transition-timing-function: cubic-bezier(.32, 0, .18, 1), ease-in; }
 @media (prefers-reduced-motion: reduce) {
   .agent-return-orb, .agent-return-dots, .agent-return-arrow, .agent-floating-footer [data-agent-capsule-track] { transition: none; }
   .agent-return-orb[data-visible=true] i { animation: none; }

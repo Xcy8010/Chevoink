@@ -3776,6 +3776,29 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(mocks.fixtureBudgetExhaustions).toBe(1)
     expect(mocks.runs.get('run')?.usage).toMatchObject({ totalTokens: 140, checkpoint: { reviewHandoffCount: 1, toolRestrictions: checkpoint.toolRestrictions } })
   })
+  it('isolates a length-limited 8192-token plan and todo batch and saves only the next complete section', async () => {
+    const save = vi.fn(async () => ({ output: '首节已保存' }))
+    const todo = vi.fn(async () => ({ output: '清单已更新' }))
+    mocks.tools = [tool('plan_save', save, false), tool('todo_write', todo, false)]
+    const cut = response('', ['plan_save', 'todo_write'].map((name, index) => ({
+      ...call('partial-' + index, name, '{"content":"未完成的长计划'), incomplete: true,
+    })))
+    cut.finishReason = 'length'
+    cut.usage = { ...cut.usage, completionTokens: 8192, totalTokens: cut.usage.promptTokens + 8192 }
+    queue(cut, response('', [call('complete-only', 'plan_save')]), response('首节已保存。'))
+    await run('制定计划')
+    expect(save).toHaveBeenCalledOnce()
+    expect(todo).not.toHaveBeenCalled()
+    const next = JSON.stringify(mocks.chat.mock.calls[1][0].messages)
+    expect(next).toContain('暂停同轮待办和其他工具调用')
+    expect(next).toContain('非空稿件的整份替换必须一次完整、原子写入')
+    expect(next).toContain('本轮未更新清单')
+    expect(events().filter(event => event.type === 'tool.result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'partial-0', ok: false }),
+      expect.objectContaining({ callId: 'partial-1', ok: false }),
+      expect.objectContaining({ callId: 'complete-only', ok: true }),
+    ]))
+  })
   it('guides a truncated plan into bounded section saves without executing the partial payload', async () => {
     const save = vi.fn(async () => ({ output: '已保存计划' }))
     mocks.tools = [tool('plan_save', save, false)]
@@ -5131,8 +5154,8 @@ describe('author-directed task ending in the real execution loop', () => {
       const operationCount = vi.mocked(prisma.agentOperation.count), subtaskCount = vi.mocked(prisma.agentSubtaskRun.count)
       if (scenario === 'operation') operationCount.mockResolvedValue(1)
       if (scenario === 'subtask') subtaskCount.mockResolvedValue(1)
+      const actualGuard = responseGuard.assertTaskResponseEligible
       const inspect = vi.spyOn(responseGuard, 'assertTaskResponseEligible')
-      const actualGuard = inspect.getMockImplementation()!
       if (scenario === 'owner-change' || scenario === 'cancel') inspect.mockImplementation(async (...args) => {
         const proof = await actualGuard(...args)
         if (!args[2]) {
@@ -5264,7 +5287,8 @@ describe('author-directed task ending in the real execution loop', () => {
         return response(answer)
       })
       const responseGuard = await import('../../api/lib/agent/task-response.js')
-      const inspect = vi.spyOn(responseGuard, 'assertTaskResponseEligible'), actualGuard = inspect.getMockImplementation()!
+      const actualGuard = responseGuard.assertTaskResponseEligible
+      const inspect = vi.spyOn(responseGuard, 'assertTaskResponseEligible')
       if (scenario === 'witness-changed-at-commit') inspect.mockImplementation(async (...args) => {
         if (args[2]) mocks.runEvents.find(event => event.id === 'previous-failure')!.id = 'replaced-receipt'
         return actualGuard(...args)
@@ -5278,6 +5302,10 @@ describe('author-directed task ending in the real execution loop', () => {
         expect(events().filter(event => event.type === 'text.final')).not.toContainEqual(expect.objectContaining({ text: answer }))
         expect(mocks.runs.get('run')?.taskSpec).toEqual(before)
         if (scenario === 'integrity-error') expect(mocks.chat).not.toHaveBeenCalled()
+        if (scenario === 'witness-changed-at-commit') {
+          expect(inspect.mock.calls.some(args => Boolean(args[2]))).toBe(true)
+          expect(mocks.runEvents.some(event => event.id === 'replaced-receipt')).toBe(true)
+        }
       } finally { compilations.mockImplementation(oldCompilation); operations.mockResolvedValue(0); inspect.mockRestore() }
     })
   it.each([true, false])('reconciles the restored input marker only for its matching authenticated receipt: %s', async matching => {

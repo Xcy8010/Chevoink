@@ -1,3 +1,5 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { refreshComments } from '@/features/community/comment-cache'
 import { PlanName } from '@/components/PlanName'
 import ReportAction from '@/features/governance/ReportAction'
 import { useMemo, useState } from 'react'
@@ -32,6 +34,7 @@ export default function ReaderCommentsPanel({ state }: ReaderCommentsPanelProps)
   const authStatus = useShellStore((shell) => shell.authStatus)
   const sessionUser = useShellStore((shell) => shell.sessionUser)
   const toast = useToast()
+  const queryClient = useQueryClient()
   const [draft, setDraft] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -79,7 +82,7 @@ export default function ReaderCommentsPanel({ state }: ReaderCommentsPanelProps)
       if (replyTarget?.commentId === commentId) {
         setReplyTarget(null)
       }
-      await commentsQuery.refetch()
+      if (chapterId) await refreshComments(queryClient, 'chapter', chapterId, sessionUser?.id)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '删除失败，请稍后再试')
     } finally {
@@ -111,7 +114,7 @@ export default function ReaderCommentsPanel({ state }: ReaderCommentsPanelProps)
       setDraft('')
       setReplyTarget(null)
       toast.success(isReply ? '回复已发布' : '评论已发布')
-      await commentsQuery.refetch()
+      if (chapterId) await refreshComments(queryClient, 'chapter', chapterId, sessionUser?.id)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '评论发布失败，请稍后再试')
     } finally {

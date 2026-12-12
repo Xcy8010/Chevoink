@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { generateCoverPromptData } from '../../api/lib/ai-service.js'
 import { COVER_PROMPT_CONTENT_POLICY } from '../../api/lib/generative-content-policy.js'
 import { localCreativeStep } from '../../api/lib/agent/local-creative-step.js'
-import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
+import { coverByline, coverImageBrief, withCoverByline } from '../../api/lib/cover-design.js'
+import { normalizeToolInput } from '../../api/lib/agent/tools/input-validation.js'
+import { coverApplyTool, coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { coverPromptSetTool } from '../../api/lib/agent/tools/novel-tools.js'
 import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
 import { enforceCoverTitleInPrompt } from '../../api/lib/agent/tools/cover-prompt.js'
@@ -16,6 +18,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../api/lib/agent/model-assignment-context.js', async original => ({ ...await original<object>(), assignedTaskModel: mocks.assigned }))
+vi.mock('../../api/lib/tool-model-config.js', async original => ({ ...await original<object>(), getToolModelRuntime: vi.fn(async () => ({
+  provider: 'fixture', apiKey: 'synthetic', modelName: 'gpt-image-2', baseUrl: 'https://image.invalid/v1/images/generations',
+})) }))
 vi.mock('../../api/lib/agent-attachment-storage.js', () => ({ readManagedImage: mocks.read }))
 vi.mock('../../api/lib/vision-service.js', () => ({ describeImageWithVision: mocks.vision }))
 vi.mock('../../api/lib/governance-observation.js', async original => ({ ...await original<object>(), recordRefusalLead: mocks.refusal }))
@@ -63,6 +68,13 @@ describe('novel cover art direction', () => {
     expect(body.model).toBe('assigned-cover-writer')
     const [system, user] = body.messages
     expect(system.content.startsWith(COVER_PROMPT_CONTENT_POLICY)).toBe(true)
+    for (const guidance of [system.content, coverImageBrief(false, request.novelTitle)]) {
+      expect(guidance).toContain('淡色的故事场景')
+      expect(guidance).toContain('书名成为画面主体')
+      expect(guidance).toContain('只在关键处刻画')
+      expect(guidance).toContain('突出关键词')
+      expect(guidance).not.toMatch(/宫阙|朱红点题/)
+    }
     for (const instruction of ['3:4 竖版', '唯一视觉重心', '题材差异', '字形和字重', '长书名按语义分行', '手机书架', '逐字照排', '不照搬原封面', '不另列关键词']) {
       expect(system.content).toContain(instruction)
     }
@@ -73,6 +85,62 @@ describe('novel cover art direction', () => {
     expect(user.content).not.toContain(referenceImageUrl)
     expect(result.prompt).toBe(answer)
     expect(result.visualKeywords).toContain('套色木刻')
+  })
+
+  it('prepares only the requested change without adding a byline, describing the image or restaging the scene', async () => {
+    const referenceImageUrl = '/api/uploads/agent-attachments/owner/original.webp'
+    const change = '只把左上角的标题改成白色，其他不变。'
+    mocks.novel.mockResolvedValueOnce({ author: { nickname: '墨舟' } })
+    mocks.read.mockResolvedValueOnce({ buffer: Buffer.from('pixels'), mime: 'image/webp' })
+    mocks.fetch.mockResolvedValueOnce(reply(change))
+    const result = await generateCoverPromptData('owner', { ...request, referenceImageUrl, editOriginal: true, stylePreference: change })
+    expect(result.prompt).toBe(change)
+    expect(mocks.read).toHaveBeenCalledExactlyOnceWith(referenceImageUrl, 'owner')
+    expect(mocks.vision).not.toHaveBeenCalled()
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    const [system, user] = JSON.parse(mocks.fetch.mock.calls[0][1].body).messages
+    expect(system.content).toContain('以附带的原图为底图')
+    expect(system.content).not.toContain('重新构图')
+    expect(user.content).toContain(change)
+    expect(user.content).not.toContain(referenceImageUrl)
+    expect(user.content).not.toContain(request.summary)
+  })
+
+  it('preserves the numbered brief without asking vision to interpret each source separately', async () => {
+    const referenceImageUrl = '/api/uploads/agent-attachments/owner/one.png'
+    const second = '/api/uploads/agent-attachments/owner/two.png'
+    const stylePreference = '图一参考构图，图二参考书名字形'
+    mocks.read.mockResolvedValue({ buffer: Buffer.from('test'), mime: 'image/png' })
+    mocks.fetch.mockResolvedValueOnce(reply('图一参考构图，图二参考书名字形。'))
+    await generateCoverPromptData('owner', { ...request, stylePreference, referenceImageUrl, additionalReferenceImageUrls: [second] })
+    expect(mocks.read.mock.calls).toEqual([[referenceImageUrl, 'owner'], [second, 'owner']])
+    expect(mocks.vision).not.toHaveBeenCalled()
+    const [system, user] = JSON.parse(mocks.fetch.mock.calls[0][1].body).messages
+    expect(system.content).toContain('共2张图片')
+    expect(user.content).toContain(stylePreference)
+    expect(user.content).not.toContain('/api/uploads')
+  })
+
+  it('supplies the public byline to the writer and repairs its omission without another request', async () => {
+    mocks.novel.mockResolvedValueOnce({ author: { nickname: '墨舟' } })
+    mocks.fetch.mockResolvedValueOnce(reply('寒衣小吏回望朱门，书名清晰。'))
+    const result = await generateCoverPromptData('owner', { ...request, stylePreference: '历史仕途' })
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).messages[1].content).toContain('墨舟 著')
+    expect(result.prompt).toContain('墨舟 著')
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(coverImageBrief(false, '小吏登朝', '墨舟 著')).toContain('墨舟 著')
+    expect(coverByline('hidden@example.invalid')).toBe('')
+    expect(coverByline('13900000000')).toBe('')
+    expect(withCoverByline('草稿', '墨舟 著', '不署名')).toBe('草稿')
+    expect(withCoverByline('草稿', '墨舟 著', '署名 「海迟」')).toBe('草稿')
+  })
+
+  it('accepts a single candidate alias without guessing between conflicting targets', () => {
+    const parse = (raw: unknown) => coverApplyTool.parameters.safeParse(normalizeToolInput(coverApplyTool, raw))
+    expect(parse({ assetId: 'only' })).toMatchObject({ success: true, data: { coverAssetId: 'only' } })
+    expect(parse({ assetId: 'only', coverAssetId: 'other' }).success).toBe(false)
+    expect(parse({ assetId: 'only', attachmentUrl: 'elsewhere' }).success).toBe(false)
+    expect(parse({}).success).toBe(false)
   })
 
   it('does not treat a policy refusal as design text or ask for another generation', async () => {
@@ -99,6 +167,9 @@ describe('novel cover art direction', () => {
     expect(direct).toMatchObject({ name: 'cover_generate', fields: ['prompt'] })
     for (const instruction of [direct?.instruction, accepted?.instruction, toOpenAIToolPresentation(coverGenerateTool).description, toOpenAIToolPresentation(coverPromptSetTool).description]) {
       expect(instruction).toContain('主视觉')
+      expect(instruction).toContain('主体与留白')
+      for (const option of ['作者未指定风格时', '克制留白', '写实摄影', '油画', '水墨']) expect(instruction).toContain(option)
+      expect(instruction).toContain('突出关键词')
       expect(instruction).toContain('书名逐字照排')
       expect(instruction).toContain('按语义分行')
       expect(instruction).toContain('书架')

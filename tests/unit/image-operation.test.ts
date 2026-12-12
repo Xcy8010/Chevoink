@@ -128,6 +128,32 @@ it.each([undefined, '已存档的构图要求'])('uses the admitted vision instr
   if (!instruction) expect(prompt).toBe(input.prompt + '\n参考图的构图、色彩、光线与风格：远山')
 })
 
+it('rejects an unsupported original edit before booking a charge or dispatching a redraw', async () => {
+  await expect(executeImageOperation('owner', { ...input, referenceImageUrl: '/original', editOriginal: true }))
+    .rejects.toMatchObject({ code: 'COVER_EDIT_UNSUPPORTED' })
+  expect(m.operation).toBeNull()
+  expect(m.debit).not.toHaveBeenCalled()
+  expect(m.dispatch).not.toHaveBeenCalled()
+})
+
+it('freezes original edits separately from style references and excludes redraw-only routes', async () => {
+  const request = { ...input, prompt: '只改标题颜色', referenceImageUrl: '/original', editOriginal: true }
+  const editRoute = { ...route, baseUrl: 'https://image.invalid/v1/images/generations', modelName: 'gpt-image-2' }
+  m.runtime.fallbackRuntimes = [{ route: editRoute }]
+  const image = { buffer: Buffer.from('pixels'), mime: 'image/webp' }
+  m.readReference.mockResolvedValue(image)
+  m.reference.mockResolvedValue({ ...input, edit: { image } })
+  const result = await executeImageOperation('owner', request)
+  expect(await executeImageOperation('owner', request)).toEqual(result)
+  expect(m.operation?.inputSnapshot).toMatchObject({ work: { request: { editOriginal: true }, routes: [editRoute] } })
+  expect(m.reference.mock.calls[0][1].prompt).toContain('以附带的原图为底图')
+  expect(m.reference.mock.calls[0][1].prompt).not.toContain('重新构图')
+  expect(m.reference.mock.calls[0][4]).toEqual(image)
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  await expect(executeImageOperation('owner', { ...request, editOriginal: false })).rejects.toMatchObject({ code: 'IMAGE_OPERATION_CONFLICT' })
+})
+
 it('binds the reference to the operation without storing image bytes or dispatching twice', async () => {
   const request = { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' }
   const providerRequest = { ...input, edit: { url: 'https://image.invalid/v1/images/edits', image: { buffer: Buffer.from('synthetic-image-bytes'), mime: 'image/webp' } } }
@@ -314,4 +340,31 @@ it('keeps the original workshop title with the design when the author renames a 
   expect(sent).toContain('渡江')
   expect(sent).not.toContain('改名后')
   expect(m.assets).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ prompt: request.prompt }), expect.anything())
+})
+
+it('rejects a missing secondary image before any debit and forbids changing its order on retry', async () => {
+  const request = { ...input, referenceImageUrl: '/a', additionalReferenceImageUrls: ['/b'] }
+  m.runtime.fallbackRuntimes = [{ route: { ...route, modelName: 'gpt-image-2', baseUrl: 'https://image.invalid/v1/images/generations' } }]
+  m.readReference.mockResolvedValueOnce({ buffer: Buffer.from('A'), mime: 'image/png' }).mockRejectedValueOnce(new Error('missing B'))
+  await expect(executeImageOperation('owner', request)).rejects.toThrow('missing B')
+  expect(m.debit).not.toHaveBeenCalled()
+  expect(m.dispatch).not.toHaveBeenCalled()
+  await expect(executeImageOperation('owner', { ...request, referenceImageUrl: '/b', additionalReferenceImageUrls: ['/a'] }))
+    .rejects.toMatchObject({ code: 'IMAGE_OPERATION_CONFLICT' })
+})
+
+it('refunds one debit if a secondary reference disappears after a rejected first route', async () => {
+  const direct = { ...route, modelName: 'gpt-image-2', baseUrl: 'https://image.invalid/v1/images/generations' }
+  m.runtime = { ...m.runtime, route: direct, fallbackRuntimes: [{ apiKey: 'backup', route: { ...direct, routeId: '22222222-2222-4222-8222-222222222222' } }] }
+  m.resolve.mockImplementation(async frozen => ({ ...m.runtime, route: frozen ?? direct }))
+  const image = { buffer: Buffer.from('A'), mime: 'image/png' }
+  m.readReference.mockResolvedValueOnce(image).mockResolvedValueOnce(image).mockRejectedValue(new Error('missing B'))
+  m.reference.mockResolvedValueOnce(input).mockRejectedValueOnce(new Error('missing B'))
+  m.dispatch.mockResolvedValueOnce({ status: 503, body: '{}' })
+  await expect(executeImageOperation('owner', { ...input, referenceImageUrl: '/a', additionalReferenceImageUrls: ['/b'] })).rejects.toThrow('missing B')
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.intent).toHaveBeenCalledOnce()
+  expect([...m.rows.values()].filter(row => row.kind === 'refund').map(row => row.deltaMilli)).toEqual([6000])
+  expect(m.operation).toMatchObject({ state: 'failed', routeIndex: 1, errorCode: 'COVER_REFERENCE_FAILED' })
 })

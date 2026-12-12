@@ -67,6 +67,8 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
     : conversationLoadPhase === 'ready' ? activityDock : null
   const dockState = dockFits ? (dockVisible ? 'expanded' : 'collapsed') : undefined
   const motion = useWorkSplitMotion({ rail: geometry.rail, chat: geometry.chat, viewer: viewerOpen ? geometry.viewer : 0, inspector: geometry.inspector, dock: dockVisible ? WORK_ACTIVITY_DOCK_WIDTH : 0 }, `${geometry.chatCollapsed}:${viewerOpen}:${inspectorOpen}:${dockVisible}`)
+  const dockProgress = motion.dock / WORK_ACTIVITY_DOCK_WIDTH
+  const dockReserve = WORK_ACTIVITY_DOCK_WIDTH + WORK_ACTIVITY_DOCK_EDGE_GAP
   const update = useCallback((value: WorkSplit) => {
     splitRef.current = value; setSplit(value)
     if (previousScope.current && !drag.current) {
@@ -206,10 +208,11 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
       flex: '1 1 0px',
       '--work-agent-chat-width': `${motion.chat}px`,
       '--work-agent-rail-width': `${motion.rail}px`,
-      '--work-agent-dock-reserve': `${dockVisible ? motion.dock + WORK_ACTIVITY_DOCK_EDGE_GAP : 0}px`,
-      '--work-agent-center-reserve': `${dockVisible && !inspectorOpen && !viewerOpen ? motion.dock + WORK_ACTIVITY_DOCK_EDGE_GAP : 0}px`,
+      '--work-agent-dock-progress': dockProgress,
+      '--work-agent-dock-reserve': `${dockReserve}px`,
+      '--work-agent-center-reserve': `${!inspectorOpen && !viewerOpen ? dockReserve : 0}px`,
     } as CSSProperties}>{conversation}</main>
-    <aside id={activityDockId} aria-hidden={!dockVisible} {...(!dockVisible ? { inert: '' } : {})} className={cn('work-activity-dock absolute bottom-0 z-40 min-h-0 overflow-y-auto overflow-x-hidden', dockVisible && 'is-visible')} style={{ top: 'var(--work-chat-header-height, 3.25rem)', width: motion.dock, right: motion.inspector + motion.viewer + WORK_ACTIVITY_DOCK_EDGE_GAP }}><div className="px-3 pt-2 pb-4" style={{ width: WORK_ACTIVITY_DOCK_WIDTH }}>{dockContent}</div></aside>
+    <aside id={activityDockId} aria-hidden={!dockVisible} {...(!dockVisible ? { inert: '' } : {})} className="work-activity-dock absolute bottom-0 z-40 min-h-0 overflow-y-auto overflow-x-hidden" style={{ top: 'var(--work-chat-header-height, 3.25rem)', width: motion.dock, opacity: dockProgress, right: motion.inspector + motion.viewer + WORK_ACTIVITY_DOCK_EDGE_GAP }}><div className="px-3 pt-2 pb-4" style={{ width: WORK_ACTIVITY_DOCK_WIDTH }}>{dockContent}</div></aside>
     <section data-studio-panel="workViewer" aria-hidden={!viewerOpen} {...(!viewerOpen ? { inert: '' } : {})} className="work-split-column h-full min-h-0 shrink-0 overflow-hidden border-[var(--border-subtle)]" style={{ width: motion.viewer, maxWidth: `calc(100% - ${motion.rail + motion.inspector}px)`, borderLeftWidth: motion.viewer > 0 ? 1 : 0 }}><div className="h-full" style={{ minWidth: WORK_SPLIT.viewer }}>{viewer ?? (retainedViewer.scopeKey === scopeKey ? retainedViewer.viewer : undefined)}</div></section>
     <aside data-studio-panel="workInspector" className="work-split-column work-inspector-column relative ml-auto h-full min-h-0 shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--app-bg)]" style={{ width: motion.inspector, maxWidth: `calc(100% - ${motion.rail}px)` }}>
       <div aria-hidden={!inspectorOpen} {...(!inspectorOpen ? { inert: '' } : {})} className={cn('absolute inset-0 overflow-hidden transition-opacity duration-200', inspectorOpen ? 'opacity-100' : 'pointer-events-none opacity-0')}>{inspector}</div>

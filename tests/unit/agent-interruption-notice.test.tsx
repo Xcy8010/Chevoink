@@ -67,6 +67,7 @@ it.each([
 
 it.each([
   ['server_timeout', '执行遇到异常', '服务器处理任务超时，请重试。'],
+  ['save_conflict', '执行遇到异常', '保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。'],
   ['approval_timeout', '等待确认的时间到了。你的进度已经保留。', 'Agent 等待你确认操作超时，请重试。'],
   [null, '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。', '任务执行中断，请重试。'],
   [null, '任务停在了上一步……', '任务执行中断，请重试。'],
@@ -84,6 +85,7 @@ it.each(['model_receipt_pending', 'AI_PROVIDER_QUOTA_USAGE_PENDING', 'provider_s
   const retry = vi.fn(async () => {})
   render(<AgentInterruptionNotice code={code} message="等待核对" at={null} identity={code} retry={retry} />)
   expect(screen.queryByRole('button', { name: '核对状态' })).toBeNull()
+  if (code.toLowerCase().startsWith('model_')) expect(screen.getByText(/重试会先核对上次结果/)).toBeTruthy()
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
   expect(retry).toHaveBeenCalledOnce()
 })

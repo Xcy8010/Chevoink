@@ -20,7 +20,7 @@ vi.mock('../../api/lib/agent/model-assignment-context.js', () => ({ assignedTask
 vi.mock('../../api/lib/agent/model-assignments.js', () => ({ admitAssignedModel: mocks.admit }))
 vi.mock('../../api/lib/agent/run-service.js', () => ({ startLoopRun: mocks.start, forkAgentSessionData: mocks.fork }))
 
-import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
+import { coverAttachments, coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { taskSendTool, taskSpawnTool } from '../../api/lib/agent/tools/task-orchestration-tools.js'
 
 const context = (): ToolContext => ({ userId: 'author', novelId: 'novel', sessionId: 'parent', runId: 'run', chapterId: null,
@@ -206,4 +206,35 @@ describe('legacy task orchestration result truth', () => {
     expect(result.resultSemantics).toBeUndefined()
     expect(mocks.start).toHaveBeenCalledOnce()
   })
+})
+
+it('resolves numbered references only from images in the current author message', async () => {
+  const urls = ['a', 'b'].map(id => '/api/uploads/agent-attachments/author/' + id + '.png')
+  mocks.message.mockResolvedValue({ parts: [
+    { type: 'attachment', kind: 'file', url: '/ignore' },
+    ...urls.map(url => ({ type: 'attachment', kind: 'image', url })),
+  ] })
+  await coverGenerateTool.execute(context(), { prompt: '图1参考构图，图2参考字形', referenceImageNumbers: [1, 2] })
+  expect(mocks.message).toHaveBeenCalledWith(expect.objectContaining({ where: {
+    runId: 'run', sessionId: 'parent', role: 'user', run: { userId: 'author', novelId: 'novel' },
+  } }))
+  expect(mocks.generate.mock.calls[0][1]).toMatchObject({ referenceImageUrl: urls[0], additionalReferenceImageUrls: [urls[1]] })
+  for (const numbers of [[1, 3], [1, 1]]) {
+    await expect(coverGenerateTool.execute(context(), { prompt: '生成参考封面', referenceImageNumbers: numbers })).rejects.toThrow('有效图号')
+  }
+  expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('resolves the first author images across a resumed run within only the leased task and session', async () => {
+  const urls = ['a','b'].map(id => '/api/uploads/agent-attachments/author/' + id + '.png')
+  const ctx = { ...context(), runId: 'resumed', durableCover: { lease: { taskRootId: 'root' } } as ToolContext['durableCover'] }
+  mocks.message.mockResolvedValueOnce({ parts: urls.map(url => ({ type: 'attachment', kind: 'image', url })) })
+  await expect(coverAttachments(ctx, [1, 2])).resolves.toEqual(urls)
+  expect(mocks.message).toHaveBeenCalledWith({
+    where: { sessionId: 'parent', role: 'user', run: { userId: 'author', novelId: 'novel', taskRootId: 'root' } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true },
+  })
+  mocks.message.mockResolvedValueOnce(null)
+  await expect(coverAttachments(ctx, [1])).rejects.toThrow('有效图号')
+  expect(mocks.message).toHaveBeenCalledTimes(2)
 })

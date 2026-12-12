@@ -9,6 +9,8 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/)
 export const coverRouteSchema = z.object({ modelConfigId: z.string().min(1).max(64).optional(), modelConfigRevision: z.number().int().positive().optional(),
   routeId: z.string().uuid().optional(), provider: z.string().min(1), modelName: z.string().min(1), baseUrl: z.string().min(1), providerMode: z.string(), quality: z.string().optional() }).strict()
 const coverCommonSchema = z.object({ novelId: z.string().min(1), title: z.string(), displayTitle: z.string().nullable(),
+  designBrief: z.string().min(1).optional(),
+  references: z.array(z.object({ number: z.number().int().positive(), url: z.string().min(1).max(1024) }).strict()).min(1).max(4).optional(),
   prompt: z.string().min(4), count: z.number().int().min(1).max(2), size: z.literal(FIXED_NOVEL_COVER_SIZE),
   assetIds: z.array(z.string().uuid()).min(1).max(2),
   route: coverRouteSchema,
@@ -28,8 +30,13 @@ export function coverRouteWork(work: CoverWork, index: number): CoverWork {
   return index === 0 ? work : { ...work, route }
 }
 export const coverChargeKey = (parentId: string, index: number) => `image:${parentId}${index ? `:route:${index}` : ''}`
+export function coverProviderPrompt(work: CoverWork) {
+  // Existing paid requests keep the exact provider input they were admitted with.
+  return work.designBrief ? work.designBrief + '\n以下为创作要求，说明文字不上封面。\n' + work.prompt : work.prompt
+}
 export function coverRequest(work: CoverWork) {
-  return runtimeJson({ endpoint: work.route.baseUrl, body: { model: work.route.modelName, prompt: work.prompt, size: work.size, n: work.count,
+  const endpoint = work.references ? work.route.baseUrl.replace(/\/images\/(?:generations|edits)\/?$/, '/images/edits') : work.route.baseUrl
+  return runtimeJson({ endpoint, ...(work.references && { references: work.references }), body: { model: work.route.modelName, prompt: coverProviderPrompt(work), size: work.size, n: work.count,
     ...(work.route.quality !== undefined ? { quality: work.route.quality } : {}) } }).value
 }
 const coverUnitCommonSchema = z.object({ operationId: z.string(), parentOperationId: z.string(), attemptId: z.string(),
@@ -48,6 +55,6 @@ export function coverProjection(images: Array<{ id: string; imageUrl: string }>)
   if (usable.length !== images.length) return { outcome: 'failed', failureCode: 'COVER_STORAGE_PENDING',
     output: `封面候选已保存：${images.map(image => `coverAssetId ${image.id}`).join('；')}。图片存储尚未完成；保留原候选及原响应，不能据此重新生成。可对原 coverAssetId 使用 view_image 核验，存储恢复仅处理这些候选。`,
     summary: '封面候选已保存，图片存储待恢复' }
-  return { output: `已生成 ${images.length} 张封面候选图：${images.map((image, index) => `候选${index + 1}：coverAssetId ${image.id}，候选图 url ${image.imageUrl}`).join('；')}。先用 view_image 校验构图和书名。作者明确委托选图时，可用 cover_apply 应用符合要求的已有候选。需要作者选图时，按以下参数调用 ask_user：${JSON.stringify(buildCoverSelectionQuestion(images))}。仅列出可用候选，保留对应图片 ID 和展示顺序。作者选「暂不应用」时保留候选。`,
+  return { output: `已生成 ${images.length} 张封面候选图：${images.map((image, index) => `候选${index + 1}：coverAssetId ${image.id}，候选图 url ${image.imageUrl}`).join('；')}。先用 view_image 核对主视觉、书名和公开署名，缺字或漏署名要如实说明，不得声称核对通过或自行重复付费生成。作者明确委托选图时，可用 cover_apply 应用符合要求的已有候选。需要作者选图时，按以下参数调用 ask_user：${JSON.stringify(buildCoverSelectionQuestion(images))}。仅列出可用候选，保留对应图片 ID 和展示顺序。作者选「暂不应用」时保留候选。`,
     summary: `生成 ${images.length} 张封面候选`, display: { kind: 'coverImages', images: images.map(image => ({ id: image.id, url: image.imageUrl })) } }
 }

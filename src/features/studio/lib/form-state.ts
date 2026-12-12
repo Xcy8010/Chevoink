@@ -80,15 +80,15 @@ export function createIdleAgentRunState(): AgentRunState {
 
 export function buildCoverForm(novel: Novel, notes: ProjectNotesState): CoverFormState {
   return {
-    novelTitle: novel.title,
+    novelTitle: novel.displayTitle?.trim() || novel.title,
     summary: novel.summary,
     genre: notes.genre,
     protagonist: notes.protagonist,
     stylePreference: notes.stylePreference,
-    prompt: novel.coverPrompt ?? '',
+    prompt: '',
     negativePrompt: '',
     size: FIXED_NOVEL_COVER_SIZE,
-    count: 1,
+    count: 2,
   }
 }
 

@@ -115,6 +115,30 @@ it('hides activity in an empty task and moves it to the composer for an existing
   expect(todos()).toBeNull()
   expect(changes()).toBeNull()
   expect(screen.queryByRole('dialog', { name: '任务待办列表' })).toBeNull()
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate')
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: vi.fn() })
+  try {
+    vi.useFakeTimers()
+    view.rerender(panel('collapsed'))
+    fireEvent.click(todos()!)
+    view.rerender(panel('expanded'))
+    const track = view.container.querySelector('[data-agent-capsule-track]')!
+    expect(track.hasAttribute('inert')).toBe(true)
+    expect(track.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('dialog', { name: '任务待办列表' })).toBeNull()
+    act(() => vi.advanceTimersByTime(100))
+    expect(track.querySelectorAll('.agent-activity-capsule')).toHaveLength(2)
+    view.rerender(panel('collapsed'))
+    act(() => vi.advanceTimersByTime(250))
+    expect(todos()).toBeTruthy()
+    expect(changes()).toBeTruthy()
+    view.rerender(panel('expanded'))
+    act(() => vi.advanceTimersByTime(250))
+    expect(track.querySelector('[data-agent-activity]')).toBeNull()
+  } finally {
+    if (original) Object.defineProperty(Element.prototype, 'animate', original)
+    else Reflect.deleteProperty(Element.prototype, 'animate')
+  }
 })
 
 it('keeps the loaded timeline visible on the first render of a remote activity header', async () => {
@@ -196,6 +220,37 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   fireEvent.input(editor)
   expect(offer()).toBeNull()
   expect(screen.queryByRole('button', { name: '补全建议：另一任务的建议' })).toBeNull()
+})
+
+it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] as const)('shows only the bottom credit card on an exhausted %s pause', async code => {
+  const sessionId = 'limit-' + code, runId = 'quota-' + code
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  seedPanelModels(client, sessionId)
+  let summary = { ...client.getQueryData<object>(['credits', 'summary']), totalRemaining: 0, balance: 0, reserved: 0 }
+  client.setQueryData(['credits', 'summary'], summary)
+  vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify({ success: true, data: String(url).includes('credits') ? summary : null })))
+  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId, { code, message: '任务执行中断，请重试。', at: new Date().toISOString() })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  expect(await screen.findByText('本期额度已用完')).toBeTruthy()
+  expect(screen.queryByText('任务执行中断，请重试。')).toBeNull()
+  expect(screen.queryByText(/你已达到使用上限/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /^重试/ })).toBeNull()
+  act(() => useAgentStore.getState().noteResumeableRun(runId, { code: 'model_receipt_pending',
+    message: '模型连接中断，上一次请求的结果尚未确认。', at: new Date().toISOString() }))
+  expect(await screen.findByText('模型连接中断，上一次请求的结果尚未确认。')).toBeTruthy()
+  expect(screen.getByText('本期额度已用完')).toBeTruthy()
+  act(() => useAgentStore.getState().noteResumeableRun(runId, { code, message: '任务执行中断，请重试。', at: new Date().toISOString() }))
+  // Refetch and the cache must agree once credits have actually recovered.
+  summary = { ...summary, totalRemaining: 100, balance: 100 }
+  await client.cancelQueries({ queryKey: ['credits', 'summary'] })
+  act(() => { client.setQueryData(['credits', 'summary'], summary) })
+  expect(await screen.findByRole('button', { name: /^重试/ })).toBeTruthy()
+  expect(screen.queryByText('本期额度已用完')).toBeNull()
 })
 
 it('shows thinking after a failed plan save only while the Agent is working', async () => {

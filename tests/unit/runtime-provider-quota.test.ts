@@ -46,6 +46,17 @@ describe('durable supplier quota accounting', () => {
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(input.execution.lease, 'attempt', inputTokens + reserve)
   })
 
+  it('excludes only server schema hashes from reservation while keeping them on the immutable request', async () => {
+    const body = { max_tokens: 500, windowSchemas: 'caller field inside body'.repeat(20) }
+    const request = { endpoint: 'https://example.invalid/v1/chat/completions', body }
+    const windowSchemas = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['tool' + i, 'b'.repeat(64)]))
+    const expected = estimateChatMessagesTokens([{ role: 'user', content: JSON.stringify(request) }])
+    mocks.goalContext.mockResolvedValueOnce({ goalId: 'goal' })
+    await beginDurableChat({ ...input, request: { ...request, windowSchemas } })
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(input.execution.lease, 'attempt', expected + 500)
+    expect(JSON.stringify(mocks.attempt.mock.calls[0])).toContain(JSON.stringify(windowSchemas))
+  })
+
   it('retains reported counts and failed quota identity without inventing settlement', async () => {
     const provider = await beginDurableChat(input)
     const usage = { source: 'reported' as const, promptTokens: 12, completionTokens: 3, cacheHitTokens: null, cacheMissTokens: null }

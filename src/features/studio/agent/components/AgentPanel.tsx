@@ -1,3 +1,4 @@
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { studioPhoneRequired } from '@/features/account/studio-phone-access'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -50,7 +51,7 @@ import { fetchCustomModels, fetchReferral } from '@/features/account/credits-api
 import { useModelCreditSummary } from '@/features/account/use-model-prices'
 import type { NovelImportModelSelection } from '../../../../../shared/contracts/novel-import.js'
 import { isPlainRunContinuation, liveInputRequest } from '../../../../../shared/contracts/agent-queue.js'
-import { AgentCreditLimitCard, AgentCreditLimitNotice } from './AgentCreditLimit'
+import { AgentCreditLimitCard } from './AgentCreditLimit'
 import { useAgentCreditLimit } from '../hooks/use-agent-credit-limit'
 import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import ConfirmDialog from '../../components/ConfirmDialog'
@@ -105,6 +106,7 @@ import { useMessageScroll } from './use-message-scroll'
 import { useComposerInset } from './use-composer-inset'
 import { useRunControls, type ContinueModelIntent } from './use-run-controls'
 import { AgentInterruptionNotice } from './AgentInterruptionNotice'
+import { interruptionMessage, pauseExplanation } from '../../../../../shared/agent-interruption'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
 import { MessageTime, UserMessageActions } from './MessageActions'
@@ -682,6 +684,9 @@ export function AgentPanel({
     reportConversationLoad?.(conversationLoadPhase)
     return () => reportConversationLoad?.('ready')
   }, [conversationLoadPhase, reportConversationLoad])
+  const hasCapsules = conversationReady && (workspaceActivities.length > 0 || todos.length > 0 || pendingReviewCount > 0)
+  // Keep the visible row for its grid transition, never a previous task's controls.
+  const { rendered: capsuleScope } = useStudioPresence(hasCapsules && !dockExpanded ? sendScope : null, 230)
   const taskStatusAvailable = taskStatus?.available
   const composerScopePending = conversationLoading || (sessionResolving && !voiceScopeKey)
   const visibleQuestion = storeLoadedSessionId === sessionId && conversationReady && !conversationLoading && !workConversation.collapsed
@@ -1505,14 +1510,19 @@ export function AgentPanel({
   const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : handleContinue : undefined
   const retryRunId = runId ?? resumeableRunId
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
-  const personalLimit = creditBlock === 'credits_exhausted'
+  const personalLimit = creditBlock?.toLowerCase() === 'credits_exhausted'
   const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
   const creditSpendable = creditSummaryQuery.data?.formalMembership?.spendable ?? (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
   const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && creditSpendable
-  const stoppedMessage = storeLoadedSessionId !== sessionId ? null : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
+  // On history restore the generic pause can arrive before the quota cause.
+  // Keep the actionable card as the only quota notice; retain unrelated errors.
+  const genericPause = pauseExplanation('needs_input')!
+  const quotaPause = quotaDialogOpen && (personalLimit ||
+    interruptionMessage(errorCode ?? null, errorMessage ?? genericPause) === genericPause)
+  const stoppedMessage = storeLoadedSessionId !== sessionId || quotaPause ? null : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
-    : errorMessage ?? (abnormalStop ? '任务执行中断，请重试。' : null)
+    : errorMessage ?? (abnormalStop ? genericPause : null)
 
   const handleCopyText = useCallback(async (id: string, text: string) => {
     if (await copyToClipboard(text)) {
@@ -2230,18 +2240,17 @@ export function AgentPanel({
         {stoppedMessage && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
           code={errorCode} message={stoppedMessage} at={interruptionAt} runId={retryRunId}
           identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
-        <AgentCreditLimitNotice open={quotaDialogOpen && personalLimit} summary={creditSummaryQuery.data} />
       </div>
       </div>
 
       <div ref={floatingFooterRef} data-agent-floating-footer className="agent-floating-footer">
       <div className="agent-conversation-width">
       <AgentReturnOrb visible={showReturnOrb} onReturn={returnToLive} />
-      {conversationReady && !dockExpanded && (workspaceActivities.length > 0 || todos.length > 0 || pendingReviewCount > 0) ? (
-        <div data-agent-capsule-track data-hidden={deepHistory} aria-hidden={deepHistory || undefined}
-          {...(deepHistory ? { inert: '' as const } : {})}>
-          <div className="agent-capsule-clip"><div data-agent-activity className="px-4 pb-2">
-          <AgentActivityBar key={String(deepHistory)}
+      {hasCapsules ? (
+        <div data-agent-capsule-track data-dock-expanded={dockExpanded} data-hidden={deepHistory || dockExpanded} aria-hidden={deepHistory || dockExpanded || undefined}
+          {...(deepHistory || dockExpanded ? { inert: '' as const } : {})}>
+          <div className="agent-capsule-clip">{capsuleScope === sendScope && <div data-agent-activity className="px-4 pb-2">
+          <AgentActivityBar key={String(deepHistory || dockExpanded)}
             activities={workspaceActivities}
             activitiesVersion={activitiesVersion}
             todos={todos}
@@ -2253,7 +2262,7 @@ export function AgentPanel({
             onApproveAllReviews={onApproveAllReviews}
             onRejectAllReviews={onRejectAllReviews}
           />
-          </div></div>
+          </div>}</div>
         </div>
       ) : null}
 

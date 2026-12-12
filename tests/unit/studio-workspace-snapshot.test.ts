@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { readStoredAgentWorkspace, writeStoredAgentWorkspace } from '../../src/features/studio/lib/agent-persistence'
+import { createWorkspaceSnapshotWriter, readStoredAgentWorkspace, writeStoredAgentWorkspace } from '../../src/features/studio/lib/agent-persistence'
 import { createLocalAgentTaskWindow, getAgentWorkspaceStorageKey } from '../../src/features/studio/lib/agent-session'
 import { selectInitialTask, selectRememberedTaskId } from '../../src/features/studio/lib/initial-task-selection'
 import type { AgentArtifact } from '../../src/features/studio/types'
@@ -51,4 +51,47 @@ it('存储已满时保持上次快照，不让错误传出到创作区', () => {
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
   expect(writeStoredAgentWorkspace('novel', { ...snapshot, tasks: [{ ...task, prompt: '正在编辑' }] })).toBe(false)
   expect(readStoredAgentWorkspace('novel')?.tasks[0].prompt).toBe('原有草稿')
+})
+
+
+it.each(['QuotaExceededError', 'SecurityError'])('keeps task switches quiet and warns once for an actual edit on %s', name => {
+  const writer = createWorkspaceSnapshotWriter()
+  const a = createLocalAgentTaskWindow({ prompt: 'A' })
+  const b = createLocalAgentTaskWindow({ prompt: 'B' })
+  const snapshot = { tasks: [a, b], activeTaskId: a.id }
+  const other = { ...snapshot, activeTaskId: b.id }
+  expect(writer.save('owner', 'novel', snapshot)).toBe('saved')
+  const fail = () => { throw new DOMException('blocked', name) }
+  const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail)
+  for (const view of [other, snapshot, other, snapshot]) {
+    expect(writer.save('owner', 'novel', view)).toBe('silent')
+  }
+  const changed = { ...snapshot, catalogDocument: { title: '目录', content: '改动', manualTitle: false, manualContent: true } }
+  writer.documentEdited('owner', 'novel', a.id)
+  expect(writer.save('owner', 'novel', changed)).toBe('warn')
+  writer.documentEdited('owner', 'novel', a.id)
+  expect(writer.save('owner', 'novel', changed)).toBe('silent')
+  expect(writer.save('owner', 'novel', other)).toBe('silent')
+  expect(readStoredAgentWorkspace('novel')?.activeTaskId).toBe(a.id)
+  expect(readStoredAgentWorkspace('novel')?.catalogDocument).toBeNull()
+  save.mockRestore()
+  expect(writer.save('owner', 'novel', changed)).toBe('saved')
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail)
+  expect(writer.save('owner', 'novel', other)).toBe('silent')
+  writer.documentEdited('owner', 'novel', a.id)
+  expect(writer.save('owner', 'novel', changed)).toBe('warn')
+  expect(readStoredAgentWorkspace('novel')?.catalogDocument).toEqual(changed.catalogDocument)
+})
+
+it('never carries a pending document warning into another task, novel or account', () => {
+  const writer = createWorkspaceSnapshotWriter()
+  const snapshot = { tasks: [], activeTaskId: null }
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+  for (const [owner, novel, task] of [['next', 'book', null], ['owner', 'other', null], ['owner', 'book', 'b']] as const) {
+    writer.documentEdited('owner', 'book', null)
+    expect(writer.save(owner, novel, { ...snapshot, activeTaskId: task })).toBe('silent')
+    expect(writer.save('owner', 'book', snapshot)).toBe('silent')
+  }
+  writer.documentEdited('owner', 'book', null)
+  expect(writer.save('owner', 'book', snapshot)).toBe('warn')
 })

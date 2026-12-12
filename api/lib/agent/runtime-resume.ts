@@ -9,7 +9,8 @@ import { readTaskBudgetInTransaction, taskTurnLimit } from './runtime-budget.js'
 import { durablePauseSchema } from './runtime-common.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
-import { canRetryUnsentModel, confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readProviderFailureReceipt, readRejectedRoute } from './runtime-model-failover.js'
+import { confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readProviderFailureReceipt, readRejectedRoute, readRetryableUnsentModel } from './runtime-model-failover.js'
+import { carryModelRecoveryReceipts } from './runtime-model-recovery.js'
 import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 import { hasIndependentObservation } from './execution-placement.js'
@@ -135,10 +136,13 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   if (await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })) runtimeError('RUNTIME_STATE_CONFLICT', '暂停的所有权撤销尚未完整，不能恢复。')
   const explicitRetry = captured.refreshRejectedModel && !activationGoal && !goalContinuation && !questionRequestId
   const pending = state.frame.state.pendingOperationId
-  const pendingOperation = explicitRetry && pending && state.frame.state.phase === 'awaiting_operation'
+  const pendingOperation = pending && state.frame.state.phase === 'awaiting_operation'
     ? await tx.agentOperation.findUniqueOrThrow({ where: { id: pending } }) : null
-  const operation = pendingOperation?.kind === 'provider' && pendingOperation.action === 'workspaceAgent'
+  const modelCursor = pendingOperation?.kind === 'provider' && pendingOperation.action === 'workspaceAgent'
     && pendingOperation.parentOperationId === null ? pendingOperation : null
+  // A verified author goal continuation may reopen a proven unsent marker
+  // on the original route. It cannot refresh a routed rejection or an unknown.
+  const operation = explicitRetry || (goalContinuation && modelCursor?.status === 'cancelled') ? modelCursor : null
   if (operation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
     return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
   }
@@ -155,7 +159,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   }
   const unavailable = operation?.status === 'failed' && !quota && await hasProviderServiceUnavailableReceipt(tx, root.id, operation.id)
   const rejected = authorRetry ?? quota ?? ordinary
-  const unsent = operation?.status === 'cancelled' && await canRetryUnsentModel(tx, state, operation)
+  const unsent = operation?.status === 'cancelled' && await readRetryableUnsentModel(tx, state, operation)
   if ((operation?.status === 'failed' && !rejected) || (operation?.status === 'cancelled' && !unsent)) {
     if (unavailable) return runtimeError('AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
     return runtimeError('MODEL_RETRY_BLOCKED', MODEL_RETRY_BLOCKED_MESSAGE)
@@ -198,6 +202,11 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
       operationId: attempt.operationId, eventKey: `model-author-retry:${attempt.id}`, type: 'model.author_retried',
       payload: { attemptId: attempt.id, resultHash: attempt.resultHash, failedRunId: attempt.runId, sourceRunId: run.id, pauseId: pause.id } } })
   } else if (reopen) await confirmRejectedModelRoute(tx, root.id, reopen)
+  // Rechecking the previous attempt is independent of permission to reopen it.
+  if (state.frame.state.phase === 'idle' || modelCursor?.status === 'prepared' || modelCursor?.status === 'cancelled') {
+    const key = modelCursor?.operationKey ?? `exec:${state.frame.state.nextOperationSequence}`
+    await carryModelRecoveryReceipts(tx, root.id, key, resumed.id)
+  }
   if (reopen || unsent) {
     frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame)
   }

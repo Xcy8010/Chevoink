@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest'
-import { deviceToolWork } from '../../api/lib/agent/runtime-device-tool-window.js'
+import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget } from '../../api/lib/agent/runtime-device-tool-window.js'
+import { getToolByName, toOpenAITools } from '../../api/lib/agent/tools/registry.js'
+import { deviceExecutionContextReadTool } from '../../api/lib/agent/tools/task-context-tools.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { chooseDeviceToolWindow, describeDeviceToolWindow, type DeviceToolWindowWork } from '../../shared/contracts/agent-device-tool-window.js'
 
@@ -55,4 +57,74 @@ it('keeps saving available on the first outline round and keeps all newly reques
   expect(chooseDeviceToolWindow(first).names).toEqual(['execution_context_read', 'plan_read', 'plan_save'])
   const next = deviceToolWork(tools, authority, task, { current: ['large_a', 'large_b', 'revoked'], recent: [] })!
   expect(chooseDeviceToolWindow(next).names).toEqual(['execution_context_read', 'plan_read', 'plan_save', 'large_a', 'large_b'])
+})
+
+it.each(['device', 'cloud'] as const)('keeps a stable manuscript catalog and real batch reviews visible on %s', placement => {
+  const task = buildTaskSpec({ runId: 'draft', novelId: 'novel', prompt: '请续写下面三章，核实前后情节。' })
+  task.scope[placement === 'device' ? 'deviceToolWindowProtocol' : 'cloudToolWindowProtocol'] = 1
+  const names = ['chapter_read', 'chapter_write', 'chapter_review_batch', 'quality_analyze', 'chapter_create', 'chapter_append',
+    'volume_list', 'continuity_validate', 'skill_load', 'memory_search', 'chapter_edit_range']
+  const definitions = toOpenAITools([deviceExecutionContextReadTool, ...names.map(name => getToolByName(name)!)], task.scope)
+  const grants = definitions.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const work = (recent: string[], current: string[] = [], tools = definitions) => deviceToolWork(tools, grants, task, { current, recent })!
+  const first = work([])
+  const initial = chooseDeviceToolWindow(first).names
+  expect(applyDeviceModelToolWindow(definitions, undefined, first).note).toContain('资料够用就直接回答，不擅自写入')
+  expect(initial).toEqual(expect.arrayContaining(['chapter_review_batch', 'chapter_read', 'chapter_write', 'chapter_create']))
+  expect(first.tools.filter(tool => initial.includes(tool.name)).reduce((sum, tool) => sum + tool.estimatedTokens, 0))
+    .toBeLessThanOrEqual(first.tokenAllowance)
+  const forward = work(names.slice().filter(name => name !== 'chapter_review_batch'))
+  const reverse = work(names.slice().reverse().filter(name => name !== 'chapter_review_batch'))
+  const picked = chooseDeviceToolWindow(forward)
+  expect(picked).toEqual(chooseDeviceToolWindow(reverse))
+  expect(picked.names).toEqual(expect.arrayContaining(['chapter_write', 'chapter_review_batch', 'chapter_read']))
+  expect(applyDeviceModelToolWindow(definitions, placement === 'device' ? picked : undefined, reverse).tools
+    .map(tool => tool.function.name)).toEqual(picked.names)
+  expect(chooseDeviceToolWindow(work(names, ['chapter_edit_range', 'chapter_create'])).names)
+    .toEqual(expect.arrayContaining(['chapter_edit_range', 'chapter_create']))
+  expect(chooseDeviceToolWindow(work(names, [], definitions.filter(tool => tool.function.name !== 'chapter_review_batch'))).names)
+    .not.toContain('chapter_review_batch')
+})
+
+it.each(['device', 'cloud'] as const)('uses the existing author parser to present writing from an outline on %s without changing scope', placement => {
+  const prompt = '请按大纲继续写第31到35章，写完按要求批量复查，不要修改旧章。'
+  const task = buildTaskSpec({ runId: 'outline-reference', novelId: 'novel', prompt })
+  task.scope[placement === 'device' ? 'deviceToolWindowProtocol' : 'cloudToolWindowProtocol'] = 1
+  const original = structuredClone(task)
+  expect(task.intent).toBe('plan')
+  expect(draftDeliveryTarget(task)).toBe('chapter')
+  const names = ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'plan_read', 'plan_save', 'memory_search', 'todo_write']
+  const tools = toOpenAITools([deviceExecutionContextReadTool, ...names.map(name => getToolByName(name)!)], task.scope)
+  const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const first = deviceToolWork(tools, grants, task)!
+  const window = chooseDeviceToolWindow(first)
+  expect(window.names).toEqual(expect.arrayContaining(['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create']))
+  expect(chooseDeviceToolWindow(deviceToolWork(tools, grants, task, { current: [], recent: ['volume_list', 'memory_search', 'plan_read'] })!)).toEqual(window)
+  expect(chooseDeviceToolWindow(deviceToolWork(tools, grants, task, { current: ['plan_read'], recent: [] })!).names).toContain('plan_read')
+  expect(deviceToolWork(tools, grants.map(grant => ({ ...grant, permission: 'deny' })), task)).toBeNull()
+  expect(task).toEqual(original)
+  expect(draftDeliveryTarget(buildTaskSpec({ runId: 'new', novelId: 'novel', prompt, authorWritingProtocol: 2 }))).toBe('chapter')
+  for (const goal of ['先写计划，不要写正文', '为第31章写大纲', '写第30章的大纲']) {
+    expect(draftDeliveryTarget(buildTaskSpec({ runId: 'outline', novelId: 'novel', prompt: goal }))).toBe('outline')
+  }
+  // A legacy full-book proposal may still require approval. It must not gain
+  // writing tools via the parser for a new task.
+  const fullBook = prompt.replace('第31到35章', '全书第31至35章')
+  const proposal = buildTaskSpec({ runId: 'old', novelId: 'novel', prompt: fullBook })
+  expect(proposal.writingPacing).toBe('proposal_only')
+  expect(draftDeliveryTarget(proposal)).toBe('outline')
+  expect(draftDeliveryTarget(buildTaskSpec({ runId: 'new', novelId: 'novel', prompt: fullBook, authorWritingProtocol: 2 }))).toBe('chapter')
+  expect(draftDeliveryTarget({ ...task, writingPacing: 'conversation_only' })).toBe('outline')
+})
+
+it.each([undefined, 2] as const)('keeps an advisory turn free of automatic chapter requests (protocol %s)', authorWritingProtocol => {
+  const task = buildTaskSpec({ runId: 'hello', novelId: 'novel', prompt: '你好', authorWritingProtocol })
+  task.scope.deviceToolWindowProtocol = 1
+  const names = ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'structure_outline', 'volume_list', 'plan_save', 'memory_search']
+  const tools = toOpenAITools([deviceExecutionContextReadTool, ...names.map(name => getToolByName(name)!)], task.scope)
+  const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const actual = deviceToolWork(tools, grants, task, { current: ['structure_outline'], recent: ['volume_list'] })!
+  expect(actual.focus).toBe('general')
+  expect(actual.requested).toEqual(['structure_outline', 'volume_list'])
+  expect(chooseDeviceToolWindow(actual).names).toEqual(expect.arrayContaining(actual.requested))
 })
