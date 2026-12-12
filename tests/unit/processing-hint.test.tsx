@@ -188,6 +188,30 @@ it.each(['text.delta', 'reasoning.delta'] as const)('hands off immediately to re
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('keeps the 3442 ms gap after a reply quiet, then restores feedback for real work', () => {
+  vi.useFakeTimers()
+  useAgentStore.getState().resetRun()
+  useAgentStore.getState().resumeRun('r', 'session')
+  const apply = useAgentStore.getState().applyEvent
+  const base = { runId: 'r', messageId: 'm', ts: new Date().toISOString() }
+  const view = renderHook(() => useProcessingHint(useAgentStore(state => state.messages), 'r', 'running', false))
+  act(() => apply({ ...base, seq: 1, type: 'message.start', role: 'assistant' }))
+  act(() => apply({ ...base, seq: 2, type: 'text.final', text: '这一章已经写好。', asReasoning: false, replyOnly: true }))
+  act(() => apply({ ...base, runId: 'older', seq: 99, type: 'execution.progress', stage: 'model', revision: 1 }))
+  expect(useAgentStore.getState().lastSeq).toBe(2)
+  act(() => vi.advanceTimersByTime(3442))
+  expect(view.result.current).toBe(false)
+  act(() => apply({ ...base, seq: 3, type: 'execution.progress', stage: 'finalizing', revision: 119 }))
+  expect(view.result.current).toBe(false)
+  act(() => apply({ ...base, seq: 4, type: 'execution.progress', stage: 'model', revision: 120 }))
+  expect(view.result.current).toBe(true)
+  act(() => apply({ ...base, seq: 5, type: 'text.final', text: '这一章已经写好。', asReasoning: false, replyOnly: true }))
+  act(() => vi.advanceTimersByTime(5000))
+  expect(view.result.current).toBe(false)
+  act(() => apply({ ...base, messageId: 'next', seq: 6, type: 'message.start', role: 'assistant' }))
+  expect(view.result.current).toBe(true)
+})
+
 it('counts a new visible final result but not an identical replay or hidden finalization', () => {
   vi.useFakeTimers()
   useAgentStore.getState().resumeRun('r', 'session')

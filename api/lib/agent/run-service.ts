@@ -250,7 +250,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const toolAuthority = [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant }))
   const textOnly = isTextOnlyModel(runtime)
   const modelWork = !textOnly && (deviceLease || spec.scope.cloudToolWindowProtocol)
-    ? deviceToolWork(toolDefinitions, toolAuthority, spec) : null
+    ? deviceToolWork(toolDefinitions, toolAuthority, spec, undefined, runtime.contextWindowTokens ?? env.agentContextWindowTokens) : null
   const initialToolView = applyDeviceModelToolWindow(toolDefinitions, modelWork ? chooseDeviceToolWindow(modelWork) : undefined, modelWork)
   const toolDefinitionTokens = textOnly ? 0 : estimateToolDefinitionTokens(initialToolView.tools)
     + (initialToolView.note ? estimateChatMessageTokens({ role: 'system', content: initialToolView.note }) : 0)

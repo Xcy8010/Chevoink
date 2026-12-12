@@ -17,6 +17,26 @@ it('recognizes only an entire leading title line and preserves reply content ver
   ]) expect(readAgentActivityTitle(reply)).toEqual({ text: reply })
 })
 
+it.each(['[活动标题] ', '【活动标题】：'])('keeps %s out of the opening, stream and history', marker => {
+  const title = '核对前章结尾与下一章细纲'
+  const body = '我先看看上一章停在哪儿，再接着写。'
+  const line = marker + title
+  const raw = line + '\r\n\n' + body
+  expect(readAgentActivityTitle(raw)).toEqual({ title, text: '\n' + body })
+  expect(normalizeAgentFinalText(raw).trim()).toBe(body)
+  for (let i = 0; i <= raw.length; i++) {
+    const stream = createAgentActivityTextStream()
+    expect(stream.push(raw.slice(0, i)) + stream.push(raw.slice(i)) + stream.finish(true)).toBe('\n' + body)
+  }
+  const stream = createAgentActivityTextStream()
+  for (const char of line) expect(stream.push(char)).toBe('')
+  expect(stream.finish(true)).toBe('')
+  for (const literal of [line, '> ' + raw, '    ' + raw, '原文：\n' + raw, '[活动标题](url)\n' + body,
+    '[活动标题]: https://example.com\n\n查看[活动标题]', '```\n' + raw + '\n```']) {
+    expect(normalizeAgentFinalText(literal)).toBe(literal)
+  }
+})
+
 it('omits process-only headlines while keeping summaries of real creative subjects', () => {
   for (const title of ['总结这一步的结果', '正在整理最终回复', '汇总本阶段的工作进展', '收尾总结']) {
     expect(visibleAgentActivityTitle(title)).toBeUndefined()

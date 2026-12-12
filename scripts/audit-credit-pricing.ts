@@ -14,11 +14,13 @@ const input = z.object({
   candidateId: z.string().min(1).max(64),
   sampleSet: z.enum(['training', 'holdout', 'shadow']),
   rates: z.record(z.string(), itemizedRatesSchema),
+  ceilings: z.record(z.string(), z.number().int().nonnegative()).optional(),
   samples: z.array(z.object({ userKey: z.string().min(1), taskKey: z.string().min(1), modelTier: z.string().min(1),
-    promptTokens: token, completionTokens: token, cacheHitTokens: token, multiplierBps: z.number().int().nonnegative() }).strict()).max(1_000_000),
+    promptTokens: token, completionTokens: token, cacheHitTokens: token, multiplierBps: z.number().int().nonnegative(),
+    activityBaseBps: z.number().int().positive().optional() }).strict()).max(1_000_000),
 }).strict().parse(JSON.parse(raw))
 const report = { candidateId: input.candidateId, sampleSet: input.sampleSet,
   inputHash: createHash('sha256').update(raw).digest('hex'),
-  ...evaluatePricingReplay(input.samples, input.rates) }
+  ...evaluatePricingReplay(input.samples, input.rates, input.ceilings) }
 process.stdout.write(JSON.stringify(report, null, 2) + '\n')
 if (!report.feeDistributionWithinLimits) process.exitCode = 1

@@ -9,8 +9,9 @@ export const OUTPUT_SILENCE_MS = 1500
  * part alone cannot. One expiring timer restores feedback even without SSE. */
 export function useProcessingHint(messages: AgentUIMessage[], runId: string | null, phase: string, waitingForUser: boolean, enabled = true) {
   const activity = useAgentStore(state => state.lastVisibleOutput)
-  const eligible = enabled && shouldShowProcessingHint(messages, runId, phase, waitingForUser)
-  return useOutputSilence(eligible, activity?.runId === runId ? activity.at : undefined)
+  const output = activity?.runId === runId ? activity : undefined
+  const eligible = enabled && !output?.replyOnly && shouldShowProcessingHint(messages, runId, phase, waitingForUser)
+  return useOutputSilence(eligible, output?.at)
 }
 
 function useOutputSilence(eligible: boolean, lastOutputAt?: number) {

@@ -59,6 +59,28 @@ it('keeps saving available on the first outline round and keeps all newly reques
   expect(chooseDeviceToolWindow(next).names).toEqual(['execution_context_read', 'plan_read', 'plan_save', 'large_a', 'large_b'])
 })
 
+it.each(['device', 'cloud'] as const)('keeps the full chapter cycle loaded without eight catalog detours on %s', placement => {
+  const task = buildTaskSpec({ runId: 'chapter', novelId: 'novel', prompt: '接着写下一章并保存。' })
+  task.scope[placement === 'device' ? 'deviceToolWindowProtocol' : 'cloudToolWindowProtocol'] = 1
+  const names = ['novel_get_context', 'chapter_read', 'memory_search', 'plan_read', 'skill_load', 'chapter_create',
+    'chapter_write', 'chapter_append', 'memory_save', 'chapter_review_batch', 'continuity_validate', 'quality_analyze', 'chapter_edit_range']
+  const tools = toOpenAITools([deviceExecutionContextReadTool, ...names.map(name => getToolByName(name)!)], task.scope)
+  const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const pick = (current: string[], recent: string[], size = 128000) => {
+    const work = deviceToolWork(tools, grants, task, { current, recent }, size)!
+    const selected = chooseDeviceToolWindow(work)
+    return applyDeviceModelToolWindow(tools, placement === 'device' ? selected : undefined, work).tools.map(t => t.function.name)
+  }
+  const first = pick([], [])
+  expect(first).toEqual(['execution_context_read', ...names])
+  for (const current of [names.slice(0, 12), ['skill_load'], ['continuity_validate', 'quality_analyze'], ['chapter_edit_range'],
+    ['chapter_read', 'memory_search'], ['memory_save', 'memory_search'], ['memory_search'], ['memory_save']]) {
+    expect(pick(current, [...current].reverse())).toEqual(first)
+  }
+  expect(pick([], [], 16000)).toEqual(pick([], [], 0))
+  expect(pick([], [], 16000).length).toBeLessThan(first.length)
+})
+
 it.each(['device', 'cloud'] as const)('keeps a stable manuscript catalog and real batch reviews visible on %s', placement => {
   const task = buildTaskSpec({ runId: 'draft', novelId: 'novel', prompt: '请续写下面三章，核实前后情节。' })
   task.scope[placement === 'device' ? 'deviceToolWindowProtocol' : 'cloudToolWindowProtocol'] = 1

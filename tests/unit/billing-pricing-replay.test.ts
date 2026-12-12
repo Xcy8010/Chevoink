@@ -7,6 +7,17 @@ const sample = (promptTokens: number, completionTokens: number): PricingReplaySa
 const rates = { speed: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } }
 
 describe('frozen candidate fee distribution', () => {
+  it('applies membership once on an independent tier and enforces the V1 ceiling per call', () => {
+    const tier = 'builtin_0123456789abcdef'
+    const candidate = { [tier]: { inputNano: 125000, cacheNano: 31250, outputNano: 1250000 } }
+    const usage = { ...sample(10000, 100), modelTier: tier, multiplierBps: 6500, activityBaseBps: 12500 }
+    const report = evaluatePricingReplay([{ ...usage, cacheHitTokens: 8000 }, { ...usage, cacheHitTokens: 0 }],
+      candidate, { [tier]: 12500 })
+    expect(report).toMatchObject({ samples: 2, invalidSamples: 0, oldMilli: 1300, newMilli: 975,
+      maximumIncreaseMilli: 0, activationApproved: false, feeDistributionWithinLimits: false })
+    expect(evaluatePricingReplay([{ ...usage, cacheHitTokens: 0 }], candidate).maximumIncreaseMilli).toBe(65)
+    expect(evaluatePricingReplay([{ ...usage, cacheHitTokens: 0, activityBaseBps: 0 }], candidate).invalidSamples).toBe(1)
+  })
   it('replays the explicit price ceiling but never interprets a discount as automatic approval', () => {
     const report = evaluatePricingReplay([{ ...sample(10000, 1000), cacheHitTokens: 0 }],
       { speed: { inputNano: 100000, cacheNano: 25000, outputNano: 1000000 } }, { speed: 10000 })

@@ -255,7 +255,7 @@ type AgentStoreState = {
   requestContext: (Extract<AgentStreamEvent, { type: 'context.usage' }> & { sessionId: string | null }) | null
   currentTurn: number
   lastSeq: number
-  lastVisibleOutput: { runId: string; at: number } | null
+  lastVisibleOutput: { runId: string; at: number; replyOnly?: true } | null
   outputSummary: string
   errorMessage: string | null
   interruptionAt: string | null
@@ -1402,7 +1402,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       // A late stream from another run cannot change the current message,
       // cursor or draft lifecycle, including preparation-end cleanup.
-      if (event.runId !== state.runId && (event.durableTiming !== undefined || ['run.started', 'message.start', 'activity.title', 'text.delta', 'text.final', 'reasoning.delta', 'tool.call', 'tool.result', 'tool.delta', 'tool.deferred', 'tool.preparation.end', 'step.finish', 'run.paused', 'run.question_wait', 'run.finished', 'error'].includes(event.type))) return state
+      if (event.runId !== state.runId && (event.durableTiming !== undefined || ['run.started', 'message.start', 'execution.progress', 'activity.title', 'text.delta', 'text.final', 'reasoning.delta', 'tool.call', 'tool.result', 'tool.delta', 'tool.deferred', 'tool.preparation.end', 'step.finish', 'run.paused', 'run.question_wait', 'run.finished', 'error'].includes(event.type))) return state
 
       // Only accepted live transitions may advance the local request clock.
       if (state.trackLocalRequestTiming && state.motionAfterSeq !== null && event.seq > state.motionAfterSeq) useOutgoingMessages.getState().observeEvent(event)
@@ -1475,6 +1475,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           }
           return {
             ...base,
+            ...(state.lastVisibleOutput?.replyOnly ? { lastVisibleOutput: null } : {}),
             messages: [
               ...state.messages,
               {
@@ -1514,6 +1515,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         }
 
         case 'execution.progress':
+          if (state.lastVisibleOutput?.replyOnly && (event.stage === 'model' || event.stage === 'tool')) {
+            return { ...base, lastVisibleOutput: null }
+          }
           return base
         case 'context.usage':
           if (event.runId !== state.runId) return {}
@@ -1562,8 +1566,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           }
           return {
             ...base,
-            ...(visible && revealedText !== previousText
-              ? { lastVisibleOutput: { runId: event.runId, at: Date.now() }, resumeAwaitingOutput: false } : {}),
+            ...(visible && (event.replyOnly || revealedText !== previousText)
+              ? { lastVisibleOutput: { runId: event.runId, at: Date.now(), ...(event.replyOnly ? { replyOnly: true as const } : {}) },
+                resumeAwaitingOutput: false } : {}),
             ...(revealTargets ? { textRevealTargets: revealTargets } : {}),
             ...(state.openReportIds.includes(event.messageId) ? { openReportIds: state.openReportIds.filter(id => id !== event.messageId) } : {}),
             finalizedTextIds: state.finalizedTextIds.includes(event.messageId)

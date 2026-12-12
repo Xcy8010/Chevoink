@@ -62,6 +62,19 @@ function apply(event: Record<string, unknown>, seq: number) {
   useAgentStore.getState().applyEvent({ runId: 'r', ts: '2026-10-11T00:00:00Z', seq, ...event } as AgentStreamEvent)
 }
 
+it('hides the localized activity line on replay and copy, preserving author text and original history', () => {
+  const body = '我先看看上一章停在哪儿。'
+  const text = '[活动标题] 核对前章结尾\n\n' + body
+  const original: AgentUIMessage = { ...history, parts: [{ type: 'text', text }] }
+  useAgentStore.getState().restoreMessages([original], 'A')
+  const restored = useAgentStore.getState().messages[0].parts
+  expect(JSON.stringify(restored)).not.toContain('活动标题')
+  expect(getMessageText(restored)).toBe(body)
+  expect(getMessageText(original.parts)).toBe(body)
+  expect(getMessageText(original.parts, 'user')).toBe(text)
+  expect(projectAgentAuthorMessage({ ...original, role: 'user' }).parts).toEqual([{ type: 'text', text }])
+})
+
 it('projects legacy history, pagination, A -> B -> A cache and copy without touching source protocol', () => {
   const original = structuredClone(history)
   useAgentStore.getState().restoreMessages([history], 'A')

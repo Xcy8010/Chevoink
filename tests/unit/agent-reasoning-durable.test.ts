@@ -41,7 +41,7 @@ it.each([false, true])('projects and saves manuscript delivery with explicit ful
     createdAt: new Date(10), publishedAt: null }
   const events = await projectExecutionFrame(tx, source)
   const text = fullText ? candidate.content : recap
-  expect(events).toEqual([{ type: 'text.final', messageId: expect.any(String), text, asReasoning: false }])
+  expect(events).toEqual([{ type: 'text.final', messageId: expect.any(String), text, asReasoning: false, replyOnly: true }])
   await persistProjectedMessages(tx, source, 'session', events)
   expect(upsert.mock.calls[0][0].create.parts).toEqual([{ type: 'text', text }])
   expect(candidate.content).toContain(chapter.content)
@@ -56,17 +56,17 @@ it('projects and saves only full returned reasoning from a committed provider fr
   const events = await projectExecutionFrame(tx, source)
   expect(events).toEqual([
     { type: 'reasoning.delta', messageId: expect.any(String), delta: returned },
-    { type: 'text.final', messageId: expect.any(String), text: '结果正文。', asReasoning: false },
+    { type: 'text.final', messageId: expect.any(String), text: '结果正文。', asReasoning: false, replyOnly: true },
   ])
   await persistProjectedMessages(tx, source, 'session', events.slice(0, 1))
   expect(upsert.mock.calls[0][0].create.parts).toEqual([{ type: 'reasoning', text: returned }])
   expect(JSON.stringify(events)).not.toMatch(/privateContext|providerResponse|hidden context|hidden key/)
 })
 
-it('projects an ordinary model turn into separate activity metadata and literal prose', async () => {
+it.each(['xml', 'localized'])('projects %s activity metadata separately from literal prose', async format => {
   const title = '核对老周的出场时间'
   const text = '前文把这次会面放在了雨停之后。'
-  const raw = `<activity-title>${title}</activity-title>\n${text}`
+  const raw = format === 'xml' ? `<activity-title>${title}</activity-title>\n${text}` : `[活动标题] ${title}\n${text}`
   const toolCalls = [{ id: 'lookup', name: 'chapter_read', arguments: '{"chapterId":"chapter"}' }]
   vi.mocked(readExecutionFrame).mockResolvedValueOnce({
     revision: 2, snapshotHash: 'frame', state: { phase: 'idle', turn: 1, messages: [{ role: 'assistant', content: raw, toolCalls }] },
@@ -102,7 +102,7 @@ it('publishes a verified tool-free reply containing the literal marker without i
     type: 'execution.state.saved', eventKey: 'state:root:2', payload: { revision: 2, snapshotHash: 'frame', previousHash: null },
     createdAt: new Date(20), publishedAt: null }
   const events = await projectExecutionFrame(tx, source)
-  expect(events).toEqual([{ type: 'text.final', messageId: expect.any(String), text, asReasoning: false }])
+  expect(events).toEqual([{ type: 'text.final', messageId: expect.any(String), text, asReasoning: false, replyOnly: true }])
   await persistProjectedMessages(tx, source, 'session', events)
   expect(upsert.mock.calls[0][0].create.parts).toEqual([{ type: 'text', text }])
 })
@@ -135,7 +135,7 @@ it('recovers only final prose from a committed post-tool frame, without changing
     const events = await projectExecutionFrame(tx, source)
     expect(events).toEqual([
       { type: 'reasoning.delta', messageId: expect.any(String), delta: returned },
-      { type: 'text.final', messageId: expect.any(String), text, asReasoning: false },
+      { type: 'text.final', messageId: expect.any(String), text, asReasoning: false, replyOnly: true },
     ])
     // A state frame is projected more than once under recovery, while the outbox
     // publishes it once. Its persisted author text contains only the prose.

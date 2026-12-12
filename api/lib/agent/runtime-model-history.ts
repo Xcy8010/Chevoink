@@ -24,13 +24,48 @@ export function trackModelHistoryReceipt(action: string) {
 const substantialReads = new Set(['chapter_read', 'chapter_list_summaries', 'memory_search', 'plan_read', 'novel_get_context',
   'skill_load', 'volume_list'])
 
+// Searches for different characters often return the same long cards. Only
+// reference an identical block still present verbatim in this request. The
+// original tool result, its position, and the evidence for writes stay intact.
+function projectRepeatedCards(rounds: ReturnType<typeof completedToolRounds>, compacted: Map<ChatMessage, ChatMessage[]>) {
+  const visible = new Map<string, string>()
+  const header = '<tool_output tool="memory_search">\n'
+  const footer = '\n</tool_output>'
+  for (const { assistant, outputs } of rounds) {
+    for (const output of outputs) {
+      const { content, historyReceipt } = output
+      if (!assistant.toolCalls?.some(call => call.id === output.toolCallId && call.name === 'memory_search')) continue
+      if (assistant.responsesContinuation || assistant.reasoning || !historyReceipt || compacted.has(output)
+        || !content.startsWith(header) || !content.endsWith(footer)) {
+        visible.clear()
+        continue
+      }
+      const cards = content.slice(header.length, -footer.length).split(/\n(?=\[[a-zA-Z]+\] [^\n]*ID：)/u)
+      const repeated = cards.map(card => {
+        const match = /^\[[a-zA-Z]+\] [^\n]*?ID：([a-zA-Z0-9_-]+)）：/u.exec(card)
+        if (!match) return card
+        const [heading, id] = match
+        const previous = visible.get(id)
+        // A historical lookup can move a card from A to B and back to A.
+        visible.set(id, card)
+        return previous === card && card.length > heading.length + 60
+          ? heading + '内容和来源与最近一次同 ID 卡片完全相同。' : card
+      })
+      if (!repeated.some((card, index) => card !== cards[index])) continue
+      const { operationId, resultHash } = historyReceipt
+      const shorter = formatDurableToolObservation('memory_search', repeated.join('\n')
+        + '\n重复项可用 execution_context_read 回读：' + JSON.stringify({ operationId, resultHash }))
+      if (shorter.length < content.length) compacted.set(output, [{ ...output, content: shorter }])
+    }
+  }
+}
+
 /** Reduce only the outbound view. Retain recent exact pairs and the newest
  * distinct observations in each manuscript revision or retrieval scope. */
 export function projectDurableModelHistory(messages: ChatMessage[], canReadArchive: boolean): ChatMessage[] {
   if (!canReadArchive) return messages
   const rounds = completedToolRounds(messages, 0)
   const old = new Set(completedToolRounds(messages, 4).map(round => round.index))
-  if (!old.size) return messages
 
   const compacted = new Map<ChatMessage, ChatMessage[]>()
   const seen = new Set<string>()
@@ -39,7 +74,7 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
     const { operationId, resultHash, summary, target } = tool.historyReceipt!
     return { operationId, resultHash, status: 'succeeded', ...(summary ? { summary } : {}), ...(target ? { target } : {}) }
   }
-  for (const round of rounds.reverse()) {
+  for (const round of [...rounds].reverse()) {
     const calls = new Map(round.assistant.toolCalls!.map(call => [call.id, call]))
     const eligible = old.has(round.index) && !round.assistant.responsesContinuation && !round.assistant.reasoning
     const source = round.outputs[0].historyReceipt?.assistant
@@ -78,5 +113,6 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
       if (content.length < output.content.length) compacted.set(output, [{ ...output, content }])
     }
   }
+  projectRepeatedCards(rounds, compacted)
   return compacted.size ? messages.flatMap(message => compacted.get(message) ?? [message]) : messages
 }

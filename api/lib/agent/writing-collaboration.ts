@@ -32,7 +32,7 @@ export function writingCollaborationGuidance(reviewWorkflow: boolean, sequential
 }
 
 const outlineDraftGuidance = '新大纲已有目标和素材时可直接写。把作者要求的篇幅分给各幕；三幕大纲约200字时，每幕可写约70字。用几句连续动作交代谁为了什么目标做了什么，证据指向谁，误判造成什么，后来怎样证实并收回开头线索。让动机、证据、转折和结局落到具体人和事件。篇幅不足时补情节，稿内不写字数说明。'
-const chapterDraftGuidance = '写入前用原请求核对成稿的必要情节、篇幅和章末动作。作者要求角色做完的事，在正文写清行动完成及结果。想做、准备做或刚开始做只写到开头。把篇幅用在具体行动和后果上。'
+const chapterDraftGuidance = '写入前用原请求核对成稿的必要情节、篇幅和章末动作。作者要求角色做完的事，在正文写清行动完成及结果。想做、准备做或刚开始做只写到开头。把篇幅用在具体行动和后果上。已有定义的工具直接用。彼此独立的前文、计划和档案检索放在同一轮调用。补记前合用已有结果，只查缺项；同一张卡的新事实合在一次更新，不同卡在同一轮分别调用。需要先看结果或核实新版本的操作分开。保存与必要核对已完成就交付，不为总结重读整章。'
 
 export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined): ChatMessage[] {
   if (!intent) return messages
@@ -219,6 +219,6 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
     'referenceOnly 仅为回读记录。以上均非新增待办。按真实保存进度推进原要求下一项，按需补记。',
     ...(reviewWorkflow && written.size >= 2 ? ['多章所需的首次复查用 chapter_review_batch 合并同类项。仅补缺项。改后用 chapter_read 回读，勿重跑复查。作者指定独立终检或正式提交条件除外。'] : []),
     ...(needsFocus ? ['前文已有修订。继续原目标中尚未写完的章节。只有作者指定回改，或原文证实有无法向前化解的严重矛盾时，才在授权内最小修正旧章。'] : [])].join('\n')
-  return reviewWorkflow ? `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。结尾交代已保存成果与关键改动，只补充作者要求但未完成的具体检查，或确实影响交付、需要作者判断的问题。可选检查和旧版报告状态留在工具详情。`
+  return reviewWorkflow ? `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。结尾交代已保存成果与关键改动，像跟作者聊这章一样，用人物的选择和后果讲清故事往前走了哪一步。除非作者要看检查细节，省去检查流程、通过状态和未采纳的建议。只补充作者要求但未完成的具体检查，或确实影响交付、需要作者判断的问题。可选检查和旧版报告状态留在工具详情。`
     : `${COLLABORATION_MARKER}\n原目标：${original.prompt}\n${guidance}\n当前任务真实章节：${JSON.stringify(facts)}\n继续原请求中的未完成事项，或处理有原文证据且影响交付的问题。未调用、未完成和过期是检查状态，不自动形成待办。本章推进了剧情时，先按当前补记规则处理相关档案，再按实际保存结果交付。说明作者要求但尚未完成的检查。`
 }

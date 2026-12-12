@@ -15,6 +15,36 @@ function round(id: string, name: string, revision?: number, reasoning?: string, 
     assistant: { revision: 5, hash: 'b'.repeat(64), messageIndex: 1 } } }]
 }
 
+it('shares only identical visible memory cards and preserves changed facts, evidence and the original receipts', () => {
+  const card = '[characterCard] 船夫（ID：boat）：' + raw + '\n  来源：chapter:first@1'
+  const changed = card.replace('@1', '@2')
+  const newFact = card.replace('这一段', '另一段')
+  const second = '[itemCard] 船（ID：ship）：' + raw
+  const search = (id: string, cards: string[]) => {
+    const [call, output] = round(id, 'memory_search', undefined, undefined, id.repeat(64))
+    return [call, { ...output, content: '<tool_output tool="memory_search">\n' + cards.join('\n') + '\n</tool_output>' }] as ChatMessage[]
+  }
+  const messages = [user, ...search('a', [card]), ...search('b', [card, second]), ...search('c', [changed, newFact, second])]
+  const before = structuredClone(messages)
+  const result = projectDurableModelHistory(messages, true)
+  expect(result[2]).toBe(messages[2])
+  expect(result[4].content).not.toContain(card)
+  expect(result[4].content).toContain('ID：boat')
+  expect(result[4].content).toContain('"operationId":"b"')
+  expect(result[4].content).toContain(second)
+  expect(result[6].content).toContain(changed)
+  expect(result[6].content).toContain(newFact)
+  expect(result[6].content).not.toContain(second)
+  expect(messages).toEqual(before)
+  for (const intermediate of [changed, card.replace(raw, '未上船')]) {
+    const versions = [...search('a', [card]), ...search('b', [intermediate]), ...search('c', [card])]
+    expect(projectDurableModelHistory(versions, true)[5].content).toContain(card)
+  }
+  expect(projectDurableModelHistory(messages, false)).toBe(messages)
+  const removed = messages.slice(3)
+  expect(projectDurableModelHistory(removed, true)[1].content).toContain(card)
+})
+
 it('releases an older exact repeat and preserves original observations, recent tool pairs and author text', () => {
   const old = round('original', 'memory_search')
   const current = round('latest', 'memory_search')

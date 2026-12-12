@@ -14,6 +14,11 @@ import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { currentNativeToolViews } from './runtime-tool-view.js'
 
 const namedToolLimit = 2400
+// Keep definitions for the complete write → review → update cycle in a
+// stable order. This is a view of the effective catalog, never a new grant.
+const chapterTools = ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'chapter_append',
+  'plan_read', 'skill_load', 'memory_search', 'memory_save', 'chapter_edit_range', 'continuity_validate',
+  'quality_analyze', 'novel_get_context']
 type RuntimeExecution = Awaited<ReturnType<typeof readExecutionStateInTransaction>>
 type ProjectedToolAuth = { name: string; permission: string; alwaysConfirm: boolean }
 type RequestedTools = { current: string[]; recent: string[] }
@@ -35,7 +40,7 @@ export function draftDeliveryTarget(task: TaskSpec): 'outline' | 'chapter' | und
 }
 
 export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority: readonly ProjectedToolAuth[],
-  task: TaskSpec, requested?: RequestedTools): DeviceToolWindowWork | null {
+  task: TaskSpec, requested?: RequestedTools, contextWindowTokens = 0): DeviceToolWindowWork | null {
   if (!(task.scope.deviceToolWindowProtocol || task.scope.cloudToolWindowProtocol) || !authority.some(grant => grant.name === 'execution_context_read'
     && grant.permission === 'allow' && !grant.alwaysConfirm) || !tools.some(tool => tool.function.name === 'execution_context_read')) return null
   if (estimateToolDefinitionTokens([...tools]) <= namedToolLimit) return null
@@ -63,19 +68,28 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
     seen.add('chapter_read').add('chapter_write').add('chapter_review_batch')
     if (task.intent !== 'revise') seen.add('chapter_create')
   }
+  // Bound the extra definitions on small contexts. Explicit one-turn
+  // requests still take precedence, even if they consume the entire window.
+  const tokenAllowance = manuscript && !cover
+    ? Math.max(namedToolLimit, Math.min(6400, Math.floor(contextWindowTokens / 16))) : namedToolLimit
+  if (tokenAllowance > namedToolLimit) {
+    for (const name of chapterTools) {
+      if (name !== 'chapter_create' || task.intent !== 'revise') seen.add(name)
+    }
+  }
   const priority = cover ? ['cover_apply', 'novel_get_context']
-    : manuscript ? ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'chapter_append'] : []
+    : manuscript ? chapterTools : []
   const recent = [...new Set([...priority, ...sizes.keys()])].filter(name => {
     if (!seen.has(name) || name === 'execution_context_read') return false
     const size = sizes.get(name)
-    if (!size || current.has(name) || (used + size > namedToolLimit && used !== readerSize)) return false
+    if (!size || current.has(name) || (used + size > tokenAllowance && used !== readerSize)) return false
     used += size
     return true
   })
   const focus = manuscript ? 'manuscript'
     : task.intent === 'research_analysis' ? 'research' : 'general'
   return {
-    viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance: namedToolLimit,
+    viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance,
     tools: definitions,
   }
 }
@@ -152,7 +166,8 @@ export function readDeviceModelToolWork(lease: RunLeaseToken, cursor: { revision
     if (!original.scope.deviceToolWindowProtocol || frame.state.liveInputPhase === 'reply') return null
     const tooling = await readEffectiveNativeTooling(tx, lease, execution.configuration, original)
     const tools = await currentNativeToolViews(tooling.tools, original.scope)
-    return deviceToolWork(tools, tooling.toolAuthority, original, await readRequestedDeviceTools(tx, lease.taskRootId, frame, original.scope))
+    return deviceToolWork(tools, tooling.toolAuthority, original, await readRequestedDeviceTools(tx, lease.taskRootId, frame, original.scope),
+      execution.configuration.model.contextWindowTokens)
   })
 }
 
@@ -167,6 +182,6 @@ export function applyDeviceModelToolWindow(tools: OpenAIToolDefinition[], select
   return { tools: tools.filter(tool => names.has(tool.function.name)),
     note: expected.names.length < work.tools.length ? [
       '工具目录仅供选择，不是待办或授权。按作者当下要求行动。直接答复或举例时沿用原作具体设定，涉及改动以最近确认的内容为准，资料够用就直接回答，不擅自写入。只要求聊天交付时，遵照人称、字数和句数直接给出成稿，不调用工具。确需操作时可调用已提供定义的工具，其余用 execution_context_read 的 toolNames 加载。',
-      work.tools.map(tool => tool.name).join('、'),
+      '尚未加载：' + work.tools.filter(tool => !names.has(tool.name)).map(tool => tool.name).join('、'),
     ].join('\n') : undefined }
 }

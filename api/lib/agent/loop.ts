@@ -2979,7 +2979,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // 这样 DSML/乱码被清洗成空串时能立即从界面移除，而不是残留到刷新前。
       const deferWritingCompletionText = taskSpec.postconditions.some(condition => condition.code === 'NOVEL_METADATA_INITIALIZED') || Boolean(ordinaryResponse) || (completedWritingWrapUp.value !== null || effectiveToolCalls.length === 0 && (requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters))
       if ((result.content || authorContent) && (firstActivityCall || !deferWritingCompletionText)) {
-        bus.emit({ type: 'text.final', messageId, text: authorContent, asReasoning: false })
+        bus.emit({ type: 'text.final', messageId, text: authorContent, asReasoning: false,
+          ...(!effectiveToolCalls.length && authorContent.trim() ? { replyOnly: true as const } : {}) })
       }
 
       const parts: AgentMessagePart[] = []

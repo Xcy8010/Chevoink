@@ -139,7 +139,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const events: AgentStreamEventBody[] = []
       const raw = appended.content ?? ''
       if (!appended.toolCalls?.length && usesAgentContentPolicy(previous.state.messages) && isFullContentRefusal(raw)) {
-        return [{ type: 'text.final', messageId, text: formatFullContentRefusal(raw), asReasoning: false }]
+        return [{ type: 'text.final', messageId, text: formatFullContentRefusal(raw), asReasoning: false, replyOnly: true }]
       }
       const toolCall = appended.toolCalls?.find(call => call.name !== 'task_respond')
       const metadata = toolCall ? readAgentActivityTitle(raw) : { text: normalizeAgentFinalText(raw) }
@@ -150,7 +150,10 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
       if (title) events.push({ type: 'activity.title', messageId, title })
       if (appended.reasoning) events.push({ type: 'reasoning.delta', messageId, delta: appended.reasoning })
-      events.push({ type: 'text.final', messageId, text: prose, asReasoning: false })
+      // A reply with no pending calls can be visible before completion is committed.
+      // This only controls the waiting animation, never the run lifecycle.
+      events.push({ type: 'text.final', messageId, text: prose, asReasoning: false,
+        ...(!appended.toolCalls?.length && previous.state.liveInputPhase !== 'reply' && prose.trim() ? { replyOnly: true as const } : {}) })
       return events
     }
     if (appended.role === 'tool') {
@@ -224,7 +227,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
         ...(reviewedChapter ? { reviewedChapter } : {}),
         ...(parsedResult.data.code || parsedResult.data.toolResult.failureCode ? { failureCode: parsedResult.data.code ?? parsedResult.data.toolResult.failureCode } : {}),
         ...(operation.status === 'succeeded' && parsedResult.data.toolResult.display ? { display: parsedResult.data.toolResult.display as AgentToolDisplayPayload } : {}) },
-      ...(terminal?.content ? [{ type: 'text.final' as const, messageId, text: terminal.content, asReasoning: false, afterTools: true as const }] : [])]
+      ...(terminal?.content ? [{ type: 'text.final' as const, messageId, text: terminal.content, asReasoning: false, afterTools: true as const, replyOnly: true as const }] : [])]
     }
   }
   return [{ type: 'execution.progress', revision: frame.revision, stage: frame.state.phase === 'completed' ? 'finalizing' : 'checkpoint' }]

@@ -573,7 +573,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,
     !prepared && !replyingToInput && !finishingMemory && !textOnlyModel && effectiveTools
       && (toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol)
-      ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested) : null)
+      ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens) : null)
   const { tools, note } = selection
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent

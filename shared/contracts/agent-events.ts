@@ -431,7 +431,7 @@ export type AgentStreamEventBody =
   | { type: 'review.reconciled'; callId: string; chapterId: string; revision: number;
       compilationId: string | null; receipt: AgentReviewFailureReconciliation | AgentCancelledReviewRetirement | AgentAuthorReviewReplacement | AgentAuthorContinuedReview }
   | { type: 'text.delta'; messageId: string; delta: string }
-  | { type: 'text.final'; messageId: string; text: string; asReasoning: boolean; afterTools?: true }
+  | { type: 'text.final'; messageId: string; text: string; asReasoning: boolean; afterTools?: true; replyOnly?: true }
   | { type: 'reasoning.delta'; messageId: string; delta: string; activity?: true }
   | {
       type: 'tool.call'

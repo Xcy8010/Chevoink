@@ -2,6 +2,8 @@ import type { AgentMessagePart } from './contracts/agent-events.js'
 
 const opening = '<activity-title>'
 const closing = '</activity-title>'
+// A provider can translate the marker. Keep Markdown links literal.
+const markers = [opening, '[活动标题]', '【活动标题】']
 const indentedCode = /^(?: {4}| {0,3}\t)/u
 
 /** Generic narration is not a creative activity. Keep titles for the author's
@@ -20,8 +22,9 @@ export function readAgentActivityTitle(content: string): { title?: string; text:
   if (indentedCode.test(content)) return { text: content }
   const newline = content.indexOf('\n')
   const line = (newline < 0 ? content : content.slice(0, newline)).trim()
-  if (!line.startsWith(opening) || !line.endsWith(closing)) return { text: content }
-  const title = line.slice(opening.length, -closing.length).trim()
+  const title = line.startsWith(opening) && line.endsWith(closing)
+    ? line.slice(opening.length, -closing.length).trim()
+    : /^(?:\[活动标题\]|【活动标题】)[ \t：]+(.+)$/u.exec(line)?.[1].trim()
   if (!title || /[<>\r]/u.test(title)) return { text: content }
   return { title, text: newline < 0 ? '' : content.slice(newline + 1) }
 }
@@ -42,7 +45,8 @@ export function createAgentActivityTextStream() {
       if (prefix === undefined) return delta
       prefix += delta
       const candidate = prefix.trimStart()
-      if (!indentedCode.test(prefix) && !prefix.includes('\n') && (opening.startsWith(candidate) || candidate.startsWith(opening))) return ''
+      if (!indentedCode.test(prefix) && !prefix.includes('\n') && markers.some(marker =>
+        marker.startsWith(candidate) || candidate.startsWith(marker))) return ''
       const { title, text } = readAgentActivityTitle(prefix)
       if (title && !text.trim()) return ''
       prefix = undefined
