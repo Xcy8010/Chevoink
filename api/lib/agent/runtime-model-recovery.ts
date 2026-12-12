@@ -32,7 +32,9 @@ type RecoveryDecision = Pick<Recovery, 'frame' | 'failure'> & { recovery?: Recov
 export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, state: Execution,
   operation: AgentOperation, retryAfterMs: number): Promise<RecoveryDecision | null> {
   const { frame, configuration } = state
-  if (lease.parent || frame.state.phase !== 'awaiting_operation' || frame.state.pendingOperationId !== operation.id) return null
+  // Legacy frames without a bound price retain the original error and
+  // reconciliation path. Only an explicit retry can recover their operation price.
+  if (lease.parent || !configuration.model.tokenPrice || frame.state.phase !== 'awaiting_operation' || frame.state.pendingOperationId !== operation.id) return null
   let failure: Failure
   let attemptId: string
   let awaitingUsage = false
@@ -41,12 +43,12 @@ export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, sta
     if (unsent?.code !== PRE_DISPATCH_FAILURE) return null
     failure = { code: unsent.code }
     attemptId = unsent.attempt.id
-    if (unsent.attempt.runId !== lease.runId || unsent.attempt.ownerEpoch !== lease.epoch || !configuration.model.tokenPrice) {
+    if (unsent.attempt.runId !== lease.runId || unsent.attempt.ownerEpoch !== lease.epoch) {
       return { frame, failure }
     }
   } else {
     // Lite retains its existing route sweep for dispatched HTTP rejections.
-    if (operation.status !== 'failed' || configuration.model.tier === 'lite' || !configuration.model.tokenPrice) return null
+    if (operation.status !== 'failed' || configuration.model.tier === 'lite') return null
     const rejected = await readProviderFailureReceipt(tx, lease.taskRootId, operation.id)
     if (!rejected || rejected.runId !== lease.runId || rejected.rejection.code
       || ![500, 502, 503, 504].includes(rejected.rejection.httpStatus)) return null

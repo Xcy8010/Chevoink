@@ -135,9 +135,11 @@ it('compacts the projected request once and retains the author and latest tool r
   expect(messages).toHaveLength(7)
 })
 
-it('releases excerpts and archives old rounds together with pointers into the original frame', async () => {
+it.each([false, true])('preserves original frame pointers after releasing excerpts (author boundary: %s)', async boundary => {
   const optional = { role: 'user' as const, content: '旧章'.repeat(6000), sessionReadingMaterial: true as const }
+  const correction = { role: 'user' as const, content: '保留前文结尾，修正第三章时间。' }
   const original = [optional, ...messages]
+  if (boundary) original.splice(4, 0, correction)
   const fixture = await db.read()
   db.read.mockResolvedValue({ ...fixture, frame: { ...fixture.frame, state: { phase: 'idle', messages: original } } })
   const actualBudget = { ...budget, compactAtTokens: 38000, hardLimit: 38000 }
@@ -146,9 +148,20 @@ it('releases excerpts and archives old rounds together with pointers into the or
   expect(next!.state.messages[0]).toEqual(messages[0])
   expect(next!.state.messages.at(-1)).toEqual(messages.at(-1))
   const receipt = String(next!.state.messages[1].content)
-  const { references } = JSON.parse(receipt.split('\n').at(-1)!)
-  expect(references).toEqual([2, 3].map(messageIndex => ({ revision: 2, hash: 'f'.repeat(64), messageIndex })))
-  expect(original[references[1].messageIndex]).toEqual(messages[2])
+  const index = JSON.parse(receipt.split('\n').at(-1)!)
+  const source = { revision: 2, hash: 'f'.repeat(64) }
+  if (boundary) {
+    expect(next!.state.messages[2]).toEqual(correction)
+    const second = JSON.parse(String(next!.state.messages[3].content).split('\n').at(-1)!)
+    expect(index.references).toEqual([2, 3].map(messageIndex => ({ ...source, messageIndex })))
+    expect(second.references).toEqual([5, 6].map(messageIndex => ({ ...source, messageIndex })))
+    expect(original[index.references[1].messageIndex]).toEqual(messages[2])
+    expect(original[second.references[1].messageIndex]).toEqual(messages[4])
+  } else {
+    expect(index).toEqual({ ...source, rounds: [[2, [3, 'chapter_read', '0']], [4, [5, 'chapter_read', '1']]] })
+    expect(original[index.rounds[0][1][0]]).toEqual(messages[2])
+    expect(original[index.rounds[1][1][0]]).toEqual(messages[4])
+  }
   expect(db.archive).toHaveBeenCalledOnce()
 })
 
