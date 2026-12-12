@@ -43,6 +43,30 @@ it('serves the changelog without shared caching or changing bootstrap', async ()
  expect(response.body.data).toEqual(data)
  expect(mocks.select).not.toHaveBeenCalled()
 })
+it('serves only the requested bytes of an assigned and verified film', async () => {
+ const url = '/public/artifacts/stable-version/assets/clip.mp4'
+ const clip = Buffer.from('0123456789')
+ mocks.file.mockResolvedValue(clip)
+ for (const [range, start, end] of [
+  ['0-1', 0, 1], ['4-6', 4, 6], ['7-', 7, 9], ['8-20', 8, 9], ['-3', 7, 9], ['-12', 0, 9],
+ ] as const) {
+  const response = await request(app).get(url).set('Range', 'bytes=' + range).buffer(true)
+   .expect(206).expect('Accept-Ranges', 'bytes').expect('Content-Range', `bytes ${start}-${end}/10`)
+   .expect('Content-Length', String(end - start + 1)).expect('Content-Type', /video\/mp4/)
+   .expect('Cache-Control', 'private, no-store')
+  expect(response.body).toEqual(clip.subarray(start, end + 1))
+ }
+ for (const range of ['10-', '-0', '7-6']) {
+  await request(app).get(url).set('Range', 'bytes=' + range).expect(416).expect('Content-Range', 'bytes */10')
+ }
+ await request(app).get(url).expect(200).expect('Content-Length', '10')
+ await request(app).get(url).set('Range', 'bytes=0-1').set('If-Range', '"unknown"').expect(200)
+ await request(app).get(url).set('Range', 'bytes=0-1,5-6').expect(200)
+ await request(app).get(url.replace('clip.mp4', 'app.js')).set('Range', 'bytes=0-1').expect(200)
+ const reads = mocks.file.mock.calls.length
+ await request(app).get(url.replace('stable-version', 'other-version')).set('Range', 'bytes=0-1').expect(403)
+ expect(mocks.file).toHaveBeenCalledTimes(reads)
+})
 it('attaches the foreground listener only to delivered old HTML, preserving its verified source',async()=>{
  const source=Buffer.from('<html><head><script src="release-entry.js"></script></head><body></body></html>')
  mocks.file.mockResolvedValue(source)

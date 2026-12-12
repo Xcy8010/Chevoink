@@ -50,6 +50,24 @@ publicAppReleaseRouter.get('/artifacts/:releaseId/*',async(req,res)=>{
   const bytes=await readAppReleaseFile(installed,filename)
   res.setHeader('Cache-Control','private, no-store');res.setHeader('Vary','Cookie, Authorization');res.setHeader('X-Content-Type-Options','nosniff')
   res.type(path.extname(filename))
+  // Video probes and seeks need only part of the already verified artifact.
+  if (filename.endsWith('.mp4')) {
+   res.setHeader('Accept-Ranges', 'bytes')
+   const range = req.method === 'GET' && !req.get('If-Range')
+    ? /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(req.get('Range') ?? '') : null
+   if (range) {
+    const start = range[3] ? Math.max(0, bytes.length - Number(range[3])) : Number(range[1])
+    const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
+    if (start > end) {
+     res.status(416).setHeader('Content-Range', 'bytes */' + bytes.length)
+     res.end()
+     return
+    }
+    res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`)
+    res.send(bytes.subarray(start, end + 1))
+    return
+   }
+  }
   res.send(filename==='index.html'?withLegacyForeground(bytes):bytes)
  }catch(error){sendRouteError(res,id,error)}
 })
