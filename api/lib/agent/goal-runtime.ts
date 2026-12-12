@@ -16,6 +16,16 @@ export async function setGoalRunPhase(userId: string, runId: string, phase: Agen
   }))
 }
 
+/** A durable worker can lose the lease while waiting for a decision. Keep
+ * both clock transitions under the same run/goal/lease fence as its tools. */
+export async function setLeasedGoalRunPhase(lease: import('./runtime-lease.js').RunLeaseToken, phase: AgentGoalPhase) {
+  const { withRunLease } = await import('./runtime-lease.js')
+  return withoutGoalEffects(() => withRunLease(lease, async tx => {
+    const context = await readGoalExecution(lease.userId, lease.runId, tx)
+    if (context) await setGoalRunPhaseInTransaction(tx, context, phase, null)
+  }))
+}
+
 /** Caller has checked the run's current goal fence in this transaction. */
 export async function setGoalRunPhaseInTransaction(tx: RuntimeTx, context: GoalExecutionContext, phase: AgentGoalPhase, reasonCode: string | null) {
   const goal = await tx.agentGoal.findUniqueOrThrow({ where: { id: context.goalId } })

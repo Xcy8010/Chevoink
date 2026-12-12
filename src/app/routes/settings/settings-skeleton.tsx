@@ -1,3 +1,4 @@
+import { ChevronLeft, Search } from 'lucide-react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useShellStore } from '@/store/useShellStore'
 import { SettingsFrame, settingsSearchFieldClass } from './settings-layout'
@@ -17,11 +18,11 @@ type PlaceholderRow = {
 const iconClasses = {
   avatar: 'size-10 rounded-full',
   cover: 'h-7 w-10',
-  setting: 'size-10 rounded-[var(--radius-md)]',
+  setting: 'size-8 rounded-[var(--radius-md)]',
 }
 
 const controlClasses = {
-  button: 'h-9 w-[54px] rounded-full',
+  button: 'h-9 w-[54px] rounded-[var(--radius-md)]',
   phone: 'h-2.5 w-24',
   status: 'h-2.5 w-[39px]',
 }
@@ -71,12 +72,18 @@ export default function SettingsSkeleton() {
 
   return (
     <SettingsFrame loading heading={<>
-      <Skeleton className="size-10 shrink-0 rounded-full" />
-      <Skeleton className="h-5 w-12 md:h-6 md:w-16" />
-    </>} searchBox={
+      <span className="grid size-11 shrink-0 place-items-center"><ChevronLeft size={18} /></span>
+      <span className="text-lg font-semibold md:text-xl">设置</span>
+    </>} sectionNav={
+      <div className="mt-4 hidden lg:block">
+        {['账户', '账号安全', '隐私', 'AI 与模型', '显示', '会话'].map(label => (
+          <div key={label} className="flex min-h-11 items-center px-3 text-sm text-[var(--text-tertiary)]">{label}</div>
+        ))}
+      </div>
+    } searchBox={
       <div className={settingsSearchFieldClass}>
-        <Skeleton className="size-[18px] shrink-0 rounded-full" />
-        <Skeleton className="h-3.5 w-16" />
+        <Search size={18} className="text-[var(--text-secondary)]" />
+        <span className="text-base text-[var(--text-tertiary)]">搜索设置</span>
       </div>
     }>
       <LoadingGroup rows={profileRows} />

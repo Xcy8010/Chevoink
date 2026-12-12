@@ -1,16 +1,5 @@
-/* Use the resized layout viewport on Android and the measured keyboard inset in overlay mode. */
-.account-dialog {
-  --account-dialog-viewport: 100vh;
-  --account-dialog-top: max(.75rem, var(--safe-top, 0px));
-  --account-dialog-bottom: calc(max(.75rem, var(--safe-bottom, 0px)) + var(--keyboard-inset, 0px));
-  --account-dialog-height: calc(var(--account-dialog-viewport) - var(--account-dialog-top) - var(--account-dialog-bottom));
-  inset-inline: 0;
-  inset-block: var(--account-dialog-top) var(--account-dialog-bottom);
-  max-height: var(--account-dialog-height);
-}
-@supports (height: 100dvh) {
-  .account-dialog { --account-dialog-viewport: 100dvh; }
-}
+/* Verification steps share the same available height as the native dialog. */
+.account-dialog { --account-dialog-height: var(--modal-height); }
 .account-dialog-scroll { max-height: var(--account-dialog-height); }
 @media (pointer: fine) {
   .account-dialog::backdrop { backdrop-filter: blur(4px); }

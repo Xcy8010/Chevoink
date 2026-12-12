@@ -1,24 +1,23 @@
-import { OwnPlanName } from '@/components/PlanName'
 import { isWebClient } from '@/lib/web-client'
-import { agentMarkUrl } from '@/lib/brand-assets'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import AnnouncementBell from '@/features/site-content/AnnouncementBell'
 import SiteSupportLink from '@/features/site-content/SiteSupportLink'
-import { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, UIEvent, useContext, useEffect, useRef, useState } from 'react'
+import { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, UIEvent, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, ChevronUp, Compass, FileText, Home, LoaderCircle, LogOut, MessageSquareMore, MonitorSmartphone, MoonStar, PenSquare, Settings, SunMedium, UserRound, Users, WifiOff } from 'lucide-react'
+import { BookOpen, Compass, FileText, LoaderCircle, LogOut, MessageSquareMore, Settings, UserRound, Users, WifiOff } from 'lucide-react'
 
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
+import { MessageUnreadContext } from './message-unread-context'
+import SiteRail from './SiteRail'
+import ThemeMenu from './ThemeMenu'
+import './site-shell.css'
 import Button from '@/components/ui/Button'
-import AppImage from '@/components/ui/AppImage'
-import Surface from '@/components/ui/Surface'
 import QuickCreateSheet from '@/components/layout/QuickCreateSheet'
-import Avatar from '@/features/community/components/Avatar'
 import { getInteractionBadges, listConversations } from '@/features/community/api'
 import GlobalSearchBox from '@/features/search/GlobalSearchBox'
 import { enterImmersiveFullscreen } from '@/lib/immersive-fullscreen'
@@ -31,7 +30,7 @@ import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useRevealHeader } from '@/hooks/useRevealHeader'
 import { preloadProfilePage } from '@/features/profile/load-profile-page'
 import { useShellStore } from '@/store/useShellStore'
-import { mobileNavItems, workspaceLinks, normalizeTheme, themeOptions } from '@/types/app'
+import { mobileNavItems } from '@/types/app'
 
 type AppShellProps = {
   title: string
@@ -60,8 +59,6 @@ export default function AppShell({ title, description, children }: AppShellProps
   const headerNavItems = effectiveSettings.navigation.map(item => ({href:item.url,label:item.label}))
   const quickCreateOpen = useShellStore((state) => state.quickCreateOpen)
   const closeQuickCreate = useShellStore((state) => state.closeQuickCreate)
-  const setTheme = useShellStore((state) => state.setTheme)
-  const theme = useShellStore((state) => state.theme)
   const fullscreenEnabled = useShellStore((state) => state.fullscreenEnabled)
   const authStatus = useShellStore((state) => state.authStatus)
   const sessionUser = useShellStore((state) => state.sessionUser)
@@ -99,7 +96,7 @@ export default function AppShell({ title, description, children }: AppShellProps
   const accountRoute = authStatus === 'guest' ? '/login?redirect=%2Fme' : '/me'
   const mainScrollRef = useRef<HTMLDivElement | null>(null)
   const bottomNavSurfaceRef = useNativeSystemSurface<HTMLElement>('bottom')
-  // 各路由离开时的滚动位置：目前仅社区页返回时恢复上次浏览位置，其余页面仍回顶
+  // 各路由离开时的滚动位置：社区与发现页返回时恢复上次浏览位置，其余页面仍回顶
   const scrollPositionsRef = useRef(new Map<string, number>())
   const queryClient = useQueryClient()
   // 底栏重复点击刷新：按路由记录上次刷新时间戳 + 顶部 spinner 展示态
@@ -111,12 +108,7 @@ export default function AppShell({ title, description, children }: AppShellProps
   // 手机收起顶栏后仍可使用搜索，桌面顶栏则需要为搜索保持可见。
   const keepHeaderVisible = Boolean(siteHost) || headerFocus === 'controls' || (!mobileHeader && (isSettingsRoute || headerSearchOpen || headerFocus === 'search'))
   const { ref: headerRef, hidden: headerHidden } = useRevealHeader(keepHeaderVisible, mainScrollRef, location.pathname)
-  const desktopAccountMenuRef = useRef<HTMLDivElement | null>(null)
-  // 默认折叠，保证内容区最大宽度；展开状态仅影响桌面端(lg)，平板端常驻收起导航轨
-  const [sidebarExpanded, setSidebarExpanded] = useState(false)
-  const [desktopAccountMenuOpen, setDesktopAccountMenuOpen] = useState(false)
-  const [inlineAccountExpanded, setInlineAccountExpanded] = useState(false)
-  const [headerHeight, setHeaderHeight] = useState(64)
+  const [headerHeight, setHeaderHeight] = useState(56)
 
   // 全局未读汇总（私信 + 互动 + 新粉丝）：驱动底部导航/侧边栏的消息红点；
   // queryKey 与消息页共用，避免重复请求，30s 轻轮询保持新鲜
@@ -136,7 +128,7 @@ export default function AppShell({ title, description, children }: AppShellProps
     (sum, item) => sum + item.unreadCount,
     0,
   )
-  const totalUnread =
+  const totalUnread = !isAuthenticated ? 0 :
     conversationUnread +
     (shellBadgesQuery.data?.interactionsUnseen ?? 0) +
     (shellBadgesQuery.data?.followersUnseen ?? 0)
@@ -185,9 +177,8 @@ export default function AppShell({ title, description, children }: AppShellProps
 
   useEffect(() => {
     const nextScrollRoot = mainScrollRef.current
-    // 社区信息流返回时恢复离开前的滚动位置（数据在 React Query 缓存里可同步重建），其余路由回顶
-    const savedTop =
-      location.pathname === '/community' ? scrollPositionsRef.current.get('/community') ?? 0 : 0
+    // 社区和发现返回时恢复离开前的滚动位置（数据在 React Query 缓存里可同步重建），其余路由回顶
+    const savedTop = isCommunityRoute || isDiscoverRoute ? scrollPositionsRef.current.get(location.pathname) ?? 0 : 0
 
     if (nextScrollRoot) {
       nextScrollRoot.scrollTo({ top: savedTop, behavior: 'auto' })
@@ -202,37 +193,20 @@ export default function AppShell({ title, description, children }: AppShellProps
       }
     }
 
-    setDesktopAccountMenuOpen(false)
-  }, [location.pathname])
+  }, [location.pathname, isCommunityRoute, isDiscoverRoute])
 
-  useEffect(() => {
-    if (!desktopAccountMenuOpen) {
-      return
-    }
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!desktopAccountMenuRef.current?.contains(event.target as Node)) {
-        setDesktopAccountMenuOpen(false)
-      }
-    }
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setDesktopAccountMenuOpen(false)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleEscape)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleEscape)
-    }
-  }, [desktopAccountMenuOpen])
+  // Animate only the incoming content. Keep the existing router tree, focus and scroll roots.
+  useLayoutEffect(() => {
+    if (isStudioRoute || isReaderRoute || document.documentElement.dataset.studioReducedMotion === 'true'
+      || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const entry = mainScrollRef.current?.querySelector('.app-main-content')?.animate?.(
+      [{ opacity: 0.65 }, { opacity: 1 }], { duration: 160, easing: 'cubic-bezier(.22, .76, .21, 1)' },
+    )
+    return () => entry?.cancel()
+  }, [location.pathname, isReaderRoute, isStudioRoute])
 
   const handleMainScroll = (event: UIEvent<HTMLDivElement>) => {
-    // 持续记录当前路由的滚动位置，供社区页返回时恢复
+    // 持续记录当前路由的滚动位置，供社区和发现页返回时恢复
     scrollPositionsRef.current.set(location.pathname, event.currentTarget.scrollTop)
   }
 
@@ -271,222 +245,23 @@ export default function AppShell({ title, description, children }: AppShellProps
       toast.error('暂时无法确认退出登录，请稍后重试。')
       return
     }
-    setDesktopAccountMenuOpen(false)
     setGuest('logout')
     navigate('/login', { replace: true })
   }
 
-  const accountActionClass =
-    'flex w-full items-center gap-3 rounded-[18px] px-3 py-3 text-left text-sm text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)]'
+  const accountActions = isAuthenticated ? <>
+    {isWebClient() && <Link to="/account/profile"><UserRound />我的账户</Link>}
+    <Link to="/me"><BookOpen />个人中心</Link>
+    <Link to="/settings"><Settings />设置</Link>
+    <Link to="/studio"><FileText />我的创作</Link>
+    <SiteSupportLink href={effectiveSettings.contact.url} className="text-left" />
+    <button type="button" onClick={() => void handleLogout()}><LogOut />退出登录</button>
+  </> : null
 
-  const accountPanelClass =
-    'mt-3 grid gap-2 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2'
-
-  function closeAccountMenu() {
-    setDesktopAccountMenuOpen(false)
-  }
-
-  function openAccountRoute(path: string) {
-    closeAccountMenu()
-    navigate(path)
-  }
-
-  function webAccountLink(className: string) {
-    return isWebClient() && <Link to="/account/profile" className={className} onClick={closeAccountMenu}>
-      <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />我的账户
-    </Link>
-  }
-
-  function renderAccountMenuActions(layout: 'popover' | 'inline') {
-    const containerClass =
-      layout === 'popover'
-        ? 'absolute inset-x-0 bottom-[calc(100%+12px)] z-20 rounded-[24px] border border-[var(--border-strong)] bg-[var(--surface-default)] p-2 shadow-[0_12px_28px_rgba(17,24,39,0.10)]'
-        : accountPanelClass
-
-    const actionButtonClass =
-      layout === 'popover'
-        ? accountActionClass
-        : 'flex items-center gap-3 rounded-[18px] border border-[var(--border-subtle)] px-3 py-3 text-left text-sm text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)]'
-
-    return (
-      <div className={containerClass}>
-        {webAccountLink(actionButtonClass)}
-        <button type="button" className={actionButtonClass} onClick={() => openAccountRoute('/me')}>
-          <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
-          个人中心
-        </button>
-        <button type="button" className={actionButtonClass} onClick={() => openAccountRoute('/version')}>
-          <span aria-hidden="true" className="w-4 text-center text-xs">v</span>应用版本
-        </button>
-        <button type="button" className={actionButtonClass} onClick={() => openAccountRoute('/settings')}>
-          <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
-          设置
-        </button>
-        <button type="button" className={actionButtonClass} onClick={() => openAccountRoute('/studio')}>
-          <FileText className="h-4 w-4 text-[var(--text-secondary)]" />
-          我的创作
-        </button>
-        <SiteSupportLink href={effectiveSettings.contact.url} className={actionButtonClass} onClick={closeAccountMenu} />
-        <button type="button" className={actionButtonClass} onClick={() => void handleLogout()}>
-          <LogOut className="h-4 w-4 text-[var(--text-secondary)]" />
-          退出登录
-        </button>
-      </div>
-    )
-  }
-
-  function renderAccountCard(layout: 'sidebar' | 'inline') {
-    const isSidebar = layout === 'sidebar'
-    const inlineExpanded = isSidebar ? true : inlineAccountExpanded
-    const isCompactInline = !isSidebar && !inlineExpanded
-
-    if (isAuthenticated && sessionUser) {
-      return (
-        <div ref={isSidebar ? desktopAccountMenuRef : undefined} className="relative">
-          {isSidebar && desktopAccountMenuOpen ? renderAccountMenuActions('popover') : null}
-
-          <button
-            type="button"
-            onClick={() => {
-              if (isSidebar) {
-                setDesktopAccountMenuOpen((current) => !current)
-                return
-              }
-
-              setInlineAccountExpanded((current) => !current)
-            }}
-            className={cn(
-              'flex w-full items-center gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]',
-              isSidebar
-                ? 'rounded-[24px] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-3 py-3'
-                : isCompactInline
-                  ? 'rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 py-3'
-                  : 'rounded-[22px] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 py-4 md:px-5',
-            )}
-          >
-            <Avatar
-              name={sessionUser.nickname}
-              src={sessionUser.avatarUrl}
-              size="md"
-              className={cn(!isSidebar && 'h-12 w-12')}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium text-[var(--text-primary)] md:text-[15px]">
-                <OwnPlanName name={sessionUser.nickname} id={sessionUser.id} />
-              </span>
-              {!isCompactInline ? (
-                <span className="block truncate text-xs text-[var(--text-secondary)] md:text-sm">
-                  {sessionUser.emailAuthEnabled && sessionUser.email
-                    ? sessionUser.email
-                    : sessionUser.isAuthor ? '继续管理作品与资料' : '继续管理书架与资料'}
-                </span>
-              ) : null}
-            </span>
-            <ChevronUp
-              className={cn(
-                'h-4 w-4 shrink-0 text-[var(--text-secondary)] transition-transform',
-                !(isSidebar ? desktopAccountMenuOpen : inlineExpanded) && 'rotate-180',
-              )}
-            />
-          </button>
-
-          {!isSidebar && inlineExpanded ? renderAccountMenuActions('inline') : null}
-        </div>
-      )
-    }
-
-    return (
-      <div
-        className={cn(
-          'space-y-3 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--surface-default)]',
-          isSidebar ? 'px-3 py-3' : isCompactInline ? 'px-4 py-3' : 'px-4 py-4 md:px-5',
-        )}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            if (!isSidebar) {
-              setInlineAccountExpanded((current) => !current)
-            }
-          }}
-          className={cn('flex w-full items-center gap-3 text-left', !isSidebar && 'transition-colors hover:bg-[var(--surface-muted)] rounded-[18px]')}
-        >
-          <span className="inline-flex aspect-square h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--text-secondary)]">
-            <UserRound className="h-4 w-4" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-[var(--text-primary)]">登录后同步你的内容</p>
-            {!isCompactInline ? (
-              <p className="text-xs text-[var(--text-secondary)] md:text-sm">书架、创作和资料会一起保留。</p>
-            ) : null}
-          </div>
-          {!isSidebar ? (
-            <ChevronUp
-              className={cn(
-                'ml-auto h-4 w-4 shrink-0 text-[var(--text-secondary)] transition-transform',
-                !inlineExpanded && 'rotate-180',
-              )}
-            />
-          ) : null}
-        </button>
-        {inlineExpanded ? (
-          <div className={cn('flex gap-2', !isSidebar && 'sm:max-w-[320px]')}>
-            <Button className="flex-1" variant="secondary" onClick={() => navigate('/login?redirect=%2Fme')}>
-              登录
-            </Button>
-            <Button className="flex-1" variant="primary" onClick={() => navigate('/register?redirect=%2Fme')}>
-              注册
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
-
-  function renderCollapsedRailItem(href: string, label: string) {
-    const Icon =
-      href === '/'
-        ? Home
-        : href === '/discover'
-          ? Compass
-          : href === '/studio'
-            ? PenSquare
-            : href === '/community'
-              ? Users
-              : MessageSquareMore
-
-    return (
-      <NavLink
-        key={href}
-        to={href === '/me' ? accountRoute : href}
-        title={label}
-        className={({ isActive }) =>
-          cn(
-            'inline-flex h-11 w-11 items-center justify-center rounded-[16px] border transition-colors',
-            isActive
-              ? 'border-[var(--border-contrast)] bg-[var(--surface-contrast)] text-[var(--text-contrast)]'
-              : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]',
-          )
-        }
-      >
-        <span className="relative inline-flex">
-          <Icon className="h-4 w-4" />
-          {/* 折叠态只提示有新消息，不显示具体数字 */}
-          {href === '/messages' && totalUnread > 0 ? (
-            <span className="absolute -right-1.5 -top-1.5 h-2 w-2 rounded-full bg-rose-500" />
-          ) : null}
-        </span>
-      </NavLink>
-    )
-  }
-
-  const railNavClass = ({ isActive }: { isActive: boolean }) =>
-    cn(
-      'flex w-full min-h-[44px] items-center justify-start rounded-[var(--radius-pill)] border border-transparent px-4 py-2.5 text-sm font-medium transition-colors',
-      isActive
-        ? 'border-[var(--border-contrast)] bg-[var(--surface-contrast)] text-[var(--text-contrast)]'
-        : 'text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--surface-default)] hover:text-[var(--text-primary)]',
-    )
+  const pageName = isHome ? '首页' : isCommunityRoute ? '社区' : isProfileRoute ? '个人中心'
+    : isMessagesRoute ? '消息' : isSearchRoute ? '搜索' : location.pathname === '/rankings' ? '榜单' : title
+  const customLinks = headerNavItems.filter(item => !defaultSiteSettings.navigation.some(link =>
+    link.url === item.href && link.label === item.label))
 
   const bottomNavClass = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -516,40 +291,24 @@ export default function AppShell({ title, description, children }: AppShellProps
       }}
       onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHeaderFocus(null) }}
     >
-      <div className="site-header-row relative flex h-14 items-center gap-2 md:h-16">
-        <Link to="/" className="site-header-identity flex shrink-0 items-center gap-2" aria-label={effectiveSettings.name + '首页'}>
-          <AppImage src={!effectiveSettings.logoUrl || effectiveSettings.logoUrl === defaultSiteSettings.logoUrl ? agentMarkUrl : effectiveSettings.logoUrl} alt={effectiveSettings.name + ' Logo'} className="h-10 w-10 shrink-0 md:h-11 md:w-11" priority />
-          <span className="hidden text-base font-semibold md:block">{effectiveSettings.name}</span>
-        </Link>
-        <nav aria-label="站点导航" className="site-header-navigation hidden min-w-0 items-center overflow-x-auto md:flex">
-          {headerNavItems.map((item) => item.href.startsWith('/') ? (
-            <NavLink key={item.href} to={item.href}>{item.label}</NavLink>
-          ) : (
-            <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer">{item.label}</a>
-          ))}
-        </nav>
+      <div className="site-header-row relative flex h-14 items-center gap-2">
+        {(isHome || isDiscoverRoute) && <nav className="site-mobile-tabs md:hidden" aria-label="首页与发现">
+          <NavLink to="/" end>首页</NavLink><NavLink to="/discover">发现</NavLink>
+        </nav>}
+        {!isSettingsRoute && !isMeListRoute && (
+          <span className="site-page-name hidden truncate text-base font-semibold md:block">{pageName}</span>
+        )}
         <GlobalSearchBox onOpenChange={setHeaderSearchOpen} className="site-header-search min-w-0 flex-1" />
         <div className="site-header-actions flex shrink-0 items-center gap-0.5">
           {!isStudioRoute && !isReaderRoute && <AnnouncementBell placement="site" />}
-          <label title="切换主题" className="relative hidden size-11 items-center justify-center rounded-full hover:bg-[var(--surface-muted)] focus-within:ring-2 focus-within:ring-[var(--color-brand)] md:inline-flex">
-            {theme === 'system' ? <MonitorSmartphone size={20} /> : theme === 'dark' ? <MoonStar size={20} /> : <SunMedium size={20} />}
-            <select aria-label="切换主题" className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-              value={theme} onChange={event => setTheme(normalizeTheme(event.target.value))}>
-              {themeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
-          <NavLink to="/messages" aria-label="消息" className="hidden h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] md:flex">
-            <span className="relative inline-flex">
-              <MessageSquareMore className="h-5 w-5" />
-              {totalUnread > 0 ? <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-rose-500" /> : null}
-            </span>
-          </NavLink>
+          <ThemeMenu />
         </div>
       </div>
     </header>
   )
 
   return (
+    <MessageUnreadContext.Provider value={totalUnread}>
     <div
       data-app-shell
       data-studio-route={isStudioRoute || undefined}
@@ -566,145 +325,18 @@ export default function AppShell({ title, description, children }: AppShellProps
       )}
       {/* IDE 式布局：侧边栏贴视口左缘常驻文档流，收起/展开只变宽度，右侧内容区随之自然靠拢 */}
       <div className="flex min-h-0 flex-1">
-        <aside
-          className={cn(
-            'hidden shrink-0 md:flex md:h-full md:flex-col md:overflow-y-auto md:transition-[width] md:duration-200',
-            !isReaderRoute && 'md:pt-[var(--app-header-height)]',
-            isAuthRoute && 'md:hidden',
-            isStudioRoute && 'md:hidden',
-            'md:w-[64px]',
-            sidebarExpanded ? 'lg:w-[284px]' : 'lg:w-[64px]',
-          )}
-        >
-          {sidebarExpanded ? (
-            <div className="hidden min-h-full w-full flex-col px-3 pb-5 pt-[calc(var(--safe-top)+14px)] lg:flex">
-              {/* 导航与账号整合为一张卡片：顶部收起按钮 + 导航链接，底部头像账号区 */}
-              <Surface
-                as="nav"
-                tone="muted"
-                padding="sm"
-                className="flex flex-1 flex-col border-[var(--border-strong)] bg-[color:var(--surface-default)]/72 shadow-none rounded-[28px]"
-              >
-                <div className="flex items-center justify-end px-2 pb-1 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setSidebarExpanded(false)}
-                    aria-label="收起侧边栏"
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-[14px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="space-y-1 px-1 py-2">
-                  {workspaceLinks
-                    .filter((item) => item.href !== '/me')
-                    .map((item) => (
-                      <NavLink
-                        key={item.href}
-                        to={item.href === '/me' ? accountRoute : item.href}
-                        className={railNavClass}
-                      >
-                        <span className="flex w-full items-center justify-between gap-2">
-                          {item.label}
-                          {item.href === '/messages' && totalUnread > 0 ? (
-                            <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-center text-[11px] font-semibold leading-none tabular-nums text-white">
-                              {unreadBadgeText}
-                            </span>
-                          ) : null}
-                        </span>
-                      </NavLink>
-                    ))}
-                </div>
-                <div className="mt-auto border-t border-[var(--border-subtle)] px-1 pb-1 pt-2">
-                  {renderAccountCard('sidebar')}
-                </div>
-              </Surface>
-            </div>
-          ) : null}
-
-          {/* 收起态导航轨：平板端(md)常驻，桌面端展开时隐藏 */}
-          <div
-            className={cn(
-              'flex min-h-full w-full flex-col items-center px-2 pb-5 pt-[calc(var(--safe-top)+14px)]',
-              sidebarExpanded && 'lg:hidden',
-            )}
-          >
-              <button
-                type="button"
-                onClick={() => setSidebarExpanded(true)}
-                aria-label="展开侧边栏"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-[16px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-
-              <div className="mt-4 flex flex-col items-center gap-3">
-                {workspaceLinks.filter((item) => item.href !== '/me').map((item) => renderCollapsedRailItem(item.href, item.label))}
-              </div>
-
-              <div className="mt-auto flex flex-col items-center gap-3 border-t border-[var(--border-subtle)] pt-4">
-                {isAuthenticated && sessionUser ? (
-                  <div className="group relative">
-                    <button
-                      type="button"
-                      title={sessionUser.nickname}
-                      onClick={() => navigate('/me')}
-                      onPointerEnter={preloadProfilePage}
-                      onFocus={preloadProfilePage}
-                      onPointerDown={preloadProfilePage}
-                      className="inline-flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--surface-default)] transition-colors hover:bg-[var(--surface-muted)]"
-                    >
-                      <Avatar name={sessionUser.nickname} src={sessionUser.avatarUrl} size="md" className="h-11 w-11 border-0 bg-transparent" />
-                    </button>
-                    {/* fixed 脱离 aside 的 overflow 裁剪，pl-6 与头像区域重叠避免悬停闪断 */}
-                    <div className="invisible fixed bottom-5 left-[52px] z-50 pl-6 opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
-                      <div className="w-60 rounded-[24px] border border-[var(--border-strong)] bg-[var(--surface-default)] p-2 shadow-[0_12px_28px_rgba(17,24,39,0.12)]">
-                        <div className="flex items-center gap-3 rounded-[18px] px-3 py-3">
-                          <Avatar name={sessionUser.nickname} src={sessionUser.avatarUrl} size="md" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-[var(--text-primary)]">
-                              <OwnPlanName name={sessionUser.nickname} id={sessionUser.id} />
-                            </span>
-                            <span className="block truncate text-[11px] leading-4 text-[var(--text-tertiary)]">
-                              {sessionUser.emailAuthEnabled && sessionUser.email ? sessionUser.email : sessionUser.bio?.trim() || '-'}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="my-1 border-t border-[var(--border-subtle)]" />
-                        {webAccountLink(accountActionClass)}
-                        <button type="button" className={accountActionClass} onClick={() => navigate('/me')}>
-                          <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
-                          个人中心
-                        </button>
-                        <button type="button" className={accountActionClass} onClick={() => navigate('/settings')}>
-                          <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
-                          设置
-                        </button>
-                        <button type="button" className={accountActionClass} onClick={() => navigate('/studio')}>
-                          <FileText className="h-4 w-4 text-[var(--text-secondary)]" />
-                          我的创作
-                        </button>
-                        <SiteSupportLink href={effectiveSettings.contact.url} className={accountActionClass} />
-                        <button type="button" className={accountActionClass} onClick={() => void handleLogout()}>
-                          <LogOut className="h-4 w-4 text-[var(--text-secondary)]" />
-                          退出登录
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    title="登录或注册"
-                    onClick={() => navigate('/login?redirect=%2Fme')}
-                    className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <UserRound className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-          </div>
-        </aside>
+        {!mobileHeader && !isStudioRoute && !isAuthRoute && !isReaderRoute && (
+          <SiteRail account={accountActions}>
+            <nav aria-label="站点导航" className="site-more-links">
+              <Link to="/me"><BookOpen />个人书架</Link>
+              {customLinks.map(item => item.href.startsWith('/') ? (
+                <NavLink key={item.href} to={item.href}>{item.label}</NavLink>
+              ) : (
+                <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer">{item.label}</a>
+              ))}
+            </nav>
+          </SiteRail>
+        )}
 
         <div className="min-w-0 flex-1">
           {/* 聊天详情态手机端全出血：去掉壳层水平留白，返回键/输入栏贴近屏幕边缘（气泡与输入框有自身内边距兜底） */}
@@ -712,7 +344,8 @@ export default function AppShell({ title, description, children }: AppShellProps
             className={cn(
               'mx-auto flex h-full max-w-[var(--shell-max-width)] flex-col px-4 md:px-6 xl:px-8',
               (isMessagesChatRoute || isCommunityRoute) && 'mobile:px-0',
-              isStudioRoute && 'max-w-none px-0 md:px-0 xl:px-0',
+              (isMessagesRoute || isCommunityRoute) && 'md:max-w-none md:px-0 xl:px-0',
+              (isStudioRoute || isProfileRoute || isDiscoverRoute) && 'max-w-none px-0 md:px-0 xl:px-0',
             )}
           >
             {siteHost ? createPortal(siteHeader, siteHost) : siteHeader}
@@ -720,7 +353,7 @@ export default function AppShell({ title, description, children }: AppShellProps
         {/* Keep the system bar and the space below the settings navigation outside the scrollport. */}
         <div className={cn(
           'flex min-h-0 flex-1 flex-col',
-          isCommunityRoute && 'mobile:pt-[var(--safe-top)]',
+          (isCommunityRoute || isProfileRoute) && 'mobile:pt-[var(--safe-top)]',
           isSettingsRoute && 'pt-[calc(var(--safe-top)+12px)] md:pt-[calc(var(--app-header-visible-height)+12px)]',
         )}>
           <main
@@ -741,13 +374,16 @@ export default function AppShell({ title, description, children }: AppShellProps
                 // 手机端隐藏顶部导航栏的页面：内容顶上去，只留安全区间距（studio 保持原行为）
                 hideMobileHeader && !isStudioRoute && !isSettingsRoute && 'mobile:pt-[calc(var(--safe-top)+12px)]',
                 isSettingsRoute && 'space-y-0 pt-0 md:space-y-0',
-                isCommunityRoute && 'space-y-0 md:space-y-0 mobile:pr-0 mobile:pt-0',
+                isSearchRoute && 'space-y-0 md:space-y-0',
+                (isCommunityRoute || isProfileRoute) && 'space-y-0 md:space-y-0 pr-0 mobile:pt-0 md:pt-[var(--app-header-height)]',
+                isCommunityRoute && 'md:pb-0',
+                isDiscoverRoute && 'space-y-0 md:space-y-0 pr-0 pt-[var(--app-header-height)]',
                 isReaderRoute && 'flex h-full min-h-0 flex-col space-y-4 pb-0 md:pb-0 md:pt-0',
                 // 创作区手机端由自己的底部导航接管，不再为全局底栏留白
                 isStudioRoute && 'flex h-full min-h-0 flex-col space-y-4 md:space-y-4 pb-0 md:pb-0',
                 isStudioRoute && '!space-y-0 !pt-0 pr-0',
-                // 消息页：列式铺满剩余高度，手机端避让底部导航，桌面端留少量底边距；app-messages-main 供键盘打开时收紧底部留白
-                isMessagesRoute && 'app-messages-main flex h-full min-h-0 flex-col space-y-0 pb-[calc(76px+var(--bottom-bar-inset))] md:pb-6',
+                // 消息页：列式铺满剩余高度，手机端避让底部导航，桌面端贴合顶栏；app-messages-main 供键盘打开时收紧底部留白
+                isMessagesRoute && 'app-messages-main flex h-full min-h-0 flex-col space-y-0 md:space-y-0 pb-[calc(76px+var(--bottom-bar-inset))] md:pb-0 md:pt-[var(--app-header-height)] pr-0',
                 // 聊天详情态：输入栏自己承接底部高度，外层不重复留白
                 isMessagesChatRoute && 'mobile:pb-0',
                 // 作品详情页手机端底栏已隐藏，底部留白交给页面自己的贴底操作栏控制
@@ -762,7 +398,7 @@ export default function AppShell({ title, description, children }: AppShellProps
                 <section
                   className={cn(
                     'app-route-heading space-y-2 px-0.5 pt-1 md:space-y-3 md:pt-2',
-                    (isDiscoverRoute || location.pathname === '/rankings') && 'hidden',
+                    (isDiscoverRoute || isSearchRoute || location.pathname === '/rankings' || location.pathname.startsWith('/community/topic/')) && 'hidden',
                     isStudioRoute && 'hidden',
                     isReaderRoute && 'hidden',
                     isNovelDetailRoute && 'hidden',
@@ -873,5 +509,6 @@ export default function AppShell({ title, description, children }: AppShellProps
       <QuickCreateSheet open={quickCreateOpen} onClose={closeQuickCreate} />
 
     </div>
+    </MessageUnreadContext.Provider>
   )
 }

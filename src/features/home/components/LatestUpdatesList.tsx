@@ -1,40 +1,30 @@
 import { Link } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
 
-import { getDisplayTitle } from '@/features/discover/api'
+import { getAuthorName, getDisplayTitle, getSafeTags } from '@/features/discover/api'
 import { formatRelativeTime } from '@/features/home/utils'
 import type { NovelCard } from '../../../../shared/contracts/index.js'
+import './latest-updates.css'
 
-type LatestUpdatesListProps = {
-  novels: NovelCard[]
-  maxItems?: number
-}
-
-/** 最新更新：无容器的紧凑分隔列表，给追更用户快速扫读 */
-export default function LatestUpdatesList({ novels, maxItems = 6 }: LatestUpdatesListProps) {
+export default function LatestUpdatesList({ novels, maxItems = 6 }: { novels: NovelCard[]; maxItems?: number }) {
   const items = novels.slice(0, maxItems)
   if (items.length === 0) return null
 
   return (
-    <section aria-label="最新更新" className="space-y-2">
-      <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)] md:text-xl">最新更新</h2>
-      <ul className="divide-y divide-[var(--border-subtle)]">
-        {items.map((novel) => (
+    <section aria-label="最新更新" className="shelf-updates">
+      <header><h2>最近更新</h2><Link to="/rankings?board=update">更新榜<ChevronRight size={14} /></Link></header>
+      <div aria-hidden="true" className="shelf-updates-head">
+        <span>分类</span><span>作品</span><span>更新进度</span><span>作者</span><span>更新时间</span>
+      </div>
+      <ul>
+        {items.map(novel => (
           <li key={novel.id}>
-            <Link
-              to={`/novel/${novel.id}`}
-              className="group flex items-center justify-between gap-3 py-2.5"
-            >
-              <span className="min-w-0 flex-1">
-                <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)] transition-colors group-hover:text-[var(--color-brand)]">
-                  {getDisplayTitle(novel)}
-                </span>
-                <span className="line-clamp-1 text-xs text-[var(--text-tertiary)]">
-                  更新至 {novel.chapterCount} 章
-                </span>
-              </span>
-              <span className="shrink-0 text-xs tabular-nums text-[var(--text-tertiary)]">
-                {formatRelativeTime(novel.lastPublishedAt ?? novel.updatedAt)}
-              </span>
+            <Link to={`/novel/${novel.id}`}>
+              <span>{getSafeTags(novel.tags)[0] || '其他'}</span>
+              <strong>{getDisplayTitle(novel)}</strong>
+              <span>更新至 {novel.chapterCount} 章</span>
+              <span>{getAuthorName(novel.author)}</span>
+              <span>{formatRelativeTime(novel.lastPublishedAt ?? novel.updatedAt)}</span>
             </Link>
           </li>
         ))}

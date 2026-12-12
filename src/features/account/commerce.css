@@ -55,14 +55,28 @@ html[data-native-edge-to-edge] .commerce.standalone > .commerce-close { top:calc
 .checkout-columns button:disabled { opacity:.65; cursor:not-allowed }
 .checkout-methods button[aria-pressed=true] { border:2px solid #0780ee }
 .checkout-methods button svg { color:#076dda }
-.billing.commerce { background:transparent; width:min(730px,calc(100% - 40px)); margin:50px auto 96px }
+.billing.commerce,.account-web .commerce.embedded,.account-native .commerce.embedded {
+  --ink:var(--text-primary); --muted:var(--text-secondary); --paper:var(--surface-elevated);
+  --panel:var(--surface-default); --line:var(--border-subtle); --chip:var(--surface-muted);
+  background:transparent;
+}
+.billing .bill-plan {
+  flex-wrap:wrap; padding:16px; border:1px solid var(--line);
+  border-radius:var(--radius-lg); background:var(--panel);
+}
 .billing h2 { font-size:18px; font-weight:600; margin:44px 0 12px }
 .bill-pair { align-items:center; overflow-wrap:anywhere }
 .bill-link { display:inline-flex; align-items:center; gap:6px; padding:9px 16px; background:var(--chip); border-radius:24px; white-space:nowrap }
-.bill-row { width:100%; display:grid; grid-template-columns:2fr 1.3fr 1fr 1fr 18px; gap:12px; align-items:center; padding:16px 8px; text-align:left; border-top:1px solid var(--line) }
+.bill-row {
+  display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) 18px;
+  align-items:center; width:100%; min-height:60px; gap:12px; padding:12px 9px;
+  border-top:1px solid var(--line); text-align:left; overflow-wrap:anywhere;
+}
+.bill-row > span { text-align:end; font-variant-numeric:tabular-nums }
+.bill-row > svg { color:var(--muted) }
 .bill-row:hover { background:var(--chip) }
-.bill-row small { background:var(--chip); padding:3px 8px; border-radius:6px; width:max-content }
-.billing dialog { margin:auto; color:var(--ink); background:var(--paper); padding:26px; border-radius:22px; width:min(440px,94vw) }
+.bill-row small { background:var(--chip); padding:3px 8px; border-radius:6px; width:fit-content }
+.billing dialog { --paper:var(--surface-elevated); border-radius:var(--radius-xl) }
 .billing dialog::backdrop { background:#0008 }
 .billing dialog h2 { margin:0 }
 @media (max-width:1260px) and (min-width:721px) {
@@ -81,10 +95,16 @@ html[data-native-edge-to-edge] .commerce.standalone > .commerce-close { top:calc
  .checkout-columns {grid-template-columns:1fr;gap:16px}
  .checkout-inner header {margin-bottom:24px}
  .checkout-summary {padding:22px}
- .bill-row {grid-template-columns:1fr auto 18px;gap:4px 10px}
- .bill-row time {grid-row:2;font-size:13px}
- .bill-row small {grid-row:2;grid-column:2}
- .billing.commerce {margin-top:30px}
+ .bill-row {
+    grid-template-columns:minmax(0,1fr) minmax(0,auto) 18px;
+    grid-template-areas:"product amount arrow" "date status arrow";
+    gap:4px 9px;
+ }
+ .bill-row strong {grid-area:product}
+ .bill-row time {grid-area:date;font-size:13px}
+ .bill-row small {grid-area:status;justify-self:end}
+ .bill-row > span {grid-area:amount}
+ .bill-row > svg {grid-area:arrow}
 }
 
 .commerce li.offer-basis { color:var(--muted);font-size:12px }
@@ -169,7 +189,7 @@ html[data-native-edge-to-edge] .commerce.standalone > .commerce-close { top:calc
 .pending-bill > span:last-child,.order-choice > span:last-child:not(:only-child) { text-align:right }
 .pending-bill small,.order-clock,.order-method { display:flex; gap:6px; align-items:center; font-variant-numeric:tabular-nums }
 .pending-bill small { margin-top:4px; color:var(--blue) }
-.commerce .order-dialog { margin:auto; width:min(440px,94vw); padding:clamp(18px,4vw,26px); border:1px solid var(--line); border-radius:22px; background:var(--paper); color:var(--ink); inset-block:var(--safe-top) var(--bottom-bar-inset); max-height:calc(100dvh - 40px - var(--safe-top) - var(--bottom-bar-inset)); overflow:auto; overscroll-behavior:contain }
+.commerce .order-dialog { width:min(440px,94vw); padding:clamp(18px,4vw,26px); border:1px solid var(--line); border-radius:22px; background:var(--paper); color:var(--ink); overflow:auto }
 .commerce .order-dialog::backdrop { background:#0008 }
 .checkout .order-dialog:has(.order-title h2[tabindex])::backdrop {
   background:rgb(0 0 0 / 38%);
@@ -178,10 +198,7 @@ html[data-native-edge-to-edge] .commerce.standalone > .commerce-close { top:calc
 }
 .order-title h2[tabindex]:focus { outline:none }
 @media (prefers-reduced-motion:no-preference) {
-  @keyframes bill-in { from { opacity:0; transform:translateY(6px) } }
   @keyframes bill-fade { from { opacity:0 } }
-  .commerce .order-dialog[open] { animation:bill-in 180ms ease-out }
-  .commerce .order-dialog[open]::backdrop { animation:bill-fade 160ms ease-out }
   .order-dialog :is(.order-choice,.order-total,.order-qr) { animation:bill-fade 160ms ease-out }
 }
 .order-title { margin-bottom:18px }

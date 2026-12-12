@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef } from 'react'
-import { ChevronLeft, ChevronRight, ChevronDown, Compass, Feather, House, MessageCircle, Settings } from 'lucide-react'
+import { useContext, useEffect, useId, useRef } from 'react'
+import { ChevronLeft, ChevronRight, ChevronDown, Compass, Feather, House, Mail, MessageCircle, Settings } from 'lucide-react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAppNavigationType } from '@/app/navigation-type'
 import { agentMarkUrl } from '@/lib/brand-assets'
+import { MessageUnreadContext } from './message-unread-context'
 
 const desktopDestinations = [
   { to: '/', name: '首页', icon: House },
   { to: '/discover', name: '发现', icon: Compass },
   { to: '/studio', name: '创作区', icon: Feather },
   { to: '/community', name: '社区', icon: MessageCircle },
+  { to: '/messages', name: '消息', icon: Mail },
   { to: '/settings', name: '设置', icon: Settings },
 ]
 
@@ -16,16 +18,22 @@ const desktopDestinations = [
 // this document on browsers without the Navigation API.
 const historyTails = new WeakMap<History, number>()
 
-export function DesktopDestinationLinks({ compact = false, onSelect }: {
+export function DesktopDestinationLinks({ compact = false, messagesOnly = false, onSelect }: {
   compact?: boolean
+  messagesOnly?: boolean
   onSelect?: () => void
 }) {
-  const destinations = compact ? desktopDestinations.filter(item => item.to !== '/settings') : desktopDestinations
+  const unread = useContext(MessageUnreadContext)
+  const destinations = compact
+    ? desktopDestinations.filter(item => item.to !== '/settings' && (item.to === '/messages') === messagesOnly)
+    : desktopDestinations
   return <>{destinations.map(({ to, name, icon: Icon }) =>
     <NavLink key={to} to={to} end={to === '/'} onClick={onSelect}
       className={compact ? 'studio-rail-button' : undefined}
-      aria-label={compact ? name : undefined}>
-      <Icon />{!compact && name}
+      title={compact && !onSelect ? name : undefined} aria-label={compact ? name : undefined}
+      aria-description={unread && to === '/messages' ? `有 ${unread} 条未读消息` : undefined}>
+      <Icon />{compact ? <span className="rail-caption">{name}</span> : name}
+      {compact && to === '/messages' && unread > 0 && <span className="rail-message-dot" aria-hidden="true" />}
     </NavLink>
   )}</>
 }

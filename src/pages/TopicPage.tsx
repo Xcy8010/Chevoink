@@ -5,7 +5,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 
 import { ApiClientError } from '@/app/api-client'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
-import { PostListSkeleton } from '@/components/ui/Skeleton'
+import { PostListSkeleton, TopicSkeleton } from '@/components/ui/Skeleton'
 import { listPosts, resolveTopic } from '@/features/community/api'
 import PostCard from '@/features/community/components/PostCard'
 import { cn } from '@/lib/utils'
@@ -61,7 +61,7 @@ export default function TopicPage() {
   }
 
   if (topicQuery.isLoading) {
-    return <PostListSkeleton />
+    return <TopicSkeleton />
   }
 
   const missing = !topicKey || (topicQuery.error instanceof ApiClientError && topicQuery.error.status === 404)
@@ -116,7 +116,8 @@ export default function TopicPage() {
               key={mode.id}
               type="button"
               onClick={() => setActiveFeedMode(mode.id)}
-              className="press-feedback relative flex-1 px-2 py-3 text-center transition-colors hover:bg-[var(--surface-muted)] sm:flex-none sm:px-6"
+              aria-pressed={active}
+              className="section-tab flex-1 px-2 py-3 text-center sm:flex-none sm:px-6"
             >
               <span
                 className={cn(
@@ -126,9 +127,6 @@ export default function TopicPage() {
               >
                 {mode.label}
               </span>
-              {active ? (
-                <span className="absolute inset-x-0 bottom-0 mx-auto h-1 w-14 rounded-full bg-[var(--color-brand)]" />
-              ) : null}
             </button>
           )
         })}

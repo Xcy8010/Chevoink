@@ -1,4 +1,5 @@
 import { recordRefusalLead } from './governance-observation.js'
+import { COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
 import { assertGovernanceAllowed } from './governance-access.js'
 import { currentGoalExecution, withoutGoalEffects } from './agent/goal-context.js'
 import { assertGoalProviderAdmission, reserveGoalUsageInTransaction, syncGoalLegacyUsage } from './agent/goal-budget.js'
@@ -24,8 +25,10 @@ const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.nu
   novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(),
 }).strict()
 const goalSchema = z.object({ goalId: z.string(), revision: z.number().int(), epoch: z.string().regex(/^\d+$/), userId: z.string(), novelId: z.string(), sessionId: z.string(), runId: z.string() }).strict()
+// Requests admitted before the design update used this exact vision instruction.
+const LEGACY_REFERENCE_DESCRIPTION = '请简短描述这张封面参考图的构图、色彩、光线和美术风格，供新作品封面参考。只描述画面，图中文字无需抄录。'
 const snapshotSchema = z.object({ version: z.literal(1), request: inputSchema, routes: z.array(coverRouteSchema).min(1).max(8),
-  goal: goalSchema.optional(), contentPolicy: z.literal(true).optional(),
+  goal: goalSchema.optional(), contentPolicy: z.literal(true).optional(), designBrief: z.string().optional(), referenceInstruction: z.string().optional(),
   attempts: z.array(z.string().uuid()).min(1).max(8), assetIds: z.array(z.string().uuid()).min(1).max(4), price: imagePriceSchema.optional(), amountMilli: z.number().int().min(0).max(2147483647),
 }).strict().refine(value => value.routes.length === value.attempts.length && value.assetIds.length === value.request.count && value.amountMilli === (value.price?.amountMilli ?? 6000))
 const reconciliation = () => new DataAccessError(409, 'IMAGE_RECONCILIATION_REQUIRED', '原图片请求需要核对，未重新生成。')
@@ -40,7 +43,7 @@ function publicRoute(route: z.infer<typeof coverRouteSchema>) {
   return route
 }
 /** Used dispatch permits recover sealed responses; they never grant another HTTP. */
-export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http'): Promise<GenerateCoverImageResponse['data']> {
+export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http', bookTitle?: string): Promise<GenerateCoverImageResponse['data']> {
   return withoutGoalEffects(async () => {
   const goal = currentGoalExecution()
   if (goal && (goal.userId !== userId || goal.novelId !== input.novelId)) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '图片请求与目标归属不一致。')
@@ -62,7 +65,9 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     const runtime = await resolveCoverImageRuntime(undefined, userId)
     const routes = [runtime, ...(runtime.fallbackRuntimes ?? [])].map(value => publicRoute(value.route))
     const contentPolicy = await contentPolicyEnabledForUser(userId, tx)
-    const snapshot = snapshotSchema.parse({ version: 1, request, routes, ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),
+    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: coverImageBrief(Boolean(request.referenceImageUrl), bookTitle),
+      ...(request.referenceImageUrl ? { referenceInstruction: COVER_REFERENCE_DESCRIPTION } : {}),
+      ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),
       ...(runtime.price ? { price: runtime.price } : {}), ...(contentPolicy ? { contentPolicy: true } : {}), amountMilli: runtime.price?.amountMilli ?? 6000 })
     return tx.imageOperation.create({ data: { userId, operationId, requestHash, inputSnapshot: runtimeJson({ work: snapshot, hash: runtimeJson(snapshot).hash }).value } })
   }).catch(async error => {
@@ -130,7 +135,11 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       // Only the permit holder can call the vision or image provider.
       let imageDispatched = false
       try {
-        const providerRequest = request.referenceImageUrl ? await prepareCoverProviderRequest(runtime, request, userId, signal, reference) : request
+        // Older operations predate the design brief and must retain their original prompt.
+        const imageRequest = work.designBrief ? { ...request, prompt: coverImagePrompt(request, work.designBrief) } : request
+        const providerRequest = request.referenceImageUrl
+          ? await prepareCoverProviderRequest(runtime, imageRequest, userId, signal, reference, work.referenceInstruction ?? LEGACY_REFERENCE_DESCRIPTION)
+          : imageRequest
         signal?.throwIfAborted()
         imageDispatched = true
         const response = await requestCoverImages(runtime, providerRequest, signal)

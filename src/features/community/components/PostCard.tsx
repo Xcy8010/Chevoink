@@ -1,5 +1,5 @@
 import { PlanName } from '@/components/PlanName'
-import { Heart, Link2, MessageSquareMore, MoreHorizontal, Star, Trash2, UserRoundPlus } from 'lucide-react'
+import { Heart, Link2, MessageSquareMore, MoreHorizontal, Share, Star, Trash2, UserRoundPlus } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { memo, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -42,6 +42,7 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
   const [liked, setLiked] = useState(Boolean(post.likedByViewer))
   const [favorited, setFavorited] = useState(Boolean(post.bookmarkedByViewer))
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+  const [openBelow, setOpenBelow] = useState(false)
   const [shareMenuOpen, setShareMenuOpen] = useState(false)
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
@@ -154,7 +155,8 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
   const moreActions = (
     <div
       ref={shareMenuRef}
-      className={cn('relative shrink-0', timeline && 'mobile:h-6 mobile:w-10')}
+      data-below={openBelow}
+      className={cn('relative shrink-0', timeline && 'community-row-more')}
     >
       <button
         type="button"
@@ -162,12 +164,10 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
         aria-expanded={shareMenuOpen}
         onClick={(event) => {
           event.stopPropagation()
+          if (timeline) setOpenBelow(event.currentTarget.getBoundingClientRect().bottom + 240 < window.innerHeight)
           setShareMenuOpen((value) => !value)
         }}
-        className={cn(
-          actionButtonClass(false),
-          timeline && 'mobile:absolute mobile:right-0 mobile:top-1/2 mobile:h-11 mobile:w-11 mobile:-translate-y-1/2 mobile:justify-end mobile:px-1.5',
-        )}
+        className={actionButtonClass(false)}
       >
         <MoreHorizontal className="h-4 w-4" />
       </button>
@@ -226,50 +226,50 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
     </div>
   )
 
-  const timelineBodyClass = timeline && 'mobile:col-start-2 md:px-5'
+  const timelineBodyClass = timeline && 'col-start-2'
 
   return (
     <article
       onClick={flat ? undefined : openDetail}
       data-community-post={timeline ? post.id : undefined}
       className={cn(
-        timeline && 'cursor-pointer motion-reduce:[&_.skeleton-shimmer]:animate-none mobile:grid mobile:grid-cols-[40px_minmax(0,1fr)] mobile:gap-x-3 mobile:px-3 mobile:py-3 mobile:[&_.skeleton-shimmer]:animate-none md:rounded-[var(--radius-lg)] md:border md:border-[var(--border-subtle)] md:bg-[var(--surface-default)] md:pb-3 md:pt-4',
+        timeline && 'community-post-row grid cursor-pointer grid-cols-[40px_minmax(0,1fr)] gap-x-3 px-3 py-3 motion-reduce:[&_.skeleton-shimmer]:animate-none mobile:[&_.skeleton-shimmer]:animate-none md:grid-cols-[44px_minmax(0,1fr)] md:px-5 md:transition-colors motion-reduce:transition-none',
         !flat && !timeline && 'hover-lift cursor-pointer rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-4 shadow-[var(--shadow-card)] sm:p-5',
       )}
     >
       {/* 人格化头部 */}
-      <div className={timeline ? 'mobile:contents md:flex md:items-center md:gap-3 md:px-5' : 'flex items-center gap-3'}>
+      <div className={timeline ? 'contents' : 'flex items-center gap-3'}>
         <Link
           to={`/author/${post.author.id}`}
           aria-label={`查看 ${post.author.nickname} 的主页`}
           onClick={(event) => event.stopPropagation()}
-          className={timeline ? 'shrink-0 mobile:row-span-2 mobile:self-start' : undefined}
+          className={timeline ? 'row-span-2 shrink-0 self-start' : undefined}
         >
           <Avatar
             name={post.author.nickname}
             src={post.author.avatarUrl}
             size="md"
-            className={timeline ? 'mobile:h-10 mobile:w-10' : undefined}
+            className={timeline ? 'community-row-avatar' : undefined}
           />
         </Link>
-        <div className={timeline ? 'flex min-w-0 flex-1 items-center gap-1.5 mobile:col-start-2 mobile:min-h-6 md:gap-3' : 'contents'}>
-          <div className={cn('min-w-0 flex-1', timeline && 'flex items-baseline gap-1.5 md:gap-2')}>
+        <div className={timeline ? 'community-row-byline col-start-2 flex min-h-6 min-w-0 flex-1 items-center gap-1.5 md:gap-3' : 'contents'}>
+          <div className={cn('min-w-0 flex-1', timeline && 'flex flex-initial items-baseline gap-1.5 md:gap-2')}>
             {/* 昵称链接收窄到内容宽，右侧空白仍可进入帖子详情。 */}
             <Link
               to={`/author/${post.author.id}`}
               onClick={(event) => event.stopPropagation()}
-              className="inline-block max-w-full truncate align-top text-sm font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--color-brand)]"
+              className={cn('inline-block max-w-full truncate align-top text-sm font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--color-brand)]', timeline && 'mobile:text-[16px] mobile:font-semibold')}
             >
               <PlanName name={post.author.nickname} plan={post.author?.publicPlan} />
             </Link>
-            <time dateTime={post.createdAt} className={cn('text-xs text-[var(--text-tertiary)]', timeline ? 'shrink-0' : 'mt-0.5 block')}>
+            <time dateTime={post.createdAt} className={cn('text-xs text-[var(--text-tertiary)]', timeline ? 'shrink-0 mobile:text-[13px]' : 'mt-0.5 block')}>
               {formatRelativeTime(post.createdAt)}
             </time>
           </div>
           {post.topic ? (
             <span className={cn(
               'shrink-0 text-[11px] font-medium text-[var(--color-brand)]',
-              timeline ? 'max-w-[25%] truncate' : 'rounded-[var(--radius-pill)] bg-[var(--color-brand-soft)] px-2.5 py-1',
+              timeline ? 'community-row-topic max-w-[34%] truncate text-[var(--text-tertiary)] mobile:text-[13px] md:before:content-["·_"]' : 'rounded-[var(--radius-pill)] bg-[var(--color-brand-soft)] px-2.5 py-1',
             )}>
               {post.topic.name}
             </span>
@@ -279,12 +279,12 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
       </div>
 
       {/* 正文：默认 5 行截断 */}
-      <div className={cn(timeline ? 'min-w-0 mobile:mt-0.5 md:mt-2.5' : 'mt-3', timelineBodyClass)}>
+      <div className={cn(timeline ? 'mt-1.5 min-w-0 md:mt-0.5' : 'mt-3', timelineBodyClass)}>
         <p
           className={cn(
             'whitespace-pre-wrap text-[var(--text-primary)]',
             flat ? 'text-[15px] leading-8' : 'text-sm leading-7',
-            timeline && 'break-words',
+            timeline && 'break-words text-[16px] leading-[1.65] md:text-[15px]',
             shouldTruncate ? 'line-clamp-5' : '',
           )}
         >
@@ -329,7 +329,7 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
           className={cn(
             'mt-3 block cursor-zoom-in overflow-hidden',
             timeline
-              ? 'relative aspect-[16/10] w-full bg-[var(--surface-muted)] [content-visibility:auto] mobile:col-start-2 mobile:rounded-[var(--radius-md)] mobile:border mobile:border-[var(--border-subtle)]'
+              ? 'relative aspect-[16/10] w-full bg-[var(--surface-muted)] [content-visibility:auto] col-start-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)]'
               : 'w-fit max-w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)]',
           )}
         >
@@ -349,7 +349,7 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
             'mt-3 grid',
             imageUrls.length === 2 || imageUrls.length === 4 ? 'grid-cols-2' : 'grid-cols-3',
             timeline
-              ? 'gap-0.5 mobile:col-start-2 mobile:overflow-hidden mobile:rounded-[var(--radius-md)] mobile:border mobile:border-[var(--border-subtle)]'
+              ? 'col-start-2 gap-0.5 overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]'
               : cn('gap-1.5', imageUrls.length === 2 || imageUrls.length === 4 ? 'max-w-[300px]' : 'max-w-[440px]'),
           )}
         >
@@ -393,8 +393,8 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
       ) : null}
 
       {/* 互动栏 */}
-      <div className={cn('flex items-center justify-between', timeline ? 'mt-2' : 'mt-3 border-t border-[var(--border-subtle)] pt-2', timelineBodyClass)}>
-        <div className={cn('flex items-center gap-1', timeline && 'mobile:-ml-2.5')}>
+      <div className={cn('flex items-center justify-between', timeline ? 'community-row-footer mt-2' : 'mt-3 border-t border-[var(--border-subtle)] pt-2', timelineBodyClass)}>
+        <div className={cn('flex items-center gap-1', timeline && 'community-row-actions md:-ml-2.5')}>
           <button
             type="button"
             aria-label="点赞"
@@ -403,8 +403,8 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
           >
             <Heart
               className={cn(
-                'h-4 w-4 transition-transform [transition-duration:var(--duration-fast)]',
-                liked ? 'scale-125 fill-[var(--color-brand)]' : '',
+                'h-4 w-4 transition-transform [transition-duration:var(--duration-fast)] motion-reduce:transition-none',
+                liked ? 'fill-[var(--color-brand)] motion-safe:mobile:scale-110' : '',
               )}
             />
             {formatCompactCount(likeCount)}
@@ -429,12 +429,25 @@ const PostCard = memo(function PostCard({ post, compact = false, flat = false, t
           >
             <Star
               className={cn(
-                'h-4 w-4 transition-transform [transition-duration:var(--duration-fast)]',
-                favorited ? 'scale-125 fill-[var(--color-brand)]' : '',
+                'h-4 w-4 transition-transform [transition-duration:var(--duration-fast)] motion-reduce:transition-none',
+                favorited ? 'fill-[var(--color-brand)] motion-safe:mobile:scale-110' : '',
               )}
             />
             {formatCompactCount(favoriteCount)}
           </button>
+          {timeline && (
+            <button
+              type="button"
+              aria-label="分享帖子"
+              className={cn(actionButtonClass(false), 'md:hidden')}
+              onClick={event => {
+                event.stopPropagation()
+                setShareSheetOpen(true)
+              }}
+            >
+              <Share className="h-4 w-4" />
+            </button>
+          )}
         </div>
         {moreActions}
       </div>

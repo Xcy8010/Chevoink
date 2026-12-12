@@ -18,23 +18,29 @@ function jumpTo(target: HTMLElement | null | undefined) {
   })
 }
 
-export const settingsSearchFieldClass = 'flex h-12 items-center gap-2.5 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-solid)] px-3.5'
+export const settingsSearchFieldClass = 'flex h-12 items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3.5'
 
-export function SettingsFrame({ heading, searchBox, children, contentRef, loading }: {
+export function SettingsFrame({ heading, searchBox, sectionNav, children, contentRef, loading }: {
   heading: ReactNode
   searchBox: ReactNode
+  sectionNav?: ReactNode
   children: ReactNode
   contentRef?: Ref<HTMLDivElement>
   loading?: boolean
 }) {
   return (
-    <div className="mx-auto w-full max-w-[50rem] pb-5"
+    <div className="mx-auto w-full max-w-[67rem] pb-8"
       data-route-loading={loading || undefined} role={loading ? 'status' : undefined} aria-busy={loading} aria-label={loading ? '设置加载中' : undefined}>
-      <header aria-hidden={loading} className="sticky top-0 z-20 mb-5 flex items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] pb-4 pt-1 md:mb-6 md:gap-4 md:pb-5">
+      <header aria-hidden={loading} className="sticky top-0 z-20 mb-4 flex min-h-14 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] lg:mb-6">
         {heading}
       </header>
-      <div aria-hidden={loading} className="mb-6">{searchBox}</div>
-      <div aria-hidden={loading} ref={contentRef} className="flex min-w-0 flex-col gap-7">{children}</div>
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,13rem)_minmax(0,1fr)] lg:gap-8">
+        <div aria-hidden={loading} className="min-w-0 lg:sticky lg:top-20 lg:self-start">
+          {searchBox}
+          {sectionNav}
+        </div>
+        <div aria-hidden={loading} ref={contentRef} className="flex min-w-0 flex-col gap-6 lg:gap-8">{children}</div>
+      </div>
     </div>
   )
 }
@@ -92,8 +98,18 @@ export default function SettingsLayout({ backButton, sections, children }: {
   return (
     <SettingsFrame contentRef={contentRef} heading={<>
       {backButton}
-      <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] md:text-3xl">设置</h1>
-    </>} searchBox={
+      <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] md:text-2xl">设置</h1>
+    </>} sectionNav={
+      <nav aria-label="设置分组" className="mt-4 hidden lg:block">
+        {sections.map(({ id, label }) => (
+          <button key={id} type="button"
+            className="flex min-h-11 w-full items-center rounded-[var(--radius-md)] px-3 text-left text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+            onClick={() => jumpTo(document.getElementById(id)?.querySelector('h2'))}>
+            {label}
+          </button>
+        ))}
+      </nav>
+    } searchBox={
       <form role="search" aria-label="搜索设置"
         onSubmit={event => {
           event.preventDefault()
@@ -105,17 +121,17 @@ export default function SettingsLayout({ backButton, sections, children }: {
             clearSearch()
           }
         }}>
-        <div className={settingsSearchFieldClass + ' focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--focus-ring)]'}>
+        <div className={settingsSearchFieldClass + ' has-[:focus-visible]:border-[var(--focus-ring)]'}>
           <Search aria-hidden="true" className="size-[18px] shrink-0 text-[var(--text-secondary)]" />
           <input ref={inputRef} type="search" aria-label="搜索设置" aria-controls={search ? resultsId : undefined}
             placeholder="搜索设置" value={query} onChange={event => setQuery(event.target.value)}
             className="min-w-0 flex-1 appearance-none bg-transparent text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] [&::-webkit-search-cancel-button]:hidden" />
           {query && <button type="button" aria-label="清除搜索" onClick={clearSearch}
-            className="-mr-1 flex size-9 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]">
+            className="-mr-1 flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--surface-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]">
             <X aria-hidden="true" className="size-4" />
           </button>}
         </div>
-        {search && <div id={resultsId} className="mt-2 max-h-72 overflow-auto rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-solid)]">
+        {search && <div id={resultsId} className="mt-2 max-h-72 overflow-auto rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)]">
           {results.length ? (
             <ul className="divide-y divide-[var(--border-subtle)]">
               {results.map(({ key, label, group, target }) => (

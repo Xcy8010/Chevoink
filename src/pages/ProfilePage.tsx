@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { BookOpen, Bookmark, FileText, PenLine } from 'lucide-react'
-import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { ApiClientError, requestJson } from '@/app/api-client'
@@ -8,6 +8,7 @@ import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import { PostListSkeleton } from '@/components/ui/Skeleton'
 import Button from '@/components/ui/Button'
 import ImageCropperDialog from '@/components/ui/ImageCropperDialog'
+import Modal from '@/components/ui/Modal'
 import TextInput from '@/components/ui/TextInput'
 import { useToast } from '@/components/ui/toast-context'
 import { getMe, listFavoriteNovels, listPosts } from '@/features/community/api'
@@ -96,6 +97,7 @@ export default function ProfilePage() {
   const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const coverInputRef = useRef<HTMLInputElement | null>(null)
   const panelsSectionRef = useRef<HTMLElement | null>(null)
+  const editTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const meQuery = useQuery({
     queryKey: ['community', 'me'],
@@ -103,7 +105,6 @@ export default function ProfilePage() {
   })
   const mePayload = meQuery.data?.user?.id === sessionUserId ? meQuery.data : undefined
   const currentUser = mePayload?.user ?? null
-
   const postsQuery = useQuery({
     queryKey: ['community', 'posts', 'profile', currentUser?.id],
     queryFn: () => listPosts(40),
@@ -274,11 +275,12 @@ export default function ProfilePage() {
     navigate('/me/likes')
   }
 
-  function openEditDialog() {
+  function openEditDialog(event: MouseEvent<HTMLButtonElement>) {
     if (!currentUser) {
       return
     }
 
+    editTriggerRef.current = event.currentTarget
     setNicknameDraft(currentUser.nickname)
     setBioDraft(currentUser.bio ?? '')
     setProfileError('')
@@ -457,7 +459,7 @@ export default function ProfilePage() {
 
   return (
     <>
-      <div className="mobile-empty-column space-y-5 md:space-y-6">
+      <div className="profile-page mobile-empty-column space-y-5 md:space-y-6">
         {meQuery.isRefetchError ? <AppStateRefreshNotice retry={meQuery.refetch} busy={meQuery.isFetching} /> : null}
         <ProfileHeader
           user={currentUser}
@@ -478,18 +480,17 @@ export default function ProfilePage() {
           onChange={handleCoverChange}
         />
 
-        {/* 数据总览：去卡片化，一条细线分隔的平铺横条，小屏四项一行摆下不溢出 */}
-        <section className="grid grid-cols-4 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] py-3">
+        <section aria-label="阅读与创作统计" className="profile-summary">
           {statsCards.map((card) => (
             <div key={card.label} className="min-w-0 px-2 text-center sm:px-4 sm:text-left">
-              <p className="truncate text-lg font-semibold tabular-nums text-[var(--text-primary)] sm:text-2xl">
+              <p className="break-words text-lg font-semibold tabular-nums text-[var(--text-primary)] sm:text-2xl">
                 {card.value}
                 <span className="ml-0.5 text-[10px] font-normal text-[var(--text-tertiary)] sm:ml-1 sm:text-xs">
                   {card.unit}
                 </span>
               </p>
               <p className="mt-0.5 flex items-center justify-center gap-1 text-[11px] text-[var(--text-tertiary)] sm:justify-start sm:text-xs">
-                <card.icon className="hidden h-3.5 w-3.5 text-[var(--color-brand)] sm:block" />
+                <card.icon className="hidden h-3.5 w-3.5 text-[var(--text-secondary)] sm:block" />
                 {card.label}
               </p>
             </div>
@@ -497,8 +498,7 @@ export default function ProfilePage() {
         </section>
 
         <section ref={panelsSectionRef} className="mobile-empty-column scroll-mt-20">
-          {/* 分页入口：与作者页一致的 X 风格文字 + 活动下划线，无胶囊容器（方案 18 §4） */}
-          <div className="flex border-b border-[var(--border-subtle)]">
+          <div role="group" aria-label="个人中心内容" className="profile-tabs">
             {panels.map((panel) => {
               const count =
                 panel.id === 'shelf' ? mergedShelf.length : panel.id === 'creation' ? visibleAuthoredNovels.length : null
@@ -509,7 +509,8 @@ export default function ProfilePage() {
                   key={panel.id}
                   type="button"
                   onClick={() => setActivePanel(panel.id)}
-                  className="press-feedback relative flex-1 whitespace-nowrap px-1 py-3 text-center transition-colors hover:bg-[var(--surface-muted)] sm:flex-none sm:px-6"
+                  aria-pressed={active}
+                  className="section-tab profile-tab"
                 >
                   <span
                     className={[
@@ -520,9 +521,6 @@ export default function ProfilePage() {
                     {panel.label}
                     {count !== null ? <span className="text-xs font-normal opacity-75">{count}</span> : null}
                   </span>
-                  {active ? (
-                    <span className="absolute inset-x-0 bottom-0 mx-auto h-1 w-12 rounded-full bg-[var(--color-brand)] sm:w-14" />
-                  ) : null}
                 </button>
               )
             })}
@@ -552,9 +550,8 @@ export default function ProfilePage() {
           ) : null}
 
           {activePanel === 'favorites' ? (
-            <div className="mobile-empty-column mt-5">
-              {/* X 风格文字子栏：作品 / 帖子，不加胶囊容器 */}
-              <div className="flex items-center gap-5 border-b border-[var(--border-subtle)] pb-2">
+            <div className="mobile-empty-column mt-2">
+              <div role="group" aria-label="收藏内容" className="profile-tabs profile-tabs-secondary">
                 {([
                   { id: 'novels', label: '作品' },
                   { id: 'posts', label: '帖子' },
@@ -563,23 +560,16 @@ export default function ProfilePage() {
                     key={tab.id}
                     type="button"
                     onClick={() => setFavoritesTab(tab.id)}
-                    className={[
-                      'press-feedback relative pb-1 text-sm transition-colors',
-                      favoritesTab === tab.id
-                        ? 'font-bold text-[var(--text-primary)]'
-                        : 'font-medium text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]',
-                    ].join(' ')}
+                    aria-pressed={favoritesTab === tab.id}
+                    className="section-tab profile-tab"
                   >
                     {tab.label}
-                    {favoritesTab === tab.id ? (
-                      <span className="absolute inset-x-0 -bottom-2 mx-auto h-1 w-8 rounded-full bg-[var(--color-brand)]" />
-                    ) : null}
                   </button>
                 ))}
               </div>
 
               {favoritesTab === 'novels' ? (
-                <div className="mobile-empty-column mt-4">
+                <div className="mobile-empty-column mt-2">
                   {favoriteNovelsQuery.isRefetchError && !favoritesAccessDenied
                     ? <AppStateRefreshNotice retry={favoriteNovelsQuery.refetch} busy={favoriteNovelsQuery.isFetching} />
                     : null}
@@ -630,133 +620,127 @@ export default function ProfilePage() {
         </section>
       </div>
 
-      {editDialogVisible ? (
-        <div className="fixed inset-x-0 top-0 bottom-[var(--keyboard-inset,0px)] z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
-          <div className="max-h-full w-full max-w-[560px] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-6 shadow-[var(--shadow-modal)]">
-            <div className="space-y-2">
-              <h3 className="text-xl font-semibold text-[var(--text-primary)]">编辑资料</h3>
-              <p className="text-sm leading-7 text-[var(--text-secondary)]">
-                在这里修改头像、昵称和简介。封面可以在个人主页直接点击设置。
-              </p>
-            </div>
+      <Modal open={editDialogVisible} returnFocus={editTriggerRef} initialFocus="#profile-edit-title"
+        className="profile-edit-dialog" aria-labelledby="profile-edit-title"
+        onCancel={event => {
+          event.preventDefault()
+          if (!profileSubmitting) closeEditDialog()
+        }}>
+          <h2 id="profile-edit-title" tabIndex={-1} className="text-lg font-semibold">编辑资料</h2>
 
-            <form className="mt-5 space-y-4" onSubmit={handleUpdateProfile}>
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden"
-                onChange={handleAvatarChange}
-              />
+          <form className="mt-5 space-y-4" onSubmit={handleUpdateProfile}>
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={handleAvatarChange}
+            />
 
-              <div className="rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-4">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-center gap-4">
-                    <Avatar
-                      name={currentUser.nickname}
-                      src={currentUser.avatarUrl}
-                      size="lg"
-                      className="h-20 w-20"
-                    />
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-[var(--text-primary)]">头像</p>
-                      <p className="text-xs leading-6 text-[var(--text-tertiary)]">
-                        支持 PNG、JPG、WebP，大小不超过 {PROFILE_IMAGE_MAX_MB}MB。
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => avatarInputRef.current?.click()}
-                      disabled={avatarSubmitting}
-                    >
-                      {avatarSubmitting ? '上传中…' : '修改头像'}
-                    </Button>
-                    {currentUser.avatarUrl ? (
-                      <Button type="button" variant="ghost" onClick={handleResetAvatar} disabled={avatarSubmitting}>
-                        恢复默认
-                      </Button>
-                    ) : null}
+            <div className="rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-4">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-4">
+                  <Avatar
+                    name={currentUser.nickname}
+                    src={currentUser.avatarUrl}
+                    size="lg"
+                    className="h-20 w-20"
+                  />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-[var(--text-primary)]">头像</p>
+                    <p className="text-xs leading-6 text-[var(--text-tertiary)]">
+                      支持 PNG、JPG、WebP，大小不超过 {PROFILE_IMAGE_MAX_MB}MB。
+                    </p>
                   </div>
                 </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={avatarSubmitting}
+                  >
+                    {avatarSubmitting ? '上传中…' : '修改头像'}
+                  </Button>
+                  {currentUser.avatarUrl ? (
+                    <Button type="button" variant="ghost" onClick={handleResetAvatar} disabled={avatarSubmitting}>
+                      恢复默认
+                    </Button>
+                  ) : null}
+                </div>
               </div>
+            </div>
 
-              {avatarError ? (
-                <p className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--text-secondary)]">
-                  {avatarError}
-                </p>
-              ) : null}
+            {avatarError ? (
+              <p className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--text-secondary)]">
+                {avatarError}
+              </p>
+            ) : null}
 
-              {profileError ? (
-                <p className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--text-secondary)]">
-                  {profileError}
-                </p>
-              ) : null}
+            {profileError ? (
+              <p className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--text-secondary)]">
+                {profileError}
+              </p>
+            ) : null}
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-[var(--text-primary)]" htmlFor="profile-edit-nickname">
-                  昵称
-                </label>
-                <TextInput
-                  id="profile-edit-nickname"
-                  value={nicknameDraft}
-                  onChange={(event) => setNicknameDraft(event.target.value)}
-                  placeholder="请输入昵称"
-                  autoComplete="nickname"
-                  required
-                />
-              </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-[var(--text-primary)]" htmlFor="profile-edit-nickname">
+                昵称
+              </label>
+              <TextInput
+                id="profile-edit-nickname"
+                value={nicknameDraft}
+                onChange={(event) => setNicknameDraft(event.target.value)}
+                placeholder="请输入昵称"
+                autoComplete="nickname"
+                required
+              />
+            </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-[var(--text-primary)]" htmlFor="profile-edit-bio">
-                  个人简介
-                </label>
-                <textarea
-                  id="profile-edit-bio"
-                  value={bioDraft}
-                  onChange={(event) => setBioDraft(event.target.value)}
-                  placeholder="简单介绍一下你自己"
-                  rows={4}
-                  className="w-full resize-none rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 py-3 text-sm leading-7 text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--color-brand)]"
-                />
-              </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-[var(--text-primary)]" htmlFor="profile-edit-bio">
+                个人简介
+              </label>
+              <textarea
+                id="profile-edit-bio"
+                value={bioDraft}
+                onChange={(event) => setBioDraft(event.target.value)}
+                placeholder="简单介绍一下你自己"
+                rows={4}
+                className="w-full resize-none rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-4 py-3 text-sm leading-7 text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--color-brand)]"
+              />
+            </div>
 
-              <div className="flex flex-wrap gap-3 pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    closeEditDialog()
-                    coverInputRef.current?.click()
-                  }}
-                >
-                  设置封面
-                </Button>
-                <Button type="button" variant="secondary" onClick={closeEditDialog} disabled={profileSubmitting}>
-                  取消
-                </Button>
-                <Button type="submit" variant="primary" disabled={profileSubmitting || avatarSubmitting}>
-                  {profileSubmitting ? '保存中…' : '保存资料'}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            <div className="profile-edit-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  closeEditDialog()
+                  coverInputRef.current?.click()
+                }}
+              >
+                设置封面
+              </Button>
+              <Button type="button" variant="secondary" onClick={closeEditDialog} disabled={profileSubmitting}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" disabled={profileSubmitting || avatarSubmitting}>
+                {profileSubmitting ? '保存中…' : '保存资料'}
+              </Button>
+            </div>
+          </form>
+      </Modal>
 
-      {coverDraft !== null && (
-        <ImageCropperDialog
-          open
-          imageDataUrl={coverDraft}
-          aspect={3}
-          submitting={coverSubmitting}
-          onCancel={() => setCoverDraft(null)}
-          onConfirm={(croppedDataUrl) => void handleCoverCropConfirm(croppedDataUrl)}
-        />
-      )}
+      <ImageCropperDialog
+        open={Boolean(coverDraft)}
+        imageDataUrl={coverDraft}
+        aspect={3}
+        submitting={coverSubmitting}
+        onCancel={() => setCoverDraft(null)}
+        onConfirm={(croppedDataUrl) => void handleCoverCropConfirm(croppedDataUrl)}
+      />
     </>
   )
 }

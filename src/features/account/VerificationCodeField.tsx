@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils'
 import { authError, type CaptchaAnswer, type CodeReceipt } from './auth-api'
 import { AccountDialogVisibility } from './account-dialog-visibility'
 import './account-dialog-viewport.css'
+import '@/components/ui/modal.css'
+import { studioInert, useStudioPresence } from '@/features/studio/components/use-studio-presence'
 
 type Captcha = { captchaId: string; imageBase64: string }
 
@@ -20,9 +22,10 @@ function usesTouchKeyboard() {
   return isMobileClientPlatform() || isNativeApp() || Boolean(window.matchMedia?.('(pointer: coarse)').matches)
 }
 
-export function AccountDialog({ title, description, step, mascotPose, children, onClose, wide, onBack }: {
+export function AccountDialog({ title, description, step, mascotPose, children, onClose, wide, onBack, open = true }: {
   title: string
   wide?: boolean
+  open?: boolean
   onBack?: () => void
   description?: string
   step?: 1 | 2 | 3
@@ -32,6 +35,8 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const visible = useContext(AccountDialogVisibility)
+  const { rendered, phase } = useStudioPresence(visible && open ? true : null)
+  const present = visible && rendered === true
   const { registerDialog } = useToast()
   const transition = useRef({ step, backward: false })
   const titleId = useId()
@@ -44,7 +49,7 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
   }, [step, backward])
   useLayoutEffect(() => {
     const dialog = dialogRef.current
-    if (!visible || !dialog) return
+    if (!present || !dialog) return
     const previousFocus = document.activeElement
     // showModal itself runs the browser's autofocus algorithm before effects.
     if (usesTouchKeyboard()) dialog.querySelector('h2')?.setAttribute('autofocus', '')
@@ -55,24 +60,27 @@ export function AccountDialog({ title, description, step, mascotPose, children, 
       dialog.close()
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true })
     }
-  }, [registerDialog, visible])
+  }, [registerDialog, present])
   useEffect(() => {
-    if (!visible) return
+    if (!visible || !open) return
     const dialog = dialogRef.current
     const field = step || usesTouchKeyboard() ? undefined : dialog?.querySelector<HTMLElement>('input:not([type="file"], [type="checkbox"])')
     const focusTarget = field ?? dialog?.querySelector('h2')
     focusTarget?.focus({ preventScroll: true })
-  }, [step, visible])
+  }, [step, visible, open])
 
   return createPortal(
     <dialog
       ref={dialogRef}
-      hidden={!visible}
+      hidden={!present}
+      {...studioInert(phase === 'closing')}
+      data-studio-surface="dialog"
+      data-phase={phase}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose?.() }}
       className={cn(
-        'account-dialog fixed m-auto w-[calc(100%-2rem)] overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25',
+        'centered-modal account-dialog w-[calc(100%-2rem)] overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25',
         step ? 'max-w-[480px] md:max-w-[50rem]' : wide ? 'max-w-[580px]' : 'max-w-[440px]',
       )}
     >

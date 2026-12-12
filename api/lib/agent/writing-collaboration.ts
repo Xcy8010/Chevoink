@@ -98,13 +98,22 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
     if (!await db.agentExecutionState.findUnique({ where: { taskRootId: run.taskRootId }, select: { taskRootId: true } })) return ''
     const state = await (await import('./runtime-state.js')).readExecutionStateInTransaction(db, run.taskRootId)
     const evidence = await (await import('./runtime-evidence.js')).collectDurableToolEvidence(db, run.taskRootId, state.frame.revision)
-    for (const effect of evidence.effects) {
-      if (effect.outcome !== 'succeeded') continue
-      const [receipt, operation] = await Promise.all([
-        db.agentEffectReceipt.findUniqueOrThrow({ where: { operationId: effect.operationId } }),
-        db.agentOperation.findUniqueOrThrow({ where: { id: effect.operationId }, select: { inputSnapshot: true } }),
-      ])
-      observe(effect.action, object(receipt.result).toolResult, object(object(operation.inputSnapshot).input).args)
+    // The evidence list was verified in this transaction. Read its details by
+    // page in the same snapshot, retaining original effect order for "last read".
+    const successful = evidence.effects.filter(effect => effect.outcome === 'succeeded')
+    for (let offset = 0; offset < successful.length; offset += 64) {
+      const page = successful.slice(offset, offset + 64)
+      const rows = await db.agentOperation.findMany({
+        where: { taskRootId: run.taskRootId, id: { in: page.map(effect => effect.operationId) } },
+        select: { id: true, inputSnapshot: true, effectReceipt: { select: { result: true, resultHash: true } } },
+      })
+      const byId = new Map(rows.map(row => [row.id, row]))
+      for (const effect of page) {
+        const operation = byId.get(effect.operationId)
+        if (!operation?.effectReceipt || operation.effectReceipt.resultHash !== effect.resultHash)
+          throw new DataAccessError(409, 'RUNTIME_RECEIPT_INVALID', '章节操作与执行记录不一致。')
+        observe(effect.action, object(operation.effectReceipt.result).toolResult, object(object(operation.inputSnapshot).input).args)
+      }
     }
   } else {
     const messages = await db.agentMessage.findMany({ where: { runId: { in: runIds }, role: 'assistant',

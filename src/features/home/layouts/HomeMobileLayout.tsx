@@ -19,19 +19,19 @@ export default function HomeMobileLayout({
   onSelectCategory: (category: string) => void
 }) {
   return (
-    <div className="animate-fade-in-up space-y-7">
+    <div className="animate-fade-in-up space-y-6">
       <div className="space-y-3">
-        <BannerCarousel novels={data.bannerNovels} heightClassName="h-[180px]" />
+        <BannerCarousel novels={data.bannerNovels} />
         <CategoryNav categories={data.categories} activeCategory={activeCategory} onSelect={onSelectCategory} />
       </div>
+      {activeCategory ? <CategoryNovelSection category={activeCategory} /> : null}
       {data.continueReading.length > 0 ? (
         <ContinueReadingRail novels={data.continueReading} progressMap={data.progressMap} />
       ) : null}
-      <FeaturedNovelList novels={data.featuredNovels} variant="list" maxItems={1} />
+      <FeaturedNovelList novels={data.featuredNovels} />
       <RankingBoard hot={data.rankingHot} fresh={data.rankingNew} finished={data.rankingFinished} visibleCount={5} />
-      <LatestUpdatesList novels={data.latestUpdated} maxItems={5} />
+      <LatestUpdatesList novels={data.latestUpdated} maxItems={8} />
       <HotPostsRail posts={data.hotPosts} />
-      {activeCategory ? <CategoryNovelSection category={activeCategory} /> : null}
     </div>
   )
 }

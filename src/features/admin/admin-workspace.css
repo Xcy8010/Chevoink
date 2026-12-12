@@ -195,8 +195,6 @@ html.dark .admin-workspace { --chart-1: #9ba6ff; --chart-2: #68c9b5; --chart-3: 
  .admin-workspace .admin-site-fields { grid-template-columns: minmax(80px,auto) minmax(0,1fr); gap: 0 12px; }
 }
 
-/* Admin toast backgrounds follow theme tokens; use their matching contrast text. */
-body:has(.admin-workspace) > .pointer-events-none [role="status"] { color: var(--text-contrast); }
 
 .admin-portal .admin-release-drawer .admin-editor-body { flex: 1; }
 

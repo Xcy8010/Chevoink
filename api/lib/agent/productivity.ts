@@ -1,7 +1,6 @@
 import { hasAgentCloudObserverLifetimeCapability, hasAgentDeviceRuntimeCapability } from '../app-releases.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
-import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, REVIEW_RETRY_DECISION } from '../../../shared/agent-interruption.js'
-import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../shared/agent-reconnect.js'
+import { pauseExplanation } from '../../../shared/agent-interruption.js'
 import { Prisma } from '@prisma/client'
 
 import type {
@@ -259,7 +258,8 @@ function eventLog(record: { id: string; type: string; payload: Prisma.JsonValue;
     'tool.call': { title: '调用工具', detail: shortText(payload.title, typeof payload.toolName === 'string' ? payload.toolName : '正在使用工作区工具。'), tone: 'neutral' },
     'tool.result': { title: payload.ok === false ? '工具执行未完成' : '工具执行完成', detail: shortText(payload.summary, '工具已返回结果。'), tone: payload.ok === false ? 'warning' : 'success' },
     'permission.ask': { title: '等待授权', detail: shortText(payload.title, '需要用户确认后继续。'), tone: 'warning' },
-    'run.paused': { title: '执行已暂停', detail: payload.reason === 'model_receipt_pending' ? MODEL_RECEIPT_PENDING_MESSAGE : payload.reason === 'provider_routes_exhausted' ? PROVIDER_ROUTES_EXHAUSTED_MESSAGE : payload.reason === 'provider_auth_error' ? PROVIDER_AUTH_ERROR_MESSAGE : payload.reason === 'provider_service_unavailable' ? PROVIDER_SERVICE_UNAVAILABLE_MESSAGE : payload.reason === 'review_retry_decision' ? REVIEW_RETRY_DECISION : payload.reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE : payload.reason === 'approval_timeout' ? '等待授权超时。' : payload.reason === 'needs_input' ? '已保存进度，仍有待处理事项。' : '任务已由用户暂停。', tone: 'warning' },
+    'run.paused': { title: '执行已暂停', detail: payload.reason === 'review_receipt_pending' ? '上次检查的结果尚未确认。'
+      : pauseExplanation(String(payload.reason)) ?? (payload.reason === 'user_stop' ? '任务已由用户暂停。' : '任务执行中断，请重试。'), tone: 'warning' },
     'run.finished': readRunOutcome(payload).outcome ? { title: '正文已交付·待复核', detail: readRunOutcome(payload).outcome!.summary, tone: 'warning' } : { title: payload.status === 'succeeded' ? '任务已完成' : payload.status === 'cancelled' ? '任务已取消' : '任务执行失败', detail: shortText(payload.outputSummary, '本次执行已经结束。'), tone: payload.status === 'succeeded' ? 'success' : payload.status === 'cancelled' ? 'warning' : 'danger' },
     error: { title: '执行异常', detail: shortText(payload.message, '运行过程中发生异常。'), tone: 'danger' },
   }

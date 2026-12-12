@@ -9,21 +9,26 @@ import type { AnnouncementInbox, PublicSiteContent, ReadAnnouncementsRequest } f
 import AnnouncementBell from '../../src/features/site-content/AnnouncementBell'
 import { useShellStore } from '../../src/store/useShellStore'
 import { mockAnimationSupport } from '../helpers/test-native-dialog'
+import UpdatePrompt from '../../src/features/site-content/UpdatePrompt'
+import StartupUpdatePrompt from '../../src/features/site-content/StartupUpdatePrompt'
+import StartupPromptProvider from '../../src/features/site-content/StartupPromptProvider'
+import { createBrowserStartupPrompt, STARTUP_PROMPT_KEY } from '../../src/features/site-content/startup-prompt'
 const mocks=vi.hoisted(()=>({request:vi.fn()}))
 vi.mock('../../src/app/api-client',()=>({requestJson:mocks.request}))
 function data():PublicSiteContent {
   const now=Date.now()
   return {serverNow:new Date(now).toISOString(),nextBoundaryAt:null,settings:null,help:{},legal:{terms:null,privacy:null,registrationAvailable:false},announcements:[{id:'notice',contentVersion:1,title:'服务通知',body:'正文第一版',scope:'both',startsAt:new Date(now-60000).toISOString(),endsAt:new Date(now+600000).toISOString(),dismissal:{mode:'version'}}]}
 }
-function mount(element:React.ReactNode) {const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}});render(<QueryClientProvider client={client}>{element}</QueryClientProvider>);return client}
+function mount(element:React.ReactNode) {const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}});render(<StartupPromptProvider><QueryClientProvider client={client}>{element}</QueryClientProvider></StartupPromptProvider>);return client}
 const originalShow=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'showModal')
 const originalClose=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'close')
 beforeEach(()=>{vi.useRealTimers();vi.clearAllMocks();sessionStorage.clear();localStorage.clear();focusManager.setFocused(true)
+ vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
  useShellStore.setState({ authStatus: 'guest', sessionUser: null })
  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value:vi.fn(function(this:HTMLDialogElement){this.setAttribute('open','')})})
  Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value:vi.fn(function(this:HTMLDialogElement){this.removeAttribute('open')})})
 })
-afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks()
+afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals()
  if(originalShow)Object.defineProperty(HTMLDialogElement.prototype,'showModal',originalShow);else Reflect.deleteProperty(HTMLDialogElement.prototype,'showModal')
  if(originalClose)Object.defineProperty(HTMLDialogElement.prototype,'close',originalClose);else Reflect.deleteProperty(HTMLDialogElement.prototype,'close')
 })
@@ -116,7 +121,7 @@ it('clears the last unread indicator on dismissal and restores it if the receipt
   expect(await screen.findByRole('button', { name: '未读通知' })).toBeTruthy()
 })
 
-it('remembers a closed version but presents newly published content', async () => {
+it('remembers a closed version and checks the new version in a new tab', async () => {
   const current = data()
   mocks.request.mockResolvedValue(current)
   const client = mount(<SiteAnnouncements scope="studio" />)
@@ -125,6 +130,11 @@ it('remembers a closed version but presents newly published content', async () =
   expect(localStorage.getItem('site-announcement-dismissals')).toContain(dismissalKey('notice', 1))
   const next = { ...current, announcements: [{ ...current.announcements[0], contentVersion: 2, body: '正文第二版' }] }
   await act(async () => client.setQueryData(['site-content', 'public'], next))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  cleanup()
+  sessionStorage.clear()
+  mocks.request.mockResolvedValue(next)
+  render(<StartupPromptProvider><QueryClientProvider client={client}><SiteAnnouncements scope="studio" /></QueryClientProvider></StartupPromptProvider>)
   expect(within(await screen.findByRole('dialog')).getByText('正文第二版')).toBeTruthy()
 })
 it('honors scope and expiration while keeping a failed public fetch non-blocking',async()=>{
@@ -139,8 +149,11 @@ it('honors scope and expiration while keeping a failed public fetch non-blocking
 })
 it('keeps session dismissals out of persistent storage and honors TTL end exclusively',async()=>{
   const current=data();current.announcements[0].dismissal={mode:'session'};mocks.request.mockResolvedValue(current)
-  mount(<SiteAnnouncements scope="home"/>);await screen.findByText('服务通知')
-  fireEvent.click(screen.getByRole('button',{name:'关闭公告：服务通知'}))
+  mount(<SiteAnnouncements scope="home"/>)
+  const dialog = await screen.findByRole('dialog', { name: '服务通知' })
+  expect(screen.queryByLabelText('站点公告')).toBeNull()
+  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(sessionStorage.getItem('site-announcement-dismissals')).toContain('notice:1')
   expect(localStorage.getItem('site-announcement-dismissals')).toBeNull()
   expect(dismissalIsActive(1000,{mode:'ttl',seconds:60},60999)).toBe(true)
@@ -163,7 +176,7 @@ it.each([false, true])('respects a session-policy opt-out after a new session (c
 
   cleanup()
   sessionStorage.clear()
-  render(<QueryClientProvider client={client}><SiteAnnouncements scope="studio" /></QueryClientProvider>)
+  render(<StartupPromptProvider><QueryClientProvider client={client}><SiteAnnouncements scope="studio" /></QueryClientProvider></StartupPromptProvider>)
   if (!checked) expect(await screen.findByRole('dialog', { name: '服务通知' })).toBeTruthy()
   else {
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -226,6 +239,7 @@ it('persists a TTL close across remounts and makes the exact expiry boundary vis
  mount(<SiteAnnouncements scope="studio"/>);fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'关闭'}))
  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
  expect(localStorage.getItem('site-announcement-dismissals')).toContain('notice:1');cleanup()
+ sessionStorage.clear()
  clock.mockReturnValue(start+59999);mocks.request.mockResolvedValue({...current,serverNow:new Date(start+59999).toISOString()})
  const client=mount(<SiteAnnouncements scope="studio"/>);await waitFor(()=>expect(client.getQueryData(['site-content','public'])).toBeDefined())
  expect(screen.queryByRole('dialog')).toBeNull();cleanup()
@@ -234,18 +248,116 @@ it('persists a TTL close across remounts and makes the exact expiry boundary vis
 })
 it('keeps a close effective in the current view even when browser storage is unavailable',async()=>{
  mocks.request.mockResolvedValue(data());mount(<SiteAnnouncements scope="home"/>)
- const close=await screen.findByRole('button',{name:'关闭公告：服务通知'})
+ const dialog = await screen.findByRole('dialog', { name: '服务通知' })
  vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw Error('storage unavailable')})
- fireEvent.click(close);expect(screen.queryByLabelText('站点公告')).toBeNull()
+ fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+ await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+ expect(screen.queryByLabelText('站点公告')).toBeNull()
+})
+
+it('does not repeat an automatic announcement when switching to studio or reloading the tab', async () => {
+  const { markRead } = signedInAnnouncements(true)
+  mount(<SiteAnnouncements scope="home" />)
+  const dialog = await screen.findByRole('dialog', { name: '服务通知' })
+  expect(sessionStorage.getItem(STARTUP_PROMPT_KEY)).toBe('1')
+  cleanup()
+  mount(<SiteAnnouncements scope="studio" />)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(markRead).not.toHaveBeenCalled()
+  expect(dialog.hasAttribute('open')).toBe(false)
+})
+
+it('releases a copied tab scope without reopening an already claimed tab on reload', async () => {
+  const held = new Set<string>()
+  const request = async (name: string, _options: LockOptions, operation: LockGrantedCallback) => {
+    if (held.has(name)) return operation(null)
+    held.add(name)
+    try { return await operation({ name, mode: 'exclusive' }) }
+    finally { held.delete(name) }
+  }
+  vi.stubGlobal('navigator', { userAgent: 'Chrome', locks: { request } })
+  const original = createBrowserStartupPrompt()
+  original.start()
+  expect(original.claim('announcement')).toBe(true)
+  const copy = createBrowserStartupPrompt()
+  copy.start()
+  expect(copy.claim('announcement')).toBe(true)
+  expect(original.claim('announcement')).toBe(false)
+  window.dispatchEvent(new Event('pagehide'))
+  await waitFor(() => expect(held.size).toBe(0))
+  const refreshed = createBrowserStartupPrompt()
+  refreshed.start()
+  expect(refreshed.claim('announcement')).toBe(false)
+  window.dispatchEvent(new Event('pagehide'))
+})
+
+it('displays the Android update instead of the home announcement and lets the user continue on the installed version', async () => {
+  const { markRead } = signedInAnnouncements(true)
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.19')
+  const fetchUpdate = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    latestVersionName: '1.0.20',
+    url: 'https://chevoink.chevolink.com/download/chevoink-v1.0.20.apk',
+    mandatory: true,
+  }) })
+  vi.stubGlobal('fetch', fetchUpdate)
+  mount(<><SiteAnnouncements scope="home" /><StartupUpdatePrompt /></>)
+  const update = await screen.findByRole('dialog', { name: '重要更新 1.0.20' })
+  expect(screen.getAllByRole('dialog')).toEqual([update])
+  expect(fetchUpdate).toHaveBeenCalledTimes(1)
+  fireEvent.click(within(update).getByRole('button', { name: '稍后再说' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(markRead).not.toHaveBeenCalled()
+})
+
+it('waits for an existing modal to close and keeps focus in an active editor', async () => {
+  mocks.request.mockResolvedValue(data())
+  const { getByRole } = render(<>
+    <dialog open aria-label="当前弹窗">已有弹窗</dialog>
+    <input aria-label="任务输入" />
+    <button>继续阅读</button>
+  </>)
+  const existing = getByRole('dialog', { name: '当前弹窗' })
+  const input = getByRole('textbox', { name: '任务输入' })
+  mount(<SiteAnnouncements scope="home" />)
+  await waitFor(() => expect(mocks.request).toHaveBeenCalled())
+  expect(screen.queryByRole('dialog', { name: '服务通知' })).toBeNull()
+  act(() => {
+    input.focus()
+    existing.removeAttribute('open')
+  })
+  expect(document.activeElement).toBe(input)
+  expect(screen.queryByRole('dialog', { name: '服务通知' })).toBeNull()
+  act(() => getByRole('button', { name: '继续阅读' }).focus())
+  expect(await screen.findByRole('dialog', { name: '服务通知' })).toBeTruthy()
+})
+
+it('waits before presenting a manual update from settings when another modal is active', async () => {
+  const { getByRole } = render(<>
+    <button>检查更新</button>
+    <dialog open aria-label="当前弹窗">已有弹窗</dialog>
+  </>)
+  const existing = getByRole('dialog', { name: '当前弹窗' })
+  const invoker = getByRole('button', { name: '检查更新' }) as HTMLButtonElement
+  render(<UpdatePrompt offer={{ platform: 'android', manifest: { latestVersionName: '1.0.20' } }}
+    invoker={invoker} onDismiss={() => {}} />)
+  const title = await screen.findByText('发现新版本 1.0.20')
+  expect(title.closest('dialog')?.open).toBe(false)
+  expect(screen.getAllByRole('dialog')).toEqual([existing])
+  act(() => existing.removeAttribute('open'))
+  expect(await screen.findByRole('dialog', { name: '发现新版本 1.0.20' })).toBeTruthy()
 })
 
 it('cycles Tab inside the centered dialog without reaching background controls',async()=>{
   mocks.request.mockResolvedValue(data())
   mount(<SiteAnnouncements scope="home"/>)
-  fireEvent.click(await screen.findByRole('button',{name:'打开公告：服务通知'}))
-  const close=screen.getByRole('button',{name:'关闭公告弹窗'}),dismiss=screen.getByRole('button',{name:'关闭本条公告'})
-  dismiss.focus();fireEvent.keyDown(dismiss,{key:'Tab'})
-  expect(document.activeElement).toBe(close)
-  fireEvent.keyDown(close,{key:'Tab',shiftKey:true})
-  expect(document.activeElement).toBe(dismiss)
+  const dialog = await screen.findByRole('dialog', { name: '服务通知' })
+  await waitFor(() => expect(document.body.style.overflow).toBe('hidden'))
+  const focusable = dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  last.focus()
+  fireEvent.keyDown(last, { key: 'Tab' })
+  expect(document.activeElement).toBe(first)
+  fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+  expect(document.activeElement).toBe(last)
 })

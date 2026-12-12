@@ -11,20 +11,11 @@ type ToastItem = {
   message: string
 }
 
-const toneConfig: Record<ToastTone, { icon: typeof Info; className: string }> = {
-  success: {
-    icon: CheckCircle2,
-    className: 'border-[var(--color-success)]/30 bg-[var(--color-success)] text-white',
-  },
-  error: {
-    icon: XCircle,
-    className: 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)]',
-  },
-  info: {
-    icon: Info,
-    className: 'border-[var(--border-strong)] bg-[var(--surface-contrast)] text-[var(--text-contrast)]',
-  },
-}
+const toneConfig = {
+  success: { icon: CheckCircle2, className: 'text-[var(--color-success)]' },
+  error: { icon: XCircle, className: 'text-[var(--color-error)]' },
+  info: { icon: Info, className: 'text-[var(--text-secondary)]' },
+} satisfies Record<ToastTone, { icon: typeof Info; className: string }>
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -90,10 +81,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 role="status"
                 className={cn(
                   'animate-toast-slide-down pointer-events-auto flex max-w-[min(420px,100%)] items-center gap-2 rounded-[var(--radius-pill)] border px-4 py-2.5 text-sm font-medium shadow-[var(--shadow-elevated)]',
-                  config.className,
+                  'border-[var(--border-subtle)] bg-[var(--studio-card-bg)] text-[var(--text-primary)] dark:text-white',
                 )}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className={cn('h-4 w-4 shrink-0', config.className)} />
                 <span className="line-clamp-2">{item.message}</span>
               </div>
             )

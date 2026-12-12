@@ -1,0 +1,37 @@
+.shelf-updates { min-width: 0; container-type: inline-size; }
+.shelf-updates header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.shelf-updates h2 { font-size: 20px; font-weight: 650; color: var(--text-primary); }
+.shelf-updates header a { display: inline-flex; align-items: center; min-height: 38px; font-size: 13px; gap: 4px; color: var(--text-secondary); }
+.shelf-updates-head, .shelf-updates li a {
+  display: grid; align-items: center; gap: 16px; padding-block: 14px;
+  grid-template-columns: 1fr 3fr 1.4fr 1.4fr 1fr;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px; color: var(--text-secondary);
+}
+.shelf-updates-head { color: var(--text-tertiary); font-size: 12px; }
+.shelf-updates li a:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.shelf-updates :is(span, strong) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.shelf-updates strong { font-weight: 550; font-size: 14px; color: var(--text-primary); }
+.shelf-updates span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+@container (max-width: 650px) {
+  .shelf-updates h2 { font-size: 18px; }
+  .shelf-updates header { margin-bottom: 2px; }
+  .shelf-updates-head, .shelf-updates li a span:is(:first-child, :nth-child(4)) { display: none; }
+  .shelf-updates li a { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; font-size: 12px; padding-block: 12px; }
+  .shelf-updates li a span:last-child { grid-area: 1/2/3; }
+}
+
+/* Desktop home alone pairs this list with the discussions in the adjacent column. */
+.home-news > .shelf-updates, .home-news > aside, .home-news .home-discussions {
+  display: flex;
+  flex-direction: column;
+}
+.home-news aside h2 { display: flex; align-items: center; min-height: 38px; }
+.home-news .home-discussions { flex: 1; }
+.home-news .shelf-updates ul, .home-news .home-discussions > div:last-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+}
+.home-news .shelf-updates ul { grid-auto-rows: 1fr; }
+.home-news .shelf-updates li a { height: 100%; padding-block: 11px; }

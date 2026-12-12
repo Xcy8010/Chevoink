@@ -15,6 +15,8 @@ type AppImageProps = {
   fit?: 'cover' | 'contain'
   /** 首屏关键图设为 true 关闭懒加载 */
   priority?: boolean
+  /** 独立入场动画的画廊可以只淡入图片。 */
+  shimmer?: boolean
   /**
    * natural：图片按自身宽高参与布局（不撑满容器），
    * 用于尺寸不确定的场景（如帖子单图），加载期间以 placeholderClassName 占位
@@ -37,6 +39,7 @@ export default function AppImage({
   imgClassName,
   fit = 'cover',
   priority = false,
+  shimmer = true,
   natural = false,
   placeholderClassName,
   draggable,
@@ -111,7 +114,7 @@ export default function AppImage({
               'block',
               status === 'error'
                 ? 'flex items-center justify-center bg-[var(--surface-muted)]'
-                : 'skeleton-shimmer',
+                : shimmer && 'skeleton-shimmer',
               placeholderClassName ?? 'aspect-[4/3] w-[240px] max-w-full',
             )}
           >
@@ -132,7 +135,7 @@ export default function AppImage({
             'absolute inset-0',
             status === 'error'
               ? 'flex items-center justify-center bg-[var(--surface-muted)]'
-              : 'skeleton-shimmer',
+              : shimmer && 'skeleton-shimmer',
           )}
         >
           {status === 'error' ? fallback ?? <ImageOff className="h-5 w-5 text-[var(--text-tertiary)]" /> : null}

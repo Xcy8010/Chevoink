@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import artwork from '@/assets/studio-announcement.webp'
 import paper from '@/assets/studio-notice-paper.webp'
 import { useStudioDismiss } from '@/features/studio/components/use-studio-presence'
@@ -10,9 +10,11 @@ import { useDialogFocusTrap } from '@/features/studio/components/use-dialog-focu
 
 type Props = {
   item: { title: string; body: string }
-  coverTitle: '最新公告' | '公告' | '个人通知'
-  publishedAt: string
+  coverTitle: '最新公告' | '公告' | '个人通知' | '版本更新'
+  publishedAt?: string
   onShown?: () => void
+  onBeforeShow?: () => boolean
+  actions?: ReactNode
   invoker?: HTMLButtonElement | null
   onExitStart?: (viewHistory: boolean) => void
   allowReminderOptOut?: boolean
@@ -30,18 +32,23 @@ function inkCalendarNumber(value: number) {
   return tens + (ones ? inkDigits[ones] : '')
 }
 
-export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onDismiss, onHistory, onExitStart, invoker, allowReminderOptOut }: Props) {
+export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onBeforeShow, actions, onDismiss, onHistory, onExitStart, invoker, allowReminderOptOut }: Props) {
+  const updateDialog = coverTitle === '版本更新'
   const dialog = useRef<HTMLDialogElement>(null)
   const { desktop, layer } = useDesktopNoticeLayer()
-  const [desktopOpen, setDesktopOpen] = useState(false)
+  const [dialogOpen, setDialogOpen] = useState(false)
   const [stopReminding, setStopReminding] = useState(false)
-  useDialogFocusTrap({ panel: dialog, open: desktopOpen, onClose: () => close(), focusPanelOnOpen: true })
+  useDialogFocusTrap({ panel: dialog, open: dialogOpen, onClose: () => close(), focusPanelOnOpen: true })
   const cover = useRef<HTMLImageElement>(null)
   const titleId = useId()
   const destination = useRef<'close' | 'history' | null>(null)
   const confirmedOptOut = useRef(false)
   const shown = useRef(onShown)
-  useLayoutEffect(() => { shown.current = onShown }, [onShown])
+  const beforeShow = useRef(onBeforeShow)
+  useLayoutEffect(() => {
+    shown.current = onShown
+    beforeShow.current = onBeforeShow
+  }, [onBeforeShow, onShown])
   const { dismiss, phase } = useStudioDismiss(() => {
     if (destination.current === 'history') onHistory?.()
     else onDismiss(confirmedOptOut.current)
@@ -53,43 +60,63 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
     let disposed = false
     let observer: MutationObserver | undefined
     let previous: HTMLElement | null = null
+    const resume = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(present)
+    }
     function present() {
       if (disposed || node.open) return
-      const otherDialog = !invoker && Array.from(document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'))
+      const otherDialog = (!invoker || updateDialog) && Array.from(document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'))
         .some(other => other !== node && (other.matches('dialog[open]') || other.getClientRects().length > 0))
-      const desktopStarting = !invoker && isWindowsDesktopApp() && document.getElementById('app-loading')
-      if (otherDialog || desktopStarting) {
+      const startupPending = !invoker && (beforeShow.current || isWindowsDesktopApp())
+        && document.querySelector('#app-loading, .boot-splash, [data-native-layout-pending]')
+      const active = document.activeElement
+      const editing = beforeShow.current && active instanceof HTMLElement
+        && (active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=radio]), [role="textbox"]'))
+      if (otherDialog || startupPending || editing || (beforeShow.current && document.hidden)) {
         if (!observer) {
-          observer = new MutationObserver(present)
+          observer = new MutationObserver(resume)
           observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'aria-modal', 'inert'] })
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-native-layout-pending'] })
+          document.addEventListener('focusout', resume)
+          document.addEventListener('visibilitychange', resume)
         }
         return
       }
       observer?.disconnect()
-      previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      if (desktop) {
-        node.show()
-        setDesktopOpen(true)
-      } else node.showModal()
-      node.focus({ preventScroll: true })
-      shown.current?.()
+      document.removeEventListener('focusout', resume)
+      document.removeEventListener('visibilitychange', resume)
+      const open = () => {
+        if (beforeShow.current && !beforeShow.current()) return
+        previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        if (desktop) node.show()
+        else node.showModal()
+        setDialogOpen(true)
+        node.focus({ preventScroll: true })
+        shown.current?.()
+      }
+      // Commit the startup claim and the dialog's own opened state together.
+      if (beforeShow.current) flushSync(open)
+      else open()
     }
     // Paint the workspace first, then reveal the illustrated dialog in one frame.
     const painted = () => { if (!disposed) frame = requestAnimationFrame(() => { frame = requestAnimationFrame(present) }) }
-    if (invoker) present()
+    if (invoker && !updateDialog) present()
     else if (cover.current?.decode) void cover.current.decode().then(painted, painted)
     else painted()
     return () => {
       disposed = true
       cancelAnimationFrame(frame)
       observer?.disconnect()
+      document.removeEventListener('focusout', resume)
+      document.removeEventListener('visibilitychange', resume)
       if (!node.open) return
       node.close()
       const origin = invoker ?? previous
       const target = origin?.isConnected && origin !== document.body ? origin : document.querySelector<HTMLElement>('[data-studio-content-focus]')
       target?.focus({ preventScroll: true })
     }
-  }, [desktop, invoker])
+  }, [desktop, invoker, updateDialog])
 
   function close(viewHistory = false, optOut = false) {
     if (destination.current) return
@@ -98,8 +125,8 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
     onExitStart?.(viewHistory)
     dismiss()
   }
-  const date = new Date(publishedAt)
-  const year = String(date.getFullYear()).replace(/\d/g, digit => inkDigits[Number(digit)])
+  const date = publishedAt ? new Date(publishedAt) : null
+  const year = date && String(date.getFullYear()).replace(/\d/g, digit => inkDigits[Number(digit)])
   const content = (
     <dialog ref={dialog} tabIndex={-1} className="studio-workspace studio-announcement" data-native-back-dismiss
       data-desktop-notice={desktop || undefined} aria-modal="true" aria-labelledby={titleId} data-phase={phase}
@@ -112,15 +139,16 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
       <header className="studio-announcement-cover">
         <img ref={cover} src={coverTitle === '最新公告' ? artwork : paper} alt={`启创墨域 Chevoink ${coverTitle}`} />
         {coverTitle !== '最新公告' && <span className="studio-announcement-cover-title" aria-hidden="true">{coverTitle}</span>}
-        <time dateTime={publishedAt} aria-label={dateFormat.format(date)}>
+        {date && <time dateTime={publishedAt} aria-label={dateFormat.format(date)}>
           <span>{year}年</span>{inkCalendarNumber(date.getMonth() + 1)}月{inkCalendarNumber(date.getDate())}日
-        </time>
+        </time>}
       </header>
       <section className="studio-announcement-copy" tabIndex={0} aria-labelledby={titleId}>
         <h2 id={titleId}>{item.title}</h2>
         <p>{item.body}</p>
       </section>
-      <footer>
+      <footer className={actions ? 'studio-announcement-actions' : undefined}>
+        {actions ? <>{actions}<button type="button" className="studio-announcement-history" onClick={() => close()}>稍后再说</button></> : <>
         {allowReminderOptOut && <label className="studio-announcement-opt-out">
           <input type="checkbox" className="size-4 shrink-0 accent-[var(--surface-contrast)]"
             checked={stopReminding} onChange={event => setStopReminding(event.target.checked)} />
@@ -128,10 +156,11 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
         </label>}
         <button type="button" className="studio-announcement-close" onClick={() => close(false, Boolean(allowReminderOptOut && stopReminding))}>关闭</button>
         {onHistory && <button type="button" className="studio-announcement-history" onClick={() => close(true)}>查看全部公告</button>}
+        </>}
       </footer>
     </dialog>
   )
   if (desktop) return layer(content, () => close())
   // Keep an explicitly opened notice inside the mobile drawer's focus boundary.
-  return invoker ? content : createPortal(content, document.fullscreenElement ?? document.body)
+  return invoker && !updateDialog ? content : createPortal(content, document.fullscreenElement ?? document.body)
 }

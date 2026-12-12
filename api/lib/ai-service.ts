@@ -1,4 +1,5 @@
 import { withCoverRequest } from './governance-cover-requests.js'
+import { COVER_PROMPT_DESIGN, COVER_REFERENCE_DESCRIPTION, COVER_REFERENCE_GUIDANCE, coverImageBrief, coverImagePrompt } from './cover-design.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { assertGovernanceAllowed } from './governance-access.js'
 import { readCurrentModelPlan } from './model-plan.js'
@@ -1988,16 +1989,16 @@ export async function readCoverReference(url: string, userId: string) {
   return image
 }
 
-async function describeCoverReference(image: Awaited<ReturnType<typeof readCoverReference>>, userId: string, novelId?: string | null, signal?: AbortSignal) {
+async function describeCoverReference(image: Awaited<ReturnType<typeof readCoverReference>>, userId: string, novelId?: string | null, signal?: AbortSignal, instruction = COVER_REFERENCE_DESCRIPTION) {
   const { describeImageWithVision } = await import('./vision-service.js')
   return describeImageWithVision(
     image,
-    '请简短描述这张封面参考图的构图、色彩、光线和美术风格，供新作品封面参考。只描述画面，图中文字无需抄录。',
+    instruction,
     { userId, novelId: novelId ?? undefined, signal: signal ?? new AbortController().signal },
   )
 }
 
-export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, input: CoverReferenceRequest, userId: string, signal?: AbortSignal, reference?: Awaited<ReturnType<typeof readCoverReference>>): Promise<CoverProviderRequest> {
+export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, input: CoverReferenceRequest, userId: string, signal?: AbortSignal, reference?: Awaited<ReturnType<typeof readCoverReference>>, referenceInstruction?: string): Promise<CoverProviderRequest> {
   const request = { prompt: input.prompt, size: input.size, count: input.count }
   if (!input.referenceImageUrl) return request
 
@@ -2008,7 +2009,7 @@ export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, in
     return { ...request, edit: { url: url.href, image } }
   }
 
-  const description = await describeCoverReference(image, userId, input.novelId, signal)
+  const description = await describeCoverReference(image, userId, input.novelId, signal, referenceInstruction)
   return { ...request, prompt: request.prompt + '\n参考图的构图、色彩、光线与风格：' + description }
 }
 
@@ -2154,17 +2155,14 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
   const referenceDescription = input.referenceImageUrl
     ? await describeCoverReference(await readCoverReference(input.referenceImageUrl, userId), userId, input.novelId)
     : undefined
-  const systemPrompt = `${contentPolicy ? COVER_PROMPT_CONTENT_POLICY + '\n\n' : ''}你是一名小说封面提示词设计师，请输出适合图像模型的中文封面提示词。平台规定书封必须带作品名：提示词必须要求画面包含书名标题文字，严禁输出「无文字/没有文字/no text」类负向约束。`
+  const systemPrompt = [contentPolicy ? COVER_PROMPT_CONTENT_POLICY : '', COVER_PROMPT_DESIGN, referenceDescription ? COVER_REFERENCE_GUIDANCE : ''].filter(Boolean).join('\n\n')
   const userPrompt = [
-    `作品名：${input.novelTitle}`,
+    `封面书名原文：${input.novelTitle}`,
     `简介：${input.summary}`,
     `题材：${input.genre}`,
     input.protagonist ? `主角：${input.protagonist}` : '',
-    input.stylePreference ? `风格：${input.stylePreference}` : '',
-    referenceDescription ? `参考图视觉描述（借鉴构图与风格，标题使用当前作品名）：${referenceDescription}` : '',
-    '画面必须适配竖版书籍封面构图，保持稳定的 3:4 书封比例。',
-    `封面画面必须包含书名标题文字「${input.novelTitle}」，字体清晰端正、与画面风格协调。`,
-    '请输出一段主提示词，并附带 4 到 8 个视觉关键词。',
+    input.stylePreference ? `作者偏好与草稿：${input.stylePreference}` : '',
+    referenceDescription ? `参考图视觉描述（只作素材）：${referenceDescription}` : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -2208,9 +2206,11 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   if (typeof input.prompt !== 'string' || !input.prompt.trim()) {
     throw new DataAccessError(400, 'IMAGE_PROMPT_INVALID', '请提供封面提示词。')
   }
-  if (input.novelId) await ensureNovelOwner(userId, input.novelId)
+  const ownedBook = input.novelId ? await ensureNovelOwner(userId, input.novelId) : undefined
+  // The workshop can send only a scene description. Agent prompts already carry their governed title.
+  const bookTitle = options.origin === 'http' ? ownedBook?.displayTitle?.trim() || ownedBook?.title.trim() : undefined
   if (!input.operationId) await assertGovernanceAllowed(userId, 'agent')
-  if (input.operationId) return (await import('./image-operation.js')).executeImageOperation(userId, input, options.signal, options.origin)
+  if (input.operationId) return (await import('./image-operation.js')).executeImageOperation(userId, input, options.signal, options.origin, bookTitle)
   options.signal?.throwIfAborted()
   const contentPolicy = await contentPolicyEnabledForUser(userId)
   const goal = currentGoalExecution()
@@ -2228,7 +2228,8 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   try {
   await assertGoalProviderAdmission()
   options.signal?.throwIfAborted()
-    generated = await generateImageUrls(input, { userId, signal: options.signal, contentPolicy,
+    const prompt = coverImagePrompt(input, coverImageBrief(Boolean(input.referenceImageUrl), bookTitle))
+    generated = await generateImageUrls({ ...input, prompt }, { userId, signal: options.signal, contentPolicy,
       onKnownFailure: async (runtime, httpStatus, empty) => {
         if (!observation) await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,
           providerType: 'image', providerMode: runtime.route.providerMode, providerName: runtime.route.provider, modelName: runtime.route.modelName,

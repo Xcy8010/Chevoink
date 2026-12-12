@@ -10,14 +10,15 @@ import { isWebClient } from '@/lib/web-client'
 import AdminLayout from '@/features/admin/AdminLayout'
 import {
   AuthorSkeleton,
-  DiscoverSkeleton,
   RankingsSkeleton,
+  SearchResultsSkeleton,
   PostDetailSkeleton,
-  PostListSkeleton,
+  TopicSkeleton,
   ReaderSkeleton,
   StudioSkeleton,
 } from '@/components/ui/Skeleton'
 import SettingsSkeleton from '@/app/routes/settings/settings-skeleton'
+import DiscoverIntro from '@/features/discover/DiscoverIntro'
 import Home from '@/pages/Home'
 import StudioPage from '@/pages/StudioPage'
 import GuestStudio from '@/features/studio/GuestStudio'
@@ -135,7 +136,7 @@ export const appRoutes: AppRouteDefinition[] = [
     title: '发现',
     description: '',
     element: <DiscoverPage />,
-    fallback: <DiscoverSkeleton />,
+    fallback: <DiscoverIntro pending />,
   },
   {
     path: '/rankings',
@@ -149,6 +150,7 @@ export const appRoutes: AppRouteDefinition[] = [
     title: '搜索作品、作者与讨论',
     description: '输入关键词，在全站范围内找到想读的书、想关注的作者和感兴趣的讨论。',
     element: <SearchPage />,
+    fallback: <SearchResultsSkeleton />,
   },
   {
     path: '/novel/:novelId',
@@ -207,7 +209,7 @@ export const appRoutes: AppRouteDefinition[] = [
     title: '围绕这个话题，看看大家聊出了什么',
     description: '同一话题下的讨论都收在这里，按热门或最新继续浏览。',
     element: <TopicPage />,
-    fallback: <PostListSkeleton />,
+    fallback: <TopicSkeleton />,
   },
   {
     path: '/messages',

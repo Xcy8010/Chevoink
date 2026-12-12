@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
+import { coverImageBrief, coverImagePrompt } from '../../api/lib/cover-design.js'
 import { generateCoverImageData } from '../../api/lib/ai-service.js'
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), charge: vi.fn(), refund: vi.fn(), reconcile: vi.fn(), usage: vi.fn(), assets: vi.fn(), runtime: vi.fn() }))
@@ -7,7 +8,7 @@ vi.mock('../../api/lib/tool-model-config.js', async original => ({ ...await orig
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, aiUsageLog: { create: mocks.usage, findUnique: vi.fn(async () => null) } } }))
 vi.mock('../../api/lib/credits.js', async original => ({ ...await original<object>(), consumeCredits: mocks.charge,
   recordImageRefundIntent: mocks.refund, reconcileCreditRefunds: mocks.reconcile }))
-vi.mock('../../api/lib/data-access.js', () => ({ createCoverAssetsData: mocks.assets, ensureNovelOwner: vi.fn() }))
+vi.mock('../../api/lib/data-access.js', () => ({ createCoverAssetsData: mocks.assets, ensureNovelOwner: vi.fn(async () => ({ displayTitle: '云阶', title: '工作名' })) }))
 
 const input = { prompt: 'Synthetic cover title', count: 1, size: '768x1024' as const }
 const primary = { provider: 'primary', modelName: 'image-a', baseUrl: 'https://primary.invalid/generate', apiKey: 'primary-secret' }
@@ -59,7 +60,9 @@ it.each([429, 500, 502, 503, 200])('routes a complete %s failure to the next acc
   expect(mocks.fetch).toHaveBeenCalledTimes(2)
   expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([primary.baseUrl, backup.baseUrl])
   expect(mocks.fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer backup-secret')
-  expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ model: 'image-b', prompt: input.prompt, size: input.size, n: 1, quality: 'high' })
+  const prompt = coverImagePrompt(input, coverImageBrief(false))
+  expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).prompt).toBe(prompt)
+  expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ model: 'image-b', prompt, size: input.size, n: 1, quality: 'high' })
   expect(mocks.charge).toHaveBeenCalledOnce()
   expect(mocks.assets).toHaveBeenCalledWith(expect.objectContaining({ modelName: 'image-b' }))
   expect(mocks.refund).not.toHaveBeenCalled()
@@ -91,4 +94,13 @@ it('exhausts the configured pool once and records one refund obligation', async 
   expect(mocks.charge).toHaveBeenCalledOnce()
   expect(mocks.refund).toHaveBeenCalledOnce()
   expect(mocks.assets).not.toHaveBeenCalled()
+})
+
+it('uses the verified display title for a workshop scene without altering the saved draft', async () => {
+  const prompt = '一座通往云端的石阶'
+  await generateCoverImageData('owner', { ...input, novelId: 'book', prompt }, { origin: 'http' })
+  const sent = JSON.parse(mocks.fetch.mock.calls[0][1].body).prompt
+  expect(sent).toContain('云阶')
+  expect(sent).not.toContain('工作名')
+  expect(mocks.assets).toHaveBeenCalledWith(expect.objectContaining({ prompt }))
 })

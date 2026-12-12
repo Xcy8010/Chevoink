@@ -1,0 +1,18 @@
+.continue-reading { container-type: inline-size; }
+
+/* Only whole books fit at rest, including after the navigation rail changes width. */
+.continue-reading .continue-reading-list {
+  --book-gap: 20px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% + var(--book-gap)) / var(--visible-books, 1) - var(--book-gap));
+  column-gap: var(--book-gap);
+  scroll-snap-type: x mandatory;
+}
+
+/* Each book needs 196px on compact layouts and 215px on desktop. */
+@container (min-width: 412px) { .continue-reading-list { --visible-books: 2; } }
+@container (min-width: 628px) { .continue-reading-list { --visible-books: 3; } }
+@container (min-width: 920px) { .continue-reading-list { --visible-books: 4; } }
+@container (min-width: 1155px) { .continue-reading-list { --visible-books: 5; } }
+@container (min-width: 1390px) { .continue-reading-list { --visible-books: 6; } }

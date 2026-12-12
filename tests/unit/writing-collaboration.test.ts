@@ -20,8 +20,8 @@ function database() {
     chapter: { findMany: vi.fn(async () => [{ id: 'chapter', title: '目标章', orderIndex: 2, revision: 3, content }]) },
     agentArtifact: { findFirst: vi.fn(async () => null as { metadata: unknown } | null) },
     chapterQualityReport: { findFirst: vi.fn(async () => null as { id: string; chapterRevision: number; status: string; deterministicMetrics: unknown } | null) },
-    agentEffectReceipt: { findUniqueOrThrow: vi.fn(async () => ({ result: { toolResult: { display: { kind: 'chapterRef', chapterId: 'chapter' } } } })) },
-    agentOperation: { findUniqueOrThrow: vi.fn(async () => ({ inputSnapshot: { input: { args: {} } } })) },
+    agentOperation: { findMany: vi.fn(async () => [{ id: 'effect', inputSnapshot: { input: { args: {} } },
+      effectReceipt: { resultHash: 'result', result: { toolResult: { display: { kind: 'chapterRef', chapterId: 'chapter' } } } } }]) },
   }
 }
 const read = (db: ReturnType<typeof database>) => readWritingCollaborationDigest(db as unknown as Prisma.TransactionClient, subject)
@@ -65,16 +65,23 @@ it('retains completed batch review version and status during restore without sug
 })
 it('reports empty native creations from durable evidence even when UI projection has not run', async () => {
   const db = database(); db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
-  native.evidence.mockResolvedValue({ effects: [{ operationId: 'effect', action: 'chapter_create', outcome: 'succeeded' }] })
+  native.evidence.mockResolvedValue({ effects: [{ operationId: 'effect', resultHash: 'result', action: 'chapter_create', outcome: 'succeeded' }] })
   db.chapter.findMany.mockResolvedValue([{ id: 'chapter', title: '目标章', orderIndex: 2, revision: 1, content: '' }])
   expect(await read(db)).toContain('空章，正文未写入')
   expect(db.agentMessage.findMany).not.toHaveBeenCalled()
 })
+it('rejects missing or mismatched batch receipts rather than losing a chapter update', async () => {
+  const db = database(); db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
+  for (const operationId of ['effect', 'missing']) {
+    native.evidence.mockResolvedValue({ effects: [{ operationId, resultHash: 'changed', action: 'chapter_create', outcome: 'succeeded' }] })
+    await expect(read(db)).rejects.toMatchObject({ code: 'RUNTIME_RECEIPT_INVALID' })
+  }
+})
 it('does not turn failed native effects into saved chapter progress', async () => {
   const db = database(); db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
-  native.evidence.mockResolvedValue({ effects: [{ operationId: 'effect', action: 'chapter_create', outcome: 'failed' }] })
+  native.evidence.mockResolvedValue({ effects: [{ operationId: 'effect', resultHash: 'result', action: 'chapter_create', outcome: 'failed' }] })
   expect(await read(db)).toBe('')
-  expect(db.agentEffectReceipt.findUniqueOrThrow).not.toHaveBeenCalled()
+  expect(db.agentOperation.findMany).not.toHaveBeenCalled()
 })
 it('checks complete continuity against actual current predecessor/plan dependencies, not just body revision', async () => {
   const db = database(); db.agentArtifact.findFirst.mockResolvedValue({ metadata: { continuityReport: { chapterId: 'chapter', revision: 3, contentHash, contextHash: 'old-predecessor-set', complete: true, billingKnown: true } } })

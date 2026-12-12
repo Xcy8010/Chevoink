@@ -54,7 +54,7 @@ export default function ChatComposer({ value, onChange, onSend, onPickImage, isS
             aria-label="发送图片"
             onClick={() => fileInputRef.current?.click()}
             disabled={isSending}
-            className="press-feedback inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--color-brand)] transition-colors hover:bg-[var(--surface-muted)] disabled:opacity-40"
+            className="press-feedback inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--color-brand)] transition-colors hover:bg-[var(--surface-muted)] disabled:opacity-40"
           >
             <ImagePlus className="h-5 w-5" />
           </button>
@@ -67,14 +67,14 @@ export default function ChatComposer({ value, onChange, onSend, onPickImage, isS
         onKeyDown={handleKeyDown}
         rows={1}
         placeholder="发条消息"
-        className="max-h-[132px] min-h-[40px] flex-1 resize-none rounded-[20px] bg-[var(--surface-muted)] px-4 py-2.5 text-sm leading-5 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
+        className="max-h-[132px] min-h-[44px] min-w-0 flex-1 resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--studio-composer-bg)] focus:border-[var(--border-strong)] px-4 py-2.5 text-sm leading-5 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
       />
       <button
         type="button"
         aria-label="发送"
         onClick={onSend}
         disabled={!value.trim() || isSending}
-        className="press-feedback inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--color-brand)] transition-colors hover:bg-[var(--surface-muted)] disabled:opacity-40"
+        className="press-feedback inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--color-brand)] transition-colors hover:bg-[var(--surface-muted)] disabled:opacity-40"
       >
         {isSending ? <LoaderCircle className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
       </button>

@@ -1,4 +1,4 @@
-import { BookOpen, Globe2, Hash, ImagePlus, PenSquare, Plus, Sparkles, X } from 'lucide-react'
+import { BookOpen, Globe2, Hash, ImagePlus, Plus, Sparkles, SquarePen, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
 
@@ -341,10 +341,11 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
         aria-label="发帖"
         title="发帖"
         data-community-compose
-        className="press-feedback touch-target fixed bottom-[calc(var(--bottom-bar-inset)+82px)] right-[calc(env(safe-area-inset-right,0px)+16px)] z-[41] grid h-14 w-14 place-items-center rounded-full bg-[var(--color-brand)] text-[var(--text-contrast)] shadow-[0_4px_18px_rgba(0,0,0,0.18)] transition-colors hover:bg-[var(--color-brand-hover)] md:bottom-[calc(var(--bottom-bar-inset)+24px)] md:right-[calc(env(safe-area-inset-right,0px)+24px)] md:border md:border-[var(--border-subtle)] md:bg-[var(--surface-default)] md:text-[var(--text-primary)] md:hover:bg-[var(--surface-muted)]"
+        className="community-composer-trigger press-feedback touch-target"
       >
         <Plus className="h-7 w-7 md:hidden" aria-hidden />
-        <PenSquare className="hidden h-6 w-6 md:block" aria-hidden />
+        <SquarePen className="hidden size-[17px] md:block" aria-hidden />
+        <span className="hidden md:inline">发帖</span>
       </button>
 
       {/* 未登录发帖拦截弹窗 */}
@@ -381,14 +382,14 @@ export default function PostComposer({ onSubmit, isSubmitting, initialShare }: P
             <div className="flex min-h-16 items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] px-3">
               <span className="shrink-0 text-sm font-medium">添加到帖子</span>
               <div className="flex items-center gap-1">
-                <button type="button" title="添加图片" aria-label="添加图片" onClick={() => imageInputRef.current?.click()} disabled={isSubmitting || imageProcessing || images.length >= MAX_POST_IMAGE_COUNT} className="grid h-11 w-11 place-items-center rounded-full text-[var(--color-success)] hover:bg-[var(--surface-muted)] disabled:opacity-40"><ImagePlus className="h-6 w-6" /></button>
-                <button type="button" title="添加话题" aria-label="添加话题" aria-expanded={helper === 'topics'} onClick={() => setHelper(value => value === 'topics' ? null : 'topics')} disabled={isSubmitting} className={cn('grid h-11 w-11 place-items-center rounded-full text-[var(--color-info)] hover:bg-[var(--surface-muted)]', helper === 'topics' && 'bg-[var(--surface-muted)]')}><Hash className="h-6 w-6" /></button>
-                <button type="button" title="写作灵感" aria-label="写作灵感" aria-expanded={helper === 'prompts'} onClick={() => setHelper(value => value === 'prompts' ? null : 'prompts')} disabled={isSubmitting} className={cn('grid h-11 w-11 place-items-center rounded-full text-[var(--color-warning)] hover:bg-[var(--surface-muted)]', helper === 'prompts' && 'bg-[var(--surface-muted)]')}><Sparkles className="h-6 w-6" /></button>
+                <button type="button" title="添加图片" aria-label="添加图片" onClick={() => imageInputRef.current?.click()} disabled={isSubmitting || imageProcessing || images.length >= MAX_POST_IMAGE_COUNT} className="grid h-11 w-11 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] disabled:opacity-40"><ImagePlus className="h-6 w-6" /></button>
+                <button type="button" title="添加话题" aria-label="添加话题" aria-expanded={helper === 'topics'} onClick={() => setHelper(value => value === 'topics' ? null : 'topics')} disabled={isSubmitting} className={cn('grid h-11 w-11 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]', helper === 'topics' && 'bg-[var(--surface-muted)]')}><Hash className="h-6 w-6" /></button>
+                <button type="button" title="写作灵感" aria-label="写作灵感" aria-expanded={helper === 'prompts'} onClick={() => setHelper(value => value === 'prompts' ? null : 'prompts')} disabled={isSubmitting} className={cn('grid h-11 w-11 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]', helper === 'prompts' && 'bg-[var(--surface-muted)]')}><Sparkles className="h-6 w-6" /></button>
               </div>
             </div>
             <input ref={imageInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" onChange={event => void handlePickImages(event)} />
             {images.length || imageProcessing ? <p className="text-xs text-[var(--text-tertiary)]">{imageProcessing ? '正在处理图片…' : images.length + ' / ' + MAX_POST_IMAGE_COUNT + ' 张图片'}</p> : null}
-            <Button variant="primary" className="h-11 w-full rounded-lg bg-[var(--color-brand)] text-[var(--text-contrast)] hover:bg-[var(--color-brand-hover)] disabled:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)] disabled:opacity-100" onClick={() => void handleSubmit()} disabled={!content.trim() || isSubmitting || imageProcessing}>{isSubmitting ? '发布中' : '发布讨论'}</Button>
+            <Button variant="primary" className="h-11 w-full rounded-lg bg-[var(--surface-contrast)] text-[var(--text-contrast)] hover:bg-[var(--surface-contrast-hover)] disabled:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)] disabled:opacity-100" onClick={() => void handleSubmit()} disabled={!content.trim() || isSubmitting || imageProcessing}>{isSubmitting ? '发布中' : '发布讨论'}</Button>
           </footer>
         </div>
       </dialog>

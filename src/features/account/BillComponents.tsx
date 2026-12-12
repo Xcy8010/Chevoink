@@ -1,23 +1,17 @@
 import { Headphones, X } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { isNativeApp } from '@/lib/native-app'
 import { useShellStore } from '@/store/useShellStore'
 import AccountExternalLink from './AccountExternalLink'
+import Modal from '@/components/ui/Modal'
 
 import { PaymentLoading } from './PaymentLoading'
 
-export function BillDialog({ title, close, children, loading }: { title: string; close?: () => void; children: ReactNode; loading?: boolean }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    if (heading.current?.hasAttribute('tabindex')) heading.current.focus({ preventScroll: true })
-    return () => element.close()
-  }, [])
-  return <dialog className="order-dialog" ref={dialog} aria-label={title} data-native-commerce={isNativeApp() || undefined}
+export function BillDialog({ open = true, title, close, children, loading }: { open?: boolean; title: string; close?: () => void; children: ReactNode; loading?: boolean }) {
+  return <Modal open={open} initialFocus=".order-title h2[tabindex]"
+    className="order-dialog" aria-label={title} data-native-commerce={isNativeApp() || undefined}
     closedby={close ? undefined : 'none'}
     onKeyDownCapture={event => {
       // Older browsers ignore closedby and may force-close on repeated Escape.
@@ -27,11 +21,11 @@ export function BillDialog({ title, close, children, loading }: { title: string;
       }
     }}
     onCancel={event => { event.preventDefault(); close?.() }}>
-    <div className="order-title"><h2 ref={heading} tabIndex={close ? undefined : -1}>{loading ? <PaymentLoading>{title}</PaymentLoading> : title}</h2>
+    <div className="order-title"><h2 tabIndex={close ? undefined : -1}>{loading ? <PaymentLoading>{title}</PaymentLoading> : title}</h2>
       {close && <button type="button" aria-label="关闭" onClick={close}><X size={19} /></button>}
     </div>
     {children}
-  </dialog>
+  </Modal>
 }
 
 export function SupportButton() {
@@ -43,9 +37,9 @@ export function SupportButton() {
     ? <AccountExternalLink className="bill-link order-support" href={contact.url}>{label}</AccountExternalLink>
     : <>
       <button type="button" className="bill-link order-support" onClick={() => setOpen(true)}>{label}</button>
-      {open && <BillDialog title="联系客服" close={() => setOpen(false)}>
+      <BillDialog open={open} title="联系客服" close={() => setOpen(false)}>
         <p>{contact.details || '请在创作区的帮助菜单提交反馈。'}</p>
-      </BillDialog>}
+      </BillDialog>
     </>
 }
 

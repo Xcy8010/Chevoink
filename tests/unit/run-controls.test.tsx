@@ -18,13 +18,13 @@ vi.mock('../../src/features/studio/agent/agentStore', () => ({
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 function fixture(selectedModelRef?: { current: ContinueModelIntent | null }, pendingQuestion?: PendingQuestion | PendingAgentQuestion) {
-  const connect = vi.fn(), setActionError = vi.fn()
+  const connect = vi.fn(), setActionError = vi.fn(), refreshHistory = vi.fn()
   const hook = renderHook(({ sessionId, runId }) => useRunControls({
     sessionId, runId, resumeableRunId: null, phase: runId ? 'running' : 'idle',
-    pendingApproval: null, pendingQuestion: pendingQuestion ?? null, connect, setActionError, selectedModelRef,
+    pendingApproval: null, pendingQuestion: pendingQuestion ?? null, connect, setActionError, selectedModelRef, refreshHistory,
     clearPendingQuestion: mocks.clearQuestion, refreshPendingQuestion: mocks.refreshQuestion,
   }), { initialProps: { sessionId: 'a', runId: 'run' as string | null } })
-  return { ...hook, connect, setActionError }
+  return { ...hook, connect, setActionError, refreshHistory }
 }
 
 it('deduplicates concurrent resume clicks and connects once', async () => {
@@ -121,6 +121,17 @@ it.each([
   expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('run', 'a', undefined, 100)
   expect(connect).toHaveBeenCalledExactlyOnceWith('run', 100, observation.connectionStopToken, observation.observerIndependent)
   expect(setActionError).toHaveBeenCalledExactlyOnceWith(null)
+})
+
+it('reconciles a lost continuation response without silently resubmitting', async () => {
+  mocks.resume.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  const { result, connect, setActionError, refreshHistory } = fixture()
+  await act(async () => { await result.current.handleContinue() })
+  expect(mocks.resume).toHaveBeenCalledOnce()
+  expect(refreshHistory).toHaveBeenCalledOnce()
+  expect(setActionError).toHaveBeenLastCalledWith('无法连接，请检查你的互联网。')
+  expect(connect).not.toHaveBeenCalled()
+  expect(mocks.restore).not.toHaveBeenCalled()
 })
 
 it('does not restore or connect when ordinary continuation is rejected', async () => {

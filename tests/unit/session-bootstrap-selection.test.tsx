@@ -10,7 +10,7 @@ import { useShellStore } from '../../src/store/useShellStore'
 
 vi.mock('../../src/app/api-client', async original => ({ ...await original<typeof import('../../src/app/api-client')>(), requestJson: vi.fn() }))
 vi.mock('../../src/components/layout/DeviceProvider', () => ({ DeviceProvider: ({ children }: PropsWithChildren) => children }))
-vi.mock('../../src/components/ui/UpdateBanner', () => ({ default: () => null }))
+vi.mock('../../src/features/site-content/StartupUpdatePrompt', () => ({ default: () => null }))
 vi.mock('../../src/lib/native-app', () => ({ isNativeApp: () => false, restoreNativeSystemBarsToTheme: vi.fn() }))
 vi.mock('../../src/features/home/reading-sync', () => ({ hydrateReadingSync: async () => false }))
 let client: QueryClient

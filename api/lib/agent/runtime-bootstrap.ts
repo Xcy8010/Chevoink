@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { readScheduleBootstrap } from './runtime-schedule-source.js'
 import { readHumanAdmission } from './goal-activation-authority.js'
 import { durableTaskSpecIdentity } from './runtime-identity.js'
-import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction, databaseNow, type RuntimeTx } from './runtime-common.js'
+import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction, databaseNow, runtimeFailureDetail, type RuntimeTx } from './runtime-common.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertAgentManuscriptCurrent } from './manuscript-scope.js'
 import { isDeviceExecutionPlacement } from './execution-placement.js'
@@ -99,7 +99,7 @@ export async function pauseFreshBootstrap(userId: string, runId: string, code: s
     await tx.agentRunLease.updateMany({ where: { runId, epoch: { lt: 9223372036854775807n } }, data: { epoch: { increment: 1 } } })
     await tx.agentRunLease.updateMany({ where: { runId }, data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
-    await tx.agentRun.update({ where: { id: runId }, data: { status: 'paused', errorMessage: '任务初始化未完成，尚未发起模型请求。原始需求已保留，可继续恢复。' } })
+    await tx.agentRun.update({ where: { id: runId }, data: { status: 'paused', errorMessage: '任务未能启动，请重试。' } })
     const payload = bootstrapPauseSchema.parse({ version: 1, admissionId: admission.id, inputHash: root.inputHash,
       code: /^[A-Z0-9_]{1,96}$/.test(code) ? code : 'RUNTIME_BOOTSTRAP_UNAVAILABLE' })
     const eventId = randomUUID()
@@ -195,9 +195,11 @@ export async function dispatchFreshDurableRun(userId: string, runId: string) {
     await initializePersistedLoopRun(userId, runId)
     await executePersistedLoopRun(userId, runId)
   } catch (error) {
-    const { DataAccessError } = await import('../prisma.js')
-    const code = error instanceof DataAccessError ? error.code : 'RUNTIME_BOOTSTRAP_UNAVAILABLE'
+    const detail = runtimeFailureDetail(error)
+    const { code } = detail
+    // The competing scheduler never owned this execution. Let its owner finish.
+    if (code === 'RUNTIME_LEASE_BUSY' || code === 'RUN_IN_PROGRESS') return
     await pauseFreshBootstrap(userId, runId, code).catch(() => console.error('[agent-loop] 初始化状态等待数据库核对', { runId }))
-    console.error('[agent-loop] 持久任务等待恢复', { runId, code })
+    console.error('[agent-loop] 持久任务等待恢复', { runId, ...detail })
   }
 }

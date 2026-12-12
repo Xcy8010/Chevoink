@@ -55,11 +55,11 @@ export function isNovelFormDirty(currentNovel: Novel | null, novelForm: NovelFor
 
 export function buildProjectNotes(novel: Novel): ProjectNotesState {
   return {
-    genre: novel.categoryName ?? '科幻',
+    genre: novel.categoryName ?? '小说',
     protagonist: '',
     tone: '克制、悬疑、留白充足',
     outlineLength: 'medium',
-    stylePreference: '克制电影感',
+    stylePreference: '',
   }
 }
 

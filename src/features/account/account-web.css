@@ -8,36 +8,24 @@
 .aw-web-only { display: none; }
 .account-web {
   display: flex; flex-direction: column;
-  --aw-paper: #fff; --aw-ink: #202020; --aw-muted: #656565; --aw-line: #dededc; --aw-wash: #f5f5f3;
-  --aw-accent: #474970; --aw-gutter: clamp(18px, 5vw, 64px);
+  --aw-paper: var(--app-bg); --aw-ink: var(--text-primary); --aw-muted: var(--text-secondary); --aw-line: var(--border-subtle); --aw-wash: var(--surface-muted);
+  --aw-accent: var(--focus-ring); --aw-gutter: clamp(16px, 4vw, 56px);
   background: var(--aw-paper); color: var(--aw-ink);
   font-family: "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
 }
-.dark .account-web {
-  --aw-paper: #1a1a1a; --aw-ink: #f0f0ef; --aw-muted: #bababa; --aw-line: #404040;
-  --aw-wash: #252525; --aw-accent: #cccae9;
-}
 .account-web .aw-web-only { display: block; }
 .account-web > main { flex: 1 0 auto; }
-.account-web > :is(.aw-account-bar,.web-footer) { flex-shrink: 0; }
+.account-web > .web-footer { flex-shrink: 0; }
 .account-web :where(a,button,summary,input,textarea):focus-visible { outline: 2px solid var(--aw-accent); outline-offset: 3px; }
-.aw-account-bar { border-bottom: 1px solid var(--aw-line); }
-.aw-account-bar-inner,.aw-main { width: min(calc(100% - 2 * var(--aw-gutter)), 980px); margin-inline: auto; }
-.aw-account-bar-inner { display: flex; align-items: center; justify-content: space-between; min-height: 57px; gap: 24px; }
-.aw-nav { display: flex; align-self: stretch; gap: clamp(16px,3vw,38px); align-items: stretch; }
-.aw-nav a { display: inline-flex; align-items: center; color: var(--aw-muted); font-size: .85rem; border-bottom: 2px solid transparent; padding: 10px 0; }
-.aw-nav a:hover { color: var(--aw-ink); }
-.aw-nav a[aria-current] { color: var(--aw-ink); border-bottom-color: var(--aw-ink); font-weight: 600; }
 .aw-menu { position: relative; min-width: 0; }
 .aw-menu summary { display: flex; cursor: pointer; align-items: center; justify-content: flex-end; gap: 8px; font-size: .82rem; }
 .aw-menu summary > div { width: 24px; height: 24px; }
 .aw-menu summary > span { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aw-menu summary::-webkit-details-marker,.aw-plan-questions summary::-webkit-details-marker { display: none; }
-.aw-menu-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 35; display: grid; min-width: 180px; max-width: 84vw; padding: 6px; background: var(--aw-paper); border: 1px solid var(--aw-line); border-radius: 9px; box-shadow: 0 8px 24px #0001; }
+.aw-menu-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 35; display: grid; min-width: 180px; max-width: 84vw; padding: 5px; background: var(--surface-elevated); border: 1px solid var(--aw-line); border-radius: var(--radius-lg); box-shadow: var(--shadow-modal); }
 .aw-menu-panel > * { padding: 8px; text-align: left; font-size: .85rem; overflow-wrap: anywhere; }
 .aw-menu-panel p { color: var(--aw-muted); border-bottom: 1px solid var(--aw-line); }
 .aw-menu-panel :is(a,button):hover { background: var(--aw-wash); }
-.aw-main { min-height: 63vh; }
 .account-web .aw-page { padding: clamp(38px,5vw,72px) 0 clamp(48px,7vw,104px); }
 .account-web .aw-page-head { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; justify-content: space-between; }
 .account-web :is(.aw-page,.aw-plan) h1 { font-size: clamp(30px,3.3vw,48px); line-height: 1.17; letter-spacing: -.05em; font-weight: 600; margin: 0; }
@@ -48,7 +36,6 @@
 .aw-fill-action { background: var(--aw-ink); color: var(--aw-paper); }
 .aw-fill-action:disabled { opacity: .45; }
 /* Personal information reads as a single column, with settings grouped by spacing. */
-.account-web:has(.aw-account-bar) :is(.ink-mast,.aw-account-bar) { border-color: transparent; }
 .account-web .aw-profile { width: min(100%,580px); margin-inline: auto; padding: clamp(36px,5vw,70px) 0 clamp(60px,6vw,90px); }
 .aw-identity { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; column-gap: clamp(18px,3vw,30px); }
 .aw-avatar,.aw-avatar > :is(div,span) { width: clamp(65px,7vw,82px); height: clamp(65px,7vw,82px); border-radius: 50%; }
@@ -108,7 +95,7 @@
 .aw-months h2 { margin-bottom: 12px; }
 .account-web .aw-post-tabs { display: flex; width: 100%; gap: 24px; margin-top: 34px; border-radius: 0; border-bottom: 1px solid var(--aw-line); padding: 0; background: transparent; }
 .account-web .aw-post-tabs button { display: flex; gap: 6px; align-items: center; font-size: .87rem; height: 40px; padding: 0 0 6px; background: transparent; box-shadow: none; border-radius: 0; border-bottom: 2px solid transparent; }
-.account-web .aw-post-tabs button[aria-pressed=true] { color: var(--aw-ink); border-bottom-color: var(--aw-ink); }
+.account-web .aw-post-tabs button[aria-pressed=true] { color: var(--aw-ink); font-weight: 600; }
 .aw-post-tabs span { color: var(--aw-muted); font-size: .75rem; }
 .account-web .aw-posts :is(ul > li > a,ul > li.rounded-\[16px\],div.mt-6.py-16) { background: transparent; border: 0; border-radius: 0; border-bottom: 1px solid var(--aw-line); padding-inline: 0; }
 .account-web .aw-posts li h2 { font-size: 1.12rem; }
@@ -131,9 +118,6 @@
 .aw-plan-questions details p { padding: 0 18px 15px 0; font-size: .85rem; }
 .aw-plan-questions a,.aw-plan-status button { text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 680px) {
-  .aw-account-bar-inner { gap: 12px; min-height: 47px; }
-  .aw-nav { flex: 1; gap: clamp(10px,3vw,20px); }
-  .aw-nav a { white-space: nowrap; font-size: .79rem; }
   .aw-menu summary > span,.aw-menu summary > svg { display: none; }
   .aw-plan-features,.aw-plan-questions,.aw-statement,.aw-balance { grid-template-columns: 1fr; gap: 15px; }
   .aw-balance dl { margin-top: 10px; }

@@ -70,6 +70,12 @@ function parseSnapshotState(input: unknown) {
   if (!parsed.success) return runtimeError('RUNTIME_STATE_INVALID', '执行快照不完整或计数无效。')
   return parsed.data
 }
+export function verifySnapshotContent(input: unknown, snapshotHash: string) {
+  const state = parseSnapshotState(input)
+  if (runtimeJsonHash(state) !== snapshotHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行快照或事件损坏。')
+  return state
+}
+
 function parseSnapshot(input: unknown) {
   const state = parseSnapshotState(input)
   return { ...runtimeJson(state), state }
@@ -83,10 +89,9 @@ export async function readExecutionFrame(tx: RuntimeTx, taskRootId: string, revi
 
 /** Reuse only the row read in this transaction; every receipt/chain check remains live. */
 async function verifyExecutionFrame(tx: RuntimeTx, taskRootId: string, revision: number, frame: AgentExecutionFrame) {
-  const state = parseSnapshotState(frame.snapshot)
-  const snapshotHash = runtimeJsonHash(state)
+  const state = verifySnapshotContent(frame.snapshot, frame.snapshotHash)
   const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `state:${taskRootId}:${revision}` } })
-  if (snapshotHash !== frame.snapshotHash || !event || event.taskRootId !== taskRootId || event.type !== 'execution.state.saved'
+  if (!event || event.taskRootId !== taskRootId || event.type !== 'execution.state.saved'
     || runtimeJsonHash(event.payload) !== runtimeJsonHash({ revision, snapshotHash: frame.snapshotHash, previousHash: frame.previousHash })) runtimeError('RUNTIME_RECEIPT_INVALID', '执行快照或事件损坏。')
   if (revision > 0) {
     const previous = await tx.agentExecutionFrame.findUnique({ where: { taskRootId_revision: { taskRootId, revision: revision - 1 } }, select: { snapshotHash: true } })

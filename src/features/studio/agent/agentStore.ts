@@ -1833,12 +1833,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'server_timeout' || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
               ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},
             motionAfterSeq: null,
-            ...(event.reason === 'model_stalled' ? { outputSummary: '模型暂未完成任务，已保留进度并暂停。请补充指示后继续。' } : {}),
+            ...(event.reason === 'model_stalled' ? { outputSummary: '模型连续多次没有生成新内容，请调整要求或重试。' } : {}),
             pendingApproval: null,
             pendingQuestion: null,
             liveToolDrafts: {},
@@ -1856,7 +1856,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ...base,
             phase: event.status,
             ...(event.status === 'failed' && !state.errorCode ? { errorCode: 'run_failed',
-              errorMessage: '这次任务没能完成，已保存的内容还在。', interruptionAt: event.ts } : {}),
+              errorMessage: '任务执行中断，请重试。', interruptionAt: event.ts } : {}),
             pendingNextPromptRunId: null,
             nextPrompt: event.status === 'succeeded' && event.nextPrompt ? { runId: event.runId, text: event.nextPrompt } : null,
             ...(event.status !== 'succeeded' ? { textRevealTargets: {}, motionAfterSeq: null } : {}),

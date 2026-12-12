@@ -1,3 +1,4 @@
+import ChoiceMenu from '@/components/ui/ChoiceMenu'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, LoaderCircle } from 'lucide-react'
 import { useMemo } from 'react'
@@ -68,13 +69,9 @@ export default function RankingsPage() {
             </button>
           ))}
         </nav>
-        <label className="rankings-category">
-          <span className="sr-only">分类榜</span>
-          <select value={category} onChange={event => selectBoard(event.target.value || board.id)}>
-            <option value="">分类榜</option>
-            {CATEGORY_RANKING_TAGS.map(tag => <option key={tag} value={tag}>{tag}榜</option>)}
-          </select>
-        </label>
+        <ChoiceMenu className="rankings-category" label="分类榜" value={category}
+          options={[{ value: '', label: '分类榜' }, ...CATEGORY_RANKING_TAGS.map(tag => ({ value: tag, label: tag + '榜' }))]}
+          onChange={value => selectBoard(value || board.id)} />
       </div>
 
       {novelsQuery.isError && <AppStateRefreshNotice retry={novelsQuery.refetch} busy={novelsQuery.isFetching} />}

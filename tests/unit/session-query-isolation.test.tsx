@@ -14,7 +14,7 @@ import { useShellStore } from '@/store/useShellStore'
 import type { CreditAccountSummary, User } from '../../shared/contracts'
 
 vi.mock('@/components/layout/DeviceProvider', () => ({ DeviceProvider: ({ children }: PropsWithChildren) => children }))
-vi.mock('@/components/ui/UpdateBanner', () => ({ default: () => null }))
+vi.mock('@/features/site-content/StartupUpdatePrompt', () => ({ default: () => null }))
 vi.mock('@/lib/native-app', () => ({ restoreNativeSystemBarsToTheme: vi.fn(), isNativeApp: () => false }))
 vi.mock('@/features/home/reading-sync', () => ({ hydrateReadingSync: async () => false }))
 

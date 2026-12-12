@@ -70,6 +70,17 @@ export function runtimeJson(value: unknown): { value: Prisma.InputJsonValue; has
   return { value: JSON.parse(text), hash: createHash('sha256').update(text).digest('hex') }
 }
 
+/** Diagnostics may contain codes and a source location, never SQL, inputs,
+ * provider bodies, URLs or the raw exception. Keep the first failure even
+ * when cleanup later reports an independent lease conflict. */
+export function runtimeFailureDetail(error: unknown) {
+  const code = error instanceof DataAccessError || error instanceof Prisma.PrismaClientKnownRequestError
+    ? error.code : error instanceof z.ZodError ? 'INVALID_RUNTIME_DATA' : 'UNEXPECTED_RUNTIME_ERROR'
+  const site = error instanceof Error ? error.stack?.split('\n').find(line => /^\s+at .*[/\\]api[/\\]lib[/\\]agent[/\\]/u.test(line))
+    ?.match(/[/\\]api[/\\]lib[/\\]agent[/\\]([a-z0-9-]+\.[cm]?[jt]s:\d+:\d+)\)?$/u)?.[1] : undefined
+  return { code: /^[A-Z0-9_]{1,96}$/.test(code) ? code : 'UNEXPECTED_RUNTIME_ERROR', ...(site && { site }) }
+}
+
 export function isRuntimeSerializationConflict(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError
     && (error.code === 'P2034' || error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code)))
@@ -82,6 +93,8 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
 } = {}): Promise<T> {
   options = { ...options, ...(options.contentionScope ? { contentionScope: { ...options.contentionScope } } : {}) }
   for (let attempt = 0; attempt < 3; attempt++) {
+    let entered = false
+    let rolledBackTimeout: unknown
     try {
       // Permit wait and connection acquisition share the original 5s allowance.
       // No Serializable snapshot exists while queued. Each retry releases its
@@ -95,7 +108,16 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
         const maxWait = Math.min(permit ? Math.floor(deadline - now) : 5000, remaining)
         if (maxWait <= 0) runtimeError('RUNTIME_CONTENTION_TIMEOUT', '数据库等待已超时，尚未执行。')
         const timeout = Math.min(options.timeoutMs ?? 10000, remaining)
-        return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait, timeout })
+        return await prisma.$transaction(async tx => {
+          entered = true
+          try { return await work(tx) }
+          catch (error) {
+            // Only a query failure escaping the DB-only callback proves that
+            // this attempt never reached commit. Never replay a lost commit reply.
+            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2028') rolledBackTimeout = error
+            throw error
+          }
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait, timeout })
       } finally { permit?.release() }
     } catch (error) {
       // Raw SELECT ... FOR UPDATE can surface PostgreSQL serialization/deadlock
@@ -103,11 +125,21 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       // fresh snapshot; never classify by localized message text.
       const conflict = isRuntimeSerializationConflict(error)
         || error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
-      if (conflict && attempt < 2) {
+      // Pool exhaustion before entering the callback cannot have produced
+      // any effect. Allow one fresh acquisition. Never infer a failed commit.
+      const noConnection = !entered && attempt === 0 && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2024'
+      const expired = noConnection || (rolledBackTimeout !== undefined && error === rolledBackTimeout)
+      const canRetry = !options.signal?.aborted && Date.now() < Math.min(options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
+      if (canRetry && (conflict || (expired && options.transactionDeadline === undefined)) && attempt < 2) {
         // SAME three DB-only attempts and fresh snapshots. Child workers can
         // desynchronize bounded SSI contention; never retry a paid HTTP call.
         // Maximum combined delay: 150 + 300 = 450ms.
         if (options.contentionBackoff) await contentionDelay(attempt === 0 ? 50 + Math.floor(Math.random() * 101) : 100 + Math.floor(Math.random() * 201))
+        // A single ordinary conflict still retries immediately. Break a
+        // repeated collision before the last attempt, outside the transaction.
+        else if (attempt === 1 && isRuntimeSerializationConflict(error) && !options.transactionDeadline)
+          await contentionDelay(50 + Math.floor(Math.random() * 101))
+        if (options.signal?.aborted || Date.now() >= (options.deadline ?? Infinity)) throw error
         continue
       }
       throw error
@@ -224,9 +256,9 @@ export function structureContentTargets(action: string, args: Record<string, unk
 
 export const durablePauseSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('user_stop'), runIds: z.array(z.string()) }).strict(),
-  z.object({ reason: z.enum(['needs_input', 'connection_lost', 'review_retry_decision', 'review_receipt_pending', 'provider_routes_exhausted', 'provider_auth_error', 'provider_service_unavailable', 'model_receipt_pending']), runIds: z.array(z.string()),
+  z.object({ reason: z.enum(['needs_input', 'server_timeout', 'child_incomplete', 'operation_pending', 'connection_lost', 'review_retry_decision', 'review_receipt_pending', 'provider_routes_exhausted', 'provider_auth_error', 'provider_service_unavailable', 'model_receipt_pending']), runIds: z.array(z.string()),
     sourceRevision: z.number().int().nonnegative(), sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ reason: z.literal('model_stalled'), runIds: z.array(z.string()),
     sourceRevision: z.number().int().nonnegative(), sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
 ])
-export const MODEL_STALLED_MESSAGE = '模型连续未执行承诺的动作或输出不完整，任务已暂停而非完成。已保存内容与原任务状态保留，请补充指示后继续。'
+export { MODEL_STALLED_MESSAGE } from '../../../shared/agent-interruption.js'

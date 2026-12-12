@@ -108,3 +108,13 @@ it.each(['same','failed','unknown'] as const)('keeps the artifact %s detection o
  run.check();await waitFor(()=>expect(fetch).toHaveBeenCalledOnce());await new Promise(resolve=>setTimeout(resolve,0))
  expect(screen.queryByRole('dialog')).toBeNull();expect(run.location.replace).not.toHaveBeenCalled()
 })
+
+it('respects an occupied startup slot without stealing focus or blocking a later check', () => {
+  const before = document.activeElement
+  document.addEventListener('chevoink:before-release-notice', event => event.preventDefault(), { once: true })
+  showAppReleaseUpdateNotice('Synthetic B', vi.fn())
+  expect(document.activeElement).toBe(before)
+  expect(document.getElementById('app-release-update')).toBeNull()
+  showAppReleaseUpdateNotice('Synthetic B', vi.fn())
+  expect(screen.getByRole('dialog')).toBeTruthy()
+})

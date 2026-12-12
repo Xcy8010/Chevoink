@@ -6,6 +6,7 @@ import { useToast } from '@/components/ui/toast-context'
 import { requiresLegacyEmailBinding } from '@/features/account/account-access'
 import { IdentityVerificationForm, PasswordVerificationForm } from '@/features/account/AccountVerificationForms'
 import { AccountDialog } from '@/features/account/VerificationCodeField'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import type { User } from '../../../../shared/contracts'
 import { maskPhoneNumber } from './privacy'
 import { emailPasswordCaption, SectionTitle, SettingsGroup, SettingsRow } from './settings-row'
@@ -19,6 +20,7 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
   const section = params.get('section')
   const allowedSection = (section === 'email' && !user.emailVerified) || (section === 'phone' && !user.phoneVerified) || section === 'password'
   const dialog = allowedSection && !requiresLegacyEmailBinding(user) ? section : null
+  const { rendered: shownDialog } = useStudioPresence<AccountDialogKind>(dialog)
   const hasPassword = user.hasPassword ?? user.passwordConfigured
   const savedEmail = user.email?.trim()
   const reservedAdminEmail = user.role === 'admin' && !user.emailVerified && savedEmail?.toLowerCase() === 'admin@chevoink.local'
@@ -33,8 +35,8 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
     }, { replace: true })
   }
 
-  const title = dialog === 'email' ? (initialEmail ? '验证邮箱' : '绑定邮箱')
-    : dialog === 'phone' ? '验证手机号'
+  const title = shownDialog === 'email' ? (initialEmail ? '验证邮箱' : '绑定邮箱')
+    : shownDialog === 'phone' ? '验证手机号'
       : hasPassword ? '修改登录密码' : '设置登录密码'
 
   return (
@@ -56,14 +58,14 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
           chevron="right" onClick={() => open('password')} />
         {children}
       </SettingsGroup>
-      {dialog && <AccountDialog key={dialog} title={title}
-        description={dialog === 'email' && reservedAdminEmail ? '请填写可接收验证码的邮箱。' : undefined}
+      {shownDialog && <AccountDialog key={shownDialog} open={Boolean(dialog)} title={title}
+        description={shownDialog === 'email' && reservedAdminEmail ? '请填写可接收验证码的邮箱。' : undefined}
         onClose={() => { if (!saving) open(null) }}>
-        {dialog === 'password'
+        {shownDialog === 'password'
           ? <PasswordVerificationForm user={user} onSaved={() => { open(null); toast.success('登录密码已保存') }} onSaving={setSaving} />
-          : <IdentityVerificationForm kind={dialog} initialValue={dialog === 'email' ? initialEmail : undefined}
+          : <IdentityVerificationForm kind={shownDialog} initialValue={shownDialog === 'email' ? initialEmail : undefined}
               submitLabel="验证并保存" onSaved={() => open(null)} onSaving={setSaving} />}
-        {dialog === 'email' && <Link className="mt-4 inline-block rounded text-sm text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+        {shownDialog === 'email' && <Link className="mt-4 inline-block rounded text-sm text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
           to="/account/docs?doc=faq#doc-security" target="_blank" rel="noreferrer">帮助</Link>}
       </AccountDialog>}
     </section>

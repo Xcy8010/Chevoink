@@ -1,0 +1,79 @@
+/* The rail stays in the document flow. Only its menus float above the content. */
+.site-rail.studio-desktop-rail { display: none; }
+.rail-caption { display: none; }
+.rail-message-dot {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-error);
+}
+.site-theme > button[aria-expanded=true], .site-theme > button:hover {
+  background: var(--studio-selection);
+  color: var(--text-primary);
+}
+.site-more-links > a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 9px;
+  min-height: 31px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.site-more-links > a:hover { background: var(--surface-hover, var(--surface-muted)); }
+.site-rail .studio-rail-button { transition: background-color 130ms ease, color 130ms ease; }
+.choice-menu.site-theme > button { padding: 0; min-height: 0; display: grid; place-items: center; justify-content: center; width: 38px; height: 38px; color: var(--text-secondary); border-radius: 9px; }
+.desktop-site-tools .choice-menu.site-theme > button { width: 30px; height: 30px; }
+.desktop-site-tools .site-page-name { align-self: center; font-size: 13px; margin-inline: 12px; }
+:is(.site-theme, .site-rail, .site-mobile-tabs, .site-header-actions) :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: -2px;
+}
+.site-header-actions .site-announcement-bell { border-radius: 9px; }
+@media (min-width: 768px) {
+  .site-rail.studio-desktop-rail { display: flex; padding-top: 0; --studio-rail-width: 52px; }
+  [data-app-shell]:has(.site-rail) .site-reveal-header { left: 52px; }
+  .site-rail .studio-rail-navigation > button:first-child { margin-bottom: 4px; background: transparent; }
+  .site-rail .studio-rail-navigation > button:first-child:hover { background: var(--studio-selection); }
+  .site-rail { min-width: 0; --rail-motion: 200ms cubic-bezier(.22,1,.36,1); }
+  .site-rail :is(.studio-rail-navigation, .studio-rail-account) { width: 100%; }
+  .site-rail .studio-rail-button {
+    display: flex;
+    width: calc(100% - 15px);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    gap: 12px;
+    padding-left: 9px;
+    font-size: 14px;
+  }
+  .site-rail .studio-rail-button > :first-child { flex: none; }
+  .site-rail .studio-rail-account .studio-rail-button { padding-left: 4px; gap: 7px; }
+  .site-rail .studio-rail-account > button:not(.studio-avatar-button, .studio-credit-button) { padding-left: 9px; }
+  .site-rail .studio-rail-divider { width: calc(100% - 27px); }
+  .site-rail .rail-caption { display: block; opacity: 0; transform: translateX(-4px); pointer-events: none; }
+  .site-rail[data-expanded=true] .rail-caption { opacity: 1; transform: none; }
+  .site-rail.studio-desktop-rail[data-expanded=true] { --studio-rail-width: 212px; }
+  [data-app-shell]:has(.site-rail[data-expanded=true]) .site-reveal-header { left: 212px; }
+  .site-rail[data-expanded=true] .rail-message-dot { top: 15px; right: 12px; }
+}
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  html:not([data-studio-reduced-motion=true]) .site-rail { transition: flex-basis var(--rail-motion); }
+  html:not([data-studio-reduced-motion=true]) .site-rail .rail-caption { transition: opacity 140ms ease, transform var(--rail-motion); }
+  html:not([data-studio-reduced-motion=true]) [data-app-shell]:has(.site-rail) .site-reveal-header {
+    transition: left 200ms cubic-bezier(.22,1,.36,1), transform 220ms cubic-bezier(.22,1,.36,1);
+  }
+}
+@media (width < 768px) {
+  .site-mobile-tabs { width: 84px; display: flex; flex-shrink: 0; overflow: hidden; }
+  .site-mobile-tabs a { display: grid; place-items: center; height: 44px; min-width: 42px; font-size: 15px; color: var(--text-secondary); }
+  .site-mobile-tabs a[aria-current=page] { color: var(--text-primary); font-weight: 650; }
+  .site-mobile-tabs a[aria-current=page]::after { content: ''; position: absolute; bottom: 6px; width: 16px; height: 2px; border-radius: 4px; background: currentColor; }
+  .site-reveal-header[data-hidden=true] .site-mobile-tabs { width: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .site-mobile-tabs { transition: width 260ms cubic-bezier(.22,1,.36,1); }
+}

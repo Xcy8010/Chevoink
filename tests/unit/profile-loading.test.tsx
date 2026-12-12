@@ -12,6 +12,7 @@ import { getMe, listFavoriteNovels, listPosts, listUserBookmarkedPosts } from '@
 import { listNovelCardsByIds } from '@/features/discover/api'
 import { getLocalShelf, subscribeShelfChange, upsertShelfRaw } from '@/features/home/local-shelf'
 import ProfilePage from '@/pages/ProfilePage'
+import { mockNativeDialog } from '../helpers/test-native-dialog'
 import { useShellStore } from '@/store/useShellStore'
 import type { NovelCard, Post, User, UserMePayload } from '../../shared/contracts'
 
@@ -115,29 +116,39 @@ it('keeps the profile skeleton until an authenticated request really fails', asy
 })
 
 it('shows the profile, shelf and editable controls while the post counts are pending', async () => {
-  let resolvePosts!: (result: Awaited<ReturnType<typeof listPosts>>) => void
-  vi.mocked(listPosts).mockImplementation(() => new Promise((resolve) => { resolvePosts = resolve }))
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['community', 'posts'], { items: [post('different-page', user.id, 50, 0)], pagination })
+  const restoreDialog = mockNativeDialog()
+  try {
+    let resolvePosts!: (result: Awaited<ReturnType<typeof listPosts>>) => void
+    vi.mocked(listPosts).mockImplementation(() => new Promise((resolve) => { resolvePosts = resolve }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['community', 'posts'], { items: [post('different-page', user.id, 50, 0)], pagination })
 
-  renderProfile(client)
-  expect(screen.getByRole('status', { name: '个人中心加载中' })).toBeTruthy()
-  expect(await screen.findByRole('heading', { name: user.nickname })).toBeTruthy()
-  expect(screen.getByRole('heading', { name: '书架还空着' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: '— 获赞' })).toBeTruthy()
-  expect(listPosts).toHaveBeenCalledWith(40)
-  expect(listFavoriteNovels).not.toHaveBeenCalled()
-  expect(listUserBookmarkedPosts).not.toHaveBeenCalled()
+    renderProfile(client)
+    expect(screen.getByRole('status', { name: '个人中心加载中' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: user.nickname })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '书架还空着' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '— 获赞' })).toBeTruthy()
+    expect(listPosts).toHaveBeenCalledWith(40)
+    expect(listFavoriteNovels).not.toHaveBeenCalled()
+    expect(listUserBookmarkedPosts).not.toHaveBeenCalled()
 
-  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }))
-  const nickname = screen.getByRole<HTMLInputElement>('textbox', { name: '昵称' })
-  fireEvent.change(nickname, { target: { value: '未保存的昵称' } })
-  await act(async () => resolvePosts({
-    items: [post('mine-1', user.id, 2, 3), post('mine-2', user.id, 1, 0), post('other', 'other', 50, 20)],
-    pagination,
-  }))
-  expect(await screen.findByRole('button', { name: '6 获赞' })).toBeTruthy()
-  expect(nickname.value).toBe('未保存的昵称')
+    const edit = screen.getByRole('button', { name: '编辑资料' })
+    fireEvent.click(edit)
+    const nickname = screen.getByRole<HTMLInputElement>('textbox', { name: '昵称' })
+    fireEvent.change(nickname, { target: { value: '未保存的昵称' } })
+    await act(async () => resolvePosts({
+      items: [post('mine-1', user.id, 2, 3), post('mine-2', user.id, 1, 0), post('other', 'other', 50, 20)],
+      pagination,
+    }))
+    expect(await screen.findByRole('button', { name: '6 获赞' })).toBeTruthy()
+    expect(nickname.value).toBe('未保存的昵称')
+    const dialog = screen.getByRole('dialog', { name: '编辑资料' })
+    fireEvent(dialog, new Event('cancel', { cancelable: true }))
+    expect(screen.queryByRole('dialog', { name: '编辑资料' })).toBeNull()
+    expect(document.activeElement).toBe(edit)
+  } finally {
+    restoreDialog()
+  }
 })
 
 it('keeps the profile usable when the post request fails and loads the bookmarked panel on demand', async () => {

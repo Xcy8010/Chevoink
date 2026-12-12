@@ -4,6 +4,7 @@ import { BookOpen, MessageSquareText, UserRound } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
+import { SearchResultsSkeleton } from '@/components/ui/Skeleton'
 import AppImage from '@/components/ui/AppImage'
 import {
   getAuthorName,
@@ -122,7 +123,7 @@ export default function SearchPage() {
   }
 
   if (query.isLoading) {
-    return <AppState tone="loading" title="正在搜索..." description={`正在为你查找与「${keyword}」相关的内容。`} />
+    return <SearchResultsSkeleton />
   }
 
   if (query.isError && !query.data) {

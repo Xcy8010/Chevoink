@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Minus, Plus, X } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
+import Modal from '@/components/ui/Modal'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 
 interface ImageCropperDialogProps {
   open: boolean
@@ -35,7 +37,7 @@ export default function ImageCropperDialog({
   onCancel,
   onConfirm,
 }: ImageCropperDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null)
+  const { rendered: displayedImage } = useStudioPresence(open ? imageDataUrl : null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number } | null>(null)
@@ -45,12 +47,6 @@ export default function ImageCropperDialog({
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
 
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-    dialog.showModal()
-    return () => dialog.close()
-  }, [open, imageDataUrl])
 
   // 缓存命中时图片可能已完成解码，此时直接读取尺寸。
   useLayoutEffect(() => {
@@ -162,17 +158,17 @@ export default function ImageCropperDialog({
     onConfirm(canvas.toDataURL('image/jpeg', 0.85))
   }
 
-  if (!open || !imageDataUrl) {
+  if (!displayedImage) {
     return null
   }
 
   return (
-    <dialog ref={dialogRef} aria-label={title} onCancel={event => {
+    <Modal open={open && Boolean(imageDataUrl)} aria-label={title} onCancel={event => {
       event.preventDefault()
       event.stopPropagation()
       if (!submitting) onCancel()
-    }} className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[640px] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-modal)] backdrop:bg-black/45 backdrop:backdrop-blur-[2px]">
-      <div className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden sm:max-h-[calc(100dvh-3rem)] sm:p-6">
+    }} className="w-[calc(100%-2rem)] max-w-[640px] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-modal)] backdrop:bg-black/45 backdrop:backdrop-blur-[2px]">
+      <div className="flex max-h-[var(--modal-height)] min-h-0 flex-col sm:p-6">
         <div className="flex shrink-0 items-start justify-between gap-4 px-5 pt-5 sm:px-0 sm:pt-0">
           <div className="space-y-1">
             <h3 className="text-lg font-semibold text-[var(--text-primary)]">{title}</h3>
@@ -200,7 +196,7 @@ export default function ImageCropperDialog({
         >
           <img
             ref={imageRef}
-            src={imageDataUrl}
+            src={displayedImage}
             alt="封面裁剪预览"
             draggable={false}
             onLoad={(event) =>
@@ -240,6 +236,6 @@ export default function ImageCropperDialog({
         </div>
         </div>
       </div>
-    </dialog>
+    </Modal>
   )
 }

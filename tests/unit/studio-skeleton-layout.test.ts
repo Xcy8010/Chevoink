@@ -113,7 +113,7 @@ describe('StudioSkeleton responsive layout', () => {
     expect(rail.className).toContain('w-[52px]')
     expect(rail.querySelector(':scope > span')?.className).toContain('w-6')
     const slots = rail.querySelectorAll(':scope > div')
-    expect(slots).toHaveLength(9)
+    expect(slots).toHaveLength(10)
     expect(Array.from(slots).every(slot => slot.className.includes('h-9 w-9'))).toBe(true)
     expect(rail.nextElementSibling?.getAttribute('data-studio-region')).toBe('desktop-workspace-sidebar')
     expect(markup).toContain('data-studio-region="desktop-workspace-sidebar"')

@@ -113,7 +113,7 @@ export function useHomeData() {
       rankingHot,
       rankingNew,
       rankingFinished,
-      latestUpdated: latest.slice(0, 8),
+      latestUpdated: latest,
       hotPosts,
       hotTopics,
       categories,

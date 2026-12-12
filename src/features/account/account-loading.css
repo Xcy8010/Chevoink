@@ -1,8 +1,27 @@
 .aw-loading--route { min-height: 100dvh; background: var(--app-bg); color: var(--text-primary); }
 .aw-loading-mast, .aw-loading-rows > div, .aw-loading-summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .aw-loading-mast { height: 68px; padding-inline: clamp(16px, 3.2vw, 64px); border-bottom: 1px solid var(--border-subtle); }
-.aw-loading-nav, .aw-loading--route .aw-loading-inner { width: min(calc(100% - 2 * clamp(18px, 4vw, 52px)), 980px); margin-inline: auto; }
-.aw-loading-nav { height: 57px; display: flex; align-items: center; }
+.aw-loading--route .aw-loading-inner { width: min(calc(100% - 2 * clamp(18px, 4vw, 52px)), 980px); margin-inline: auto; }
+.aw-loading[data-account-center] .aw-loading-mast { height: 56px; padding-inline: clamp(16px, 4vw, 56px); }
+.aw-loading-center { display: grid; grid-template-columns: 200px minmax(0, 1fr); }
+.aw-loading-nav { display: grid; align-content: start; gap: 24px; padding: 28px 20px; border-inline-end: 1px solid var(--border-subtle); }
+.aw-loading-center-content { min-width: 0; padding-inline: clamp(16px, 4vw, 56px); }
+.aw-loading-center-content > * { max-width: 880px; margin-inline: auto; }
+.aw-loading--route .aw-loading-center-content .aw-loading-inner { width: 100%; }
+.aw-loading-center-content .aw-loading-inner { padding-top: clamp(24px, 4vw, 56px); }
+.aw-loading-center-content .aw-loading-inner h1 { font-size: clamp(24px, 2.5vw, 36px); }
+@media (max-width: 760px) {
+  .aw-loading-center { display: block; }
+  .aw-loading-nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    align-items: center;
+    min-height: 68px;
+    padding: 6px clamp(16px, 4vw, 56px);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--border-subtle);
+  }
+}
 .aw-loading--route[data-view="plan"] { height:100%; min-height:0; overflow-y:auto; }
 .aw-loading--route[data-view="plan"] .aw-loading-mast:not([data-native-plan]) { box-sizing:content-box; height:68px; }
 .aw-loading--route[data-view="plan"] .aw-loading-mast[data-native-plan] { height:65px; }

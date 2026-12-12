@@ -1,8 +1,8 @@
 .account-help {
   --help-line: var(--aw-line);
   --help-muted: var(--aw-muted);
-  --help-fill: #f5f5f3;
-  --help-accent: #515a7c;
+  --help-fill: var(--surface-muted);
+  --help-accent: var(--focus-ring);
   max-width: 1192px;
   margin: 0 auto;
   padding: 0 clamp(20px, 4.8vw, 72px) 96px;
@@ -11,13 +11,12 @@
   font-family: inherit;
   overflow-wrap: anywhere;
 }
-.dark .account-help { --help-fill: #252629; --help-accent: #bcc3e4; }
 .account-help :is(a, button, select, input):focus-visible { outline: 2px solid var(--help-accent); outline-offset: 3px; }
 .account-help :is(h1, h2, strong) { color: var(--aw-ink); }
 .account-help h1 { margin: 0; font-family: inherit; font-size: clamp(2.5rem, 5.4vw, 4.7rem); font-weight: 650; line-height: 1.12; letter-spacing: -.055em; }
 .help-hero { padding: clamp(55px, 7vw, 105px) 0 clamp(38px, 4.5vw, 64px); text-align: center; }
 .help-search { max-width: 555px; display: flex; align-items: center; gap: 12px; margin: 28px auto 0; padding: 0 17px; border: 1px solid var(--help-line); background: var(--help-fill); border-radius: 7px; color: var(--help-muted); text-align: left; }
-.help-search:focus-within { outline: 2px solid var(--help-accent); outline-offset: 2px; }
+.help-search:has(input:focus-visible) { outline: 2px solid var(--help-accent); outline-offset: 2px; }
 .help-search input { width: 100%; min-width: 0; height: 51px; background: transparent; font: inherit; color: var(--aw-ink); }
 .account-help .help-search input:focus-visible { outline: 0; }
 .help-featured { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(14px, 2vw, 28px); }
@@ -47,7 +46,8 @@
 .help-reading-nav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 23px 0; border-bottom: 1px solid var(--help-line); }
 .help-reading-nav a, .help-article footer a { display: inline-flex; gap: 8px; align-items: center; }
 .help-reading-nav a:hover, .help-article footer a:hover, .help-sections a:hover { text-decoration: underline; text-underline-offset: 3px; }
-.help-reading-nav select { padding: 5px 6px; background: var(--aw-paper); color: inherit; border: 1px solid var(--help-line); border-radius: 4px; max-width: 55%; }
+.help-reading-nav .help-document-choice { max-width: 100%; }
+.help-document-choice > button { min-height: 44px; }
 .help-reader { max-width: 674px; margin: clamp(42px, 6vw, 88px) auto 0; }
 .help-article h1 { font-size: clamp(2.2rem, 4.6vw, 3.75rem); }
 .help-group { margin-bottom: 12px; }

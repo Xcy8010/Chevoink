@@ -460,7 +460,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   if (prepared && 'exhaustedRoutes' in prepared) return rejectedModelPause(prepared.exhaustedRoutes!, prepared.httpStatus!)
   if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
     pauseReason: 'model_receipt_pending' as const, frame: prepared.interruptedProvider!,
-    reason: '模型连接中断，原请求结果仍需核对。' }
+    reason: pauseExplanation('model_receipt_pending')! }
   if (prepared && 'rejectedProvider' in prepared) return rejectedModelPause(prepared.rejectedProvider!, prepared.httpStatus!)
   if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
   if (prepared && 'publicWeb' in prepared) return executeDurablePublicWeb(lease, prepared.publicWeb!, signal)
@@ -671,7 +671,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         return unknown ? frame : null
       })
       if (interrupted) return { kind: 'needs_attention' as const, pauseReason: 'model_receipt_pending' as const,
-        frame: interrupted, reason: '模型连接中断，原请求结果仍需核对。' }
+        frame: interrupted, reason: pauseExplanation('model_receipt_pending')! }
       throw error
     }
     // Proceed only after cleanup actually committed. An unknown cleanup
@@ -733,8 +733,8 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
   waiting: { kind: 'waiting_question' | 'waiting_approval'; requestId: string }) {
   const requestId = waiting.requestId
   const question = waiting.kind === 'waiting_question'
-  const { setGoalRunPhase } = await import('./goal-runtime.js')
-  await setGoalRunPhase(token.userId, token.runId, question ? 'awaiting_input' : 'awaiting_approval')
+  const { setLeasedGoalRunPhase } = await import('./goal-runtime.js')
+  await setLeasedGoalRunPhase(token, question ? 'awaiting_input' : 'awaiting_approval')
   const result = await withLeaseHeartbeat(token, signal, async ownedSignal => {
     for (;;) {
       ownedSignal.throwIfAborted()
@@ -757,7 +757,8 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
       await delay(1000, undefined, { signal: ownedSignal })
     }
   })
-  if (!signal.aborted && result === 'resolved') await setGoalRunPhase(token.userId, token.runId, 'executing')
+  if (!signal.aborted && (result === 'resolved' || (result === 'expired' && !question && !token.parent)))
+    await setLeasedGoalRunPhase(token, 'executing')
   return result !== 'expired'
 }
 
@@ -779,9 +780,10 @@ export async function runReviewedDurableExecution(token: RunLeaseToken, signal: 
         continue
       }
       const resolved = await waitForDurableDecision(lease, signal, { kind: step.kind, requestId })
-      if (!resolved && (step.kind === 'waiting_approval' || lease.parent)) return step
-      // Reenter the same question operation once to consume its saved answer
-      // or deadline under the existing root lock before any new dispatch.
+      if (!resolved && lease.parent) return step
+      // Re-enter the same tool under its existing authority. An elapsed
+      // approval is reduced as a refusal, never permission. Don't strand a
+      // main run waiting for a background worker just to record the timeout.
       continue
     }
     if (step.kind !== 'completion_review') return step
@@ -800,15 +802,15 @@ async function finishReviewedStep(lease: RunLeaseToken, step: Pick<CompletionRev
     : await withLeaseHeartbeat(lease, signal, ownedSignal => awaitDurableChildren(lease, ownedSignal, cancelled ? { timeoutMs: 0 } : undefined))
   if (lease.device && !cancelled && children.some(child => ['admitted', 'running'].includes(child.status))) return { kind: 'waiting_children' as const }
   if (children.some(child => child.status !== 'completed' || child.childRun.status !== 'completed')) {
-    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
-    return { kind: 'needs_attention' as const, reason: '子任务仍未完成或结果待核对，父任务已暂停并保留原进度。', frame: step.frame }
+    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'child_incomplete')
+    return { kind: 'needs_attention' as const, reason: pauseExplanation('child_incomplete')!, frame: step.frame }
   }
   const obligation = await advanceDurableCompletionObligations(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
   if (obligation?.kind === 'continued') return obligation
   if (obligation?.kind === 'reconciliation_required') {
     signal.throwIfAborted()
-    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'needs_input')
-    return { kind: 'needs_attention' as const, reason: '原任务存在待核对操作或缺少有效权限，已保留进度；不能盲目重试或宣称完成。',
+    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'operation_pending')
+    return { kind: 'needs_attention' as const, reason: pauseExplanation('operation_pending')!,
       frame: step.frame, blockers: obligation.blockers }
   }
   signal.throwIfAborted()

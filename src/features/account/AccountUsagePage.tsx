@@ -31,7 +31,7 @@ export default function AccountUsagePage() {
   }, [copyInviteLink, inviteOpen, referral.data?.inviteUrl])
 
   return <AccountLayout active="usage">
-    <div className="aw-page px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
+    <div className="aw-page">
       <div className="mx-auto max-w-[840px]">
         <header className="aw-page-head"><h1>使用情况</h1></header>
         <AccountUsagePanel />

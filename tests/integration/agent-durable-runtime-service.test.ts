@@ -173,6 +173,65 @@ describe.runIf(available)('durable personalization', () => {
     }, undefined, prompt, { agentWritingProtocol: 1 })
   })
 
+  it('does not restart the goal clock from a replaced decision waiter', async () => {
+    const { setLeasedGoalRunPhase } = await import('../../api/lib/agent/goal-runtime.js')
+    const enabled = env.agentGoalEnabled
+    try {
+      env.agentGoalEnabled = true
+      await fixture(async f => {
+        const goal = await prisma.agentGoal.create({ data: { userId: f.userId, sessionId: f.sessionId, novelId: f.novelId,
+          currentRunId: f.runId, phase: 'awaiting_approval', executionOptions: {}, continuationIndex: 1 } })
+        await prisma.agentGoalRevision.create({ data: { goalId: goal.id, revision: 1, objective: '验证审批等待',
+          request: {}, authorityHash: 'a'.repeat(64), sourceActionId: randomUUID() } })
+        await prisma.agentGoalExecution.create({ data: { goalId: goal.id, runId: f.runId, epoch: goal.epoch,
+          goalRevision: 1, continuationIndex: 1, trigger: 'author', sourceEventId: randomUUID() } })
+        const old = await claim(f)
+        await releaseRunLease(old)
+        const next = await claim(f, 'replacement')
+        await expect(setLeasedGoalRunPhase(old, 'executing')).rejects.toMatchObject({ code: 'RUNTIME_LEASE_LOST' })
+        await setLeasedGoalRunPhase(next, 'awaiting_approval')
+        expect(await prisma.agentGoal.findUniqueOrThrow({ where: { id: goal.id } }))
+          .toMatchObject({ phase: 'awaiting_approval', stateVersion: goal.stateVersion, activeSince: null })
+      })
+    } finally { env.agentGoalEnabled = enabled }
+  })
+
+  it('consumes an expired discretionary approval without abandoning the worker or applying the change', async () => {
+    const prompt = '帮我看大纲'
+    await fixture(async f => {
+      const lease = await claim(f)
+      await initializeExecutionState(lease, { configuration, snapshot: { ...initial, messages: [
+        { role: 'user', content: prompt }, { role: 'assistant', content: null,
+          toolCalls: [{ id: 'unasked-style', name: accountPreferencesUpdateTool.name, arguments: '{"style":"direct","expectedRevision":0}' }] },
+      ] } })
+      const original = env.agentApprovalTimeoutMs
+      try {
+        env.agentApprovalTimeoutMs = 500
+        // The fixture journals the original zero-token assistant tool call.
+        const attempts = () => prisma.agentProviderAttempt.findMany({ where: { runId: f.runId }, select: { id: true, status: true } })
+        const originalAttempts = await attempts()
+        expect(originalAttempts).toHaveLength(1)
+        const controller = new AbortController()
+        const done = new Error('fixture stops before model dispatch')
+        const adapter = await import('../../api/lib/agent/runtime-tool-step.js')
+        const execute = adapter.executeDurableToolStep
+        const observed: string[] = []
+        vi.spyOn(adapter, 'executeDurableToolStep').mockImplementation(async (...args) => {
+          const step = await execute(...args)
+          observed.push(step.kind)
+          if (step.kind === 'tool') controller.abort(done)
+          return step
+        })
+        await expect(runtimeExecutor.runReviewedDurableExecution(lease, controller.signal)).rejects.toBe(done)
+        expect(observed).toEqual(['waiting_approval', 'tool'])
+        expect(await prisma.agentExecutionOutbox.findMany({ where: { runId: f.runId, type: 'approval.resolved' } }))
+          .toMatchObject([{ payload: { approved: false, timedOut: true } }])
+        expect(await getAgentPersonalization(f.userId)).toMatchObject({ revision: 0, settings: { style: 'natural' } })
+        expect(await attempts()).toEqual(originalAttempts)
+      } finally { env.agentApprovalTimeoutMs = original }
+    }, undefined, prompt, { agentWritingProtocol: 1 })
+  }, 15_000)
+
   it('advances when a discretionary settings confirmation expires', async () => {
     const prompt = '帮我看大纲'
     await fixture(async f => {
@@ -450,7 +509,7 @@ describe.runIf(available)('durable service dispatch', () => {
     })
   })
 
-  it.each(['waiting', 'error', 'error-release', 'release', 'stop', 'duplicate', 'wrong-input', 'lease-lost', 'recovery', 'expired-recovery', 'capacity'] as const)('%s shares stop and local registration without legacy execution', async scenario => {
+  it.each(['waiting', 'error', 'timeout', 'error-release', 'release', 'stop', 'duplicate', 'wrong-input', 'lease-lost', 'recovery', 'expired-recovery', 'capacity'] as const)('%s shares stop and local registration without legacy execution', async scenario => {
     await fixture(async f => {
       const initialLease = await claim(f)
       const initial = await initializeExecutionState(initialLease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
@@ -486,6 +545,7 @@ describe.runIf(available)('durable service dispatch', () => {
         expect((await loadExecutionState(f.userId, f.runId)).frame.snapshotHash).toBe(initial.frame.snapshotHash)
         expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).status).toBe('running')
         if (scenario === 'duplicate') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: 'RUN_IN_PROGRESS' })
+        if (scenario === 'timeout') throw new Prisma.PrismaClientKnownRequestError('timeout', { code: 'P2028', clientVersion: 'test' })
         if (scenario === 'error') throw new Error('fixture dispatch failure')
         if (scenario === 'release') vi.spyOn(runtimeLease, 'releaseRunLease').mockRejectedValueOnce(new Error('fixture cleanup failure'))
         if (scenario === 'error-release') {
@@ -502,7 +562,7 @@ describe.runIf(available)('durable service dispatch', () => {
       })
       if (scenario === 'error-release') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow('fixture original execution failure')
       else if (scenario === 'release') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow('fixture cleanup failure')
-      else if (scenario === 'error' || scenario === 'stop' || scenario === 'wrong-input' || scenario === 'lease-lost') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow()
+      else if (scenario === 'timeout' || scenario === 'error' || scenario === 'stop' || scenario === 'wrong-input' || scenario === 'lease-lost') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow()
       else if (scenario === 'recovery' || scenario === 'expired-recovery') {
         expect(await recoverDurableLoopRuns()).toContainEqual({ runId: f.runId, status: 'dispatched' })
         expect(runtimeExecutor.runReviewedDurableExecution).toHaveBeenCalledTimes(1)
@@ -513,11 +573,11 @@ describe.runIf(available)('durable service dispatch', () => {
       const lease = await prisma.agentRunLease.findUniqueOrThrow({ where: { runId: f.runId } })
       if (scenario === 'release') expect(lease.ownerId).not.toBeNull()
       else expect(lease.ownerId).toBe(scenario === 'lease-lost' ? 'replacement-worker' : null)
-      expect(lease.enabled).toBe(!['stop', 'error', 'error-release', 'wrong-input'].includes(scenario))
-      if (scenario === 'error' || scenario === 'error-release' || scenario === 'wrong-input') {
+      expect(lease.enabled).toBe(!['stop', 'timeout', 'error', 'error-release', 'wrong-input'].includes(scenario))
+      if (scenario === 'timeout' || scenario === 'error' || scenario === 'error-release' || scenario === 'wrong-input') {
         expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).status).toBe('paused')
         const event = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'run.paused' } })
-        expect(event.payload).toMatchObject({ reason: 'needs_input', sourceRevision: initial.frame.revision, sourceHash: initial.frame.snapshotHash })
+        expect(event.payload).toMatchObject({ reason: scenario === 'timeout' ? 'server_timeout' : 'needs_input', sourceRevision: initial.frame.revision, sourceHash: initial.frame.snapshotHash })
       }
       if (scenario === 'lease-lost') {
         expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(0)
@@ -1075,7 +1135,7 @@ describe.runIf(available)('durable question lifecycle', () => {
       })
       expect(result).toMatchObject({ kind: scenario === 'blocked' ? 'needs_attention' : scenario === 'historical-cancelled' ? 'cancelled' : 'completed' })
       const terminalText = scenario === 'blocked' ? NOVEL_SETUP_BLOCKED_NOTICE
-        : scenario === 'timeout' ? QUESTION_TIMEOUT_NOTICE : scenario === 'cancelled' ? '已取消提问，作品方向还没确认，已保存的内容会保留。你想采用哪个方向？可以在下一条消息里告诉我。'
+        : scenario === 'timeout' ? QUESTION_TIMEOUT_NOTICE : scenario === 'cancelled' ? '已取消提问。作品方向还没确认，请告诉我你想采用哪个方向。'
           : scenario === 'historical-cancelled' ? QUESTION_CANCELLED_NOTICE
           : scenario === 'historical-answered' ? '已保存《漫长的停电》的书名、简介和标签。要不要开始写大纲？'
             : '已保存《漫长的停电》的作品信息。\n\n**简介**\n\n旧城区的幸存者互助求生。\n\n**标签** 都市\n\n要不要先设置一下作品封面，还是直接开始写大纲？'

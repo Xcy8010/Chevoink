@@ -107,3 +107,10 @@
   .studio-announcement[open], .studio-announcement::backdrop { transition: none; }
 }
 html[data-studio-reduced-motion='true'] .studio-announcement[open], html[data-studio-reduced-motion='true'] .studio-announcement::backdrop { transition: none; }
+
+.studio-announcement .studio-announcement-actions {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+.studio-announcement-actions .studio-announcement-close:disabled { opacity: .6; cursor: wait; }
+.studio-announcement-update-status { grid-row: 2; grid-column: 1 / -1; color: var(--text-secondary); text-align: center; font-size: 13px; }
+.studio-announcement-update-status:empty { display: none; }

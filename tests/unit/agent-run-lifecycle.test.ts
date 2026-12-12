@@ -5590,7 +5590,7 @@ describe('author-directed task ending in the real execution loop', () => {
     expect(write.execute).not.toHaveBeenCalled()
     expect(mocks.runs.get('run')).toMatchObject({ status: 'completed', errorMessage: null, currentTurn: 1, usage: { totalTokens: 31 } })
     expect(events().filter(event => event.type === 'text.final')).toEqual([
-      expect.objectContaining({ type: 'text.final', afterTools: true, text: expect.stringContaining('提问已超时，本轮已结束') }),
+      expect.objectContaining({ type: 'text.final', afterTools: true, text: expect.stringContaining('Agent 提问后等待回复超时') }),
     ])
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
     const saved = mocks.persist.mock.calls as unknown as Array<[{ create?: { parts?: AgentMessagePart[] } }]>
@@ -5618,7 +5618,7 @@ describe('author-directed task ending in the real execution loop', () => {
       ok: true, display: { kind: 'question', questions, cancelled: true, unanswered: true },
     })
     expect(events().filter(event => event.type === 'text.final')).toEqual([
-      expect.objectContaining({ text: '已取消提问，已保存的内容会保留。你希望接下来怎么处理？', afterTools: true }),
+      expect.objectContaining({ text: '已取消提问。你希望接下来怎么处理？', afterTools: true }),
     ])
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
     expect(mocks.runs.get('run')).toMatchObject({ status: 'completed', usage: { totalTokens: 31 } })

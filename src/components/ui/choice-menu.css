@@ -1,0 +1,35 @@
+.choice-menu { min-width: 0; }
+.choice-menu > button, .choice-options button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  width: 100%;
+  min-height: 36px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.choice-menu > button { justify-content: space-between; color: var(--text-secondary); }
+.choice-menu svg { flex-shrink: 0; }
+.choice-menu button:disabled { opacity: .5; cursor: default; }
+.choice-menu button:enabled:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--studio-selection); color: var(--text-primary); }
+.choice-menu button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
+.choice-options {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 160;
+  min-width: min(168px, 90vw);
+  max-width: min(340px, 94vw);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  background: var(--studio-card-bg);
+  box-shadow: var(--shadow-modal);
+}
+@media (pointer: coarse) { .choice-menu button { min-height: 44px; } }

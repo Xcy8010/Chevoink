@@ -1512,7 +1512,7 @@ export function AgentPanel({
   const stoppedMessage = storeLoadedSessionId !== sessionId ? null : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
-    : errorMessage ?? (abnormalStop ? '这次任务没能完成。已经保存的内容还在。' : null)
+    : errorMessage ?? (abnormalStop ? '任务执行中断，请重试。' : null)
 
   const handleCopyText = useCallback(async (id: string, text: string) => {
     if (await copyToClipboard(text)) {

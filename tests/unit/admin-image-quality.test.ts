@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { coverImageBrief, coverImagePrompt } from '../../api/lib/cover-design.js'
 import { getAdminModelManagement, updateAdminModel } from '../../api/lib/admin-credit-model.js'
 import { generateCoverImageData, prepareCoverProviderRequest, requestCoverImages, resolveCoverImageRuntime } from '../../api/lib/ai-service.js'
 import { readManagedImage } from '../../api/lib/agent-attachment-storage.js'
@@ -120,7 +121,9 @@ async function captureBothPaths() {
     expect(options.headers.Authorization).toBe('Bearer offline-image-key')
     return JSON.parse(options.body)
   })
-  expect(bodies[0]).toEqual(bodies[1])
+  // Transport sends the exact frozen request. New direct generations add guidance only on the wire.
+  expect(bodies[1]).toEqual({ ...bodies[0], prompt: coverImagePrompt(input, coverImageBrief(false)) })
+  expect(mocks.assets).toHaveBeenCalledWith(expect.objectContaining({ prompt: input.prompt }))
   expect(coverRequest(work)).toEqual({ endpoint: runtime.route.baseUrl, body: bodies[0] })
   expect(JSON.stringify(work.route)).not.toContain('offline-image-key')
   // Keep the existing image tariff/observation flow; quality does not invent token accounting or a new rate card.

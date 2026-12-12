@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import '@/features/profile/profile-layout.css'
 
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import Button from '@/components/ui/Button'
@@ -205,7 +206,7 @@ export default function FollowListPage() {
   const listContent = (
     <>
       {/* tab 切换：写回 URL，刷新/回退后停留在同一列表 */}
-      <div className="mt-4 flex gap-2">
+      <div role="group" aria-label="关注列表" className={isAuthorMode ? 'mt-4 flex gap-2' : 'profile-tabs profile-tabs-secondary mt-3'}>
         {followTabs.map((tab) => {
           const count =
             tab.id === 'following'
@@ -216,13 +217,14 @@ export default function FollowListPage() {
             <button
               key={tab.id}
               type="button"
+              aria-pressed={activeTab === tab.id}
               onClick={() => setSearchParams({ tab: tab.id }, { replace: true })}
-              className={cn(
+              className={isAuthorMode ? cn(
                 'press-feedback inline-flex items-center gap-2 rounded-[var(--radius-pill)] border px-4 py-2 text-sm font-medium transition-colors',
                 activeTab === tab.id
                   ? 'border-[var(--color-brand)] bg-[var(--color-brand)] text-white'
                   : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
-              )}
+              ) : 'section-tab profile-tab gap-2 text-sm'}
             >
               {tab.label}
               {typeof count === 'number' ? <span className="text-xs opacity-75">{count}</span> : null}
@@ -277,17 +279,9 @@ export default function FollowListPage() {
               return (
                 <div
                   key={item.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => navigate(`/author/${item.id}`)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      navigate(`/author/${item.id}`)
-                    }
-                  }}
                   className={cn(
                     detailRowClass,
-                    'cursor-pointer items-center transition-colors hover:bg-[var(--surface-muted)]',
+                    'profile-detail-row items-center transition-colors hover:bg-[var(--surface-muted)]',
                     isNewFollower ? 'animate-unseen-flash' : null,
                   )}
                 >
@@ -299,7 +293,9 @@ export default function FollowListPage() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-sm font-medium text-[var(--text-primary)]">{item.nickname}</span>
+                      <Link to={`/author/${item.id}`} className="profile-detail-row-link truncate text-sm font-medium text-[var(--text-primary)]">
+                        {item.nickname}
+                      </Link>
                       {isMutual ? (
                         <span className="shrink-0 rounded-[4px] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-tertiary)]">
                           互相关注
@@ -318,12 +314,9 @@ export default function FollowListPage() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      className="shrink-0"
+                      className="profile-detail-row-action shrink-0"
                       disabled={messagingId === item.id}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void handleOpenChat(item)
-                      }}
+                      onClick={() => void handleOpenChat(item)}
                     >
                       发消息
                     </Button>
@@ -331,12 +324,9 @@ export default function FollowListPage() {
                     <Button
                       variant={following ? 'secondary' : 'primary'}
                       size="sm"
-                      className="shrink-0"
+                      className="profile-detail-row-action shrink-0"
                       disabled={submittingId === item.id}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void handleToggleFollow(item, following)
-                      }}
+                      onClick={() => void handleToggleFollow(item, following)}
                     >
                       {following ? '已关注' : item.followsViewer ? '回关' : '关注'}
                     </Button>
@@ -362,21 +352,21 @@ export default function FollowListPage() {
 
   return (
     // 壳层大标题已隐藏；lg 起双栏：左侧 sticky 返回/标题栏 + 右侧列表，避免大屏左右留白
-    <div className={`${detailLayoutClass} mobile-empty-column`}>
-      <div className="lg:sticky lg:top-24 lg:self-start">
+    <div className={`${detailLayoutClass} profile-detail-page mobile-empty-column`}>
+      <header className="profile-detail-header lg:sticky lg:top-24 lg:self-start">
         <button
           type="button"
           onClick={handleBack}
-          className="press-feedback -ml-1 inline-flex items-center gap-1 rounded-[var(--radius-pill)] px-1.5 py-1 text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+          className="press-feedback profile-detail-back"
         >
           <ChevronLeft className="h-4 w-4" />
           返回
         </button>
 
-        <h1 className="mt-3 text-xl font-bold tracking-tight text-[var(--text-primary)]">关注与粉丝</h1>
-      </div>
+        <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">关注与粉丝</h1>
+      </header>
 
-      <div className="mobile-empty-column min-w-0">{listContent}</div>
+      <div className="profile-detail-list mobile-empty-column min-w-0">{listContent}</div>
     </div>
   )
 }

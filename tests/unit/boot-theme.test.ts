@@ -22,7 +22,7 @@ function boot(saved: string | null, options: { darkSystem?: boolean; native?: bo
     performance: { getEntriesByType: () => [{ type: options.navigationType ?? 'navigate' }] },
     URLSearchParams,
     document: { documentElement: root, querySelector: () => meta, getElementById: () => splashVisible ? {} : null },
-    getComputedStyle: () => ({ getPropertyValue: () => theme === 'dark' ? '#111318' : '#f4f0e8' }),
+    getComputedStyle: () => ({ getPropertyValue: () => theme === 'dark' ? '#0e0e0e' : '#f7f7f6' }),
     navigator: { userAgent: options.userAgent ?? (options.native ? 'Android ChevoinkApp/1.0.13' : 'Chrome') },
     window: { matchMedia: () => media, Capacitor: { Plugins: { ImmersiveMode: { setSystemBarAppearance: options.appearance } } } },
   })
@@ -34,7 +34,7 @@ describe('loading page theme before the app bundle mounts', () => {
   it.each(['light', 'dark'])('matches native system bars to the saved %s loading background', theme => {
     const appearance = vi.fn(async () => {})
     const result = boot(JSON.stringify({ state: { themePreference: theme } }), { native: true, appearance })
-    const color = theme === 'dark' ? '#111318' : '#f4f0e8'
+    const color = theme === 'dark' ? '#0e0e0e' : '#f7f7f6'
     expect(result.theme).toBe(theme)
     expect(result.dataset.bootPlatform).toBe('android')
     expect(result.meta.setAttribute).toHaveBeenCalledWith('content', color)
@@ -52,8 +52,8 @@ describe('loading page theme before the app bundle mounts', () => {
     expect(result.theme).toBe('light')
     result.changeSystem(true)
     expect(result.theme).toBe('dark')
-    expect(result.meta.setAttribute).toHaveBeenLastCalledWith('content', '#111318')
-    expect(appearance).toHaveBeenLastCalledWith({ color: '#111318', dark: true })
+    expect(result.meta.setAttribute).toHaveBeenLastCalledWith('content', '#0e0e0e')
+    expect(appearance).toHaveBeenLastCalledWith({ color: '#0e0e0e', dark: true })
     result.removeSplash()
     result.changeSystem(false)
     expect(result.theme).toBe('dark')

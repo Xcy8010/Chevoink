@@ -4,8 +4,8 @@ import { readOriginalTaskRequest } from './original-request.js'
 import { effectiveWritingTaskSpec } from './writing-scope.js'
 import { z } from 'zod'
 import { runtimeError, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
-import { readExecutionFrame } from './runtime-state.js'
-import { formatDurableToolObservation, matchesToolObservation } from './runtime-common.js'
+import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
+import { verifyToolObservations } from './runtime-tool-observations.js'
 import { hasReadFullToolOutput } from './runtime-observed-baseline.js'
 import { durableProgressSchema } from './runtime-checkpoint.js'
 
@@ -15,6 +15,47 @@ const resultSchema = z.object({ toolResult: z.object({ output: z.string(), summa
   reviewProgress: chapterReviewProgressEvidenceSchema.optional(),
   observedChapterRange: z.object({ targetId: z.string().min(1), contentHash: z.string().regex(/^[a-f0-9]{64}$/), start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).strict().refine(value => value.end >= value.start).optional(),
 }).passthrough(), progress: z.unknown().optional() })
+async function verifyEvidencePage(tx: RuntimeTx, taskRootId: string, revision: number, cursor: bigint | undefined, limit: number) {
+  const events = await tx.agentExecutionOutbox.findMany({ where: { taskRootId, ...(cursor === undefined ? {} : { sequence: { gt: cursor } }), OR: [
+    { type: 'effect.committed', operation: { kind: 'tool', status: 'succeeded' } },
+    { type: 'tool.observation.recorded', operation: { kind: 'tool', action: 'chapter_bridge_commit', status: 'failed',
+      children: { some: { kind: 'internal', action: { in: ['continuity_validate', 'quality_analyze'] }, status: 'succeeded' } } } },
+  ] }, orderBy: { sequence: 'asc' }, take: limit, include: { operation: { include: { effectReceipt: true } } } })
+  const candidates = events.flatMap(event => {
+    const operation = event.operation!, receipt = operation.effectReceipt
+    const input = inputSchema.safeParse(operation.inputSnapshot)
+    const observedFailure = event.type === 'tool.observation.recorded'
+    if (!input.success || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash || !receipt || runtimeJsonHash(receipt.result) !== receipt.resultHash
+      || event.eventKey !== `${observedFailure ? 'observation' : 'effect'}:${operation.id}` || runtimeJsonHash(event.payload) !== runtimeJsonHash({ operationId: operation.id,
+        ...(observedFailure ? { outcome: 'failed' } : {}), resultHash: receipt.resultHash })) return runtimeError('RUNTIME_RECEIPT_INVALID', '进展或完成审查的工具证据损坏。')
+    const sourceRevision = input.data.input.normalization.sourceRevision
+    if (sourceRevision + 2 > revision) return []
+    const result = resultSchema.safeParse(receipt.result)
+    if (!result.success) return runtimeError('RUNTIME_RECEIPT_INVALID', '工具证据缺少完整结果。')
+    return [{ event, operation, input, receipt, result, sourceRevision, observedFailure }]
+  })
+  const inline = await verifyToolObservations(tx, taskRootId, candidates.map(({ operation, input, receipt, result, sourceRevision }) => ({
+    operationId: operation.id, action: operation.action, resultHash: receipt.resultHash,
+    callId: input.data.input.callId, output: result.data.toolResult.output, sourceRevision,
+  })))
+  return { candidates, inline, next: events.length === limit ? events.at(-1)!.sequence : undefined }
+}
+
+// A cold worker can inherit hundreds of large snapshots. Verify them in
+// short, fenced reads before the first effect. The effect's own transaction
+// still checks current tuple versions, receipts, and the complete evidence set.
+export async function warmToolEvidence(lease: RunLeaseToken, revision: number, signal: AbortSignal) {
+  let cursor: bigint | undefined
+  do {
+    signal.throwIfAborted()
+    const after = cursor
+    cursor = await withRunLease(lease, async tx => {
+      signal.throwIfAborted()
+      return (await verifyEvidencePage(tx, lease.taskRootId, revision, after, 24)).next
+    })
+  } while (cursor !== undefined)
+}
+
 /** Receipt metadata is evidence only after its exact observation entered the
  * saved context. Repeated reads, bookkeeping and failed outcomes are not new
  * progress and cannot reset the task's stagnation ceiling. */
@@ -27,30 +68,8 @@ export async function collectDurableToolEvidence(tx: RuntimeTx, taskRootId: stri
   const observations = new Set<string>()
   const effects: Array<{ operationId: string; action: string; resultHash: string; sequence: string; sourceRevision: number; outcome: 'succeeded' | 'failed'; summary: string }> = []
   for (;;) {
-    const events = await tx.agentExecutionOutbox.findMany({ where: { taskRootId, ...(cursor === undefined ? {} : { sequence: { gt: cursor } }), OR: [
-      { type: 'effect.committed', operation: { kind: 'tool', status: 'succeeded' } },
-      { type: 'tool.observation.recorded', operation: { kind: 'tool', action: 'chapter_bridge_commit', status: 'failed',
-        children: { some: { kind: 'internal', action: { in: ['continuity_validate', 'quality_analyze'] }, status: 'succeeded' } } } },
-    ] }, orderBy: { sequence: 'asc' }, take: 100, include: { operation: { include: { effectReceipt: true } } } })
-    for (const event of events) {
-      const operation = event.operation!, receipt = operation.effectReceipt
-      const input = inputSchema.safeParse(operation.inputSnapshot)
-      const observedFailure = event.type === 'tool.observation.recorded'
-      if (!input.success || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash || !receipt || runtimeJsonHash(receipt.result) !== receipt.resultHash
-        || event.eventKey !== `${observedFailure ? 'observation' : 'effect'}:${operation.id}` || runtimeJsonHash(event.payload) !== runtimeJsonHash({ operationId: operation.id,
-          ...(observedFailure ? { outcome: 'failed' } : {}), resultHash: receipt.resultHash })) return runtimeError('RUNTIME_RECEIPT_INVALID', '进展或完成审查的工具证据损坏。')
-      const sourceRevision = input.data.input.normalization.sourceRevision
-      if (sourceRevision + 2 > revision) continue
-      const result = resultSchema.safeParse(receipt.result)
-      if (!result.success) return runtimeError('RUNTIME_RECEIPT_INVALID', '工具证据缺少完整结果。')
-      const pending = await readExecutionFrame(tx, taskRootId, sourceRevision + 1)
-      const reduced = await readExecutionFrame(tx, taskRootId, sourceRevision + 2)
-      // The reducer appends the verified receipt observation before any
-      // skipped sibling proposals or local terminal reply.
-      const message = reduced.state.messages[pending.state.messages.length]
-      if (pending.state.pendingOperationId !== operation.id || reduced.state.phase !== 'idle' || message?.role !== 'tool'
-        || message.toolCallId !== input.data.input.callId || !matchesToolObservation(operation.action, result.data.toolResult.output, message.content,
-          { operationId: operation.id, resultHash: receipt.resultHash })) return runtimeError('RUNTIME_RECEIPT_INVALID', '工具证据未进入原执行上下文。')
+    const { candidates, inline, next } = await verifyEvidencePage(tx, taskRootId, revision, cursor, 100)
+    for (const { event, operation, input, receipt, result, sourceRevision, observedFailure } of candidates) {
       const failed = observedFailure || result.data.toolResult.outcome === 'failed'
       effects.push({ operationId: operation.id, action: operation.action, resultHash: receipt.resultHash, sequence: String(event.sequence), sourceRevision,
         outcome: failed ? 'failed' : 'succeeded', summary: result.data.toolResult.summary })
@@ -112,13 +131,13 @@ export async function collectDurableToolEvidence(tx: RuntimeTx, taskRootId: stri
       if (operation.action === 'chapter_bridge_commit' && required && observeRequiredResult(observations, `chapter:${required.targetId}`, required.contentHash)) progressSequence = String(event.sequence)
       const identity = semanticReadIdentity(operation.action, result.data.toolResult.output)
       if (identity) {
-        if (message.content !== formatDurableToolObservation(operation.action, result.data.toolResult.output)
+        if (!inline.has(operation.id)
           && !await hasReadFullToolOutput(tx, taskRootId, revision, { operationId: operation.id, resultHash: receipt.resultHash, output: result.data.toolResult.output })) continue
         if (observeSemanticReadProgress(observations, operation.action, result.data.toolResult.output, result.data.toolResult.observedChapterRange)) progressSequence = String(event.sequence)
       }
     }
-    if (events.length < 100) break
-    cursor = events.at(-1)!.sequence
+    if (next === undefined) break
+    cursor = next
   }
   return { effects, progressSequence }
 }

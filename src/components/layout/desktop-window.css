@@ -102,17 +102,6 @@ body:has(.desktop-notice-layer > dialog[open]) .desktop-caption :is(.desktop-dra
 /* The site's own controls become flex items of the caption. Only the space
    between navigation and search handles native dragging. */
 .desktop-site-tools, .desktop-site-tools .site-reveal-header, .desktop-site-tools .site-header-row { display: contents; }
-.desktop-site-tools .site-header-identity, .desktop-site-tools .site-header-navigation::before { display: none; }
-.desktop-site-tools .site-header-navigation {
-  display: flex; align-self: center; margin: 0 0 0 8px; padding: 0 0 0 8px;
-  gap: 2px; border-left: 1px solid var(--desktop-chrome-line); scrollbar-width: none;
-}
-.desktop-site-tools .site-header-navigation > a {
-  display: inline-flex; align-items: center; flex-shrink: 0; min-width: 0; height: 30px;
-  padding-inline: 10px; border-radius: 6px; white-space: nowrap; font-size: 13px;
-}
-.desktop-site-tools .site-header-navigation > a[aria-current="page"] { background: var(--site-header-hover); }
-.desktop-site-tools .site-header-navigation > a[aria-current="page"]::after { display: none; }
 .desktop-caption:has(.desktop-site-tools [data-site-header]) .desktop-drag { order: 1; min-width: 36px; }
 .desktop-site-tools .site-header-search {
   position: relative; order: 2; align-self: center; flex: 0 1 280px; min-width: 100px; margin: 0 5px;
@@ -146,8 +135,6 @@ html[data-desktop-frame]:has([data-route-loading]) .desktop-caption .desktop-win
 }
 @media (max-width: 820px) {
   .desktop-caption:has(.desktop-site-tools [data-site-header]) .desktop-product span { display: none; }
-  .desktop-site-tools .site-header-navigation { margin-left: 2px; padding-left: 3px; }
-  .desktop-site-tools .site-header-navigation > a { padding-inline: 6px; }
   .desktop-site-tools .site-header-search { flex-basis: 145px; }
   .desktop-site-tools .site-header-actions { margin-right: 2px; }
   .desktop-caption:has(.desktop-site-tools [data-site-header]) .desktop-window-controls button { width: 34px; }

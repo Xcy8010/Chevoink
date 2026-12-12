@@ -26,6 +26,9 @@ fn main() {
             "desktop_get_info",
             "desktop_report_state",
             "desktop_settings_action",
+            "desktop_update_check",
+            "desktop_update_download",
+            "desktop_update_install",
             "desktop_caption",
         ]),
     ))

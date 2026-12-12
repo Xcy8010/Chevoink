@@ -14,8 +14,11 @@
 .fx-pill { padding:0 19px; border-radius:99px; color:#181818; background:#f6f6f3; }
 .fx-pill:hover { background:#dededb; }
 .fx-movie { width:min(77%,1120px); margin:clamp(34px,4vw,72px) auto 0; scroll-margin-top:84px; }
-.fx-movie video,.fx-clip img { display:block; width:100%; aspect-ratio:16/9; background:#10171b; border-radius:10px; }
+.fx-movie video { display:block; width:100%; aspect-ratio:16/9; background:#10171b; border-radius:10px; }
 .fx-movie figcaption { display:flex; justify-content:space-between; align-items:baseline; gap:16px; font-size:13px; color:#aaa9a7; padding:13px 1px 0; }
+.fx-quality { position:relative; margin-right:auto; font-size:12px; font-weight:600; border:1px solid currentColor; padding:1px 6px; border-radius:5px; line-height:1.4; }
+.fx-quality::before { content:''; position:absolute; inset:-10px -5px; }
+.fx-quality:is(:hover,[aria-pressed=true]) { color:#191919; background:#f6f4ef; border-color:transparent; }
 .fx-duration { white-space:nowrap; }
 .fx-movie details { max-width:62%; text-align:right; }
 .fx-movie summary { cursor:pointer; }
@@ -58,16 +61,13 @@
 .fx-page .fx-rail-group a:focus-visible { outline-offset:-3px; }
 @media (prefers-reduced-motion:reduce) { .fx-rail-group[aria-hidden=true] { display:none; } }
 html[data-studio-reduced-motion=true] .fx-rail-group[aria-hidden=true] { display:none; }
-.fx-clips { grid-template-columns:minmax(0,1.25fr) minmax(240px,.85fr); }
-.fx-clip { position:relative; display:block; width:100%; }
-.fx-clip span { position:absolute; bottom:16px; left:16px; display:flex; align-items:center; gap:7px; background:#f9f9f5; color:#181818; padding:8px 14px; border-radius:99px; font-size:14px; }
 .fx-explore > div { margin-top:30px; }
 .fx-explore > div a { border-top:1px solid #3c3c3c; padding:19px 0; }
 .fx-explore p { margin-top:8px; }
 .fx-outro { padding:clamp(80px,12vw,180px) 10px; text-align:center; }
 @keyframes fx-rise { from { opacity:0; transform:translateY(12px); } to {opacity:1; transform:none;} }
 @media (prefers-reduced-motion:no-preference) {
-  html:not([data-studio-reduced-motion=true]) .fx-page :is(.fx-hero > *,.fx-arrived,.fx-visual img,.fx-showcase,.fx-clip img) { animation:fx-rise .48s cubic-bezier(.2,.7,.3,1) both; }
+  html:not([data-studio-reduced-motion=true]) .fx-page :is(.fx-hero > *,.fx-arrived,.fx-visual img,.fx-showcase) { animation:fx-rise .48s cubic-bezier(.2,.7,.3,1) both; }
   html:not([data-studio-reduced-motion=true]) .fx-hero h1 {animation-delay:55ms;}
   html:not([data-studio-reduced-motion=true]) .fx-hero p {animation-delay:110ms;}
 }

@@ -1,0 +1,51 @@
+.centered-modal {
+  --modal-top: max(12px, var(--safe-top, 0px));
+  --modal-bottom: max(12px, var(--safe-bottom, 0px), var(--keyboard-inset, 0px));
+  --modal-viewport: 100vh;
+  --modal-height: calc(var(--modal-viewport) - var(--modal-top) - var(--modal-bottom));
+  position: fixed;
+  inset: var(--modal-top) 0 var(--modal-bottom);
+  margin-inline: auto;
+  /* The dialog is outside the flow, even when a parent applies space-y to all siblings. */
+  margin-block: auto !important;
+  height: fit-content;
+  max-height: var(--modal-height);
+  overscroll-behavior: contain;
+}
+
+@supports (height: 100dvh) {
+  .centered-modal { --modal-viewport: 100dvh; }
+}
+
+@media (min-width: 768px) {
+  .centered-overlay {
+    --centered-overlay-top: max(24px, var(--safe-top, 0px));
+    --centered-overlay-bottom: max(24px, var(--safe-bottom, 0px), var(--keyboard-inset, 0px));
+    --centered-overlay-height: calc(100dvh - var(--centered-overlay-top) - var(--centered-overlay-bottom));
+    display: grid;
+    place-items: center;
+    grid-template-rows: minmax(0, 1fr);
+    padding-block: var(--centered-overlay-top) var(--centered-overlay-bottom);
+  }
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  html:not([data-studio-reduced-motion='true']) .centered-overlay-panel {
+    transition: opacity 190ms ease-out, translate 190ms ease-out, scale 190ms ease-out;
+  }
+  html:not([data-studio-reduced-motion='true']) .centered-overlay-backdrop {
+    transition: opacity 190ms ease-out;
+  }
+  html:not([data-studio-reduced-motion='true']) .centered-overlay[data-phase='closing'] :is(.centered-overlay-panel, .centered-overlay-backdrop) {
+    opacity: 0;
+    transition-duration: 150ms;
+  }
+  html:not([data-studio-reduced-motion='true']) .centered-overlay[data-phase='closing'] .centered-overlay-panel {
+    translate: 0 5px;
+    scale: .982;
+  }
+  @starting-style {
+    html:not([data-studio-reduced-motion='true']) .centered-overlay :is(.centered-overlay-panel, .centered-overlay-backdrop) { opacity: 0; }
+    html:not([data-studio-reduced-motion='true']) .centered-overlay .centered-overlay-panel { translate: 0 5px; scale: .982; }
+  }
+}

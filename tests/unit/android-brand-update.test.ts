@@ -30,3 +30,14 @@ it.each([
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => manifest }))
   await expect(getAndroidDownload()).rejects.toThrow('不匹配')
 })
+
+it.each([
+  'https://chevoink.chevolink.com/download/chevoink-v1.0.19.apk',
+  'https://example.test/download/chevoink-v1.0.20.apk',
+])('rejects a newer Android offer with an unverified installer URL', async url => {
+  native.version = '1.0.19'
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    latestVersionName: '1.0.20', url,
+  }) }))
+  await expect(checkAppUpdate()).rejects.toThrow('安卓版本与安装包地址不匹配')
+})

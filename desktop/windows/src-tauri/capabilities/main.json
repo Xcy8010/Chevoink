@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Version, nonce-scoped save acknowledgement, fixed settings and main-window caption actions",
+  "description": "Version, nonce-scoped save acknowledgement, fixed settings, signed updates and main-window caption actions",
   "local": false,
   "windows": ["main"],
   "remote": { "urls": ["https://chevoink.chevolink.com"] },
-  "permissions": ["allow-desktop-get-info", "allow-desktop-report-state", "allow-desktop-settings-action", "allow-desktop-caption"]
+  "permissions": ["allow-desktop-get-info", "allow-desktop-report-state", "allow-desktop-settings-action", "allow-desktop-update-check", "allow-desktop-update-download", "allow-desktop-update-install", "allow-desktop-caption"]
 }

@@ -21,7 +21,7 @@ export function SectionTitle({ children }: { children: string }) {
   return (
     <h2
       tabIndex={-1}
-      className={cn(scrollOffset, 'mb-2.5 rounded-sm px-1 text-[15px] font-semibold text-[var(--text-primary)] outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]')}
+      className={cn(scrollOffset, 'mb-2.5 rounded-sm px-1 text-[15px] font-semibold text-[var(--text-primary)] outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]')}
     >
       {children}
     </h2>
@@ -30,7 +30,7 @@ export function SectionTitle({ children }: { children: string }) {
 
 export function SettingsGroup({ children }: { children: ReactNode }) {
   return (
-    <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-solid)]">
+    <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)]">
       {children}
     </div>
   )
@@ -63,8 +63,8 @@ export function SettingsRow({
       <span
         aria-hidden="true"
         className={cn(
-          'flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]',
-          !bareIcon && 'bg-[var(--surface-muted)]',
+          'flex shrink-0 items-center justify-center rounded-[var(--radius-md)]',
+          bareIcon ? 'size-10' : 'size-8 bg-[var(--surface-muted)]',
           danger ? 'text-[var(--color-error)]' : 'text-[var(--text-secondary)]',
         )}
       >
@@ -81,7 +81,7 @@ export function SettingsRow({
         </span>
         {caption ? <span className={settingsCaptionClass + ' text-[var(--text-secondary)]'}>{caption}</span> : null}
       </span>
-      {actions ? <span className="ml-auto flex max-w-full shrink-0 items-center justify-end gap-1.5">{actions}</span> : null}
+      {actions ? <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">{actions}</span> : null}
       {value ? <span className="max-w-[42%] shrink-0 break-words text-right text-[13px] font-medium text-[var(--text-secondary)]">{value}</span> : null}
       {chevron === 'right' ? <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /> : null}
       {chevron === 'down' || chevron === 'up' ? (
@@ -98,7 +98,7 @@ export function SettingsRow({
 
   if (!onClick) {
     return <div tabIndex={-1} data-setting-title={title} data-setting-keywords={searchKeywords}
-      className={cn(rowClass, 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-brand)]')}>{content}</div>
+      className={cn(rowClass, 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]')}>{content}</div>
   }
 
   return (
@@ -109,7 +109,7 @@ export function SettingsRow({
       onClick={onClick}
       className={cn(
         rowClass,
-        'hover:bg-[var(--surface-muted)] active:bg-[var(--color-brand-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-brand)] motion-safe:transition-colors',
+        'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] motion-safe:transition-colors',
       )}
     >
       {content}

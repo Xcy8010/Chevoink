@@ -1,0 +1,30 @@
+Painted peaks, pine, cloud, drop and silk textures in the film and poster
+OpenShanshui by Flowith https://github.com/flowith-ai/OpenShanshui/tree/a468ff02c67ef5e705d9072b2dd2dfb31346e6f4
+
+MIT License
+
+Copyright (c) 2026 Flowith
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Original score for Chevoink, arranged from isolated acoustic notes and original sound design.
+Guzheng: Pufermufin, LOVELY CHINESE GUZHENG PLUCKED.wav, https://freesound.org/people/Pufermufin/sounds/396868/ (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
+Xiao: xserra, xiao-1.wav and xiao-2.wav, https://freesound.org/people/xserra/sounds/161912/ and https://freesound.org/people/xserra/sounds/161911/ (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
+Forest breeze: bruno.auzet, sweet wind in automn foliage, https://freesound.org/people/bruno.auzet/sounds/718411/ (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/). Continuous excerpt at 63-79 s, equalized and faded.
+Adaptations: isolated individual tones, filtering, retuning, envelopes, timing, original arrangement and stereo mix. No endorsement implied.

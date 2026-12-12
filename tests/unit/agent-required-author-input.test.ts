@@ -56,7 +56,7 @@ describe('legacy author questions are information, not permissions', () => {
     await vi.advanceTimersByTimeAsync(env.agentApprovalTimeoutMs + 1)
     const result = await pending
     expect(result.failureCode).toBeUndefined()
-    expect(result.output).toContain('提问已超时，本轮已结束')
+    expect(result.output).toContain('Agent 提问后等待回复超时')
     expect(result.output).not.toContain('默认方案继续')
     expect(result.display).not.toHaveProperty('scopeResolution')
     expect(mocks.update).toHaveBeenCalledTimes(2)

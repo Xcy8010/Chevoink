@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-import { getAuthorName, getCoverUrl, getDisplayTitle } from '@/features/discover/api'
-import AppImage from '@/components/ui/AppImage'
+import { getAuthorName, getDisplayTitle } from '@/features/discover/api'
+import BookJacket from '@/features/discover/BookJacket'
 import { formatWordCount } from '@/features/home/utils'
 import { cn } from '@/lib/utils'
 import type { NovelCard } from '../../../../shared/contracts/index.js'
@@ -28,7 +28,7 @@ const TABS: { key: BoardTab; label: string }[] = [
 
 /** 前三名醒目色 */
 const rankColor = (rank: number) =>
-  rank <= 3 ? 'text-[#f26a4b]' : 'text-[var(--text-tertiary)]'
+  rank <= 3 ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'
 
 function RankingList({ novels, visibleCount }: { novels: NovelCard[]; visibleCount: number }) {
   const items = novels.slice(0, visibleCount)
@@ -41,24 +41,13 @@ function RankingList({ novels, visibleCount }: { novels: NovelCard[]; visibleCou
     <ol>
       {items.map((novel, index) => {
         const rank = index + 1
-        const cover = getCoverUrl(novel.coverUrl)
         return (
           <li key={novel.id}>
             <Link to={`/novel/${novel.id}`} className="group flex items-center gap-3 py-2">
-              <span className={cn('w-5 shrink-0 text-center text-[15px] font-bold italic tabular-nums', rankColor(rank))}>
+              <span className={cn('w-5 shrink-0 text-center text-[15px] font-semibold tabular-nums', rankColor(rank))}>
                 {rank}
               </span>
-              {cover ? (
-                <AppImage
-                  src={cover}
-                  alt={getDisplayTitle(novel)}
-                  className="h-16 w-12 shrink-0 rounded-[var(--radius-sm)]"
-                />
-              ) : (
-                <span className="flex h-16 w-12 shrink-0 items-end rounded-[var(--radius-sm)] bg-[var(--surface-muted)] p-1">
-                  <span className="line-clamp-3 text-[10px] font-medium leading-tight text-[var(--text-primary)]">{getDisplayTitle(novel)}</span>
-                </span>
-              )}
+              <span className="w-12 shrink-0"><BookJacket novel={novel} /></span>
               <span className="min-w-0 flex-1">
                 <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)] transition-colors group-hover:text-[var(--color-brand)]">
                   {getDisplayTitle(novel)}
@@ -98,7 +87,7 @@ export default function RankingBoard({ hot, fresh, finished, visibleCount = 5, v
             <ChevronRight className="h-3.5 w-3.5" />
           </Link>
         </div>
-        <div className="grid gap-x-10 gap-y-6 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-x-6 gap-y-6 xl:gap-x-10 md:grid-cols-3">
           {boards.map((board) => (
             <div key={board.key} className="min-w-0">
               <h3 className="border-b border-[var(--border-subtle)] pb-2 text-[15px] font-semibold text-[var(--text-primary)]">

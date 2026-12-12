@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId } from 'react'
 import { X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import Button from '@/components/ui/Button'
 import ChevoinkMascot from '@/components/ui/ChevoinkMascot'
+import Modal from '@/components/ui/Modal'
 
 type AuthPromptDialogProps = {
   open: boolean
@@ -28,39 +29,23 @@ export default function AuthPromptDialog({
 }: AuthPromptDialogProps) {
   const navigate = useNavigate()
   const location = useLocation()
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const descriptionId = useId()
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current
-    if (!open || !dialog) return
-    const previousFocus = document.activeElement
-    dialog.showModal()
-    return () => {
-      dialog.close()
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true })
-    }
-  }, [open])
-
-  if (!open) {
-    return null
-  }
 
   const redirect = encodeURIComponent(
     redirectPath ?? `${location.pathname}${location.search}${location.hash}`,
   )
 
   return createPortal(
-    <dialog
-      ref={dialogRef}
+    <Modal
+      open={open}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose() }}
       onClick={event => { if (event.target === event.currentTarget) onClose() }}
-      className="account-dialog fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[400px] overflow-hidden rounded-[28px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25 backdrop:backdrop-blur-sm"
+      className="w-[calc(100%-2rem)] max-w-[400px] overflow-hidden rounded-[28px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-black/25 backdrop:backdrop-blur-sm"
     >
-      <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-6">
+      <div className="max-h-[var(--modal-height)] overflow-y-auto overscroll-contain p-6">
         <header className="relative text-center">
           <ChevoinkMascot pose="welcome" className="mx-auto size-20" />
           <div className="mt-2 space-y-2">
@@ -95,7 +80,7 @@ export default function AuthPromptDialog({
           </Button>
         </div>
       </div>
-    </dialog>,
+    </Modal>,
     document.body,
   )
 }

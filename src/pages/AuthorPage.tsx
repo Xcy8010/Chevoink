@@ -8,7 +8,7 @@ import { ApiClientError } from '@/app/api-client'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import Button from '@/components/ui/Button'
 import { PlanName } from '@/components/PlanName'
-import { PostListSkeleton, Skeleton } from '@/components/ui/Skeleton'
+import { AuthorBooksSkeleton, AuthorContentSkeleton, PostListSkeleton, Skeleton } from '@/components/ui/Skeleton'
 import { useToast } from '@/components/ui/toast-context'
 import { createDirectConversation, getDirectConversationByUserId, getMe, getUser, listConversations, listNovels, listPosts, setUserFollow } from '@/features/community/api'
 import Avatar from '@/features/community/components/Avatar'
@@ -18,6 +18,7 @@ import { formatRelativeTime } from '@/features/community/utils'
 import { getCoverUrl, getDisplayTitle } from '@/features/discover/api'
 import { LikedPostsPanel, RepliesPanel } from '@/features/profile/components/UserContentPanels'
 import { cn } from '@/lib/utils'
+import '@/features/profile/profile-layout.css'
 
 const authorTabs = [
   { id: 'novels', label: '作品' },
@@ -31,17 +32,19 @@ type AuthorTab = (typeof authorTabs)[number]['id']
 const CONTENT_MAX_WIDTH = 'max-w-[680px] md:max-w-[840px] lg:max-w-[1080px] xl:max-w-[1200px]'
 
 /**
- * 独立页面骨架：sticky 返回栏 + 整页滚动容器。
+ * 独立页面骨架：浮动返回按钮 + 整页滚动容器。
  * body 为 overflow:hidden，本页自己做满屏滚动容器（隐藏滚动条），
- * headerContent（封面/资料/tab）与 children（列表）在同一滚动流里整页一起滚动。
+ * cover、headerContent（资料/tab）与 children（列表）在同一滚动流里整页一起滚动。
  */
 function PageChrome({
   onBack,
+  cover,
   headerContent,
   children,
   centered = false,
 }: {
   onBack: () => void
+  cover?: ReactNode
   headerContent?: ReactNode
   children: ReactNode
   centered?: boolean
@@ -57,7 +60,8 @@ function PageChrome({
       >
         <ChevronLeft className="h-5 w-5" />
       </button>
-      <div className={cn('mobile-empty-column mx-auto w-full px-4', centered ? 'flex min-h-full flex-col py-12' : 'min-h-full pb-16', CONTENT_MAX_WIDTH)}>
+      {cover}
+      <div className={cn('mobile-empty-column mx-auto w-full px-4', centered ? 'flex min-h-full flex-col py-12' : 'pb-16', CONTENT_MAX_WIDTH)}>
         {headerContent}
         {children}
       </div>
@@ -67,8 +71,8 @@ function PageChrome({
 
 /**
  * 作者主页：独立全屏页面（无导航壳层），X 风格平铺结构——
- * sticky 返回栏 + 封面 + 头像压边 + 纯文本资料与数据行 + 作品/动态 tab，
- * 不做卡片套卡片，小屏封面全出血。
+ * 浮动返回按钮 + 封面 + 头像压边 + 纯文本资料与数据行 + 作品/动态 tab，
+ * 不做卡片套卡片，封面全宽。
  */
 export default function AuthorPage() {
   const navigate = useNavigate()
@@ -233,15 +237,8 @@ export default function AuthorPage() {
 
   if (authorQuery.isLoading) {
     return (
-      <PageChrome onBack={handleBack}>
-        <div className="-mx-4 sm:mx-0 sm:pt-3">
-          <Skeleton className="aspect-[3/1] w-full sm:rounded-[var(--radius-xl)]" />
-        </div>
-        <div className="px-1 sm:px-2">
-          <Skeleton className="-mt-9 h-[76px] w-[76px] rounded-full border-4 border-[var(--app-bg)] sm:-mt-12 sm:h-24 sm:w-24" />
-          <Skeleton className="mt-4 h-6 w-40" />
-          <Skeleton className="mt-3 h-4 w-64" />
-        </div>
+      <PageChrome onBack={handleBack} cover={<Skeleton className="profile-cover rounded-none" />}>
+        <AuthorContentSkeleton />
       </PageChrome>
     )
   }
@@ -286,41 +283,40 @@ export default function AuthorPage() {
     return true
   })
 
-  // 头部：封面 + 资料（头像/昵称/简介/数据行）+ tab 栏，与下方列表整页一起滚动
+  // 分享菜单留在裁剪区域外，封面和正文分别使用全宽和限宽布局。
+  const cover = (
+    <div className="relative">
+      <div className="profile-cover relative overflow-hidden">
+        {author.profileCoverUrl ? (
+          <AppImage src={author.profileCoverUrl} alt="作者封面" className="absolute inset-0 h-full w-full" />
+        ) : (
+          <div className="absolute inset-0 bg-[var(--surface-muted)]" />
+        )}
+      </div>
+      {/* 作者操作菜单固定在封面右上角。 */}
+      <div className="absolute right-3 top-3 z-10">
+        <ShareMenu
+          share={{
+            kind: 'author',
+            author: {
+              id: author.id,
+              nickname: author.nickname,
+              avatarUrl: author.avatarUrl ?? null,
+              bio: author.bio ?? null,
+            },
+          }}
+          url={`${window.location.origin}/author/${author.id}`}
+          placement="down"
+          triggerClassName="press-feedback inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-sm transition-colors hover:bg-black/50"
+          triggerContent={<MoreHorizontal className="h-4 w-4" />}
+          ariaLabel="作者主页更多操作"
+        />
+      </div>
+    </div>
+  )
+
   const headerContent = (
     <>
-      {/* 封面占顶部区域：与上传裁切比例（3:1）一致，避免 object-cover 把手机端封面裁掉；
-          小屏全出血、sm 起圆角；lg 宽屏压扁比例避免过高；无封面用与个人中心一致的渐变。
-          外层 relative 不裁剪，供右上角分享浮层按钮的下拉菜单不被封面 overflow-hidden 截断 */}
-      <div className="relative -mx-4 sm:mx-0 sm:mt-3">
-        <div className="relative aspect-[3/1] overflow-hidden sm:rounded-[var(--radius-xl)] lg:aspect-[4/1]">
-          {author.profileCoverUrl ? (
-            <AppImage src={author.profileCoverUrl} alt="作者封面" className="absolute inset-0 h-full w-full" />
-          ) : (
-            <div className="absolute inset-0 bg-[linear-gradient(135deg,#28435f_0%,#16233a_58%,#1f2f47_100%)]" />
-          )}
-        </div>
-        {/* 作者操作菜单固定在封面右上角。 */}
-        <div className="absolute right-3 top-3 z-10">
-          <ShareMenu
-            share={{
-              kind: 'author',
-              author: {
-                id: author.id,
-                nickname: author.nickname,
-                avatarUrl: author.avatarUrl ?? null,
-                bio: author.bio ?? null,
-              },
-            }}
-            url={`${window.location.origin}/author/${author.id}`}
-            placement="down"
-            triggerClassName="press-feedback inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-sm transition-colors hover:bg-black/50"
-            triggerContent={<MoreHorizontal className="h-4 w-4" />}
-            ariaLabel="作者主页更多操作"
-          />
-        </div>
-      </div>
-
       {/* 头像压住封面下缘，操作按钮右对齐——同一行 */}
       <div className="flex items-start justify-between px-1 sm:px-2">
         <Avatar
@@ -400,7 +396,8 @@ export default function AuthorPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className="press-feedback relative flex-1 px-2 py-3 text-center transition-colors hover:bg-[var(--surface-muted)] sm:flex-none sm:px-6"
+              aria-pressed={active}
+              className="section-tab flex-1 px-2 py-3 text-center sm:flex-none sm:px-6"
             >
               <span
                 className={cn(
@@ -411,9 +408,6 @@ export default function AuthorPage() {
                 {tab.label}
                 {count !== null ? <span className="text-xs font-normal opacity-75">{count}</span> : null}
               </span>
-              {active ? (
-                <span className="absolute inset-x-0 bottom-0 mx-auto h-1 w-14 rounded-full bg-[var(--color-brand)]" />
-              ) : null}
             </button>
           )
         })}
@@ -422,17 +416,14 @@ export default function AuthorPage() {
   )
 
   return (
-    <PageChrome onBack={handleBack} headerContent={headerContent}>
+    <PageChrome onBack={handleBack} cover={cover} headerContent={headerContent}>
       {authorQuery.isError ? <AppStateRefreshNotice retry={authorQuery.refetch} busy={authorQuery.isFetching} /> : null}
       <div className="mobile-empty-column pt-2">
         {activeTab === 'novels' && novelsQuery.isRefetchError ? <AppStateRefreshNotice retry={novelsQuery.refetch} busy={novelsQuery.isFetching} /> : null}
         {activeTab === 'posts' && postsQuery.isRefetchError ? <AppStateRefreshNotice retry={postsQuery.refetch} busy={postsQuery.isFetching} /> : null}
         {activeTab === 'novels' ? (
           novelsQuery.isLoading ? (
-            <div className="space-y-3 px-1 pt-3 sm:px-2">
-              <Skeleton className="h-24 w-full rounded-[var(--radius-lg)]" />
-              <Skeleton className="h-24 w-full rounded-[var(--radius-lg)]" />
-            </div>
+            <AuthorBooksSkeleton />
           ) : novelsQuery.isError && !novelsQuery.data ? (
             <AppState compact tone="error" title="作品加载失败" primaryAction={{ label: '重试', onClick: () => novelsQuery.refetch(), busy: novelsQuery.isFetching }} />
           ) : authorNovels.length > 0 ? (

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import type { AgentExecutionOutbox, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
 import type { AgentStreamEvent, AgentStreamEventBody } from '../../../shared/contracts/index.js'
-import { lockRunRoot, runtimeError, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
+import { lockRunRoot, runtimeError, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
 import { createProviderPreviewProjector } from './runtime-provider-preview.js'
 import { projectApprovalEvent } from './runtime-approval.js'
 import { projectExecutionFrame, persistProjectedMessages } from './runtime-frame-events.js'
 import { durablePauseSchema } from './runtime-common.js'
-import { goalContinuationAdmissionSchema, readExecutionFrame } from './runtime-state.js'
+import { goalContinuationAdmissionSchema, readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
 import { durableQuestionContent, durableQuestionSchema } from './runtime-question.js'
 import { durableMessageId } from './runtime-frame-events.js'
 import { novelImportWaitingSchema } from '../novel-import-origin.js'
@@ -47,6 +48,63 @@ export async function readDurableRunGroupUsage(tx: RuntimeTx, rootId: string) {
   return { promptTokens: usage._sum.promptTokens ?? 0, completionTokens: usage._sum.completionTokens ?? 0 }
 }
 
+// A resume has a new event sequence, but immutable display events already
+// materialized for the original run don't need to re-read an entire book.
+// Only display receipts from the exact source run are reused. Nothing here
+// authorizes a tool, changes the transcript or applies a terminal condition.
+async function priorFrameBodies(tx: RuntimeTx, sources: AgentExecutionOutbox[], runId: string) {
+  const history = sources.filter(row => row.type === 'execution.state.saved' && row.runId !== runId)
+  const batches = new Map<string, AgentStreamEventBody[]>()
+  if (!history.length) return batches
+  const byId = new Map(history.map(row => [row.id, row]))
+  const revisions = history.map(source => {
+    const position = source.payload as { revision?: number } | null
+    if (!position || !Number.isSafeInteger(position.revision) || position.revision! < 0)
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧事件源无效。')
+    return position.revision!
+  })
+  const anchors = await tx.agentExecutionFrame.findMany({
+    where: { taskRootId: history[0].taskRootId, revision: { in: [...new Set(revisions.flatMap(n => n ? [n - 1, n] : [0]))] } },
+    select: { revision: true, previousHash: true, snapshotHash: true },
+  })
+  const frames = new Map(anchors.map(row => [row.revision, row]))
+  history.forEach((source, index) => {
+    const revision = revisions[index], anchor = frames.get(revision)
+    if (!anchor || anchor.previousHash !== (revision ? frames.get(revision - 1)?.snapshotHash : null)
+      || runtimeJsonHash(anchor) !== runtimeJsonHash(source.payload))
+      runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧事件摘要不一致。')
+  })
+  const projected = await tx.agentEventProjection.findMany({
+    where: { sourceId: { in: [...byId.keys()] }, runId: { in: [...new Set(history.map(row => row.runId))] },
+      run: { taskRootId: history[0].taskRootId } },
+    orderBy: [{ sourceId: 'asc' }, { partIndex: 'asc' }], include: { event: true },
+  })
+  for (const part of projected) {
+    const source = byId.get(part.sourceId)
+    if (!source || source.runId !== part.runId) continue
+    const bodies = batches.get(source.id) ?? []
+    const { event } = part
+    const { runId: original, seq, ts, ...body } = event.payload as unknown as AgentStreamEvent
+    const position = source.payload as { revision?: number }
+    if (source.eventKey !== `state:${source.taskRootId}:${position?.revision}` || part.version !== 1 || part.partIndex !== bodies.length
+      || part.sourceHash !== runtimeJsonHash({ id: source.id, taskRootId: source.taskRootId, type: source.type, payload: source.payload })
+      || part.eventHash !== runtimeJsonHash(event.payload) || original !== part.runId || event.runId !== original
+      || event.seq !== seq || body.type !== event.type || ts !== source.createdAt.toISOString()
+      || (body.type === 'run.started') !== (position.revision === 0)) {
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '原对话事件回放与持久来源不一致。')
+    }
+    bodies.push(body)
+    batches.set(source.id, bodies)
+  }
+  // Deferrals have an additional witness. Re-derive those and any unfamiliar
+  // event family via the canonical projector instead of rejecting a valid run.
+  for (const [id, bodies] of batches) {
+    if (bodies.some(body => !['run.started', 'message.start', 'activity.title', 'reasoning.delta', 'text.final',
+      'execution.progress', 'tool.call', 'tool.result'].includes(body.type))) batches.delete(id)
+  }
+  return batches
+}
+
 async function projectDurableBatch(userId: string, runId: string, limit: number, deadline?: number) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) runtimeError('RUNTIME_INPUT_INVALID', '事件批次大小无效。')
   const contentionScope = await readParentContentionScope(userId, runId)
@@ -58,6 +116,9 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
       // Prisma cannot interrupt a PostgreSQL statement while it is waiting on a lock.
       await tx.$queryRaw`SELECT set_config('lock_timeout', ${timeout}, true), set_config('statement_timeout', ${timeout}, true)`
     }
+    // Limit time holding the root even for SSE and background projection. Cold
+    // frames can require many reads each. A committed prefix survives reconnect.
+    const yieldAt = Date.now() + Math.min(1_000, deadline === undefined ? Infinity : (deadline - Date.now()) * 0.65)
     const deleted = await (await import('./runtime-novel-delete-events.js')).readDeletedNovelEvents(tx, userId, runId, 0, limit)
     if (deleted) return { events: deleted, moreSources: false }
     const { run, root } = await lockRunRoot(tx, userId, runId)
@@ -80,9 +141,20 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
     let seq = latest?.seq ?? 0
     const events: AgentStreamEvent[] = []
     const projectProviderPreview = createProviderPreviewProjector(tx)
+    const prior = await priorFrameBodies(tx, sources, runId)
+    const replayEvents: Prisma.AgentRunEventCreateManyInput[] = []
+    const replayProjections: Prisma.AgentEventProjectionCreateManyInput[] = []
+    let head: Awaited<ReturnType<typeof readExecutionStateInTransaction>> | undefined
+    let consumed = 0
     for (const source of sources) {
+      // Commit a verified prefix while there is still time to release the root.
+      if (consumed && Date.now() >= yieldAt) break
+      consumed++
+      const replay = prior.get(source.id)
       let bodies: AgentStreamEventBody[]
-      if (source.type === 'execution.bootstrap.resumed') {
+      if (replay) {
+        bodies = replay
+      } else if (source.type === 'execution.bootstrap.resumed') {
         const original = await (await import('./runtime-bootstrap.js')).readFreshBootstrapResume(tx, userId, runId, source.id)
         const pause = await tx.agentEventProjection.findFirst({ where: { sourceId: original.pause.id, runId, partIndex: 0 }, include: { event: true } })
         if (!pause || pause.event.type !== 'run.paused' || pause.event.runId !== runId
@@ -288,7 +360,8 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
       } else if (source.type === 'provider.text.preview') {
         bodies = [await projectProviderPreview(source)]
       } else if (source.type === 'execution.state.saved') {
-        bodies = await projectExecutionFrame(tx, source)
+        head ??= await readExecutionStateInTransaction(tx, root.id)
+        bodies = await projectExecutionFrame(tx, source, head)
         if (source.runId !== runId && bodies.some(body => body.type === 'text.final')) {
           // This source may already have written the shared transcript under
           // an older presenter. Keep its published wording and event order.
@@ -313,19 +386,30 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
       if (seq + bodies.length > 2_147_483_647) runtimeError('RUNTIME_EVENT_SEQUENCE_EXHAUSTED', '事件序号需要迁移，不能回绕。')
       // Different runs can replay the same root's events. Apply each source to
       // shared chat history only once, in the same transaction as its marker.
-      if (source.type !== 'provider.text.preview' && bodies.some(body => 'messageId' in body) && !await tx.agentEventProjection.findFirst({ where: { sourceId: source.id }, select: { eventId: true } })) {
+      if (!replay && source.type !== 'provider.text.preview' && bodies.some(body => 'messageId' in body) && !await tx.agentEventProjection.findFirst({ where: { sourceId: source.id }, select: { eventId: true } })) {
         await persistProjectedMessages(tx, source, root.sessionId, bodies)
       }
       for (const [partIndex, body] of bodies.entries()) {
-      const event: AgentStreamEvent = { ...body, runId, seq: ++seq, ts: source.createdAt.toISOString() }
-      const snapshot = runtimeJson(event)
-      const stored = await tx.agentRunEvent.create({ data: { id: randomUUID(), runId, seq, type: body.type, payload: snapshot.value } })
-      await tx.agentEventProjection.create({ data: { runId, sourceId: source.id, partIndex, eventId: stored.id,
-        sourceHash: runtimeJson({ id: source.id, taskRootId: source.taskRootId, type: source.type, payload: source.payload }).hash, eventHash: snapshot.hash } })
-      events.push(event)
+        const event: AgentStreamEvent = { ...body, runId, seq: ++seq, ts: source.createdAt.toISOString() }
+        const snapshot = runtimeJson(event)
+        const stored = { id: randomUUID(), runId, seq, type: body.type, payload: snapshot.value }
+        const projection = { runId, sourceId: source.id, partIndex, eventId: stored.id,
+          sourceHash: runtimeJsonHash({ id: source.id, taskRootId: source.taskRootId, type: source.type, payload: source.payload }), eventHash: snapshot.hash }
+        if (replay) {
+          replayEvents.push(stored)
+          replayProjections.push(projection)
+        } else {
+          await tx.agentRunEvent.create({ data: stored })
+          await tx.agentEventProjection.create({ data: projection })
+        }
+        events.push(event)
       }
     }
-    return { events, moreSources: sources.length === limit }
+    if (replayEvents.length) {
+      await tx.agentRunEvent.createMany({ data: replayEvents })
+      await tx.agentEventProjection.createMany({ data: replayProjections })
+    }
+    return { events, moreSources: consumed < sources.length || sources.length === limit }
   }, { contentionScope, transactionDeadline: deadline })
 }
 

@@ -101,9 +101,7 @@ button.reset-white:hover {
   color: var(--text-secondary);
 }
 .reset-dialog {
-  margin: auto;
   width: min(522px, calc(100vw - 24px));
-  max-height: 90dvh;
   overflow: auto;
   padding: 20px;
   border: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);

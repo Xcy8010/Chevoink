@@ -1,7 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, Gem, Plus, X } from 'lucide-react'
 import { requestJson } from '@/app/api-client'
+import Modal from '@/components/ui/Modal'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import type {
   CreditAccountSummary,
   CreditResetCardHistory as History,
@@ -209,15 +211,16 @@ type AvailableCard = Inventory['availableCards'][number]
 type CardAttempt = { cardId: string; requestKey: string }
 
 function ResetDialog({
+  open,
   account,
   selectedCardId,
   close,
 }: {
+  open: boolean
   account: CreditAccountSummary
   selectedCardId?: string
   close: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const listId = useId()
   const client = useQueryClient()
   const quota = membershipQuota(account)
@@ -231,11 +234,6 @@ function ResetDialog({
   const [error, setError] = useState('')
   const cards = (account.resetCards?.availableCards ?? []).filter((card) => !used.includes(card.id))
 
-  useEffect(() => {
-    const node = dialog.current!
-    node.showModal()
-    return () => node.close()
-  }, [])
 
   async function confirm(current: CardAttempt) {
     setBusy(true)
@@ -275,8 +273,8 @@ function ResetDialog({
         : undefined
 
   return (
-    <dialog
-      ref={dialog}
+    <Modal
+      open={open}
       className="reset-dialog studio-popover-glass"
       aria-labelledby="reset-heading"
       onCancel={(event) => {
@@ -364,7 +362,7 @@ function ResetDialog({
           {quota.addCredits ? '添加额度' : '购买额度'}
         </AccountDestinationLink>
       </div>
-    </dialog>
+    </Modal>
   )
 }
 
@@ -380,5 +378,6 @@ export function ResetCardHost() {
     window.addEventListener(eventName, open)
     return () => window.removeEventListener(eventName, open)
   }, [client])
-  return opening ? <ResetDialog {...opening} close={() => setOpening(undefined)} /> : null
+  const { rendered: shown } = useStudioPresence(opening ?? null)
+  return shown ? <ResetDialog open={Boolean(opening)} {...shown} close={() => setOpening(undefined)} /> : null
 }

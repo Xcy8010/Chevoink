@@ -1,5 +1,5 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { interruptionMessage, MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
 import { canSeparateFailedUsage, readProviderFailureReceipt, readRejectedRoute, rejectedRouteCanFailOver } from './runtime-model-failover.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
@@ -181,6 +181,26 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
     where: { runId: run.id, type: { in: ['error', 'run.paused', 'run.started'] } },
     orderBy: { seq: 'desc' }, take: 3, select: { type: true, payload: true, createdAt: true },
   })
+  // History projection is budgeted. On a long replay the authoritative pause
+  // can already exist while the visible event sequence still ends in run.started.
+  // Use it only for this view. Never advance a cursor or invent a stream event.
+  if (run.status === 'paused' && run.taskRootId && (!events.length || events[0].type === 'run.started')) {
+    const source = await prisma.agentExecutionOutbox.findFirst({
+      where: { taskRootId: run.taskRootId, runId: run.id, type: 'run.paused' }, orderBy: { sequence: 'desc' },
+      select: { id: true, eventKey: true, payload: true, createdAt: true },
+    })
+    const boundary = durablePauseSchema.safeParse(source?.payload).data
+    if (source && source.eventKey === 'pause:' + source.id && boundary && boundary.reason !== 'user_stop'
+      && boundary.runIds.includes(run.id)) {
+      const anchor = await prisma.agentExecutionFrame.findUnique({
+        where: { taskRootId_revision: { taskRootId: run.taskRootId, revision: boundary.sourceRevision } },
+        select: { snapshotHash: true },
+      })
+      if (anchor?.snapshotHash === boundary.sourceHash) {
+        events.unshift({ type: 'run.paused', payload: { reason: boundary.reason }, createdAt: source.createdAt })
+      }
+    }
+  }
   let pause: AgentInterruption | undefined
   for (const event of events) {
     if (event.type === 'run.started') break
@@ -189,7 +209,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
     const at = typeof body.ts === 'string' && Number.isFinite(Date.parse(body.ts)) ? body.ts : event.createdAt.toISOString()
     if (event.type === 'run.paused') {
       if (body.reason === 'review_receipt_pending' || body.reason === 'user_stop' && !run.errorMessage) return undefined
-      const legacyProviderPause = body.reason === 'needs_input' && run.errorMessage?.startsWith('执行遇到异常，已暂停并保留原始进度。')
+      const legacyProviderPause = body.reason === 'needs_input'
       const modelReceiptPause = body.reason === 'model_receipt_pending'
       if (run.taskRootId && (body.reason === 'connection_lost' || legacyProviderPause || modelReceiptPause
         || body.reason === 'provider_service_unavailable')) {
@@ -268,7 +288,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
   }
   if (pause) return pause
   if (run.status === 'paused' && (!run.errorMessage || /已由用户暂停|已被用户停止/.test(run.errorMessage))) return undefined
-  return { code: 'run_' + run.status, message: run.errorMessage ? projectAgentToolSummary(run.errorMessage, 'failed') : '这次任务没能完成，已保存的内容还在。', at: run.updatedAt.toISOString() }
+  return { code: 'run_' + run.status, message: run.errorMessage ? interruptionMessage(null, projectAgentToolSummary(run.errorMessage, 'failed')) : '任务执行中断，请重试。', at: run.updatedAt.toISOString() }
 }
 
 /** 刷新后「继续执行」按钮的数据来源：当前无活跃 run 时，仅当会话「最近一个」run 停在 failed/paused 才供前端续跑。

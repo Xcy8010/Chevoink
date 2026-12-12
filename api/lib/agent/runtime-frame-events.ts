@@ -12,7 +12,7 @@ import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-s
 import { projectReviewWriteDeferral } from './runtime-review-deferral.js'
 import { formatNovelSetupRecap, hasNovelDirectionDelivery, isNovelSetupAuthorityFailure, NOVEL_SETUP_BLOCKED_NOTICE, novelSetupNotice, novelSetupRecapSchema } from './novel-initialization.js'
 import { failedToolResultSchema, hasAnsweredQuestionBatch } from './runtime-reducer.js'
-import { QUESTION_CANCELLED_NOTICE, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
+import { LEGACY_QUESTION_CANCELLED_NOTICE, LEGACY_QUESTION_TIMEOUT_NOTICE, QUESTION_CANCELLED_NOTICE, QUESTION_TIMEOUT_NOTICE } from './tools/interact-tools.js'
 import { isDurablePublicWebOperation, projectDurablePublicWeb } from './runtime-public-web.js'
 import { semanticHistoryDigest } from './semantic-compaction.js'
 import { isChapterBodyWriter } from './saved-chapter-work.js'
@@ -80,12 +80,14 @@ export async function persistProjectedMessages(tx: RuntimeTx, source: AgentExecu
 
 /** Only committed execution frames drive final UI content, not partial provider
  * receipts or a model's declaration of task completion. */
-export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutionOutbox): Promise<AgentStreamEventBody[]> {
+export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutionOutbox,
+  batchHead?: Awaited<ReturnType<typeof readExecutionStateInTransaction>>): Promise<AgentStreamEventBody[]> {
   const parsed = sourceSchema.safeParse(source.payload)
   if (!parsed.success || source.type !== 'execution.state.saved' || source.eventKey !== `state:${source.taskRootId}:${parsed.data.revision}`) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧事件源无效。')
   const frame = await readExecutionFrame(tx, source.taskRootId, parsed.data.revision)
   if (frame.snapshotHash !== parsed.data.snapshotHash) runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧事件摘要不一致。')
-  const current = await readExecutionStateInTransaction(tx, source.taskRootId)
+  const current = batchHead ?? await readExecutionStateInTransaction(tx, source.taskRootId)
+  if (current.root.id !== source.taskRootId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '历史事件不属于当前任务。')
   if (frame.revision === 0) return [{ type: 'run.started', agent: { type: current.configuration.agentType, title: 'Chevoink Agent',
     model: current.configuration.model.modelName ?? current.configuration.model.tier }, mode: current.configuration.mode, title: '创作任务' }]
   const previous = await readExecutionFrame(tx, source.taskRootId, frame.revision - 1)
@@ -188,14 +190,14 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
               && terminal.content === NOVEL_SETUP_BLOCKED_NOTICE
           } else if (terminal.localCompletion.kind === 'question_timeout') {
             validTerminal = operation.action === 'ask_user' && parsedResult.data.toolResult.questionTimedOut === true
-              && terminal.content === QUESTION_TIMEOUT_NOTICE
+              && (terminal.content === QUESTION_TIMEOUT_NOTICE || terminal.content === LEGACY_QUESTION_TIMEOUT_NOTICE)
           } else if (terminal.localCompletion.kind === 'question_cancelled' || terminal.localCompletion.kind === 'question_unanswered') {
             const result = parsedResult.data.toolResult
             const unanswered = result.questionCancellationVersion === 2
             validTerminal = operation.action === 'ask_user' && result.questionCancelled === true
               && unanswered === (terminal.localCompletion.kind === 'question_unanswered')
               && (!unanswered || typeof result.output === 'string')
-              && terminal.content === (unanswered ? result.output : QUESTION_CANCELLED_NOTICE)
+              && (unanswered ? terminal.content === result.output : terminal.content === QUESTION_CANCELLED_NOTICE || terminal.content === LEGACY_QUESTION_CANCELLED_NOTICE)
           } else {
             validTerminal = ['novel_create', 'novel_update_meta'].includes(operation.action) && title.success
               && terminal.content === (recap ? formatNovelSetupRecap(recap) : novelSetupNotice(title.data.title))

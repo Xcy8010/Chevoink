@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -8,6 +8,8 @@ import { DeviceProvider } from '@/components/layout/DeviceProvider'
 import { ToastContext } from '@/components/ui/toast-context'
 import { createPost, listPosts, listRecommendedTopics } from '@/features/community/api'
 import CommunityPage from '@/pages/CommunityPage'
+import { CommunityPageSkeleton } from '@/features/community/components/CommunityPageLayout'
+import { PostDetailSkeleton } from '@/components/ui/Skeleton'
 import { useShellStore } from '@/store/useShellStore'
 import type { Post } from '../../shared/contracts/index.js'
 
@@ -97,6 +99,29 @@ function renderFeed(initial = '/community') {
   return { ...view, main, scroll }
 }
 
+it('reserves an entire composer position, independent of the topic picker', () => {
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DeviceProvider><MemoryRouter><CommunityPageSkeleton /></MemoryRouter></DeviceProvider>
+    </QueryClientProvider>,
+  )
+  const compose = container.querySelector('.community-composer-loading')
+  expect(compose?.closest('.community-topic-panel')).toBeNull()
+  expect(compose?.getAttribute('aria-hidden')).toBe('true')
+  expect(compose?.querySelectorAll('.skeleton-shimmer')).toHaveLength(2)
+  expect(container.querySelectorAll('.community-topic-panel .skeleton-shimmer')).toHaveLength(1)
+  expect(container.querySelector('[data-community-compose]')).toBeNull()
+})
+
+it('keeps a post, the comment thread, related posts and the reply bar in their final columns', () => {
+  const { container } = render(<PostDetailSkeleton />)
+  const columns = container.querySelector('.post-detail-page > .post-detail-columns')
+  expect(columns?.querySelector('[data-post-skeleton] + [data-comments-loading]')).toBeTruthy()
+  expect(columns?.querySelector(':scope > aside')?.textContent).toContain('相关讨论')
+  expect(columns?.nextElementSibling?.classList.contains('post-composer-bar')).toBe(true)
+  expect(container.querySelector('textarea, button')).toBeNull()
+})
+
 it('keeps the toolbar and draft during feed loading, filter errors and rejected publishing', async () => {
   let finishFirstLoad!: (value: ReturnType<typeof page>) => void
   list.mockImplementationOnce(() => new Promise((resolve) => { finishFirstLoad = resolve }))
@@ -122,6 +147,28 @@ it('keeps the toolbar and draft during feed loading, filter errors and rejected 
   fireEvent.click(screen.getByRole('button', { name: '发布讨论' }))
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('发帖失败'))
   expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('我正在写一条讨论')
+})
+
+it('filters the desktop feed from a single topic menu and keeps the sort', async () => {
+  list.mockResolvedValueOnce(page([post('first', '全部讨论内容')]))
+  list.mockResolvedValueOnce(page([post('second', '玄幻讨论内容')]))
+  const { scroll } = renderFeed()
+
+  expect(await screen.findByText('全部讨论内容')).toBeTruthy()
+  const sort = screen.getByRole('group', { name: '讨论排序' })
+  expect(within(sort).getByRole('button', { name: '推荐' }).getAttribute('aria-pressed')).toBe('true')
+  const filter = screen.getByRole('button', { name: '筛选话题' })
+  fireEvent.click(filter)
+  const topic = await screen.findByRole('menuitemradio', { name: '玄幻' })
+  expect(screen.getByRole('menuitemradio', { name: '全部话题' }).getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(topic)
+  expect(await screen.findByText('玄幻讨论内容')).toBeTruthy()
+  expect(filter.textContent).toContain('玄幻')
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(within(sort).getByRole('button', { name: '推荐' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('status').textContent).toBe('?topic=fantasy')
+  expect(list).toHaveBeenLastCalledWith(10, { page: 1, topicId: 'fantasy', sort: 'recommended', snapshotAt: undefined })
+  expect(scroll).toHaveBeenCalledWith({ top: 0 })
 })
 
 it('pages from the AppShell scroller and carries the feed selection into a post link', async () => {

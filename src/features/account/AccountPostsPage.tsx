@@ -66,7 +66,7 @@ function PanelState({ query, onRetry }: { query: { isLoading: boolean; isError: 
   return null
 }
 
-const novelCardClass = 'flex gap-4 rounded-[16px] border border-[#e9e9e6] bg-white p-4 transition-colors hover:border-[#d8d8d4] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)] dark:hover:border-[var(--border-strong)]'
+const novelCardClass = 'flex gap-4 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-4 transition-colors hover:border-[var(--border-strong)]'
 
 /** 书封缺失时用图标占位，与首页作品卡兜底一致 */
 function NovelCover({ novel }: { novel: NovelCard }) {
@@ -129,7 +129,7 @@ export default function AccountPostsPage() {
 
   return (
     <AccountLayout active="posts">
-      <div className="aw-page aw-posts px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
+      <div className="aw-page aw-posts">
         <div className="max-w-[1040px]">
           <header className="aw-page-head">
             <h1 className="text-2xl font-semibold tracking-[-.02em]">我的发布</h1>
@@ -137,14 +137,14 @@ export default function AccountPostsPage() {
               {tab === 'posts' ? '前往社区' : '前往创作中心'} <span aria-hidden="true">↗</span>
             </Link> : <p className="mt-2 text-sm text-[var(--text-secondary)]">查看你发布的讨论、创作的作品和自建或导入的技能。</p>}
           </header>
-          <div className="aw-post-tabs mt-6 inline-flex rounded-[9px] bg-[#ececea] p-1 dark:bg-[var(--surface-muted)]">
+          <div role="group" aria-label="发布类型" className="aw-post-tabs mt-6">
             {TABS.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
+                className="section-tab"
                 aria-pressed={tab === id}
                 onClick={() => setTab(id)}
-                className={`h-8 rounded-[7px] px-4 text-xs transition-colors ${tab === id ? 'bg-white font-medium shadow-sm dark:bg-[var(--surface-default)]' : 'text-[var(--text-secondary)]'}`}
               >
                 {label}<span className="aw-web-only">{id === 'posts' ? postsQuery.data?.pagination.total : id === 'novels' ? novelsQuery.data?.pagination.total : skillsQuery.data?.length}</span>
               </button>
@@ -155,9 +155,9 @@ export default function AccountPostsPage() {
             postsQuery.isLoading || postsQuery.isError ? (
               <PanelState query={postsQuery} onRetry={() => void postsQuery.refetch()} />
             ) : posts.length === 0 ? (
-              <div className="mt-6 rounded-[16px] border border-[#e9e9e6] bg-white py-16 text-center dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+              <div className="mt-6 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] py-16 text-center">
                 <p className="text-sm text-[var(--text-secondary)]">还没有发布过讨论。</p>
-                <Link to="/community" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">发布讨论</Link>
+                <Link to="/community" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] transition-opacity hover:opacity-90">发布讨论</Link>
               </div>
             ) : (
               <ul className="mt-6 space-y-4">
@@ -167,13 +167,13 @@ export default function AccountPostsPage() {
                     <li key={post.id}>
                       <Link
                         to={`/post/${post.id}`}
-                        className="block rounded-[16px] border border-[#e9e9e6] bg-white p-5 transition-colors hover:border-[#d8d8d4] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)] dark:hover:border-[var(--border-strong)]"
+                        className="block rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-4 sm:p-5 transition-colors hover:border-[var(--border-strong)]"
                       >
                         <p className="line-clamp-4 text-sm leading-6 whitespace-pre-wrap">{post.content}</p>
                         {post.imageUrls.length > 0 ? <p className="mt-2 text-xs text-[var(--text-tertiary)]">含 {post.imageUrls.length} 张配图</p> : null}
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-tertiary)]">
                           {audit ? <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${audit.className}`}>{audit.label}</span> : null}
-                          {post.topic ? <span className="rounded-full bg-[#f1f1ef] px-2 py-0.5 text-[10px] dark:bg-[var(--surface-muted)]">{post.topic.name}</span> : null}
+                          {post.topic ? <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px]">{post.topic.name}</span> : null}
                           <span>{formatDateTime(post.createdAt)}</span>
                           <span className="inline-flex items-center gap-1"><Heart className="h-3.5 w-3.5" />{post.likeCount}</span>
                           <span className="inline-flex items-center gap-1"><MessageCircle className="h-3.5 w-3.5" />{post.commentCount}</span>
@@ -192,9 +192,9 @@ export default function AccountPostsPage() {
             novelsQuery.isLoading || novelsQuery.isError ? (
               <PanelState query={novelsQuery} onRetry={() => void novelsQuery.refetch()} />
             ) : novels.length === 0 ? (
-              <div className="mt-6 rounded-[16px] border border-[#e9e9e6] bg-white py-16 text-center dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+              <div className="mt-6 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] py-16 text-center">
                 <p className="text-sm text-[var(--text-secondary)]">还没有创建过作品。</p>
-                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">创建作品</Link>
+                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] transition-opacity hover:opacity-90">创建作品</Link>
               </div>
             ) : (
               <ul className="mt-6 space-y-4">
@@ -238,21 +238,21 @@ export default function AccountPostsPage() {
             novelsQuery.isLoading || skillsQuery.isLoading || skillsQuery.isError ? (
               <PanelState query={skillsQuery.isLoading ? skillsQuery : novelsQuery} onRetry={() => void skillsQuery.refetch()} />
             ) : skills.length === 0 ? (
-              <div className="mt-6 rounded-[16px] border border-[#e9e9e6] bg-white py-16 text-center dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+              <div className="mt-6 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] py-16 text-center">
                 <p className="text-sm text-[var(--text-secondary)]">还没有上传或生成过技能。</p>
                 <p className="mt-1 text-xs text-[var(--text-tertiary)]">在创作中心的技能面板里可以新建技能，或直接对 Agent 说「为我创建一个……技能」。</p>
-                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[#171b24] px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#171b24]">去创作中心</Link>
+                <Link to="/studio" className="mt-3 inline-flex h-9 items-center rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] transition-opacity hover:opacity-90">去创作中心</Link>
               </div>
             ) : (
               <ul className="mt-6 space-y-4">
                 {skills.map((skill) => {
                   const status = SKILL_STATUS_LABELS[skill.status]
                   return (
-                    <li key={skill.id} className="rounded-[16px] border border-[#e9e9e6] bg-white p-5 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+                    <li key={skill.id} className="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5">
                       <div className="flex flex-wrap items-center gap-2">
                         <Wrench className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                         <h2 className="truncate text-sm font-semibold">{skill.name}</h2>
-                        <span className="shrink-0 rounded-full bg-[#f1f1ef] px-2 py-0.5 text-[10px] dark:bg-[var(--surface-muted)]">{SKILL_SOURCE_LABELS[skill.source] ?? skill.source}</span>
+                        <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px]">{SKILL_SOURCE_LABELS[skill.source] ?? skill.source}</span>
                         {status ? <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${status.className}`}>{status.label}</span> : null}
                         {!skill.enabled ? <span className="shrink-0 rounded-full bg-[#f1f1ef] px-2 py-0.5 text-[10px] text-[var(--text-tertiary)] dark:bg-[var(--surface-muted)]">已停用</span> : null}
                       </div>

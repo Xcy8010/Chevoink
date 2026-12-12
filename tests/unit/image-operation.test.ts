@@ -1,10 +1,12 @@
 import { withGoalExecutionContext, type GoalExecutionContext } from '../../api/lib/agent/goal-context.js'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { executeImageOperation } from '../../api/lib/image-operation.js'
+import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { contentPolicyEnabledForUser } from '../../api/lib/generative-content-policy.js'
 
 const m = vi.hoisted(() => ({ operation: null as Record<string, unknown> | null, runtime: {} as Record<string, unknown>, rows: new Map<string, Record<string, unknown>>(), responses: new Map<string, unknown>(),
-  dispatch: vi.fn(), resolve: vi.fn(), reference: vi.fn(), readReference: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
+  vision: vi.fn(), dispatch: vi.fn(), resolve: vi.fn(), reference: vi.fn(), readReference: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
+vi.mock('../../api/lib/vision-service.js', () => ({ describeImageWithVision: (...args: unknown[]) => m.vision(...args) }))
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: new Proxy({}, { get: (_, property) => m.tx[String(property)] }) }))
 vi.mock('../../api/lib/credit-policy.js', () => ({ creditTransaction: async (work: (tx: unknown) => Promise<unknown>) => work(m.tx) }))
 vi.mock('../../api/lib/credits.js', () => ({ consumeCreditsInTransaction: (...args: unknown[]) => m.debit(...args), recordImageRefundIntentInTransaction: (...args: unknown[]) => m.intent(...args), reconcileCreditRefunds: (...args: unknown[]) => m.reconcile(...args) }))
@@ -66,6 +68,66 @@ it('persists the original admission and replays one paid request without keys or
   await expect(executeImageOperation('owner', { ...input, prompt: 'different' })).rejects.toMatchObject({ code: 'IMAGE_OPERATION_CONFLICT' })
   expect(m.dispatch).toHaveBeenCalledOnce()
 })
+it('uses cover design guidance only at dispatch and keeps author text intact on the editable asset', async () => {
+  const prompt = '手绘蜡笔，无字。只画两把靠在一起的折椅。'
+  const request = { ...input, prompt, negativePrompt: '排除人物和霓虹光' }
+  await executeImageOperation('owner', request)
+  await executeImageOperation('owner', request)
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  const sent = m.dispatch.mock.calls[0][1].prompt as string
+  expect(sent).toContain('3:4 竖版')
+  expect(sent).toContain('唯一视觉重心')
+  expect(sent).toContain('若要求无字，保留纯画面')
+  expect(sent).toContain('长书名按语义分行')
+  expect(sent).toContain('手机书架')
+  expect(sent.split(prompt)).toHaveLength(2)
+  expect(sent).toContain(request.negativePrompt)
+  expect(sent).not.toContain('必须带作品名')
+  expect(sent).not.toContain('参考图')
+  expect(m.assets).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ prompt, negativePrompt: request.negativePrompt }), expect.anything())
+  expect(m.debit).toHaveBeenCalledOnce()
+})
+
+it.each([undefined, '旧版书封设计要求'])('retains prepared image guidance from the original snapshot (%s)', async designBrief => {
+  m.debit.mockRejectedValueOnce(new Error('insufficient credits'))
+  await expect(executeImageOperation('owner', input)).rejects.toThrow('insufficient credits')
+  const envelope = m.operation!.inputSnapshot as { work: { designBrief?: string }; hash: string }
+  if (designBrief === undefined) delete envelope.work.designBrief
+  else envelope.work.designBrief = designBrief
+  envelope.hash = runtimeJson(envelope.work).hash
+  await executeImageOperation('owner', input)
+  const sent = m.dispatch.mock.calls[0][1].prompt as string
+  if (designBrief) expect(sent).toContain(designBrief)
+  else expect(sent).toBe(input.prompt)
+  expect(sent).toContain(input.prompt)
+  expect(sent).not.toContain('唯一视觉重心')
+  expect(m.dispatch).toHaveBeenCalledOnce()
+})
+
+it.each([undefined, '已存档的构图要求'])('uses the admitted vision instruction on a text-only image route (%s)', async instruction => {
+  const service = await vi.importActual<typeof import('../../api/lib/ai-service.js')>('../../api/lib/ai-service.js')
+  m.reference.mockImplementation(service.prepareCoverProviderRequest)
+  m.readReference.mockResolvedValue({ buffer: Buffer.from('test'), mime: 'image/webp' })
+  m.vision.mockResolvedValue('远山')
+  const request = { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' }
+  m.debit.mockRejectedValueOnce(new Error('insufficient credits'))
+  await expect(executeImageOperation('owner', request)).rejects.toThrow('insufficient credits')
+  expect(m.vision).not.toHaveBeenCalled()
+  const envelope = m.operation!.inputSnapshot as { work: { designBrief?: string; referenceInstruction?: string }; hash: string }
+  expect(envelope.work.referenceInstruction).toContain('标题区')
+  if (instruction === undefined) {
+    delete envelope.work.designBrief
+    delete envelope.work.referenceInstruction
+  } else envelope.work.referenceInstruction = instruction
+  envelope.hash = runtimeJson(envelope.work).hash
+  await executeImageOperation('owner', request)
+  expect(m.vision).toHaveBeenCalledExactlyOnceWith(expect.anything(), instruction ?? '请简短描述这张封面参考图的构图、色彩、光线和美术风格，供新作品封面参考。只描述画面，图中文字无需抄录。', expect.objectContaining({ userId: 'owner' }))
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  const prompt = m.dispatch.mock.calls[0][1].prompt
+  expect(prompt).toContain('远山')
+  if (!instruction) expect(prompt).toBe(input.prompt + '\n参考图的构图、色彩、光线与风格：远山')
+})
+
 it('binds the reference to the operation without storing image bytes or dispatching twice', async () => {
   const request = { ...input, referenceImageUrl: '/api/uploads/agent-attachments/owner/ref.webp' }
   const providerRequest = { ...input, edit: { url: 'https://image.invalid/v1/images/edits', image: { buffer: Buffer.from('synthetic-image-bytes'), mime: 'image/webp' } } }
@@ -73,7 +135,10 @@ it('binds the reference to the operation without storing image bytes or dispatch
   const first = await executeImageOperation('owner', request)
 
   expect(await executeImageOperation('owner', request)).toEqual(first)
-  expect(m.reference).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ referenceImageUrl: request.referenceImageUrl }), 'owner', undefined, undefined)
+  expect(m.reference).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+    referenceImageUrl: request.referenceImageUrl, prompt: expect.stringContaining('不照搬原封面'),
+  }), 'owner', undefined, undefined, expect.stringContaining('标题区'))
+  expect(m.reference.mock.calls[0][1].prompt).toContain(request.prompt)
   expect(m.dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), providerRequest, undefined)
   expect(m.debit).toHaveBeenCalledOnce()
   expect(JSON.stringify(m.operation)).toContain(request.referenceImageUrl)
@@ -238,4 +303,15 @@ it.each(['GOAL_EXECUTION_FENCED', 'GOAL_BUDGET_EXHAUSTED'])('blocks fallback aft
   expect(m.goalUsages.values().next().value).toBe('rejected')
   expect(m.operation).toMatchObject({ state: 'failed', errorCode: code })
   expect(m.intent).toHaveBeenCalledWith(m.tx, 'owner', expect.any(String), { outcome: 'rejected', deliveredImages: 0 })
+})
+
+it('keeps the original workshop title with the design when the author renames a work before retrying', async () => {
+  const request = { ...input, novelId: 'novel', prompt: '江边只有一盏纸灯' }
+  await executeImageOperation('owner', request, undefined, 'http', '渡江')
+  await executeImageOperation('owner', request, undefined, 'http', '改名后')
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  const sent = m.dispatch.mock.calls[0][1].prompt as string
+  expect(sent).toContain('渡江')
+  expect(sent).not.toContain('改名后')
+  expect(m.assets).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ prompt: request.prompt }), expect.anything())
 })

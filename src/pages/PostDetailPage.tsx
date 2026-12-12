@@ -132,9 +132,9 @@ export default function PostDetailPage() {
   const comments = detailQuery.data.comments
 
   return (
-    <div className="mobile-empty-column animate-fade-in-up mx-auto w-full max-w-[720px] xl:mx-0 xl:max-w-none">
+    <div className="mobile-empty-column animate-fade-in-up post-detail-page">
       {detailQuery.isError ? <AppStateRefreshNotice retry={detailQuery.refetch} busy={detailQuery.isFetching} /> : null}
-      <div className="mobile-empty-column grid items-start gap-10 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="mobile-empty-column post-detail-columns">
         {/* 主内容列：返回入口 + 帖子正文 + 评论线程，全部平铺 */}
         <div className="mobile-empty-column min-w-0 self-stretch">
           <Link

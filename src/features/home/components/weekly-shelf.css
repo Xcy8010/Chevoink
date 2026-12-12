@@ -1,0 +1,82 @@
+.weekly-shelf {
+  container-type: inline-size;
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  align-items: center;
+  grid-template-columns: 50% 50%;
+  background: #f1e6d4 url('./river-day.webp') 50% 55% / cover no-repeat;
+  overflow: hidden;
+  border-radius: 16px;
+}
+.dark .weekly-shelf {
+  background-image: url('./river-night.webp');
+  background-color: #111921;
+}
+@media (max-width: 900px) {
+  .weekly-shelf { background-position: 23% center; }
+}
+.weekly-copy { padding: 36px 10cqw 45px 5cqw; color: var(--text-primary); }
+.weekly-kicker { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; letter-spacing: .22em; }
+.weekly-kicker span { width: 24px; height: 1px; background: currentColor; }
+.weekly-text h2, .weekly-text p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere; }
+.weekly-text h2 { margin: 14px 0 7px; font: 700 clamp(28px,3.2cqw,43px)/1.35 'Songti SC', 'Noto Serif SC', SimSun, serif; letter-spacing: .02em; }
+.weekly-text p { font-size: 13px; color: #4b463e; }
+.dark .weekly-text p { color: #ccd1d4; }
+.weekly-text p:last-child { margin-top: 13px; min-height: 3.5em; font-size: 14px; line-height: 1.75; -webkit-line-clamp: 2; }
+.weekly-actions { display: flex; align-items: center; gap: 25px; width: max-content; margin-top: 20px; font-size: 14px; }
+.weekly-actions > * { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; }
+.weekly-actions button { padding: 0 22px; background: var(--surface-contrast); color: var(--text-contrast); border-radius: 100px; font-weight: 550; }
+.weekly-actions button:hover { background: var(--surface-contrast-hover); }
+.weekly-actions a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.weekly-books { display: grid; place-items: center; align-self: stretch; padding-bottom: 14px; }
+.weekly-books button {
+  grid-area: 1/1;
+  width: clamp(132px,15.2cqw,186px);
+  border-radius: 3px;
+  box-shadow: 0 9px 15px -9px #17171542;
+  transform-origin: center bottom;
+  transition: transform .5s cubic-bezier(.25,.74,.2,1), opacity .32s;
+}
+.weekly-books [data-place=front] { z-index: 2; transform: perspective(950px) rotateY(-7deg); cursor: default; }
+.weekly-books [data-place=right] { z-index: 1; transform: translateX(72%) rotate(8deg) scale(.82); }
+.weekly-books [data-place=left] { z-index: 1; transform: translateX(-72%) rotate(-8deg) scale(.82); }
+.weekly-books [data-place=back] { opacity: 0; transform: scale(.68); pointer-events: none; }
+.weekly-dots { position: absolute; bottom: 3px; left: 75%; display: flex; align-items: center; transform: translateX(-50%); }
+.weekly-dots button { min-width: 26px; height: 34px; display: grid; place-items: center; }
+.weekly-dots button::before { content: ''; background: var(--text-primary); opacity: .28; width: 5px; height: 5px; border-radius: 6px; transition: width .25s, opacity .25s; }
+.weekly-dots button[aria-pressed=true]::before { width: 19px; opacity: .9; }
+@container (max-width: 795px) {
+  .weekly-copy { padding: 24px 0 30px 4cqw; }
+  .weekly-shelf > .weekly-books button { width: min(16cqw,128px); }
+  .weekly-actions { gap: 18px; }
+  .weekly-text p:last-child { font-size: 13px; }
+}
+@container (max-width: 570px) {
+  .weekly-copy { width: 122%; padding: 18px 0 19px 4.5cqw; }
+  .weekly-kicker { font-size: 11px; gap: 6px; }
+  .weekly-kicker span { width: 15px; }
+  .weekly-text h2 { font-size: clamp(19px,6cqw,27px); margin: 9px 0 4px; }
+  .weekly-text p, .weekly-text p:last-child { font-size: 12px; }
+  .weekly-text p:last-child { margin-top: 9px; }
+  .weekly-actions { gap: 12px; font-size: 12px; margin-top: 10px; }
+  .weekly-actions button { padding-inline: 12px; }
+  .weekly-actions svg { width: 14px; }
+  .weekly-books { justify-content: end; padding: 0 4cqw 27px 0; }
+  .weekly-shelf > .weekly-books button { width: min(29cqw,123px); }
+  .weekly-books button:not([data-place=front]) { display: none; }
+  .weekly-dots { left: auto; right: 1.5cqw; bottom: 5px; transform: none; }
+  .weekly-dots button { min-width: min(6.7cqw,30px); min-height: 38px; }
+}
+@container (max-width: 320px) {
+  .weekly-actions { gap: 8px; }
+  .weekly-actions button { padding-inline: 9px; }
+  .weekly-actions button svg { display: none; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .weekly-text { animation: weekly-reveal .36s ease-out; }
+}
+@keyframes weekly-reveal { from { opacity: 0; } }
+@media (prefers-reduced-motion:reduce) {
+  .weekly-books button, .weekly-dots button::before { transition: none; }
+}

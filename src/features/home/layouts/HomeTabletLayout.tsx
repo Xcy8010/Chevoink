@@ -19,15 +19,16 @@ export default function HomeTabletLayout({
   onSelectCategory: (category: string) => void
 }) {
   return (
-    <div className="animate-fade-in-up space-y-9">
+    <div className="animate-fade-in-up space-y-8">
       <div className="space-y-4">
-        <BannerCarousel novels={data.bannerNovels} heightClassName="h-[240px]" />
+        <BannerCarousel novels={data.bannerNovels} />
         <CategoryNav categories={data.categories} activeCategory={activeCategory} onSelect={onSelectCategory} />
       </div>
+      {activeCategory ? <CategoryNovelSection category={activeCategory} /> : null}
       {data.continueReading.length > 0 ? (
         <ContinueReadingRail novels={data.continueReading} progressMap={data.progressMap} />
       ) : null}
-      <FeaturedNovelList novels={data.featuredNovels} variant="grid" maxItems={4} />
+      <FeaturedNovelList novels={data.featuredNovels} />
       <RankingBoard
         hot={data.rankingHot}
         fresh={data.rankingNew}
@@ -35,9 +36,8 @@ export default function HomeTabletLayout({
         visibleCount={5}
         variant="columns"
       />
-      <LatestUpdatesList novels={data.latestUpdated} maxItems={5} />
+      <LatestUpdatesList novels={data.latestUpdated} maxItems={8} />
       <HotPostsRail posts={data.hotPosts} />
-      {activeCategory ? <CategoryNovelSection category={activeCategory} /> : null}
     </div>
   )
 }

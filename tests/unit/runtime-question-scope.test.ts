@@ -136,7 +136,7 @@ describe('durable question semantic scope receipts', () => {
       return
     }
     if (scenario === 'cancel') {
-      expect(await run()).toMatchObject({ kind: 'tool', result: { output: '已取消提问，已保存的内容会保留。你希望接下来怎么处理？', questionCancelled: true, questionCancellationVersion: 2,
+      expect(await run()).toMatchObject({ kind: 'tool', result: { output: '已取消提问。你希望接下来怎么处理？', questionCancelled: true, questionCancellationVersion: 2,
         display: { kind: 'question', questions, cancelled: true, unanswered: true } } })
       expect(mocks.clarify).not.toHaveBeenCalled()
       expect(mocks.setGoalPhase).toHaveBeenCalledExactlyOnceWith(mocks.tx, goal, 'awaiting_input', 'GOAL_QUESTION_CANCELLED')

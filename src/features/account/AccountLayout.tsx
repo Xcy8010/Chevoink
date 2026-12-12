@@ -1,11 +1,13 @@
 import WebPageLink from './WebPageLink'
+import { SIDEBAR_NAV, SIDEBAR_COLLAPSE_KEY, readAccountSidebarCollapsed, type AccountNavId } from './account-navigation'
 import { isWebClient } from '@/lib/web-client'
 import WebMasthead from './WebMasthead'
 import WebFooter from './WebFooter'
 import './account-web.css'
+import './account-center.css'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, CircleGauge, LogOut, Newspaper, PanelLeftClose, PanelLeftOpen, PenLine, ReceiptText, Settings2, UserRound } from 'lucide-react'
+import { ArrowLeft, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, PenLine, Settings2 } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
@@ -22,7 +24,7 @@ import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { fetchReferral, fetchCreditSummary } from './credits-api'
 import InviteCreditsDialog from './InviteCreditsDialog'
 
-export type AccountNavId = 'profile' | 'usage' | 'posts' | 'billing'
+export type { AccountNavId } from './account-navigation'
 
 type Props = {
   active?: AccountNavId
@@ -81,15 +83,6 @@ const NAV_CARDS: { id: string; label: string; items: NavCardItem[] }[] = [
   },
 ]
 
-const SIDEBAR_NAV: { id: AccountNavId; label: string; href: string; icon: typeof UserRound }[] = [
-  { id: 'profile', label: '个人信息', href: '/account/profile', icon: UserRound },
-  { id: 'usage', label: '用量明细', href: '/account/usage', icon: CircleGauge },
-  { id: 'posts', label: '我的发布', href: '/account/posts', icon: Newspaper },
-  { id: 'billing', label: '我的账单', href: '/account/billing', icon: ReceiptText },
-]
-
-const SIDEBAR_COLLAPSE_KEY = 'chevoink:account-sidebar-collapsed'
-
 const menuItemClass =
   'flex items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]'
 
@@ -105,7 +98,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
   const navigate = useNavigate()
   const web = isWebClient()
 
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1')
+  const [collapsed, setCollapsed] = useState(readAccountSidebarCollapsed)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
@@ -175,40 +168,72 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       <FeedbackDialog open={feedbackKind !== null} kind={feedbackKind ?? 'suggestion'} source="account" onClose={() => setFeedbackKind(null)} />
   </>
 
-  if (web) {
-    const accountMenu = user && <details className="aw-menu">
-      <summary aria-label="账户菜单"><Avatar name={user.nickname} src={user.avatarUrl} size="sm" />
-        <span>{user.nickname}</span><ChevronDown size={13} aria-hidden="true" /></summary>
-      <div className="aw-menu-panel">
-        <p>{user.email ?? user.phone ?? user.nickname}</p>
-        <WebPageLink to="/account/profile">个人设置</WebPageLink>
-        <WebPageLink to="/account/plan">套餐定价</WebPageLink>
-        <WebPageLink to="/">返回首页</WebPageLink>
-        <button type="button" onClick={() => void handleLogout()}>退出登录</button>
-      </div>
-    </details>
+  const accountMenu = (user || !web) && <details className="aw-menu" onKeyDown={event => {
+    if (event.key === 'Escape' && event.currentTarget.open) {
+      event.stopPropagation()
+      event.currentTarget.open = false
+      event.currentTarget.querySelector('summary')?.focus()
+    }
+  }}>
+    <summary role="button" aria-label="账户菜单"><Avatar name={user?.nickname ?? '创作者'} src={user?.avatarUrl} size="sm" />
+      <span>{user?.nickname ?? '创作者'}</span><ChevronDown size={14} aria-hidden="true" /></summary>
+    <div className="aw-menu-panel">
+      <p>{user?.email ?? user?.phone ?? user?.nickname ?? '启创墨域账户'}</p>
+      {!web && <p>{planLabel}</p>}
+      <WebPageLink to="/account/profile">个人设置</WebPageLink>
+      {withSidebar && <Link to="/settings">应用设置</Link>}
+      <WebPageLink to="/account/plan">套餐定价</WebPageLink>
+      <WebPageLink to="/">返回首页</WebPageLink>
+      {!web && withSidebar && navCards.filter(card => card.id !== 'pricing').flatMap(card => card.items.map(renderCardItem))}
+      <button type="button" onClick={() => void handleLogout()}>退出登录</button>
+    </div>
+  </details>
+  const footerLogin = welcomeRef ? '/login?redirect=%2Fwelcome%23footer' : undefined
+  const footer = <WebFooter accountMenu={!withSidebar && accountMenu}>
+    {user ? <button type="button" onClick={openInvite}>邀请好友</button> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fusage'}>登录后邀请好友</WebPageLink>}
+    {supportUrl && <a href={supportUrl} target="_blank" rel="noopener noreferrer">商业合作</a>}
+    {user ? <>
+      <button type="button" onClick={() => setFeedbackKind('suggestion')}>反馈建议</button>
+      <button type="button" onClick={() => setFeedbackKind('bug')}>报告问题</button>
+    </> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fprofile'}>登录后反馈</WebPageLink>}
+  </WebFooter>
 
-    const footerLogin = welcomeRef ? '/login?redirect=%2Fwelcome%23footer' : undefined
+  if (withSidebar) {
+    const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose
+    return <div data-page={active} className={cn('account-center', web ? 'account-web' : 'account-native')}>
+      <header className="account-center-header">
+        <Link to="/me" className="account-center-back" aria-label="返回个人中心">
+          <ArrowLeft size={19} aria-hidden="true" />
+        </Link>
+        <span>账户中心</span>
+        {accountMenu}
+      </header>
+      <div className="account-center-frame" data-collapsed={collapsed || undefined}>
+        <aside className="account-center-sidebar">
+          <button type="button" className="account-center-collapse" onClick={toggleCollapsed}
+            aria-expanded={!collapsed} aria-label={collapsed ? '展开侧栏' : '折叠侧栏'}
+            title={collapsed ? '展开侧栏' : '折叠侧栏'}>
+            <CollapseIcon size={18} aria-hidden="true" />
+          </button>
+          <nav className="account-center-nav" aria-label="账号页面">
+            {SIDEBAR_NAV.map(({ id, label, href, icon: Icon }) => <WebPageLink key={id} to={href}
+              aria-current={active === id ? 'page' : undefined} aria-label={label} title={label}>
+              <Icon size={18} aria-hidden="true" /><span>{label}</span>
+            </WebPageLink>)}
+          </nav>
+        </aside>
+        <main className="account-center-main">{children}</main>
+      </div>
+      {web ? footer : null}
+      {dialogs}
+    </div>
+  }
+
+  if (web) {
     return <div ref={welcomeRef} data-page={active} className={welcomeRef ? 'welcome-page' : 'account-web h-full min-h-0 overflow-y-auto overscroll-contain'}>
       <WebMasthead hero={Boolean(welcomeRef)} />
-      {withSidebar && <div className="aw-account-bar">
-        <div className="aw-account-bar-inner">
-          <nav className="aw-nav" aria-label="账号页面">
-            {SIDEBAR_NAV.map(({ id, label, href }) => <WebPageLink key={id} to={href}
-              aria-current={active === id ? 'page' : undefined}>{label}</WebPageLink>)}
-          </nav>
-          {accountMenu}
-        </div>
-      </div>}
-      <main className={withSidebar ? 'aw-main' : undefined}>{children}</main>
-      <WebFooter accountMenu={!withSidebar && accountMenu}>
-        {user ? <button type="button" onClick={openInvite}>邀请好友</button> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fusage'}>登录后邀请好友</WebPageLink>}
-        {supportUrl && <a href={supportUrl} target="_blank" rel="noopener noreferrer">商业合作</a>}
-        {user ? <>
-          <button type="button" onClick={() => setFeedbackKind('suggestion')}>反馈建议</button>
-          <button type="button" onClick={() => setFeedbackKind('bug')}>报告问题</button>
-        </> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fprofile'}>登录后反馈</WebPageLink>}
-      </WebFooter>
+      <main>{children}</main>
+      {footer}
       {dialogs}
     </div>
   }
@@ -272,109 +297,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
           </div>
         </div>
       </header>
-      <div className="flex min-h-[calc(100%-4rem)] items-stretch">
-        {withSidebar ? (
-          <aside className={cn('hidden shrink-0 border-r border-[#e8e8e5] transition-[width] duration-200 lg:block dark:border-[var(--border-subtle)]', collapsed ? 'w-[64px]' : 'w-[264px]')}>
-            <div className={cn('sticky top-16 py-6', collapsed ? 'px-2' : 'px-4')}>
-              {collapsed ? (
-                <>
-                  <div className="flex justify-center">
-                    <button
-                      type="button"
-                      onClick={toggleCollapsed}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-tertiary)] transition-colors hover:bg-[#f1f1ef] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]"
-                      aria-label="展开侧栏"
-                      title="展开侧栏"
-                    >
-                      <PanelLeftOpen className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <nav className="mt-5 space-y-1">
-                  {SIDEBAR_NAV.map(({ id, label, href, icon: Icon }) => (
-                    <Link
-                      key={id}
-                      to={href}
-                      title={label}
-                      className={cn(
-                        'flex h-10 items-center justify-center rounded-[10px] transition-colors',
-                        active === id
-                          ? 'bg-[#ececea] text-[var(--text-primary)] dark:bg-[var(--surface-muted)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[#f1f1ef] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]',
-                      )}
-                    >
-                      <Icon className="h-4 w-4" />
-                    </Link>
-                  ))}
-                  </nav>
-                </>
-              ) : (
-                <>
-                  {/* 用户信息置顶：头像 + 昵称 + 套餐徽标 + 邮箱，对照参考站侧栏头部 */}
-                  <div className="flex items-start justify-between gap-2 px-2">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Avatar name={user?.nickname ?? '创作者'} src={user?.avatarUrl} size="sm" className="h-10 w-10 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="flex items-center gap-2 text-[15px] font-semibold">
-                          <span className="truncate">{user?.nickname ?? '创作者'}</span>
-                          <span className="shrink-0 rounded-full bg-emerald-600/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">{planLabel}</span>
-                        </p>
-                        <p className="mt-0.5 truncate text-[13px] text-[var(--text-tertiary)]">{user?.email ?? user?.phone ?? '启创墨域账户'}</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={toggleCollapsed}
-                      className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] text-[var(--text-tertiary)] transition-colors hover:bg-[#f1f1ef] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]"
-                      aria-label="折叠侧栏"
-                      title="折叠侧栏"
-                    >
-                      <PanelLeftClose className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <nav className="mt-7 space-y-1">
-                    {SIDEBAR_NAV.map(({ id, label, href, icon: Icon }) => (
-                      <Link
-                        key={id}
-                        to={href}
-                        className={cn(
-                          'flex h-10 items-center gap-2.5 rounded-[10px] px-3 text-sm transition-colors',
-                          active === id
-                            ? 'bg-[#ececea] font-medium text-[var(--text-primary)] dark:bg-[var(--surface-muted)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[#f1f1ef] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]',
-                        )}
-                      >
-                        <Icon className="h-4 w-4" />
-                        {label}
-                      </Link>
-                    ))}
-                  </nav>
-                </>
-              )}
-            </div>
-          </aside>
-        ) : null}
-        <main className="min-w-0 flex-1">
-          {withSidebar ? (
-            <div className="flex gap-1 overflow-x-auto border-b border-[#e8e8e5] px-4 py-2 lg:hidden dark:border-[var(--border-subtle)]">
-              {SIDEBAR_NAV.map(({ id, label, href }) => (
-                <Link
-                  key={id}
-                  to={href}
-                  className={cn(
-                    'shrink-0 rounded-full px-3 py-1.5 text-xs transition-colors',
-                    active === id
-                      ? 'bg-[#ececea] font-medium text-[var(--text-primary)] dark:bg-[var(--surface-muted)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[#f1f1ef] dark:hover:bg-[var(--surface-muted)]',
-                  )}
-                >
-                  {label}
-                </Link>
-              ))}
-            </div>
-          ) : null}
-          {children}
-        </main>
-      </div>
+      <main>{children}</main>
       {dialogs}
     </div>
   )

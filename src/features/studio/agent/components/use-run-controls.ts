@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { AgentQuestionDecision, PendingAgentQuestion } from '../../../../../shared/contracts/agent-events.js'
+import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../../../shared/agent-reconnect.js'
 import { interruptionNeedsStatusCheck } from '../../../../../shared/agent-interruption.js'
 import { AgentApiError, continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
 import { isRunActive, useAgentStore, type AgentRunPhase, type PendingApproval, type PendingQuestion } from '../agentStore'
@@ -85,8 +86,15 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
       onResumedAttempt?.(target, result.runId, result.eventStartSeq)
       useAgentStore.getState().resumeRun(result.runId, sessionId, result.runGoalId, result.eventStartSeq ?? { explicitResume: true })
       connect(result.runId, result.eventStartSeq ?? 0, result.connectionStopToken, result.observerIndependent)
-    }, '刚才没有继续成功，请稍后再试。', error => {
+    }, '重试请求未能提交，请稍后再试。', error => {
       setContinuingRunId(null)
+      if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) {
+        // The request might already have reached the server. Reconcile rather
+        // than submitting a second continuation on a lost response.
+        refreshHistory?.()
+        setActionError(AGENT_RECONNECT_STOP_MESSAGE)
+        return true
+      }
       if (error instanceof AgentApiError && error.code) {
         const code = error.code === 'AI_PROVIDER_SERVICE_UNAVAILABLE' ? 'provider_service_receipt_pending' : error.code
         if (interruptionNeedsStatusCheck(code)) {
@@ -99,7 +107,7 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
         return true
       }
       if (refreshHistory && error instanceof AgentApiError
-        && ['STALE_RESUME_TARGET', 'RUN_NOT_PAUSED', 'RUN_IN_PROGRESS', 'RUN_AUTHOR_ENDED'].includes(error.code ?? '')) {
+        && ['STALE_RESUME_TARGET', 'RUN_NOT_PAUSED', 'RUN_IN_PROGRESS', 'RUN_AUTHOR_ENDED', 'RUNTIME_LEASE_BUSY'].includes(error.code ?? '')) {
         refreshHistory()
         return true
       }

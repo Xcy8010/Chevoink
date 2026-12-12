@@ -1,6 +1,6 @@
 import WebPageLink from './WebPageLink'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Layers3, PenLine, Play } from 'lucide-react'
+import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Layers3, PenLine } from 'lucide-react'
 import { useLocation } from 'react-router-dom'
 import AccountLayout from './AccountLayout'
 import WritingScenarioRail from './WritingScenarioRail'
@@ -13,19 +13,13 @@ import community from './welcome-assets/mobile-community.webp'
 import reader from './welcome-assets/mobile-reading.webp'
 import poster from './feature-film/poster.webp'
 import film from './feature-film/chevoink-studio.mp4'
+import film4k from './feature-film/chevoink-studio-4k.mp4'
+import mobileFilm from './feature-film/chevoink-studio-mobile.mp4'
 import captions from './feature-film/captions.vtt?url'
-import promptFrame from './feature-film/prompt.webp'
-import outlineFrame from './feature-film/outline.webp'
-import draftFrame from './feature-film/draft.webp'
-import editFrame from './feature-film/edit.webp'
+import filmCredits from './feature-film/NOTICE.txt?url&no-inline'
 import './features-page.css'
 
-const chapters = [
-  { time: 13, stamp: '00:13', name: '写下故事的起点', text: '一艘空船带来一封信，邮戳上的日期却是明天。作者把这个念头写进 Studio。', image: promptFrame },
-  { time: 23, stamp: '00:23', name: '打开三幕大纲', text: '空船靠岸、明日邮戳、对岸回音。打开小墨保存的大纲，看三个场景怎样接在一起。', image: outlineFrame },
-  { time: 33, stamp: '00:33', name: '读第一章《夜渡》', text: '小墨写入第一章。渡铃响了两声，沈禾走下石阶，发现船里留着一封信。', image: draftFrame },
-  { time: 44, stamp: '00:44', name: '在 Editor 改写结尾', text: '作者让对岸那个人开口喊出「小禾，接绳」。保存后重新打开章节，这句话已经写进正文。', image: editFrame },
-] as const
+const filmTitle = '启创墨域 · 一念成境，落笔成世界'
 
 const workflow = [
   { title: '把想法变成章节细纲', text: '告诉小墨这一章要发生什么。在 Studio 里一边讨论，一边打开细纲核对情节的先后。', image: outline, alt: '创作对话、章节细纲预览与作品目录并排显示', to: '/account/docs?doc=writing-agent#doc-conversation' },
@@ -42,11 +36,25 @@ const spaces = [
 export default function FeaturesPage() {
   const { hash } = useLocation()
   const root = useRef<HTMLDivElement>(null)
-  const video = useRef<HTMLVideoElement>(null)
   const [step, setStep] = useState(0)
   const [space, setSpace] = useState(0)
-  const [chapter, setChapter] = useState(0)
   const [playError, setPlayError] = useState(false)
+  const [ultraHD, setUltraHD] = useState(false)
+  const movie = useRef<HTMLVideoElement>(null)
+  const resume = useRef<{ at: number; playing: boolean } | null>(null)
+
+  function switchQuality(high: boolean) {
+    const video = movie.current
+    if (!video) return
+    resume.current ??= { at: video.ended ? 0 : video.currentTime, playing: !video.paused }
+    setPlayError(false)
+    setUltraHD(high)
+    if (high) video.src = film4k
+    else {
+      video.removeAttribute('src')
+      video.load()
+    }
+  }
   useEffect(() => {
     if (hash === '#writing-scenarios' || hash === '#feature-film') {
       document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
@@ -55,7 +63,6 @@ export default function FeaturesPage() {
 
   const selected = workflow[step]
   const destination = spaces[space]
-  const clip = chapters[chapter]
 
   useEffect(() => {
     if (!root.current || !('IntersectionObserver' in window)) return
@@ -69,15 +76,6 @@ export default function FeaturesPage() {
     return () => observer.disconnect()
   }, [])
 
-  function playChapter(time: number) {
-    const player = video.current
-    if (!player) return
-    player.scrollIntoView({ block: 'center' })
-    player.focus({ preventScroll: true })
-    player.currentTime = time
-    void player.play().catch(() => setPlayError(true))
-  }
-
   return <AccountLayout withSidebar={false}>
     <div className="fx-page" ref={root}>
       <header className="fx-hero">
@@ -88,13 +86,36 @@ export default function FeaturesPage() {
       </header>
 
       <figure className="fx-movie" id="feature-film">
-        <video ref={video} controls playsInline preload="metadata" poster={poster} tabIndex={0} aria-label="从想法到实现，《明日来信》创作实录"
-          onError={() => setPlayError(true)} onPlaying={() => setPlayError(false)}>
-          <source src={film} type="video/mp4"/><track kind="captions" srcLang="zh-CN" label="简体中文" src={captions}/>
+        <video ref={movie} controls playsInline preload="metadata" poster={poster} tabIndex={0} aria-label={filmTitle}
+          onLoadedMetadata={({ currentTarget: video }) => {
+            const pending = resume.current
+            if (!pending) return
+            resume.current = null
+            video.currentTime = pending.at
+            if (pending.playing) void video.play().catch(() => { /* Playback may need another user gesture. */ })
+          }}
+          onError={event => {
+            if (event.target !== event.currentTarget) return
+            if (ultraHD) switchQuality(false)
+            else setPlayError(true)
+          }} onPlaying={() => setPlayError(false)}>
+          <source src={mobileFilm} type="video/mp4" media="(max-width: 767px)" />
+          <source src={film} type="video/mp4" onError={() => setPlayError(true)} />
+          <track kind="captions" srcLang="zh-CN" label="简体中文" src={captions} />
         </video>
-        <figcaption><span>从想法到实现 ·《明日来信》创作实录<span className="fx-duration"> · 01:00</span></span>
-          <details><summary>查看影片文字稿</summary><p>一念启创，落墨成域。停航七年的渡口，一艘空船载来一封信，邮戳却是明天。作者在 Studio 写下《明日来信》的构想。小墨列出空船靠岸、明日邮戳、对岸回音三幕，作者打开大纲，读到第一章《夜渡》。在 Editor 采纳初稿后，作者选中结尾，把「对岸有人叫了他的名字」改成父亲的一声招呼。重新打开章节，最后一句写着「小禾，接绳。」沈禾伸手去接，才想起父亲已经走了七年。片尾，蓝紫色粒子汇成墨滴和「启创墨域」四个字，音乐渐收。</p></details></figcaption>
-        {playError && <p role="status">可使用播放器继续播放，或<a href={film} download>下载影片</a>。</p>}
+        <figcaption>
+          <span>{filmTitle}<span className="fx-duration"> · 00:32</span></span>
+          <button type="button" className="fx-quality" aria-pressed={ultraHD} aria-label="4K 画质"
+            title={ultraHD ? '恢复自动画质' : '切换至 4K 画质'} onClick={() => switchQuality(!ultraHD)}>4K</button>
+          <details>
+            <summary>查看影片文字稿</summary>
+            <p>古筝弦音响起，一滴墨落在纸上。墨色洇开，群山浮出云海。镜头擦过山峰，风吹松梢。视野渐渐抬升，远山隐入白雾。</p>
+            <p>雾白化作纸白。启创墨域 Studio 中，作者打开《山河入梦》，在对话框里逐字写下「让江边的太阳升起。」</p>
+            <p>句号化作一轮红日，从江面升起。洞箫渐入，一只孤鹜展翅飞过朝霞。画面浮现「启创墨域」和「一念成境，落笔成世界」。</p>
+            <p><a href={filmCredits} target="_blank" rel="noreferrer">配乐与素材署名</a></p>
+          </details>
+        </figcaption>
+        {playError && <p role="status">影片暂时无法播放，请<a href={film} download>下载影片</a>观看。</p>}
       </figure>
 
       <div className="fx-width">
@@ -124,13 +145,6 @@ export default function FeaturesPage() {
       </div>
       <WritingScenarioRail />
       <div className="fx-width">
-        <section className="fx-section" data-arrive="">
-          <h2>走进墨域的创作现场</h2><p className="fx-deck">从渡口的一艘空船，到《夜渡》的最后一句。选一个片段开始看。</p>
-          <div className="fx-work fx-clips"><button className="fx-clip" onClick={()=>playChapter(clip.time)} aria-label={'播放片段：'+clip.name}>
-            <img key={clip.image} src={clip.image} alt="" loading="lazy"/><span><Play size={17} fill="currentColor"/>播放此段</span></button>
-            <div className="fx-list">{chapters.map((item,i)=><div key={item.name}><button aria-expanded={i===chapter} aria-controls={'fx-clip-'+i} onClick={()=>setChapter(i)}>{item.name}<span>{item.stamp}</span></button>
-              <p id={'fx-clip-'+i} hidden={chapter!==i}>{item.text}</p></div>)}</div></div>
-        </section>
         <section className="fx-section fx-explore" data-arrive=""><h2>探索更多</h2>
           <div>{[['创作指南','从第一部作品开始。','/account/docs'],['套餐定价','查看创作权益和额度。','/account/plan'],['客户端下载','在 Windows 和安卓上接着写。','/account/download']].map(([title,desc,to])=><WebPageLink key={to} to={to}><h3>{title} <ArrowUpRight size={17}/></h3><p>{desc}</p></WebPageLink>)}</div>
         </section>

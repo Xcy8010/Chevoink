@@ -4,6 +4,10 @@ import type { PublicAppRelease } from './contracts/app-release.js'
 
 export function showAppReleaseUpdateNotice(message: string, onRefresh: () => void, release?: Pick<PublicAppRelease, 'notes' | 'activatedAt'> | null) {
   if (document.getElementById('app-release-update')) return
+  // Release entries are serialized separately from React. Let the mounted shell
+  // coordinate automatic refresh prompts with its startup announcement budget.
+  const request = new document.defaultView!.Event('chevoink:before-release-notice', { cancelable: true })
+  if (!document.dispatchEvent(request)) return
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const overflow = document.body.style.overflow
   const dialog = document.createElement('dialog')

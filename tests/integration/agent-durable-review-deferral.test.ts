@@ -4,6 +4,9 @@ import { z } from 'zod'
 import { prisma } from '../../api/lib/prisma.js'
 import * as chapterTools from '../../api/lib/agent/tools/chapter-tools.js'
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
+import { publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
+import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
+import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
 import { projectExecutionFrame } from '../../api/lib/agent/runtime-frame-events.js'
@@ -60,6 +63,18 @@ describe('native review proposal deferral', () => {
     expect(await prisma.aiUsageLog.count({ where: { agentRunId: f.runId } })).toBe(0)
     expect(fetch).not.toHaveBeenCalled()
     const current = (await loadExecutionState(f.userId, f.runId)).frame
+    if (name === 'chapter_write') {
+      await pauseDurableTaskForAttention(lease, { expectedRevision: current.revision, expectedHash: current.snapshotHash }, 'server_timeout')
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+      const original = await publishDurableEvents(f.userId, f.runId)
+      const { run } = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id })
+      const replay = await publishDurableEvents(f.userId, run.id)
+      const deferrals = (events: typeof original) => events.filter(event => event.type === 'tool.deferred').map(event => event.callId)
+      expect(deferrals(original)).toEqual(['edit-1', 'edit-2'])
+      expect(deferrals(replay)).toEqual(deferrals(original))
+      expect(replay.every((event, index) => event.runId === run.id && event.seq === index + 1)).toBe(true)
+      expect(replay.some(event => event.type === 'run.paused')).toBe(false)
+    }
     const eventKey = `review-deferred:${f.rootId}:${current.revision}`
     const witness = await prisma.agentExecutionOutbox.findUniqueOrThrow({ where: { eventKey } })
     const payload = witness.payload as Record<string, unknown>

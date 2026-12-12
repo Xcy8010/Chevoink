@@ -64,7 +64,7 @@ async function buildHomePayload() {
       (left, right) =>
         new Date(right.lastPublishedAt ?? right.updatedAt).getTime() - new Date(left.lastPublishedAt ?? left.updatedAt).getTime(),
     )
-    .slice(0, 8)
+    .slice(0, 12)
 
   // 热门讨论：与社区推荐流同一套打分，服务端即唯一排序来源（方案 18 §2.3）
   const hotPosts = hotPostRecords

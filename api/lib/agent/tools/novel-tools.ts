@@ -7,6 +7,7 @@ import { DataAccessError, prisma } from '../../prisma.js'
 import { recalculateNovelStats } from '../../data/internal.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../../shared/contracts/novel-tags.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, getMissingNovelPublishFields, NOVEL_PUBLISH_FIELDS, novelPublishMetadataMessage } from '../../../../shared/contracts/novel-publish.js'
+import { AGENT_COVER_DESIGN } from '../../cover-design.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { defineTool } from './types.js'
 
@@ -196,7 +197,7 @@ export const novelUpdateMetaTool = defineTool({
 export const coverPromptSetTool = defineTool({
   name: 'cover_prompt_set',
   title: '设置封面提示词',
-  description: '把设计好的封面提示词写入当前作品，供后续生成封面使用。提示词需适配 3:4 竖版书封构图，并要求画面包含书名标题文字。',
+  description: '把设计好的封面提示词写入当前作品，供后续生成封面使用。提示词需适配 3:4 竖版书封构图，并要求画面包含书名标题文字。' + AGENT_COVER_DESIGN,
   parameters: z.object({
     prompt: z
       .string()

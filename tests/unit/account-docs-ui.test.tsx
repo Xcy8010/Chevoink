@@ -42,7 +42,8 @@ it('opens the account security help even if the public Credits policy cannot be 
     expect(screen.getByText(/可以验证原地址/)).toBeTruthy()
     expect(screen.queryByText(/等待每日 15:00/)).toBeNull()
 
-    fireEvent.change(screen.getByRole('combobox', { name: '选择文档' }), { target: { value: 'plan' } })
+    fireEvent.click(screen.getByRole('button', { name: '选择文档' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '套餐说明' }))
     expect(await screen.findByText('暂时无法读取当前套餐政策。')).toBeTruthy()
     expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByRole('article').closest('.account-help'))
     expect(screen.queryByRole('heading', { name: '免费版套餐' })).toBeNull()

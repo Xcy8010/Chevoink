@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { FIXED_NOVEL_COVER_SIZE } from '../../../../shared/contracts/index.js'
 import { buildCoverSelectionQuestion } from '../../../../shared/contracts/agent-cover-question.js'
 import { generateCoverImageData } from '../../ai-service.js'
+import { AGENT_COVER_DESIGN } from '../../cover-design.js'
 import { prisma } from '../../prisma.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { defineTool } from './types.js'
@@ -18,7 +19,7 @@ export const coverGenerateTool = defineTool({
   name: 'cover_generate',
   title: '生成封面',
   description:
-    '按提示词生成封面候选图（3:4 竖版书封），生成结果会展示给用户挑选。建议先用 cover_prompt_set 保存提示词再生成。生图服务响应很慢（单张可能需要几分钟），一次最多生成 2 张，需要更多候选时分多次调用。',
+    '按提示词生成封面候选图（3:4 竖版书封），生成结果会展示给用户挑选。建议先用 cover_prompt_set 保存提示词再生成。生图服务响应很慢（单张可能需要几分钟），一次最多生成 2 张，需要更多候选时分多次调用。' + AGENT_COVER_DESIGN,
   parameters: z.object({
     prompt: z
       .string()

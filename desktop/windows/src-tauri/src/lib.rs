@@ -15,7 +15,7 @@ use tauri_plugin_window_state::{StateFlags, WindowExt};
 fn desktop_get_info(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
     authorize(&window)?;
     Ok(
-        serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "saveHandshake": 1, "settingsActions": 1, "windowCaption": 1}),
+        serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "saveHandshake": 1, "settingsActions": 1, "windowCaption": 1, "updateDialogs": 1}),
     )
 }
 
@@ -37,7 +37,7 @@ fn settings_action(value: &str) -> Result<SettingsAction, String> {
 fn desktop_settings_action(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     authorize(&window)?;
     match settings_action(&action)? {
-        SettingsAction::Update => update::check(window.app_handle(), true),
+        SettingsAction::Update => update::check_from_legacy_settings(&window),
         SettingsAction::Browser => {
             window
                 .app_handle()
@@ -47,6 +47,27 @@ fn desktop_settings_action(window: tauri::WebviewWindow, action: String) -> Resu
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn desktop_update_check(
+    window: tauri::WebviewWindow,
+    manual: bool,
+) -> Result<update::CheckResult, String> {
+    authorize(&window)?;
+    update::check(window.app_handle(), manual).await
+}
+
+#[tauri::command]
+async fn desktop_update_download(window: tauri::WebviewWindow, version: String) -> Result<(), String> {
+    authorize(&window)?;
+    update::download(window.app_handle(), &version).await
+}
+
+#[tauri::command]
+async fn desktop_update_install(window: tauri::WebviewWindow, version: String) -> Result<(), String> {
+    authorize(&window)?;
+    update::confirm_install(&window, &version).await
 }
 
 fn authorize(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -192,6 +213,9 @@ pub fn run() {
             desktop_get_info,
             desktop_report_state,
             desktop_settings_action,
+            desktop_update_check,
+            desktop_update_download,
+            desktop_update_install,
             desktop_caption
         ])
         .setup(|app| {
@@ -226,7 +250,6 @@ pub fn run() {
             window.show()?;
             #[cfg(windows)]
             windows_webview::install(&window)?;
-            update::schedule_check(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

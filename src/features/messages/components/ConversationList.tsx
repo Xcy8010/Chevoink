@@ -125,15 +125,13 @@ export default function ConversationList({
       <button
         key={conversation.id}
         type="button"
+        aria-current={isActive ? 'true' : undefined}
         onClick={() => onSelect(conversation.id)}
         className={cn(
           'press-feedback relative flex w-full items-center gap-3 rounded-[var(--radius-md)] py-2.5 pl-2 pr-3 text-left transition-colors',
-          isActive ? 'bg-[var(--color-brand-soft)]' : 'hover:bg-[var(--surface-muted)]',
+          isActive ? 'bg-[var(--studio-selection)]' : 'hover:bg-[var(--surface-muted)]',
         )}
       >
-        {isActive ? (
-          <span className="absolute bottom-2 left-1 top-2 w-[3px] rounded-full bg-[var(--color-brand)]" />
-        ) : null}
 
         <span
           className="relative shrink-0"
@@ -159,7 +157,7 @@ export default function ConversationList({
             <span
               className={cn(
                 'line-clamp-1 text-sm font-medium',
-                isActive ? 'text-[var(--color-brand)]' : 'text-[var(--text-primary)]',
+                isActive ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-primary)]',
               )}
             >
               {displayTitle}
@@ -210,8 +208,8 @@ export default function ConversationList({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={conversationListHeaderClass}>
-        <p className="text-base font-semibold text-[var(--text-primary)]">消息</p>
+      <div className={conversationListHeaderClass + (totalUnread ? ' md:border-0 md:pb-0' : ' md:hidden')}>
+        <p className="text-base font-semibold text-[var(--text-primary)] md:hidden">消息</p>
         {totalUnread > 0 ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--text-tertiary)]">
             <BellRing className="h-3.5 w-3.5" />
@@ -260,8 +258,8 @@ export default function ConversationList({
             onClick={() => navigate('/me/follows?tab=followers')}
             className="press-feedback flex w-full items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 text-left transition-colors hover:bg-[var(--surface-muted)]"
           >
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sky-500">
-              <UserPlus className="h-5 w-5 text-white" />
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-muted)]">
+              <UserPlus className="h-5 w-5 text-[var(--text-primary)]" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center justify-between gap-2">
@@ -288,8 +286,8 @@ export default function ConversationList({
             onClick={() => navigate('/me/likes')}
             className="press-feedback flex w-full items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 text-left transition-colors hover:bg-[var(--surface-muted)]"
           >
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-rose-500">
-              <Heart className="h-5 w-5 text-white" />
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-muted)]">
+              <Heart className="h-5 w-5 text-[var(--text-primary)]" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center justify-between gap-2">
@@ -320,10 +318,11 @@ export default function ConversationList({
               <button
                 key={conversation.id}
                 type="button"
+                aria-current={isActive ? 'true' : undefined}
                 onClick={() => onSelect(conversation.id)}
                 className={cn(
                   'press-feedback flex w-full items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 text-left transition-colors',
-                  isActive ? 'bg-[var(--color-brand-soft)]' : 'hover:bg-[var(--surface-muted)]',
+                  isActive ? 'bg-[var(--studio-selection)]' : 'hover:bg-[var(--surface-muted)]',
                 )}
               >
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-indigo-500">
@@ -334,7 +333,7 @@ export default function ConversationList({
                     <span
                       className={cn(
                         'line-clamp-1 text-sm font-medium',
-                        isActive ? 'text-[var(--color-brand)]' : 'text-[var(--text-primary)]',
+                        isActive ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-primary)]',
                       )}
                     >
                       {conversation.title ?? '系统通知'}
@@ -389,7 +388,10 @@ export default function ConversationList({
         <div className="mobile-empty-column space-y-1 px-2 pb-2">
           {refreshNotice}
           {loadingConversations ? <ConversationRowsSkeleton /> : conversationError || (friendConversations.length === 0 ? (
-            <AppState compact scene="message" title="还没有私聊" description={mutualFriends.length > 0 ? '选择好友开始聊天。' : undefined} />
+            <>
+              <p className="hidden px-3 py-6 text-center text-sm text-[var(--text-tertiary)] md:block">还没有私聊</p>
+              <AppState compact scene="message" className="md:hidden" title="还没有私聊" description={mutualFriends.length > 0 ? '选择好友开始聊天。' : undefined} />
+            </>
           ) : (
             friendConversations.map(renderDirectRow)
           ))}

@@ -10,9 +10,11 @@ import { recordWritingClarification } from '../writing-clarification.js'
 import { waitForQuestionAnswer } from '../permissions.js'
 import { defineTool } from './types.js'
 
-export const QUESTION_TIMEOUT_NOTICE = '提问已超时，本轮已结束。已保存的内容会保留。'
+export const LEGACY_QUESTION_TIMEOUT_NOTICE = '提问已超时，本轮已结束。已保存的内容会保留。'
+export const QUESTION_TIMEOUT_NOTICE = 'Agent 提问后等待回复超时，请重新发送你的要求。'
 /** Exact observation retained for replay of earlier durable cancellations. */
-export const QUESTION_CANCELLED_NOTICE = '提问已取消，本轮已结束。已保存的内容会保留。'
+export const LEGACY_QUESTION_CANCELLED_NOTICE = '提问已取消，本轮已结束。已保存的内容会保留。'
+export const QUESTION_CANCELLED_NOTICE = '提问已取消。'
 export const DIRECTION_PURPOSE_REQUIRED = '当前是在确认新作品的故事方向。请以 purpose=novel_direction 重新提交问题；本次问题未发送给作者。'
 export const QUESTION_OPTION_LIMIT = 3
 
@@ -95,8 +97,8 @@ export function formatUnansweredQuestionWrapUp(question: { options: AgentQuestio
     return `已取消提问，未根据这次提问应用封面。你可以回复${choices}，或说「你帮我选一张」。`
   }
   if (coverQuestions.length > 1) return '已取消提问，未根据这次提问应用封面。你可以回复每题选哪张，或说「你帮我选」。'
-  if (directionRequired) return '已取消提问，作品方向还没确认，已保存的内容会保留。你想采用哪个方向？可以在下一条消息里告诉我。'
-  return '已取消提问，已保存的内容会保留。你希望接下来怎么处理？'
+  if (directionRequired) return '已取消提问。作品方向还没确认，请告诉我你想采用哪个方向。'
+  return '已取消提问。你希望接下来怎么处理？'
 }
 
 /** 校验前兜底修复：Agent 构造 options 时最常见的小毛病在此收口，避免一次提问因选项格式被打成「参数校验失败」。

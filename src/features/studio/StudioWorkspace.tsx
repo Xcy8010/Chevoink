@@ -806,7 +806,7 @@ export default function StudioWorkspace() {
   useEffect(() => {
     const requestedPanel = searchParams.get('panel')
 
-    if (!currentNovel || !requestedPanel) {
+    if (!currentNovel || !requestedPanel || requestedPanel === 'operations') {
       return
     }
 
@@ -3974,6 +3974,15 @@ export default function StudioWorkspace() {
 
   useEffect(() => {
     if (!activeAgentTaskWindow || agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
+    if (searchParams.get('panel') === 'operations') {
+      const next = new URLSearchParams(searchParams)
+      next.delete('panel')
+      setSearchParams(next, { replace: true, preventScrollReset: true, state: {
+        ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, workspacePerspective),
+        studioSurface: { kind: 'settings', section: 'operations', depth: 1 },
+      } })
+      return
+    }
     const stored = readWorkspaceVisit(window.history.state?.usr, taskScopeOwner, activeNovelId)
     if (!stored?.taskId || (activeAgentTaskWindow.sessionId && stored.taskId !== activeAgentTaskWindow.sessionId
       && matchesTaskWindow(activeAgentTaskWindow, readRememberedTask(agentTaskWindows, activeAgentTaskWindowId, stored) ?? stored.taskId))) {

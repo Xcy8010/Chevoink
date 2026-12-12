@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, Heart, MessageCircle, Star } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import '@/features/profile/profile-layout.css'
 
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import { getInteractionBadges, listInteractions, markInteractionSeen } from '@/features/community/api'
@@ -99,25 +100,25 @@ export default function LikesListPage() {
 
   return (
     // 壳层大标题已隐藏；lg 起双栏：左侧 sticky 返回/标题栏 + 右侧明细列表，避免大屏左右留白
-    <div className={`${detailLayoutClass} mobile-empty-column`}>
-      <div className="lg:sticky lg:top-24 lg:self-start">
+    <div className={`${detailLayoutClass} profile-detail-page mobile-empty-column`}>
+      <header className="profile-detail-header lg:sticky lg:top-24 lg:self-start">
         <button
           type="button"
           onClick={handleBack}
-          className="press-feedback -ml-1 inline-flex items-center gap-1 rounded-[var(--radius-pill)] px-1.5 py-1 text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+          className="press-feedback profile-detail-back"
         >
           <ChevronLeft className="h-4 w-4" />
           返回
         </button>
 
-        <h1 className="mt-3 flex items-baseline gap-2 text-xl font-bold tracking-tight text-[var(--text-primary)]">
-          <Heart className="h-4 w-4 self-center text-[var(--color-brand)]" />
+        <h1 className="flex items-baseline gap-2 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          <Heart aria-hidden="true" className="h-4 w-4 self-center text-[var(--text-secondary)]" />
           互动消息
           {interactionsQuery.data && <span className="text-sm font-normal tabular-nums text-[var(--text-tertiary)]">{items.length}</span>}
         </h1>
-      </div>
+      </header>
 
-      <div className="mobile-empty-column mt-4 min-w-0 lg:mt-0">
+      <div className="profile-detail-list mobile-empty-column mt-4 min-w-0 lg:mt-0">
         {interactionsQuery.isRefetchError ? <AppStateRefreshNotice retry={interactionsQuery.refetch} busy={interactionsQuery.isFetching} /> : null}
         {!interactionsQuery.data && (interactionsQuery.isPending || interactionsQuery.isFetching) ? (
           <MessageDetailRowsSkeleton variant="interactions" />
@@ -149,36 +150,21 @@ export default function LikesListPage() {
               return (
                 <div
                   key={item.id}
-                  role={targetPath ? 'button' : undefined}
-                  tabIndex={targetPath ? 0 : undefined}
-                  onClick={targetPath ? () => navigate(targetPath) : undefined}
-                  onKeyDown={
-                    targetPath
-                      ? (event) => {
-                          if (event.key === 'Enter') {
-                            navigate(targetPath)
-                          }
-                        }
-                      : undefined
-                  }
                   className={cn(
                     detailRowClass,
-                    'items-start',
-                    targetPath ? 'cursor-pointer transition-colors hover:bg-[var(--surface-muted)]' : null,
+                    'profile-detail-row items-start',
+                    targetPath ? 'transition-colors hover:bg-[var(--surface-muted)]' : null,
                     isNew ? 'animate-unseen-flash' : null,
                   )}
                 >
-                  <span
-                    role="link"
+                  <Link to={`/author/${item.user.id}`}
                     aria-label={`查看 ${item.user.nickname} 的主页`}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      navigate(`/author/${item.user.id}`)
-                    }}
-                    className="shrink-0"
+                    className="profile-detail-row-action shrink-0 rounded-full"
                   >
                     <Avatar name={item.user.nickname} src={item.user.avatarUrl} size="md" />
-                  </span>
+                  </Link>
+                  {targetPath && <Link to={targetPath} className="profile-detail-row-link"
+                    aria-label={`查看互动内容，${item.user.nickname}${meta.action}`} />}
                   <div className="min-w-0 flex-1">
                     <p className="flex flex-wrap items-center gap-x-2 text-sm leading-6 text-[var(--text-primary)]">
                       <span>

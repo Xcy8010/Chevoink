@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, Check, ChevronLeft, Clock3, Download, Ellipsis, FileText, ImagePlus, LoaderCircle, LockKeyhole, PenLine, Plus, RefreshCw, Settings2, Sparkles, Upload, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { Check, ChevronLeft, Clock3, Download, Ellipsis, FileText, ImagePlus, LoaderCircle, LockKeyhole, RefreshCw, Settings2, Sparkles, Upload, X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 
 import { requestJson } from '@/app/api-client'
 import { nextModelPriceRefreshAt, useModelPriceRefresh } from '@/app/live-configuration'
@@ -126,8 +126,12 @@ export default function CoverPanel({
   const referenceInput = useRef<HTMLInputElement>(null)
   const promptInput = useRef<HTMLTextAreaElement>(null)
   const titleId = useId()
-  const [mode, setMode] = useState<'smart' | 'manual'>('smart')
-  const [menu, setMenu] = useState<'more' | 'add' | null>(null)
+  const menuTrigger = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const detailsBack = useRef<HTMLButtonElement>(null)
+  const detailsTrigger = useRef<HTMLButtonElement | null>(null)
+  const localPreview = useRef<HTMLButtonElement>(null)
+  const [menu, setMenu] = useState(false)
   const [details, setDetails] = useState<DetailView | null>(null)
   const [expandedImage, setExpandedImage] = useState<{ url: string; alt: string; filename?: string } | null>(null)
   const [localImage, setLocalImage] = useState<File | null>(null)
@@ -143,16 +147,46 @@ export default function CoverPanel({
   const applied = cover ? cover.id === currentCoverId : Boolean(displayedUrl)
   const busy = generatingPrompt || generatingImage || selectingCover || uploadingCover
   const applicationRequest = coverForm.prompt !== lastGeneratedPrompt && isCoverApplicationRequest(coverForm.prompt)
+  const promptOnly = !coverForm.prompt.trim() && !reference
+  const drawing = !promptOnly && !applicationRequest
+  const showImageOptions = drawing || (promptOnly && Boolean(cover?.prompt))
   const canGenerate = !busy && !imageModel?.planRestricted
-  const canSend = !busy && (applicationRequest || ((!imageModel?.planRestricted) && Boolean(coverForm.prompt.trim() || reference)))
+  const canSend = drawing ? canGenerate : !busy
+  const action = applicationRequest ? '应用封面' : promptOnly ? '按作品生成提示词' : '生成封面'
+  const bookTitle = coverForm.novelTitle.trim() || '未命名作品'
+
+  function closeMenu() {
+    setMenu(false)
+    menuTrigger.current?.focus({ preventScroll: true })
+  }
+
+  function cancelLocal() {
+    setLocalImage(null)
+    setLocalError('')
+    onClearStatus()
+    menuTrigger.current?.focus({ preventScroll: true })
+  }
 
   const dismiss = () => {
     if (expandedImage) setExpandedImage(null)
-    else if (menu) setMenu(null)
-    else if (details) setDetails(null)
+    else if (menu) closeMenu()
+    else if (details) {
+      setDetails(null)
+      const trigger = detailsTrigger.current?.isConnected ? detailsTrigger.current : menuTrigger.current
+      trigger?.focus({ preventScroll: true })
+    } else if (localImage && !uploadingCover) cancelLocal()
     else onClose()
   }
   useDialogFocusTrap({ panel: panelRef, open: modal, onClose: dismiss })
+  useLayoutEffect(() => {
+    if (menu) menuRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [menu])
+  useLayoutEffect(() => {
+    if (details) detailsBack.current?.focus()
+  }, [details])
+  useLayoutEffect(() => {
+    if (localUrl) localPreview.current?.focus()
+  }, [localUrl])
 
   function choose(file: File | undefined, asReference: boolean) {
     if (!file) return
@@ -182,8 +216,21 @@ export default function CoverPanel({
     }
   }
 
-  function send() {
+  function generatePrompt() {
     setLocalError('')
+    setDetails(null)
+    setLocalImage(null)
+    onGeneratePrompt(reference ?? undefined)
+  }
+
+  function send() {
+    if (promptOnly) {
+      generatePrompt()
+      return
+    }
+    setLocalError('')
+    setDetails(null)
+    setLocalImage(null)
     if (applicationRequest) {
       if (reference) void applyLocal(reference, true)
       else if (cover && !applied) onApplyAsset(cover)
@@ -193,18 +240,15 @@ export default function CoverPanel({
     onGenerateImages(reference ?? undefined)
   }
 
-  function selectMode(next: 'smart' | 'manual') {
-    setMode(next)
-    if (next === 'manual') promptInput.current?.focus()
-  }
-
-  const showDetails = (view: DetailView) => {
-    setMenu(null)
+  const showDetails = (view: DetailView, trigger = menuTrigger.current) => {
+    detailsTrigger.current = trigger
+    setMenu(false)
     setDetails(view)
   }
   const chooseFile = (asReference: boolean) => {
-    (asReference ? referenceInput : localInput).current?.click()
-    setMenu(null)
+    if (menu) closeMenu()
+    const input = asReference ? referenceInput : localInput
+    input.current?.click()
   }
   const modelDescription = imageModel ? <CoverModelDetails model={imageModel} /> : imageConfig.isError ? <p>图片价格暂不可用。</p> : null
 
@@ -212,6 +256,13 @@ export default function CoverPanel({
     <section
       ref={panelRef}
       data-studio-motion-panel={modal || undefined}
+      onKeyDown={event => {
+        if (!modal && event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault()
+          event.stopPropagation()
+          dismiss()
+        }
+      }}
       role={modal ? 'dialog' : undefined}
       aria-modal={modal || undefined}
       aria-labelledby={modal ? titleId : undefined}
@@ -224,12 +275,23 @@ export default function CoverPanel({
       )}
     >
       <header ref={modal ? undefined : systemSurfaceRef} className="cover-workshop-header">
-        {!modal && <button type="button" className="cover-workshop-icon" aria-label={details ? '返回封面工坊' : '返回创作区'} onClick={dismiss}><ChevronLeft /></button>}
+        {!modal && <button type="button" className="cover-workshop-icon" aria-label={details || localImage ? '返回封面工坊' : '返回创作区'} onClick={dismiss}><ChevronLeft /></button>}
         {modal ? <h2 id={titleId}>封面工坊</h2> : <h1 id={titleId}>封面工坊</h1>}
-        <div className="cover-workshop-header-actions">
+        <div className="cover-workshop-header-actions" onBlur={event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMenu(false)
+        }}>
           {modal && <button type="button" className="cover-workshop-icon cover-workshop-close" aria-label="关闭封面工坊" onClick={onClose}><X /></button>}
-          <button type="button" className="cover-workshop-icon" aria-label="封面工坊更多操作" aria-expanded={menu === 'more'} onClick={() => setMenu(menu === 'more' ? null : 'more')}><Ellipsis /></button>
-          {menu === 'more' && <div className="cover-workshop-menu cover-workshop-menu-more">
+          <button type="button" ref={menuTrigger} className="cover-workshop-icon" aria-label="封面工坊更多操作" aria-expanded={menu}
+            onClick={() => setMenu(!menu)} onKeyDown={event => {
+              if (event.key === 'ArrowDown') { event.preventDefault(); setMenu(true) }
+            }}><Ellipsis /></button>
+          {menu && <div className="cover-workshop-menu" ref={menuRef} role="group" aria-label="封面工具" onKeyDown={event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+            event.preventDefault()
+            const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
+            const index = buttons.indexOf(event.target as HTMLButtonElement)
+            buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+          }}>
             <button type="button" onClick={() => showDetails('covers')}><Clock3 />查看历史封面</button>
             <button type="button" onClick={() => showDetails('prompts')}><FileText />查看历史提示词</button>
             <button type="button" onClick={() => chooseFile(false)}><Upload />上传本地封面</button>
@@ -247,10 +309,10 @@ export default function CoverPanel({
         event.currentTarget.value = ''
       }} />
 
-      <div className="cover-workshop-main" onClick={() => { if (menu) setMenu(null) }}>
+      <div className="cover-workshop-main" onClick={() => { if (menu) setMenu(false) }}>
         {details ? <section className="cover-workshop-details" aria-label={detailTitles[details]}>
           <div className="cover-workshop-detail-title">
-            <button type="button" className="cover-workshop-icon" aria-label="关闭封面工坊详情" onClick={() => setDetails(null)}><ChevronLeft /></button>
+            <button type="button" ref={detailsBack} className="cover-workshop-icon" aria-label="关闭封面工坊详情" onClick={dismiss}><ChevronLeft /></button>
             <h3>{detailTitles[details]}</h3>
           </div>
           {details === 'covers' && (coverAssets.length ? <ul className="cover-workshop-history-covers">
@@ -258,7 +320,7 @@ export default function CoverPanel({
               <button type="button" aria-label={'查看历史封面 ' + formatDateTime(asset.createdAt)} className="cover-workshop-history-card" onClick={() => {
                 setLocalImage(null)
                 onSelectAsset(asset.id)
-                setDetails(null)
+                dismiss()
               }}>
                 <img src={asset.imageUrl} alt="历史封面" loading="lazy" />
                 <span>{asset.id === currentCoverId ? '已应用' : formatDateTime(asset.createdAt)}</span>
@@ -271,6 +333,7 @@ export default function CoverPanel({
               <button type="button" className="cover-workshop-pill" onClick={() => {
                 onChange({ ...coverForm, prompt })
                 setDetails(null)
+                setLocalImage(null)
                 promptInput.current?.focus()
               }}>使用此提示词</button>
             </li>)}
@@ -280,6 +343,7 @@ export default function CoverPanel({
               不想要的元素（可选）
               <textarea value={coverForm.negativePrompt} onChange={event => onChange({ ...coverForm, negativePrompt: event.target.value })} placeholder="例如：杂乱、模糊、过曝" rows={3} />
             </label>
+            <p>封面尺寸 {FIXED_NOVEL_COVER_WIDTH} × {FIXED_NOVEL_COVER_HEIGHT} px</p>
             {modelDescription}
           </div>}
         </section> : <div className="cover-workshop-stage">
@@ -290,10 +354,11 @@ export default function CoverPanel({
             </section> :
             localImage && localUrl ? <section className="cover-workshop-local cover-workshop-result">
               <h3>本地封面预览</h3>
-              <button type="button" className="cover-workshop-art" aria-label="放大本地封面" onClick={() => setExpandedImage({ url: localUrl, alt: '封面预览', filename: localImage.name })}>
+              <button type="button" ref={localPreview} className="cover-workshop-art" aria-label="放大本地封面" onClick={() => setExpandedImage({ url: localUrl, alt: '封面预览', filename: localImage.name })}>
                 <img src={localUrl} alt="本地封面预览" />
               </button>
               <div className="cover-workshop-result-actions">
+                <button type="button" className="cover-workshop-action" disabled={uploadingCover} onClick={cancelLocal}>取消</button>
                 <button type="button" className="cover-workshop-action" disabled={uploadingCover} onClick={() => chooseFile(false)}><RefreshCw />重新选择</button>
                 <button type="button" className="cover-workshop-pill cover-workshop-primary" disabled={busy} onClick={() => void applyLocal(localImage)}>
                   {uploadingCover ? '正在应用' : '使用此封面'}
@@ -309,39 +374,43 @@ export default function CoverPanel({
                   {applied && <span className="cover-workshop-art-applied"><Check />已应用</span>}
                 </button>
                 <div className="cover-workshop-result-actions">
-                  <button type="button" className="cover-workshop-action" aria-label="下载封面" onClick={() => onDownloadAsset(cover ?? {imageUrl: displayedUrl, createdAt: ''})}><Download /><span>下载<span className="cover-workshop-desktop-only">封面</span></span></button>
+                  <button type="button" className="cover-workshop-action" aria-label="下载封面" onClick={() => onDownloadAsset(cover ?? { imageUrl: displayedUrl, createdAt: '' })}><Download />下载</button>
                   <button type="button" className="cover-workshop-action" disabled={!canGenerate} onClick={() => {
                     setLocalError('')
                     if (coverForm.prompt.trim() && !applicationRequest) onGenerateImages(reference ?? undefined)
                     else if (cover?.prompt) onGenerateImages(reference ?? undefined, cover.prompt)
                     else promptInput.current?.focus()
                   }}><RefreshCw />重新生成</button>
-                  {cover && !applied && <button type="button" className="cover-workshop-pill cover-workshop-primary cover-workshop-apply-mobile" disabled={busy} onClick={() => onApplyAsset(cover)}>使用此封面</button>}
+                  {cover && !applied && <button type="button" className={cn('cover-workshop-pill', !applicationRequest && 'cover-workshop-primary')} disabled={busy} onClick={() => onApplyAsset(cover)}>
+                    {selectingCover ? '正在应用' : '使用此封面'}
+                  </button>}
                 </div>
               </div>
-              {(coverAssets.length > 1 || (cover && !applied)) && <div className="cover-workshop-rail">
-                {coverAssets.length > 1 && <div className="cover-workshop-thumbnails" aria-label="封面候选">
-                  {coverAssets.map((asset, index) => <button key={asset.id} type="button" aria-label={'查看候选封面 ' + (index + 1)} aria-pressed={asset.id === cover?.id} onClick={() => onSelectAsset(asset.id)}>
-                    <img src={asset.imageUrl} alt="" loading="lazy" />
-                  </button>)}
-                </div>}
-                {cover && !applied && <button type="button" className="cover-workshop-pill cover-workshop-apply-desktop" disabled={busy} onClick={() => onApplyAsset(cover)}>一键应用</button>}
+              {coverAssets.length > 1 && <div className="cover-workshop-thumbnails" aria-label="封面候选">
+                {coverAssets.map((asset, index) => <button key={asset.id} type="button" aria-label={'查看候选封面 ' + (index + 1)} aria-pressed={asset.id === cover?.id} onClick={() => onSelectAsset(asset.id)}>
+                  <img src={asset.imageUrl} alt="" loading="lazy" />
+                </button>)}
               </div>}
-            </section> : <section className="cover-workshop-welcome" aria-label="设计作品封面">
-              <p>为你的作品</p>
-              <h3>《{coverForm.novelTitle}》</h3>
-              <p>设计一个封面吧！</p>
-              <div className="cover-workshop-modes" role="group" aria-label="提示词方式">
-                <button type="button" aria-pressed={mode === 'smart'} onClick={() => selectMode('smart')}><Sparkles />智能生成</button>
-                <button type="button" aria-pressed={mode === 'manual'} onClick={() => selectMode('manual')}><PenLine />手动输入</button>
-              </div>
-            </section>}
+            </section> : <button type="button" className="cover-workshop-empty" aria-label="本地上传封面" onClick={() => chooseFile(false)}>
+              <span className="cover-workshop-book" title={bookTitle}>
+                <span className="cover-workshop-book-title">{bookTitle}</span>
+                <svg aria-hidden="true" viewBox="0 0 240 132" fill="currentColor">
+                  <circle cx="167" cy="41" r="20" opacity=".18" />
+                  <path opacity=".11" d="M0 43 31 57 62 46 90 61 106 55 136 69 187 45 209 55 240 40V132H0Z" />
+                  <path opacity=".15" d="M0 87Q41 78 64 67T110 68Q159 88 182 76T240 57V132H0Z" />
+                  <path opacity=".22" d="M0 60Q23 67 56 86T116 96Q174 78 206 92L240 105V132H0Z" />
+                  <path opacity=".29" d="M0 114Q32 99 79 109T158 104Q201 78 240 74V132H0Z" />
+                  <path d="M84 41q5-1 8 3 1-4 6-6m3-7q3 0 5 2 1-3 4-4" fill="none" stroke="currentColor" strokeLinecap="round" opacity=".6" />
+                </svg>
+              </span>
+              <span className="cover-workshop-action"><Upload />本地上传封面</span>
+            </button>}
         </div>}
       </div>
 
       <footer className="cover-workshop-footer">
         {(localError || coverMessage) && !generatingPrompt && !generatingImage && <p className="cover-workshop-status" role="status">{localError || coverMessage}</p>}
-        <form className="cover-workshop-composer agent-composer-glass" onSubmit={event => { event.preventDefault(); if (canSend) send() }}
+        <form hidden={Boolean(localImage && !details)} className="cover-workshop-composer agent-composer-glass" onSubmit={event => { event.preventDefault(); if (canSend) send() }}
           onPaste={event => {
             const file = Array.from(event.clipboardData.files).find(item => item.type.startsWith('image/'))
             if (file) {
@@ -362,37 +431,36 @@ export default function CoverPanel({
             <span>{reference.name}</span>
             <button type="button" className="cover-workshop-icon" aria-label="移除参考图片" onClick={() => { setReference(null); setLocalError('') }}><X /></button>
           </div>}
-          <textarea ref={promptInput} value={coverForm.prompt} rows={2} aria-label="封面提示词" placeholder="描述你想要的封面…"
-            onClick={() => { if (menu) setMenu(null) }} onChange={event => onChange({ ...coverForm, prompt: event.target.value })}
+          <textarea ref={promptInput} value={coverForm.prompt} rows={2} aria-label="封面提示词" placeholder="描述你想要的画面、风格或配色…"
+            onChange={event => onChange({ ...coverForm, prompt: event.target.value })}
             onKeyDown={event => {
-              if (modal && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && canSend) {
+              if (modal && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && !promptOnly && canSend) {
                 event.preventDefault()
                 send()
               }
             }} />
           <div className="cover-workshop-composer-actions">
-            <div className="cover-workshop-add">
-              <button type="button" className="cover-workshop-action cover-workshop-add-button" aria-label={modal ? '本地上传封面' : '添加封面图片'} aria-expanded={modal ? undefined : menu === 'add'} onClick={() => modal ? chooseFile(false) : setMenu(menu === 'add' ? null : 'add')}>
-                <Plus /><span className="cover-workshop-desktop-only">本地上传封面</span>
-              </button>
-              {menu === 'add' && <div className="cover-workshop-menu cover-workshop-menu-add">
-                <button type="button" onClick={() => chooseFile(false)}><Upload />上传本地封面</button>
-                <button type="button" onClick={() => chooseFile(true)}><ImagePlus />添加参考图片</button>
-              </div>}
-            </div>
-            <button type="button" className="cover-workshop-action cover-workshop-reference-desktop" onClick={() => chooseFile(true)}>参考图片</button>
-            <button type="button" className="cover-workshop-pill cover-workshop-prompt-button" disabled={busy} onClick={() => { setLocalError(''); onGeneratePrompt(reference ?? undefined) }}>
-              <Sparkles />生成提示词
+            <button type="button" className="cover-workshop-action cover-workshop-reference" aria-label="添加参考图片" title="添加参考图片" onClick={() => chooseFile(true)}>
+              <ImagePlus /><span>参考图</span>
             </button>
-            <label className="cover-workshop-count">
-              <span className="sr-only">候选数量</span>
-              <select aria-label="候选数量" value={coverForm.count} onChange={event => onChange({ ...coverForm, count: Number(event.target.value) })}>
-                {[1, 2, 3, 4].map(count => <option key={count} value={count}>{count} 张</option>)}
-              </select>
-            </label>
-            <span className="cover-workshop-size">{FIXED_NOVEL_COVER_WIDTH} × {FIXED_NOVEL_COVER_HEIGHT}<span className="cover-workshop-desktop-only"> px</span></span>
-            <button type="submit" className="cover-workshop-send" disabled={!canSend} aria-label={busy ? '正在处理封面' : applicationRequest ? '应用封面' : '生成封面'}>
-              {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <ArrowUp />}
+            {!promptOnly && <button type="button" className="cover-workshop-action cover-workshop-assist" aria-label="生成提示词" title="生成提示词" disabled={busy} onClick={generatePrompt}>
+              <Sparkles /><span>生成提示词</span>
+            </button>}
+            {showImageOptions && <>
+              {imageModel && <button type="button" className="cover-workshop-rate" title="图片生成设置"
+                aria-label={imageModel.planRestricted ? '当前套餐不可用，查看图片生成设置' : `当前消耗倍率 ${formatModelPrice(imageModel.multiplier)}x，查看图片生成设置`}
+                onClick={event => showDetails('settings', event.currentTarget)}>
+                {imageModel.planRestricted ? <><LockKeyhole />套餐受限</> : <><span>生图倍率 </span>{formatModelPrice(imageModel.multiplier)}x</>}
+              </button>}
+              <label className="cover-workshop-count">
+                <select aria-label="候选数量" value={coverForm.count} onChange={event => onChange({ ...coverForm, count: Number(event.target.value) })}>
+                  {[1, 2, 3, 4].map(count => <option key={count} value={count}>{count} 张</option>)}
+                </select>
+              </label>
+            </>}
+            <button type="submit" className={cn('cover-workshop-pill cover-workshop-send', (!cover || applied || details || applicationRequest) && 'cover-workshop-primary')} aria-label={busy ? '正在处理封面' : undefined} disabled={!canSend}>
+              {busy && <LoaderCircle className="motion-safe:animate-spin" />}
+              {busy ? '处理中' : action}
             </button>
           </div>
         </form>

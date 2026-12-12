@@ -1,7 +1,9 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { studioInert, useStudioDismiss } from '@/features/studio/components/use-studio-presence'
+import '@/components/ui/modal.css'
 
 type BottomSheetProps = {
   open: boolean
@@ -22,35 +24,44 @@ type BottomSheetProps = {
  * - 点击遮罩或按 Escape 关闭
  * - 平板/电脑端自动降级为居中模态
  */
-export default function BottomSheet({
-  open,
+export default function BottomSheet({ open, ...props }: BottomSheetProps) {
+  return open ? <OpenBottomSheet {...props} /> : null
+}
+
+function OpenBottomSheet({
   onClose,
   title,
   children,
   maxHeight = '85dvh',
   minHeight,
   showClose = true,
-}: BottomSheetProps) {
+}: Omit<BottomSheetProps, 'open'>) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const dragStateRef = useRef<{ startY: number; currentY: number } | null>(null)
 
+  const { dismiss, phase } = useStudioDismiss(onClose)
+  const requestClose = useCallback(() => {
+    if (window.matchMedia?.('(min-width: 768px)').matches) dismiss()
+    else onClose()
+  }, [dismiss, onClose])
+
   useEffect(() => {
-    if (!open) return
-
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !event.defaultPrevented) requestClose()
     }
-
     document.addEventListener('keydown', handleEscape)
+    return () => document.removeEventListener('keydown', handleEscape)
+  }, [requestClose])
+
+  useLayoutEffect(() => {
+    const previousOverflow = document.body.style.overflow
+    const trigger = document.activeElement
     document.body.style.overflow = 'hidden'
-
     return () => {
-      document.removeEventListener('keydown', handleEscape)
-      document.body.style.overflow = ''
+      document.body.style.overflow = previousOverflow
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
     }
-  }, [open, onClose])
-
-  if (!open) return null
+  }, [])
 
   const handleDragStart = (clientY: number) => {
     dragStateRef.current = { startY: clientY, currentY: clientY }
@@ -70,12 +81,14 @@ export default function BottomSheet({
     const delta = state.currentY - state.startY
     sheetRef.current.style.transform = ''
     dragStateRef.current = null
-    if (delta > 96) onClose()
+    if (delta > 96) requestClose()
   }
 
   return (
     <div
-      className="fixed inset-0 z-[70] md:flex md:items-center md:justify-center md:p-6"
+      className="centered-overlay fixed inset-0 z-[70] md:px-6"
+      data-phase={phase}
+      {...studioInert(phase === 'closing')}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -84,24 +97,24 @@ export default function BottomSheet({
       <button
         type="button"
         aria-label="关闭"
-        onClick={onClose}
-        className="absolute inset-0 bg-black/40 animate-fade-in"
+        onClick={requestClose}
+        className="centered-overlay-backdrop absolute inset-0 bg-black/40 animate-fade-in md:animate-none motion-reduce:animate-none"
       />
 
       {/* 手机端：底部抽屉（bottom 随软键盘上移，输入时整个抽屉被顶到键盘上方）；平板/电脑端：flex 居中模态（不用 translate 定位，避免被动画 transform 覆盖） */}
       <div
         ref={sheetRef}
         className={cn(
-          'animate-sheet-slide-up absolute inset-x-0 bottom-[var(--keyboard-inset,0px)] flex flex-col overflow-hidden pb-[max(0px,calc(var(--bottom-bar-inset)-var(--keyboard-inset,0px)))] md:pb-0',
-          'rounded-t-[var(--radius-xl)] border border-b-0 border-[var(--border-subtle)] bg-[var(--surface-solid)] shadow-[var(--shadow-modal)]',
+          'centered-overlay-panel animate-sheet-slide-up md:animate-none motion-reduce:animate-none absolute inset-x-0 bottom-[var(--keyboard-inset,0px)] flex flex-col overflow-hidden pb-[max(0px,calc(var(--bottom-bar-inset)-var(--keyboard-inset,0px)))] md:pb-0',
+          'rounded-t-[var(--radius-xl)] border border-b-0 border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-modal)]',
           'md:relative md:inset-auto md:w-[min(560px,100%)]',
           'md:rounded-[var(--radius-xl)] md:border-b',
         )}
         style={{
-          maxHeight: `min(${maxHeight}, calc(100dvh - var(--keyboard-inset, 0px)))`,
+          maxHeight: `min(${maxHeight}, var(--centered-overlay-height, calc(100dvh - var(--keyboard-inset, 0px))))`,
           // 软键盘弹起时最小高度同样收窄，避免抽屉比可视区还高
           ...(minHeight
-            ? { minHeight: `min(${minHeight}, calc(100dvh - var(--keyboard-inset, 0px)))` }
+            ? { minHeight: `min(${minHeight}, var(--centered-overlay-height, calc(100dvh - var(--keyboard-inset, 0px))))` }
             : {}),
         }}
       >
@@ -123,7 +136,7 @@ export default function BottomSheet({
             {showClose ? (
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="关闭"
                 className="touch-target inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
               >

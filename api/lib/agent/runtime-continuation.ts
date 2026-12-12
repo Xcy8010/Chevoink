@@ -152,7 +152,6 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
     const observed = frame.state.messages.slice(assistantIndex + 1)
     if (!assistant.toolCalls.every(call => observed.some(message => message.role === 'tool' && message.toolCallId === call.id))) return null
     await assertProviderBudget(tx, lease.taskRootId)
-    const { progressSequence, effects } = await collectDurableToolEvidence(tx, lease.taskRootId, frame.revision)
     const previous = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId, type: 'execution.stagnation' }, orderBy: { sequence: 'desc' } })
     if (!previous && frame.state.stagnation) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧的停滞证明缺少原判定事件。')
     let prior: z.infer<typeof stagnationSchema> | null = null
@@ -184,6 +183,8 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
       if (stopped && !authorResumedWrite) return { kind: 'needs_attention' as const, reason: stopped, frame }
       if (frame.state.nextOperationSequence === source.state.nextOperationSequence && frame.state.turn === source.state.turn) return null
     }
+    // A proof tick or an author resume at the same batch cannot add progress.
+    const { progressSequence, effects } = await collectDurableToolEvidence(tx, lease.taskRootId, frame.revision)
     let healthyChildWaiting = false
     if (assistant.toolCalls.some(call => ['task_wait', 'task_get', 'task_list'].includes(call.name))) {
       const children = await tx.agentChildExecutionGrant.findMany({ where: { parentRootId: lease.taskRootId, status: { in: ['admitted', 'running'] } }, include: { childRun: true } })

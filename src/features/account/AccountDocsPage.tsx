@@ -1,4 +1,5 @@
 import WebPageLink from './WebPageLink'
+import ChoiceMenu from '@/components/ui/ChoiceMenu'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
@@ -142,8 +143,8 @@ export default function AccountDocsPage() {
                           className={cn(
                             'block w-full rounded-[9px] px-3 py-2 text-left text-sm transition-colors',
                             doc.key === activeDoc.key
-                              ? 'bg-emerald-600/10 font-medium text-emerald-700 dark:text-emerald-400'
-                              : 'text-[var(--text-secondary)] hover:bg-[#f1f1ef] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]',
+                              ? 'bg-[var(--surface-muted)] font-medium text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]',
                           )}
                         >
                           {doc.title}
@@ -160,17 +161,10 @@ export default function AccountDocsPage() {
         <article className="min-w-0 flex-1 px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
           <div className="mx-auto flex max-w-[1020px] gap-10">
             <div className="min-w-0 flex-1">
-              <select
-                value={activeDoc.key}
-                onChange={(event) => selectDoc(event.target.value)}
-                className="h-9 w-full rounded-[10px] border border-[#e4e4e1] bg-white px-3 text-sm outline-none md:hidden dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]"
-                aria-label="选择文档"
-              >
-                {docs.map((doc) => (
-                  <option key={doc.key} value={doc.key}>{doc.group} · {doc.title}</option>
-                ))}
-              </select>
-              <p className="mt-4 text-xs font-medium text-emerald-700 md:mt-0 dark:text-emerald-400">{activeDoc.group}</p>
+              <ChoiceMenu label="选择文档" value={activeDoc.key} onChange={selectDoc}
+                options={docs.map(doc => ({ value: doc.key, label: doc.group + ' · ' + doc.title }))}
+                className="w-full [&>button]:w-full md:hidden" />
+              <p className="mt-4 text-xs font-medium text-[var(--text-secondary)] md:mt-0">{activeDoc.group}</p>
               <h1 className="mt-2 text-3xl font-semibold tracking-[-.03em]">{activeDoc.title}</h1>
               <p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">{activeDoc.summary}</p>
               {changelogNotice}
@@ -264,10 +258,10 @@ function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy, changelogN
     {active ? <>
       <nav className="help-reading-nav" aria-label="指南导航">
         <WebPageLink to="/account/docs"><ArrowLeft size={16} aria-hidden="true" />返回使用指南</WebPageLink>
-        <select value={active.key} aria-label="选择文档" onChange={event => selectDoc(event.target.value)}>
-          {DOC_GROUPS.map(group => <optgroup key={group} label={group}>{docs.filter(doc => doc.group === group).map(doc =>
-            <option key={doc.key} value={doc.key}>{doc.title}</option>)}</optgroup>)}
-        </select>
+        <ChoiceMenu label="选择文档" value={active.key} onChange={selectDoc}
+          options={DOC_GROUPS.flatMap(group => docs.filter(doc => doc.group === group))
+            .map(doc => ({ value: doc.key, label: doc.title }))}
+          className="help-document-choice" />
       </nav>
       <div className="help-reader">
         <article key={active.key} className="help-article">

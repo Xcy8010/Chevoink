@@ -109,7 +109,14 @@ describe('bounded child DB contention timing', () => {
     expect(mocks.transaction).toHaveBeenCalledOnce()
     expect(mocks.delay).not.toHaveBeenCalled()
   })
-  it('leaves ordinary parent retry timing unchanged', async () => {
+  it('backs off only after a repeated ordinary serialization collision', async () => {
+    mocks.transaction.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict).mockResolvedValueOnce('committed')
+    expect(await runtimeTransaction(async () => 'committed')).toBe('committed')
+    expect(mocks.delay).toHaveBeenCalledOnce()
+    expect(mocks.delay.mock.calls[0][0]).toBeGreaterThanOrEqual(50)
+    expect(mocks.delay.mock.calls[0][0]).toBeLessThanOrEqual(150)
+  })
+  it('leaves the first ordinary parent retry immediate', async () => {
     mocks.transaction.mockRejectedValueOnce(conflict).mockResolvedValueOnce('committed')
     expect(await runtimeTransaction(async () => 'committed')).toBe('committed')
     expect(mocks.delay).not.toHaveBeenCalled()

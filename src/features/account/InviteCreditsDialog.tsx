@@ -22,16 +22,16 @@ export default function InviteCreditsDialog({
   onClose,
 }: InviteCreditsDialogProps) {
   return createPortal(
-    <StudioPresence kind="dialog">{open && <div className="fixed inset-0 z-[260] flex items-end justify-center bg-black/30 px-0 backdrop-blur-[2px] sm:items-center sm:px-5">
+    <StudioPresence kind="dialog">{open && <div className="fixed inset-0 z-[260] flex items-end justify-center bg-black/50 px-0 sm:items-center sm:px-5">
       <section data-studio-motion-panel
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-credits-title"
-        className="w-full border border-[var(--border-strong)] bg-[var(--surface-default)] px-5 pb-[calc(24px+var(--bottom-bar-inset))] pt-5 shadow-[0_24px_70px_rgba(15,23,42,0.18)] sm:max-w-[500px] sm:rounded-[22px] sm:p-6"
+        className="max-h-[calc(100dvh-var(--safe-top)-12px)] w-full overflow-y-auto overscroll-contain rounded-t-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-5 pb-[calc(20px+var(--bottom-bar-inset))] pt-5 shadow-[var(--shadow-modal)] sm:max-w-[500px] sm:rounded-[var(--radius-xl)] sm:p-6"
       >
         <div className="flex items-start justify-between gap-6">
           <div>
-            <span className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-primary)]">
+            <span className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-[var(--radius-md)] bg-[var(--surface-muted)] text-[var(--text-primary)]">
               <Gift className="h-[18px] w-[18px]" />
             </span>
             <h2 id="invite-credits-title" className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
@@ -44,7 +44,7 @@ export default function InviteCreditsDialog({
           <button
             type="button"
             onClick={onClose}
-            className="-mr-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
+            className="-mr-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
             aria-label="关闭邀请弹窗"
           >
             <X className="h-4 w-4" />
@@ -58,7 +58,7 @@ export default function InviteCreditsDialog({
           </p>
         </div>
 
-        <div className="mt-5 flex items-center justify-between gap-4">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
           <p className="text-xs leading-5 text-[var(--text-tertiary)]">
             已成功邀请 {referral?.successfulInvites ?? 0} 人 · 累计获得 {formatCreditAmount(referral?.totalEarned ?? 0)} Credits
           </p>

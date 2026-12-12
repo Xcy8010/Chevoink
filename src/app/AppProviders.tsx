@@ -11,7 +11,8 @@ import { DEVICE_SELECTION_KEY, readDeviceSelection, selectedDevice } from '@/lib
 import { isWebClient, isWelcomeRelatedPath } from '@/lib/web-client'
 import { DeviceProvider } from '@/components/layout/DeviceProvider'
 import { ToastProvider } from '@/components/ui/Toast'
-import UpdateBanner from '@/components/ui/UpdateBanner'
+import StartupUpdatePrompt from '@/features/site-content/StartupUpdatePrompt'
+import StartupPromptProvider from '@/features/site-content/StartupPromptProvider'
 import { hydrateReadingSync } from '@/features/home/reading-sync'
 import { captionLogoFinished, captionWaitingForLogo } from '@/lib/desktop-caption'
 import { restoreNativeSystemBarsToTheme } from '@/lib/native-app'
@@ -239,11 +240,13 @@ export default function AppProviders({ children }: PropsWithChildren) {
   return (
     <DeviceProvider>
       <ToastProvider>
-        <QueryClientProvider key={generation} client={queryClient}>
-          {children}
-          <ResetCardHost />
-        </QueryClientProvider>
-        <UpdateBanner />
+        <StartupPromptProvider>
+          <QueryClientProvider key={generation} client={queryClient}>
+            {children}
+            <ResetCardHost />
+          </QueryClientProvider>
+          <StartupUpdatePrompt />
+        </StartupPromptProvider>
       </ToastProvider>
     </DeviceProvider>
   )

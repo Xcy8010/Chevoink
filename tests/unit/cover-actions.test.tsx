@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ToastContext } from '../../src/components/ui/toast-context'
+import { buildCoverForm, buildProjectNotes } from '../../src/features/studio/lib/form-state'
 import { useCoverActions } from '../../src/features/studio/components/use-cover-actions'
 import type { CoverAsset, Novel, StudioPayload } from '../../shared/contracts/index'
 
@@ -47,6 +48,20 @@ const asset: CoverAsset = {
 const payload: StudioPayload = { novel, chapters: [], volumes: [], draftChapter: null, coverAssets: [] }
 
 const request = { novelId: 'novel', draftPrompt: 'Cover' }
+
+it('leaves the visual style open for an unclassified work and keeps explicit preferences and saved prompts', async () => {
+  const defaults = buildCoverForm(novel, buildProjectNotes(novel))
+  expect(defaults).toMatchObject({ genre: '小说', stylePreference: '', prompt: '' })
+  const existing = { ...novel, categoryName: '历史', coverPrompt: '保留手写的封面描述' }
+  const preferred = buildCoverForm(existing, { ...buildProjectNotes(existing), stylePreference: '克制电影感' })
+  expect(preferred).toMatchObject({ genre: '历史', stylePreference: '克制电影感', prompt: existing.coverPrompt })
+
+  api.prompt.mockResolvedValue({ prompt: '按作品题材构思的提示词' })
+  const { result } = fixture({ coverForm: defaults })
+  await act(async () => { await result.current.coverPromptMutation.mutateAsync({ novelId: novel.id, draftPrompt: '' }) })
+  expect(api.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ genre: '小说', stylePreference: undefined }))
+  expect(api.images).not.toHaveBeenCalled()
+})
 
 it('normalizes prompt inputs and updates the composer after success', async () => {
   api.prompt.mockResolvedValue({ prompt: 'Generated', negativePrompt: 'Exclude', visualKeywords: ['blue'] })

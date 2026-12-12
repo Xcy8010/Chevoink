@@ -66,10 +66,13 @@ it.each([
 })
 
 it.each([
-  [null, '任务停在了上一步……', '任务已暂停，已保存的进度仍在。'],
-  ['needs_input', '任务停在了上一步。你可以补充要求，或稍后重试。', '任务已暂停，已保存的进度仍在。'],
-  ['model_stalled', '模型连续几次没有写出新内容，任务停在了上一步。', '模型连续多轮未生成新内容，本次任务已暂停。已保存的进度仍在。'],
-  [null, '服务器重启了，这次任务停在了上一步。已经保存的内容还在。', '服务重启中断了本次任务，已保存的进度仍在。'],
+  ['server_timeout', '执行遇到异常', '服务器处理任务超时，请重试。'],
+  ['approval_timeout', '等待确认的时间到了。你的进度已经保留。', 'Agent 等待你确认操作超时，请重试。'],
+  [null, '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。', '任务执行中断，请重试。'],
+  [null, '任务停在了上一步……', '任务执行中断，请重试。'],
+  ['needs_input', '任务停在了上一步。你可以补充要求，或稍后重试。', '任务执行中断，请重试。'],
+  ['model_stalled', '模型连续几次没有写出新内容，任务停在了上一步。', '模型连续多次没有生成新内容，请调整要求或重试。'],
+  [null, '服务器重启了，这次任务停在了上一步。已经保存的内容还在。', '服务重启中断了任务，请重试。'],
 ])('updates historical interruption copy for %s', (code, previous, current) => {
   render(<AgentInterruptionNotice code={code} message={previous} at={null} identity="historical-pause" />)
   expect(screen.getByText(current)).toBeTruthy()

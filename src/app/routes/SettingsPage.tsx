@@ -66,6 +66,8 @@ import { avatarCaption, coverCaption, deviceManagementCaption, phoneLoginCaption
 import SettingsLayout, { type SettingsSection } from './settings/settings-layout'
 import CustomModelSettingsDialog from '@/features/account/CustomModelSettingsDialog'
 import DesktopSettings from './settings/desktop-settings'
+import UpdatePrompt from '@/features/site-content/UpdatePrompt'
+import { useStartupPrompt } from '@/features/site-content/startup-prompt'
 import EmailAccountSettings from './settings/EmailAccountSettings'
 
 const DeviceManagement = lazy(() => import('./settings/DeviceManagement'))
@@ -112,7 +114,10 @@ export default function SettingsPage() {
   const [privacySubmittingKey, setPrivacySubmittingKey] = useState<keyof PrivacySettings | null>(null)
   /** 检测更新：仅 APP 壳内使用 */
   const [updateChecking, setUpdateChecking] = useState(false)
-  const [availableUpdate, setAvailableUpdate] = useState<VersionManifest | null>(null)
+  const { available: startupUpdate, beginManualUpdate } = useStartupPrompt()
+  const [manualUpdate, setAvailableUpdate] = useState<VersionManifest | null>()
+  const availableUpdate = manualUpdate !== undefined ? manualUpdate : startupUpdate?.platform === 'android' ? startupUpdate.manifest : null
+  const updateInvoker = useRef<HTMLButtonElement | null>(null)
   /** 下载平台不依赖窗口宽度；Windows 包就绪前不开放桌面入口。 */
   const mobileClient = isMobileClientPlatform()
   const clientOptions = mobileClient ? CLIENT_OS_OPTIONS : DESKTOP_CLIENT_OS_OPTIONS
@@ -510,7 +515,7 @@ export default function SettingsPage() {
           navigate('/me')
         }
       }}
-      className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-solid)] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] active:bg-[var(--color-brand-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] motion-safe:transition-colors"
+      className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] active:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] motion-safe:transition-colors"
     >
       <ChevronLeft aria-hidden="true" className="h-5 w-5" />
     </button>
@@ -531,7 +536,7 @@ export default function SettingsPage() {
           title="主题模式"
           caption="保存在本机"
           actions={
-            <span role="group" aria-label="主题模式" className="flex rounded-[var(--radius-pill)] bg-[var(--surface-muted)] p-1">
+            <span role="group" aria-label="主题模式" className="flex flex-wrap rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-1">
               {themeOptions.map(option => (
                 <button
                   key={option.value}
@@ -539,9 +544,9 @@ export default function SettingsPage() {
                   aria-pressed={theme === option.value}
                   onClick={() => setTheme(option.value)}
                   className={cn(
-                    'flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-pill)] px-2.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] motion-safe:transition-colors',
+                    'flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-sm)] px-2.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] motion-safe:transition-colors',
                     theme === option.value
-                      ? 'bg-[var(--surface-solid)] font-medium text-[var(--text-primary)] shadow-sm'
+                      ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                   )}
                 >
@@ -606,7 +611,8 @@ export default function SettingsPage() {
           }
           chevron={availableUpdate && !updateChecking ? 'right' : 'none'}
           onClick={() => {
-            if (updateChecking) return
+            if (updateChecking || !beginManualUpdate()) return
+            updateInvoker.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
             if (availableUpdate) {
               setOpenDialog({ kind: 'update' })
               return
@@ -1177,41 +1183,11 @@ export default function SettingsPage() {
           )
         : null}
 
-      {typeof document !== 'undefined' && openDialog?.kind === 'update' && availableUpdate
-        ? createPortal(
-            <BottomSheet open onClose={() => setOpenDialog(null)} title="发现新版本">
-              <div className="space-y-4 px-4 pb-5 pt-4 md:px-5">
-                <p className="text-[15px] font-medium text-[var(--text-primary)]">
-                  新版本 {availableUpdate.latestVersionName} 已发布
-                </p>
-                <p className="text-sm leading-6 text-[var(--text-secondary)]">
-                  {availableUpdate.notes?.trim() || '点击更新以获取最新功能与修复'}
-                </p>
-                <div className="flex gap-3">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="h-11 flex-1"
-                    onClick={() => setOpenDialog(null)}
-                  >
-                    稍后再说
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    className="h-11 flex-1"
-                    onClick={() => {
-                      if (availableUpdate.url) openExternalUrl(availableUpdate.url)
-                    }}
-                  >
-                    立即更新
-                  </Button>
-                </div>
-              </div>
-            </BottomSheet>,
-            document.body,
-          )
-        : null}
+      {openDialog?.kind === 'update' && availableUpdate && <UpdatePrompt
+        offer={{ platform: 'android', manifest: availableUpdate }}
+        onDismiss={() => setOpenDialog(null)}
+        invoker={updateInvoker.current}
+      />}
     </SettingsLayout>
   )
 }

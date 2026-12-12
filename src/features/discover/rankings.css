@@ -21,10 +21,23 @@
   gap: 6px;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 
-.rankings-boards button {
+/* Some Android WebViews only support the WebKit scrollbar pseudo-element. */
+.rankings-boards::-webkit-scrollbar {
+  display: none;
+  height: 0;
+  width: 0;
+}
+
+.rankings-boards .rankings-board-label {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+.rankings-boards :is(button, .rankings-board-label) {
   flex: 0 0 auto;
   min-height: 40px;
   padding: 0 14px;
@@ -44,19 +57,8 @@
   color: var(--text-primary);
 }
 
-.rankings-category select {
-  min-height: 40px;
-  padding: 0 4px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.rankings-category option {
-  color: var(--text-primary);
-  background: var(--surface-elevated);
-}
+.rankings-category { flex: none; }
+.rankings-category > button { white-space: nowrap; }
 
 .rankings-empty { flex: 1; }
 .rankings-list { margin-top: 18px; }
@@ -69,6 +71,8 @@
   padding: 20px 0;
 }
 
+.rankings-page[data-route-loading] .rankings-cover { box-shadow: none; }
+.rankings-page[data-route-loading] .rankings-cover::after { display: none; }
 .rankings-row + .rankings-row { border-top: 1px solid var(--border-subtle); }
 
 .rankings-number {
@@ -159,7 +163,7 @@
 .rankings-read:disabled { cursor: wait; opacity: .55; }
 .rankings-read:hover:enabled { background: var(--surface-muted); }
 .rankings-copy a:hover { color: var(--color-brand); }
-.rankings-page :is(button, a, select):focus-visible { outline: 2px solid var(--color-brand); }
+.rankings-page :is(button, a):focus-visible { outline: 2px solid var(--color-brand); }
 .rankings-boards button:focus-visible { outline-offset: -3px; }
 
 html.dark .rankings-cover { box-shadow: 2px 6px 12px rgb(0 0 0 / .24), 8px 14px 20px -9px rgb(0 0 0 / .5); }
@@ -177,9 +181,10 @@ html.dark .rankings-row:nth-child(-n + 3) .rankings-number { color: #ef9c7b; }
 
   .rankings-controls { flex-direction: column; align-items: stretch; gap: 2px; padding: 0 0 8px; }
   .rankings-boards { gap: 3px; }
-  .rankings-boards button { padding: 0 12px; font-size: 13px; }
+  .rankings-boards :is(button, .rankings-board-label) { min-height: 44px; padding: 0 12px; font-size: 13px; }
   .rankings-category { align-self: flex-end; }
-  .rankings-category select { min-height: 36px; }
+  .rankings-page[data-route-loading] .rankings-category { min-height: 44px; }
+
   .rankings-list { margin-top: 8px; }
 
   .rankings-row {

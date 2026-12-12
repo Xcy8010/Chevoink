@@ -15,7 +15,7 @@ import AccountLayout from './AccountLayout'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="aw-row flex flex-col gap-3 border-b border-[#efefec] px-5 py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between dark:border-[var(--border-subtle)]">
+    <div className="aw-row flex flex-col gap-3 border-b border-[var(--border-subtle)] px-5 py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between dark:border-[var(--border-subtle)]">
       <span className="w-20 shrink-0 text-sm text-[var(--text-secondary)]">{label}</span>
       <div className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-2 sm:justify-end">{children}</div>
     </div>
@@ -160,7 +160,7 @@ export default function AccountProfilePage() {
   const emailRow = <Row label="邮箱">
                 <span className="truncate text-sm">{user?.email ?? '未绑定'}</span>
                 {user?.email ? (
-                  <button type="button" onClick={() => void copyEmail()} className="rounded-[7px] p-1.5 text-[var(--text-tertiary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]" aria-label="复制邮箱">
+                  <button type="button" onClick={() => void copyEmail()} className="rounded-[7px] p-1.5 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]" aria-label="复制邮箱">
                     {emailCopied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
                   </button>
                 ) : null}
@@ -171,14 +171,14 @@ export default function AccountProfilePage() {
   const securityRows = <>
       <Row label="登录密码">
                 <span className="text-sm">{user?.passwordConfigured ? '已设置登录密码' : '建议设置登录密码'}</span>
-                <Link to={user?.emailAuthEnabled ? '/settings?section=password' : '/settings'} className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]">
+                <Link to={user?.emailAuthEnabled ? '/settings?section=password' : '/settings'} className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]">
                   <KeyRound className="h-3.5 w-3.5" />
                   {user?.passwordConfigured ? '修改' : '去设置'}
                 </Link>
               </Row>
               <Row label="绑定手机">
                 <span className="text-sm">{user?.phone ? maskPhone(user.phone) : '未绑定'}</span>
-                {(!user?.emailAuthEnabled || !user.phoneVerified) && <Link to={user?.emailAuthEnabled ? '/settings?section=phone' : '/settings'} className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]">
+                {(!user?.emailAuthEnabled || !user.phoneVerified) && <Link to={user?.emailAuthEnabled ? '/settings?section=phone' : '/settings'} className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]">
                   <Phone className="h-3.5 w-3.5" />
                   {user?.emailAuthEnabled ? '验证' : '管理'}
                 </Link>}
@@ -195,10 +195,10 @@ export default function AccountProfilePage() {
               <ChevronRight className={`h-4 w-4 transition-transform ${advancedOpen ? 'rotate-90' : ''}`} />
             </button>
             {advancedOpen ? (
-              <section className="mt-5 overflow-hidden rounded-[16px] border border-[#e9e9e6] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+              <section className="mt-5 overflow-hidden rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)]">
                 <Row label="全站偏好">
                   <span className="text-sm text-[var(--text-tertiary)]">主题、阅读与沉浸全屏等偏好</span>
-                  <Link to="/settings" className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[#f4f4f2] hover:text-[var(--text-primary)] dark:hover:bg-[var(--surface-muted)]">
+                  <Link to="/settings" className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]">
                     <Settings2 className="h-3.5 w-3.5" />
                     前往设置
                   </Link>
@@ -255,18 +255,18 @@ export default function AccountProfilePage() {
 
   return (
     <AccountLayout active="profile">
-      <div className="aw-page aw-profile px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
+      <div className="aw-page aw-profile">
         <div className="aw-profile-grid max-w-[1040px]">
           <h1 className="text-2xl font-semibold tracking-[-.02em]">个人信息</h1>
           <div className="aw-profile-group">
             <h2 className="aw-web-only">作者资料</h2>
-            <section className="aw-panel mt-7 overflow-hidden rounded-[16px] border border-[#e9e9e6] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+            <section className="aw-panel mt-7 overflow-hidden rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)]">
               <Row label="头像">
                 <button
                   type="button"
                   onClick={() => avatarInputRef.current?.click()}
                   disabled={avatarSubmitting}
-                  className="group relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-success)]"
+                  className="group relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   aria-label="更换头像"
                 >
                   <Avatar name={user?.nickname ?? '创作者'} src={user?.avatarUrl} size="md" className="h-12 w-12" />
@@ -282,7 +282,7 @@ export default function AccountProfilePage() {
                   value={nickname}
                   onChange={(event) => setNickname(event.target.value)}
                   maxLength={24}
-                  className="h-9 w-full rounded-[9px] border border-[#e4e4e1] bg-white px-3 text-sm outline-none transition-colors focus:border-[var(--text-tertiary)] sm:w-[320px] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-muted)]"
+                  className="h-9 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-sm outline-none transition-colors focus:border-[var(--text-tertiary)] sm:w-[320px]"
                 />
               </Row>
               <Row label="简介">
@@ -292,12 +292,12 @@ export default function AccountProfilePage() {
                   onChange={(event) => setBio(event.target.value)}
                   maxLength={80}
                   placeholder="用一句话介绍自己"
-                  className="h-9 w-full rounded-[9px] border border-[#e4e4e1] bg-white px-3 text-sm outline-none transition-colors focus:border-[var(--text-tertiary)] sm:w-[320px] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-muted)]"
+                  className="h-9 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-sm outline-none transition-colors focus:border-[var(--text-tertiary)] sm:w-[320px]"
                 />
               </Row>
               {emailRow}
               {dirty ? (
-                <div className="flex items-center justify-end gap-3 border-t border-[#efefec] bg-[#fafaf8] px-5 py-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-muted)]">
+                <div className="flex items-center justify-end gap-3 border-t border-[var(--border-subtle)] bg-[#fafaf8] px-5 py-3">
                   <button type="button" onClick={() => { setNickname(user?.nickname ?? ''); setBio(user?.bio ?? '') }} className="text-xs text-[var(--text-tertiary)] hover:text-[var(--text-primary)]">
                     放弃修改
                   </button>
@@ -311,7 +311,7 @@ export default function AccountProfilePage() {
           </div>
           <div className="aw-profile-group">
             <h2 className="mt-10 text-xl font-semibold tracking-[-.02em]">账户安全</h2>
-            <section className="aw-panel mt-5 overflow-hidden rounded-[16px] border border-[#e9e9e6] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-default)]">
+            <section className="aw-panel mt-5 overflow-hidden rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)]">
               {securityRows}
               {user?.email && <ReturnEmailPreference key={user.id + ':' + user.email} owner={user.id}/>}
               <Row label="加入时间">

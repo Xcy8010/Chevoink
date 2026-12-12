@@ -1,3 +1,4 @@
+@import './components/layout/activity-rail.css';
 @import './features/studio/components/studio-select.css';
 
 @tailwind base;
@@ -165,7 +166,8 @@ html.dark {
   --shadow-nav: 0 -1px 3px rgba(0, 0, 0, 0.3);
 }
 
-/* Studio 2.0 采用中性、低反差的桌面工作区色板；只覆盖创作区，避免影响阅读与社区。 */
+/* Shared Studio surfaces, including portals outside the current route. */
+:root,
 body:has([data-studio-route]),
 .reset-dialog,
 .studio-workspace {
@@ -200,6 +202,7 @@ body:has([data-studio-route]),
 
 /* Include body portals while the workspace is mounted. Native window chrome
    has a lighter canvas than the edge-to-edge browser version. */
+html.dark,
 html.dark body:has(.admin-workspace),
 html.dark .admin-workspace,
 html.dark body:has([data-studio-route]),
@@ -231,6 +234,7 @@ html.dark .studio-workspace {
   --focus-ring: #ababab;
 }
 
+html.dark,
 html.dark body:has([data-studio-route]),
 html.dark .studio-workspace {
   --app-bg: var(--studio-sidebar-bg);
@@ -315,7 +319,7 @@ html[data-desktop-frame='studio']:has([data-window-maximized]) .studio-desktop-r
 }
 
 /* Dialog interiors and fields use their raised surface with the same ink. */
-html.dark body:has([data-studio-route]) :is(dialog, [role='dialog'], [role='menu'], [role='listbox'], .feedback-dialog):not(.studio-settings-page) {
+html.dark :is(dialog, [role='dialog'], [role='menu'], [role='listbox'], .feedback-dialog):not(.studio-settings-page) {
   --surface-default: var(--studio-card-bg);
   --surface-solid: var(--studio-card-bg);
   --surface-muted: #323232;
@@ -324,38 +328,6 @@ html.dark body:has([data-studio-route]) :is(dialog, [role='dialog'], [role='menu
   --text-tertiary: #929292;
   --border-subtle: #383838;
   --border-strong: #494949;
-}
-
-/*
- * 反馈/建议弹窗：通过 portal 挂到 body，拿不到 .studio-workspace 的变量作用域，
- * 而全局浅色 --surface-default 是纸黄色；这里重新声明一层纯白色盘。
- */
-.feedback-dialog {
-  --surface-default: #ffffff;
-  --surface-solid: #ffffff;
-  --surface-muted: #f1f2f5;
-  --surface-contrast: #1a1d23;
-  --surface-contrast-hover: #101216;
-  --text-primary: #171a20;
-  --text-secondary: #596171;
-  --text-tertiary: #7b8493;
-  --text-contrast: #f7f8fa;
-  --border-subtle: rgba(23, 26, 32, 0.1);
-  --border-strong: rgba(23, 26, 32, 0.18);
-}
-
-html.dark .feedback-dialog {
-  --surface-default: #15181e;
-  --surface-solid: #15181e;
-  --surface-muted: #1d2129;
-  --surface-contrast: #eef1f5;
-  --surface-contrast-hover: #ffffff;
-  --text-primary: #edf0f4;
-  --text-secondary: #abb3bf;
-  --text-tertiary: #7f8998;
-  --text-contrast: #111318;
-  --border-subtle: rgba(148, 163, 184, 0.12);
-  --border-strong: rgba(148, 163, 184, 0.2);
 }
 
 /* 计划专用 Markdown 编辑器：保持 Markdown 为唯一数据源，预览态由 Milkdown 所见即所得编辑。 */
@@ -504,6 +476,17 @@ html.keyboard-open .app-messages-main {
 
 /* 帖子详情手机端评论栏：底部固定导航已隐藏，键盘收起时贴住屏幕底（占位即隐藏底栏的位置）；
    键盘打开时底栏隐藏，评论栏随容器收缩顶到键盘上方 */
+.post-detail-page { width: 100%; max-width: 720px; margin-inline: auto; }
+.post-detail-columns { display: grid; align-items: start; gap: 40px; }
+@media (min-width: 1280px) {
+  .post-detail-page { max-width: none; margin-inline: 0; }
+  .post-detail-columns { grid-template-columns: minmax(0, 1fr) 300px; }
+}
+@media (width < 1280px) {
+  .app-main-content:has(.post-detail-page) { display: flex; flex-direction: column; min-height: 100%; }
+  .post-detail-page { display: flex; flex: 1; flex-direction: column; }
+  .post-detail-columns { flex: 1; }
+}
 .post-composer-bar {
   bottom: 0;
 }
@@ -932,6 +915,34 @@ html:not([data-boot-platform="windows"]) #app-loading[data-revealing] ~ #root [d
 
 .press-feedback:active {
   transform: scale(0.97);
+}
+
+/* Wide navigation targets keep their hit area without flashing a filled rectangle. */
+.section-tab {
+  position: relative;
+  min-height: 44px;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 150ms ease;
+}
+.section-tab:is(:hover, :active, :focus, [aria-pressed='true']) {
+  background: transparent;
+}
+.section-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.section-tab[aria-pressed='true']::after {
+  content: "";
+  position: absolute;
+  inset: auto auto 0 50%;
+  width: 28px;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px 2px 0 0;
+  background: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .section-tab { transition: none; }
 }
 
 .hover-lift {
@@ -1574,22 +1585,13 @@ body.autohide-scrollbars .agent-activity-scroll::-webkit-scrollbar-thumb { backg
 }
 
 .site-reveal-header {
-  --site-header-background: #fffcf7;
-  --site-header-border: #e7e2da;
-  --site-search-background: #f2eee7;
-  --site-search-border: #e4dfd6;
-  --site-header-hover: #f0ece5;
-  --site-navigation-accent: #285e50;
+  --site-header-background: var(--app-bg);
+  --site-header-border: var(--border-subtle);
+  --site-search-background: var(--studio-inset-bg);
+  --site-search-border: var(--border-subtle);
+  --site-header-hover: var(--studio-selection);
   transform: translateY(0);
   transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
-}
-html.dark .site-reveal-header {
-  --site-header-background: #181b21;
-  --site-header-border: #2b3039;
-  --site-search-background: #242830;
-  --site-search-border: #353b46;
-  --site-header-hover: #252a32;
-  --site-navigation-accent: #83d5bd;
 }
 .site-reveal-header[data-hidden='true'] { transform: translateY(-100%); }
 
@@ -1600,52 +1602,6 @@ html.dark .site-reveal-header {
     border-color: var(--site-header-border);
   }
   .site-header-row { gap: 28px; }
-  .site-header-identity { gap: 9px; }
-  .site-header-identity img { width: 36px; height: 40px; object-fit: contain; }
-  .site-header-navigation {
-    position: relative;
-    flex: 0 1 auto;
-    align-self: stretch;
-    margin-left: -4px;
-    padding-left: 28px;
-    gap: 8px;
-  }
-  .site-header-navigation::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 22px;
-    width: 1px;
-    height: 20px;
-    background: var(--site-header-border);
-  }
-  .site-header-navigation > a {
-    position: relative;
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    height: 38px;
-    min-width: 64px;
-    padding-inline: 16px;
-    border-radius: 8px;
-    color: var(--text-secondary);
-    font-size: 14px;
-    font-weight: 500;
-    transition: color 150ms ease, background-color 150ms ease;
-  }
-  .site-header-navigation > a:hover { background: var(--site-header-hover); color: var(--text-primary); }
-  .site-header-navigation > a[aria-current='page'] { color: var(--text-primary); font-weight: 650; }
-  .site-header-navigation > a[aria-current='page']::after {
-    content: '';
-    position: absolute;
-    width: 18px;
-    height: 3px;
-    border-radius: 2px;
-    background: var(--site-navigation-accent);
-    bottom: -13px;
-    left: calc(50% - 9px);
-  }
   .site-header-search { flex: 0 1 310px; max-width: 340px; margin-left: auto; }
   .site-header-search [data-global-search-field] {
     height: 38px;
@@ -1662,8 +1618,6 @@ html.dark .site-reveal-header {
 @media (768px <= width <= 1100px) {
   .site-reveal-header { padding-inline: 20px; }
   .site-header-row { gap: 16px; }
-  .site-header-navigation { padding-left: 16px; gap: 0; }
-  .site-header-navigation > a { min-width: 54px; padding-inline: 12px; }
   .site-header-search { flex-basis: 260px; }
   .site-header-actions { gap: 0; }
 }
@@ -1676,13 +1630,12 @@ html.dark .site-reveal-header {
   .site-reveal-header[data-hidden='true'] { transform: none; background: transparent; border-color: transparent; }
   .site-header-search { position: static; }
   .site-header-row { transition: gap 260ms cubic-bezier(.22, 1, .36, 1); }
-  .site-header-identity { width: 40px; }
   .site-header-actions { width: 44px; }
-  .site-header-identity, .site-header-actions {
+  .site-header-actions {
     transition: width 260ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease, transform 260ms cubic-bezier(.22, 1, .36, 1);
   }
   .site-reveal-header[data-hidden='true'] .site-header-row { gap: 0; }
-  .site-reveal-header[data-hidden='true'] :is(.site-header-identity, .site-header-actions) {
+  .site-reveal-header[data-hidden='true'] .site-header-actions {
     width: 0; opacity: 0; transform: translateY(-8px); pointer-events: none;
   }
   .site-header-search [data-global-search-field] {
@@ -1696,10 +1649,23 @@ html.dark .site-reveal-header {
   }
   @supports (backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px)) {
     .site-reveal-header[data-hidden='true'] .site-header-search [data-global-search-field] {
-      background: color-mix(in srgb, var(--surface-default) 74%, transparent);
-      backdrop-filter: blur(16px) saturate(130%);
-      -webkit-backdrop-filter: blur(16px) saturate(130%);
+      background: color-mix(in srgb, var(--surface-default) 30%, transparent);
+      backdrop-filter: blur(12px) saturate(120%);
+      -webkit-backdrop-filter: blur(12px) saturate(120%);
     }
+  }
+}
+/* Blur only the floating results, so the full-screen community search stays legible. */
+@supports (backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px)) {
+  [data-global-search-results]:not(.compact-search-results) {
+    background: color-mix(in srgb, var(--surface-default) 68%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(120%);
+    backdrop-filter: blur(20px) saturate(120%);
+  }
+  .site-header-search [data-search-open='true'] [data-global-search-field] {
+    background: color-mix(in srgb, var(--surface-muted) 68%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(120%);
+    backdrop-filter: blur(12px) saturate(120%);
   }
 }
 .site-reveal-header .site-header-search [data-global-search-field]:focus-within {
@@ -1712,7 +1678,7 @@ html.dark .site-reveal-header {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .site-reveal-header, .site-header-row, .site-header-identity, .site-header-actions, .site-header-navigation > a, .site-header-search [data-global-search-field] { transition: none; }
+  .site-reveal-header, .site-header-row, .site-header-actions, .site-header-search [data-global-search-field] { transition: none; }
 }
 @media (prefers-reduced-transparency: reduce) {
   @media (width < 768px) {
@@ -1721,7 +1687,13 @@ html.dark .site-reveal-header {
   @media (min-width: 768px) {
     html[data-native-edge-to-edge] .site-reveal-header { background: var(--site-header-background); }
   }
-  .site-reveal-header[data-hidden='true'] .site-header-search [data-global-search-field] { background: var(--surface-default); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .site-reveal-header[data-hidden='true'] .site-header-search [data-global-search-field],
+  .site-header-search [data-search-open='true'] [data-global-search-field],
+  [data-global-search-results]:not(.compact-search-results) {
+    background: var(--surface-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 /* Community search replaces the mobile canvas, with an opaque, edge-to-edge field. */
 .compact-search-surface {

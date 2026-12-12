@@ -228,7 +228,7 @@ export default function MessageBubbleList({
                   className="max-h-[280px] max-w-[70%] rounded-[18px] rounded-br-[6px] object-cover opacity-70"
                 />
               ) : (
-                <div className="max-w-[75%] rounded-[18px] rounded-br-[6px] bg-[var(--color-brand)] px-4 py-2.5 text-[15px] leading-6 text-white opacity-70">
+                <div className="max-w-[75%] rounded-[18px] rounded-br-[6px] bg-[var(--surface-contrast)] px-4 py-2.5 text-[15px] leading-6 text-[var(--text-contrast)] opacity-70">
                   <p className="whitespace-pre-wrap break-words">{pending.content}</p>
                 </div>
               )}
@@ -329,7 +329,7 @@ export default function MessageBubbleList({
               className={cn(
                 'max-w-[75%] rounded-[18px] px-4 py-2.5 text-[15px] leading-6',
                 isSelf
-                  ? 'rounded-br-[6px] bg-[var(--color-brand)] text-white'
+                  ? 'rounded-br-[6px] bg-[var(--surface-contrast)] text-[var(--text-contrast)]'
                   : 'rounded-bl-[6px] bg-[var(--surface-muted)] text-[var(--text-primary)]',
               )}
             >

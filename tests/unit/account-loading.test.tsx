@@ -5,6 +5,16 @@ import AccountLoading from '../../src/features/account/AccountLoading'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
+it.each(['profile', 'posts', 'billing', 'usage'] as const)('reserves the real account navigation and %s content column', page => {
+  vi.useFakeTimers()
+  const view = render(<AccountLoading page={page} />)
+  act(() => vi.advanceTimersByTime(200))
+  expect(view.container.querySelector('.account-center-header')?.textContent).toContain('账户中心')
+  expect(view.container.querySelectorAll('.account-center-nav > *')).toHaveLength(4)
+  expect(view.container.querySelector('.account-center-main')).toBeTruthy()
+  expect(view.container.querySelector('button, a[href]')).toBeNull()
+})
+
 it('shows ready content without briefly mounting a ledger skeleton', () => {
   vi.useFakeTimers()
   const view = render(<AccountLoading page="usage" placement="content" />)

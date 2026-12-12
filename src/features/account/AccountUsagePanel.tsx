@@ -98,12 +98,10 @@ function TokenHistory({ stats, days, group, onGroupChange }: { stats: Activity; 
   return <div className="membership-usage-card membership-usage-chart">
     <div className="membership-usage-row membership-usage-chart-head">
       <div><p>{shortDate(dates[0])} – {shortDate(stats.activityEndsAt)}</p><strong>{formatTokenCount(total)} <small>Token</small></strong></div>
-      <label className="membership-usage-group">
-        <span className="sr-only">用量分组</span>
-        <select value={group} onChange={event => onGroupChange(event.target.value === 'models' ? 'models' : 'functions')}>
-          <option value="functions">按功能</option><option value="models">按模型</option>
-        </select>
-      </label>
+      <div className="membership-usage-toggle" role="group" aria-label="用量分组">
+        <button type="button" aria-pressed={group === 'functions'} onClick={() => onGroupChange('functions')}>按功能</button>
+        <button type="button" aria-pressed={group === 'models'} onClick={() => onGroupChange('models')}>按模型</button>
+      </div>
     </div>
     {total > 0 ? <>
       <div className="membership-usage-bars" role="group" aria-label="每日 Token 用量">

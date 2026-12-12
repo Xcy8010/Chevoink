@@ -14,7 +14,7 @@ function publishForReaders(userId: string, runId: string) {
   const key = JSON.stringify([userId, runId])
   const pending = publishing.get(key)
   if (pending) return pending
-  const work = publishDurableEvents(userId, runId).finally(() => publishing.delete(key))
+  const work = publishDurableEvents(userId, runId, 200).finally(() => publishing.delete(key))
   publishing.set(key, work)
   return work
 }
@@ -86,7 +86,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
         if (event.type === 'run.paused' || event.type === 'run.finished' || (event.type === 'error' && !event.recoverable)) return
       }
       if (Date.now() - lastPing >= 20000) { if (!await write(': ping\n\n')) return; lastPing = Date.now() }
-      if (page.length < 200) await delay(1000, undefined, { signal: controller.signal })
+      if (!page.length) await delay(1000, undefined, { signal: controller.signal })
       if (controller.signal.aborted) return
       await publishForReaders(userId, runId)
       page = await loadDurableEvents(userId, runId, cursor)

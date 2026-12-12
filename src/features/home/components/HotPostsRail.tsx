@@ -28,7 +28,7 @@ export default function HotPostsRail({ posts }: HotPostsRailProps) {
       </div>
 
       {/* scroll-padding 与左右内边距对齐，保证吸附后首卡不被滑动口左缘裁切 */}
-      <div className="rail-scroll -mx-1 flex gap-3 scroll-px-1 px-1 pb-1">
+      <div className="rail-scroll flex gap-3 pb-1">
         {posts.slice(0, 6).map((post) => (
           <Link
             key={post.id}

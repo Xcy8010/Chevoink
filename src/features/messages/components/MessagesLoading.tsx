@@ -1,18 +1,18 @@
-import { ChevronLeft, Heart } from 'lucide-react'
+import { ChevronLeft, Heart, UserRoundPlus } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import { useDevice } from '@/components/layout/device-context'
 import { Skeleton, SkeletonAvatar } from '@/components/ui/Skeleton'
 import Avatar from '@/features/community/components/Avatar'
+import '@/features/profile/profile-layout.css'
 
-export const messagePanelClass = 'flex min-h-0 flex-1 overflow-hidden md:rounded-[var(--radius-lg)] md:border md:border-[var(--border-subtle)] md:bg-[var(--surface-default)] md:shadow-[var(--shadow-card)]'
-export const conversationListPaneClass = 'h-full w-full shrink-0 overflow-hidden md:w-[300px] md:border-r md:border-[var(--border-subtle)] xl:w-[360px]'
+export const messagePanelClass = 'flex min-h-0 flex-1 overflow-hidden'
+export const conversationListPaneClass = 'h-full w-full shrink-0 overflow-hidden md:w-[clamp(260px,29vw,332px)] md:bg-[var(--studio-sidebar-bg)] md:border-r md:border-[var(--border-subtle)] xl:w-[344px]'
 export const conversationPaneClass = 'flex h-full min-w-0 flex-1 flex-col overflow-hidden'
 export const conversationHeaderClass = 'flex items-center gap-3 border-b border-[var(--border-subtle)] px-3 py-3 mobile:gap-2 mobile:px-1.5'
-export const conversationListHeaderClass = 'flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 pb-3 pt-2'
+export const conversationListHeaderClass = 'flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3'
 export const detailLayoutClass = 'mx-auto w-full max-w-[640px] lg:grid lg:max-w-[1020px] lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start lg:gap-12'
 export const detailRowClass = 'flex gap-3 px-1 py-3.5 sm:rounded-[var(--radius-lg)] sm:px-3'
-const detailBackClass = 'press-feedback -ml-1 inline-flex items-center gap-1 rounded-[var(--radius-pill)] px-1.5 py-1 text-sm text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]'
 
 export function ConversationBackButton({ onBack }: { onBack: () => void }) {
   return (
@@ -115,11 +115,23 @@ export function MessagesRouteSkeleton() {
     <div data-route-loading className={messagePanelClass} aria-busy="true">
       {(!isMobile || !showChat) && (
         <aside className={conversationListPaneClass}>
-          <div className={conversationListHeaderClass}>
+          <div className={conversationListHeaderClass + " md:hidden"}>
             <p className="text-base font-semibold text-[var(--text-primary)]">消息</p>
           </div>
-          <MutualFriendsSkeleton />
-          <div className="p-2"><ConversationRowsSkeleton count={5} /></div>
+          <div className="space-y-1 p-2" aria-hidden>
+            {['新关注我的', '互动消息'].map((label, index) => (
+              <div key={label} className="flex items-center gap-3 px-2 py-2.5">
+                <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[var(--surface-muted)]">
+                  {index ? <Heart size={20} /> : <UserRoundPlus size={20} />}
+                </span>
+                <div className="min-w-0 flex-1 text-sm font-medium">
+                  {label}
+                  <div className="mt-1 flex h-4 items-center"><Skeleton className="h-2 w-2/3 rounded-full" /></div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="px-2 pb-2"><ConversationRowsSkeleton /></div>
         </aside>
       )}
       {(!isMobile || showChat) && (
@@ -158,34 +170,21 @@ export function MessageDetailRouteSkeleton({ variant }: { variant: 'follows' | '
   const [params] = useSearchParams()
   const follows = variant === 'follows'
   return (
-    <div data-route-loading className={detailLayoutClass}>
-      <div className="lg:sticky lg:top-24 lg:self-start">
-        <button type="button" onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/me')} className={detailBackClass}>
-          <ChevronLeft className="h-4 w-4" />
-          返回
+    <div data-route-loading className={`${detailLayoutClass} profile-detail-page`} aria-busy="true">
+      <header className="profile-detail-header lg:sticky lg:top-24 lg:self-start">
+        <button type="button" onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/me')} className="press-feedback profile-detail-back">
+          <ChevronLeft className="h-4 w-4" />返回
         </button>
-        {follows ? (
-          <>
-            <h1 className="mt-3 text-xl font-bold tracking-tight text-[var(--text-primary)]">关注与粉丝</h1>
-            <p className="mt-1 hidden text-sm text-[var(--text-tertiary)] lg:block">随时回访、回关或取消关注。</p>
-          </>
-        ) : (
-          <>
-            <h1 className="mt-3 flex items-baseline gap-2 text-xl font-bold tracking-tight text-[var(--text-primary)]">
-              <Heart className="h-4 w-4 self-center text-[var(--color-brand)]" />
-              互动消息
-            </h1>
-            <p className="mt-1 text-sm text-[var(--text-tertiary)]">谁赞了、收藏了、评论了你的内容，都在这里。</p>
-          </>
-        )}
-      </div>
-      <div className={follows ? 'min-w-0' : 'mt-4 min-w-0 lg:mt-0'}>
+        <h1 className="flex items-baseline gap-2 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          {!follows && <Heart aria-hidden="true" className="size-4 self-center text-[var(--text-secondary)]" />}
+          {follows ? '关注与粉丝' : '互动消息'}
+        </h1>
+      </header>
+      <div className={follows ? 'profile-detail-list min-w-0' : 'profile-detail-list mt-4 min-w-0 lg:mt-0'}>
         {follows && (
-          <div className="my-4 flex gap-2" aria-hidden="true">
+          <div className="profile-tabs profile-tabs-secondary mb-4 mt-3" aria-hidden>
             {['关注', '粉丝'].map((label, index) => (
-              <span key={label} className={`inline-flex rounded-[var(--radius-pill)] border px-4 py-2 text-sm font-medium ${(params.get('tab') === 'followers') === (index === 1) ? 'border-[var(--color-brand)] bg-[var(--color-brand)] text-white' : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'}`}>
-                {label}
-              </span>
+              <span key={label} className={`profile-tab text-sm ${(params.get('tab') === 'followers') === (index === 1) ? 'font-semibold' : ''}`}>{label}</span>
             ))}
           </div>
         )}

@@ -28,7 +28,7 @@ function fixture(perCallCredits = 0) {
     generatingPrompt: false, generatingImage: false, selectingCover: false, uploadingCover: false,
     formatDateTime: () => '', onChange: vi.fn(), onClearStatus: vi.fn(), onApplyLocal: vi.fn().mockResolvedValue(true), onGeneratePrompt: vi.fn(), onGenerateImages: vi.fn(),
     onSelectAsset: vi.fn(), onApplyAsset: vi.fn(), onDownloadAsset: vi.fn(), onClose: vi.fn() } satisfies ComponentProps<typeof CoverPanel>
-  return { client, props }
+  return { client, props, price }
 }
 
 function openMore(name: string) {
@@ -45,6 +45,125 @@ it.each([0, 0.125])('shows the live image model and activity while hiding the pe
   expect(summary.closest('details')?.textContent).not.toMatch(/Credits|每批/)
   expect(summary.closest('details')?.textContent).toContain('当前消耗倍率')
   expect(props.onGenerateImages).not.toHaveBeenCalled()
+})
+
+it('uses a single composer for a prompt from the book and direct generation, without sending on blank Enter or IME input', () => {
+  const { client, props } = fixture()
+  function Workshop() {
+    const [form, setForm] = useState<typeof props.coverForm | null>({ ...props.coverForm, prompt: '  ' })
+    return form && <CoverPanel {...props} modal coverForm={form} onChange={setForm} />
+  }
+  render(<QueryClientProvider client={client}><Workshop /></QueryClientProvider>)
+  expect(screen.getByText(props.coverForm.novelTitle)).toBeTruthy()
+  expect(screen.queryByRole('group', { name: '提示词方式' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '生成封面' })).toBeNull()
+  const input = screen.getByRole('textbox', { name: '封面提示词' })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(props.onGeneratePrompt).not.toHaveBeenCalled()
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '按作品生成提示词' }))
+  expect(props.onGeneratePrompt).toHaveBeenCalledExactlyOnceWith(undefined)
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+
+  fireEvent.change(input, { target: { value: '海面上有一座灯塔' } })
+  expect(screen.getByRole('textbox', { name: '封面提示词' })).toBe(input)
+  expect(screen.getByRole('button', { name: '生成提示词' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /当前消耗倍率/ })).toBeTruthy()
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith(undefined)
+  expect(props.onGeneratePrompt).toHaveBeenCalledTimes(1)
+})
+
+it('keeps image generation gated, even on Enter, without blocking prompt help or applying a selected cover', () => {
+  const { client, props, price } = fixture()
+  client.setQueryData(['ai', 'public-config'], { imageModel: { ...price, planRestricted: true } })
+  render(<QueryClientProvider client={client}><CoverPanel {...props} modal coverAssets={[cover]} selectedCover={cover} /></QueryClientProvider>)
+  expect(screen.getByRole('button', { name: /当前套餐不可用/ })).toBeTruthy()
+  const draw = screen.getByRole('button', { name: '生成封面' })
+  expect(draw.hasAttribute('disabled')).toBe(true)
+  fireEvent.click(draw)
+  fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '封面提示词' }), { key: 'Enter' })
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '生成提示词' }))
+  expect(props.onGeneratePrompt).toHaveBeenCalledExactlyOnceWith(undefined)
+  fireEvent.click(screen.getByRole('button', { name: '使用此封面' }))
+  expect(props.onApplyAsset).toHaveBeenCalledExactlyOnceWith(cover)
+})
+
+it('adds a reference directly on mobile and keeps the image request separate from prompt assistance', () => {
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} coverForm={{ ...props.coverForm, prompt: '' }} /></QueryClientProvider>)
+  const reference = new File(['ref'], 'art.png', { type: 'image/png' })
+  const picker = screen.getByLabelText('选择封面参考图片')
+  const open = vi.spyOn(picker, 'click')
+  fireEvent.click(screen.getByRole('button', { name: '添加参考图片' }))
+  expect(open).toHaveBeenCalledTimes(1)
+  fireEvent.change(picker, { target: { files: [reference] } })
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '封面提示词' }), { key: 'Enter' })
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '生成封面' }))
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith(reference)
+  expect(props.onGeneratePrompt).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '生成提示词' }))
+  expect(props.onGeneratePrompt).toHaveBeenCalledExactlyOnceWith(reference)
+  fireEvent.click(screen.getByRole('button', { name: '移除参考图片' }))
+  expect(screen.getByRole('button', { name: '按作品生成提示词' })).toBeTruthy()
+  expect(props.onApplyLocal).not.toHaveBeenCalled()
+})
+
+it('cancels a local preview without saving, losing the draft or closing the dialog', () => {
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} modal /></QueryClientProvider>)
+  const picker = screen.getByLabelText('选择封面图片')
+  const open = vi.spyOn(picker, 'click')
+  fireEvent.click(screen.getByRole('button', { name: '本地上传封面' }))
+  expect(open).toHaveBeenCalledTimes(1)
+  fireEvent.change(picker, { target: { files: [new File(['image'], 'local.png', { type: 'image/png' })] } })
+  expect(screen.queryByRole('button', { name: '生成封面' })).toBeNull()
+  fireEvent.keyDown(screen.getByRole('button', { name: '取消' }), { key: 'Escape' })
+  expect(screen.queryByRole('heading', { name: '本地封面预览' })).toBeNull()
+  expect(screen.getByDisplayValue(props.coverForm.prompt)).toBeTruthy()
+  expect(props.onChange).not.toHaveBeenCalled()
+  expect(props.onApplyLocal).not.toHaveBeenCalled()
+  expect(props.onClose).not.toHaveBeenCalled()
+})
+
+it('supports arrow keys in the tools menu and restores focus on returning from details', () => {
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} modal /></QueryClientProvider>)
+  const trigger = screen.getByRole('button', { name: '封面工坊更多操作' })
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '查看历史封面' }))
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '图片生成设置' }))
+  fireEvent.click(document.activeElement!)
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭封面工坊详情' }))
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(document.activeElement).toBe(trigger)
+  fireEvent.click(trigger)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(document.activeElement).toBe(trigger)
+  expect(props.onClose).not.toHaveBeenCalled()
+})
+
+it('shows the saved candidate’s image count and rate before regeneration and returns focus to the price control', () => {
+  const { client, props } = fixture(0.125)
+  render(<QueryClientProvider client={client}><CoverPanel {...props} modal coverAssets={[cover]} coverForm={{ ...props.coverForm, prompt: '', count: 3 }} /></QueryClientProvider>)
+  const rate = screen.getByRole('button', { name: /当前消耗倍率 0.03125x/ })
+  expect(screen.getByRole('combobox', { name: '候选数量' })).toHaveProperty('value', '3')
+  fireEvent.click(rate)
+  expect(screen.getByText('封面尺寸 768 × 1024 px')).toBeTruthy()
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(document.activeElement).toBe(rate)
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith(undefined, cover.prompt)
+  expect(props.onGeneratePrompt).not.toHaveBeenCalled()
 })
 
 it('keeps editing, history, generation, download and candidate application available from the workshop', () => {

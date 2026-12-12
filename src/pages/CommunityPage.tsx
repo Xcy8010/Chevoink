@@ -126,7 +126,7 @@ export default function CommunityPage() {
   return (
     <CommunityPageLayout
       toolbar={(
-        <div className="grid w-full grid-cols-2 md:w-40" role="group" aria-label="讨论排序">
+        <div className="grid w-full min-w-0 grid-cols-2" role="group" aria-label="讨论排序">
           {feedModes.map((mode) => (
             <button
               key={mode.id}
@@ -136,9 +136,9 @@ export default function CommunityPage() {
                 if (mode.id !== activeFeedMode) selectFeed(mode.id, activeTopicId)
               }}
               className={cn(
-                'relative min-w-11 px-2 text-sm font-semibold transition-colors after:absolute after:inset-x-3 after:bottom-0 after:h-[3px] after:rounded-full md:after:inset-x-4',
+                'section-tab community-sort-button min-w-11 px-2 text-[16px] font-semibold md:text-[15px]',
                 activeFeedMode === mode.id
-                  ? 'text-[var(--text-primary)] after:bg-[var(--color-brand)]'
+                  ? 'text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
               )}
             >
@@ -148,8 +148,7 @@ export default function CommunityPage() {
         </div>
       )}
       topicRail={<TopicChannelBar topics={topics} activeTopicId={activeTopicId} onChange={selectTopic} />}
-    >
-      <PostComposer
+      composer={<PostComposer
         isSubmitting={createPostMutation.isPending}
         initialShare={shareDraft}
         onSubmit={async (payload) => {
@@ -160,7 +159,8 @@ export default function CommunityPage() {
             return false
           }
         }}
-      />
+      />}
+    >
       <div ref={feedRef} data-community-feed className="mobile-empty-column">
         {postsQuery.isRefetchError ? <AppStateRefreshNotice retry={postsQuery.refetch} busy={isFetching} /> : null}
         {postsQuery.isPending ? (

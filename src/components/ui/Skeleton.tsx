@@ -1,10 +1,15 @@
-import type { CSSProperties } from 'react'
+import { ChevronDown, ChevronLeft, MessageSquareMore } from 'lucide-react'
+import { useState, type CSSProperties } from 'react'
 
 import { cn } from '@/lib/utils'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { readInitialEditorColumns } from '@/features/studio/panel-widths'
 import { readWorkspaceSidebarOpen, readWorkspaceSidebarWidth } from '@/features/studio/workspace-sidebar-size'
-import '@/features/discover/discover-gallery.css'
+import { CategoryNavSkeleton } from '@/features/home/components/CategoryNav'
+import { getAllReadingProgress } from '@/features/home/reading-progress'
+import '@/features/home/components/weekly-shelf.css'
+import '@/features/home/components/continue-reading.css'
+import { RANKING_BOARDS } from '@/features/discover/ranking'
 import '@/features/discover/rankings.css'
 
 /** 骨架需匹配最终布局：从地址栏解析当前作品，读取其工作区视角（work/ide），SSR 无 window 时按 work 处理 */
@@ -66,31 +71,58 @@ export function SkeletonNovelCard({ className }: SkeletonProps) {
   )
 }
 
-/** 首页骨架屏 */
+/** 首页骨架与实页共用山水画幅和书列尺寸，只有待取回的内容显示流光。 */
 export function HomeSkeleton() {
+  const [recentCount] = useState(() => Math.min(5, Object.keys(getAllReadingProgress()).length))
+  const heading = 'text-lg font-bold tracking-tight text-[var(--text-primary)] md:text-xl'
   return (
-    <div data-route-loading className="grid items-start gap-10 xl:grid-cols-[minmax(0,1fr)_300px]" aria-busy="true" aria-label="内容加载中">
-      <div className="min-w-0">
-        <Skeleton className="h-[180px] w-full rounded-[var(--radius-xl)] md:h-[240px] xl:h-[280px]" />
-        <div className="mt-3 flex gap-2 overflow-hidden md:mt-4">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="h-8 w-16 shrink-0 rounded-[var(--radius-pill)]" />
-          ))}
-        </div>
-        <div className="mt-7 space-y-4 md:mt-9 xl:mt-10">
-          <Skeleton className="h-5 w-24" />
-          <div className="grid gap-4 md:grid-cols-4">
-            {[0, 1, 2, 3].map(index => <div key={index} className={cn('min-w-0 gap-3 md:block', index === 0 ? 'flex' : 'hidden')}>
-              <SkeletonCover className="w-[84px] shrink-0 md:w-full" />
-              <div className="min-w-0 flex-1 space-y-2 pt-2"><Skeleton className="h-3.5 w-3/4" /><Skeleton className="h-3 w-1/2" /></div>
-            </div>)}
+    <div data-route-loading className="space-y-6 md:space-y-8 xl:space-y-10" aria-busy="true" aria-label="内容加载中">
+      <div className="space-y-3 md:space-y-4" aria-hidden>
+        <div className="weekly-shelf">
+          <div className="weekly-copy">
+            <div className="weekly-kicker"><span />本周力荐</div>
+            <div className="weekly-text">
+              <h2><span className="skeleton-shimmer inline-block h-[.48em] w-[43%] rounded-full align-middle" /></h2>
+              <p><span className="skeleton-shimmer inline-block h-2 w-1/5 rounded-full align-middle" /></p>
+              <p><span className="skeleton-shimmer inline-block h-2 w-4/5 rounded-full align-middle" /></p>
+            </div>
+            <div className="weekly-actions"><span /></div>
           </div>
         </div>
+        <CategoryNavSkeleton />
       </div>
-      <aside className="hidden min-w-0 xl:block">
-        <Skeleton className="mb-2 h-5 w-20" />
-        {[0, 1, 2, 3, 4].map(index => <div key={index} className="space-y-2 border-b border-[var(--border-subtle)] py-3"><Skeleton className="h-3.5 w-3/4" /><Skeleton className="h-2.5 w-1/2" /></div>)}
-      </aside>
+      {recentCount > 0 && (
+        <section aria-hidden className="continue-reading space-y-3">
+          <h2 className={heading}>继续阅读</h2>
+          <div className="continue-reading-list overflow-hidden pb-1">
+            {Array.from({ length: recentCount }, (_, index) => (
+              <div key={index} className="grid min-w-0 grid-cols-[48px_minmax(0,1fr)] items-center gap-x-3 py-2">
+                <SkeletonCover className="w-12 rounded-sm opacity-70" />
+                <div className="space-y-3">
+                  <Skeleton className={cn('h-2.5 rounded-full', index % 2 ? 'w-2/3' : 'w-1/2')} />
+                  <Skeleton className="h-1.5 w-1/3 rounded-full" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <section aria-hidden className="space-y-4">
+        <div className="flex min-h-10 items-center"><h2 className={heading}>精选好书</h2></div>
+        <div className="grid gap-x-10 gap-y-7 pb-2 md:grid-cols-2">
+          {['w-2/5', 'w-1/3', 'w-1/2', 'w-1/4'].map((width, index) => (
+            <div key={width} className={cn('w-[85%] min-w-0 items-center gap-4 md:flex md:w-full md:gap-5', index ? 'hidden' : 'flex')}>
+              <SkeletonCover className="w-[84px] shrink-0 rounded-sm opacity-70 md:w-[104px]" />
+              <div className="min-w-0 flex-1 space-y-3">
+                <Skeleton className={cn('h-3 rounded-full', width)} />
+                <Skeleton className="h-2 w-11/12 rounded-full" />
+                <Skeleton className="h-2 w-2/3 rounded-full" />
+                <Skeleton className="h-1.5 w-1/4 rounded-full" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   )
 }
@@ -130,57 +162,95 @@ export function ReaderSkeleton() {
 /** 社区帖子流骨架 */
 export function PostListSkeleton({ count = 3 }: { count?: number }) {
   return (
-    <div className="space-y-3" aria-busy="true" aria-label="帖子加载中">
+    <div className="space-y-4" aria-busy="true" aria-label="帖子加载中">
       {Array.from({ length: count }).map((_, index) => (
-        <div key={index} className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4">
-          <div className="flex items-center gap-3">
-            <SkeletonAvatar />
+        <div key={index} className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4 sm:p-5">
+          <div className="flex h-[50px] items-center gap-3">
+            <SkeletonAvatar size={44} />
             <div className="flex-1 space-y-2">
               <Skeleton className="h-3.5 w-28" />
               <Skeleton className="h-3 w-20" />
             </div>
           </div>
-          <SkeletonText lines={3} />
+          <div className="flex h-7 items-center"><Skeleton className="h-2.5 w-3/4" /></div>
+          <div className="flex items-center gap-6 border-t border-[var(--border-subtle)] pt-2">
+            {[0, 1, 2].map(action => <div className="flex h-9 items-center" key={action}><Skeleton className="h-2.5 w-7" /></div>)}
+          </div>
         </div>
       ))}
     </div>
   )
 }
 
-/** 帖子详情骨架屏：正文卡 + 评论条 + 右侧延伸区 */
+export function TopicSkeleton() {
+  return (
+    <div data-route-loading className="mx-auto w-full max-w-[640px]" aria-busy="true" aria-label="话题加载中">
+      <div className="flex min-h-12 items-center gap-3" aria-hidden>
+        <ChevronLeft size={20} className="mx-2 text-[var(--text-tertiary)]" />
+        <div className="space-y-2"><Skeleton className="h-3.5 w-24" /><Skeleton className="h-2 w-12" /></div>
+      </div>
+      <div className="mt-3 flex h-[49px] items-center border-b border-[var(--border-subtle)]" aria-hidden>
+        {['热门', '最新'].map(label => <span key={label} className="flex-1 text-center text-[15px] text-[var(--text-tertiary)] sm:flex-none sm:px-6">{label}</span>)}
+      </div>
+      <div className="mt-4"><PostListSkeleton /></div>
+    </div>
+  )
+}
+
+/** 帖子详情和实页共用正文、讨论侧栏与移动回复栏的布局。 */
 export function PostDetailSkeleton() {
   return (
-    <div data-route-loading className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_340px]" aria-busy="true" aria-label="帖子加载中">
-      <div className="space-y-4">
-        <div className="space-y-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4 sm:p-5">
-          <div className="flex items-center gap-3">
-            <SkeletonAvatar />
-            <div className="flex-1 space-y-2">
-              <Skeleton className="h-3.5 w-28" />
-              <Skeleton className="h-3 w-20" />
+    <div data-route-loading aria-label="帖子加载中" aria-busy="true" className="post-detail-page">
+      <div className="post-detail-columns" aria-hidden>
+        <div className="min-w-0">
+          <div className="inline-flex items-center gap-1 py-1 text-sm text-[var(--text-tertiary)]">
+            <ChevronLeft size={16} />返回社区
+          </div>
+          <div data-post-skeleton className="mt-3">
+            <div className="flex h-[50px] items-center gap-3">
+              <SkeletonAvatar size={44} />
+              <div className="flex-1 space-y-2"><Skeleton className="h-3 w-20" /><Skeleton className="h-2 w-12" /></div>
+              <Skeleton className="h-3 w-12 rounded-full" />
+            </div>
+            <div className="mt-3 flex h-8 items-center"><Skeleton className="h-3 w-3/4 max-w-sm rounded-full" /></div>
+            <div className="mt-3 flex items-center gap-7 border-t border-[var(--border-subtle)] px-2 pt-2">
+              {[0, 1, 2].map(action => <div className="flex h-9 items-center" key={action}><Skeleton className="h-3 w-7 rounded-full" /></div>)}
+              <Skeleton className="ml-auto h-1.5 w-4" />
             </div>
           </div>
-          <Skeleton className="h-5 w-3/4" />
-          <SkeletonText lines={5} />
-        </div>
-        <div className="space-y-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4 sm:p-5">
-          <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-24 w-full rounded-[var(--radius-lg)]" />
-          {Array.from({ length: 3 }).map((_, index) => (
-            <div key={index} className="flex gap-3">
-              <SkeletonAvatar size={32} />
-              <div className="flex-1 space-y-2">
-                <Skeleton className="h-3.5 w-24" />
-                <SkeletonText lines={2} />
-              </div>
+          <section data-comments-loading className="mt-8 border-t border-[var(--border-subtle)] pt-6">
+            <h2 className="flex items-center gap-2 text-base font-bold"><MessageSquareMore size={16} className="text-[var(--text-tertiary)]" />评论</h2>
+            <div className="mt-4 hidden h-[161px] flex-col justify-between rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4 xl:flex">
+              <Skeleton className="h-2.5 w-44" />
+              <Skeleton className="h-9 w-20 self-end rounded-full" />
             </div>
-          ))}
+            <div className="mt-5 divide-y divide-[var(--border-subtle)]">
+              {[0, 1].map(row => (
+                <div key={row} className="flex gap-3 py-4">
+                  <SkeletonAvatar size={36} />
+                  <div className="min-w-0 flex-1 space-y-3">
+                    <Skeleton className="h-2.5 w-16" />
+                    <Skeleton className={row ? 'h-2.5 w-1/2' : 'h-2.5 w-3/4'} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         </div>
+        <aside className="hidden xl:block">
+          <h2 className="text-base font-bold">相关讨论</h2>
+          <div className="mt-2 divide-y divide-[var(--border-subtle)]">
+            {[0, 1, 2, 3].map(row => (
+              <div key={row} className="space-y-3 py-4">
+                <Skeleton className="h-2.5 w-5/6" /><Skeleton className="h-2 w-1/3" />
+              </div>
+            ))}
+          </div>
+        </aside>
       </div>
-      <div className="space-y-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4">
-        <Skeleton className="h-4 w-24" />
-        <SkeletonText lines={3} />
-        <SkeletonText lines={3} />
+      <div className="post-composer-bar sticky z-20 mt-4 flex items-center gap-2 bg-[var(--app-bg)] px-4 pb-[calc(10px+var(--bottom-bar-inset))] pt-2 xl:hidden" aria-hidden>
+        <div className="flex h-10 flex-1 items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-solid)] px-4"><Skeleton className="h-2 w-24" /></div>
+        <SkeletonAvatar size={40} />
       </div>
     </div>
   )
@@ -331,7 +401,7 @@ export function StudioSkeleton() {
 
         <div className="flex min-h-0 flex-1">
         <div data-studio-region="desktop-activity-rail" className="flex w-[52px] shrink-0 flex-col items-center gap-2 border-r border-[var(--border-subtle)] bg-[var(--studio-rail-bg)] py-3">
-          {Array.from({ length: perspective === 'ide' ? 8 : 5 }, (_, index) => <div key={index} className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>)}
+          {Array.from({ length: perspective === 'ide' ? 9 : 6 }, (_, index) => <div key={index} className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>)}
           <span aria-hidden="true" className="h-px w-6 shrink-0 bg-[var(--studio-rail-rule,var(--border-subtle))]" />
           <div className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>
           <div className="grid h-9 w-9 place-items-center"><Skeleton className="h-5 w-5 rounded-[6px]" /></div>
@@ -468,70 +538,97 @@ export function NovelOptionSkeleton({ count = 4 }: { count?: number }) {
   )
 }
 
-/** 作者主页骨架屏：资料卡 + 统计卡 + 作品栅格 + 讨论列 */
-export function AuthorSkeleton() {
+export function AuthorBooksSkeleton() {
   return (
-    <div data-route-loading className="space-y-6" aria-busy="true" aria-label="作者主页加载中">
-      <section className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_320px]">
-        <div className="space-y-5 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4 sm:p-5">
-          <div className="flex items-start gap-4">
-            <SkeletonAvatar size={64} />
-            <div className="flex-1 space-y-3">
-              <Skeleton className="h-6 w-40" />
-              <SkeletonText lines={2} />
-              <div className="flex gap-2">
-                <Skeleton className="h-6 w-28 rounded-[var(--radius-pill)]" />
-                <Skeleton className="h-6 w-24 rounded-[var(--radius-pill)]" />
-              </div>
-            </div>
-          </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, index) => (
-              <Skeleton key={index} className="h-20 rounded-[var(--radius-lg)]" />
-            ))}
+    <div className="divide-y divide-[var(--border-subtle)] md:grid md:grid-cols-2 md:gap-x-4 md:divide-y-0" aria-hidden>
+      {[0, 1, 2, 3].map(row => (
+        <div key={row} className="flex items-center gap-3.5 px-1 py-3.5 sm:px-2">
+          <Skeleton className="aspect-[20/27] w-16 shrink-0 rounded-lg" />
+          <div className="min-w-0 flex-1 space-y-3">
+            <Skeleton className="h-3 w-1/3" />
+            <Skeleton className="h-2 w-1/2" />
+            <Skeleton className="h-2 w-4/5" />
           </div>
         </div>
-        <div className="space-y-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4">
-          <Skeleton className="h-4 w-24" />
-          <SkeletonText lines={3} />
-        </div>
-      </section>
-      <section className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_360px]">
-        <div className="space-y-4">
-          <Skeleton className="h-4 w-24" />
-          <div className="grid gap-4 md:grid-cols-2">
-            <Skeleton className="aspect-[4/5] w-full rounded-[var(--radius-xl)]" />
-            <Skeleton className="aspect-[4/5] w-full rounded-[var(--radius-xl)]" />
-          </div>
-        </div>
-        <div className="space-y-4">
-          <Skeleton className="h-4 w-24" />
-          <PostListSkeleton count={2} />
-        </div>
-      </section>
+      ))}
     </div>
   )
 }
 
-/** 与榜单的排名、封面和文字行对齐。 */
-export function RankingsSkeleton() {
-  return <div data-route-loading className="rankings-page" aria-busy="true" aria-label="榜单加载中">
-    <div className="rankings-controls"><div className="rankings-boards">{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-10 w-16 shrink-0 rounded-md" />)}</div><Skeleton className="h-9 w-32 shrink-0" /></div>
-    <div className="rankings-list">{Array.from({ length: 5 }, (_, index) => <div className="rankings-row" key={index}>
-      <Skeleton className="h-8 w-6 self-start" /><Skeleton className="rankings-cover aspect-[3/4] rounded-md" />
-      <div className="rankings-copy space-y-3"><Skeleton className="h-5 w-2/3 max-w-xs" /><Skeleton className="h-3 w-24" /><SkeletonText lines={2} className="max-w-lg" /></div>
-      <Skeleton className="h-9 w-24 max-[640px]:hidden" />
-    </div>)}</div>
-  </div>
+export function AuthorContentSkeleton() {
+  return (
+    <div aria-hidden>
+      <div className="flex items-start justify-between px-1 sm:px-2">
+        <Skeleton className="relative -mt-9 size-[76px] rounded-full border-4 border-[var(--app-bg)] sm:-mt-12 sm:size-24" />
+        <div className="mt-3 flex h-9 items-center gap-4"><Skeleton className="h-3 w-12" /><Skeleton className="h-3 w-12" /></div>
+      </div>
+      <div className="mt-2.5 space-y-2 px-1 sm:px-2">
+        <div className="flex h-7 items-center sm:h-8"><Skeleton className="h-4 w-24" /></div>
+        <div className="flex h-6 items-center"><Skeleton className="h-2.5 w-2/3 max-w-sm" /></div>
+        <div className="flex h-4 items-center"><Skeleton className="h-2 w-36" /></div>
+        <div className="flex h-5 items-center gap-5">{[0, 1, 2].map(i => <Skeleton key={i} className="h-2.5 w-12" />)}</div>
+      </div>
+      <div className="mt-4 flex h-[49px] items-center border-b border-[var(--border-subtle)]">
+        {['作品', '动态', '喜欢', '已回复'].map(label => <span key={label} className="flex-1 text-center text-[15px] text-[var(--text-tertiary)] sm:flex-none sm:px-6">{label}</span>)}
+      </div>
+      <div className="pt-2"><AuthorBooksSkeleton /></div>
+    </div>
+  )
 }
 
-/** 与发现页封面画廊保持相同尺寸和错落节奏。 */
-export function DiscoverSkeleton() {
-  return <div data-route-loading className="discover-gallery-page" aria-busy="true" aria-label="书库加载中">
-    <div className="discover-controls"><div className="discover-categories">{Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-9 w-16 shrink-0 rounded-full" />)}</div><Skeleton className="h-8 w-24 shrink-0" /></div>
-    <div className="discover-gallery"><div className="discover-gallery-books">{Array.from({ length: 6 }, (_, index) => <div className="discover-gallery-book" key={index}>
-      <Skeleton className="aspect-[3/4] w-full rounded-md" /><div className="discover-book-caption"><Skeleton className="h-5 w-4/5" /><Skeleton className="mt-2 h-3 w-1/2" /></div><div className="h-[76px] max-[1100px]:h-10" />
-    </div>)}</div></div>
-    <div className="discover-section"><div className="discover-section-heading"><Skeleton className="h-6 w-24" /></div><div className="discover-recommendations">{Array.from({ length: 2 }, (_, index) => <div className="discover-recommendation" key={index}><Skeleton className="discover-recommendation-cover aspect-[3/4] rounded-md" /><div className="flex-1 space-y-3"><Skeleton className="h-5 w-3/4" /><SkeletonText lines={3} /></div></div>)}</div></div>
-  </div>
+export function AuthorSkeleton() {
+  return (
+    <div data-route-loading aria-busy="true" aria-label="作者主页加载中" className="app-main-scroll h-dvh overflow-hidden">
+      <Skeleton className="profile-cover rounded-none" />
+      <div className="mx-auto max-w-[680px] px-4 md:max-w-[840px] lg:max-w-[1080px] xl:max-w-[1200px]">
+        <AuthorContentSkeleton />
+      </div>
+    </div>
+  )
+}
+
+/** 名次、封面、文案和阅读入口都占用各自的正式网格位置。 */
+export function RankingsSkeleton() {
+  return (
+    <div data-route-loading className="rankings-page" aria-busy="true" aria-label="榜单加载中">
+      <div className="rankings-controls" aria-hidden>
+        <div className="rankings-boards">
+          {RANKING_BOARDS.map(board => <span className="rankings-board-label" key={board.id}>{board.label}</span>)}
+        </div>
+        <div className="rankings-category flex items-center gap-2 px-3 text-sm text-[var(--text-tertiary)]">分类榜<ChevronDown size={15} /></div>
+      </div>
+      <div className="rankings-list" aria-hidden>
+        {[0, 1, 2, 3, 4].map(index => (
+          <div className="rankings-row" key={index}>
+            <div className="rankings-number"><Skeleton className="mx-auto h-3 w-5 rounded-full" /></div>
+            <div className="rankings-cover"><Skeleton className="size-full" /></div>
+            <div className="rankings-copy">
+              <h2><span className="skeleton-shimmer inline-block h-3 w-1/2 max-w-52 rounded-full align-middle" /></h2>
+              <p className="rankings-author"><span className="skeleton-shimmer inline-block h-2 w-16 rounded-full align-middle" /></p>
+              <p className="rankings-summary"><span className="skeleton-shimmer inline-block h-2 w-5/6 max-w-lg rounded-full align-middle" /></p>
+            </div>
+            <div className="rankings-read"><Skeleton className="h-2.5 w-10" /></div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function SearchResultsSkeleton() {
+  return (
+    <div data-route-loading className="mx-auto w-full max-w-3xl space-y-6" aria-busy="true" aria-label="搜索加载中">
+      <div aria-hidden className="flex flex-wrap items-center gap-2">
+        {['全部', '作品', '用户', '讨论'].map(label => <span key={label} className="px-4 py-1.5 text-sm text-[var(--text-tertiary)]">{label}</span>)}
+      </div>
+      <div aria-hidden className="divide-y divide-[var(--border-subtle)]">
+        {[0, 1, 2].map(row => (
+          <div key={row} className="flex items-center gap-4 py-4">
+            <SkeletonCover className="w-[84px] shrink-0 rounded-md" />
+            <div className="min-w-0 flex-1 space-y-3"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-2 w-2/3" /><Skeleton className="h-2 w-1/2" /></div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
 }

@@ -34,6 +34,7 @@ function mount(page: React.ReactNode) {
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('chevoink:account-sidebar-collapsed')
   mocks.user = null
   mocks.referral.mockClear()
   vi.restoreAllMocks()
@@ -89,6 +90,11 @@ it('exposes all four account pages and opens the existing invite flow', () => {
   expect(nav.getAllByRole('link')).toHaveLength(4)
   expect(nav.getByRole('link', { name: '个人信息' }).getAttribute('aria-current')).toBe('page')
   expect(nav.getByRole('link', { name: '我的账单' }).getAttribute('href')).toBe('/account/billing')
+  expect(screen.getByRole('link', { name: '返回个人中心' }).getAttribute('href')).toBe('/me')
+  fireEvent.click(screen.getByRole('button', { name: '折叠侧栏' }))
+  expect(screen.getByRole('button', { name: '展开侧栏' }).getAttribute('aria-expanded')).toBe('false')
+  expect(nav.getByRole('link', { name: '个人信息' }).getAttribute('aria-current')).toBe('page')
+  expect(localStorage.getItem('chevoink:account-sidebar-collapsed')).toBe('1')
   fireEvent.click(screen.getByRole('button', { name: '邀请好友' }))
   expect(screen.getByRole('dialog').textContent).toContain('合成邀请')
 })

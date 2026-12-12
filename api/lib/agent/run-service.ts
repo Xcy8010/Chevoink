@@ -82,7 +82,7 @@ import { ownScheduledConnection, stopOwnedConnection, NetworkStop } from './conn
 import { chooseNewExecutionPlacement, hasIndependentObserverLifetime, isCloudExecutionPlacement, isDeviceExecutionPlacement, readRunExecutionPlacement } from './execution-placement.js'
 import { acquireRunLease, releaseRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
-import { databaseNow, runtimeJsonHash, runtimeTransaction } from './runtime-common.js'
+import { databaseNow, runtimeFailureDetail, runtimeJsonHash, runtimeTransaction } from './runtime-common.js'
 import { executeAgentRun } from './loop.js'
 import { resolveApproval, resolveQuestionAnswer } from './permissions.js'
 import { resolveDurableApproval } from './runtime-approval.js'
@@ -381,7 +381,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
     if (!questionCancellation) await assertRunModelNotArchived(run)
     lease = await acquireRunLease({ userId, runId: run.id, ownerId: durableProcessOwner, claimId: randomUUID() })
     controller.signal.throwIfAborted()
-    await withRunLease(lease, async tx => {
+    const startingRevision = await withRunLease(lease, async tx => {
       await assertAgentManuscriptCurrent(tx, { userId, novelId: run.novelId, runId: run.id })
       const state = await readExecutionStateInTransaction(tx, lease!.taskRootId)
       const initial = await readExecutionFrame(tx, lease!.taskRootId, 0)
@@ -389,8 +389,15 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
       const current = await tx.agentRun.findUniqueOrThrow({ where: { id: run.id } })
       await tx.agentRun.update({ where: { id: run.id }, data: { status: 'running', startedAt: current.startedAt ?? await databaseNow(tx), errorMessage: null } })
       if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease!, state.frame.state.pendingOperationId)
+      return state.frame.revision
     })
     active.connectionStopReady = true
+    if (startingRevision >= 96 && !questionCancellation) {
+      const token = lease
+      const { withLeaseHeartbeat } = await import('./runtime-heartbeat.js')
+      const { warmToolEvidence } = await import('./runtime-evidence.js')
+      await withLeaseHeartbeat(token, controller.signal, owned => warmToolEvidence(token, startingRevision, owned))
+    }
     const { runReviewedDurableExecution } = await import('./runtime-executor.js')
     controller.signal.throwIfAborted()
     result = await runReviewedDurableExecution(lease, controller.signal, questionCancellation ? { questionCancellation: true } : undefined)
@@ -411,6 +418,9 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
       result = { kind: 'novel_deleted', deletion: committed.deletion }
     } else {
     executionFailed = true
+    const detail = runtimeFailureDetail(error)
+    const timedOut = ['P2028', 'P2024', 'RUNTIME_CONTENTION_TIMEOUT'].includes(detail.code)
+    if (lease && !controller.signal.aborted) console.error('[agent-loop] 原始执行失败', { runId, ...detail })
     await (await import('./goal-service.js')).noteGoalResourceFailure(userId, runId, error)
     // Preserve the failed operation/cursor. Only the still-current owner may
     // close its run; an expired worker must never pause a replacement worker.
@@ -425,7 +435,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
           return { frame, serviceUnavailable }
         })
         await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
-          connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable' : 'needs_input')
+          connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable' : timedOut ? 'server_timeout' : 'needs_input')
       } catch (pauseError) {
         // A database outage or lost lease cannot be repaired by an unfenced
         // status update. Retain the original failure for the caller/recovery.
@@ -828,7 +838,7 @@ export async function startLoopRunLocked(
       await tx.$queryRaw`SELECT id FROM agent_task_roots WHERE id = ${durablePrevious.taskRootId} FOR UPDATE`
       const root = await tx.agentTaskRoot.findFirstOrThrow({ where: { id: durablePrevious.taskRootId!, userId, sessionId: session.id, novelId: session.novelId } })
       if (!['active', 'paused'].includes(root.status) || await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })) {
-        throw new DataAccessError(409, 'GOAL_RECONCILIATION_REQUIRED', '原执行所有权尚未释放，目标进度已保留。')
+        throw new DataAccessError(409, 'GOAL_RECONCILIATION_REQUIRED', '任务仍在运行，请稍后再试。')
       }
       await readExecutionStateInTransaction(tx, root.id)
       await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'active' } })
@@ -1406,7 +1416,7 @@ async function continueLoopRunLocked(
     status: { notIn: ['completed', 'cancelled'] }, evidence: { some: { criterionId: 'activation-source' } } } })) {
     throw new DataAccessError(409, 'GOAL_RESUME_REQUIRED', '请使用目标条继续原任务，原预算与权限会保留。')
   }
-  if (goalExecution && (!activation || goalExecution.goalId !== activation.goalId)) throw new DataAccessError(409, 'GOAL_RESUME_REQUIRED', '请使用目标条的继续操作，原目标预算与进度会保留。')
+  if (goalExecution && (!activation || goalExecution.goalId !== activation.goalId)) throw new DataAccessError(409, 'GOAL_RESUME_REQUIRED', '请在目标栏点击继续。')
   const active = getActiveRun(runId)
   if (!activation && !goalExecution && run.engine === 'loop' && !run.taskRootId && run.runtimeProtocolVersion !== 1
     && active?.userId === userId && active.sessionId === run.sessionId && !active.controller.signal.aborted) {
@@ -1463,7 +1473,10 @@ async function continueLoopRunLocked(
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
       if (!executionLocation) ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {
-        console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, code: error instanceof DataAccessError ? error.code : 'RESUME_FAILED' })
+        const detail = runtimeFailureDetail(error)
+        if (!['RUN_IN_PROGRESS', 'RUNTIME_LEASE_BUSY'].includes(detail.code)) {
+          console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, ...detail })
+        }
       })
     }
     return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream`, ...observer }

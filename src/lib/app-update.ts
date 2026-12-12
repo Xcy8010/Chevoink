@@ -1,5 +1,5 @@
 // APP 壳版本更新检测：拉取线上 version.json 与 UA 中的壳版本比对。
-// 供顶部更新条幅（UpdateBanner）与设置页「检测更新」共用同一套逻辑。
+// 供启动更新弹窗与设置页「检测更新」共用。
 import { getNativeAppVersion, isNativeApp } from '@/lib/native-app'
 
 export type VersionManifest = {
@@ -16,14 +16,17 @@ async function readAndroidManifest(signal?: AbortSignal): Promise<VersionManifes
 }
 
 /** Only label an APK with a version when the official versioned URL agrees. */
-export async function getAndroidDownload(signal?: AbortSignal): Promise<{ version: string; url: string }> {
-  const manifest = await readAndroidManifest(signal)
+function verifiedAndroidDownload(manifest: VersionManifest): { version: string; url: string } {
   const version = manifest?.latestVersionName
   if (typeof version !== 'string' || !/^\d+(?:\.\d+){2,3}$/.test(version)
     || manifest.url !== `https://chevoink.chevolink.com/download/chevoink-v${version}.apk`) {
     throw new Error('安卓版本与安装包地址不匹配')
   }
   return { version, url: manifest.url }
+}
+
+export async function getAndroidDownload(signal?: AbortSignal): Promise<{ version: string; url: string }> {
+  return verifiedAndroidDownload(await readAndroidManifest(signal))
 }
 
 // 比较形如 1.0.0 的版本号：a>b 返回正数，a<b 返回负数，相等返回 0
@@ -58,5 +61,6 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
   if (!manifest.latestVersionName || !manifest.url || compareVersion(manifest.latestVersionName, installed) <= 0) {
     return { status: 'latest', installed }
   }
+  verifiedAndroidDownload(manifest)
   return { status: 'update', installed, manifest }
 }

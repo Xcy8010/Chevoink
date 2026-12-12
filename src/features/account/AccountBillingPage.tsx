@@ -15,6 +15,7 @@ import { decisionError, postDecision } from './refund-api'
 import { RefundTimeline } from './RefundTimeline'
 import { PaymentLoading } from './PaymentLoading'
 import { billingRefundLabel, type RefundApplication } from '../../../shared/contracts/refunds'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { BillDialog, Buyer, SupportButton } from './BillComponents'
 import './commerce.css'
 
@@ -28,7 +29,7 @@ const date = (iso: string, time = false) =>
 const money = (record: Payment) => '¥' + (record.amountFen / 100).toFixed(2)
 const state = (record: Payment) => billingRefundLabel(record.refund, record.status === 'refunded')
 
-function PaymentDetails({ record, close }: { record: Payment; close: () => void }) {
+function PaymentDetails({ open, record, close }: { open: boolean; record: Payment; close: () => void }) {
   const client = useQueryClient()
   const [asking, setAsking] = useState(false)
   const [reviewing, setReviewing] = useState(false)
@@ -44,16 +45,16 @@ function PaymentDetails({ record, close }: { record: Payment; close: () => void 
   const pending = label === '退款申请中'
   const title = pending ? '退款申请进度' : '退款申请结果'
   if (showProgress) {
-    return <BillDialog key="progress" title={title} close={close}>
+    return <BillDialog open={open} key="progress" title={title} close={close}>
       <RefundTimeline record={record} refund={refund} />
       <div className="refund-footer"><SupportButton /><button className="refund-apply" onClick={()=>setShowProgress(false)}>返回付款详情</button></div>
     </BillDialog>
   }
-  if (sent) return <BillDialog key="submitted" title="退款申请提交成功" close={close}>
+  if (sent) return <BillDialog open={open} key="submitted" title="退款申请提交成功" close={close}>
     <p>我们会在 24 小时内处理你的申请。你可以在「我的账单」查看进度。审核通过后原路退款，到账时间以支付渠道为准。</p>
     <div className="order-actions"><button className="order-primary" onClick={()=>{setSent(false);setShowProgress(true)}}>查看{title}</button></div>
   </BillDialog>
-  if (asking && !refund) return <BillDialog key="request" title={reviewing?'确认退款申请':'申请退款'} close={()=>{if(!submit.isPending)close()}}>
+  if (asking && !refund) return <BillDialog open={open} key="request" title={reviewing?'确认退款申请':'申请退款'} close={()=>{if(!submit.isPending)close()}}>
     <div className="order-choice"><span>{record.product}</span><strong>{money(record)}</strong></div>
     <p className="order-note">提交后由管理员审核。套餐按剩余价值退款时，以申请时本期剩余时间计算。退款成功后，本笔订单的相应权益将终止。</p>
     <div hidden={reviewing}><RefundReasons onChange={setReason} /></div>
@@ -69,7 +70,7 @@ function PaymentDetails({ record, close }: { record: Payment; close: () => void 
         {submit.isPending ? <PaymentLoading>提交中</PaymentLoading> : reviewing?'提交申请':'下一步'}</button></div>
   </BillDialog>
   return (
-    <BillDialog title="付款详情" close={close}>
+    <BillDialog open={open} title="付款详情" close={close}>
       <div className="bill-pair"><p>购买账号</p><Buyer /></div>
       {Object.entries({
         商品: record.product,
@@ -98,6 +99,7 @@ function PaymentDetails({ record, close }: { record: Payment; close: () => void 
 
 function Billing({ userId }: { userId: string }) {
   const [selected, setSelected] = useState<Payment>()
+  const { rendered: shownPayment } = useStudioPresence(selected ?? null)
   const client = useQueryClient()
   const summary = useQuery({ queryKey: ['credits', 'summary', userId], queryFn: fetchCreditSummary })
   const history = useQuery<{payments:Payment[]}>({
@@ -113,11 +115,11 @@ function Billing({ userId }: { userId: string }) {
   const plan = summary.data?.plan
   const ends = summary.data?.formalMembership?.subscriptionEndsAt
   return (
-    <main className="commerce billing">
-      <h1>我的账单</h1>
+    <section className="commerce billing" aria-labelledby="account-billing-title">
+      <h1 id="account-billing-title">我的账单</h1>
       <p>查看你的订阅和付款详情</p>
       <h2>当前套餐</h2>
-      <div className="bill-pair">
+      <div className="bill-pair bill-plan">
         {summary.data ? (
           <div>
             <strong>启创墨域 {isPlan(plan) && plan.startsWith('pro') ? plans[plan].name : summary.data.planLabel}</strong>
@@ -143,15 +145,15 @@ function Billing({ userId }: { userId: string }) {
         history.data.payments.map((item) => (
           <button key={item.id} type="button" className="bill-row" onClick={() => setSelected(item)}>
             <strong>{item.product}</strong>
-            <time>{date(item.paidAt)}</time>
+            <time dateTime={item.paidAt}>{date(item.paidAt)}</time>
             <small>{state(item)}</small>
             <span>{money(item)}</span>
-            <ChevronRight size={17} />
+            <ChevronRight size={17} aria-hidden="true" />
           </button>
         ))
       )}
-      {selected && <PaymentDetails record={history.data?.payments.find(p => p.id === selected.id) ?? selected} close={() => setSelected(undefined)} />}
-    </main>
+      {shownPayment && <PaymentDetails open={Boolean(selected)} record={history.data?.payments.find(p => p.id === shownPayment.id) ?? shownPayment} close={() => setSelected(undefined)} />}
+    </section>
   )
 }
 

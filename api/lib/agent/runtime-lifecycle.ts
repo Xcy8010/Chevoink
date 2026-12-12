@@ -4,8 +4,7 @@ import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from
 import type { RunLeaseToken } from './runtime-lease.js'
 import { assertDeviceRunSession, lockRunDeviceAuthority } from './runtime-device-lease.js'
 import { pauseExplanation } from '../../../shared/agent-interruption.js'
-import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../shared/agent-reconnect.js'
-import { MODEL_STALLED_MESSAGE } from './runtime-common.js'
+import type { durablePauseSchema } from './runtime-common.js'
 import { collectCompletionEvidenceInTransaction } from './runtime-completion-evidence.js'
 import { prepareOperationInTransaction, commitOperationEffectInTransaction } from './runtime-operations.js'
 import { promisesFurtherAction } from './completion-guard.js'
@@ -176,7 +175,7 @@ export async function pauseDurableTask(userId: string, runId: string) {
 
 /** Internal executor handoff, after heartbeat cleanup. A stale worker cannot
  * pause a replacement owner or a newer saved execution frame. */
-type AttentionPauseReason = 'model_stalled' | 'needs_input' | 'connection_lost' | 'review_retry_decision' | 'review_receipt_pending' | 'provider_routes_exhausted' | 'provider_auth_error' | 'provider_service_unavailable' | 'model_receipt_pending'
+type AttentionPauseReason = Exclude<z.infer<typeof durablePauseSchema>['reason'], 'user_stop'>
 
 export async function pauseDurableTaskForAttention(token: RunLeaseToken, cursor: { expectedRevision: number; expectedHash: string }, reason: AttentionPauseReason = 'model_stalled') {
   const lease = { ...token }
@@ -240,10 +239,7 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } }, data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
     const reason = expiredDevice ? 'model_receipt_pending' : attention?.reason ?? 'user_stop'
-    const errorMessage = reason === 'model_stalled' ? MODEL_STALLED_MESSAGE
-      : reason.startsWith('review_') || reason === 'provider_routes_exhausted' || reason === 'provider_auth_error' || reason === 'provider_service_unavailable' || reason === 'model_receipt_pending' ? pauseExplanation(reason) : reason === 'connection_lost' ? AGENT_RECONNECT_STOP_MESSAGE
-        : reason === 'user_stop' ? '任务已由用户暂停，原始状态与已提交内容保留。'
-          : '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。'
+    const errorMessage = reason === 'user_stop' ? '任务已由用户暂停。' : pauseExplanation(reason)
     await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage } })
     await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId,
       eventKey: `pause:${eventId}`, type: 'run.paused', payload: { reason, runIds, ...source } } })
@@ -283,9 +279,9 @@ export async function pauseLegacyOrphanRun(userId: string, runId: string): Promi
     if (!(liveStatuses as readonly string[]).includes(run.status)) runtimeError('RUN_NOT_ACTIVE', '任务不在运行中，无需停止。')
     await tx.aiUsageLog.updateMany({ where: { userId, agentRunId: run.id, providerType: 'text', billingStatus: 'prepared', modelTier: { not: 'custom' } },
       data: { billingStatus: 'pending_usage', usageSource: 'unknown', billingRetryAt: null } })
-    await tx.agentRun.update({ where: { id: run.id }, data: { status: 'paused', errorMessage: '任务因服务重启而中断，已就地停止。' } })
+    await tx.agentRun.update({ where: { id: run.id }, data: { status: 'paused', errorMessage: '服务重启中断了任务，请重试。' } })
     await tx.agentMessage.create({ data: { runId: run.id, sessionId: run.sessionId, role: 'assistant',
-      parts: [{ type: 'text', text: '任务已暂停，已保存内容保留，可点击输入框启动按钮继续原任务。' }] } })
+      parts: [{ type: 'text', text: '服务重启中断了任务，请重试。' }] } })
     return true
   })
 }

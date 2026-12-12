@@ -6,6 +6,9 @@ import { createPortal } from 'react-dom'
 
 import Button from '@/components/ui/Button'
 import TextInput from '@/components/ui/TextInput'
+import ChoiceMenu from '@/components/ui/ChoiceMenu'
+import { StudioPresence } from '@/features/studio/components/StudioPresence'
+import '@/components/ui/modal.css'
 import { cn } from '@/lib/utils'
 import { createCustomModel, deleteCustomModel, fetchCustomModels, updateCustomModel } from './credits-api'
 import type { CustomModelView } from '../../../shared/contracts'
@@ -107,7 +110,16 @@ export function CustomModelSettingsContent({ active = true }: { active?: boolean
   if (editing) return <div className="pb-2">
     <button type="button" disabled={isSaving} onClick={leaveEdit} className="mb-5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50">← 返回模型列表</button>
     <div className="grid gap-4 sm:grid-cols-2">
-      <label className="text-xs">供应商<select disabled={isSaving} value={form.provider} onChange={(event) => { const provider = PROVIDERS.find((item) => item.id === event.target.value)!; setForm((value) => ({ ...value, provider: provider.id, baseUrl: provider.baseUrl })) }} className="mt-1.5 h-11 w-full rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50">{PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select></label>
+      <div className="min-w-0 text-xs">
+        <span>供应商</span>
+        <ChoiceMenu disabled={isSaving} label="供应商" value={form.provider}
+          options={PROVIDERS.map(provider => ({ value: provider.id, label: provider.label }))}
+          className="mt-1.5 w-full [&>button]:min-h-11 [&>button]:w-full"
+          onChange={id => {
+            const provider = PROVIDERS.find(item => item.id === id)!
+            setForm(value => ({ ...value, provider: provider.id, baseUrl: provider.baseUrl }))
+          }} />
+      </div>
       <label className="text-xs">显示名称<TextInput disabled={isSaving} className="mt-1.5" name="custom-model-display" autoComplete="off" value={form.displayName} onChange={(event) => setForm((value) => ({ ...value, displayName: event.target.value }))} placeholder="例如：我的高速模型" /></label>
       <label className="text-xs sm:col-span-2">模型 ID<TextInput disabled={isSaving} className="mt-1.5" name="custom-model-id" autoComplete="off" value={form.modelName} onChange={(event) => setForm((value) => ({ ...value, modelName: event.target.value }))} placeholder="由供应商提供的 model 名称" /></label>
       {form.provider === 'custom' || selectedProvider.editableBaseUrl ? <label className="text-xs sm:col-span-2">Base URL<TextInput disabled={isSaving} className="mt-1.5" name="custom-model-endpoint" autoComplete="off" inputMode="url" data-lpignore="true" data-1p-ignore="true" value={form.baseUrl} onChange={(event) => setForm((value) => ({ ...value, baseUrl: event.target.value }))} placeholder="https://api.example.com/v1" /></label> : null}
@@ -126,6 +138,22 @@ export function CustomModelSettingsContent({ active = true }: { active?: boolean
 }
 
 export default function CustomModelSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  if (!open) return null
-  return createPortal(<div className="fixed inset-0 z-[145] flex items-end justify-center bg-black/30 backdrop-blur-[2px] sm:items-center sm:px-5 sm:py-8"><section role="dialog" aria-modal="true" className="flex max-h-[94dvh] w-full flex-col border border-[var(--border-strong)] bg-[var(--surface-default)] shadow-[0_24px_70px_rgba(15,23,42,0.2)] sm:max-w-2xl sm:rounded-[22px]"><header className="flex items-start justify-between gap-5 border-b border-[var(--border-subtle)] px-5 py-4 sm:px-6"><div><h2 className="text-lg font-semibold">自定义模型</h2><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">配置 OpenAI 兼容模型和模型能力。</p></div><button type="button" onClick={onClose} className="inline-flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><X className="h-4 w-4" /></button></header><div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 pb-[calc(1.25rem+var(--bottom-bar-inset))] sm:px-6 sm:pb-5"><CustomModelSettingsContent active={open} /></div></section></div>, document.body)
+  return createPortal(
+    <StudioPresence kind="dialog">{open && <div className="centered-overlay fixed inset-0 max-md:top-[var(--safe-top)] max-md:bottom-[var(--keyboard-inset,0px)] z-[145] flex items-end justify-center bg-black/50 sm:items-center sm:px-5">
+      <section data-studio-motion-panel role="dialog" aria-modal="true" aria-labelledby="custom-model-settings-title"
+        className="relative flex max-h-full w-full flex-col rounded-t-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-modal)] sm:max-w-2xl sm:rounded-[var(--radius-xl)]">
+        <header className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3 sm:px-6">
+          <h2 id="custom-model-settings-title" className="text-lg font-semibold">自定义模型</h2>
+          <button type="button" aria-label="关闭" onClick={onClose}
+            className="inline-flex size-11 items-center justify-center rounded-[var(--radius-md)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]">
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 pb-[calc(1.25rem+var(--bottom-bar-inset))] sm:px-6 sm:pb-5">
+          <CustomModelSettingsContent active={open} />
+        </div>
+      </section>
+    </div>}</StudioPresence>,
+    document.body,
+  )
 }

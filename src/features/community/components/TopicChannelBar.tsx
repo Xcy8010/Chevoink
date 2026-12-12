@@ -1,8 +1,12 @@
-import { cn } from '@/lib/utils'
+import { SlidersHorizontal } from 'lucide-react'
+
+import ChoiceMenu from '@/components/ui/ChoiceMenu'
+import { useDeviceType } from '@/hooks/useDeviceType'
 
 export type CommunityTopic = {
   id: string
   name: string
+  postCount?: number
 }
 
 type TopicChannelBarProps = {
@@ -17,27 +21,22 @@ export default function TopicChannelBar({
   activeTopicId,
   onChange,
 }: TopicChannelBarProps) {
+  const mobile = useDeviceType() === 'mobile'
+  const options = topics.map(topic => ({ value: topic.id, label: topic.id === 'all' ? '全部话题' : topic.name }))
+  const current = options.find(option => option.value === activeTopicId)
   return (
-    <nav className="rail-scroll flex h-11 items-center gap-1.5 px-3 [scroll-snap-type:none] md:px-1" aria-label="话题频道">
-      {topics.map((topic) => {
-        const isActive = topic.id === activeTopicId
-        return (
-          <button
-            key={topic.id}
-            type="button"
-            aria-pressed={isActive}
-            onClick={() => onChange(topic.id)}
-            className={cn(
-              'press-feedback flex h-8 shrink-0 items-center rounded-full px-2.5 text-xs transition-colors md:text-sm',
-              isActive
-                ? 'bg-[var(--color-brand-soft)] font-medium text-[var(--color-brand)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]',
-            )}
-          >
-            {topic.name}
-          </button>
-        )
-      })}
-    </nav>
+    <ChoiceMenu
+      className="community-topic-choice"
+      label="筛选话题"
+      value={activeTopicId}
+      options={options}
+      onChange={onChange}
+      trigger={mobile ? (
+        <>
+          {activeTopicId !== 'all' && current && <span className="max-w-16 truncate">{current.label}</span>}
+          <SlidersHorizontal size={18} aria-hidden />
+        </>
+      ) : undefined}
+    />
   )
 }
