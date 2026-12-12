@@ -11,7 +11,7 @@ vi.mock('../../api/lib/agent/runtime-state.js', () => ({
   readExecutionFrame: vi.fn(async (_tx: unknown, _root: string, revision: number) => ({ revision, snapshotHash: 'frame',
     state: revision === 1 ? { phase: 'awaiting_operation', pendingOperationId: 'provider', messages: [] }
       : { phase: 'idle', turn: 1, messages: [{ role: 'assistant', content: '结果正文。', reasoning: returned, privateContext: 'hidden context', providerResponse: { apiKey: 'hidden key' } }] } })),
-  readExecutionStateInTransaction: vi.fn(async () => ({})),
+  readExecutionStateInTransaction: vi.fn(async () => ({ root: { id: 'root' } })),
 }))
 vi.mock('../../api/lib/agent/runtime-review-deferral.js', () => ({ projectReviewWriteDeferral: vi.fn(async () => null) }))
 vi.mock('../../api/lib/agent/saved-chapter-work.js', async importOriginal => ({
@@ -31,7 +31,7 @@ it.each([false, true])('projects and saves manuscript delivery with explicit ful
   vi.mocked(readExecutionFrame)
     .mockResolvedValueOnce({ revision: 2, snapshotHash: 'frame', state: { phase: 'idle', turn: 1, messages: [...prior, candidate] } } as Awaited<ReturnType<typeof readExecutionFrame>>)
     .mockResolvedValueOnce({ revision: 1, snapshotHash: 'prev', state: { phase: 'awaiting_operation', messages: prior } } as Awaited<ReturnType<typeof readExecutionFrame>>)
-  vi.mocked(readExecutionStateInTransaction).mockResolvedValueOnce({ root: { userId: 'author', novelId: 'novel' } } as Awaited<ReturnType<typeof readExecutionStateInTransaction>>)
+  vi.mocked(readExecutionStateInTransaction).mockResolvedValueOnce({ root: { id: 'root', userId: 'author', novelId: 'novel' } } as Awaited<ReturnType<typeof readExecutionStateInTransaction>>)
   vi.mocked(readCurrentSavedTaskChapters).mockResolvedValueOnce([chapter])
   vi.mocked(readWritingPresentation).mockResolvedValueOnce(fullText ? { mode: 'full_text', sourceRunId: 'run', sourceMessageId: 'author-message' } : null)
   const upsert = vi.fn()
@@ -174,7 +174,7 @@ it.each(['plan_save', 'chapter_write', 'chapter_append'])('projects %s batch ide
   vi.mocked(readExecutionFrame)
     .mockResolvedValueOnce({ revision: 2, snapshotHash: 'frame', state: { phase: 'awaiting_operation', turn: 1, pendingOperationId: 'write', messages: [] } } as Awaited<ReturnType<typeof readExecutionFrame>>)
     .mockResolvedValueOnce({ revision: 1, snapshotHash: 'prev', state: { phase: 'idle', turn: 1, messages: [] } } as Awaited<ReturnType<typeof readExecutionFrame>>)
-  vi.mocked(readExecutionStateInTransaction).mockResolvedValueOnce({ configuration: { toolAuthority: [] } } as unknown as Awaited<ReturnType<typeof readExecutionStateInTransaction>>)
+  vi.mocked(readExecutionStateInTransaction).mockResolvedValueOnce({ root: { id: 'root' }, configuration: { toolAuthority: [] } } as unknown as Awaited<ReturnType<typeof readExecutionStateInTransaction>>)
   const upsert = vi.fn()
   const tx = { agentOperation: { findFirst: async () => operation }, agentMessage: { findUnique: async () => null, upsert } } as unknown as RuntimeTx
   const source: AgentExecutionOutbox = { id: 'write-source', taskRootId: 'root', runId: 'run', operationId: null, sequence: 1n,

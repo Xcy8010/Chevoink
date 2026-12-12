@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { collectDurableToolEvidence } from '../../api/lib/agent/runtime-evidence.js'
 import { formatDurableToolObservation, runtimeJson, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
-import * as state from '../../api/lib/agent/runtime-state.js'
 import * as requests from '../../api/lib/agent/original-request.js'
 import * as scope from '../../api/lib/agent/writing-scope.js'
 
@@ -23,20 +22,30 @@ describe('terminal review progress in authenticated durable observations', () =>
       return { sequence: BigInt(index + 1), eventKey: `effect:${id}`, payload: runtimeJson({ operationId: id, resultHash: result.hash }).value,
         operation: { id, action, inputSnapshot: input.value, inputHash: input.hash, effectReceipt: receipt }, observation }
     })
-    const tx = { agentOperation: { findFirst: vi.fn().mockResolvedValue(null) }, agentExecutionOutbox: { findMany: vi.fn().mockResolvedValue(rows) },
+    let previous = '0'.repeat(64)
+    const frames = rows.flatMap((row, index) => {
+      const messages = [{ role: 'assistant', content: null, toolCalls: [{ id: `call-${index}`, name: row.operation.action, arguments: '{}' }] }]
+      const observation = { role: 'tool', toolCallId: `call-${index}`, content: row.observation }
+      const wrong = { ...observation, content: 'Different output' }
+      const appended = scenario === 'followup' ? [observation, { role: 'assistant', content: '本轮已结束' }]
+        : scenario === 'misplaced' ? [wrong, observation] : [scenario === 'unobserved' ? wrong : observation]
+      return [1, 2].map(step => {
+        const revision = index * 2 + step
+        const snapshot = runtimeJson({ version: 1, turn: index, nextOperationSequence: index + 1, checkpointIndex: 0,
+          successfulToolSignatures: [], phase: step === 1 ? 'awaiting_operation' : 'idle',
+          pendingOperationId: step === 1 ? row.operation.id : null, messages: step === 1 ? messages : [...messages, ...appended] })
+        const stamp = `${scenario}/${revision}`
+        const event = { revision, snapshotHash: snapshot.hash, previousHash: previous }
+        const header = { revision, stamp, hash: snapshot.hash, previous, predecessor: previous, event }
+        previous = snapshot.hash
+        return { header, body: { revision, stamp, body: JSON.stringify(snapshot.value) } }
+      })
+    })
+    const tx = { $queryRaw: vi.fn().mockResolvedValueOnce(frames.map(f => f.header)).mockResolvedValueOnce(frames.map(f => f.body)),
+      agentOperation: { findFirst: vi.fn().mockResolvedValue(null) }, agentExecutionOutbox: { findMany: vi.fn().mockResolvedValue(rows) },
       agentTaskRoot: { findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'root', userId: 'owner', novelId: 'novel' }) } } as unknown as RuntimeTx
     vi.spyOn(requests, 'readOriginalTaskRequest').mockResolvedValue({ taskId: 'root', spec, prompt: '修改本章', sourceRunId: 'run', parentRunId: scenario === 'child' ? 'parent' : null })
     vi.spyOn(scope, 'effectiveWritingTaskSpec').mockResolvedValue(spec)
-    vi.spyOn(state, 'readExecutionFrame').mockImplementation(async (_tx, _root, revision) => {
-      const index = Math.floor((revision - 1) / 2), row = rows[index]
-      const previous = [{ role: 'assistant' as const, content: null, toolCalls: [{ id: `call-${index}`, name: row.operation.action, arguments: '{}' }] }]
-      const observation = { role: 'tool' as const, toolCallId: `call-${index}`, content: row.observation }
-      const wrong = { ...observation, content: 'Different output' }
-      const appended = scenario === 'followup' ? [observation, { role: 'assistant' as const, content: '本轮已结束' }]
-        : scenario === 'misplaced' ? [wrong, observation] : [scenario === 'unobserved' ? wrong : observation]
-      return { state: revision % 2 ? { pendingOperationId: row.operation.id, messages: previous }
-        : { phase: 'idle', messages: [...previous, ...appended] } } as Awaited<ReturnType<typeof state.readExecutionFrame>>
-    })
     const result = collectDurableToolEvidence(tx, 'root', rows.length * 2)
     if (['foreign', 'wrong-action', 'unobserved', 'misplaced'].includes(scenario)) await expect(result).rejects.toMatchObject({ code: 'RUNTIME_RECEIPT_INVALID' })
     else {

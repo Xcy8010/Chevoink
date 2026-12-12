@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { AgentExecutionOutbox } from '@prisma/client'
+// Load the real review dependency graph during suite setup, before timing each projection.
+import '../../api/lib/agent/runtime-missing-review.js'
 import { runtimeJson, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import { persistProjectedMessages, projectExecutionFrame } from '../../api/lib/agent/runtime-frame-events.js'
 
@@ -7,9 +9,15 @@ vi.mock('../../api/lib/agent/runtime-state.js', () => ({
   readExecutionFrame: vi.fn(async (_tx: unknown, _root: string, revision: number) => ({ revision, snapshotHash: 'current-frame',
     state: revision === 1 ? { phase: 'awaiting_operation', pendingOperationId: 'operation', messages: [] }
       : { phase: 'idle', turn: 1, messages: [{ role: 'tool', toolCallId: 'call', content: 'Original report data.' }] } })),
-  readExecutionStateInTransaction: vi.fn(async () => ({})),
+  readExecutionStateInTransaction: vi.fn(async () => ({ root: { id: 'root' } })),
 }))
 vi.mock('../../api/lib/agent/runtime-review-deferral.js', () => ({ projectReviewWriteDeferral: vi.fn(async () => null) }))
+
+it('rejects a replay if its verified frame belongs to a different task than the batch head', async () => {
+  const source = { taskRootId: 'other', type: 'execution.state.saved', eventKey: 'state:other:2',
+    payload: { revision: 2, snapshotHash: 'current-frame', previousHash: null } } as AgentExecutionOutbox
+  await expect(projectExecutionFrame({} as RuntimeTx, source)).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
+})
 
 it.each(['continuity_validate', 'chapter_bridge_commit', 'quality_analyze'] as const)(
   '%s projects execution results without turning report data into a third tool status', async action => {
