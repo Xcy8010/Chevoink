@@ -91,6 +91,15 @@ it('advertises two to three options and a cover asset ID while retaining exact f
   expect(formatAuthorQuestionAnswer([cover, { label: '候选一（冷色调）' }], '候选一（冷色调）')).toBe('作者的回答：候选一（冷色调）')
 })
 
+it('separates suggested details from the selected answer without rewriting free text', () => {
+  const options = [{ label: '按细纲写正文' }, { label: '先调细纲再写', detail: '比如增加一场争执' }]
+  const result = formatAuthorQuestionAnswer(options, '先调细纲再写（比如增加一场争执）')
+  expect(result).toContain('作者的回答：先调细纲再写\n所选项的助手说明：比如增加一场争执')
+  expect(result).toContain('作者选择的第2项')
+  expect(result).not.toContain('按细纲写正文')
+  expect(formatAuthorQuestionAnswer(options, '调完直接写正文')).toBe('作者的回答：调完直接写正文')
+})
+
 it('presents a single-question tool to clients without the batch protocol', ({ onTestFinished }) => {
   const previous = env.appEnv
   env.appEnv = 'production'

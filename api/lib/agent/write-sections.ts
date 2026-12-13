@@ -22,7 +22,7 @@ const BATCH_GUIDANCE = '同一次长写入的首段与所有追加沿用同一wr
 export const TODO_UPDATE_GUIDANCE = '待办单独调用，只传简短工作标签与必要字段，正文进写入工具。首次建表至少两项真实工作，省略id；更新只传有变化的项及回执原id，其余原项会保留。'
 export const LEGACY_PLAN_CONTENT_DESCRIPTION = 'Markdown正文。长计划分完整小节写入，每次建议不超过2000字符且只调用一次plan_save；首次保存首节，后续mode=append追加，不能缩短原目标或把首节说成全文完成。禁止占位文本'
 export const LEGACY_PLAN_MODE_DESCRIPTION = '默认replace替换全文；长计划用append逐节追加，每次等待回执再写下一节'
-export const PLAN_SAVE_GUIDANCE = '创作计划优先一次保存完整稿。长计划按可用输出空间留足参数和收尾余量，同一目标能放下的相邻完整小节合并一次 plan_save，不逐条追加，不与待办同轮。截断后按回执缩小到一个未保存的完整小节，确认成功再续写。新建只传标题、正文和实际所需的类型及关联字段，不传计划ID或版本。已有目标只用回执的原planId和版本，分段追加用mode=append。新建计划区分大纲与细纲；细纲关联已查看的父大纲和实际目标章节（chapterId或future全书章号）。有本任务的读取或保存回执时直接复用。修订带原planId，非空计划的整份替换一次原子交付，续写已有计划只读需要的尾段。'
+export const PLAN_SAVE_GUIDANCE = '创作计划优先一次保存完整稿。长计划按可用输出空间留足参数和收尾余量，同一目标能放下的相邻完整小节合并一次 plan_save，不逐条追加，不与待办同轮。截断后按回执缩小到一个未保存的完整小节，确认成功再续写。新建只传标题、正文和实际所需的类型及关联字段，省略 planId、expectedContentHash 和 expectedPlanHash，不填空串或猜测版本。已有目标只用回执的原planId和版本，分段追加用mode=append。新建计划区分大纲与细纲；细纲关联已查看的父大纲和实际目标章节（chapterId或future全书章号）。有本任务的读取或保存回执时直接复用。修订带原planId，非空计划的整份替换一次原子交付，续写已有计划只读需要的尾段。'
 export const WRITE_SECTION_GUIDANCE = '正文章节需分段时，每轮只生成一次完整写入。新建并确认空章时chapter_write写首组自然段，其余用chapter_append追加到同一章。已有稿件按任务读取需要的范围，局部修改用chapter_edit_range。对非空计划或章节的整体替换必须一次完整、原子写入。' + PLAN_SAVE_GUIDANCE + BATCH_GUIDANCE
 
 export function planWriteRecoveryMaxChars(receivedChars: number, repeated: boolean) {

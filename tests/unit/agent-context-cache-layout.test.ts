@@ -199,6 +199,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(buildStoryCompilerDigest).not.toHaveBeenCalled()
     expect(getLearnedStyleDigest).not.toHaveBeenCalled()
     expect(JSON.stringify(result.messages)).not.toContain('技能操作：')
+    expect(JSON.stringify(result.messages)).toContain('不在总结后询问是否开始下一项工作')
     const workspace = result.messages.find(message => String(message.content).startsWith('[当前作品上下文快照]'))
     expect(String(workspace?.content)).not.toContain('【封面候选】')
     expect(String(result.messages.at(-1)?.content)).toBe('你好')

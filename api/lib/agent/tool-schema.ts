@@ -87,7 +87,7 @@ function singleQuestionPresentation(tool: Pick<AgentTool, 'name' | 'description'
   const single = { ...legacy, properties: { ...properties, options: { ...properties.options, maxItems,
     description: '提供 ' + optionRange + ' 个文字选项，首项为推荐。界面另提供自定义回答。' } } }
   return toolPresentation({ ...tool,
-    description: '仅在确实需要作者决定时提问。一次发一道题，使用 question 和 options，提供 ' + optionRange + ' 个文字选项。收到回答后继续处理原任务。',
+    description: '仅在确实需要作者决定时提问。一次发一道题，使用 question 和 options，提供 ' + optionRange + ' 个文字选项。选项只说明当前决定，不捆绑后续工作。按回答处理原任务，交付后不再提问推荐下一步。',
   }, single, scope, maxItems)
 }
 

@@ -623,7 +623,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
         } else waitingAfterFailureByRun.delete(runId)
         // Only the most recent visible action can carry the wait for the next
         // step. Keep failures and individual tool receipts in their real state.
-        if (!group.closed && !group.completed && !group.unfinished
+        if (part.toolName !== 'ask_user' && !group.closed && !group.completed && !group.unfinished
           && !runningByRun.has(runId) && part.status === 'success') continuingByRun.set(runId, group)
         else continuingByRun.delete(runId)
       } else if (part.type === 'context-compaction' || (part.type === 'text' && !hidden?.has(textIndex))) {

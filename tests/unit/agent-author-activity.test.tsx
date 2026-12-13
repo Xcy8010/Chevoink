@@ -82,6 +82,20 @@ it.each(['live-reply-location', 'dm-continued-work'])('paints the first text del
   expect(view.container.querySelector('p:has(.agent-reply-ink)')?.textContent).toBe('船停在')
 })
 
+it.each(['q', 'dm-' + 'a'.repeat(48), 'named'])('settles an answered question during the next model turn (%s)', id => {
+  const prefix = id === 'named' ? [activity] : []
+  const pending = call('ask', 'ask_user', { status: 'running' })
+  const view = render(<Transcript active="r" messages={[message(id, [...prefix, pending])]} />)
+  expect(view.container.textContent).toContain('等待你回答')
+  const answered = call('ask', 'ask_user', { display: { kind: 'question', question: '保留哪条线？', options: [], answer: '保留主线' } })
+  const messages = [message(id, [...prefix, answered]), message('next', [reasoning])]
+  view.rerender(<Transcript active="r" messages={messages} />)
+  expect(view.container.textContent).toContain('已收到作者回答')
+  expect(view.container.querySelector('[data-activity-continuing]')).toBeNull()
+  view.rerender(<Transcript messages={messages} />)
+  expect(view.container.textContent).toContain('已收到作者回答')
+})
+
 it('keeps a read row moving during the next private turn while its details confirm the reads', () => {
   const read = message('read', [
     call('plan', 'plan_read'),

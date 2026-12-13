@@ -81,7 +81,11 @@ export async function checkQuestionCoverOptions(db: Pick<Prisma.TransactionClien
 
 export function formatAuthorQuestionAnswer(options: readonly AgentQuestionOption[], answer: string): string {
   const matches = options.filter(option => formatAgentQuestionOption(option) === answer)
-  const coverAssetId = matches.length === 1 ? matches[0].coverAssetId : undefined
+  const selected = matches.length === 1 ? matches[0] : undefined
+  const coverAssetId = selected?.coverAssetId
+  if (selected?.detail && !coverAssetId) {
+    return `作者的回答：${selected.label}\n所选项的助手说明：${selected.detail}\n只执行作者选择的第${options.indexOf(selected) + 1}项，其他选项未选中。说明中的示例仅供参考。以原始请求的交付物为准：若选的是调整已保存的细纲，用 plan_save 携原 planId 修订细纲，保存后直接总结并结束。只有作者明确要求写正文时才进入正文创作。`
+  }
   return `作者的回答：${answer}${coverAssetId ? `\n作者选择的封面候选 coverAssetId：${coverAssetId}` : ''}`
 }
 
@@ -145,7 +149,7 @@ export const askUserTool = defineTool({
   name: 'ask_user',
   title: '向作者提问',
   description:
-    '仅当现有请求与上下文仍有影响执行的具体冲突、确实缺少目标，或作者明确要求亲自决定时，用本工具提问并等待回答。已绑定章节的明确修改、整章重写或保存请求直接执行；普通创作细节和作者已交给你决定的低影响选择，按已知意图自行处理。先核对本轮章节绑定、同聊天真实作者已明确的目标与已有回答。每题提供 2–3 个候选选项，作者也可以自行输入答案。单题传 question 和 options，多题用 questions 一次提交最多三题；需要作者确认方向或章节目标时，把决定该目标的问题放在首题。封面选项填写当前作品候选的 coverAssetId，选项文字可说明画面，允许作者选择暂不应用；根据确认用 cover_apply 应用已有 ID。拿到回答后修订既有产物（如 plan_save 带 planId）。禁止把问题和选项写在回复正文里让作者"回复数字选择"——那样任务已经结束，作者的回答无法接上。',
+    '仅当现有请求与上下文仍有影响执行的具体冲突、确实缺少目标，或作者明确要求亲自决定时，用本工具提问并等待回答。已绑定章节的明确修改、整章重写或保存请求直接执行；普通创作细节和作者已交给你决定的低影响选择，按已知意图自行处理。先核对本轮章节绑定、同聊天真实作者已明确的目标与已有回答。每题提供 2–3 个候选选项，作者也可以自行输入答案。单题传 question 和 options，多题用 questions 一次提交最多三题；需要作者确认方向或章节目标时，把决定该目标的问题放在首题。封面选项填写当前作品候选的 coverAssetId，选项文字可说明画面，允许作者选择暂不应用；根据确认用 cover_apply 应用已有 ID。只问当前任务必需的决定，选项不要捆绑后续工作。按回答修订既有产物时沿用原 ID。交付后不再用提问推荐下一步。禁止把问题和选项写在回复正文里让作者"回复数字选择"——那样任务已经结束，作者的回答无法接上。',
   parameters: askUserParameters,
   coerceArgs: coerceAskUserArgs,
   permission: { plan: 'allow', build: 'allow', review: 'allow' },

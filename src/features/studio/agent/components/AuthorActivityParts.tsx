@@ -364,7 +364,8 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const waitingForApproval = runActive && awaitingApprovalCallId !== undefined
     && calls.some(call => !call.preparing && call.status === 'running' && call.callId === awaitingApprovalCallId)
   const settledBatch = !running && part?.display?.kind === 'reviewBatch'
-  const namedInProgress = Boolean(group.title && runActive && !settledBatch && (running || active && !group.closed && !group.completed))
+  const settledQuestion = part?.status === 'success' && part.display?.kind === 'question'
+  const namedInProgress = Boolean(group.title && runActive && !settledQuestion && !settledBatch && (running || active && !group.closed && !group.completed))
   const waiting = Boolean(importWaiting || waitingForAnswer || waitingForApproval)
   const stageCalls = calls.slice(group.stageStart)
   const readChapterIds = grouped && stageCalls.every(call => call.toolName === 'chapter_read' && activityChapterId(call))
@@ -376,7 +377,9 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const continuingStatus = continuing && (group.serial || !(part?.status === 'success' && written))
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
-  if (currentBatch) {
+  if (settledQuestion) {
+    label = activitySummary(part, runActive, chapters)
+  } else if (currentBatch) {
     label = reviewBatchHeadline(currentBatch, paused)
   } else if (runActive && continuingStatus && !running && !namedInProgress && !waiting && part) {
     label = group.serial ? agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
