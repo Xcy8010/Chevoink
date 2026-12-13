@@ -1,3 +1,4 @@
+import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
 import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
@@ -16,6 +17,7 @@ import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { argumentRepairTools, nativeRepairTools, pendingDraftRepair, withArgumentRepair } from './tool-turn-history.js'
+import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
@@ -494,7 +496,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       if (tool.kind !== 'idle') return tool
       if (deviceIntent?.kind === 'tool') return runtimeError('RUNTIME_STATE_CONFLICT', '原工具已不处于可执行位置。')
     }
-    const stalledWrite = await advanceDurableToolStagnation(lease)
+    const stalledWrite = await advanceDurableToolStagnation(lease, signal)
     if (stalledWrite) return stalledWrite
     const context = await advanceDurableContext(lease, 'guidance')
     if (context) return { kind: 'context' as const, frame: context }
@@ -562,7 +564,9 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const effectiveTools = prepared ? null : await withRunLease(lease, async tx => {
     const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
     const catalog = toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol
-    return { ...allowed, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : undefined }
+    const indexes = !replyingToInput && allowed.toolAuthority.some(grant => grant.name === 'execution_context_read'
+      && grant.permission === 'allow' && !grant.alwaysConfirm) ? await readLegacyIndexes(tx, lease.taskRootId, frame.state.messages) : undefined
+    return { ...allowed, indexes, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : undefined }
   })
   const personalization = !lease.parent && effectiveTools?.personalizationEnabled ? await loadPersonalizationContext(lease.userId, originalSpec.goals.join('\n'), lease.runId) : undefined
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
@@ -589,8 +593,15 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const recoveryLimit = !env.aiTextOutputLimitExplicit && configuration.model.draftRecoveryLimit && runtime.maxOutputTokens
     ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
   const growDraft = repairingArguments && pendingDraftRepair(frame.state.messages)?.truncated === true
-  const history = (messages: ChatMessage[]) => replyingToInput ? messages
-    : withArgumentRepair(withDraftDeliveryGuidance(projectModelCollaborationFacts(projectDurableModelHistory(messages, archiveEnabled)), draft, maxOutputTokens), repairingArguments && argumentRepairTools(messages).length > 0)
+  const planProgress = !prepared && !replyingToInput && !repairingArguments && !finishingMemory && !lease.parent
+    && localDetailPlan(originalSpec, runtime.provider, runtime.modelName)
+    ? localPlanProgress(frame.state.messages, tools) : undefined
+  const history = (messages: ChatMessage[]) => {
+    if (replyingToInput) return messages
+    const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled)
+    const guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected), draft, maxOutputTokens)
+    return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && argumentRepairTools(messages).length > 0)
+  }
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
     textOnlyModel)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)

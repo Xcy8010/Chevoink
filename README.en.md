@@ -7,8 +7,8 @@
 <h3 align="center">A spark of inspiration. A world in words.</h3>
 
 <p align="center">
-  Your AI creative partner, connecting ideas, stories, and readers.<br>
-  Research, plan, write, and revise with Chevoink Agent — a home for creating novels and discovering, reading, and sharing stories.<br>
+  Chevoink is a platform for writing and reading long-form fiction.<br>
+  Keep outlines, character relationships and chapters together. Work with an AI partner to shape the plot, revise a draft and share your story with readers.<br>
   <sub>Web · Windows · Android</sub>
 </p>
 
@@ -25,7 +25,8 @@
   <a href="#product-preview">Preview</a> ·
   <a href="#feature-overview">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="https://github.com/Xcy8010/Chevoink/releases/latest">Download</a> ·
+  <a href="#download-and-install">Download</a> ·
+  <a href="./docs/ENGINEERING.en.md">Engineering</a> ·
   <a href="#community">Community</a>
 </p>
 
@@ -39,11 +40,11 @@
 
 <table>
   <tr>
-    <td align="center"><a href="docs/assets/previews/desktop-discover.png"><img src="docs/assets/previews/desktop-discover.png" alt="Genre filters, book covers and recommended reads" width="420"></a><br>Discover and book recommendations</td>
+    <td align="center"><a href="docs/assets/previews/desktop-discover.png"><img src="docs/assets/previews/desktop-discover.png" alt="A wall of book covers with search for stories, authors and discussions" width="420"></a><br>Discover and browse book covers</td>
     <td align="center"><a href="docs/assets/previews/desktop-studio.png"><img src="docs/assets/previews/desktop-studio.png" alt="Agent conversation beside the chapter outline and project tree" width="420"></a><br>Writing chat and chapter outline</td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/previews/desktop-relationships.png"><img src="docs/assets/previews/desktop-relationships.png" alt="A selected character with connected nodes highlighted and relationships listed in the side panel" width="420"></a><br>Character relationships</td>
+    <td align="center"><a href="docs/assets/previews/desktop-relationships.png"><img src="docs/assets/previews/desktop-relationships.png" alt="A selected character with connected nodes highlighted and relationships listed in a floating card" width="420"></a><br>Character relationships</td>
     <td align="center"><a href="docs/assets/previews/desktop-galaxy.png"><img src="docs/assets/previews/desktop-galaxy.png" alt="Characters, items and other story entities connected across the galaxy view" width="420"></a><br>3D galaxy view</td>
   </tr>
 </table>
@@ -52,27 +53,30 @@
 
 <table>
   <tr>
-    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="Agent chat, chapter editor and conversations grouped by work, from left to right" width="420"></a><br>Writing workspace, editor and chats</td>
-    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="New arrivals, a book detail page and a selected passage in the reader" width="420"></a><br>Discovering and reading a book</td>
-  </tr>
-  <tr>
-    <td align="center"><a href="docs/assets/previews/mobile-community.jpg"><img src="docs/assets/previews/mobile-community.jpg" alt="Community feed, message inbox and a reader’s profile with their bookshelf" width="420"></a><br>Community, messages and bookshelf</td>
-    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="A character card, the story graph and skills enabled for the work" width="420"></a><br>Story memory, relationships and skills</td>
+    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="Agent chat, chapter editor and conversations grouped by work, from left to right" width="300"></a><br>Writing workspace, editor and chats</td>
+    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="A character card, the story graph and skills enabled for the work" width="300"></a><br>Story memory, relationships and skills</td>
+    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="New arrivals, a book detail page and a selected passage in the reader" width="300"></a><br>Discovering and reading a book</td>
   </tr>
 </table>
 
 ## Chevoink Agent 4.0
 
-Chevoink Agent is an AI writing partner built around your work. It helps authors research, develop story settings, plan plots, draft chapters and revise manuscripts.
+Open a project in Studio and tell the Agent what to read and what it can change. For example, try this before drafting a new chapter.
 
-- **Creative workspace** supports Work, IDE and mobile layouts. Send a message on your phone and follow the same conversation and writing task on your computer. Under Settings → Devices, you can check each device’s network location and last activity, and use your password to sign out a particular device.
-- **Project knowledge and skills**: write with story settings, knowledge collections and creative skills, including personal skills.
-- **Review and revision**: use continuity and writing-quality checks to locate issues, revise passages and save versions.
-- **Story memory** tracks characters, items and plot threads as you continue a novel. Open a card to see what changed, or explore its connections in the relationship graph.
-- **Web research** lets the Agent search and open sources. With a text-only model, explicitly ask to search the web. If the task already has permission, the platform returns sourced material to the same model for its answer.
-- **Writing progress** shows what the Agent is checking or writing. Expand an activity to see the individual tool results.
+> Read the novel outline and the end of the previous chapter. Save a scene outline for the next chapter under the existing outline. Give the protagonist a choice to make and leave one question open. Leave the manuscript untouched for now.
 
-Use built-in models, custom OpenAI-compatible services, or a local connector for LM Studio and Ollama. The computer hosting a local model must stay online. See [local model setup](docs/LOCAL-MODELS.en.md).
+- **Plan** with character notes, relationships and earlier chapters in view. Ask for a web search with sources when a detail needs checking.
+- **Revise** a chapter or passage. Check continuity, character decisions and phrasing before choosing what to rewrite.
+- **Check the result** by expanding a progress entry to inspect the tool output. The final reply points you to the saved outline or draft.
+
+### Continuing work and choosing models
+
+Choose a model and reasoning level for each kind of work, for one project or across projects. Use a built-in model, a custom OpenAI-compatible endpoint, or LM Studio or Ollama through the [local connector](./docs/LOCAL-MODELS.en.md). Keep the computer running the local model online.
+
+Open the same conversation on your phone or computer to follow progress. After a pause, select **Continue** in the original task to pick up where you left off.
+
+<details>
+<summary>Explore the Agent workflow and system architecture</summary>
 
 ### Runtime flow
 
@@ -94,7 +98,7 @@ flowchart TD
   J --> H
 ```
 
-Drafts and revisions are saved through actual write operations; reviews follow the task's requirements. Chat, research and planning do not have to enter chapter writing or review. The final reply explains **what was created or changed, where it was saved, and what remains unfinished**. Execution progress is visible in the task window.
+You can discuss a plot point, research a detail or plan a chapter without drafting prose. Drafting and review depend on the task.
 
 ### System architecture
 
@@ -109,7 +113,7 @@ flowchart LR
     NGINX[nginx<br/>HTTPS·enforced CSP·static cache]
   end
   subgraph Service[Chevoink services]
-    API[Express API<br/>auth·works·community·Credits]
+    API[Express API<br/>auth·works·community·usage]
     LOOP[Agent 4.0 Runtime<br/>research·planning·writing·revision]
     SKILL[Skill OS 4.0<br/>creative skills·on-demand loading]
     STORY[Story Compiler<br/>Memory·Quality Gate·Craft Retrieval]
@@ -145,79 +149,45 @@ flowchart LR
   SSE --> WIN
 ```
 
-### Continuing work and choosing models
+</details>
 
-Tasks retain project context and creative material. Use Continue to return to a paused task, and view progress and history in the task window.
+## Feature Overview
 
-Studio settings let you assign built-in or custom models and reasoning efforts to different kinds of work, globally or per novel. You can also request a model or writing-mode change in chat. Model usage and tool charges are available on the account usage page.
-
-When you switch tasks, cached conversations appear immediately. If a chapter, model setting or side panel takes longer to load, only that area shows a placeholder. Reopening Memory shows the last known progress and card counts while updated values arrive.
-
-## Quick Navigation
-
-| What you want | Where to go |
+| Area | What you can do |
 | --- | --- |
-| Try the product now | [Live site](https://chevoink.chevolink.com) (web, no install needed) |
-| Install the Android app | [Download & install guide](#download-and-install) · [Releases page](https://github.com/Xcy8010/chevoink/releases) |
-| Install the Windows client | [Choose a Windows installer](#download-and-install) · [Windows client guide](desktop/windows/README.md) |
-| Learn how to use it | [User guide](#user-guide) |
-| Explore features | [Feature overview](#feature-overview) |
-| Understand Agent 4.0 | [Runtime flow](#runtime-flow) · [System architecture](#system-architecture) |
-| Run it locally | [Quick start](#quick-start) |
-| Understand the architecture | [Tech stack](#tech-stack) · [Directory structure](#directory-structure) |
-| Deep engineering details | [Engineering Documentation](./docs/ENGINEERING.en.md) ([中文](./docs/ENGINEERING.md)) · [Development Standards](./docs/DEVELOPMENT-STANDARDS.en.md) ([中文](./docs/DEVELOPMENT-STANDARDS.md)) · [Agent evaluation guide (Chinese)](./tests/agent-evals/README.md) |
-| Deploy to production | [Deployment & releases](#deployment--releases) · [Environment variables](#environment-variables) |
-| Chat with us | [QQ group 158443235](#community) |
+| Writing | Manage chapters, project skills and tasks in Work, IDE or mobile layouts. Compare revisions. |
+| Reading | Browse by genre, adjust fonts and page turns, listen with text-to-speech and sync your library and progress across devices. |
+| Community | Comment on stories, join discussions, follow authors and send private messages. |
+| Account | Sign in with an email address or phone number. Review active devices and sign out a specific device. |
 
 ## Download and install
 
-The [latest GitHub release](https://github.com/Xcy8010/Chevoink/releases/latest) includes the Windows installers, Android APK, release notes and SHA-256 checksums.
+[Open the web app](https://chevoink.chevolink.com) to start without installing anything. For desktop and mobile downloads, check the release notes and SHA-256 checksums on [GitHub Releases](https://github.com/Xcy8010/Chevoink/releases/latest).
 
 | Device | Download | Installation and updates |
 | --- | --- | --- |
-| Windows x64 with WebView2 installed or internet access to obtain it | Windows 1.0.8 standard installer, ending in `_x64-setup.exe` | Run the installer. Install subsequent desktop client updates manually. |
-| Windows x64 needing an offline WebView2 installation | Windows 1.0.8 installer with `webview2-offline` in its name | The installer includes the runtime. Both packages provide the same Studio features. |
-| Android | Signed Android 1.0.18 APK, also available as a [direct download](https://chevoink.chevolink.com/download/chevoink.apk) | Install the APK. The app checks for updates and prompts you to download and confirm installation. |
+| Windows x64 with WebView2 or internet access | Standard installer ending in `_x64-setup.exe` | Run the installer. Install future client updates manually. |
+| Windows x64 requiring offline WebView2 setup | Installer with `webview2-offline` in the name | Includes WebView2 and the same Studio features as the standard package. |
+| Android | Signed APK, also available [from the website](https://chevoink.chevolink.com/download/chevoink.apk) | Check for updates in the app and confirm installation when prompted. |
 
 The current Windows installers are distributed unsigned for manual installation. External links and the account center open in the system's default browser. Studio on the web and inside the clients follows the web release selected for the account.
 
 ## User Guide
 
-### Readers
-
-1. **Create an account or sign in**. New users register with an email verification code and accept the current Terms of Service and Privacy Policy. After registration, you can verify your phone, set a password, and complete your profile. Each step can be skipped. Existing users can sign in with an email address or phone number using a password or a code sent to that address or number. Older phone accounts with no saved email address must add one after signing in.
-2. **Find books**: browse by genre on Discover, explore personalized recommendations, or search for books, authors and community discussions.
-3. **Read**: page-flip navigation inside the reader; tap the center to summon the menu for font size, typeface, paper theme and flip mode; reading progress and bookshelf sync to the cloud, so you can continue on another device;
-4. **Listen**: enable TTS narration in the reader, with selectable voices and speeds; flip mode shows a bottom playback capsule;
-5. **Interact**: comment, like and bookmark on the book detail page; post, join topics, follow authors and chat in the community.
-
 ### Authors
 
-1. Verify your phone to enter **Studio**, then create a novel or describe your writing idea to the Agent.
-2. Write in the chapter editor or ask **Chevoink Agent 4.0** to help with research, settings, outlines, chapter drafts and revisions.
-3. Browse built-in skills and manage personal skills in **Work Skills**.
-4. Attach up to 6 images and 3 files per message. The Agent can read Chinese TXT, Markdown, PDF and DOCX in sections, and inspect scanned PDF pages and embedded DOCX images when needed. Legacy DOC requires the document converter, or you can save it as DOCX. ZIP files are used for project import.
-5. Generate a cover with AI or upload your own PNG, JPEG or WebP image, up to 10 MiB per cover.
-6. **Export your work** from the toolbar or More menu, choosing plans, contents, chapters and work information.
-7. Search, pin or archive tasks and manage work versions and creative records in the **Agent Operations Center**.
-8. Publish chapters or schedule updates through chapter management.
+1. Verify your phone number and open **Studio**. Create a project or import a project ZIP. Choose writing skills for the project.
+2. Draft in the chapter editor or send reference material to the Agent. Each message accepts up to six images and three files. Use TXT, Markdown, PDF or DOCX. Legacy DOC files require a conversion service, or you can save them as DOCX first.
+3. Find, pin or archive tasks in the **Agent Operations Center**. Review chapters and versions in the project. Generate a cover or upload a PNG, JPEG or WebP image up to 10 MiB.
+4. Publish or schedule chapters from chapter management. To back up your work, choose **Export** and select the plans, table of contents, chapters and project details to include.
 
-### Public-beta Credits
+### Readers
 
-- When the public beta is enabled, the default allowance is **450 Credits per day** and the default reset time is **15:00 UTC+8**. The account usage page shows the allowance in effect. Referral rewards live in a separate balance and survive daily resets.
-- Text uses a bundled allowance: **at base multiplier m=1, 1 Credit includes both 10,000 input tokens and 1,000 output tokens**. Charging uses the larger utilization ratio instead of adding input and output charges. Image generation has a base price of 6 Credits per call. During a promotion, the price is fixed when the request is admitted. A web search costs 2 Credits per call.
-- Every user gets a unique referral URL. Only a brand-new account can redeem it on first registration: the inviter receives 300 Credits and the invitee receives 120 Credits; each invitee can redeem exactly once.
-- Studio warns at 20%, 10%, and 5% remaining. Exhaustion safely stops the task; [`/account/usage`](https://chevoink.chevolink.com/account/usage) shows the plan, balances, and itemized ledger.
-- Models expose supported reasoning efforts only and use their configured default strength. BYOK text has no platform text charge; keys are encrypted and never returned. Other platform tool fees remain separate.
+Register with an email verification code. Browse by genre or search for a title or author. Tap the center of a page to adjust the background, text size or narration speed. Add the book to your library to keep reading on another device.
 
-## Feature Overview
+## Developer resources
 
-- **Reading**: book discovery, rankings and personalized recommendations, cloud-synced bookshelf & reading progress, immersive reader, TTS narration
-- **Studio**: Codex-inspired Work/IDE workspace; Agent 4.0 with Research Dossier, Skill OS, Story Compiler, Chapter Bridge, human-quality gate, licensed craft retrieval, work-private Style DNA, first-three-chapter prototyping, and blind-review pipeline; cross-novel task search/pin/archive; branch/diff/conflict-safe merge; embedded subagents; schedules; permission sandbox; replay; multimodal attachments; web/in-platform research; cross-session memory; relationship graph; AI covers; and scoped ZIP export
-- **Community**: posts & topics, recommendation algorithm, comments/likes/bookmarks, follows & fans, direct messages with online presence
-- **Accounts** with email-code registration, email or phone sign-in, code-based password recovery, HttpOnly cookie sessions and client Bearer tokens, public-beta Credits, and one-time referral rewards
-- **Admin console**: data dashboard, user/novel/content governance, encrypted built-in-model configuration, single-user and bulk Credits reset/pause controls, token ranking with user/novel/task drill-down, web-search and image-generation call counts, mobile-friendly
-- **Android client**: Capacitor shell loading the remote site, in-app update checks and APK distribution
+[Engineering guide](./docs/ENGINEERING.en.md) · [Development standards](./docs/DEVELOPMENT-STANDARDS.en.md) · [Agent evaluations (Chinese)](./tests/agent-evals/README.md) · [Windows client](./desktop/windows/README.md) · [Deployment and releases](#deployment--releases)
 
 ## Tech Stack
 
@@ -278,7 +248,7 @@ Common scripts:
 
 ## Deployment & Releases
 
-- Web and API source live on `main`. A frontend-only release promotes an immutable build through the [web release channels](docs/APP-RELEASES.md) after full CI passes for the same commit. API deployments use the PowerShell entrypoint above and the observed live SHA.
+- Web and API source live on `main`. A frontend-only release promotes an immutable build through the [web release channels](docs/APP-RELEASES.en.md) after full CI passes for the same commit. API deployments use the PowerShell entrypoint above and the observed live SHA.
 - **Android** builds the Capacitor shell from `android/` on the `android-shell` branch of this repository. APKs are distributed through [Releases](https://github.com/Xcy8010/chevoink/releases).
 - **Windows** source lives in `desktop/windows/` on `main`. The `chevoink-windows` branch is historical. See the [Windows client guide](desktop/windows/README.md).
 

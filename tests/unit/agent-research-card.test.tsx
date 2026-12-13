@@ -100,6 +100,13 @@ it('updates one stable card across cross-message Search/Fetch preparation, compl
   expect(cards(view.container)).toHaveLength(2)
 })
 
+it('shows an explicit skipped search once without expanding the research group', () => {
+  const skipped = { status: 'failed' as const, display: undefined, summary: '平台额度不足，无法调用联网搜索' }
+  render(<Transcript messages={[message('notice', [search('a', skipped), search('b', skipped)])]} />)
+  expect(screen.getByRole('status').textContent).toBe('平台额度不足，无法调用联网搜索。')
+  expect(screen.getByRole('button', { name: /查看参考资料/ }).getAttribute('aria-expanded')).toBe('false')
+})
+
 it('renders partial and all-failed research neutrally, keeping non-web terminal failures visible', () => {
   const failure = page('failed', { status: 'failed', summary: 'HTTP 403 provider secret-looking error', display: undefined })
   const view = render(<Transcript messages={[message('one', [search('good'), failure])]} />)

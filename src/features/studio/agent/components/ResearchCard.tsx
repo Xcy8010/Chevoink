@@ -1,3 +1,4 @@
+import { searchCreditNotices } from '../../../../../shared/web-tool-pricing.js'
 import { memo, useId, useState } from 'react'
 import { BookOpenText, ChevronDown, FileText, LoaderCircle, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -44,6 +45,8 @@ export const ResearchCard = memo(function ResearchCard({ group, runActive, anima
   const [expanded, setExpanded] = useState(false)
   const bodyId = useId()
   const view = summarizeResearchGroup(group.calls, runActive)
+  const skippedSearch = group.calls.find(call => call.toolName === 'web_search' && call.status === 'failed'
+    && (call.summary === searchCreditNotices.CREDITS_EXHAUSTED || call.summary === searchCreditNotices.CREDITS_RESERVED))
   return <div data-agent-research-id={group.id} data-agent-research-phase={view.status}
     className={cn('agent-research-card relative overflow-hidden border-b border-[var(--border-subtle)]', view.running && 'agent-tool-running')}>
     <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={() => setExpanded(value => !value)}
@@ -55,6 +58,7 @@ export const ResearchCard = memo(function ResearchCard({ group, runActive, anima
         <span className="mt-0.5 block min-h-5 overflow-hidden text-[11px] leading-5 text-[var(--text-secondary)]" aria-live="polite" aria-atomic="true">
           <span key={`${view.current?.callId}:${view.status}:${view.summary}`} className={cn('block truncate', animate && 'agent-research-update')} title={view.summary}>{view.summary}</span>
         </span>
+        {skippedSearch ? <span role="status" className="block text-xs leading-5 text-[var(--text-secondary)]">{skippedSearch.summary}。</span> : null}
         {!view.running ? <span className="block text-[10px] leading-4 text-[var(--text-tertiary)]">{view.outcome}{view.hasEvidence && view.unavailable ? ` · ${view.unavailable} 项资料未能获取` : ''}</span> : null}
       </span>
       <ChevronDown className={cn('mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)] transition-transform motion-reduce:transition-none', expanded && 'rotate-180')} />

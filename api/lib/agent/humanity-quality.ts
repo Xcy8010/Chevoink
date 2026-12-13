@@ -325,6 +325,12 @@ export async function resolveQualityChapterTarget(
     if (input.compilationId) {
       const compilation = await db.storyCompilation.findFirst({ where: { id: input.compilationId, userId: input.userId, novelId: input.novelId, status: { in: ['active', 'completed'] },
         ...(compilationScope ?? await qualityCompilationScope(db, input.userId, input.novelId, input.runId)) }, select: { chapterId: true } })
+      // A copied chapter ID is not a compiler binding. Only the independent
+      // review branch may suggest omitting it, after checking the real scope.
+      if (!compilation && input.chapterId === input.compilationId) {
+        throw new DataAccessError(409, 'QUALITY_TARGET_AMBIGUOUS',
+          '检查未执行。误把章节编号填入了 compilationId。独立检查既有章节时，保留原 chapterId，删除 compilationId 字段后直接重新调用 quality_analyze。只读要求保持不变。')
+      }
       if (!compilation || compilation.chapterId !== input.chapterId) throw new DataAccessError(409, 'QUALITY_TARGET_AMBIGUOUS',
         `chapterId 与 compilationId 不对应或编译不属于本任务，本次未调用模型。${compilation?.chapterId ? `该同任务编译compilationId=${input.compilationId}实际绑定chapterId=${compilation.chapterId}；先用chapter_read核对该目标与原请求，只在目标一致时提交准确配对，不自动改检查另一章。` : '用chapter_bridge_get读取本任务真实编译；不要借其他任务或猜测目标。'}独立检查既有章只传chapter_read返回的chapterId，无需准备编译。`)
     }

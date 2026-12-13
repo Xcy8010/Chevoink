@@ -67,6 +67,7 @@ import { isLocalModelProvider } from '../../../shared/local-model.js'
 import { readCoverGenerationAuthority } from './cover-generation-authority.js'
 import { isNovelDirectionSetup } from './task-spec.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../shared/contracts/novel-tags.js'
+import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
 import { localCreativeStep } from './local-creative-step.js'
 import { assembleContext, insertSubagentCatalog, partsToPlainText } from './context.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
@@ -101,7 +102,7 @@ import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateW
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
 import { argumentRepairGuidance, argumentRepairTools, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
-import { isTextOnlyModel, mayAutoVerifyWeb, publicWebAnswerGuidance, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, recordedPublicWebStep, textOnlyWebQuestionGuidance, type PublicWebStep } from './public-web-verification.js'
+import { skippedSearchForCredits, isTextOnlyModel, mayAutoVerifyWeb, publicWebAnswerGuidance, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, recordedPublicWebStep, textOnlyWebQuestionGuidance, type PublicWebStep } from './public-web-verification.js'
 import { readPublicWebStepDisposition } from './tools/search-tools.js'
 import { emptyResponseRecoveryOutputTokens, isContinuationRequest, isExplicitAuthorEnd, hasAuthorEnded, promisesFurtherAction, requiresNextChapterDelivery } from './completion-guard.js'
 import { chapterAnchorFailureSummary, toolFailureRecovery } from './tool-failure-recovery.js'
@@ -757,6 +758,10 @@ export async function handleToolCall(
   } catch (error) {
     failureCode = error instanceof DataAccessError ? error.code : 'UNEXPECTED_TOOL_ERROR'
     if (ctx.signal.aborted) return fail('已中断', '用户已请求暂停，停止后续执行；已保存内容保留。', 'failed', undefined, STATE_SENSITIVE_VALIDATORS.has(call.name) ? 'stale' : undefined)
+    if (error instanceof DataAccessError && error.code.startsWith('WEB_SEARCH_CREDITS_')) {
+      const skipped = skippedSearchForCredits(error.code)
+      if (skipped) return fail(skipped.summary, skipped.output, 'failed')
+    }
     if (error instanceof DataAccessError && error.code.startsWith('CREDITS_')) {
       // 自定义档与 0 倍率免费档的主模型调用不占用平台 Credits：额度类失败只让该工具失败，不终止整个 run。
       const textModel = ctx.modelRuntime?.tier === 'custom' ? '作者已启用的自定义文本模型'
@@ -1800,6 +1805,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       modelName: modelRuntime.modelName,
       contextWindowTokens,
       maxOutputTokens: requestOutputTokens,
+      modelProvider: modelRuntime.provider,
       localCreativeInstruction: creative?.instruction,
       toolDefinitionTokens: estimateToolDefinitionTokens(isTextOnlyModel(modelRuntime) ? []
         : creativeDefinitions(availableDefinitions.filter(tool => initialNames.has(tool.function.name)))),
@@ -2603,8 +2609,13 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const draftRepair = !forceWrapUpReason && !liveInputs.length ? pendingDraftRepair(messages) : undefined
       const repairingArguments = !forceWrapUpReason && !liveInputs.length && !draftRepair?.reminded && (draftRepair?.names ?? argumentRepairTools(messages))
         .some(name => openAITools.some(tool => tool.function.name === name))
+      const planProgress = !progressForRequest && !repairingArguments && !bootstrapCall && !replyingToInput
+        && !liveInputs.length && !forceWrapUpReason && !planSavePerformed
+        && localDetailPlan(taskSpec, modelRuntime.provider, runtimeModelName)
+        ? localPlanProgress(messages, openAITools) : undefined
+      const progress = progressForRequest ?? planProgress
       const withChapterProgress = (candidate: ChatMessage[]) =>
-        withArgumentRepair(progressForRequest ? [...candidate, progressForRequest] : candidate, repairingArguments)
+        withArgumentRepair(progress ? [...candidate, progress] : candidate, repairingArguments)
       const estimateRequest = (candidate: ChatMessage[]) =>
         estimateProviderMessagesTokens(projectPersonalizedMessages(withChapterProgress(candidate), personalization), textOnlyModel) + requestOverheadTokens
       const closingDelivery = completedWritingWrapUp.value

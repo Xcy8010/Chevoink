@@ -16,7 +16,7 @@ vi.mock('../../api/lib/prisma.js', () => {
 })
 vi.mock('../../api/lib/secret-box.js', () => ({ decryptSecret: () => 'fixture-key' }))
 import { prisma } from '../../api/lib/prisma.js'
-import { assertCreditAccess, getAuxiliaryModelRuntime } from '../../api/lib/credits.js'
+import { assertCreditAccess, assertSearchWalletAccess, getAuxiliaryModelRuntime } from '../../api/lib/credits.js'
 
 const start = new Date('2026-09-09T07:00:00Z')
 beforeEach(() => {
@@ -53,6 +53,12 @@ describe('P0 credit admission and auxiliary model ownership', () => {
     mocks.model.mockResolvedValueOnce({ tier: 'lite', modelName: 'fixture-free', baseUrl: 'https://fixture.example/v1', apiKeyCiphertext: 'fixture', multiplierBps: 0 })
     await expect(assertCreditAccess('owner', 'lite')).resolves.toBeUndefined()
     expect(mocks.pending).not.toHaveBeenCalled()
+  })
+  it('checks the search wallet independently of the platform speed model', async () => {
+    await expect(assertSearchWalletAccess('owner')).resolves.toBeUndefined()
+    mocks.account.mockResolvedValue({ userId: 'owner', dailyAllowanceMilli: 450000, dailyUsedMilli: 450000, bonusBalanceMilli: 0, periodStartedAt: start, suspendedAt: null })
+    await expect(assertSearchWalletAccess('owner')).rejects.toMatchObject({ code: 'CREDITS_EXHAUSTED' })
+    expect(mocks.model).not.toHaveBeenCalled()
   })
   it('permits BYOK with zero balance and pending platform usage', async () => {
     mocks.account.mockResolvedValue({ userId: 'owner', dailyAllowanceMilli: 450000, dailyUsedMilli: 450000, bonusBalanceMilli: 0, periodStartedAt: start, suspendedAt: null })

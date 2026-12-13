@@ -4,7 +4,7 @@ import { advanceDurableToolStagnation } from '../../api/lib/agent/runtime-contin
 import { DataAccessError } from '../../api/lib/prisma.js'
 import { formatDurableToolObservation, runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { incompleteWriteGuidance } from '../../api/lib/agent/write-sections.js'
-import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
+import { withManuscriptRunLease, type RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import type { executionSnapshotSchema } from '../../api/lib/agent/runtime-state.js'
 
 type Snapshot = z.infer<typeof executionSnapshotSchema>
@@ -135,4 +135,11 @@ describe('native repeated observations preserve progress truth without a task-st
     expect(mocks.events).toEqual([])
     expect(mocks.frames.size).toBe(1)
   })
+})
+
+it('passes execution cancellation to the isolated progress-proof retry', async () => {
+  const { signal } = new AbortController()
+  observedBatch(1)
+  await advanceDurableToolStagnation(lease, signal)
+  expect(withManuscriptRunLease).toHaveBeenLastCalledWith(lease, expect.any(Function), { stagnationProof: true, signal })
 })

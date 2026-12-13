@@ -8,9 +8,14 @@ function isRepairReminder(message: ChatMessage | undefined) {
 
 export function withArgumentRepair(messages: ChatMessage[], active: boolean): ChatMessage[] {
   if (!active) return messages
-  const plan = argumentRepairTools(messages).includes('plan_save')
+  const rejected = argumentRepairTools(messages)
+  const plan = rejected.includes('plan_save')
   const detail = plan ? '新建细纲时保留 planKind=detail、已读取的 parentPlanId 和原章节 target。先独立保存第一个完整小节，取得 planId 后把余下小节按顺序追加到同一份细纲，写全再交付。已有非空计划的整体替换仍须一次完整提交。' : ''
-  return [...messages, { role: 'system', content: argumentRepairGuidance + detail }]
+  const review = rejected.includes('chapter_review_batch')
+    ? '批量检查要求至少两章，不要为凑数扩展范围。只有一章时，在授权范围内按原检查类型选 continuity_validate 或 quality_analyze；自定义检查保留原技能和要求。' : ''
+  const memory = rejected.includes('memory_save')
+    ? '档案按当前定义提供 title、content 和 importance，正文写入 content，不用 name、type、sections 代替。更新时保留已核实的 memoryId；支持小节时只传单个 section 和该节完整内容。不确定先用 memory_search 核对。' : ''
+  return [...messages, { role: 'system', content: argumentRepairGuidance + detail + review + memory }]
 }
 
 const draftWriters = new Set(['plan_save', 'chapter_write', 'chapter_append', 'chapter_edit_range'])

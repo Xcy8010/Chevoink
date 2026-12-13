@@ -289,3 +289,40 @@ describe('supplier quota error boundary', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 })
+
+it.each([
+  { status: 408, eligible: true }, { status: 429, eligible: true },
+  { status: 408, partial: true },
+  { status: 408, conflict: { total_tokens: 12 } }, { status: 429, conflict: { total_tokens: 12 } },
+  { status: 408, conflict: { prompt_cache_hit_tokens: 12 } }, { status: 429, conflict: { prompt_cache_miss_tokens: 1 } },
+  { status: 429, conflict: { prompt_tokens_details: { cached_tokens: 12 } } },
+  { status: 408, conflict: { prompt_tokens_details: { cached_tokens: 'bad' } } },
+  { status: 502, conflict: { input_tokens_details: { cached_tokens: 2 } } },
+  { status: 429, quota: true }, { status: 408, quota: true },
+])('distinguishes a completed durable HTTP rejection from quota and conflicting usage $status / $eligible / $partial / $quota', async scenario => {
+  const { status } = scenario
+  const quota = 'quota' in scenario
+  const fetcher = vi.fn(async () => Response.json({
+    error: { code: quota ? 'insufficient_quota' : status === 429 ? 'rate_limit_exceeded' : 'request_timeout' },
+    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, ...('conflict' in scenario ? scenario.conflict : {}) },
+    ...('partial' in scenario ? { choices: [{ message: { content: 'partial' } }] } : {}),
+  }, { status, headers: { 'Retry-After': '3' } }))
+  vi.stubGlobal('fetch', fetcher)
+  const call = chatWithTools({ messages: [], tools: [], providerApiKey: 'fixture-key',
+    usageLog: { userId: 'owner', action: 'workspaceAgent', modelTier: 'custom' }, durableExecution: {
+      operationKey: 'operation', attemptKey: '1', lease: { userId: 'owner', runId: 'run', taskRootId: 'task', epoch: 1, leaseToken: 'lease' },
+      price: { modelTier: 'custom' },
+    } as NonNullable<Parameters<typeof chatWithTools>[0]['durableExecution']> })
+  if ('eligible' in scenario) await expect(call).rejects.toMatchObject({ upstreamStatus: status, retryAfterMs: 3000 })
+  else if (quota) await expect(call).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED' })
+  else if ('conflict' in scenario) {
+    await expect(call).rejects.toMatchObject({ code: 'AI_USAGE_INVALID' })
+    expect(mocks.rejected).toHaveBeenCalledWith(status, { quotaExceeded: false, usage: {
+      source: 'unknown', promptTokens: null, completionTokens: null, cacheHitTokens: null, cacheMissTokens: null,
+    } })
+  } else await expect(call).rejects.not.toHaveProperty('upstreamStatus')
+  expect(mocks.rejected).toHaveBeenCalledWith(status, expect.objectContaining({ quotaExceeded: quota }))
+  // Scheduling belongs to the executor. The transport must not retry independently.
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(mocks.charge).not.toHaveBeenCalled()
+})

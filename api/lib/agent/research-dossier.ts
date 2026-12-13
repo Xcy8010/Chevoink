@@ -16,7 +16,8 @@ import {
   type ResearchWorkbenchPayload,
 } from '../../../shared/contracts/index.js'
 import { generateTextCompletion } from '../ai-service.js'
-import { assertCreditAccess } from '../credits.js'
+import { skippedSearchForCredits } from './public-web-verification.js'
+import { assertCreditAccess, assertSearchWalletAccess } from '../credits.js'
 import { searchWeb, type WebSearchOutcome } from '../web-search-service.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { ensureWritingExperiment, recordWritingSignal } from './writing-experiments.js'
@@ -267,7 +268,14 @@ export async function buildResearchDossier(
   const sourceMap = new Map<string, ResearchSourceView>()
   let providerSearchCount = 0
   for (const query of input.queries.slice(0, RESEARCH_MAX_QUERIES)) {
-    if (!dependencies.search) await assertCreditAccess(userId, 'speed', false)
+    if (!dependencies.search && dependencies.modelRuntime?.tier === 'custom') {
+      try { await assertSearchWalletAccess(userId) }
+      catch (error) {
+        const skipped = error instanceof DataAccessError && skippedSearchForCredits(error.code)
+        if (skipped) throw new DataAccessError(409, 'WEB_SEARCH_' + skipped.failureCode, skipped.output)
+        throw error
+      }
+    } else if (!dependencies.search) await assertCreditAccess(userId, 'speed', false)
     const outcome = await search(query, 5, signal)
     providerSearchCount += 1
     for (const result of outcome.results) {

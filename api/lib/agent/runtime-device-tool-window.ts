@@ -51,7 +51,13 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
   const delivery = draftDeliveryTarget(task)
   // The fallback intent is also 'write' for greetings and advice. Respect
   // the task's no-delivery pacing before prioritizing the manuscript tools.
-  const manuscript = requiresManuscriptDelivery(task) || delivery === 'chapter'
+  // Long-running tasks may predate explicit manuscript delivery. An actual
+  // request for an available draft writer is enough to keep the working set
+  // visible on large windows, without changing delivery or write authority.
+  const writing = task.intent === 'write' && contextWindowTokens >= 102400
+    && [...(requested?.current ?? []), ...(requested?.recent ?? [])].some(name =>
+      sizes.has(name) && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(name))
+  const manuscript = requiresManuscriptDelivery(task) || delivery === 'chapter' || writing
   const primary = delivery === 'outline' ? ['plan_read', 'plan_save'] : []
   const current = new Set([...(requested?.current ?? []), ...primary].filter(name => name !== 'execution_context_read' && sizes.has(name)))
   let used = readerSize + [...current].reduce((sum, name) => sum + (sizes.get(name) ?? 0), 0)

@@ -222,6 +222,49 @@ it('reoffers only readable suggestion text after Tab acceptance and clearing', (
   expect(screen.queryByRole('button', { name: '补全建议：另一任务的建议' })).toBeNull()
 })
 
+it.each(['custom', 'lite'] as const)('keeps %s usable on a depleted wallet and sends the restored choice on retry', async tier => {
+  const sessionId = 'free-' + tier, runId = 'paused-' + tier
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  seedPanelModels(client, sessionId)
+  const model = { modelTier: tier, ...(tier === 'custom' ? { customModelId: 'own' } : {}), reasoningEffort: 'high' }
+  const assignments = { effective: tier === 'lite' ? { main: { selection: model } } : {} }
+  client.setQueryData(['agent', 'model-assignments', 'novel:book', 'book:' + sessionId], assignments)
+  const windowData = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced', model: tier === 'custom' ? model : null } }
+  client.setQueryData(['agent', 'window-configuration', sessionId], windowData)
+  const capabilities = { reasoningEfforts: ['high'], defaultReasoningEffort: 'high' }
+  client.setQueryData(['credits', 'custom-models'], { models: [{ id: 'own', enabled: true, apiKeyConfigured: true, displayName: 'GLM', ...capabilities }] })
+  const summary = { totalRemaining: 0, balance: 0, reserved: 0, models: [
+    { tier: 'speed', label: '极速', available: true, selectedByDefault: true, multiplier: 1, ...capabilities },
+    { tier: 'lite', label: '免费', available: true, multiplier: 0, ...capabilities },
+  ] }
+  client.setQueryData(['credits', 'summary'], summary)
+  const submitted = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/continue')) submitted(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ success: true, data: String(url).endsWith('/configuration') ? windowData
+      : String(url).endsWith('/continue') ? { runId: 'next', sessionId, status: 'queued' }
+      : String(url).includes('model-assignments') ? assignments : String(url).includes('credits') ? summary : null }))
+  })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId, { code: 'credits_exhausted', message: '本期额度已用尽', at: new Date(0).toISOString() })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  expect(screen.queryByText('本期额度已用完')).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: /^重试/ }))
+  await waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining(model)))
+  await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
+  act(() => {
+    client.setQueryData(['credits', 'summary'], { ...summary })
+    client.setQueryData(['agent', 'window-configuration', sessionId], { ...windowData,
+      configuration: { ...windowData.configuration, model: { modelTier: 'speed' } } })
+  })
+  await waitFor(() => expect(screen.getAllByText('极速').length).toBeGreaterThan(0))
+  expect(screen.queryByText('本期额度已用完')).toBeNull()
+})
+
 it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] as const)('shows only the bottom credit card on an exhausted %s pause', async code => {
   const sessionId = 'limit-' + code, runId = 'quota-' + code
   vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
@@ -271,7 +314,7 @@ it('shows thinking after a failed plan save only while the Agent is working', as
     applyEvent({ type: 'tool.call', seq: 2, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', title: '保存计划', args: { title: '第二十一章细纲' } })
     applyEvent({ type: 'tool.result', seq: 3, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', ok: false, summary: '合成保存失败' })
   })
-  const step = await screen.findByRole('button', { name: '《第二十一章细纲》未保存' })
+  const step = await screen.findByRole('button', { name: '保存《第二十一章细纲》' })
   const thinking = await screen.findByText('正在思考')
   expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
   act(() => useAgentStore.getState().applyEvent({ type: 'tool.call', seq: 4, ts, runId, messageId,

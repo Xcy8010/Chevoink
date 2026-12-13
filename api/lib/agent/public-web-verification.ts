@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto'
+import { searchCreditNotices } from '../../../shared/web-tool-pricing.js'
 import type { AgentToolDisplayPayload } from '../../../shared/contracts/agent-events.js'
 import type { WeightedRouteSelection } from '../../../shared/contracts/model-weighted-routes.js'
+
+export function skippedSearchForCredits(code: string) {
+  if (code.startsWith('WEB_SEARCH_')) code = code.slice('WEB_SEARCH_'.length)
+  if (code !== 'CREDITS_EXHAUSTED' && code !== 'CREDITS_RESERVED') return null
+  const summary = searchCreditNotices[code]
+  return { outcome: 'failed', failureCode: code, summary,
+    output: `请明确告知用户：${summary}。不要重复搜索或声称已联网核实。继续使用已有资料完成不依赖联网的部分，标明未核实的信息。` } as const
+}
 
 export type PublicWebStep = { name: 'web_search'; args: { query: string; maxResults: number } }
   | { name: 'web_read'; args: { sourceId: string } }

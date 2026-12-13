@@ -6,7 +6,7 @@ export function isOpenReviewFinding(finding: NonNullable<ReviewBatch['chapters']
   return !finding.disposition && finding.severity !== 'advisory'
 }
 
-export function reviewBatchHeadline(display: ReviewBatch) {
+export function reviewBatchHeadline(display: ReviewBatch, paused = false) {
   const label = { continuity: '章节衔接复查', quality: '行文自然度复查', custom: '自定义复查' }[display.reviewType]
   const { chapters } = display
   const orders = [...new Set(chapters.map(chapter => chapter.orderIndex))].sort((a, b) => a - b)
@@ -21,11 +21,10 @@ export function reviewBatchHeadline(display: ReviewBatch) {
   const repaired = findings.filter(finding => finding.disposition === 'repaired').length
   const pending = findings.filter(isOpenReviewFinding).length
   const notes = findings.filter(finding => !finding.disposition && finding.severity === 'advisory').length
-  const outcome = incomplete + stale === 0 ? '完成' : incomplete === chapters.length ? '未完成' : ''
+  const outcome = incomplete + stale === 0 ? '完成' : ''
   return [
-    `${range}${label}${outcome}`,
+    `${paused && incomplete ? '已暂停' : ''}${range}${label}${outcome}`,
     !outcome && current.length > 0 ? `${current.length} 章完成` : null,
-    !outcome && incomplete > 0 ? `${incomplete} 章未完成` : null,
     stale ? stale === chapters.length ? '旧版报告' : `${stale} 章有新版正文` : null,
     pending ? `${pending} 处待核对` : null,
     repaired ? `${repaired} 处已修正` : null,

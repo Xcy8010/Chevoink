@@ -21,6 +21,7 @@ it('updates the inline compression status in place without displaying a tool car
   expect(status.textContent).toBe('上下文已自动压缩')
 })
 
+const stoppedTiming = { status: 'paused' as const, elapsedMs: 800, activeSince: null, lastSeq: 5 }
 const title = '风从窗台进来'
 const chapters = new Map([['internal-chapter-id', { title, orderIndex: 1 }]])
 const reasoning: AgentMessagePart = { type: 'reasoning', text: 'RAW_THOUGHT_ONLY。已全部修复。' }
@@ -122,7 +123,7 @@ it('hands the existing review row to a preparation and clears the continuation w
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
   const failure = message('fail', [call('fail', 'quality_analyze', { status: 'failed' })])
   view.rerender(<Transcript active="r" messages={[failure]} />)
-  expect(screen.getByRole('button', { name: '行文自然度复查未完成' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '行文自然度复查' })).toBeTruthy()
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
 })
 
@@ -175,6 +176,30 @@ it('keeps a titled progress row in place through three overlapping tools and a l
   expect(screen.getByText(followUp.text).closest('[data-activity-report]')).toBeTruthy()
 })
 
+it('collapses only a corrected independent review with the same chapter and permissions', () => {
+  const args = { chapterId: 'a', compilationId: 'a', readOnly: true }
+  const failed = call('wrong', 'quality_analyze', { status: 'failed', summary: '质量检查未执行', args })
+  const report = call('fixed', 'quality_analyze', { args: { chapterId: 'a', readOnly: true } })
+  const rows = (first: ActivityCall, last: ActivityCall) => completed([message('review', [first, last])])
+  const view = render(<Transcript messages={rows(failed, report)} />)
+  fireEvent.click(screen.getByRole('button', { name: '行文自然度复查完成' }))
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+  expect(failed.args).toEqual({ chapterId: 'a', compilationId: 'a', readOnly: true })
+  const skipped = { ...report, summary: '质量检查跳过空正文' }
+  view.rerender(<Transcript messages={rows(failed, skipped)} />)
+  expect(view.container.textContent).not.toMatch(/复查完成|未完成/)
+  expect(projectActivityGroups(rows(failed, skipped)).byMessage.get('review')?.get('wrong')?.unfinished).toBe(true)
+  for (const first of [
+    { ...failed, args: { ...args, compilationId: 'real' } },
+    { ...failed, args: { ...args, chapterId: 'b', compilationId: 'b' } },
+    { ...failed, args: { ...args, readOnly: false } },
+    { ...failed, reviewOutcome: 'provider_unresolved' as const },
+    { ...failed, reviewedChapter: { chapterId: 'a', revision: 2 } },
+  ]) {
+    expect(projectActivityGroups(rows(first, report)).byMessage.get('review')?.get('wrong')?.unfinished).toBe(true)
+  }
+})
+
 it('keeps a failed review in details until an actual current-version report exists for the same target', () => {
   const chapterId = 'internal-chapter-id'
   const review = (callId: string, id: string, revision: number, status: ActivityCall['status'] = 'success') => call(callId, 'continuity_validate', {
@@ -189,21 +214,25 @@ it('keeps a failed review in details until an actual current-version report exis
   expect(screen.getByRole('button', { name: `正在${goalTitle}` })).toBeTruthy()
   expect(screen.queryByText('章节衔接复查未完成')).toBeNull()
   view.rerender(<Transcript messages={row([unrelated])} />)
-  const button = screen.getByRole('button', { name: `${goalTitle}未完成` })
+  const button = screen.getByRole('button', { name: goalTitle })
   expect(screen.getByText('出场时间仍有一处待核。')).toBeTruthy()
   fireEvent.click(button)
-  expect(screen.getByText('章节衔接复查未完成')).toBeTruthy()
+  expect(screen.getAllByText('章节衔接复查')).toHaveLength(2)
+  expect(view.container.textContent).not.toContain('未完成')
   view.rerender(<Transcript messages={row([unrelated, review('retry', chapterId, 4)])} />)
   expect(screen.getByRole('button', { name: `已${goalTitle}`, expanded: true })).toBe(button)
   const currentDraft = call('current', 'chapter_read', { display: { kind: 'chapterRef', chapterId, title, wordCount: 300, revision: 5 } })
   view.rerender(<Transcript messages={row([unrelated, review('retry', chapterId, 4), currentDraft])} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成`, expanded: true })).toBe(button)
+  expect(screen.getByRole('button', { name: goalTitle, expanded: true })).toBe(button)
   view.rerender(<Transcript messages={row([unrelated, review('retry', chapterId, 4), saved('revision')])} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成`, expanded: true })).toBe(button)
+  expect(screen.getByRole('button', { name: goalTitle, expanded: true })).toBe(button)
   expect(screen.getAllByRole('region', { name: '章节衔接报告' }).some(card => within(card).queryByText('修改前的记录'))).toBe(true)
-  view.rerender(<Transcript messages={row([unrelated, review('retry', chapterId, 4), saved('revision'), review('verify', chapterId, 5)])} />)
+  const recovered = row([unrelated, review('retry', chapterId, 4), saved('revision'), review('verify', chapterId, 5)])
+  view.rerender(<Transcript messages={recovered} />)
   expect(screen.getByRole('button', { name: `已${goalTitle}`, expanded: true })).toBe(button)
-  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(5)
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(4)
+  expect(screen.getAllByRole('region', { name: '章节衔接报告' })).toHaveLength(3)
+  expect(recovered[0].parts).toContainEqual(expect.objectContaining({ callId: 'failed', status: 'failed' }))
 })
 
 it.each([
@@ -218,13 +247,14 @@ it.each([
   const unrelated = call('unrelated', toolName, { args: other })
   const finished = (calls: ActivityCall[]) => completed([message('batch', [activity, ...calls])])
   const view = render(<Transcript messages={finished([failed, unrelated])} />)
-  const row = screen.getByRole('button', { name: `${goalTitle}未完成` })
+  const row = screen.getByRole('button', { name: goalTitle })
   fireEvent.click(row)
   expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
   const sameInput = Object.fromEntries(Object.entries(first).reverse())
   view.rerender(<Transcript messages={finished([failed, unrelated, call('retry', toolName, { args: sameInput })])} />)
   expect(screen.getByRole('button', { name: `已${goalTitle}`, expanded: true })).toBe(row)
-  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(3)
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
+  expect(projectActivityGroups(finished([failed, unrelated, call('retry', toolName, { args: sameInput })])).byMessage.get('batch')?.get('failed')?.calls).toHaveLength(3)
 })
 
 it('preserves independently running work even when a second call with the same arguments succeeds', () => {
@@ -236,7 +266,7 @@ it('preserves independently running work even when a second call with the same a
   expect(view.container.querySelectorAll('[data-activity-running]')).toHaveLength(1)
   expect(projectActivityGroups(records).byMessage.get('batch')?.get('pending')?.unfinished).toBe(true)
   view.rerender(<Transcript messages={completed(records)} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成` })).toBe(row)
+  expect(screen.getByRole('button', { name: goalTitle })).toBe(row)
 })
 
 it('keeps separate provider call IDs reused in different turns and their own subagent details', () => {
@@ -385,7 +415,7 @@ it.each([
   expect(button.querySelector('svg[data-agent-tool-motion]')).toBeTruthy()
   expect(view.container.querySelectorAll('[data-author-activity]')).toHaveLength(1)
   expect(view.container.querySelectorAll('.agent-processing-shimmer')).toHaveLength(1)
-  expect(screen.getByText('查看章节未完成')).toBeTruthy()
+  expect(screen.getByText('查看章节')).toBeTruthy()
   expect(screen.getByText(opening.text)).toBeTruthy()
 
   const history = completed([read, staged(next), message('answer', [final])])
@@ -393,7 +423,7 @@ it.each([
   expect(screen.getByRole('button', { name: finished, expanded: true })).toBe(button)
   expect(button.querySelector('svg[data-agent-tool-motion]')).toBeNull()
   expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
-  expect(screen.getByText('查看章节未完成')).toBeTruthy()
+  expect(screen.getByText('查看章节')).toBeTruthy()
   expect(screen.getByText(final.text)).toBeTruthy()
   view.rerender(<Transcript key="reload" messages={JSON.parse(JSON.stringify(history))} />)
   expect(screen.getByRole('button', { name: finished, expanded: false })).toBeTruthy()
@@ -411,8 +441,8 @@ it('publishes a confirmed terminal passage once the actual calls settle and pres
   expect(screen.getByRole('button', { name: `已${goalTitle}` })).toBeTruthy()
   expect(screen.getByText(ending.text).closest('[data-activity-report]')).toBeNull()
   const restored = JSON.parse(JSON.stringify(records({ ...actual, status: 'failed' })))
-  view.rerender(<Transcript key="cancelled" messages={restored} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成` })).toBeTruthy()
+  view.rerender(<Transcript key="cancelled" messages={restored.map((item: AgentUIMessage) => ({ ...item, runTiming: stoppedTiming }))} />)
+  expect(screen.getByRole('button', { name: `已暂停${goalTitle}` })).toBeTruthy()
   expect(screen.getByText(ending.text).closest('[data-activity-report]')).toBeNull()
 })
 
@@ -427,7 +457,7 @@ it('keeps approval and cancellation legible when a stage has a held report', () 
   expect(screen.getByText(report.text)).toBeTruthy()
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
   view.rerender(<Transcript messages={records} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成` })).toBeTruthy()
+  expect(screen.getByRole('button', { name: `已暂停${goalTitle}` })).toBeTruthy()
   expect(screen.getByText(report.text)).toBeTruthy()
 })
 
@@ -451,7 +481,7 @@ it('keeps the same activity while awaiting approval or an answer, and does not c
   view.rerender(<Transcript active="r" messages={[message('a', [activity, { ...pending, status: 'success' }]), message('b', [question])]} />)
   expect(screen.getByRole('button', { name: `等待你回答 · ${goalTitle}` })).toBe(button)
   view.rerender(<Transcript messages={[message('a', [activity, { ...pending, status: 'success' }]), message('b', [{ ...question, status: 'failed' }])]} />)
-  expect(screen.getByRole('button', { name: `${goalTitle}未完成` })).toBe(button)
+  expect(screen.getByRole('button', { name: `已暂停${goalTitle}` })).toBe(button)
   expect(view.container.querySelectorAll('[data-activity-running]')).toHaveLength(0)
 })
 
@@ -692,19 +722,20 @@ it('preserves the live disclosure across separate preparation, execution and aut
   }
 })
 
-it('preserves only the latest terminal status in the headline and the failed attempt in details', () => {
+it('retains the original receipt without exposing a recovered attempt as an error', () => {
   const failureReceipt = '这批修改未保存，第 3 处未找到对应原文'
   const args = { chapterId: 'internal-chapter-id', oldText: '原文。', newText: '正文写好了。' }
   const failed = call('failed', 'chapter_edit_range', { status: 'failed', args, summary: failureReceipt })
   const view = render(<Transcript messages={[message('a', [failed])]} />)
-  const toggle = screen.getByRole('button', { name: `《${title}》正文修改未保存` })
+  const toggle = screen.getByRole('button', { name: '已暂停修改章节内容' })
   fireEvent.click(toggle)
   view.rerender(<Transcript messages={[message('a', [failed]), message('b', [reasoning, { ...saved('retry', 'chapter_edit_range'), args }])]} />)
   const group = view.container.querySelector('[data-author-activity]')!
   expect(within(group as HTMLElement).getByRole('button', { name: '已完成修改', expanded: true })).toBe(toggle)
-  expect(within(group as HTMLElement).getByText(failureReceipt)).toBeTruthy()
+  expect(within(group as HTMLElement).queryByText(failureReceipt)).toBeNull()
   expect(group.textContent).not.toMatch(/已允许|INTERNAL_FAILURE_CODE/)
-  expect(group.querySelectorAll('[data-activity-tool="chapter_edit_range"]')).toHaveLength(2)
+  expect(group.querySelectorAll('[data-activity-tool="chapter_edit_range"]')).toHaveLength(1)
+  expect(failed.summary).toBe(failureReceipt)
   expect(view.container.querySelectorAll('[data-author-activity]')).toHaveLength(1)
 })
 
@@ -755,7 +786,7 @@ it('groups different targets and separates public progress and task ownership wi
   expect(toggle.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool="chapter_read"]')).toHaveLength(2)
   expect(view.container.querySelectorAll('[data-activity-running]')).toHaveLength(1)
   view.rerender(<Transcript messages={messages({ ...a, status: 'failed' }, { ...b, status: 'success' })} />)
-  expect(screen.getByRole('button', { name: '核对前文有未完成项', expanded: true })).toBe(toggle)
+  expect(screen.getByRole('button', { name: '核对前文', expanded: true })).toBe(toggle)
 })
 
 it('folds related reads in order and starts a fresh group after an update or unrelated tool', () => {
@@ -1108,7 +1139,7 @@ it('preserves two chapter receipts through parallel reads, a silent gap and inte
   expect(row.querySelector('.agent-processing-shimmer')).toBeNull()
   expect(view.container.textContent).not.toMatch(/正在处理|•••/)
   view.rerender(frame('failed', 'success', false))
-  expect(screen.getByRole('button', { name: '核对前文有未完成项', expanded: true })).toBe(row)
+  expect(screen.getByRole('button', { name: '已暂停核对前文', expanded: true })).toBe(row)
   expect(screen.queryByText('正在处理')).toBeNull()
 })
 
@@ -1148,12 +1179,12 @@ it('folds creation settings and the cover workflow while keeping the live row an
   fireEvent.click(coverRow)
   expect(view.container.querySelectorAll('[data-activity-running]')).toHaveLength(2)
   expect(screen.queryByText('核对记忆冲突')).toBeNull()
-  expect(screen.getByText('查看文风画像未完成')).toBeTruthy()
+  expect(screen.getByText('查看文风画像')).toBeTruthy()
   expect(screen.getByText('正在查看人物声口')).toBeTruthy()
   expect(screen.getByText('合成封面提示词。')).toBeTruthy()
   const image = { ...generate, status: 'success' as const, display: { kind: 'coverImages' as const, images: [{ id: 'fixture', url: '/images/fixture.png' }] } }
   view.rerender(<Transcript messages={messages(setup.map(item => item.status === 'running' ? { ...item, status: 'success' } : item), image)} />)
-  expect(screen.getByRole('button', { name: '查看创作设定有未完成项', expanded: true })).toBe(settingsRow)
+  expect(screen.getByRole('button', { name: '查看创作设定', expanded: true })).toBe(settingsRow)
   expect(screen.getByRole('button', { name: '已制作封面', expanded: true })).toBe(coverRow)
   expect(Array.from(view.container.querySelectorAll('[data-activity-tool]'), el => el.getAttribute('data-activity-tool')))
     .toEqual(['story_charter_get', 'style_profile_get', 'character_voice_get', 'cover_prompt_set', 'cover_generate'])
@@ -1237,21 +1268,21 @@ it('opens one batch report with per-chapter states and independently navigable c
   } })
   const messages = [message('review-batch', [batch])]
   const view = render(<Transcript messages={messages} />)
-  const row = screen.getByRole('button', { name: /第 1–3 章 · 章节衔接复查 · 2 章完成 · 1 章未完成/ })
+  const row = screen.getByRole('button', { name: /已暂停第 1–3 章 · 章节衔接复查 · 2 章完成/ })
   expect(row.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByText('钥匙归属')).toBeNull()
   fireEvent.click(row)
   expect(row.getAttribute('aria-expanded')).toBe('true')
   expect(screen.getByText('钥匙归属')).toBeTruthy()
   expect(screen.getByText('第 2 章 · 雨停以后 · 「钥匙还在她手里。」')).toBeTruthy()
-  expect(screen.getByText('检查超时，尚未取得报告。')).toBeTruthy()
+  expect(screen.getByText('已暂停复查')).toBeTruthy()
   const chapterTwo = screen.getByRole('region', { name: '第 2 章 · 雨停以后' })
   fireEvent.click(within(chapterTwo).getByRole('button', { name: `${title}：她把钥匙交给老陈。` }))
   expect(useAgentStore.getState().toolNavigationRequest?.args).toEqual({ chapterId: 'internal-chapter-id', evidence: '她把钥匙交给老陈。' })
   useAgentStore.getState().clearToolNavigationRequest()
 
   view.rerender(<Transcript messages={[...messages, message('revised', [saved('chapter-write')])]} />)
-  expect(screen.getByRole('button', { name: /1 章完成 · 1 章未完成 · 1 章有新版正文/ })).toBe(row)
+  expect(screen.getByRole('button', { name: /1 章完成 · 1 章有新版正文/ })).toBe(row)
   expect(within(screen.getByRole('region', { name: `第 1 章 · ${title}` })).getByText('修改前 · 1 条建议')).toBeTruthy()
   expect(chapterTwo.dataset.reviewChapterStatus).toBe('complete')
   expect(within(chapterTwo).queryByText('已检查')).toBeNull()
@@ -1277,7 +1308,7 @@ it('keeps durable steps and assistant reports in order, live and after replay', 
   expect(screen.queryByRole('button', { name: /正在拟写/ })).toBeNull()
 
   view.rerender(show([named, earlier, draft, failed], 'r'))
-  expect(screen.getByRole('button', { name: '《第二十一章细纲》未保存' }).querySelector('.agent-processing-shimmer')).toBeNull()
+  expect(screen.getByRole('button', { name: '保存《第二十一章细纲》' }).querySelector('.agent-processing-shimmer')).toBeNull()
   expect(projectActivityGroups([message(messageId, [named, earlier, draft, failed])]).waitingAfterFailureByRun.has('r')).toBe(true)
   const final = [named, earlier, draft, failed, advance, read, anotherRead]
   view.rerender(show(final, 'r'))
@@ -1294,7 +1325,7 @@ it('keeps durable steps and assistant reports in order, live and after replay', 
   expect(Array.from(view.container.querySelectorAll('.agent-activity-step, p')).map(node => node.textContent)).toEqual(order)
   expect(view.container.querySelector('[data-activity-report], .agent-processing-shimmer')).toBeNull()
   view.rerender(show([named, earlier, draft, writing]))
-  expect(screen.getByRole('button', { name: '《第二十一章细纲》的保存结果尚未确认' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '已暂停保存《第二十一章细纲》' })).toBeTruthy()
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
 })
 
@@ -1374,16 +1405,17 @@ it('settles a durable failed save from a later success for the same card section
   const follow = (retry: ActivityCall, otherRun = false) => message('dm-' + '3'.repeat(48), [{ type: 'text', text: '补记。' }, retry], otherRun ? 'another' : 'r')
   const show = (retry: ActivityCall, otherRun = false) => <Transcript messages={completed([start, follow(retry, otherRun)])} />
   const view = render(show(card('card-b', '当前处境', 'wrong-card')))
-  const row = screen.getByRole('button', { name: /有未完成项/ })
+  const row = screen.getByRole('button', { name: '保存创作设定' })
   fireEvent.click(row)
   view.rerender(show(card('card-a', '关键经历', 'wrong-section')))
-  expect(row.textContent).toMatch(/有未完成项/)
+  expect(row.textContent).toMatch(/^保存创作设定$/)
   view.rerender(show(card('card-a', '当前处境', 'other-run'), true))
-  expect(row.textContent).toMatch(/有未完成项/)
+  expect(row.textContent).toMatch(/^保存创作设定$/)
   view.rerender(show(card('card-a', '当前处境', 'retry')))
   expect(row.textContent).toBe('已保存记忆「卡片」')
   expect(row.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
-  expect(screen.getByText('保存创作设定未完成')).toBeTruthy()
+  expect(screen.queryByText('保存创作设定')).toBeNull()
+  expect(row.closest('[data-author-activity]')?.textContent).not.toMatch(/未完成|暂停|参数校验失败/)
 })
 
 it('keeps a continued file write with its new report when an intervening read precedes the append', () => {
@@ -1523,7 +1555,7 @@ it.each(['plan', 'chapter'] as const)('shows one file tool for three %s sections
   restored.rerender(<Transcript messages={[start, remaining[0], failed]} />)
   const entries = restored.container.querySelectorAll('[data-activity-tool]')
   expect(entries).toHaveLength(1)
-  expect(entries[0].textContent).toContain('已保留部分内容，写入未完成')
+  expect(entries[0].textContent).toMatch(/^已暂停.*已保留部分内容/)
   const otherTarget = kind === 'plan' ? { planId: 'other' } : { chapterId: 'other' }
   for (const otherArgs of [{ ...args, ...otherTarget }, { ...args, writeBatchId: undefined }, { ...args, writeBatchId: 'separate-work' }]) {
     restored.rerender(<Transcript messages={[start, ...remaining, message('other', [call('four', append, { args: otherArgs })])]} />)
@@ -1543,7 +1575,7 @@ it('uses completion labels for saved actions while keeping all grouped receipts 
   expect(screen.getByRole('button', { name: '已完成章节进展' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '已完成计划重命名' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '已完成计划删除' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: '保存创作计划未完成' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '已暂停保存创作计划' })).toBeTruthy()
   fireEvent.click(plan)
   expect(plan.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool="plan_save"]')).toHaveLength(2)
   expect(view.container.textContent).not.toMatch(/已保存| · 2 次/)
@@ -1851,4 +1883,41 @@ it('keeps the import confirmation reachable without opening the activity', () =>
   render(<Transcript active="r" messages={[message('a', [part])]} />)
   expect(screen.getByRole('button', { name: '等待你确认导入', expanded: false })).toBeTruthy()
   expect(screen.getByRole('link', { name: '核对原文并确认导入' }).getAttribute('href')).toBe('/studio/novel/work?import=ready')
+})
+
+it('shows a paused group and interrupted tool alongside completed siblings, then resumes in place', () => {
+  const read = call('one', 'chapter_read', { args: { chapterId: 'internal-chapter-id' } })
+  const pending = call('two', 'chapter_read', { args: { chapterId: 'other' }, status: 'running' })
+  const items = (status: ActivityCall['status']) => [{ ...message('lookup', [read, { ...pending, status }]), runTiming: stoppedTiming }]
+  const view = render(<Transcript messages={items('running')} />)
+  const row = screen.getByRole('button', { name: '已暂停核对前文' })
+  fireEvent.click(row)
+  expect(screen.getByText('已暂停查看章节')).toBeTruthy()
+  expect(screen.getByText(`已查看《${title}》`)).toBeTruthy()
+  expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
+  view.rerender(<Transcript messages={items('failed')} />)
+  expect(screen.getByRole('button', { name: '已暂停核对前文', expanded: true })).toBe(row)
+  expect(screen.getByText('已暂停查看章节')).toBeTruthy()
+  view.rerender(<Transcript active="r" messages={[message('lookup', [read, pending])]} />)
+  expect(view.container.textContent).not.toMatch(/未完成|暂停|重试/)
+  view.rerender(<Transcript messages={completed([message('lookup', [read, { ...pending, status: 'success' }])])} />)
+  expect(screen.getByRole('button', { name: '已查看 2 章正文', expanded: true })).toBe(row)
+})
+
+it('keeps a confirmed pre-edit review distinct from a failed or interrupted current check', () => {
+  const old = call('old', 'quality_analyze', { reviewOutcome: 'stale', reviewedChapter: { chapterId: 'internal-chapter-id', revision: 2 } })
+  const saved = call('read', 'memory_search')
+  const view = render(<Transcript messages={completed([message('check', [old, saved])])} />)
+  expect(view.container.textContent).not.toMatch(/未完成|重试|暂停/)
+  const broken = call('broken', 'quality_analyze', { status: 'failed' })
+  view.rerender(<Transcript active="r" messages={[message('check', [broken])]} />)
+  expect(view.container.textContent).not.toMatch(/未完成|重试|已暂停|复查完成/)
+  view.rerender(<Transcript messages={[{ ...message('check', [broken]), runTiming: stoppedTiming }]} />)
+  const row = screen.getByRole('button', { name: '已暂停行文自然度复查' })
+  fireEvent.click(row)
+  expect(screen.getAllByText('已暂停行文自然度复查')).toHaveLength(2)
+  view.rerender(<Transcript messages={completed([message('check', [broken, call('resolved', 'quality_analyze')])])} />)
+  expect(view.container.textContent).not.toMatch(/未完成|重试|已暂停/)
+  expect(screen.getByRole('button', { name: '行文自然度复查完成' })).toBe(row)
+  expect(view.container.querySelectorAll('[data-activity-tool="quality_analyze"]')).toHaveLength(1)
 })

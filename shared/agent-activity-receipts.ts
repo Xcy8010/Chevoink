@@ -28,7 +28,16 @@ export function activityReviewVersion(part: ToolCall) {
  * cannot identify a particular edit, section, reading window or review. */
 export function activityAttemptKey(part: ToolCall) {
   if (part.activityRetryId) return JSON.stringify(['replay', part.toolName, part.activityRetryId])
-  const args = object(writeEffectArguments(part.toolName, part.args))
+  let args = object(writeEffectArguments(part.toolName, part.args))
+  // A rejected independent review may have copied its chapter ID into
+  // compilationId. Match only that correction, never a real compiler change.
+  if (part.toolName === 'quality_analyze' && part.status === 'failed'
+    && !part.reviewOutcome && !part.reviewedChapter && !part.display
+    && (!part.summary || ['质量检查未执行', '质量检查目标不匹配', '质量检查的章节与编译不对应'].includes(part.summary))
+    && typeof args?.chapterId === 'string' && args.chapterId.trim() && args.compilationId === args.chapterId) {
+    args = { ...args }
+    delete args.compilationId
+  }
   // These operations address a single field or read on the bound work.
   // A corrected prompt may differ from the draft that failed validation.
   const owner = [part.subagentCallId ?? null, args?.novelId ?? null]

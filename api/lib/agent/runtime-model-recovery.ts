@@ -51,12 +51,17 @@ export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, sta
     if (operation.status !== 'failed' || configuration.model.tier === 'lite') return null
     const rejected = await readProviderFailureReceipt(tx, lease.taskRootId, operation.id)
     if (!rejected || rejected.runId !== lease.runId || rejected.rejection.code
-      || ![500, 502, 503, 504].includes(rejected.rejection.httpStatus)) return null
+      || ![408, 429, 500, 502, 503, 504].includes(rejected.rejection.httpStatus)) return null
+    // Only a provider-specified short cooldown fits this automatic window.
+    // Without Retry-After the ordinary rate-limit cooldown exceeds 45s.
+    if (rejected.rejection.httpStatus === 429 && !(retryAfterMs > 0 && retryAfterMs <= windowMs)) return null
     const { usageReceipt: usage } = rejected
     failure = { httpStatus: rejected.rejection.httpStatus }
     attemptId = rejected.id
     awaitingUsage = !isExplicitlyZeroProviderUsage(usage)
-    if (awaitingUsage && (failure.httpStatus !== 503 || usage && (usage.source === 'reported'
+    // A late zero receipt can also settle other explicit 5xx rejections.
+    // Recheck under the lease below. No receipt alone ever permits a resend.
+    if (awaitingUsage && (failure.httpStatus < 500 || usage && (usage.source === 'reported'
       || usage.promptTokens || usage.completionTokens || usage.cacheHitTokens || usage.cacheMissTokens))) return null
   }
   const historyHash = runtimeJson(frame.state.messages).hash

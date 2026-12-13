@@ -311,6 +311,19 @@ describe.skipIf(!available)('Search / Fetch billing with isolated PostgreSQL (si
     })
   })
 
+  it('skips fresh searches, including fallback providers, without charging an empty BYOK wallet', async () => {
+    await fixture(async ctx => {
+      await prisma.agentRun.update({ where: { id: ctx.runId }, data: { modelTier: 'custom' } })
+      const dispatch = vi.fn(async () => success)
+      for (const paid of [true, false]) {
+        await expect(executeWebToolCall(ctx, 'search', request, paid, dispatch, classify)).rejects.toMatchObject({ code: 'CREDITS_EXHAUSTED' })
+      }
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(await ledger(ctx)).toHaveLength(0)
+      expect(await prisma.webToolCall.count({ where: { runId: ctx.runId } })).toBe(0)
+    }, 0)
+  })
+
   it('does not dispatch or leave receipts on insufficient balance, token reservation or inactive/cross-user runs', async () => {
     await fixture(async ctx => {
       const dispatch = vi.fn(async () => success)

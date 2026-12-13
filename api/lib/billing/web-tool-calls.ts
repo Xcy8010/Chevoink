@@ -24,7 +24,7 @@ const jsonOutcome = (value: unknown): Prisma.InputJsonValue => {
 
 async function ownedRun(tx: Prisma.TransactionClient, ctx: Scope) {
   const run = await tx.agentRun.findFirst({ where: { id: ctx.runId, userId: ctx.userId, sessionId: ctx.sessionId,
-    novelId: ctx.novelId, novel: { authorId: ctx.userId } }, select: { status: true } })
+    novelId: ctx.novelId, novel: { authorId: ctx.userId } }, select: { status: true, modelTier: true } })
   if (!run) throw new DataAccessError(404, 'CREDIT_WEB_TOOL_SCOPE', '联网调用不属于当前任务。')
   return run
 }
@@ -118,10 +118,15 @@ export async function executeWebToolCall<T>(ctx: ToolContext, kind: Kind, reques
     let amountMilli: number
     try { amountMilli = included ? 0 : paidProvider ? webToolChargeMilli(multiplierBps) : 0 }
     catch { throw new DataAccessError(409, 'CREDIT_WEB_TOOL_PRICE_INVALID', '网页工具倍率无效，未请求供应商。') }
-    await consumeCreditsInTransaction(tx, { userId: ctx.userId, amountMilli, kind: 'usage', sourceType: `web_${kind}`, deferMembershipActivation: true,
+    const charge = await consumeCreditsInTransaction(tx, { userId: ctx.userId, amountMilli, kind: 'usage', sourceType: `web_${kind}`, deferMembershipActivation: true,
       idempotencyKey: key(ctx, kind), referenceId: ctx.runId, multiplierBps,
       metadata: { webToolCallId: id, requestHash: digest(request), baseMilli: included ? 0 : 2000,
         ...(included ? { tariff: included.work.searchTariff, parentOperationId: included.parent.id, parentInputHash: included.parent.inputHash, ordinal: ctx.includedDossierSearch!.ordinal } : {}) } })
+    // A BYOK text key does not fund a fresh platform search, even on a
+    // zero-charge fallback. This transaction rolls back before dispatch.
+    if (kind === 'search' && run.modelTier === 'custom' && amountMilli === 0 && charge.remainingMilli <= 0) {
+      throw new DataAccessError(402, 'CREDITS_EXHAUSTED', '平台额度不足，无法调用联网搜索。')
+    }
     await tx.webToolCall.create({ data: { id, runId: ctx.runId, requestHash: digest(request), kind, amountMilli, multiplierBps,
       ...(modelIdentity ? { modelConfigId: modelIdentity.id, modelConfigRevision: modelIdentity.revision } : {}) } })
   })).catch(error => {

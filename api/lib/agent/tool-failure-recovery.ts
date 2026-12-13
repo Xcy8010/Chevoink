@@ -30,7 +30,7 @@ export function toolFailureRecovery(code: string, reviewWorkflow = chapterReview
     INVALID_ARGUMENTS: { label: '工具参数需要纠正', guidance: '本次输入未执行。按具体字段含义纠正参数；同一调用中的章节编号、全书位置和卷内位置必须一致，不能只修改说明文字或重复发送同一冲突输入。原授权、已保存结果和预算保留。' },
     TASK_RESPONSE_WORK_PENDING: { label: '实际工作尚需原流程交付', guidance: '按本次回执列出的原待办、编译和已保存产物完成缺失步骤；计划落盘用plan_save，章节用chapter_bridge_get核对当前正文、必要检查与提交。保留已完成结果，未知请求先核对；不要重复task_respond、重新建任务或仅把待办标完来冒充完成。' },
     QUALITY_TASK_TARGET_REQUIRED: { label: '质量检查尚未定位本任务新章', guidance: '按回执中的本任务真实编译和章节绑定核对目标；已有新章不重建，尚未保存正文时继续原写作步骤。不能回到历史旧章、自动改检查另一章或借其他任务的编译。' },
-    QUALITY_TARGET_AMBIGUOUS: { label: '质量检查的章节与编译不对应', guidance: '本次未调用检查模型。按回执中的同任务真实编译绑定核对chapterId；仅在原授权目标一致后重发正确配对，不能自动改检查另一章或借其他任务的编译。' },
+    QUALITY_TARGET_AMBIGUOUS: { label: '质量检查的章节与编译不对应', guidance: '本次未调用检查模型。不能自动改检查另一章或借其他任务的编译。写作任务按同任务真实绑定核对后提交准确配对。独立检查已核对的既有章，只传原 chapterId，省略 compilationId，保留只读约束。' },
     TASK_WAIT_TARGET_NOT_FOUND: { label: '等待窗口不存在或不属于当前作者', guidance: '本次未获得该窗口交付。任务身份和章节编译编号不是派生窗口编号；仅使用本任务实际派生工具返回的窗口编号。没有派生窗口就直接执行当前原任务，不能等待虚构窗口或把失败当作完成。' },
     TASK_WAIT_TARGET_INVALID: { label: '等待窗口身份无效', guidance: '不能等待当前窗口自身或把任务身份当作窗口身份。仅等待本任务实际派生且获授权的窗口；没有窗口时继续当前原任务的必要步骤。' },
     COMPILATION_NOT_FOUND: { label: '未找到本任务章节编译', guidance: '章节编号不是编译编号。使用本任务真实编译编号；本任务尚未准备时按冻结目标准备，再构建场景并保存正文。不要恢复历史旧章、猜编号或重复创建已存在编译。' },

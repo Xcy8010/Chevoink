@@ -145,8 +145,8 @@ export async function parkRunLease(token: RunLeaseToken, work: (tx: RuntimeTx) =
 
 /** Manuscript adapters order domain locks before parent/run/root locks. The
  * preliminary owned identity is read again by the lease fence in this TX. */
-export async function withManuscriptRunLease<T>(token: RunLeaseToken, work: (tx: RuntimeTx) => Promise<T>, options?: { timeoutMs?: 20000 }): Promise<T> {
-  const captured = { ...token }, timeoutMs = options?.timeoutMs
+export async function withManuscriptRunLease<T>(token: RunLeaseToken, work: (tx: RuntimeTx) => Promise<T>, options?: { timeoutMs?: 20000; stagnationProof?: boolean; signal?: AbortSignal }): Promise<T> {
+  const captured = { ...token }, timeoutMs = options?.timeoutMs, stagnationProof = options?.stagnationProof, signal = options?.signal
   const contentionScope = await readParentContentionScope(captured.userId, captured.runId, true)
   return runtimeTransaction(async tx => {
     const run = await tx.agentRun.findFirst({ where: { id: captured.runId, userId: captured.userId, taskRootId: captured.taskRootId }, select: { novelId: true } })
@@ -156,7 +156,7 @@ export async function withManuscriptRunLease<T>(token: RunLeaseToken, work: (tx:
     await lockWritingRunLineage(tx, { userId: captured.userId, novelId: run.novelId, runId: captured.runId })
     return withRunLeaseInTransaction(tx, captured, work)
   }, { contentionBackoff: true, contentionScope: contentionScope ?? { userId: captured.userId, parentRootId: 'run:' + captured.runId },
-    deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}) })
+    deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}), ...(stagnationProof ? { stagnationProof, signal } : {}) })
 }
 
 /** Allows a dedicated adapter to acquire user/manuscript/session/goal first.

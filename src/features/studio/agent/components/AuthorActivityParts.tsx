@@ -84,7 +84,14 @@ function planSaveTarget(part: ActivityCall) {
   return typeof target === 'string' && /^[^\r\n]{1,160}$/u.test(target.trim()) ? target.trim() : undefined
 }
 
-function activitySummary(part: ActivityCall, runActive: boolean, chapters?: ActivityChapters, detail = false, grouped = false, stale = false, serial = false): string {
+// Presentation only: a provisional failure is not a terminal result.
+// A stale report still describes a successful check of an older revision.
+function interruptedCall(part: ActivityCall) {
+  return part.status === 'running' || part.status === 'failed' || part.partialWrite || part.preparing
+    || activityReviewProblem(part) === 'incomplete'
+}
+
+function activitySummary(part: ActivityCall, runActive: boolean, chapters?: ActivityChapters, detail = false, grouped = false, stale = false, serial = false, paused = false): string {
   const presentation = getAgentToolPresentation(part.toolName)
   const action = actionNames[part.toolName] ?? presentation.label
   const title = grouped ? undefined : chapterTitle(part, chapters)
@@ -93,7 +100,9 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
   const planTarget = serial ? planSaveTarget(part) : undefined
   const isWrite = part.toolName === 'chapter_write' || part.toolName === 'chapter_append'
   const review = presentation.phase === 'review'
-  if (part.partialWrite) return '已保留部分内容，写入未完成'
+  const step = planTarget ? `保存《${planTarget}》` : detail ? action : presentation.label
+  if (part.partialWrite) return paused ? `已暂停${action} · 已保留部分内容` : '已保留部分内容'
+  if (paused && interruptedCall(part)) return `已暂停${step}`
   if (part.importWaiting && part.status === 'running' && runActive) return '等待你确认导入'
   if (part.toolName === 'ask_user' && part.status === 'running' && runActive) return '等待你回答'
   if (display?.kind === 'question') {
@@ -102,24 +111,17 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
     if (display.answer) return '已收到作者回答'
   }
   if (planTarget && !part.preparing) {
-    if (part.status === 'running') return runActive ? `正在保存《${planTarget}》` : `《${planTarget}》的保存结果尚未确认`
+    if (part.status === 'running') return runActive ? `正在${step}` : step
     if (part.status === 'success') return `已保存《${planTarget}》`
-    return `《${planTarget}》未保存`
+    return step
   }
   if (part.status === 'running') {
-    if (!runActive) return `${action}未完成`
+    if (!runActive) return step
     if (part.preparing) return `正在准备 · ${detail ? action : presentation.label}`
     if (part.toolName === 'chapter_read' && title) return `正在查看${named}`
     return agentRunningToolLabel(part.toolName, title, detail ? action : undefined)
   }
-  if (part.status !== 'success') {
-    // Old persisted results do not carry failureCode. Only the server's exact
-    // author-facing anchor receipt is safe to render from the summary field.
-    if (detail && part.toolName === 'chapter_edit_range'
-      && /^这批修改未保存，(?:第 \d+ 处(?:未找到对应原文|对应多处原文)|第 \d+ 与第 \d+ 处重叠|需要重新定位原文)$/u.test(part.summary ?? '')) return part.summary!
-    return display?.kind === 'chapterDiff' || isWrite || part.toolName === 'chapter_edit_range'
-      ? `${named}正文修改未保存` : `${detail ? action : presentation.label}未完成`
-  }
+  if (part.status !== 'success') return step
   if (display?.kind === 'chapterDiff') {
     if (display.before === display.after) return `${named}正文未改动`
     if (!display.appliedDirectly && !part.accepted) return `已生成${named}的修改建议`
@@ -131,7 +133,7 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
   if (review) {
     const problem = stale ? 'stale' : activityReviewProblem(part)
     if (problem === 'stale') return `${presentation.label} · 正文有新改动`
-    if (problem === 'incomplete') return `${presentation.label}未完成`
+    if (problem === 'incomplete') return step
     return part.toolName === 'quality_report_get' ? '已查看复查报告' : `${presentation.label}完成`
   }
   if (detail && display?.kind === 'projectSearch') return `搜索「${display.query}」 · ${display.total ? `${display.total} 处` : '无匹配'}`
@@ -213,8 +215,8 @@ function memorySearchSourceTitle({ title, preview, memoryType }: ReadSource, req
   return name ? `第 ${chapter.orderIndex} 章 · ${name}` : `第 ${chapter.orderIndex} 章`
 }
 
-const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters, readOnly, stale, reviewChapterRevisions }: {
-  part: ActivityCall; runActive: boolean; chapters?: ActivityChapters; readOnly?: boolean; stale?: boolean
+const ActivityDetail = memo(function ActivityDetail({ part, runActive, paused, chapters, readOnly, stale, reviewChapterRevisions }: {
+  part: ActivityCall; runActive: boolean; paused: boolean; chapters?: ActivityChapters; readOnly?: boolean; stale?: boolean
   reviewChapterRevisions?: ReadonlyMap<string, number>
 }) {
   const [open, setOpen] = useState(false)
@@ -233,7 +235,7 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters,
   const planId = part.toolName === 'plan_read' && !display ? (part.args as { planId?: unknown } | null)?.planId : undefined
   const navigable = Boolean(chapterId) || typeof planId === 'string' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename'
   const openTarget = !readOnly && navigable ? () => navigate(part.toolName, chapterId ? { chapterId } : part.args, display) : undefined
-  const label = savedReadDetail(part) ?? activitySummary(part, runActive, chapters, true, false, stale)
+  const label = savedReadDetail(part) ?? activitySummary(part, runActive, chapters, true, false, stale, false, paused)
   const memory = !readOnly && part.status === 'success' ? getMemorySpotlight(part.toolName, part.args, display) : null
   const hasResultTarget = display?.kind === 'chapterDiff' || display?.kind === 'chapterRef' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename'
   const collapsible = display?.kind === 'projectSearch' && new Set(display.matches.map(hit => hit.chapterId)).size > 4
@@ -243,7 +245,10 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters,
   const singleReview = legacyContinuity || display?.kind === 'qualityReport'
   const reviewTitle = singleReview ? chapterTitle(part, chapters) ?? qualityChapter?.title : undefined
   const result = display ? <div className="agent-activity-detail min-w-0">
-    {display.kind === 'qualityReport' ? <ChapterReviewCard showChapter={false} onOpenChapter={onOpenReviewedChapter} chapters={[{
+    {display.kind === 'reviewBatch' || display.kind === 'storyCompiler' && display.chapterReview
+      ? <ChapterReviewCard chapters={display.kind === 'reviewBatch' ? display.chapters : [display.chapterReview!]}
+          onOpenChapter={onOpenReviewedChapter} activityPendingLabel={paused ? '已暂停复查' : ''} />
+      : display.kind === 'qualityReport' ? <ChapterReviewCard activityPendingLabel="" showChapter={false} onOpenChapter={onOpenReviewedChapter} chapters={[{
       chapterId: display.chapterId,
       title: qualityChapter?.title ?? display.appliedBodyChange?.chapterTitle ?? '',
       orderIndex: qualityChapter?.orderIndex,
@@ -281,7 +286,7 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, chapters,
         {collapsible ? <button type="button" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}
           data-activity-detail-toggle className="min-w-0 break-words text-left underline-offset-2 hover:underline focus-visible:underline">
           {label}<ChevronDown aria-hidden className={cn('ml-1 inline-block h-3.5 w-3.5 align-text-bottom motion-safe:transition-transform', !open && '-rotate-90')} />
-        </button> : <span className="min-w-0 break-words">{structuredReview ? getAgentToolPresentation(part.toolName).label : label}</span>}
+        </button> : <span className="min-w-0 break-words">{structuredReview && !(paused && interruptedCall(part)) ? getAgentToolPresentation(part.toolName).label : label}</span>}
         {openTarget && !hasResultTarget && (!structuredReview || singleReview) ? <button type="button" onClick={openTarget}
           className={cn('underline-offset-2 hover:underline focus-visible:underline', reviewTitle ? 'min-w-0 max-w-full break-words text-left' : 'shrink-0')}>
           {reviewTitle ? `《${plainChapterTitle(reviewTitle)}》` : typeof planId === 'string' ? '打开计划' : '打开章节'}
@@ -341,6 +346,10 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const detailsId = useId()
   const group = useMemo(() => presentWriteBatches(rawGroup, runActive), [rawGroup, runActive])
   const calls = group.calls
+  // Old stopped transcripts may have no timing record. A finished task's
+  // prior failed attempt, however, must not turn into a new pause.
+  const paused = !runActive && (group.paused ?? (!group.completed && (!group.closed
+    || calls.some(call => call.status === 'running' || call.partialWrite))))
   const grouped = calls.length - group.stageStart > 1
   const unresolved = group.unsettled
   const running = runActive ? [...calls].reverse().find(part => part.status === 'running') : undefined
@@ -364,7 +373,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
   if (currentBatch) {
-    label = reviewBatchHeadline(currentBatch)
+    label = reviewBatchHeadline(currentBatch, paused)
   } else if (runActive && continuingStatus && !running && !namedInProgress && !waiting && part) {
     label = group.serial ? agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
       : group.readLabel === '查看创作资料' ? '核对创作资料' : getAgentToolPresentation(part.toolName).label
@@ -374,7 +383,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     else if (importWaiting || waitingForApproval) label = `等待你确认 · ${title}`
     else if (namedInProgress) label = `正在${title}`
     else if ((group.closed || group.completed) && !group.unfinished) label = `已${title}`
-    else label = `${title}未完成`
+    else label = paused && (!unresolved || interruptedCall(unresolved)) ? `已暂停${title}` : title
   } else if (part) {
     const specificAction = group.serial && (grouped || getAgentToolPresentation(part.toolName).label === '查看创作资料')
     if (running && (readLabel || specificAction)) label = activitySummary(running, runActive, chapters, true, false, false, group.serial)
@@ -382,10 +391,12 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     else if (group.serial && grouped && !group.unfinished && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')) {
       const actions = new Set(stageCalls.map(call => actionNames[call.toolName] ?? getAgentToolPresentation(call.toolName).label))
       label = `已${[...actions].join('、')}`
-    } else if (readLabel) label = group.unfinished
-      ? `${readLabel}有未完成项` : `已${readLabel}`
-    else if (grouped && !running && unresolved) label = `${getAgentToolPresentation(part.toolName).label}有未完成项`
-    else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part), group.serial)
+    } else if (readLabel) label = !group.unfinished ? `已${readLabel}`
+      : paused && interruptedCall(part) ? `已暂停${readLabel}` : readLabel
+    else if (grouped && !running && unresolved && group.staleReviewCalls?.has(unresolved)
+      && stageCalls.every(call => call.status === 'success' && !interruptedCall(call))) {
+      label = `${getAgentToolPresentation(unresolved.toolName).label}完成 · 修改前的记录`
+    } else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part), group.serial, paused)
   }
   if (label && group.authoredTitle && !label.includes(group.authoredTitle)) label = `${label} · ${group.authoredTitle}`
   const showingActivity = Boolean(running && !waiting)
@@ -431,8 +442,13 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
       <ActivityScrollArea><ul>
         {calls.flatMap((call, index) => {
           const key = group.callKeys[index]
-          const receipts = [call, ...(group.childrenByCall.get(key) ?? [])].map(detail =>
-            <ActivityDetail key={JSON.stringify([key, detail.subagentCallId ?? null, detail.callId])} part={detail} runActive={runActive} chapters={chapters} readOnly={readOnly}
+          // A settled stage has already matched its failed attempts against
+          // later receipts. Show the confirmed result once, retaining reports
+          // and child calls in their original positions.
+          const recovered = index >= group.stageStart && !group.unfinished && call.status === 'failed'
+          const visible = !recovered ? [call] : index === calls.length - 1 && group.retriedBy ? [group.retriedBy] : []
+          const receipts = [...visible, ...(group.childrenByCall.get(key) ?? [])].map(detail =>
+            <ActivityDetail key={JSON.stringify([key, detail.subagentCallId ?? null, detail.callId])} part={detail} runActive={runActive} paused={paused && (group.unfinished || detail.status === 'running')} chapters={chapters} readOnly={readOnly}
               stale={group.staleReviewCalls?.has(detail)} reviewChapterRevisions={group.reviewChapterRevisions} />)
           const reports = group.reportsAfterCall.get(key)?.filter(report => isActivityDetailReport(report, runActive, awaitingApprovalCallId))
           return [...receipts, ...reports?.map(report => <li key={report.id} data-activity-report className="ml-6 text-[var(--text-secondary)]">

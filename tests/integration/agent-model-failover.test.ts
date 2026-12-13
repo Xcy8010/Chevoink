@@ -171,6 +171,9 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'cloud', rejection: 400, guard: 'repaused' },
     { placement: 'cloud', rejection: 503, pendingUsage: true },
     { placement: 'device', rejection: 402, pendingUsage: true },
+    { placement: 'cloud', rejection: 408, automatic: 'recover' },
+    { placement: 'cloud', rejection: 429, automatic: 'recover' },
+    { placement: 'device', rejection: 502, automatic: 'late' },
     { placement: 'cloud', rejection: 500, automatic: 'recover' },
     { placement: 'cloud', rejection: 504, automatic: 'recover' },
     { placement: 'cloud', rejection: 503, automatic: 'recover' },
@@ -183,6 +186,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'device', rejection: 503, automatic: 'stale' },
     { placement: 'cloud', rejection: 503, automatic: 'cooldown' },
     { placement: 'cloud', rejection: null, unsent: 'recover' },
+    { placement: 'cloud', rejection: null, unsent: 'credits' },
     { placement: 'cloud', rejection: null, unsent: 'collision' },
     { placement: 'cloud', rejection: 503, unsent: 'manual' },
     { placement: 'device', rejection: null, unsent: 'fresh' },
@@ -276,7 +280,8 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             if (automatic || unsent === 'manual') {
               serviceRecovered = automatic === 'recover' || automatic === 'late'
               return Response.json({ error, ...(automatic === 'late' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 0 } }) },
-                { status: rejection, ...(automatic === 'cooldown' ? { headers: { 'Retry-After': '50' } } : {}) })
+                { status: rejection, ...(automatic === 'cooldown' ? { headers: { 'Retry-After': '50' } }
+                  : rejection === 429 ? { headers: { 'Retry-After': '3' } } : {}) })
             }
             return Response.json({ error }, { status: rejection })
           }
@@ -321,6 +326,35 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           const marker = vi.spyOn(operations, 'markProviderDispatched')
           const fault = new Error('synthetic pre-dispatch failure')
           if (unsent === 'recover') marker.mockRejectedValueOnce(fault)
+          if (unsent === 'credits') {
+            marker.mockRejectedValueOnce(new DataAccessError(402, 'CREDITS_EXHAUSTED', 'fixture wallet rejection'))
+            await expect(deliver(lease)).rejects.toMatchObject({ code: 'CREDITS_EXHAUSTED' })
+            expect(fetcher).not.toHaveBeenCalled()
+            const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
+            expect(original).toMatchObject({ status: 'cancelled', dispatchedAt: null })
+            const { frame } = await loadExecutionState(f.userId, f.runId)
+            await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'needs_input')
+            const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+            const own = await prisma.aiModelConfig.create({ data: { key: randomUUID(), ownerUserId: f.userId,
+              enabled: true, selectable: true, multiplierBps: 0, provider: backup.provider, modelName: backup.model,
+              baseUrl: backup.baseUrl, apiKeyCiphertext: encryptSecret('fixture-own'), displayName: '合成自定义模型',
+              metadata: { reasoningEfforts: [reasoningEffort], defaultReasoningEffort: reasoningEffort } } })
+            const input = { userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true as const,
+              retryModel: { modelTier: 'custom' as const, customModelId: own.id, reasoningEffort } }
+            const retry = await resumeDurableTask(input)
+            expect(retry.run).toMatchObject({ taskRootId: f.rootId, modelTier: 'custom', customModelId: own.id,
+              modelPriceSnapshot: { modelTier: 'custom', multiplierBps: 0 } })
+            expect((await resumeDurableTask(input)).run.id).toBe(retry.run.id)
+            const resumed = await loadExecutionState(f.userId, retry.run.id)
+            expect(resumed.frame.state.messages).toEqual(frame.state.messages)
+            expect(resumed.configuration.model).toMatchObject({ tier: 'custom', customModelId: own.id, customModelRevision: own.revision })
+            await prisma.agentRun.update({ where: { id: retry.run.id }, data: { status: 'running', startedAt: new Date() } })
+            await deliver(await getLease(retry.run.id))
+            expect(fetcher).toHaveBeenCalledOnce()
+            expect(JSON.parse(String(fetcher.mock.calls[0][1].body)).model).toBe(backup.model)
+            expect(await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: original.id } })).toEqual(original)
+            return
+          }
           if (unsent === 'collision') {
             const rollback = new Prisma.PrismaClientKnownRequestError('synthetic conflict at dispatch marker',
               { code: 'P2034', clientVersion: Prisma.prismaVersion.client })
@@ -503,6 +537,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
               revision: 1, usage: { source: 'reported', promptTokens: 0, completionTokens: 0, cacheHitTokens: null, cacheMissTokens: null } })
           }
           await task
+          if (rejection === 429) expect(Date.now() - began).toBeGreaterThanOrEqual(3000)
           if (automatic === 'timeout') expect(Date.now() - began).toBeGreaterThanOrEqual(41000)
           const paused = automatic === 'timeout' || automatic === 'cooldown'
           const count = automatic === 'cooldown' ? 1 : automatic === 'timeout' ? 6 : 2

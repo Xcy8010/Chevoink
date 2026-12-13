@@ -142,3 +142,13 @@ describe('frozen quality work across deployments', () => {
     expect(runtimeJson(old).hash).toBe(digest)
   })
 })
+
+it('shares author and style context across new durable checks and keeps every original line', () => {
+  const render = (data: Bundle) => buildCriticInput(data, {}, undefined, undefined, undefined, false, true)
+  const next = { ...bundle, chapter: { ...bundle.chapter, title: '新章', revision: 2, content: '新章正文' } }
+  expect(render(bundle).split('\n').sort()).toEqual(buildCriticInput(bundle, {}).split('\n').sort())
+  const prefix = render(bundle).split('章节：《')[0]
+  expect(prefix).toContain(bundle.originalRequest)
+  expect(render(next).startsWith(prefix)).toBe(true)
+  expect(render(next)).toContain('新章正文')
+})

@@ -761,15 +761,27 @@ function testerModelSelectable(metadata: unknown): boolean {
   return Boolean(metadata && typeof metadata === 'object' && !Array.isArray(metadata) && 'testerSelectable' in metadata && metadata.testerSelectable === true)
 }
 
+async function platformAdmissionAccount(userId: string) {
+  const { account, setting } = await creditTransaction(async tx => { const state = await ensureAccountWithDb(tx, userId); return { ...state, account: await applyWalletTesterFloor(tx, state.account, isFormalMembership(state.setting.formalMembershipAt), 'model-admission') } })
+  if (account.suspendedAt && !await isEffectiveTester(prisma, userId)) {
+    throw new DataAccessError(423, setting.globallyPaused ? 'CREDITS_GLOBALLY_PAUSED' : 'CREDITS_ACCOUNT_SUSPENDED', setting.globallyPaused ? '公测模型服务已由管理员暂停，请稍后再试。' : '当前账户的模型使用权限已暂停。')
+  }
+  return { account, setting }
+}
+
+/** Platform search is independent of the author's text provider. */
+export async function assertSearchWalletAccess(userId: string) {
+  const { account, setting } = await platformAdmissionAccount(userId)
+  const now = new Date()
+  await assertSpendableBalance(userId, account, isFormalMembership(setting.formalMembershipAt, now), now)
+}
+
 export async function assertCreditAccess(userId: string, tier: CreditModelTier = 'speed', requireSelectable = true, admittedPrice?: TokenPrice): Promise<void> {
   // Credits suspension controls platform-funded calls. BYOK ownership and model
   // availability are checked by getModelTierRuntime; account bans remain in auth.
   if (tier === 'custom') return
   if (!isServerModelTier(tier) || (tier === 'basic' && requireSelectable)) throw new DataAccessError(409, 'MODEL_TIER_UNAVAILABLE', '该模型档位尚未开放。')
-  const { account, setting } = await creditTransaction(async tx => { const state = await ensureAccountWithDb(tx, userId); return { ...state, account: await applyWalletTesterFloor(tx, state.account, isFormalMembership(state.setting.formalMembershipAt), 'model-admission') } })
-  if (account.suspendedAt && !await isEffectiveTester(prisma, userId)) {
-    throw new DataAccessError(423, setting.globallyPaused ? 'CREDITS_GLOBALLY_PAUSED' : 'CREDITS_ACCOUNT_SUSPENDED', setting.globallyPaused ? '公测模型服务已由管理员暂停，请稍后再试。' : '当前账户的模型使用权限已暂停。')
-  }
+  const { account, setting } = await platformAdmissionAccount(userId)
   let model = await prisma.aiModelConfig.findFirst({
     where: { ownerUserId: null, tier, archivedAt: null, enabled: true, ...(requireSelectable ? { selectable: true } : {}) },
     select: { tier: true, modelName: true, baseUrl: true, apiKeyCiphertext: true, multiplierBps: true, metadata: true },
@@ -793,6 +805,10 @@ export async function assertCreditAccess(userId: string, tier: CreditModelTier =
   // A frozen zero price remains usable even when the account has no balance.
   const multiplier = admittedPrice ? operationModelMultiplier(admittedPrice, model.multiplierBps) : effectiveModelMultiplier(model, now.getTime(), plan)
   if (multiplier === 0) return
+  await assertSpendableBalance(userId, account, formal, now)
+}
+
+async function assertSpendableBalance(userId: string, account: CreditAccount, formal: boolean, now: Date) {
   const window = formal ? await readMembershipWindow(prisma, account, now) : null
   const planRemaining = formal ? unreservedMembershipPlanRemaining(account, now, window)
     : Math.max(0, account.dailyAllowanceMilli - account.dailyUsedMilli)

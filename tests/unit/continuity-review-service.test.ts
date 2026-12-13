@@ -933,3 +933,14 @@ describe('known failure recovery preserves report and paid evidence', () => {
     expect(f.report().rawResponses).toEqual(kind === 'critic' ? [] : ['{broken'])
   })
 })
+
+it('shares previous evidence before varying current text without changing evidence IDs or report binding', () => {
+  const snapshot = { chapter: { id: 'c' }, original: { taskId: 'task', prompt: '检查本章' },
+    sources: [{ ...source(), chapterId: 'c', revision: 4, orderIndex: 2 },
+      { ...source(), chapterId: 'prev', revision: 1, orderIndex: 1, source: 'previous' }] } as Parameters<typeof continuityReviewRequest>[0]
+  const old = continuityReviewRequest(snapshot)
+  const next = continuityReviewRequest(snapshot, undefined, true)
+  expect(JSON.parse(next.content)).toEqual(JSON.parse(old.content))
+  expect(next.content.indexOf('"前文"')).toBeLessThan(next.content.indexOf('"本章"'))
+  expect(next.system).toEqual(old.system)
+})

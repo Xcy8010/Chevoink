@@ -412,6 +412,9 @@ type JsonProviderPayload = {
     prompt_tokens?: number
     completion_tokens?: number
     total_tokens?: number
+    input_tokens?: unknown
+    output_tokens?: unknown
+    input_tokens_details?: { cached_tokens?: unknown }
     prompt_cache_hit_tokens?: unknown
     prompt_cache_miss_tokens?: unknown
     prompt_tokens_details?: { cached_tokens?: unknown }
@@ -1264,7 +1267,15 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     const reportedPrompt = observedUsage?.prompt_tokens
     const reportedCompletion = observedUsage?.completion_tokens
-    if (invalidResponsesUsage || [reportedPrompt, reportedCompletion].some(count =>
+    const durableMain = durable && tier !== 'lite' && params.usageLog.action === 'workspaceAgent'
+    // Check the original counters before normalizing dialects or clamping
+    // cache counts. A contradictory zero must never become retry evidence.
+    const raw = payload.usage
+    const conflictingZero = durableMain && reportedPrompt === 0 && reportedCompletion === 0 && raw
+      && [raw.total_tokens, raw.prompt_tokens, raw.completion_tokens, raw.input_tokens, raw.output_tokens,
+        raw.prompt_cache_hit_tokens, raw.prompt_cache_miss_tokens, raw.prompt_tokens_details?.cached_tokens,
+        raw.input_tokens_details?.cached_tokens].some(value => value != null && value !== 0)
+    if (invalidResponsesUsage || conflictingZero || [reportedPrompt, reportedCompletion].some(count =>
       count != null && (!Number.isSafeInteger(count) || count < 0 || count > 2147483647))) {
       await durable?.rejected(response.status, { quotaExceeded: quotaRejected, usage: {
         source: 'unknown', promptTokens: null, completionTokens: null, cacheHitTokens: null, cacheMissTokens: null,
@@ -1305,7 +1316,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     const modelAccessDenied = !durable && tier === 'lite' && Boolean(params.physicalRouteId)
       && response.status === 403
     const workspaceUnavailable = response.status === 503 && ['workspaceAgent', 'agentLoopTurn'].includes(params.usageLog.action)
-    if (cleanRejection && routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied)
+    // A completed HTTP 408 with explicit zero usage is a rejection. A
+    // transport timeout has no such evidence and never enters this branch.
+    const timedOutBeforeUse = durableMain && response.status === 408 && reportedPrompt === 0 && reportedCompletion === 0
+    if (cleanRejection && (timedOutBeforeUse
+      || routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied))
       && (durable || await hasKnownZeroProviderRejection(prepared?.id, params.usageLog.userId, response.status))) {
       throw new ModelRouteRejected(response.status, response.headers.get('retry-after'),
         workspaceUnavailable ? PROVIDER_SERVICE_UNAVAILABLE_MESSAGE : undefined, modelAccessDenied)

@@ -89,10 +89,12 @@ export function isRuntimeSerializationConflict(error: unknown): boolean {
 /** The callback is database-only: it may retry. Never put a provider/network call here. */
 export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>, options: {
   contentionBackoff?: boolean; contentionScope?: ParentContentionScope; signal?: AbortSignal; deadline?: number; timeoutMs?: 20000
-  transactionDeadline?: number
+  transactionDeadline?: number; stagnationProof?: boolean
 } = {}): Promise<T> {
   options = { ...options, ...(options.contentionScope ? { contentionScope: { ...options.contentionScope } } : {}) }
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const proofDeadline = options.stagnationProof
+    ? Math.min(Date.now() + 45_000, options.deadline ?? Infinity, options.transactionDeadline ?? Infinity) : undefined
+  for (let attempt = 0; attempt < 4; attempt++) {
     let entered = false
     let rolledBackTimeout: unknown
     try {
@@ -130,8 +132,19 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       const noConnection = !entered && attempt === 0 && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2024'
       const expired = noConnection || (rolledBackTimeout !== undefined && error === rolledBackTimeout)
       const canRetry = !options.signal?.aborted && Date.now() < Math.min(options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
+      // Long tasks can still collide while recording progress after the third
+      // attempt. Only a confirmed rollback of this DB-only proof may take one
+      // more fresh snapshot. Reacquire all fences; never replay the tool.
+      if (canRetry && attempt === 2 && proofDeadline !== undefined && isRuntimeSerializationConflict(error)) {
+        const delay = 500 + Math.floor(Math.random() * 501)
+        if (Date.now() + delay >= proofDeadline) throw error
+        await contentionDelay(delay)
+        if (options.signal?.aborted || Date.now() >= proofDeadline) throw error
+        options.transactionDeadline = proofDeadline
+        continue
+      }
       if (canRetry && (conflict || (expired && options.transactionDeadline === undefined)) && attempt < 2) {
-        // SAME three DB-only attempts and fresh snapshots. Child workers can
+        // Ordinary three DB-only attempts and fresh snapshots. Child workers can
         // desynchronize bounded SSI contention; never retry a paid HTTP call.
         // Maximum combined delay: 150 + 300 = 450ms.
         if (options.contentionBackoff) await contentionDelay(attempt === 0 ? 50 + Math.floor(Math.random() * 101) : 100 + Math.floor(Math.random() * 201))

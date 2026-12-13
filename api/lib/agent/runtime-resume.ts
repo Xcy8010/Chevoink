@@ -24,6 +24,7 @@ type ResumeInput = {
   userId: string; runId: string; pauseEventId: string
   activation?: { goalId: string; epoch: bigint }
   refreshRejectedModel?: true
+  retryModel?: import('./run-service.js').ContinueLoopRunModelSelection
   /** Internal-only continuation authorized by the locked goal action transaction. */
   goalContinuation?: { goalId: string; epoch: bigint }
 }
@@ -181,6 +182,10 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     // Lite keeps its verified route sweep for non-quota HTTP failures.
     if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
+  const replacement = explicitRetry && unsent && captured.retryModel
+    ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel)
+    : null
+  if (replacement) configuration = { ...configuration, model: replacement }
   const model = configuration.model
   const now = await databaseNow(tx)
   const resumed = await tx.agentRun.create({ data: { id: resumedRunId, userId: run.userId, sessionId: run.sessionId,
@@ -192,6 +197,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     // if the process exits before the dispatcher first acquires its lease.
     executionLease: { create: {} },
     modelTier: model.tier, customModelId: model.customModelId,
+    ...(replacement ? { modelPriceSnapshot: replacement.tokenPrice } : {}),
     modelConfigId: model.modelConfigId, modelConfigRevision: model.modelConfigRevision,
     reasoningEffort: model.reasoningEffort, createdAt: now } })
   let frame = state.frame
@@ -214,6 +220,11 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     const frozen = runtimeJson(configuration).value
     configurationHash = runtimeJson({ configuration: frozen, inputHash: root.inputHash }).hash
     await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration: frozen, configurationHash } })
+  }
+  if (replacement && unsent) {
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      operationId: unsent.attempt.operationId, eventKey: `model-credit-retry:${resumed.id}`, type: 'model.credit_retried',
+      payload: { attemptId: unsent.attempt.id, fromHash: state.head.configurationHash, toHash: configurationHash } } })
   }
   if (retry) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,

@@ -37,6 +37,7 @@ export function readPlanAlignment(raw: string, context: WritingPlanContext,
   // Preserve all original opinions for inspection even if one reference is bad.
   return valid ? alignment : { ...alignment, status: 'unknown' }
 }
-export function renderPlanAlignmentInstructions(context: WritingPlanContext) {
-  return `同一份回复同时完成 planAlignment：核查父大纲→本章细纲、细纲→本章正文的矛盾和遗漏。只检查明确属于本章或当前阶段的义务，远期事件未出现不是漏写；无法确定落实章节时status=unknown，不猜测。计划是创作意图，不是前文事实，不在连续性findings中冒充previous。stage=outline_to_detail时，遗漏需大纲证据、矛盾需大纲与细纲各自证据，均可不引用正文；stage=detail_to_chapter时，遗漏需细纲证据、矛盾需计划证据与本章真实sourceId；planEvidence逐字引用冻结计划并保留ID/hash。无问题且确已核查才reviewed。planContextHash=${writingPlanContextHash(context)}。planAlignment结构：${JSON.stringify(z.toJSONSchema(planAlignmentSchema, { io: 'input' }))}`
+export function renderPlanAlignmentInstructions(context: WritingPlanContext, stablePrefix = false) {
+  const binding = `planContextHash=${writingPlanContextHash(context)}。`
+  return `同一份回复同时完成 planAlignment：核查父大纲→本章细纲、细纲→本章正文的矛盾和遗漏。只检查明确属于本章或当前阶段的义务，远期事件未出现不是漏写；无法确定落实章节时status=unknown，不猜测。计划是创作意图，不是前文事实，不在连续性findings中冒充previous。stage=outline_to_detail时，遗漏需大纲证据、矛盾需大纲与细纲各自证据，均可不引用正文；stage=detail_to_chapter时，遗漏需细纲证据、矛盾需计划证据与本章真实sourceId；planEvidence逐字引用冻结计划并保留ID/hash。无问题且确已核查才reviewed。${stablePrefix ? '' : binding}planAlignment结构：${JSON.stringify(z.toJSONSchema(planAlignmentSchema, { io: 'input' }))}${stablePrefix ? '\n' + binding : ''}`
 }

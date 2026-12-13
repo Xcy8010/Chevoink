@@ -120,6 +120,8 @@ describe('质量检查默认目标', () => {
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'compiler', run: { userId: 'u', novelId: 'n', taskRootId: 'root' } }) }))
     await expect(resolveQualityChapterTarget({ ...input, chapterId: 'wrong', compilationId: 'compiler' }, db)).rejects.toMatchObject({ code: 'QUALITY_TARGET_AMBIGUOUS' })
     findFirst.mockResolvedValue(null)
+    await expect(resolveQualityChapterTarget({ ...input, chapterId: 'target', compilationId: 'target' }, db))
+      .rejects.toMatchObject({ code: 'QUALITY_TARGET_AMBIGUOUS', message: expect.stringContaining('删除 compilationId') })
     await expect(resolveQualityChapterTarget({ ...input, chapterId: 'target', compilationId: 'foreign' }, db)).rejects.toMatchObject({ code: 'QUALITY_TARGET_AMBIGUOUS' })
     await expect(resolveQualityChapterTarget({ ...input, runId: undefined, chapterId: 'target', compilationId: 'compiler' }, db)).rejects.toMatchObject({ code: 'QUALITY_RUN_SCOPE_INVALID' })
   })

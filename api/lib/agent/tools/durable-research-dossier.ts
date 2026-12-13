@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { env } from '../../../config/env.js'
 import { DataAccessError } from '../../prisma.js'
-import { assertCreditAccess, getModelTierRuntime } from '../../credits.js'
+import { skippedSearchForCredits } from '../public-web-verification.js'
+import { assertCreditAccess, assertSearchWalletAccess, getModelTierRuntime } from '../../credits.js'
 import { resolveDurableTokenPrice } from '../../billing/resolve-token-price.js'
 import { executeWebToolCall, findWebToolCallOutcome } from '../../billing/web-tool-calls.js'
 import { searchWeb, WebSearchError, WebSearchUnknownError } from '../../web-search-service.js'
@@ -44,6 +45,16 @@ async function freezeWork(ctx: ToolContext, args: DossierWork['args']): Promise<
       expiresAt: new Date(now.getTime() + RESEARCH_TTL_DAYS * 86400000).toISOString(), novel, force, searchTariff: 'dossier_search_included_v1' as const } }
   })
   if (initial.work) return dossierWorkSchema.parse(initial.work)
+  if (ctx.modelSelection?.tier === 'custom') {
+    try { await assertSearchWalletAccess(ctx.userId) }
+    catch (error) {
+      const skipped = error instanceof DataAccessError && skippedSearchForCredits(error.code)
+      if (!skipped) throw error
+      const { version, novelId, admittedAt, cacheKey, predecessor } = initial.build
+      return { version, novelId, admittedAt, cacheKey, predecessor, args, kind: 'rejected',
+        code: 'WEB_SEARCH_' + skipped.failureCode, message: skipped.output }
+    }
+  }
   const search = await resolveDossierSearchRoute()
   const assigned = await assignedTaskModel(ctx.userId, ctx.novelId, 'research_synthesis', ctx.modelAssignments, true)
   const selected = ctx.modelSelection
@@ -122,7 +133,7 @@ export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, r
           // Replay occurs before credit availability, current config or HTTP.
           try {
             if (await findWebToolCallOutcome(web, 'search', request)) continue
-            await assertCreditAccess(ctx.userId, 'speed', false)
+            if (ctx.modelSelection?.tier !== 'custom') await assertCreditAccess(ctx.userId, 'speed', false)
             const search = await resolveDossierSearchRoute()
             const configured = search.route.configured
             const { modelConfigId: _currentId, modelConfigRevision: _currentRevision, ...legacyConfigured } = configured ?? {}
@@ -133,6 +144,10 @@ export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, r
               outcome => outcome.results.length ? 'billable' : 'empty', undefined,
               error => error instanceof WebSearchError && !(error instanceof WebSearchUnknownError))
           } catch (error) {
+            if (error instanceof DataAccessError && ctx.modelSelection?.tier === 'custom') {
+              const skipped = skippedSearchForCredits(error.code)
+              if (skipped) throw new DataAccessError(409, 'WEB_SEARCH_' + skipped.failureCode, skipped.output)
+            }
             if (error instanceof WebSearchUnknownError || error instanceof DataAccessError && error.code === 'CREDIT_WEB_TOOL_PENDING') throw error
             if (error instanceof WebSearchError || error instanceof DataAccessError && error.code === 'CREDIT_WEB_TOOL_FAILED') throw new DataAccessError(502, 'RESEARCH_SEARCH_FAILED', '原研究查询未取得有效结果，失败回执保留，未自动重试。')
             throw error
@@ -168,8 +183,9 @@ export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, r
         return runtimeJson({ toolResult: presentDossier(toDossierView(row)) }).value
       })
     } catch (error) {
-      if (!(error instanceof DataAccessError) || !['RESEARCH_REFRESH_COOLDOWN', 'RESEARCH_FORCE_NOT_JUSTIFIED', 'RESEARCH_SOURCES_EMPTY', 'RESEARCH_SEARCH_FAILED', 'RESEARCH_RESULT_INCOMPLETE', 'RESEARCH_SOURCE_CHANGED'].includes(error.code)) throw error
-      receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '研究档案未完成' })
+      if (!(error instanceof DataAccessError) || !['WEB_SEARCH_CREDITS_EXHAUSTED', 'WEB_SEARCH_CREDITS_RESERVED', 'RESEARCH_REFRESH_COOLDOWN', 'RESEARCH_FORCE_NOT_JUSTIFIED', 'RESEARCH_SOURCES_EMPTY', 'RESEARCH_SEARCH_FAILED', 'RESEARCH_RESULT_INCOMPLETE', 'RESEARCH_SOURCE_CHANGED'].includes(error.code)) throw error
+      receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message,
+        summary: skippedSearchForCredits(error.code)?.summary ?? '研究档案未完成' })
     }
   }
   if (runtimeJson(receipt.result).hash !== receipt.resultHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '原研究回执损坏。')

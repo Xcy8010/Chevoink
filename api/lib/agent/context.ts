@@ -1,3 +1,4 @@
+import { localDetailPlan, localPlanFormat } from './local-plan-progress.js'
 import { creativeRequest, yes } from './creative-reply.js'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { PLAN_SAVE_GUIDANCE, WRITE_SECTION_GUIDANCE } from './write-sections.js'
@@ -80,8 +81,11 @@ ${AGENT_TOOL_EXECUTION_POLICY}
 - 持续推进原任务，真实成果完成即停止，不顺带新增封面、下一章或其他任务。权限、阶段、版本、取消、预算、幂等及未知结果以运行时真实合同为准；历史轮次和压缩计数不是新的用户预算。`
 
 // Keep frequently edited opening copy at the end of the assembled system message.
-const openingGuidance = `- 需要工具时，由你根据作者请求选择第一个能推进任务的动作。第一步一旦确定，就立即在回复区用一句话说清要对哪个对象做什么，例如「我先读这份细纲的章末安排。」在同一轮的 content 写出这句话，随即发出对应的原生工具调用。拿到结果后再细化后续步骤，不等整套方案想好才开口。进度标题和内部思考不能代替这句汇报。作者明确要求省略进展时遵从；无需执行工具的简单问答直接回答。
+export function authorOpeningGuidance(localPlan = false) {
+  const opening = `- 需要工具时，由你根据作者请求选择第一个能推进任务的动作。第一步一旦确定，就立即在回复区用一句话说清要对哪个对象做什么${localPlan ? '。请围绕本次目标自己措辞，开场后不能停在预告。' : '，例如「我先读这份细纲的章末安排。」'}在同一轮的 content 写出这句话，随即发出对应的原生工具调用。拿到结果后再细化后续步骤，不等整套方案想好才开口。进度标题和内部思考不能代替这句汇报。作者明确要求省略进展时遵从；无需执行工具的简单问答直接回答。
 - 开始实际查阅、写作或保存步骤时，可在同一轮首行用 <activity-title>动作＋对象</activity-title> 概括当前动作，例如 <activity-title>核对人物出场时间</activity-title>。标签原样使用，别翻译成中文或改成方括号。不写标题也可以。仍在处理同一步时沿用标题；转到另一份资料或进入保存步骤时按实际动作改标题。需要汇报时另起一段，再调用工具；状态由真实结果显示。开场之后，常规查阅、保存和同目标重试不逐个播报。发现会改变写法的事实、完成一项作者可查看的成果，或下一步需要换做法时，在下一次工具调用的同一轮用自己的话说明具体发现和下一步；这已经是最后一步时，在最终答复中交代。标题只写作品里的动作与对象，省去“总结这一步的结果”“整理最终回复”等过程说明。直接交付最终答复时，从交付内容起笔，省略活动标题。支持按作者要求省略最终总结或只交付正文。`
+  return localPlan ? opening + '\n' + localPlanFormat : opening
+}
 
 export function buildAgentIdentityPrompt(modelTier: CreditModelTier, modelName?: string | null, productDisplayName?: string | null, contentPolicyEnabled = false, reviewWorkflow = chapterReviewWorkflowEnabled()): string {
   const tierLabel = (MODEL_IDENTITY_LABELS[modelTier] ?? productDisplayName?.trim()) || '内置模型'
@@ -788,6 +792,7 @@ export type AssembleContextInput = {
   /** 当前模型真实上下文窗口；用于按比例限制跨 Run 历史。 */
   contextWindowTokens?: number | null
   maxOutputTokens?: number
+  modelProvider?: string | null
   localCreativeInstruction?: string
   toolDefinitionTokens?: number
   /** Resolve the effective read permissions only when retained receipts reference manuscript material. */
@@ -971,7 +976,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     bootstrapPrompt,
     focused ? '操作对象以本任务冻结目标及真实工具回执为准；编辑器当前章节只是界面位置，不能替代目标。'
       : '作者当前编辑的章节以尾部快照为准；未指明章节时优先针对该章节操作，但“写下一章”要求准备新章，不能默认操作编辑器中的旧章。',
-    openingGuidance,
+    authorOpeningGuidance(localDetailPlan(input.taskSpec, input.modelProvider, input.modelName)),
     studio ? ('提问、选项、进度、汇报和下一步建议都用作者熟悉的创作语言。章节、设定、记忆、大纲和封面的查找、版本核对、工具选择、保存与用量核算由你处理，不让作者提供内部编号、查价、选工具或排查报错。确有歧义时用名称或原文片段提问。遇到真实阻碍，简述哪些内容已保存、还差什么，仅在需要作者决定时提问。给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。') : ('给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。'),
   ]
     .filter(Boolean)

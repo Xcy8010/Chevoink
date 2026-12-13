@@ -883,15 +883,8 @@ export function AgentPanel({
   const { exhausted, reportExhausted } = useAgentCreditLimit(creditSummaryQuery.data, creditSummaryQuery.dataUpdatedAt)
   liveCreditRejection.current = () => { reportExhausted(); void creditSummaryQuery.refetch() }
   const creditBlock = admissionCreditBlock?.scope === sendScope ? admissionCreditBlock.code : errorCode
-  const quotaDialogOpen = !needsVerifiedPhone && exhausted && !creditSummaryQuery.data?.suspended
   const refetchCredits = creditSummaryQuery.refetch
   const previousActiveRef = useRef(active)
-  const referralQuery = useQuery({
-    queryKey: ['credits', 'referral'],
-    queryFn: fetchReferral,
-    staleTime: 60_000,
-    enabled: inviteDialogOpen || quotaDialogOpen,
-  })
   const customModelsQuery = useQuery({ queryKey: ['credits', 'custom-models'], queryFn: fetchCustomModels, staleTime: 30_000 })
   const modelPreference = useAgentModelPreference(novelId, sessionId, voiceScopeKey, {
     builtIn: creditSummaryQuery.data?.models, custom: customModelsQuery.data?.models,
@@ -900,6 +893,23 @@ export function AgentPanel({
   const creativeFreedom = windowConfiguration.configuration.creativeFreedom
   const setCreativeFreedom = (value: CreativeFreedom) => { void windowConfiguration.update({ creativeFreedom: value }).catch(() => {}) }
   const { modelTier, customModelId, reasoningSelections, inheritMain, explicit: modelSelectionExplicit } = modelPreference
+  const selectedBuiltIn = modelTier === 'custom' ? undefined : creditSummaryQuery.data?.models.find(model => model.tier === modelTier)
+  const usesOwnOrFreeModel = modelTier === 'custom' || selectedBuiltIn?.multiplier === 0
+  // Window preferences can refresh independently of the run already admitted.
+  const activeFreeRun = useRef<string | null>(null)
+  const modelReady = !sessionResolving && !modelPreference.loading && !modelPreference.catalogPending
+  useLayoutEffect(() => {
+    if (!active) activeFreeRun.current = null
+    else if (modelReady && usesOwnOrFreeModel) activeFreeRun.current = runId
+  }, [active, modelReady, runId, usesOwnOrFreeModel])
+  const quotaDialogOpen = !needsVerifiedPhone && exhausted && !creditSummaryQuery.data?.suspended
+    && modelReady && (selectedBuiltIn?.multiplier ?? 0) > 0 && !(active && runId && activeFreeRun.current === runId)
+  const referralQuery = useQuery({
+    queryKey: ['credits', 'referral'],
+    queryFn: fetchReferral,
+    staleTime: 60_000,
+    enabled: inviteDialogOpen || quotaDialogOpen,
+  })
   configurationHandler.current = event => {
     modelPreference.applyConfiguration(event)
   }
@@ -922,7 +932,7 @@ export function AgentPanel({
 
   const selectedModelCapability = modelTier === 'custom'
     ? customModelsQuery.data?.models.find((model) => model.id === customModelId)
-    : creditSummaryQuery.data?.models.find((model) => model.tier === modelTier)
+    : selectedBuiltIn
   const selectedModelKey = modelTier === 'custom' ? `custom:${customModelId ?? ''}` : `tier:${modelTier}`
   const savedReasoningEffort = reasoningSelections[selectedModelKey]
   const selectedReasoningEffort = resolveComposerModelEffort(modelPreference.preferredEffort, modelSelectionExplicit || inheritMain,
@@ -1507,10 +1517,16 @@ export function AgentPanel({
   const modelReadError = modelPreference.loadError ?? (!modelCatalog.data && modelCatalog.error instanceof Error ? modelCatalog.error.message : null)
   const modelLabelPending = !modelReadError && (sessionResolving || modelPreference.loading || modelPreference.catalogPending || (!modelCatalog.data && modelCatalog.isPending))
   const abnormalStop = panelPhase === 'failed' || Boolean(canContinue && errorCode)
-  const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : handleContinue : undefined
   const retryRunId = runId ?? resumeableRunId
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
   const personalLimit = creditBlock?.toLowerCase() === 'credits_exhausted'
+  const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : () => {
+    // A persisted window choice survives a reload while the run-bound click ref does not.
+    if (usesOwnOrFreeModel && !modelPreference.fallback && (personalLimit || exhausted || creditBlock?.toLowerCase() === 'credits_reserved')) {
+      chooseContinueModel({ modelTier, customModelId, reasoningEffort: selectedReasoningEffort })
+    }
+    return handleContinue()
+  } : undefined
   const combinedError = actionError ?? windowConfiguration.error ?? modelReadError
   const creditSpendable = creditSummaryQuery.data?.formalMembership?.spendable ?? (creditSummaryQuery.data?.totalRemaining ?? 0) > 0
   const creditAvailableAgain = personalLimit && !needsVerifiedPhone && !exhausted && !creditSummaryQuery.data?.suspended && creditSpendable
@@ -1519,7 +1535,9 @@ export function AgentPanel({
   const genericPause = pauseExplanation('needs_input')!
   const quotaPause = quotaDialogOpen && (personalLimit ||
     interruptionMessage(errorCode ?? null, errorMessage ?? genericPause) === genericPause)
-  const stoppedMessage = storeLoadedSessionId !== sessionId || quotaPause ? null : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
+  const stoppedMessage = storeLoadedSessionId !== sessionId || quotaPause ? null
+    : personalLimit && usesOwnOrFreeModel && canContinue ? '可以使用当前选择的模型继续任务。'
+    : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
     : errorMessage ?? (abnormalStop ? genericPause : null)

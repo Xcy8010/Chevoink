@@ -171,7 +171,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const { toOpenAITools } = await import('./tools/registry.js')
   const { executionContextReadForTask } = await import('./tools/task-context-tools.js')
   const { ORCHESTRATION_TOOL_NAMES } = await import('./tools/task-orchestration-tools.js')
-  const { modelRouteRevision } = await import('./runtime-model-cursor.js')
+  const { freezeExecutionModel } = await import('./runtime-admission-model.js')
   const run = await findOwnedLoopRun(userId, runId)
   if (deviceLease && (deviceLease.runId !== runId || deviceLease.userId !== userId || !deviceLease.device)) throw new DataAccessError(409, 'RUNTIME_SCOPE_MISMATCH', '初始化任务与设备租约不一致。')
   const admitted = readAdmittedStart(run)
@@ -257,7 +257,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const maxOutputTokens = Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
   const assembled = await assembleContext({ agent, mode: input.mode, userId, sessionId: run.sessionId, runId, novelId: run.novelId, chapterId: run.chapterId,
     prompt: input.prompt, selection: input.selection, attachments: input.attachments, visionEnabled: runtime.visionEnabled, taskSpec: spec,
-    modelTier: runtime.tier, modelName: runtime.modelName, contextWindowTokens: runtime.contextWindowTokens,
+    modelTier: runtime.tier, modelName: runtime.modelName, modelProvider: runtime.provider, contextWindowTokens: runtime.contextWindowTokens,
     sessionMaterialReads: async () => allowedSessionMaterialReads(tools, input.mode),
     maxOutputTokens, toolDefinitionTokens, pinnedSkillIds: input.pinnedSkillIds })
   console.info('[agent-context-timing]', { runId, ...assembled.timings })
@@ -276,18 +276,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
       ...(nextPromptMarker ? { nextPromptMarker } : {}),
       ...(input.modelAssignments ? { modelAssignments: input.modelAssignments } : {}),
       ...(input.pinnedSubagentId ? { pinnedSubagentId: input.pinnedSubagentId } : {}),
-      model: { ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}),
-        ...(customModelRevision ? { customModelRevision } : {}),
-        ...(storedPrice ? { tokenPrice: storedPrice } : {}), ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}), tier: runtime.tier, provider: runtime.provider, modelName: runtime.modelName ?? env.aiTextModel,
-        customModelId: runtime.tier === 'custom' ? run.customModelId : null,
-        ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
-        maxOutputTokens, contextWindowTokens: runtime.contextWindowTokens ?? env.agentContextWindowTokens,
-        ...(!env.aiTextOutputLimitExplicit && runtime.maxOutputTokens && runtime.maxOutputTokens > maxOutputTokens
-          ? { draftRecoveryLimit: Math.min(runtime.maxOutputTokens, 2 * maxOutputTokens) } : {}),
-        reasoningEffort: runtime.reasoningEffort, routeRevision: modelRouteRevision({ provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel,
-          endpoint: `${(runtime.baseUrl ?? env.aiTextBaseUrl).replace(/\/$/, '')}/chat/completions`, reasoningEffort: runtime.reasoningEffort,
-          ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
-          ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}) }) },
+      model: freezeExecutionModel(runtime, run.customModelId, customModelRevision, storedPrice, maxOutputTokens),
       tools: toolDefinitions, toolAuthority,
       protectedChapterIds: spec.postconditions.some(item => item.code === 'EARLIER_CONTENT_UNCHANGED') ? spec.scope.chapterIds ?? [] : [],
       skillRouterVersion: assembled.skillRoute?.routerVersion ?? (await import('./skills/index.js')).SKILL_ROUTER_VERSION,
@@ -1470,9 +1459,8 @@ async function continueLoopRunLocked(
       payload: { path: ['runIds'], array_contains: [runId] } }, orderBy: { sequence: 'desc' }, select: { id: true } })
     if (!pause) throw new DataAccessError(409, 'RESUME_PAUSE_MISSING', '这次暂停的记录不完整，暂时接不上。请在输入框写一下接下来要做什么。')
     const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id,
-      ...(activation ? { activation } : { refreshRejectedModel: true }) })
-    // Resume keeps the saved task input and budget. A corrected model
-    // configuration can only apply to a new request after a confirmed rejection.
+      ...(activation ? { activation } : { refreshRejectedModel: true, retryModel: model }) })
+    // The resume transaction verifies any route change against the original provider receipt.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
       if (!executionLocation) ownScheduledConnection(resumed.run.id)
       void executeOwnedPersistedLoopRun(resumed.run).catch(error => {

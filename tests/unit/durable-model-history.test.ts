@@ -210,3 +210,11 @@ it('preserves an idempotent plan acknowledgement without promoting a result hash
   expect(record.writes[0]).not.toHaveProperty('contentHash')
   expect(record.writes[0]).not.toHaveProperty('planHash')
 })
+
+it.each([['chapter_review_batch', 'continuity_validate'], ['memory_save', 'importance']])('corrects only confirmed pre-execution rejection of %s', (name, hint) => {
+  const messages: ChatMessage[] = [{ role: 'assistant', content: null, toolCalls: [{ id: 'a', name, arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'a', content: '校验失败', argumentRejected: true }]
+  expect(withArgumentRepair(messages, true).at(-1)?.content).toContain(hint)
+  messages[1] = { role: 'tool', toolCallId: 'a', content: '校验失败' }
+  expect(withArgumentRepair(messages, true).at(-1)?.content).not.toContain(hint)
+})

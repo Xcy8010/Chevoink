@@ -6,7 +6,7 @@ import { DataAccessError } from '../prisma.js'
 import { ToolModelConfigurationError } from '../tool-model-config.js'
 import { readHumanAdmission } from './goal-activation-authority.js'
 import { readEffectiveNativeTooling } from './native-tool-policy.js'
-import { mayAutoVerifyWeb, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, type PublicWebStep } from './public-web-verification.js'
+import { skippedSearchForCredits, mayAutoVerifyWeb, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, type PublicWebStep } from './public-web-verification.js'
 import { recordResearchReadOutcome } from './research-sources.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withLeaseHeartbeat } from './runtime-heartbeat.js'
@@ -180,6 +180,10 @@ export async function executeDurablePublicWeb(lease: RunLeaseToken, operation: A
       if (!known) throw error
       await finish(async tx => {
         if (error.code === deniedCode) return denied(tx)
+        if (search && initial.state.configuration.model.tier === 'custom') {
+          const skipped = skippedSearchForCredits(error.code)
+          if (skipped) return skipped
+        }
         if (!search) await recordResearchReadOutcome({ ...ctx, transaction: tx, webAdmission: undefined }, false)
         return { outcome: 'failed', failureCode: error.code, summary: '联网查证未取得资料',
           output: error instanceof ToolModelConfigurationError ? '当前联网工具配置不可用，本次未取得资料。' : error.message }

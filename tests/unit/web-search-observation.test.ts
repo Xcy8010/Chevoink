@@ -169,6 +169,22 @@ describe('search URL handoff to the model', () => {
     const { recordResearchSearchFailure } = await import('../../api/lib/agent/research-sources.js')
     expect(recordResearchSearchFailure).toHaveBeenCalledWith(expect.any(Object), { query: '番茄小说', count: 2 }, [{ provider: 'bocha', httpStatus: 404 }])
   })
+  it.each([
+    ['CREDITS_EXHAUSTED', '平台额度不足，无法调用联网搜索'],
+    ['CREDITS_RESERVED', '平台额度暂被预留，无法调用联网搜索'],
+  ])('reports a skipped BYOK search on %s without calling the search provider', async (code, summary) => {
+    const { DataAccessError } = await import('../../api/lib/prisma.js')
+    const ctx = context()
+    ctx.modelSelection = { tier: 'custom', customModelId: 'own', reasoningEffort: 'high' }
+    mocks.charge.mockRejectedValueOnce(new DataAccessError(402, code, 'wallet unavailable'))
+    const result = await webSearchTool.execute(ctx, { query: '目录', maxResults: 2 })
+    expect(result).toMatchObject({ outcome: 'failed', failureCode: code, summary })
+    expect(result.output).toContain('继续使用已有资料')
+    expect(mocks.search).not.toHaveBeenCalled()
+    expect(mocks.refund).not.toHaveBeenCalled()
+    mocks.charge.mockRejectedValueOnce(new DataAccessError(409, 'CREDIT_WEB_TOOL_PENDING', 'pending'))
+    await expect(webSearchTool.execute(ctx, { query: '目录', maxResults: 2 })).rejects.toMatchObject({ code: 'CREDIT_WEB_TOOL_PENDING' })
+  })
   it.each(['CREDIT_IDEMPOTENCY_CONFLICT', 'CREDITS_EXHAUSTED'])('does not disguise %s as a provider failure or dispatch another paid request', async code => {
     const { DataAccessError } = await import('../../api/lib/prisma.js')
     mocks.charge.mockRejectedValue(new DataAccessError(409, code, 'fixture wallet refusal'))

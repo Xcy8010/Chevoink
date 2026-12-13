@@ -2,16 +2,31 @@
 
 English | [简体中文](./ENGINEERING.md) · [Development standards](./DEVELOPMENT-STANDARDS.en.md)
 
-## Maintenance baseline (2026-11-23)
+## Verified stable release (2026-12-13)
 
-Stable web channel r64 serves `main` commit `b70fd86b`. All 22 jobs passed on the first CI run for that commit. The server selects the verified, immutable frontend artifact assigned to each channel. Shared API deployments and changes to channel assignments have separate records. [Original CI run](https://github.com/Xcy8010/Chevoink/actions/runs/45091472219) · [Web releases and channel operations](./APP-RELEASES.md)
+The stable web release (r130) and the production API ran commit `8468faba`. Its [first CI run](https://github.com/Xcy8010/Chevoink/actions/runs/49046406282) passed all 22 jobs. All 16,158 tests across 944 files passed with zero skips. Coverage was 74.11% for lines, 87.11% for branches and 78.23% for functions.
+
+Each channel serves a verified, immutable frontend build. Shared API deployments and channel assignments have separate records. See [web releases and channels](./APP-RELEASES.en.md). Historical results below apply only to the code tested at the time.
 
 | Area | Current behavior and verification |
 | --- | --- |
 | Studio navigation | The workspace stays mounted when switching tasks, chapters or inspector panels. Cached content appears immediately. After about 200 ms, a pending chat, model selector or panel shows its own skeleton. Memory counts are scoped to the account and novel, and context snapshots also include the session. A completed write triggers a fresh read. A late compaction response cannot restore a snapshot after access is revoked. [Browser regression](../tests/ui/studio-loading.browser.mjs) · [Memory interaction tests](../tests/unit/memory-cards-interaction.test.tsx) |
 | Document attachments | TXT and Markdown share the novel import decoder. It recognizes byte order marks, checks UTF-8 and can fall back to GB18030 for older Chinese files without a mark. The vision tool can inspect a scanned PDF page by number or an embedded image referenced in a DOCX body, header or footer by index. Legacy binary DOC requires the configured isolated converter. When it is unavailable, the user is prompted to save as DOCX. [Text decoder](../api/lib/novel-import/parsers/text.ts) · [Attachment reader](../api/lib/agent/tools/document-attachment.ts) |
 | Long documents and covers | The legacy execution path resumes reads using the original attachment URL, returned ranges and next unread offset. It reports progress and pauses when a stage limit or the original task budget is reached. Manual cover uploads accept PNG, JPEG and WebP up to and including 10 MiB per image. Chat images have their own limit. [Read receipts](../api/lib/agent/legacy-attachment-resume.ts) · [Cover validation](../src/features/studio/cover-image.ts) · [Chat attachment limits](../shared/contracts/agent-attachments.ts) |
-| Native clients | The combined download release includes Windows 1.0.8 and the signed Android 1.0.18 APK. Both x64 Windows installers are unsigned previews for manual installation. The bundled package also includes the WebView2 installer. The desktop title bar integrates site navigation, and external HTTPS links and the account center open in the system browser. [Combined release](https://github.com/Xcy8010/Chevoink/releases/latest) · [Desktop source and build](../desktop/windows/README.md) |
+| Native clients | The [download page](https://github.com/Xcy8010/Chevoink/releases/latest) lists a signed Android APK and two unsigned Windows x64 installers for manual installation. The offline package bundles WebView2. External HTTPS links and the account center open in the system browser. [Desktop source and build](../desktop/windows/README.md) |
+
+## Agent behavior and verification (2026-12-14, local candidate)
+
+| Scenario | Expected behavior | Regression tests |
+| --- | --- | --- |
+| Switching models after exhausting platform credits | Starting or resuming with a custom model or a zero-multiplier built-in model hides the platform balance banner. The custom provider's limits still apply. If platform credits cannot cover a web search, skip it, explain why and continue work that can proceed independently. | [Model selection and balance banner](../tests/unit/agent-panel-next-prompt.test.tsx) · [Resume after switching models](../tests/unit/agent-credit-retry.test.ts) · [Search](../tests/unit/web-search-observation.test.ts) |
+| Long tasks and independent reviews | Reuse material with a verified origin in the same task. Compact repeated indexes and place stable tool definitions and review instructions before variable material. Retain character memory, prior context and required checks. | [Context layout](../tests/unit/agent-context-cache-layout.test.ts) |
+| Silent recovery | For eligible transient model rejections with confirmed zero usage, check for late receipts before resending. Allow up to five resends per operation within 45 seconds. Visible network reconnection is separate. Quota errors, cancellations and unknown outcomes do not trigger automatic resends. For `P2034` during progress saves, retry only the rolled-back transaction. | [Recovery conditions](../tests/unit/agent-silent-recovery.test.ts) · [Transactions](../tests/unit/runtime-child-transaction-retry.test.ts) · [Model failures](../tests/integration/agent-model-failover.test.ts) |
+| Tool progress | Regenerate invalid arguments only when the tool has not executed. Match recovery events to the target and actual receipts. Show completion after success and mark interrupted steps as paused. Missing, stale or partial reviews cannot pass. | [Progress display](../tests/unit/agent-author-activity.test.tsx) · [Quality checks](../tests/unit/agent3-humanity-quality.test.ts) |
+
+The focused local suite passed 2,049 tests across 59 files. Two Qwen3-4B requests used synthetic material. One used ordinary language and one named the tools. Both read the outline and previous chapter, saved a chapter plan and reported progress. Inference and file writes ran locally. The test harness supplied reference material, permissions and save receipts. See [chapter planning tests](../tests/unit/local-plan-progress.test.ts).
+
+The new commit still needs full CI, including isolated PostgreSQL tests with zero skips. Compare long tasks using the same model, task type and similar output length. Track uncached input, actual credit debits, elapsed time, complete delivery and writing quality together.
 
 ## Story memory, research and progress in Studio
 
@@ -22,7 +37,7 @@ Stable web channel r64 serves `main` commit `b70fd86b`. All 22 jobs passed on th
 - **Book lookups.** When a request identifies a single title, search preserves the full title and evaluates candidates against title matches, author information and page type. It distinguishes book pages and chapters from platform homepages and secondary coverage. Read receipts record which source text was available. [Candidate evaluation](../api/lib/research-search-quality.ts) · [Book search regressions](../tests/unit/research-search-quality.test.ts)
 - **Author-visible progress.** The Agent names the action and its target. The interface groups calls for the same goal and uses their receipts to update the activity status. Authors can expand the group to inspect individual calls. Activity titles are parsed separately so refresh, replay and final replies show reader-facing text. See [activity grouping](../src/features/studio/agent/lib/activity-groups.ts) and the [title parsing regressions](../tests/unit/agent-activity-title.test.ts).
 
-## Dated engineering notes
+## Historical engineering notes
 
 Each entry describes its commit at delivery. The maintenance baseline above lists the current client downloads, web channel and Studio behavior.
 
@@ -166,7 +181,7 @@ Web/API and current Windows source live on `main`. The `chevoink-windows` branch
 | Research | `research-sources.ts`, `research-ranges.ts`, search/read tools: source versions, cursors, attempts and task budgets |
 | Billing | `ai-service.ts`, `credits.ts`, `billing/`: usage, wallets, frozen prices, reservations, calculations and replay |
 | Data | Prisma 6.12.0, with models in `prisma/schema.prisma` and migrations in `prisma/migrations/` |
-| Release | [Web artifacts and channel operations](./APP-RELEASES.md). The API deployment uses `scripts/deploy-production.ps1` and `deploy/deploy-production.sh`, with nginx and PM2 serving the application. |
+| Release | [Web artifacts and channel operations](./APP-RELEASES.en.md). The API deployment uses `scripts/deploy-production.ps1` and `deploy/deploy-production.sh`, with nginx and PM2 serving the application. |
 
 Node **22.23.2** and npm **10.9.8** are pinned in the runtime/manifest/lock contract. Production checks the actual API process binary, not only the build shell.
 
@@ -193,7 +208,7 @@ From the repository root, run `node scripts/start-work.mjs` to check the checkou
 
 Existing queued requests, steering, branch/new-task delivery, todo/change pills, mobile combined summaries, narrow-viewer icon buttons and argument-preparation activity remain in place. This refactor does not redesign them.
 
-Frontend extraction locations:
+### Frontend module boundaries
 
 - `components/use-chapter-persistence.ts`: autosave and asynchronous revision-safe writes.
 - `components/use-workspace-layout.ts`, `use-work-panel-state.ts`: layout and scoped restoration.
@@ -203,15 +218,15 @@ Frontend extraction locations:
 
 StudioWorkspace and AgentPanel remain substantial orchestration components. Decomposition is not complete; line counts alone do not prove quality.
 
-## 3. Current and candidate Credits formulas
+## 3. Credit settlement and compatibility
 
 ### Credit notifications
 
-Credit email is disabled by default. With the existing directed email queue enabled, `CREDIT_EMAIL_START_AT` accepts an ISO timestamp with a time zone. Bonus balance changes use 241323, manual and natural plan allowance resets use 241324, and reset card grants use 241325. Legacy beta daily resets use in-app notifications. Admin changes and their queue records commit in the same transaction. Natural resets are deduplicated by user, plan and actual deadline.
+Credit email is disabled by default. When the directed email queue is enabled, `CREDIT_EMAIL_START_AT` accepts an ISO timestamp with a time zone. Template 241323 covers bonus balance changes, 241324 covers manual resets and cycle expiry, and 241325 covers reset card grants. Admin changes and queue records commit together. Cycle notifications are deduplicated by user, plan ID and actual deadline.
 
 Delivery requires an eligible verified email address and honors unsubscribes, hard bounces and complaints. Credit emails include the reason entered in the updated admin form. Empty reasons and operations submitted by the older form use the standard reason. Hong Kong SES must return the approved visible copy, links, variables and alternative text. The queue preserves unknown delivery outcomes without automatically submitting the same message again.
 
-### 3.1 Production V1
+### 3.1 Historical V1 settlement
 
 The pre-discount baseline on 2026-09-08 used `credits-v1-exact`; historical operations retain this price. The approved V2 release below is enabled through audited active rate cards.
 
@@ -225,11 +240,8 @@ m = multiplierBps / 10000
 
 This is a paired allowance: take the larger utilization, **do not add both pools**. BigInt arithmetic rounds once per logical charge to 0.001 Credit; negative, fractional, unknown and overflowing usage must not enter settlement as valid zero.
 
-Production selectable multiplier snapshot: Speed **1.1**, Standard **1.0**, Performance **3.0**, Ultimate **3.5**. These are deployment settings, not immutable source defaults; published rates and the frozen operation price govern later changes. P=10,000, O=1,000, m=1.1 costs 1.100, not 2.200 Credits.
-
-- While the public beta is enabled, the default is 450 daily Credits with a 15:00 UTC+8 reset. Referral rewards use a separate balance.
-- Search costs 2 Credits per call. Image generation has a base price of 6 Credits per call, with any promotion frozen at admission. Refunds reference the original debit.
-- BYOK text does not incur platform text Credits; other platform tools and permissions are separate.
+- Search and image generation use the price recorded at admission. Refunds reference the original debit.
+- Custom model text calls do not consume platform text credits. Platform tools check permissions and available credits separately.
 - Reasoning already included in confirmed completion usage is not added again. V1 has no separate cache-hit discount.
 - Provider cash costs and user Credits are different measures.
 
@@ -311,11 +323,7 @@ Historical public launchers already reference `/boot-theme.js`. Publishing the c
 
 Strict 30-day sessions are issued only for interactive sign-ins that declare foreground support on a dedicated origin. Leave `AUTH_FOREGROUND_ACTIVITY_ORIGIN` empty by default. Enable it only on a hostname distinct from the established `APP_WEB_URL`, with same-origin UI and API, host-only cookies, covered entry points, and no inherited historical parent-domain credentials. The login Origin, Host and protocol must match the configuration. The established shared site remains compatible even when a second tab signs in with a newer UI. Already-issued strict sessions retain their deadline. The local preview exercises both origins without changing any live entry or session.
 
-2026-10-05 built-in catalog and public-beta controls: the five legacy identities remain stable. New text models receive server-generated `builtin_<16 lowercase hex digits>` identities (24 characters). New calls, Agent assignments and active rate cards still verify actual available platform configuration; historical calls retain frozen identities and prices. Creation and reordering share a catalog lock and compare complete expected ID orders to reject concurrent overwrites. Ordering changes display order only, preserving defaults, prices and reasoning effort. A partial unique index covers the new namespace; secrets remain encrypted and absent from audit/user output.
-
-Public-beta policy is independent of the global model-call pause. Toggling requires a superadmin, CAPTCHA, final confirmation and conditional revision. Stopping suspends only automatic daily resets; usable balances, bonuses, reservations, running work and budgets remain. Initial signup grants, referral rewards and explicit admin resets retain existing rules. Automatic resets and policy changes coordinate through shared/exclusive setting-row locks inside the same transaction, with whole-transaction retries for database conflicts. New reservations retain their bounded TTL during a stopped overdue window; refunds belong to the frozen current period until an actual reset, then follow existing older-period rules. Resuming performs the normal UTC+8 calendar lazy reset once when overdue, without accumulating paused-day grants.
-
-While stopped, Studio and account display the free plan and omit daily giveaway/reset/percentage promises, retaining real account balances. Anonymous plan/docs read only minimal public policy without initializing settings or exposing accounts. Additive fields default to beta enabled; deployment does not stop beta. After dynamic identities are persisted or beta is stopped, recovery must retain compatible identity parsing and policy handling rather than blindly restoring older code, deleting user tasks or down-migrating the database.
+2026-10-05 built-in model catalog. Existing model identities stay stable. The server assigns new text models a `builtin_<16 lowercase hex digits>` ID. New calls, Agent assignments and rate activation check configuration and availability. Historical calls retain frozen identities and prices. Creation and reordering share a catalog lock and compare complete expected ID sequences to prevent concurrent overwrites. Ordering affects display only. A partial unique index covers the new namespace. Secrets remain encrypted and excluded from audits and user output. Rollbacks must preserve compatibility with existing identities and policies.
 
 [GitHub CI](../.github/workflows/ci.yml) runs for pull requests and pushes to `main` or the historical `chevoink-windows` branch. The static job runs type checks, lint, the build, deterministic Agent evaluation, and both production and full dependency audits. The planner uses shared discovery rules and tracked Git files to create at most 18 shards without installing dependencies. The shard and merge jobs independently verify the plan against the files Vitest discovers. Each shard gets a fresh PostgreSQL 16 service, verifies the least-privileged role before applying migrations, runs test files serially, and rejects skips and failures. Each shard validates coverage and records its report's SHA-256. The merge checks file completeness, receipts, and report digests before enforcing the original coverage floors of 30% statements, 73% branches, 52% functions, and 30% lines. The final status is `check / lint / test / build / audit`.
 
@@ -343,7 +351,7 @@ Use forward-compatible migrations; code rollback must not down-migrate away comm
 - Phase authorization for research-then-write, full research budgets and complete cost attribution.
 - Automated unknown-provider-usage reconciliation, complete billing recovery/reconciliation evidence and further grouped V2 observations. The explicitly approved 25% cache discount with the V1 ceiling is active; the seven-day wait was waived, not completed. Other price changes retain their original approval gates.
 - Independent security review, database restore, cross-version rollback exercises, real performance and literary non-inferiority.
-- Product blind reviews, retention and complete paid/payment flows; describe the product as beta, not a verified commercial release.
+- Product blind reviews, retention and end-to-end payment flows still need verification.
 
 Historical plans remain unchanged. Documentation edits and green CI do not automatically complete these items.
 
@@ -352,7 +360,8 @@ Historical plans remain unchanged. Documentation edits and green CI do not autom
 2026-09-10 Windows 1.0.3 release preparation: the owner authorized an unsigned preview with signing and automatic updates deferred. Manual web downloads use a separate manifest from the native stable updater, display the unsigned warning, and never supply placeholder signatures. No background check starts without a public key. Added installed-WebView2 CI regressions and a scoped CycloneDX BOM for the Rust Windows target. User-confirmed 1.0.2 Win11 core acceptance is recorded in [Windows status](./WINDOWS_DESKTOP.md); Win10, multi-monitor and complete security/endurance validation remain unverified. This is not a stable-release certification.
 
 Delivery: root CI (2074 tests, zero skips) and Windows CI passed for `820334074b638ce54638b911d8ca37b850f1f424`. Both Windows 1.0.3 installers are publicly prereleased and were downloaded back for byte verification. The matching frontend and separate manual manifest were deployed without restarting the API. Anonymous standard-installer downloads from GitHub and the website matched; the enhanced mirror passed server-side checksums and anonymous length/MIME checks. Signing and untested device scenarios remain explicitly deferred or unverified.
-## 2026-09-10 desktop update
+
+**2026-09-10 desktop update**
 
 Final delivery: website 80fa504 consumes only the matching deep link after successful restoration, preserving failed-request retry targets and newer navigation. CI 34488430466 passed and frontend-only deployment kept the API PID unchanged. The windows-v1.0.4 prerelease is public with both installers; the official ordinary-installer mirror and manual preview manifest are verified. The embedded-WebView2 package is available on GitHub. Android's update channel now advertises the verified 1.0.7 APK. No new physical-device acceptance is claimed.
 

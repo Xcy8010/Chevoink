@@ -173,7 +173,7 @@ const stagnationSchema = z.object({ version: z.literal(1), sourceRevision: z.num
 
 /** Check each fully observed tool batch, including failed/report-only batches.
  * Saved frames and raw receipts remain immutable; the decision has its own outbox proof. */
-export async function advanceDurableToolStagnation(token: RunLeaseToken) {
+export async function advanceDurableToolStagnation(token: RunLeaseToken, signal?: AbortSignal) {
   const lease = { ...token }
   return withManuscriptRunLease(lease, async tx => {
     const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
@@ -255,5 +255,5 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken) {
     const next = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       snapshot: { ...frame.state, stagnation: { sourceRevision: frame.revision, payloadHash: proof.hash } } })
     return reason ? { kind: 'needs_attention' as const, reason, frame: next } : null
-  })
+  }, { stagnationProof: true, signal })
 }

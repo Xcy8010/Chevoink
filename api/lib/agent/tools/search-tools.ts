@@ -7,6 +7,7 @@ import { webToolEndpoint } from '../../web-tool-provider.js'
 
 import { readPublicWebPage, readPublicWebNavigation } from '../../web-reader-service.js'
 import { assertWebSearchConfiguration, searchWeb, WebSearchError } from '../../web-search-service.js'
+import { skippedSearchForCredits } from '../public-web-verification.js'
 import { getSearchRefundState } from '../../credits.js'
 import { executeWebToolCall, findWebToolCallOutcome, saveWebToolCacheOutcome, refundCancelledWebToolCall, readWebToolCallDisposition } from '../../billing/web-tool-calls.js'
 import { DataAccessError } from '../../prisma.js'
@@ -251,6 +252,10 @@ export const webSearchTool = defineTool({
       // CREDITS_. Neither is a supplier outage or grounds for an automatic refund.
       if (error instanceof DataAccessError && /^CREDITS?_/.test(error.code)) {
         if (!cached) await releaseUndispatchedResearchRequest(ctx, 'search', request)
+        if (!cached && !dispatched && (ctx.modelRuntime?.tier ?? ctx.modelSelection?.tier) === 'custom') {
+          const skipped = skippedSearchForCredits(error.code)
+          if (skipped) return skipped
+        }
         throw error
       }
       if (error instanceof DataAccessError && /^(RUNTIME_|RESEARCH_|WEB_SEARCH_BUDGET)/.test(error.code)) throw error

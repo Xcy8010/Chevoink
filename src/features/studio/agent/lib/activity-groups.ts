@@ -25,6 +25,7 @@ export type ActivityGroup = {
   serial?: boolean
   closed?: boolean
   completed?: boolean
+  paused?: boolean
   unfinished?: boolean
   unsettled?: ActivityCall
   retriedBy?: ActivityCall
@@ -110,12 +111,14 @@ export function activityChapterId(part: ActivityCall): string | undefined {
 }
 
 export function activityReviewProblem(part: ActivityCall): 'stale' | 'incomplete' | undefined {
+  if (part.toolName === 'quality_analyze' && part.summary === '质量检查跳过空正文') return 'incomplete'
   if (part.reviewOutcome === 'stale') return 'stale'
   if (part.reviewOutcome === 'provider_unresolved' || part.reviewOutcome === 'provider_failed' || part.reviewOutcome === 'evidence_repair_required') return 'incomplete'
   if (part.display?.kind === 'qualityReport') {
     if (part.display.status === 'stale') return 'stale'
     if (part.display.status === 'analyzing' || part.display.status === 'failed') return 'incomplete'
   }
+  if (part.display?.kind === 'storyCompiler' && part.display.chapterReview?.status === 'incomplete') return 'incomplete'
   if (part.display?.kind === 'reviewBatch' && part.display.chapters.some(chapter => chapter.status === 'incomplete')) return 'incomplete'
 }
 
@@ -366,6 +369,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
   const executingScopes = new Set([...reportedCalls.values()].filter(call => call.status === 'running').map(call => call.scope))
   const displayedPreparations = new Set<string>()
   const completedRuns = new Set<string>()
+  const pausedRuns = new Map<string, boolean>()
   const runByScope = new Map<string, string>()
   let current: ActivityGroup | undefined
   let previousScope: string | undefined
@@ -400,6 +404,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
     // A message's old timestamp cannot override an explicitly open run timing.
     const completedAt = message.runTiming?.completedAt !== undefined ? message.runTiming.completedAt : message.completedAt
     if (completedAt) completedRuns.add(sourceRunId)
+    if (message.runTiming && message.runTiming.status !== 'unknown') pausedRuns.set(sourceRunId, message.runTiming.status === 'paused')
     const messageGroups = new Map<string, ActivityGroup>()
     byMessage.set(message.id, messageGroups)
     let textIndex = 0
@@ -585,6 +590,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
     group.retriedBy = recovered.get(stageCalls.at(-1)!)
     group.unfinished = Boolean(group.unsettled) || group.calls.some(part => !part.preparing && part.status === 'running') || stageCalls.every(part => part.preparing)
     group.completed = completedRuns.has(sourceRunId)
+    group.paused = pausedRuns.get(sourceRunId)
     if (group.title && !group.closed && !group.completed) activeByRun.set(sourceRunId, group)
     for (const part of group.calls) {
       const reply = savedReply(part)

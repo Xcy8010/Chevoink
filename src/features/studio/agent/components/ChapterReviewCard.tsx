@@ -26,7 +26,7 @@ export function ContinuityReviewDetails({ display, status }: {
       : !counts && status === 'complete' ? <p>未发现衔接问题</p> : null}
   </>
   return <section aria-label="章节衔接报告" className={textStyle}>
-    {status === 'stale' ? <ToolDetailDisclosure label="修改前的记录">{details}</ToolDetailDisclosure> : <>{status === 'incomplete' && <p>检查未完成</p>}{details}</>}
+    {status === 'stale' ? <ToolDetailDisclosure label="修改前的记录">{details}</ToolDetailDisclosure> : <>{details}</>}
   </section>
 }
 
@@ -60,7 +60,8 @@ function Findings({ findings, chapter, onOpenChapter }: {
   </li>)}</ul>
 }
 
-export function ChapterReviewCard({ chapters, onOpenChapter, showChapter = true }: {
+export function ChapterReviewCard({ chapters, onOpenChapter, showChapter = true, activityPendingLabel }: {
+  activityPendingLabel?: string
   chapters: readonly ReviewChapterView[]; onOpenChapter?: OpenReviewedChapter; showChapter?: boolean
 }) {
   return <div className={textStyle}>{[...chapters].sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0)).map(chapter => {
@@ -72,7 +73,8 @@ export function ChapterReviewCard({ chapters, onOpenChapter, showChapter = true 
     return <section key={chapter.chapterId} aria-label={chapterLabel(chapter)} data-review-chapter-status={chapter.status} className="min-w-0 [&+section]:mt-1.5">
       {showChapter && (onOpenChapter ? <button type="button" className={linkStyle} onClick={() => onOpenChapter(chapter.chapterId)}>{chapterLabel(chapter)}</button>
         : <p>{chapterLabel(chapter)}</p>)}
-      {chapter.detail ? <p>{projectAgentAuthorText(chapter.detail)}</p> : chapter.status === 'incomplete' ? <p>检查未完成</p>
+      {chapter.status === 'incomplete' && activityPendingLabel !== undefined ? (activityPendingLabel && <p>{activityPendingLabel}</p>)
+        : chapter.detail ? <p>{projectAgentAuthorText(chapter.detail)}</p> : chapter.status === 'incomplete' ? <p>检查未完成</p>
         : !findings.length ? <p>{chapter.status === 'stale' ? '修改前的记录' : '未发现问题'}</p> : null}
       {open.length > 0 && <Findings findings={open} chapter={chapter} onOpenChapter={onOpenChapter} />}
       {other.length > 0 && <ToolDetailDisclosure label={noteLabel}><Findings findings={other} chapter={chapter} onOpenChapter={onOpenChapter} /></ToolDetailDisclosure>}

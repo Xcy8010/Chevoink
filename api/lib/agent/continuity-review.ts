@@ -199,7 +199,7 @@ const criticSystem = `对照本章和前文的小说原文。只报告本章内�
 {"findings":[{"signal":"object","severity":"error","explanation":"哪里冲突","suggestion":"怎样处理","evidence":[{"sourceId":"原文行的q编号"}]}]}
 signal 可选 ${continuityFindingInputSchema.shape.signal.options.join('、')}，severity 选 warning 或 error。`
 
-export function continuityReviewRequest(snapshot: Pick<ContinuitySnapshot, 'chapter' | 'sources' | 'original'> & Partial<Pick<ContinuitySnapshot, 'planContext' | 'fullReviewKey' | 'priorReport' | 'compatibleReport'>>, focus?: string) {
+export function continuityReviewRequest(snapshot: Pick<ContinuitySnapshot, 'chapter' | 'sources' | 'original'> & Partial<Pick<ContinuitySnapshot, 'planContext' | 'fullReviewKey' | 'priorReport' | 'compatibleReport'>>, focus?: string, stablePrefix = false) {
   const [current, ...previous] = snapshot.sources.map(source => continuityIndexedEvidence(source.table))
   const prior = snapshot.priorReport
   const priorSources = prior?.sourceSnapshots?.map(({ content, ...source }) => {
@@ -210,7 +210,8 @@ export function continuityReviewRequest(snapshot: Pick<ContinuitySnapshot, 'chap
     ? '\n这是修订后的复核。先查前一版已定位的具体问题，再查本次改动及受影响的原文依据；只有新证据能说明实际矛盾时才新增意见。保留全部来源及作者要求的检查覆盖。'
     : ''
   const reassessment = prior ? `\n${REVIEW_REASSESSMENT_RULE}\n可附加 reassessment 数组，每项含 classification、explanation、baselineFindingId 或当前 findingIndex。` : ''
-  return { system: criticSystem + reassessment + verification + (snapshot.planContext ? `\n${renderPlanAlignmentInstructions(snapshot.planContext)}` : '') + (priorSources?.some(source => 'sameContentAs' in source) ? '\n旧版来源的 sameContentAs 表示正文逐字相同，本章为 0，前文从 1 起依次编号。' : ''), content: JSON.stringify({ 本章: current, 前文: previous, reviewProtocol: CONTINUITY_FULL_REVIEW_PROTOCOL,
+  return { system: criticSystem + reassessment + verification + (snapshot.planContext ? `\n${renderPlanAlignmentInstructions(snapshot.planContext, stablePrefix)}` : '') + (priorSources?.some(source => 'sameContentAs' in source) ? '\n旧版来源的 sameContentAs 表示正文逐字相同，本章为 0，前文从 1 起依次编号。' : ''), content: JSON.stringify({
+    ...(stablePrefix ? { 前文: previous, 本章: current } : { 本章: current, 前文: previous }), reviewProtocol: CONTINUITY_FULL_REVIEW_PROTOCOL,
     fullReviewKey: snapshot.fullReviewKey ?? continuityFullReviewKey(snapshot, snapshot.planContext ? writingPlanContextHash(snapshot.planContext) : null),
     ...(snapshot.compatibleReport ? { reusableReportId: snapshot.compatibleReport.id } : {}),
     ...(prior ? { priorReview: { reportId: prior.id, revision: prior.revision, contentHash: prior.contentHash, sourceVersions: prior.sourceVersions ?? null,

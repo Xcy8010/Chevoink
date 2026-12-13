@@ -150,3 +150,26 @@ it.each([undefined, 2] as const)('keeps an advisory turn free of automatic chapt
   expect(actual.requested).toEqual(['structure_outline', 'volume_list'])
   expect(chooseDeviceToolWindow(actual).names).toEqual(expect.arrayContaining(actual.requested))
 })
+
+it('keeps requested writing definitions stable on an older large task without forcing delivery or adding unavailable tools', () => {
+  const task = buildTaskSpec({ runId: 'old', novelId: 'novel', prompt: '你好', authorWritingProtocol: 2 })
+  task.intent = 'write'
+  task.writingPacing = 'conversation_only'
+  task.scope.cloudToolWindowProtocol = 1
+  const names = ['novel_get_context', 'chapter_read', 'memory_search', 'plan_read', 'skill_load', 'chapter_create',
+    'chapter_write', 'chapter_append', 'memory_save', 'chapter_review_batch', 'continuity_validate', 'quality_analyze', 'chapter_edit_range']
+  const tools = toOpenAITools([deviceExecutionContextReadTool, ...names.map(name => getToolByName(name)!)], task.scope)
+  const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+  const pick = (current: string[], recent: string[], size = 258000) =>
+    deviceToolWork(tools, grants, task, { current, recent }, size)!
+  const original = structuredClone(task)
+  expect(pick([], []).focus).toBe('general')
+  expect(pick(['chapter_delete'], []).focus).toBe('general')
+  expect(pick(['chapter_write'], [], 16000).tokenAllowance).toBe(2400)
+  const active = chooseDeviceToolWindow(pick(['chapter_write'], []))
+  expect(active.names).toEqual(['execution_context_read', ...names])
+  for (const request of ['memory_save', 'chapter_review_batch', 'chapter_create', 'quality_analyze']) {
+    expect(chooseDeviceToolWindow(pick([request], ['chapter_write', 'revoked']))).toEqual(active)
+  }
+  expect(task).toEqual(original)
+})

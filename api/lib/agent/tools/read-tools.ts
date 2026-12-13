@@ -205,7 +205,7 @@ export const chapterReadTool = defineTool({
     })
     if (matches.length !== 1) {
       return { outcome: 'failed', summary: matches.length ? '章节序号不唯一' : '章节标识已失效或不匹配',
-        output: '当前作品中未找到唯一匹配的章节，未读取其他章节，也未建立写入基线。请使用 novel_get_context 返回的当前目录核对 chapterId；已知全书序号时可只传 chapterOrder。不要重复发送旧ID，不能以编辑器当前章节替代目标。' }
+        output: '当前作品中未找到唯一匹配的章节，未读取其他章节，也未建立写入基线。请使用 novel_get_context 返回的当前目录核对 chapterId；已知全书序号时可只传 chapterOrder。核对全书序号与卷内序号，目标尚不存在时不要重复读取或检查。不要重复发送旧ID，不能以编辑器当前章节替代目标。' }
     }
     const { content, ...identity } = matches[0]
     const chapter = { ...identity, content }

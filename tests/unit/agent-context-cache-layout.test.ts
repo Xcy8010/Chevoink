@@ -337,6 +337,21 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     return input
   }
 
+  it('adds the native Qwen example only for local detail plan requests with progress', async () => {
+    const prompt = '按全书大纲和上章结尾，写第二十二章细纲，保存到原大纲下。只写细纲，不改正文。'
+    async function system(request: string, modelProvider: string) {
+      const input = { ...interpretedInput(request), mode: 'build' as const,
+        modelTier: 'custom' as const, modelName: 'Qwen3-4B', modelProvider }
+      return String((await assembleContext(input)).messages[0].content)
+    }
+    const local = await system(prompt, 'local-openai')
+    expect(local).toContain('开场后不能停在预告')
+    expect(local).toContain('先写一行具体进展')
+    expect(local).not.toContain('我先读这份细纲的章末安排')
+    expect(await system(prompt, 'openai')).not.toContain('先写一行具体进展')
+    expect(await system(prompt + '不用汇报。', 'local-openai')).not.toContain('先写一行具体进展')
+  })
+
   it('keeps reusable system rules ahead of mode-specific guidance and opening copy', async () => {
     const input = interpretedInput('核对这份细纲。')
     const build = String((await assembleContext(input)).messages[0].content)
