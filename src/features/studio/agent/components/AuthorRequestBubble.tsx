@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { FileText } from 'lucide-react'
 import type { AgentMessagePart } from '../../../../../shared/contracts/index.js'
 
@@ -17,7 +18,7 @@ export function AuthorRequestBubble({ parts, onPreview }: {
               <img src={part.url} alt={part.name} className="h-16 w-16 object-cover" loading="lazy" />
             </button>
           ) : (
-            <a key={index} href={part.url} target="_blank" rel="noopener noreferrer"
+            <a key={index} href={part.url} target={newTabTarget()} rel="noopener noreferrer"
               className="inline-flex max-w-52 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition hover:bg-[var(--surface-default)] hover:underline"
               title={`打开文件 ${part.name}`}>
               <FileText className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />

@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import WebPageLink from './WebPageLink'
 import type { ReactNode } from 'react'
 import { Github, Globe, MessagesSquare } from 'lucide-react'
@@ -46,8 +47,8 @@ export default function WebFooter({ children, accountMenu }: { children?: ReactN
           {children ? <WebPageLink to="/account/docs?doc=changelog">更新日志</WebPageLink> : <WebPageLink to="/version">版本更新</WebPageLink>}
         </div>
         <div className="footer-utilities">
-          <a href={WINDOWS_RELEASES_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub 发布页" title="GitHub 发布页"><Github size={19} aria-hidden="true"/></a>
-          <a href={FEEDBACK_QQ_GROUP_URL} target="_blank" rel="noopener noreferrer" aria-label="墨域 QQ 交流群" title="墨域 QQ 交流群"><MessagesSquare size={20} aria-hidden="true"/></a>
+          <a href={WINDOWS_RELEASES_URL} target={newTabTarget()} rel="noopener noreferrer" aria-label="GitHub 发布页" title="GitHub 发布页"><Github size={19} aria-hidden="true"/></a>
+          <a href={FEEDBACK_QQ_GROUP_URL} target={newTabTarget()} rel="noopener noreferrer" aria-label="墨域 QQ 交流群" title="墨域 QQ 交流群"><MessagesSquare size={20} aria-hidden="true"/></a>
           <span className="footer-locale" lang="zh-CN"><Globe size={16} aria-hidden="true"/>简体中文</span>
           {accountMenu}
         </div>

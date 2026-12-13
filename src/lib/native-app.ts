@@ -1,3 +1,5 @@
+import { isMobileClientPlatform, isWindowsDesktopApp } from './desktop-app'
+
 // APP 壳（Capacitor）环境识别与原生系统栏配色同步。
 //
 // 站点以「远程模式」被装进原生 WebView：APP 通过 capacitor.config 的
@@ -29,13 +31,17 @@ export function getNativeAppVersion(): string | null {
  * Capacitor 壳只会把「非同源」导航交给系统浏览器（比对 host + scheme），
  * 与站点同域的下载链接会被 WebView 当作站内导航吞掉；这里把 https 换成 http
  * 制造 scheme 差异强制外跳系统浏览器，再由 nginx 80 端口 301 回 https 完成下载。
- * 壳内外跳后当前页面不会导航，APP 停留在原处；普通浏览器下直接新开标签页。
+ * 壳内外跳后当前页面不会导航，APP 停留在原处；手机浏览器留在当前页，电脑浏览器新开标签页。
  */
 export function openExternalUrl(url: string): void {
   if (isNativeApp()) {
     const target = new URL(url, window.location.href)
     if (target.origin === window.location.origin && target.protocol === 'https:') target.protocol = 'http:'
     window.location.href = target.href
+    return
+  }
+  if (isMobileClientPlatform() && !isWindowsDesktopApp()) {
+    window.location.assign(url)
     return
   }
   window.open(url, '_blank', 'noopener')

@@ -1,4 +1,4 @@
-import { isWebClient } from '@/lib/web-client'
+import { isWebClient, newTabTarget } from '@/lib/web-client'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
 import { usePublicSiteContent } from '@/features/site-content/public-api'
 import AnnouncementBell from '@/features/site-content/AnnouncementBell'
@@ -337,7 +337,7 @@ export default function AppShell({ title, description, children }: AppShellProps
               {customLinks.map(item => item.href.startsWith('/') ? (
                 <NavLink key={item.href} to={item.href}>{item.label}</NavLink>
               ) : (
-                <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer">{item.label}</a>
+                <a key={item.href} href={item.href} target={newTabTarget()} rel="noopener noreferrer">{item.label}</a>
               ))}
             </nav>
           </SiteRail>

@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useAdminDialog } from '../admin-dialog'
 import { useAdminQueryState } from '../admin-query-state'
 import { useAdminNumberQuery } from './admin-page-query'
@@ -263,7 +264,7 @@ export default function AdminFeedbackPage() {
                   {detail.imageUrls.length > 0 ? (
                     <div className="mt-4 grid grid-cols-3 gap-2">
                       {detail.imageUrls.map((url) => (
-                        <a key={url} href={url} target="_blank" rel="noreferrer">
+                        <a key={url} href={url} target={newTabTarget()} rel="noreferrer">
                           <img
                             src={url}
                             alt="反馈截图"

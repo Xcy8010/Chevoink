@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -141,7 +142,7 @@ export default function AdminNovelDetailPage() {
                   </Link>
                   <a
                     href={`/novel/${novel.id}`}
-                    target="_blank"
+                    target={newTabTarget()}
                     rel="noreferrer"
                     className="inline-flex h-9 items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--border-strong)] px-3 text-sm text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
                   >

@@ -49,47 +49,36 @@ it.each(['ChevoinkApp/1.0.18', 'ChevoinkDesktop/1.0.0'])('opens site screens in 
   } finally { anchor.remove(); cleanup() }
 })
 
-it.each(['/studio', '/community', '/discover'])('loads %s in the current mobile tab when the browser blocks a new tab', href => {
+it.each(['/welcome', '/account/profile', '/studio'])('never requests a popup on mobile web from %s', path => {
   vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile' })
   const navigate = vi.fn()
-  const cleanup = registerSiteTab('/welcome', navigate)
-  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const cleanup = registerSiteTab(path, navigate)
+  const open = vi.spyOn(window, 'open').mockReturnValue(window)
   const anchor = document.createElement('a')
-  anchor.href = href
   anchor.target = '_blank'
   document.body.append(anchor)
   try {
-    expect(anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(href)
-    expect(open).toHaveBeenCalledExactlyOnceWith(new URL(href, location.href).href, 'chevoink:screen:' + href)
+    expect(window.name).toBe('')
+    const links = ['/studio', '/community', '/discover', '/account/docs?doc=faq#security']
+    for (const href of links) {
+      anchor.href = href
+      expect(anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+    }
+    expect(navigate.mock.calls).toEqual(links.map(href => [href]))
+    expect(open).not.toHaveBeenCalled()
   } finally { anchor.remove(); cleanup() }
 })
 
-it('opens a real mobile destination first and uses the established named lookup after that', () => {
-  vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile' })
-  const cleanup = registerSiteTab('/welcome')
-  const name = 'chevoink:screen:/studio'
-  const tab = { name, location: { href: location.origin + '/studio/novel/work?session=existing' }, focus: vi.fn(), opener: window, closed: false }
-  const replacement = { ...tab }
-  const open = vi.spyOn(window, 'open').mockReturnValueOnce(tab as unknown as Window)
-    .mockReturnValueOnce(tab as unknown as Window).mockReturnValueOnce(replacement as unknown as Window)
-  const anchor = document.createElement('a')
-  anchor.href = '/studio'
-  anchor.target = '_blank'
-  document.body.append(anchor)
-  const click = () => anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-  try {
-    expect(click()).toBe(false)
-    expect(open).toHaveBeenNthCalledWith(1, location.origin + '/studio', name)
-    expect(click()).toBe(false)
-    expect(open).toHaveBeenNthCalledWith(2, '', name)
-    expect(tab.focus).toHaveBeenCalledOnce()
-    expect(tab.location.href).toBe(location.origin + '/studio/novel/work?session=existing')
-    tab.closed = true
-    expect(click()).toBe(false)
-    expect(open).toHaveBeenNthCalledWith(3, location.origin + '/studio', name)
-    replacement.closed = true
-  } finally { anchor.remove(); cleanup() }
+it.each(['iPhone', 'Android Mobile', 'HarmonyOS'])('keeps programmatic site and external links in the current browser on %s', userAgent => {
+  vi.stubGlobal('navigator', { userAgent })
+  const location = { href: 'https://example.test/studio', origin: 'https://example.test', assign: vi.fn() }
+  const open = vi.fn()
+  vi.stubGlobal('window', { location, open })
+  openSitePage('/account/docs')
+  openSitePage('/settings')
+  openExternalUrl('https://other.test/page?ref=mobile#details')
+  expect(location.assign.mock.calls).toEqual([['https://example.test/account/docs'], ['https://example.test/settings'], ['https://other.test/page?ref=mobile#details']])
+  expect(open).not.toHaveBeenCalled()
 })
 
 it('opens public help directly when called programmatically', () => {

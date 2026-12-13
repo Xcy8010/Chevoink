@@ -1,5 +1,4 @@
-import { isMobileClientPlatform } from './desktop-app'
-import { isWebClient, isWelcomePublicPath } from './web-client'
+import { isMobileWebClient, isWebClient, isWelcomePublicPath } from './web-client'
 
 // Only name public app screens. Never put credentials, queries or draft IDs into window.name.
 const screens = new Set(
@@ -8,7 +7,6 @@ const screens = new Set(
   ),
 )
 const prefix = 'chevoink:screen:'
-const mobileWelcomeTabs = new Map<string, Window>()
 function screen(path: string) {
   if (path.startsWith('/studio/novel/')) return '/studio'
   if (path === '/account') return '/account/profile'
@@ -18,32 +16,17 @@ function screen(path: string) {
   return screens.has(path) ? path : null
 }
 
-function reuse(url: URL, navigate?: (path: string) => void, currentPath = ''): boolean {
+function reuse(url: URL, navigate?: (path: string) => void): boolean {
   const key = screen(url.pathname)
   if (!key || url.origin !== window.location.origin || url.username || url.password) return false
-  if (!isWebClient()) {
+  if (!isWebClient() || isMobileWebClient()) {
     if (navigate) navigate(url.pathname + url.search + url.hash)
     else window.location.assign(url.href)
     return true
   }
   if (isWelcomePublicPath(url.pathname)) return false
   const name = prefix + key
-  const mobileWelcome = isWelcomePublicPath(currentPath) && isMobileClientPlatform()
   try {
-    const prior = mobileWelcome ? mobileWelcomeTabs.get(name) : undefined
-    // Mobile browsers can block an empty popup on the first visit. Give that
-    // window its real address immediately and reuse the named tab thereafter.
-    if (mobileWelcome && (!prior || prior.closed || prior.name !== name)) {
-      const opened = window.open(url.href, name)
-      if (!opened) {
-        if (navigate) navigate(url.pathname + url.search + url.hash)
-        else window.location.assign(url.href)
-        return true
-      }
-      opened.opener = null
-      mobileWelcomeTabs.set(name, opened)
-      return true
-    }
     // Named lookup keeps a live editor in its existing document.
     const tab = window.open('', name)
     if (!tab) return false
@@ -75,7 +58,7 @@ export function openSitePage(path: '/account/docs' | '/account/usage' | '/settin
 export function registerSiteTab(path: string, navigate?: (path: string) => void) {
   const key = screen(path)
   const name = key && prefix + key
-  if (name && isWebClient()) window.name = name
+  if (name && isWebClient() && !isMobileWebClient()) window.name = name
   else if (window.name.startsWith(prefix)) window.name = ''
   function click(event: MouseEvent) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
@@ -88,7 +71,8 @@ export function registerSiteTab(path: string, navigate?: (path: string) => void)
       !/^https?:$/.test(a.protocol)
     )
       return
-    if (reuse(new URL(a.href), navigate, path)) event.preventDefault()
+    if (reuse(new URL(a.href), navigate)) event.preventDefault()
+    else if (isMobileWebClient()) a.target = '_self'
   }
   document.addEventListener('click', click)
   return () => {

@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { Bug, ImagePlus, Lightbulb, LoaderCircle, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
@@ -345,7 +346,7 @@ export default function FeedbackDialog({ open, kind, source, initialContent = ''
             加入 QQ 交流群：
             <a
               href={FEEDBACK_QQ_GROUP_URL}
-              target="_blank"
+              target={newTabTarget()}
               rel="noreferrer"
               className="text-[var(--text-primary)] underline decoration-dotted underline-offset-2 transition-colors hover:text-[var(--text-secondary)]"
             >

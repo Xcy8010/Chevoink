@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { themeOptions } from '@/types/app'
 import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -733,7 +734,7 @@ export default function SettingsPage() {
                   {clientDownloading ? '正在获取下载地址…' : selectedClientOs === 'windows' ? '下载 Windows 客户端' : `立即下载${clientOptions.find((os) => os.key === selectedClientOs)?.label}端`}
                 </Button>
               ) : null}
-              {!mobileClient ? <a className="mt-3 block text-center text-sm text-[var(--text-secondary)]" href={WINDOWS_RELEASES_URL} target="_blank" rel="noopener noreferrer">查看发布说明与备用下载</a> : null}
+              {!mobileClient ? <a className="mt-3 block text-center text-sm text-[var(--text-secondary)]" href={WINDOWS_RELEASES_URL} target={newTabTarget()} rel="noopener noreferrer">查看发布说明与备用下载</a> : null}
             </div>
           </div>,
           document.body,

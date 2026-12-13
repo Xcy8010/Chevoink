@@ -1,7 +1,7 @@
 import type { ComponentPropsWithoutRef } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { isNativeApp, openExternalUrl } from '@/lib/native-app'
-import { isWebClient } from '@/lib/web-client'
+import { isWebClient, newTabTarget } from '@/lib/web-client'
 
 function clientPath(href: string | undefined) {
   if (!href || typeof window === 'undefined' || isWebClient()) return null
@@ -22,7 +22,7 @@ export default function AccountExternalLink({ onClick, href, ...props }: Compone
     return routed ? <Link {...props} to={path} target={undefined} onClick={onClick} />
       : <a {...props} href={path} target={undefined} onClick={onClick} />
   }
-  return <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={event => {
+  return <a {...props} href={href} target={newTabTarget()} rel="noopener noreferrer" onClick={event => {
     onClick?.(event)
     if (!event.defaultPrevented && isNativeApp() && /^https?:$/.test(event.currentTarget.protocol)) {
       event.preventDefault()

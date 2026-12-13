@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useQuery } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
 import type { SupplierBalance } from '../../../../shared/contracts/supplier-balances.js'
@@ -12,7 +13,7 @@ export default function SupplierBalances() {
       <h3 className="break-all font-medium">{row.provider}</h3><p className="my-2 text-xs text-[var(--text-secondary)]">{row.models.join('、')}</p>
       {row.status === 'ready' ? row.balances.map(balance => <div key={balance.currency}><strong>{balance.currency} {balance.total}</strong><p className="text-xs">充值余额 {balance.toppedUp} · 赠金 {balance.granted}</p></div>) : <strong>— {row.status === 'error' ? '查询失败' : row.status === 'unsupported' ? '暂不支持自动查询' : '未配置'}</strong>}
       <p className="my-2 text-xs leading-5 text-[var(--text-secondary)]">{row.message}</p><p className="text-xs text-[var(--text-tertiary)]">{new Date(row.checkedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</p>
-      {row.consoleUrl ? <a className="mt-2 inline-flex min-h-11 items-center text-sm underline" href={row.consoleUrl} target="_blank" rel="noreferrer">供应商控制台</a> : null}
+      {row.consoleUrl ? <a className="mt-2 inline-flex min-h-11 items-center text-sm underline" href={row.consoleUrl} target={newTabTarget()} rel="noreferrer">供应商控制台</a> : null}
     </div>)}</div>
   </section>
 }

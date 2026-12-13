@@ -43,7 +43,7 @@ it('continues to return help readers to their article after login', () => {
 
 it.each([
   ['Mozilla/5.0 (Windows NT 10.0)', '_blank'],
-  ['Mozilla/5.0 (Linux; Android 13) Mobile', '_blank'],
+  ['Mozilla/5.0 (Linux; Android 13) Mobile', null],
   ['ChevoinkApp/1.0.18', null],
   ['ChevoinkDesktop/1.0.12', null],
 ])('sets the public app link destination for %s', (userAgent, target) => {

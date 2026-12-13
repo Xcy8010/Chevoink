@@ -1,6 +1,6 @@
 import WebPageLink from './WebPageLink'
 import { SIDEBAR_NAV, SIDEBAR_COLLAPSE_KEY, readAccountSidebarCollapsed, type AccountNavId } from './account-navigation'
-import { isWebClient } from '@/lib/web-client'
+import { isWebClient, newTabTarget } from '@/lib/web-client'
 import WebMasthead from './WebMasthead'
 import WebFooter from './WebFooter'
 import './account-web.css'
@@ -146,7 +146,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
     if ('to' in item) return <Link key={item.title} to={item.to} className={itemClass}>{body}</Link>
     if (item.action === 'support') {
       return supportUrl && (
-        <a key={item.title} href={supportUrl} target="_blank" rel="noopener noreferrer" className={itemClass}>
+        <a key={item.title} href={supportUrl} target={newTabTarget()} rel="noopener noreferrer" className={itemClass}>
           {body}
         </a>
       )
@@ -191,7 +191,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
   const footerLogin = welcomeRef ? '/login?redirect=%2Fwelcome%23footer' : undefined
   const footer = <WebFooter accountMenu={!withSidebar && accountMenu}>
     {user ? <button type="button" onClick={openInvite}>邀请好友</button> : <WebPageLink to={footerLogin ?? '/login?redirect=%2Faccount%2Fusage'}>登录后邀请好友</WebPageLink>}
-    {supportUrl && <a href={supportUrl} target="_blank" rel="noopener noreferrer">商业合作</a>}
+    {supportUrl && <a href={supportUrl} target={newTabTarget()} rel="noopener noreferrer">商业合作</a>}
     {user ? <>
       <button type="button" onClick={() => setFeedbackKind('suggestion')}>反馈建议</button>
       <button type="button" onClick={() => setFeedbackKind('bug')}>报告问题</button>

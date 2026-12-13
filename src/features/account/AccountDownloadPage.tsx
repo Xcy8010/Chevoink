@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDownToLine, ArrowUpRight } from 'lucide-react'
@@ -40,7 +41,7 @@ export default function AccountDownloadPage() {
       <p>在桌面打开创作工作台，与小墨整理大纲、编辑章节、回看任务记录。</p>
       {installer.isError ? <>
         <p className="dl-note" role="status">暂时无法读取 Windows 安装包信息。</p>
-        <a className="dl-action" href={WINDOWS_RELEASES_URL} target="_blank" rel="noopener noreferrer">前往发布页下载<ArrowUpRight aria-hidden="true" size={16} /></a>
+        <a className="dl-action" href={WINDOWS_RELEASES_URL} target={newTabTarget()} rel="noopener noreferrer">前往发布页下载<ArrowUpRight aria-hidden="true" size={16} /></a>
       </> : installer.data ? <>
         <a className="dl-action" href={installer.data.url}><ArrowDownToLine aria-hidden="true" size={16} />下载 Windows x64 版</a>
         <p className="dl-note">Windows x64 · v{installer.data.version}</p>

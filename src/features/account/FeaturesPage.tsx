@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import WebPageLink from './WebPageLink'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Layers3, PenLine } from 'lucide-react'
@@ -112,7 +113,7 @@ export default function FeaturesPage() {
             <p>古筝弦音响起，一滴墨落在纸上。墨色洇开，群山浮出云海。镜头擦过山峰，风吹松梢。视野渐渐抬升，远山隐入白雾。</p>
             <p>雾白化作纸白。启创墨域 Studio 中，作者打开《山河入梦》，在对话框里逐字写下「让江边的太阳升起。」</p>
             <p>句号化作一轮红日，从江面升起。洞箫渐入，一只孤鹜展翅飞过朝霞。画面浮现「启创墨域」和「一念成境，落笔成世界」。</p>
-            <p><a href={filmCredits} target="_blank" rel="noreferrer">配乐与素材署名</a></p>
+            <p><a href={filmCredits} target={newTabTarget()} rel="noreferrer">配乐与素材署名</a></p>
           </details>
         </figcaption>
         {playError && <p role="status">影片暂时无法播放，请<a href={film} download>下载影片</a>观看。</p>}

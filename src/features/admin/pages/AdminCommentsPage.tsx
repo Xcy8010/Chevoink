@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
 import { AdminCommunityTabs, AdminRowActions } from './AdminPageControls'
@@ -131,7 +132,7 @@ export default function AdminCommentsPage() {
                       {comment.targetHref ? (
                         <a
                           href={comment.targetHref}
-                          target="_blank"
+                          target={newTabTarget()}
                           rel="noreferrer"
                           className="inline-flex h-9 items-center rounded-[var(--radius-pill)] border border-[var(--border-strong)] px-3 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
                         >

@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
@@ -52,7 +53,7 @@ export default function AdminAnalytics({ scope, period: controlledPeriod, view =
         {data.cost ? <div className="rounded-xl border border-[var(--border-default)] p-4 text-sm">
           <h2 className="font-semibold">公开价估算成本（非云枢账单）</h2>
           <p className="my-3 text-xs leading-6 text-[var(--text-secondary)]">按 2026-09-13 核对的公开价重估所选范围用量，不是历史账单，不扣资源包或优惠。DeepSeek 按用量记录时间判断峰谷；输入包含缓存，输出不重复加思考 Token。已核定 {data.cost.knownCalls} 次，缺价格或完整用量 {data.cost.unknownCalls} 次（未计入，不代表免费）。历史缺内置档位的记录无法归属，不计入。</p>
-          <div className="mb-3 flex flex-wrap gap-4"><a className="underline" target="_blank" rel="noreferrer" href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/">DeepSeek 公开价格</a><a className="underline" target="_blank" rel="noreferrer" href="https://docs.bigmodel.cn/cn/guide/start/pricing">智谱公开价格／资源包查询</a></div>
+          <div className="mb-3 flex flex-wrap gap-4"><a className="underline" target={newTabTarget()} rel="noreferrer" href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/">DeepSeek 公开价格</a><a className="underline" target={newTabTarget()} rel="noreferrer" href="https://docs.bigmodel.cn/cn/guide/start/pricing">智谱公开价格／资源包查询</a></div>
           {scope === 'cost' ? data.cost.models.map(row => <div key={`${row.provider}:${row.model}`} className="flex flex-wrap justify-between gap-2 border-t border-[var(--border-default)] py-3"><span className="break-all">{row.provider} / {row.model}</span><span>{row.knownCalls ? `￥${format(row.estimated)}` : '未核定'} · 已核定 {row.knownCalls} / 未核定 {row.unknownCalls} 次</span></div>) : null}
         </div> : null}
         {scope === 'creation' && view !== 'stats' ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-4">

@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpenText,
@@ -390,7 +391,7 @@ function WebSearchCard({ display, authorActivity }: ToolDetailCardProps<'webSear
             <li key={result.url || index}>
               <a
                 href={result.url}
-                target="_blank"
+                target={newTabTarget()}
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 rounded-[8px] px-2 py-1.5 transition hover:bg-[var(--surface-muted)]"
               >

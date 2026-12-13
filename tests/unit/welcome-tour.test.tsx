@@ -43,7 +43,7 @@ it('keeps plan details accessible when the public price cannot be loaded', async
   expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
 })
 
-it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['ChevoinkApp/1.0.18', null]] as const)('opens Studio from the primary Welcome action on %s', (userAgent, target) => {
+it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['Android 14 Mobile', null], ['iPhone', null], ['ChevoinkApp/1.0.18', null]] as const)('opens Studio from the primary Welcome action on %s', (userAgent, target) => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
   const client = new QueryClient()
   render(<MemoryRouter initialEntries={['/welcome']}><QueryClientProvider client={client}>

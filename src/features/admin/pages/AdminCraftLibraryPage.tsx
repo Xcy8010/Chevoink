@@ -1,3 +1,4 @@
+import { newTabTarget } from '@/lib/web-client'
 import { useAdminQueryState } from '../admin-query-state'
 import { AdminRowActions } from './AdminPageControls'
 import { useState, type FormEvent } from 'react'
@@ -188,7 +189,7 @@ export default function AdminCraftLibraryPage() {
             </div>
             <p className="mt-3 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">权利证据：{source.rightsEvidence}</p>
             {source.auditNote ? <p className="mt-3 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">审计说明：{source.auditNote}</p> : null}
-            {source.sourceUrl ? <a href={source.sourceUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs underline underline-offset-4">查看权利证据</a> : null}
+            {source.sourceUrl ? <a href={source.sourceUrl} target={newTabTarget()} rel="noreferrer" className="mt-2 inline-block text-xs underline underline-offset-4">查看权利证据</a> : null}
             </details>
             {admin?.isSuperAdmin && source.id !== 'builtin.agent3.craft.v1' ? <AdminRowActions label="来源操作"><div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--border-subtle)] pt-3">
               {source.rightsStatus !== 'revoked' ? <><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'approved' }); setAuditNote('') }}>批准</Button><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'rejected' }); setAuditNote('') }}>拒绝</Button></> : null}
