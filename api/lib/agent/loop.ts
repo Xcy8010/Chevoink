@@ -100,13 +100,13 @@ import { SAVED_PLAN_CLOSING_GUIDANCE } from './task-guidance.js'
 import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
-import { toolTurnHistory } from './tool-turn-history.js'
+import { argumentRepairGuidance, argumentRepairTools, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
 import { isTextOnlyModel, mayAutoVerifyWeb, publicWebAnswerGuidance, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, recordedPublicWebStep, textOnlyWebQuestionGuidance, type PublicWebStep } from './public-web-verification.js'
 import { readPublicWebStepDisposition } from './tools/search-tools.js'
 import { emptyResponseRecoveryOutputTokens, isContinuationRequest, isExplicitAuthorEnd, hasAuthorEnded, promisesFurtherAction, requiresNextChapterDelivery } from './completion-guard.js'
 import { chapterAnchorFailureSummary, toolFailureRecovery } from './tool-failure-recovery.js'
 import { frozenWritingToolGuidance, writingPreparationGuidance } from './writing-tool-guidance.js'
-import { findToolRestriction, isHistoricalReviewRestriction, isInputScopedFailure, restoreToolRestriction, toolFailureInputHash, toolRestrictionTarget, type ToolRestriction } from './tool-local-failure.js'
+import { findToolRestriction, isHistoricalReviewRestriction, isInputScopedFailure, restoreToolRestriction, type ToolRestriction } from './tool-local-failure.js'
 import { assertLimitedWritingDelivery, readLimitedWritingDelivery, requiresCompletedReview, type LimitedWritingDelivery } from './writing-delivery-limitations.js'
 import { readAdvisoryChapterReviewReadiness, hasPendingChapterReviewDecision, chapterReviewDecisionGuidance, type ChapterReviewReadiness } from './chapter-review-guard.js'
 import { reviewDispatchKey } from './review-dispatch.js'
@@ -136,6 +136,7 @@ import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/index.j
 import {
   planInRunCompaction,
   fitAgentOutputTokens,
+  fitDraftOutputTokens,
   estimateProviderMessagesTokens,
   estimateChatMessageTokens,
   estimateTextTokens,
@@ -1067,7 +1068,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let authorContinueStagnantBatches: number | null = null
   let researchReadBootstrap: { sourceId: string; receiptId: string } | null = null
   let researchHandoffChecked = false
-  const networkArgumentFailures = new Map<string, number>()
   let writeCutoffs = { plan: 0, chapter: 0 }
   const historicalReviewAttempts = new Set<string>()
   const pendingReviews = new Map<string, PendingReviewCall>()
@@ -1077,14 +1077,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let deniedCommitObservation: string | undefined
   const toolRestrictions: ToolRestriction[] = []
   let inputProtocolRecovery: RunCheckpointState['inputProtocolRecovery']
-  const restrictTool = (action: string, args: unknown, code: string, reason: string, reviewInput?: ToolRestriction['reviewInput']) => {
-    const target = toolRestrictionTarget(args, getLastTouchedChapter(runId) ?? params.chapterId)
-    const inputHash = isInputScopedFailure(code) ? toolFailureInputHash(action, args) : undefined
-    const writers = ['chapter_edit_range', 'chapter_write', 'chapter_append']
-    for (const name of !inputHash && writers.includes(action) ? writers : [action]) {
-      if (!toolRestrictions.some(item => item.action === name && item.target === target && item.inputHash === inputHash && item.reviewInput?.revision === reviewInput?.revision && item.reviewInput?.chapterId === reviewInput?.chapterId)) toolRestrictions.push({ action: name, target, code, reason, ...(inputHash ? { inputHash } : {}), ...(reviewInput ? { reviewInput } : {}) })
-    }
-  }
   const restoreReviewEvidence = (checkpoint: RunCheckpointState) => {
     checkpoint.consumedReviewDecisionFeedback?.forEach(key => consumedReviewDecisionFeedback.add(key))
     inputProtocolRecovery ??= checkpoint.inputProtocolRecovery
@@ -2608,7 +2600,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const personalization = personalizationEnabled && !bootstrapCall ? await loadPersonalizationContext(params.userId, contextPrompt, runId) : undefined
       toolContext.personalizationMemoryEpoch = personalization?.memoryEpoch
       const progressForRequest = !bootstrapCall && !replyingToInput && !completedWritingWrapUp.value ? chapterProgressHint : null
-      const withChapterProgress = (candidate: ChatMessage[]) => progressForRequest ? [...candidate, progressForRequest] : candidate
+      const draftRepair = !forceWrapUpReason && !liveInputs.length ? pendingDraftRepair(messages) : undefined
+      const repairingArguments = !forceWrapUpReason && !liveInputs.length && !draftRepair?.reminded && (draftRepair?.names ?? argumentRepairTools(messages))
+        .some(name => openAITools.some(tool => tool.function.name === name))
+      const withChapterProgress = (candidate: ChatMessage[]) =>
+        withArgumentRepair(progressForRequest ? [...candidate, progressForRequest] : candidate, repairingArguments)
       const estimateRequest = (candidate: ChatMessage[]) =>
         estimateProviderMessagesTokens(projectPersonalizedMessages(withChapterProgress(candidate), personalization), textOnlyModel) + requestOverheadTokens
       const closingDelivery = completedWritingWrapUp.value
@@ -2651,7 +2647,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         requestBudget = { ...requestBudget, fits: requestBudget.afterTokens <= contextBudget.hardRequestTokens }
       }
       if (!bootstrapCall) publishContextUsage(requestBudget.afterTokens)
-      const dispatchOutputTokens = fitAgentOutputTokens(contextWindowTokens, requestOutputTokens, requestBudget.afterTokens)
+      const dispatchOutputTokens = fitDraftOutputTokens(contextWindowTokens, requestOutputTokens, requestBudget.afterTokens,
+        env.aiTextOutputLimitExplicit ? undefined : modelRuntime.maxOutputTokens, repairingArguments && pendingDraftRepair(messages)?.truncated === true)
       console.info('[agent-request-context]', {
         turn, messages: messages.length, tools: openAITools.length, toolTokens: toolDefinitionTokens,
         beforeTokens: requestBudget.beforeTokens, afterTokens: requestBudget.afterTokens,
@@ -2702,7 +2699,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // A reply to a supplemental message is not the task's manuscript
       // delivery. Normal final-writing verification still applies next turn.
       let writingTextHeld = !replyingToInput
-        && (Boolean(attachmentPause) || holdPartialAttachmentAnswer || requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters)
+        && (draftRepair || repairingArguments || Boolean(attachmentPause) || holdPartialAttachmentAnswer || requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters)
       let writingTextBuffer = ''
       const releaseWritingToolText = () => {
         if (completedWritingWrapUp.value) return
@@ -2712,7 +2709,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       const publishAuthorDelta = (delta: string) => {
         if (!delta) return
-        if (liveTurn?.messageId === messageId && !holdPartialAttachmentAnswer) liveTurn.streamedAuthorText += delta
+        if (liveTurn?.messageId === messageId && !holdPartialAttachmentAnswer && !((draftRepair || repairingArguments) && writingTextHeld)) liveTurn.streamedAuthorText += delta
         const textIncrement = explanatoryResponse ? delta : visibleTextStreamer.push(delta)
         if (!textIncrement) return
         if (writingTextHeld) writingTextBuffer += textIncrement
@@ -2750,7 +2747,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         tools: openAITools,
         textOnlyModel,
         textOnlyWebQuestionRequired,
-        ...((requireNativeToolCall || focusedTurn && !creativeSaved) && !liveInputs.length && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
+        ...((repairingArguments || requireNativeToolCall || focusedTurn && !creativeSaved) && !liveInputs.length && openAITools.length > 0 ? { toolChoice: 'required' as const } : {}),
         model: runtimeModelName,
         providerBaseUrl: modelRuntime.baseUrl,
         providerApiKey: modelRuntime.apiKey,
@@ -2977,7 +2974,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       // 模型返回的 reasoning 单独保留，执行旁白不改道思考区。
       // text.delta 已实时显示供应商原始流；无论最终是否有干净文本，都要发 text.final 做归一化，
       // 这样 DSML/乱码被清洗成空串时能立即从界面移除，而不是残留到刷新前。
-      const deferWritingCompletionText = taskSpec.postconditions.some(condition => condition.code === 'NOVEL_METADATA_INITIALIZED') || Boolean(ordinaryResponse) || (completedWritingWrapUp.value !== null || effectiveToolCalls.length === 0 && (requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters))
+      const deferWritingCompletionText = ((draftRepair || repairingArguments) && !effectiveToolCalls.length) || taskSpec.postconditions.some(condition => condition.code === 'NOVEL_METADATA_INITIALIZED') || Boolean(ordinaryResponse) || (completedWritingWrapUp.value !== null || effectiveToolCalls.length === 0 && (requiredWritingPresentation || savedUnboundWriting || mayHaveSavedChapters))
       if ((result.content || authorContent) && (firstActivityCall || !deferWritingCompletionText)) {
         bus.emit({ type: 'text.final', messageId, text: authorContent, asReasoning: false,
           ...(!effectiveToolCalls.length && authorContent.trim() ? { replyOnly: true as const } : {}) })
@@ -3028,12 +3025,18 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
 
 
+      if (!effectiveToolCalls.length && !liveInputs.length && !authorEndRequested && !forceWrapUpReason
+        && draftRepair?.reminded && !completedWritingWrapUp.value) {
+        forceWrapUpLocal = true
+        await wrapUpAndFinish('这次没能保存完整稿件。已经保存的内容仍在，可以从这里继续。')
+        return
+      }
       const invalidToolProtocol =
         !explanatoryResponse && effectiveToolCalls.length === 0 &&
         (result.finishReason === 'tool_calls' || containsAgentProtocolInvocation(result.content))
       if (effectiveToolCalls.length > 0) requireNativeToolCall = false
 
-      if (invalidToolProtocol) {
+      if (invalidToolProtocol || (repairingArguments && !effectiveToolCalls.length && cleanContent.trim() && result.finishReason !== 'length')) {
         // Do not feed an unsuccessful pseudo-call back as an assistant example.
         messages.pop()
         bus.emit({ type: 'text.final', messageId, text: '', asReasoning: false })
@@ -3053,8 +3056,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           await persistMessage(messageId, runId, params.sessionId, 'assistant', diagnosticParts)
           bus.emit({ type: 'step.finish', turn, usage: result.usage })
           messages.push({
-            role: 'user',
-            content:
+            role: repairingArguments ? 'system' : 'user',
+            content: repairingArguments ? argumentRepairGuidance :
               '[系统/P0] 上次响应没有产生 API 原生 function call，该次操作未执行。历史工具记录不是调用语法。请通过本次请求提供的 tools 生成原生 tool_calls（含函数名和完整参数），不要在正文中描述或模拟调用。只重试尚未执行的操作，不重复已有真实工具回执的操作。',
           })
           continue
@@ -3658,13 +3661,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure)
           recordWriteCutoff(truncatedWrites, family, call.arguments.length)
         if (family && outcome.part.status === 'success') savedWrites.add(family)
-        if (outcome.part.status === 'success') networkArgumentFailures.delete(call.name)
-        else if (['web_search', 'web_read'].includes(call.name)
-          && (outcome.argumentFailure || ['参数解析失败', '参数校验失败', '参数归一化失败'].includes(outcome.part.summary ?? ''))) {
-          const failures = (networkArgumentFailures.get(call.name) ?? 0) + 1
-          networkArgumentFailures.set(call.name, failures)
-          if (failures >= 3) restrictTool(call.name, outcome.part.args, outcome.failureCode ?? 'INVALID_ARGUMENTS', '连续三次参数无效，该工具未完成；继续其他可执行工作。')
-        }
         lastActivityAt = Date.now()
         // 滑窗更新：只记成功执行；失败不碰窗口（同签名重试不会被误杀）
         if (outcome.part.status === 'success') {
@@ -3728,7 +3724,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         parts.push(outcome.part)
         // 子 Agent 内嵌执行产生的内部工具卡片随父消息一并直播与落库，刷新后仍可展开查看
         if (outcome.extraParts?.length) parts.push(...outcome.extraParts)
-        const observation: ChatMessage = { role: 'tool', toolCallId: call.id, content: admittedPublicStep
+        const observation: ChatMessage = { role: 'tool', toolCallId: call.id,
+          ...(outcome.part.preExecutionFailure && (outcome.argumentFailure || isInputScopedFailure(outcome.failureCode ?? '')) ? { argumentRejected: true } : {}),
+          ...(outcome.part.status === 'success' && isDraftReferenceRead(call.name) ? { verifiedRead: true } : {}),
+          content: admittedPublicStep
           ? publicWebObservation(admittedPublicStep.name, outcome.observation, outcome.part.status === 'success') : outcome.observation }
         messages.push(observation)
         const display = outcome.part.display

@@ -123,6 +123,7 @@ export const env = {
   // 单次调用的默认输出预算，并非模型容量或作者设置的任务限制。
   // 思考与正文共享预算；主循环可在确认截断后按同一预算更新请求、上下文和费用预留。
   aiTextMaxOutputTokens: parsePositiveNumber(process.env.AI_TEXT_MAX_OUTPUT_TOKENS, 8192),
+  aiTextOutputLimitExplicit: Boolean(process.env.AI_TEXT_MAX_OUTPUT_TOKENS?.trim()),
   // 视觉推理旁路（Agent view_image 工具）：DeepSeek 本体无视觉，图片统一发给 GLM 视觉模型换回文字描述（ds-vision-skill 模式）
   aiVisionBaseUrl: process.env.AI_VISION_BASE_URL ?? 'https://open.bigmodel.cn/api/paas/v4',
   aiVisionApiKeyConfigured: isConfigured(process.env.AI_VISION_API_KEY),

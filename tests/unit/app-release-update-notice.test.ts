@@ -33,7 +33,7 @@ it('opens a fixed accessible dialog outside normal page flow without refreshing 
  expect(document.querySelector('aside#app-release-update')).toBeNull();expect(document.body.style.overflow).toBe('hidden')
  expect(document.activeElement).toBe(screen.getByRole('button',{name:'稍后'}));expect(refresh).not.toHaveBeenCalled()
 })
-it.each(['later','close','Escape'] as const)('%s preserves the current page, restores focus and keeps the existing single-notice gate',kind=>{
+it.each(['later','close','Escape'] as const)('%s preserves the current page, restores focus and releases the dialog slot',kind=>{
  const refresh=vi.fn(),prior=document.getElementById('prior')!
  showAppReleaseUpdateNotice('Synthetic B',refresh)
  if(kind==='later')fireEvent.click(screen.getByRole('button',{name:'稍后'}))
@@ -41,8 +41,7 @@ it.each(['later','close','Escape'] as const)('%s preserves the current page, res
  else fireEvent(screen.getByRole('dialog'),new Event('cancel',{cancelable:true}))
  expect(screen.queryByRole('dialog')).toBeNull();expect(document.activeElement).toBe(prior);expect(document.body.style.overflow).toBe('scroll')
  expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('合成未发送草稿');expect(refresh).not.toHaveBeenCalled()
- showAppReleaseUpdateNotice('Synthetic C',refresh)
- expect(document.querySelectorAll('#app-release-update')).toHaveLength(1);expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledOnce();expect(screen.queryByRole('dialog')).toBeNull()
+ expect(document.querySelectorAll('#app-release-update')).toHaveLength(0);expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledOnce();expect(screen.queryByRole('dialog')).toBeNull()
 })
 it('runs only the supplied refresh path on an explicit single click',()=>{
  const refresh=vi.fn();showAppReleaseUpdateNotice('Synthetic B',refresh)
@@ -78,7 +77,10 @@ it('keeps the launcher watcher and exact route refresh callback without automati
  await Promise.resolve()
  await waitFor(()=>expect(location.replace).toHaveBeenCalledExactlyOnceWith('/api/app-releases/artifacts/selected-c/index.html?route=%2Fstudio%3Fnovel%3Dsynthetic%23draft'))
  fireEvent.click(screen.getByRole('button',{name:'稍后'}));window.dispatchEvent(new Event('focus'));await Promise.resolve()
- expect(mocks.request).toHaveBeenCalledTimes(3);expect(screen.queryByRole('dialog')).toBeNull()
+ expect(mocks.request).toHaveBeenCalledTimes(4);expect(screen.queryByRole('dialog')).toBeNull()
+ mocks.request.mockResolvedValueOnce({...selected,release:{...selected.release!,id:'selected-d',label:'Synthetic D'}})
+ window.dispatchEvent(new Event('focus'))
+ await screen.findByText(/Synthetic D/)
 })
 function artifact(fetch:ReturnType<typeof vi.fn>){
  const location={pathname:'/studio',search:'?draft=synthetic',hash:'#chapter',replace:vi.fn()}
@@ -102,6 +104,26 @@ it.each(['artifact','legacy'] as const)('executes the serialized artifact notice
  if(mode==='artifact')fetch.mockResolvedValueOnce({ok:true,json:async()=>({success:true,data:{...selected,release:{...selected.release!,id:'selected-c',entryUrl:'/api/app-releases/artifacts/selected-c/index.html'}}})})
  fireEvent.click(screen.getByRole('button',{name:'立即刷新'}))
  await waitFor(()=>expect(run.location.replace).toHaveBeenCalledExactlyOnceWith(mode==='artifact'?'/api/app-releases/artifacts/selected-c/index.html?route=%2Fstudio%3Fdraft%3Dsynthetic%23chapter':'/studio?draft=synthetic#chapter'))
+})
+it('defers without consuming a version and shows each new target once in the same open page',async()=>{
+ let id='selected-b'
+ const fetch=vi.fn(async()=>({ok:true,json:async()=>({success:true,data:{...selected,release:{...selected.release!,id,label:id}}})}))
+ const run=artifact(fetch)
+ document.addEventListener('chevoink:before-release-notice',event=>event.preventDefault(),{once:true})
+ await run.check()
+ expect(screen.queryByRole('dialog')).toBeNull()
+ for(const target of ['selected-b','selected-c']){
+  id=target
+  await run.check()
+  expect(screen.getByRole('dialog').textContent).toContain(target)
+  fireEvent.click(screen.getByRole('button',{name:'稍后'}))
+  await run.check()
+  expect(screen.queryByRole('dialog')).toBeNull()
+ }
+ id='selected-b'
+ await run.check()
+ expect(screen.queryByRole('dialog')).toBeNull()
+ expect(run.location.replace).not.toHaveBeenCalled()
 })
 it.each(['same','failed','unknown'] as const)('keeps the artifact %s detection outcome unchanged without a prompt or navigation',async outcome=>{
  const fetch=vi.fn(async()=>{if(outcome==='unknown')throw Error('synthetic network result unknown');return {ok:outcome!=='failed',json:async()=>({success:true,data:{...selected,release:{...selected.release!,id:'loaded-a'}}})}}),run=artifact(fetch)

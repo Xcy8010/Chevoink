@@ -505,7 +505,7 @@ export type ChatMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | Array<ChatTextContentPart | ChatImageContentPart>; sessionReadingMaterial?: true; historySourceId?: string }
   | { role: 'assistant'; content: string | null; reasoning?: string; toolCalls?: ToolCallRequest[]; responsesContinuation?: ResponsesContinuation; historySourceId?: string }
-  | { role: 'tool'; toolCallId: string; content: string; historyReceipt?: ToolHistoryReceipt }
+  | { role: 'tool'; toolCallId: string; content: string; argumentRejected?: true; verifiedRead?: true; historyReceipt?: ToolHistoryReceipt }
 
 export type ToolCallRequest = {
   /** Provider exhausted output budget; never execute a syntactically repaired partial call. */

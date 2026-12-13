@@ -983,7 +983,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
   }))
 
 
-  it.each(['read receipt', 'folder version', 'changed folder version'] as const)('saves one complete chapter outline after a failed attempt (using %s)', source => fixture(async f => {
+  it.each(['read receipt', 'folder version', 'changed folder version', 'cutoff', 'missing field', 'premature answer', 'read then stop', 'no save', 'paused again', 'higher capacity'] as const)('checks delivery after a chapter outline attempt (using %s)', source => fixture(async f => {
     await ready(f)
     const orchestrator = getAgentDefinition('orchestrator')
     const originalTools = orchestrator.tools
@@ -995,7 +995,17 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const parent = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
       title: '渡口总纲', content: '船工保管回执。灰衣信使的身份未知。风铃响两声表示涨潮。', metadata: { savedAsPlan: true, planKind: 'outline' } } })
     const folderVersion = novelPlanHash(parent)
-    const readParent = source === 'read receipt'
+    const cutoff = ['cutoff', 'premature answer', 'read then stop', 'no save', 'paused again', 'higher capacity'].includes(source)
+    const unsaved = source === 'no save' || source === 'paused again'
+    if (source === 'higher capacity') {
+      const originalLimit = env.aiTextOutputLimitExplicit
+      env.aiTextOutputLimitExplicit = false
+      onTestFinished(() => { env.aiTextOutputLimitExplicit = originalLimit })
+      const runtime = vi.mocked(credits.getModelTierRuntime).getMockImplementation()!
+      vi.mocked(credits.getModelTierRuntime).mockImplementation(async (...args) => ({ ...await runtime(...args), maxOutputTokens: 12000 }))
+    }
+    const malformed = cutoff || source === 'missing field'
+    const readParent = source === 'read receipt' || malformed
     const changed = source === 'changed folder version'
     if (!readParent) {
       vi.mocked(context.assembleContext).mockImplementationOnce(async input => ({
@@ -1009,20 +1019,26 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const save = { title, content, planKind: 'detail', parentPlanId: parent.id, target }
     const turns = [
       ...(readParent ? [{ id: 'read-parent', name: 'plan_read', args: { planId: parent.id } }] : []),
-      { id: 'stale-save', name: 'plan_save', args: { ...save, expectedParentPlanHash: '0'.repeat(64) } },
+      { id: 'stale-save', name: 'plan_save', args: malformed ? { title } : { ...save, expectedParentPlanHash: '0'.repeat(64) } },
+      ...(source === 'read then stop' ? [{ id: 'read-again', name: 'plan_read', args: { planId: parent.id } }] : []),
+      ...(['premature answer', 'read then stop', 'no save', 'paused again'].includes(source) ? [null] : []),
+      ...(unsaved ? [undefined] : []),
       { id: 'save-complete', name: 'plan_save', args: save },
     ]
     const recoveryText = '我已核对总纲版本，现在保存完整细纲。'
     const final = changed ? '父大纲发生变化，细纲尚未保存。' : '**第二十一章细纲已保存。** 章末以缺页上的红绳承接下一章。'
     let turn = 0
-    const fetcher = vi.fn(async () => {
+    const requests: Array<{ tool_choice?: string; messages: unknown[]; max_tokens: number }> = []
+    const fetcher = vi.fn(async (_url: unknown, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)))
       const at = turn++
       const call = turns[at]
+      const truncated = cutoff && call?.id === 'stale-save'
       const saving = call?.id === 'save-complete'
       if (changed && saving) await prisma.agentArtifact.update({ where: { id: parent.id }, data: { content: '作者更新后的全书大纲' } })
       const choice = call ? { delta: { ...(saving ? { content: recoveryText } : {}),
-        tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] },
-      finish_reason: 'tool_calls' } : { delta: { content: final }, finish_reason: 'stop' }
+        tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: truncated ? '{"content":"截断残稿' : JSON.stringify(call.args) } }] },
+      finish_reason: truncated ? 'length' : 'tool_calls' } : { delta: { content: call === null ? '参数未写完，细纲尚未保存，请重新授权。' : final }, finish_reason: 'stop' }
       const frame = { choices: [choice], usage: { prompt_tokens: 30, completion_tokens: 10 } }
       return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
     })
@@ -1033,18 +1049,59 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     await realBootstrap.dispatchFreshDurableRun(f.userId, runId)
     const state = await loadExecutionState(f.userId, runId)
     expect(state.originalSpec).toMatchObject({ intent: 'plan', scope: { authorEffects: { artifact: true, manuscript: false } } })
-    expect(state.frame.state.phase).toBe('completed')
     const saved = await prisma.agentArtifact.findMany({ where: { runId, artifactType: 'chapterPlan' } })
+    if (unsaved) {
+      expect(saved).toEqual([])
+      expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).status).toBe('paused')
+      expect(requests).toHaveLength(4)
+      const events = await loadDurableEvents(f.userId, runId, 0)
+      expect(events.some(event => event.type === 'run.finished')).toBe(false)
+      expect(JSON.stringify(events)).not.toMatch(/细纲已保存|请重新授权/)
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+      let resumed = await resumeDurableTask({ userId: f.userId, runId, pauseEventId: pause.id })
+      if (source === 'paused again') {
+        await stopLoopRun(f.userId, resumed.run.id)
+        const again = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: resumed.run.id, type: 'run.paused' } })
+        resumed = await resumeDurableTask({ userId: f.userId, runId: resumed.run.id, pauseEventId: again.id })
+        expect(requests).toHaveLength(4)
+      }
+      await runService.executePersistedLoopRun(f.userId, resumed.run.id)
+      expect((await loadExecutionState(f.userId, resumed.run.id)).frame.state.phase).toBe('completed')
+      expect(JSON.stringify(requests[4].messages)).not.toMatch(/细纲已保存|请重新授权/)
+      expect(await prisma.agentArtifact.findMany({ where: { runId: resumed.run.id, artifactType: 'chapterPlan' } }))
+        .toMatchObject([{ title, content }])
+      return
+    }
+    expect(state.frame.state.phase).toBe('completed')
     expect(saved).toMatchObject(changed ? [] : [{ title, content, metadata: { parentPlanId: parent.id, parentPlanHash: folderVersion, target } }])
     const attempts = await prisma.agentOperation.findMany({ where: { originRunId: runId, action: 'plan_save' },
       select: { status: true, effectReceipt: { select: { result: true } } }, orderBy: { createdAt: 'asc' } })
+    if (malformed) {
+      expect(requests[2].tool_choice).toBe('required')
+      expect(requests[2].max_tokens).toBe(source === 'higher capacity' ? 12000 : env.aiTextMaxOutputTokens)
+      expect(requests.at(-1)?.max_tokens).toBe(env.aiTextMaxOutputTokens)
+      if (source === 'read then stop') {
+        expect(requests[4].tool_choice).toBe('required')
+        expect(JSON.stringify(requests[4].messages)).toContain('执行器恢复提示')
+      }
+      const correction = JSON.stringify(requests[2].messages)
+      expect(correction).toContain('重新生成完整参数')
+      expect(correction).toContain('planKind=detail')
+      expect(correction).not.toMatch(/截断残稿|禁止补齐参数后执行/)
+      expect(requests.at(-1)?.tool_choice).not.toBe('required')
+      if (source === 'premature answer') {
+        expect(requests[3].tool_choice).toBe('required')
+        expect(JSON.stringify(requests[3].messages)).toContain('执行器恢复提示')
+      }
+    }
     expect(attempts).toMatchObject([
-      { status: 'failed', effectReceipt: { result: { effectApplied: false, code: 'PLAN_PARENT_STALE' } } },
+      { status: 'failed', effectReceipt: { result: { effectApplied: false, code: cutoff ? 'TOOL_ARGUMENTS_INCOMPLETE' : malformed ? 'TOOL_SCHEMA_INVALID' : 'PLAN_PARENT_STALE' } } },
       changed ? { status: 'failed', effectReceipt: { result: { effectApplied: false, code: 'PLAN_PARENT_STALE' } } }
         : { status: 'succeeded', effectReceipt: { result: { planAfter: { id: saved[0].id } } } },
     ])
     await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
     const events = await loadDurableEvents(f.userId, runId, 0)
+    if (source === 'premature answer' || source === 'read then stop') expect(JSON.stringify(events)).not.toContain('请重新授权')
     const failed = events.findIndex(event => event.type === 'tool.result' && event.callId === 'stale-save' && !event.ok)
     const report = events.findIndex(event => event.type === 'text.final' && event.text === recoveryText)
     const savedAt = events.findIndex(event => event.type === 'tool.result' && event.callId === 'save-complete' && event.ok === !changed)

@@ -255,6 +255,24 @@ it('keeps a close effective in the current view even when browser storage is una
  expect(screen.queryByLabelText('站点公告')).toBeNull()
 })
 
+it('allows later Web versions after startup but defers while reading an announcement or editing', async () => {
+  mocks.request.mockResolvedValue(data())
+  mount(<><SiteAnnouncements scope="home" /><textarea aria-label="草稿" /></>)
+  const allowed = () => document.dispatchEvent(new Event('chevoink:before-release-notice', { cancelable: true }))
+  const dialog = await screen.findByRole('dialog', { name: '服务通知' })
+  expect(allowed()).toBe(false)
+  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(allowed()).toBe(true)
+  const editor = screen.getByLabelText('草稿')
+  editor.focus()
+  expect(allowed()).toBe(false)
+  editor.blur()
+  expect(allowed()).toBe(true)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  expect(allowed()).toBe(false)
+})
+
 it('does not repeat an automatic announcement when switching to studio or reloading the tab', async () => {
   const { markRead } = signedInAnnouncements(true)
   mount(<SiteAnnouncements scope="home" />)

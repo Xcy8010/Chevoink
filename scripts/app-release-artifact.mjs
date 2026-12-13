@@ -25,14 +25,16 @@ function startReleaseEntry(id, normalizeRoute, showUpdateNotice) {
   location.replace(entry ? entry+'?route='+encodeURIComponent(current) : current)
  }
 
+ const notified=new Set()
  let checking=false
  async function check() {
   if(checking||document.getElementById('app-release-update'))return
   checking=true
   try {
    const selection=await readSelection()
-   if(selection.release?.id===id)return
-   showUpdateNotice(selection.release?'版本「'+selection.release.label+'」已可用。':'应用版本已更新。',refresh,selection.release)
+   const target=selection.release?.id??null
+   if(target===id||notified.has(target))return
+   if(showUpdateNotice(selection.release?'版本「'+selection.release.label+'」已可用。':'应用版本已更新。',refresh,selection.release))notified.add(target)
   } catch {
    // A later focus or interval can refresh the check after a temporary error.
   } finally {

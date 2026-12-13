@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
 import type { AgentStreamEvent, AgentStreamEventBody } from '../../../shared/contracts/index.js'
 import { lockRunRoot, runtimeError, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
+import { argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
 import { createProviderPreviewProjector } from './runtime-provider-preview.js'
 import { projectApprovalEvent } from './runtime-approval.js'
 import { projectExecutionFrame, persistProjectedMessages } from './runtime-frame-events.js'
@@ -318,7 +319,11 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
           || runtimeJson(frame.state.messages).hash !== runtimeJson(before.state.messages).hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '完成事件缺少原审查回执和终态执行帧。')
         if (priorRound && priorRound.completionEventId !== source.id) return runtimeError('RUNTIME_RECEIPT_INVALID', '原目标续跑与历史终态不一致。')
         const { promptTokens, completionTokens } = priorRound?.completedUsage ?? await readDurableRunGroupUsage(tx, root.id)
-        const presentationText = validProof && proof.success ? proof.data.chapterWrapUp ?? proof.data.chapterPresentation?.text : undefined
+        const deferredAnswer = !cancelled && !candidate.toolCalls?.length && before.state.liveInputPhase !== 'reply'
+          && (argumentRepairTools(before.state.messages.slice(0, -1)).length
+            || pendingDraftRepair(before.state.messages.slice(0, -1)))
+          ? (await import('./visible-text.js')).humanizeAgentVisibleText(normalizeAgentFinalText(candidate.content ?? '')) : undefined
+        const presentationText = (validProof && proof.success ? proof.data.chapterWrapUp ?? proof.data.chapterPresentation?.text : undefined) ?? deferredAnswer
         const receiptSuggestion = z.object({ nextPrompt: z.string().min(1).max(NEXT_PROMPT_MAX_LENGTH).nullable() }).safeParse(receipt.result)
         const nextPrompt = !cancelled && validProof && proof.success
           ? receiptSuggestion.success ? receiptSuggestion.data.nextPrompt : !proof.data.limitedWritingDelivery ? candidate.nextPrompt : undefined

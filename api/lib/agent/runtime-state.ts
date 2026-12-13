@@ -28,7 +28,7 @@ const message = z.discriminatedUnion('role', [
     responsesContinuation: responsesContinuationSchema.optional(),
     nextPrompt: z.string().min(1).max(NEXT_PROMPT_MAX_LENGTH).optional(),
     nextPromptSuppressed: z.literal(true).optional() }).strict(),
-  z.object({ role: z.literal('tool'), toolCallId: z.string().min(1), content: z.string(), historyReceipt: toolHistoryReceiptSchema.optional() }).strict(),
+  z.object({ role: z.literal('tool'), toolCallId: z.string().min(1), content: z.string(), argumentRejected: z.literal(true).optional(), verifiedRead: z.literal(true).optional(), historyReceipt: toolHistoryReceiptSchema.optional() }).strict(),
 ])
 
 /** Server configuration only; credentials are resolved separately and never serialized here. */
@@ -39,6 +39,7 @@ const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['pla
     reasoningEffort: z.string().min(1), routeRevision: z.string().regex(/^[a-f0-9]{64}$/),
     toolCallingProtocol: z.enum(['chat', 'responses']).optional(),
     maxOutputTokens: z.number().int().positive().max(4000000).optional(),
+    draftRecoveryLimit: z.number().int().positive().max(4000000).optional(),
     contextWindowTokens: z.number().int().positive().max(4000000).optional() }).strict(),
   tools: z.array(z.object({ type: z.literal('function'), function: z.object({ name: z.string().min(1), strict: z.boolean().optional(), description: z.string(), parameters: z.record(z.string(), z.unknown()) }).strict() }).strict()),
   toolAuthority: z.array(z.object({ name: z.string().min(1), permission: z.enum(['allow', 'ask', 'deny']), alwaysConfirm: z.boolean(), dangerous: z.boolean() }).strict()),

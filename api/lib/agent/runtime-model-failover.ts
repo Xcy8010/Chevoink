@@ -282,7 +282,7 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
     reasoningEffort: runtime.reasoningEffort,
     ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
     ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}) }
-  const { physicalRouteId: _physicalRoute, weightedRoute: _weightedRoute, toolCallingProtocol: _protocol, ...retained } = previous
+  const { physicalRouteId: _physicalRoute, weightedRoute: _weightedRoute, toolCallingProtocol: _protocol, draftRecoveryLimit: _oldRecoveryLimit, ...retained } = previous
   return { rejected, configuration: { ...state.configuration, model: { ...retained, modelName, provider: route.provider,
     reasoningEffort: route.reasoningEffort,
     ...(route.toolCallingProtocol ? { toolCallingProtocol: route.toolCallingProtocol } : {}),

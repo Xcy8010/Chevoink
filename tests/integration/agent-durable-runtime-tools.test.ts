@@ -679,6 +679,8 @@ describe.runIf(available)('durable pre-execution rejection', () => {
       expect(rejected.receipt.result).toMatchObject({ outcome: 'failed', effectApplied: false })
       const reduced = await reduceExecutionReceipt(lease, { expectedRevision: rejected.pending.revision, expectedHash: rejected.pending.snapshotHash, operationId: rejected.operation.id })
       expect(reduced.state.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'call' })
+      const rejectedArgs = ['incomplete', 'invalid', 'schema-invalid', 'current-schema-invalid', 'scene-invalid'].includes(scenario)
+      expect('argumentRejected' in reduced.state.messages.at(-1)!).toBe(rejectedArgs)
       if (scenario === 'schema-invalid' || scenario === 'current-schema-invalid') {
         expect(reduced.state.messages.at(-1)?.content).toContain('chapterId:')
         expect(reduced.state.messages.at(-1)?.content).toContain('参数字段校验失败')

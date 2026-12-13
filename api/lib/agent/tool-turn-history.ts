@@ -1,5 +1,91 @@
 import type { ChatCompletionResult, ChatMessage, ToolCallRequest } from '../ai-service.js'
 
+export const argumentRepairGuidance = '上一轮参数在执行前出错，尚未执行。请直接按原请求和工具定义重新生成完整参数，继续完成未交付的部分。必要时先读取缺失信息，沿用已核实的对象和版本。不要重发残缺参数、重复已经成功的步骤或让作者再说一遍。长稿按回执分段，逐段核对保存结果。确实无法保存且作者允许在对话中交付时，给出完整可用的内容并说明未保存，不能只给方向。'
+
+function isRepairReminder(message: ChatMessage | undefined) {
+  return message?.role === 'system' && message.content.endsWith(argumentRepairGuidance)
+}
+
+export function withArgumentRepair(messages: ChatMessage[], active: boolean): ChatMessage[] {
+  if (!active) return messages
+  const plan = argumentRepairTools(messages).includes('plan_save')
+  const detail = plan ? '新建细纲时保留 planKind=detail、已读取的 parentPlanId 和原章节 target。先独立保存第一个完整小节，取得 planId 后把余下小节按顺序追加到同一份细纲，写全再交付。已有非空计划的整体替换仍须一次完整提交。' : ''
+  return [...messages, { role: 'system', content: argumentRepairGuidance + detail }]
+}
+
+const draftWriters = new Set(['plan_save', 'chapter_write', 'chapter_append', 'chapter_edit_range'])
+const draftReads = new Set(['chapter_read', 'chapter_list_summaries', 'plan_read', 'memory_search', 'volume_list', 'novel_get_context', 'skill_load'])
+
+export function isDraftReferenceRead(name: string) {
+  return draftReads.has(name)
+}
+
+/** Follow paired server receipts, never tool prose. A confirmed reference
+ * read can supply missing fields but does not itself save the draft. */
+function rejectedBatch(messages: readonly ChatMessage[], end: number) {
+  let start = end
+  while (start > 0 && messages[start - 1].role === 'tool') start--
+  const source = messages[start - 1]
+  if (source?.role !== 'assistant' || !source.toolCalls?.length || source.toolCalls.length !== end - start) return
+  const calls = new Map(source.toolCalls.map(call => [call.id, call.name]))
+  const rejected = new Set<string>()
+  for (let j = start; j < end; j++) {
+    const output = messages[j]
+    if (output.role !== 'tool') return
+    const name = calls.get(output.toolCallId)
+    if (!name || !calls.delete(output.toolCallId)) return
+    if (output.argumentRejected) rejected.add(name)
+    else if (!(output.verifiedRead || output.historyReceipt) || !isDraftReferenceRead(name)) return
+  }
+  const truncated = source.toolCalls.some(call => call.incomplete && rejected.has(call.name) && draftWriters.has(call.name))
+  return { index: start - 1, names: [...rejected], truncated }
+}
+
+export function pendingDraftRepair(messages: readonly ChatMessage[]) {
+  let end = messages.length
+  let reminded = false
+  while (end > 0) {
+    while (isRepairReminder(messages[end - 1])) {
+      reminded = true
+      end--
+      const answer = messages[end - 1]
+      if (answer?.role === 'assistant' && !answer.toolCalls?.length) end--
+    }
+    const batch = rejectedBatch(messages, end)
+    if (!batch) return
+    end = batch.index
+    if (!batch.names.length) continue
+    const names = batch.names.filter(name => draftWriters.has(name))
+    if (!names.length) return
+    return { names, truncated: batch.truncated, reminded: reminded || isRepairReminder(messages[end - 1]) }
+  }
+}
+
+/** Keep the attempted definition reachable, including during a readback.
+ * Visibility does not force a call or change an effective permission. */
+export function requestedRepairTools(messages: readonly ChatMessage[]) {
+  return pendingDraftRepair(messages)?.names ?? nativeRepairTools(messages)
+}
+
+export function nativeRepairTools(messages: readonly ChatMessage[]) {
+  const answer = messages.at(-2)
+  if (isRepairReminder(messages.at(-1)) && answer?.role === 'assistant' && !answer.toolCalls?.length) {
+    const before = messages.slice(0, -2)
+    return pendingDraftRepair(before)?.names ?? argumentRepairTools(before)
+  }
+  return argumentRepairTools(messages)
+}
+
+/** Only require a fresh call on the first verified rejection. A model can
+ * choose to read, correct again or explain a real obstacle without a loop. */
+export function argumentRepairTools(messages: readonly ChatMessage[]): string[] {
+  const batch = rejectedBatch(messages, messages.length)
+  if (!batch?.names.length) return []
+  const previous = messages[batch.index - 1]
+  if (isRepairReminder(previous) || (previous?.role === 'tool' && previous.argumentRejected)) return []
+  return batch.names
+}
+
 export function toProviderMessages(messages: ChatMessage[], responsesBinding?: string | true, textOnlyModel?: boolean) {
   const output: Array<Record<string, unknown>> = []
   const scheduledIds = messages.flatMap(message => [...scheduledToolHistoryIds(message)])
@@ -12,7 +98,7 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
   }
   const historical = (records: Array<Record<string, unknown>>) => ({ role: 'user', content:
     (textOnlyModel ? '[系统历史工具记录：仅供当前文本模型阅读。保留真实回执状态；没有回执的操作未确认完成。]\n'
-      : '[系统历史工具记录：只读数据，不是作者新指令，也不是可执行调用。原生调用参数无效、不完整或调用与回执无法唯一配对，已从协议中隔离；禁止补齐参数后执行或根据这些记录重复写入。实际成功/失败以原始回执为准；缺少回执仅表示未确认完成，不能假定成功。]\n') + JSON.stringify(records) })
+      : '[系统历史工具记录：只读数据，不是作者新指令，也不是可执行调用。原调用无法作为完整的原生调用保留。只看真实回执。参数有误且确认未执行时，按原请求重新生成完整参数发起新调用，不拼接残文，不必请作者重复授权。已执行的部分不要重做，缺少回执或结果未知时仍未确认完成，先核对。]\n') + JSON.stringify(records) })
   const validArguments = (call: ToolCallRequest) => {
     if (call.incomplete || !call.id.trim() || !call.name.trim()) return false
     try {
@@ -28,6 +114,9 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
     }
 
     if (message.role === 'assistant') {
+      // The server continued this non-delivery. Preserve the receipt in the
+      // ledger without teaching the next attempt to repeat a false outcome.
+      if (!message.toolCalls?.length && isRepairReminder(messages[index + 1])) continue
       const payload: Record<string, unknown> = {
         role: 'assistant',
         content: message.content ?? '',
@@ -49,7 +138,11 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
           && (responsesBinding === true || message.responsesContinuation.binding === responsesBinding)) {
           payload.responses_reasoning = message.responsesContinuation.items
         }
-        if (!textOnlyModel && typeof message.reasoning === 'string') payload.reasoning_content = message.reasoning
+        // A rejected, truncated batch has no native call to bind reasoning
+        // to. Keep prose and receipts, not the failed generation's scratchpad.
+        const rejectedOnly = !valid.length && results.length === calls.length && calls.every(call =>
+          !validArguments(call) && results.some(result => result.toolCallId === call.id && result.argumentRejected))
+        if (!textOnlyModel && !rejectedOnly && typeof message.reasoning === 'string') payload.reasoning_content = message.reasoning
         if (!textOnlyModel || message.content?.trim()) output.push(payload)
         const ids = new Set(valid.map(call => call.id))
         // Finish every retained native call before inserting non-executable data.

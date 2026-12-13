@@ -3799,6 +3799,22 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
       expect.objectContaining({ callId: 'complete-only', ok: true }),
     ]))
   })
+  it('continues after a premature closing answer and saves only the regenerated outline', async () => {
+    const save = vi.fn(async () => ({ output: '已保存细纲' }))
+    mocks.tools = [tool('plan_save', save, false)]
+    mocks.openAITools.mockReturnValueOnce([{ type: 'function', function: { name: 'plan_save', description: '计划', parameters: { type: 'object' } } }])
+    queue(response('', [{ ...call('cut', 'plan_save', '{"content":"不完整'), incomplete: true }]),
+      response('参数不完整，细纲尚未保存。请再告诉我。'),
+      response('', [call('fixed', 'plan_save', '{"content":"完整细纲"}')]), response('细纲已保存。'))
+    await run('制定并保存细纲')
+    expect(mocks.chat.mock.calls[1][0].toolChoice).toBe('required')
+    expect(JSON.stringify(mocks.chat.mock.calls[2][0].messages)).toContain('重新生成完整参数')
+    expect(JSON.stringify(events().filter(event => event.type === 'text.final' || event.type === 'text.delta'))).not.toContain('请再告诉我')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(events().filter(event => event.type === 'tool.result')).toMatchObject([
+      { callId: 'cut', ok: false }, { callId: 'fixed', ok: true },
+    ])
+  })
   it('guides a truncated plan into bounded section saves without executing the partial payload', async () => {
     const save = vi.fn(async () => ({ output: '已保存计划' }))
     mocks.tools = [tool('plan_save', save, false)]

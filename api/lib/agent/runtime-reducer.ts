@@ -3,6 +3,7 @@ import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { agentQuestionPromptsSchema } from '../../../shared/contracts/schemas.js'
 import { hasRetiredNativeArguments, verifiedAssistantToolViews } from './runtime-tool-view.js'
 import { parseToolArgsTolerant } from './tool-argument-parser.js'
+import { isDraftReferenceRead } from './tool-turn-history.js'
 import { z } from 'zod'
 import { runtimeError, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
@@ -165,6 +166,12 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         && Buffer.byteLength(output, 'utf8') > TOOL_OBSERVATION_INLINE_BYTES
         ? formatReferencedToolObservation(operation.action, output, { operationId: operation.id, resultHash: receipt.resultHash })
         : formatDurableToolObservation(operation.action, output) }
+      // Only a matched, pre-execution rejection can request a fresh call.
+      // An executed tool's prose or error code must never trigger a replay.
+      if (rejection && ['TOOL_ARGUMENTS_INCOMPLETE', 'TOOL_ARGUMENTS_INVALID', 'TOOL_SCHEMA_INVALID'].includes(rejection.code)) {
+        appended.argumentRejected = true
+      }
+      if (!failed && normalization && isDraftReferenceRead(operation.action)) appended.verifiedRead = true
       if (canReadArchive && !failed && normalization && trackModelHistoryReceipt(operation.action)) {
         const { summary, observedState, display } = parsedResult.data.toolResult
         const chapter = writtenChapter.safeParse(display).data

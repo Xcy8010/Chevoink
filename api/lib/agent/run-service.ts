@@ -282,6 +282,8 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
         customModelId: runtime.tier === 'custom' ? run.customModelId : null,
         ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),
         maxOutputTokens, contextWindowTokens: runtime.contextWindowTokens ?? env.agentContextWindowTokens,
+        ...(!env.aiTextOutputLimitExplicit && runtime.maxOutputTokens && runtime.maxOutputTokens > maxOutputTokens
+          ? { draftRecoveryLimit: Math.min(runtime.maxOutputTokens, 2 * maxOutputTokens) } : {}),
         reasoningEffort: runtime.reasoningEffort, routeRevision: modelRouteRevision({ provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel,
           endpoint: `${(runtime.baseUrl ?? env.aiTextBaseUrl).replace(/\/$/, '')}/chat/completions`, reasoningEffort: runtime.reasoningEffort,
           ...(runtime.toolCallingProtocol ? { toolCallingProtocol: runtime.toolCallingProtocol } : {}),

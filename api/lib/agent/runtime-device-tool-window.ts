@@ -1,3 +1,4 @@
+import { requestedRepairTools } from './tool-turn-history.js'
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../shared/contracts/agent-device-tool-window.js'
@@ -131,7 +132,7 @@ async function readPreviousRequestedDeviceTools(tx: RuntimeTx, taskRootId: strin
 }
 
 export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope']): Promise<RequestedTools> {
-  const current = await readPreviousRequestedDeviceTools(tx, taskRootId, frame)
+  const current = [...new Set([...requestedRepairTools(frame.state.messages), ...await readPreviousRequestedDeviceTools(tx, taskRootId, frame)])]
   if (!scope.cloudToolWindowProtocol && !agentReviewReadbackEnabled(scope)) return { current, recent: [] }
   // A verified catalog request stays useful after the next model turn. The
   // current grant still decides what can appear and what can execute.

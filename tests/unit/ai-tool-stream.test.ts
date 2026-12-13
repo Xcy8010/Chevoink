@@ -661,6 +661,9 @@ describe('lossless tool argument transport', () => {
     const sent = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).messages
     expect(sent.every((message: Record<string, unknown>) => !message.tool_calls && message.role !== 'tool')).toBe(true)
     expect(sent[1].content).toContain('incomplete_arguments')
+    expect(sent[1].content).not.toContain('禁止补齐参数后执行')
+    expect(sent[1].content).toContain('重新生成完整参数')
+    expect(sent[1].content).toContain('已执行的部分不要重做')
     expect(sent[1].content).toContain('参数生成未完成，本次未执行')
     expect(sent[1].content).toContain('已保存章节 c1，revision=2')
   })

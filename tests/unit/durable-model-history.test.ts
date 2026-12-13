@@ -2,8 +2,61 @@
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
 import { projectDurableModelHistory, trackModelHistoryReceipt } from '../../api/lib/agent/runtime-model-history.js'
-import { toProviderMessages } from '../../api/lib/agent/tool-turn-history.js'
+import { fitDraftOutputTokens } from '../../api/lib/agent/context-budget.js'
+import { argumentRepairGuidance, argumentRepairTools, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
 import { COLLABORATION_MARKER, projectModelCollaborationFacts, withDraftDeliveryGuidance } from '../../api/lib/agent/writing-collaboration.js'
+
+it.each(['plan_save', 'chapter_append', 'todo_write', 'memory_search', 'web_read'])('regenerates only a confirmed unexecuted %s request without leaking broken arguments', name => {
+  const input: ChatMessage[] = [{ role: 'assistant', content: null, toolCalls: [{ id: 'cut', name, arguments: '{"content":"残留草稿', incomplete: true }] },
+    { role: 'tool', toolCallId: 'cut', content: '本次未执行', argumentRejected: true }]
+  expect(argumentRepairTools(input)).toEqual([name])
+  expect(withArgumentRepair(input, false)).toBe(input)
+  const sent = toProviderMessages(withArgumentRepair(projectDurableModelHistory(input, true), true))
+  if (name === 'plan_save') expect(sent.at(-1)?.content).toContain('planKind=detail')
+  const recovery: ChatMessage[] = [...input, { role: 'assistant', content: '无法继续' }, { role: 'system', content: '[执行器恢复提示 hash] ' + argumentRepairGuidance }]
+  expect(requestedRepairTools(recovery)).toEqual([name])
+  expect(argumentRepairTools([...recovery, ...input])).toEqual([])
+  expect(argumentRepairTools([...input, { role: 'system', content: argumentRepairGuidance }, ...input])).toEqual([])
+  expect(sent.at(-1)).toMatchObject({ role: 'system', content: expect.stringContaining('重新生成完整参数') })
+  expect(JSON.stringify(sent)).not.toMatch(/残留草稿|禁止补齐参数后执行|argumentRejected/)
+  expect(argumentRepairTools(input.slice(0, 1))).toEqual([])
+  expect(argumentRepairTools([input[0], { role: 'tool', toolCallId: 'cut', content: '本次未执行' }])).toEqual([])
+  expect(argumentRepairTools([...input, { role: 'user', content: '暂停' }])).toEqual([])
+  expect(argumentRepairTools([...input, ...input])).toEqual([])
+  expect(argumentRepairTools([...input, { role: 'tool', toolCallId: 'ok', content: '已成功' }])).toEqual([])
+})
+
+it('fits a truncated draft to the declared capacity and the actual remaining window', () => {
+  expect(fitDraftOutputTokens(128000, 8192, 20000, 32000, false)).toBe(8192)
+  expect(fitDraftOutputTokens(128000, 8192, 20000, undefined, true)).toBe(8192)
+  expect(fitDraftOutputTokens(128000, 8192, 20000, 32000, true)).toBe(16384)
+  expect(fitDraftOutputTokens(128000, 8192, 110000, 32000, true)).toBe(11600)
+  expect(fitDraftOutputTokens(128000, 8192, 20000, 12000, true)).toBe(12000)
+})
+
+it('carries a rejected draft through confirmed reads only and avoids resending failed reasoning', () => {
+  const cut = { id: 'cut', name: 'plan_save', arguments: '{"title":"合成', incomplete: true }
+  const partial: ChatMessage = { role: 'assistant', content: '我会保存。', reasoning: '无效推理'.repeat(500), toolCalls: [cut] }
+  const result: ChatMessage = { role: 'tool', toolCallId: 'cut', content: '本次未执行', argumentRejected: true }
+  const read = round('read', 'plan_read')
+  const mixed: ChatMessage[] = [{ ...partial, toolCalls: [cut, { id: 'read', name: 'plan_read', arguments: '{}' }] }, result, read[1]]
+  expect(argumentRepairTools(mixed)).toEqual(['plan_save'])
+  const plain: ChatMessage = { role: 'tool', toolCallId: 'read', content: '读取成功' }
+  expect(pendingDraftRepair([partial, result, read[0], plain])).toBeUndefined()
+  expect(pendingDraftRepair([partial, result, read[0], { ...plain, verifiedRead: true }])?.names).toEqual(['plan_save'])
+  expect(pendingDraftRepair([...mixed, ...read])).toEqual({ names: ['plan_save'], truncated: true, reminded: false })
+  const reminder: ChatMessage = { role: 'system', content: argumentRepairGuidance }
+  const again: ChatMessage[] = [...mixed, ...read, { role: 'assistant', content: '未完成' }, reminder]
+  expect(nativeRepairTools(again)).toEqual(['plan_save'])
+  expect(nativeRepairTools([...again, partial, result])).toEqual([])
+  expect(pendingDraftRepair([...again, ...read])?.reminded).toBe(true)
+  expect(pendingDraftRepair([...again, ...round('saved', 'plan_save')])).toBeUndefined()
+  expect(pendingDraftRepair([...mixed, { role: 'user', content: '暂停' }])).toBeUndefined()
+  expect(pendingDraftRepair([...mixed, { role: 'tool', toolCallId: 'unknown', content: '未确认' }])).toBeUndefined()
+  expect(JSON.stringify(toProviderMessages([partial, result]))).not.toContain('无效推理')
+  expect(JSON.stringify(toProviderMessages(mixed))).toContain('无效推理')
+  expect(partial.reasoning).toHaveLength(2000)
+})
 
 const raw = '这一段保留精确作者原文。'.repeat(250)
 const user: ChatMessage = { role: 'user', content: '请保留角色名，替换旧标题。' }

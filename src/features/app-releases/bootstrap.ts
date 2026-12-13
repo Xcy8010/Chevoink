@@ -23,19 +23,20 @@ export async function bootstrapAppRelease():Promise<boolean>{
  return true
 }
 function watchLegacyRelease(){
+ const notified=new Set<string>()
  let busy=false
  async function check(){
   if(busy||document.getElementById('app-release-update'))return
   busy=true
   try{
    const selection=await requestJson<AppReleaseBootstrap>('/api/app-releases/bootstrap')
-   if(selection.mode!=='artifact'||!selection.release)return
-   showAppReleaseUpdateNotice(`版本「${selection.release.label}」已可用。`,()=>{
+   if(selection.mode!=='artifact'||!selection.release||notified.has(selection.release.id))return
+   if(showAppReleaseUpdateNotice(`版本「${selection.release.label}」已可用。`,()=>{
     const route=canonicalAppRoute(location.pathname+location.search+location.hash)
     void requestJson<AppReleaseBootstrap>('/api/app-releases/bootstrap')
       .then(latest=>location.replace(selectedArtifactUrl(latest,route)??route))
       .catch(()=>location.replace(route))
-   },selection.release)
+   },selection.release))notified.add(selection.release.id)
   }finally{busy=false}
  }
  window.addEventListener('focus',()=>{void check().catch(()=>{})})

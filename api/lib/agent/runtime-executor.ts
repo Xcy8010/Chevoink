@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
+import { argumentRepairTools, nativeRepairTools, pendingDraftRepair, withArgumentRepair } from './tool-turn-history.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
@@ -44,7 +45,7 @@ import { advanceMissingReview, missingReviewNotice, pendingReviewBoundary } from
 import { deferReviewProposalInTransaction } from './runtime-review-deferral.js'
 import { CHAPTER_MEMORY_MARKER, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { advanceDurableMemory } from './runtime-memory.js'
-import { estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitAgentOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
+import { estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitDraftOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
 import { readDurableImportBoundary, waitForDurableImport } from './runtime-import.js'
 import { modelRouteRevision, recordRequestContext } from './runtime-model-cursor.js'
 import { consumeDurableGoalConsent } from './goal-consent.js'
@@ -321,7 +322,7 @@ async function refreshDurableGoalModel(token: RunLeaseToken) {
     if (state.configuration.model.tier === run.modelTier && state.configuration.model.customModelId === run.customModelId
       && state.configuration.model.reasoningEffort === run.reasoningEffort) return false
     const { weightedRoute: _oldWeightedRoute, physicalRouteId: _oldPhysicalRoute, modelConfigId: _oldConfigId, modelConfigRevision: _oldRevision, customModelRevision: _oldCustomRevision,
-      tokenPrice: _oldPrice, toolCallingProtocol: _oldProtocol, ...previousModel } = state.configuration.model
+      tokenPrice: _oldPrice, toolCallingProtocol: _oldProtocol, draftRecoveryLimit: _oldRecoveryLimit, ...previousModel } = state.configuration.model
     const nextConfiguration = { ...state.configuration, model: { ...previousModel, ...(runtime.modelConfigId ? { modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision } : {}), ...(runtime.tokenPrice ? { tokenPrice: runtime.tokenPrice } : {}), ...(runtime.weightedRoute ? { weightedRoute: runtime.weightedRoute } : {}),
       ...(runtime.tier === 'custom' && runtime.customModelRevision ? { customModelRevision: runtime.customModelRevision,
         tokenPrice: { version: 'credits-v1-exact' as const, modelTier: 'custom' as const, multiplierBps: runtime.multiplierBps } } : {}),
@@ -575,6 +576,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       && (toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol)
       ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens) : null)
   const { tools, note } = selection
+  const repairingArguments = !prepared && !replyingToInput && !finishingMemory && nativeRepairTools(frame.state.messages)
+    .some(name => tools.some(tool => tool.function.name === name))
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
   const requestOverhead = estimateToolDefinitionTokens(tools) + (note ? estimateChatMessageTokens({ role: 'system', content: note }) : 0) + (textOnlyWebQuestionRequired
@@ -583,8 +586,11 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const archiveEnabled = !prepared && !replyingToInput && canReadArchive
     && effectiveTools?.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm) === true
   const draft = draftDeliveryTarget(originalSpec)
+  const recoveryLimit = !env.aiTextOutputLimitExplicit && configuration.model.draftRecoveryLimit && runtime.maxOutputTokens
+    ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
+  const growDraft = repairingArguments && pendingDraftRepair(frame.state.messages)?.truncated === true
   const history = (messages: ChatMessage[]) => replyingToInput ? messages
-    : withDraftDeliveryGuidance(projectModelCollaborationFacts(projectDurableModelHistory(messages, archiveEnabled)), draft)
+    : withArgumentRepair(withDraftDeliveryGuidance(projectModelCollaborationFacts(projectDurableModelHistory(messages, archiveEnabled)), draft, maxOutputTokens), repairingArguments && argumentRepairTools(messages).length > 0)
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
     textOnlyModel)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
@@ -621,7 +627,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       windowSchemas: Object.fromEntries(candidateTools.filter(tool => !tools.includes(tool))
         .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
     } : {}),
-    toolChoice: !prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted) ? 'required' : undefined,
+    toolChoice: repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
     preparedMainRequest: prepared?.request,
@@ -629,7 +635,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     nextPromptMarker: configuration.nextPromptMarker,
     weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
     provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
-    providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: prepared ? maxOutputTokens : fitAgentOutputTokens(window, maxOutputTokens, estimatedTokens), signal,
+    providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: prepared ? maxOutputTokens : fitDraftOutputTokens(window, maxOutputTokens, estimatedTokens, recoveryLimit, growDraft), signal,
     toolCallingProtocol: configuration.model.toolCallingProtocol,
     ...(briefAuthorReply ? {
       briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts,

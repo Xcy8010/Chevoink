@@ -5,7 +5,7 @@ import type { PublicAppRelease } from './contracts/app-release.js'
 export function showAppReleaseUpdateNotice(message: string, onRefresh: () => void, release?: Pick<PublicAppRelease, 'notes' | 'activatedAt'> | null) {
   if (document.getElementById('app-release-update')) return
   // Release entries are serialized separately from React. Let the mounted shell
-  // coordinate automatic refresh prompts with its startup announcement budget.
+  // defer while editing or another modal owns focus.
   const request = new document.defaultView!.Event('chevoink:before-release-notice', { cancelable: true })
   if (!document.dispatchEvent(request)) return
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -96,6 +96,7 @@ export function showAppReleaseUpdateNotice(message: string, onRefresh: () => voi
   footer.append(later, refresh); frame.append(header, body, footer); dialog.append(style, frame)
   dialog.addEventListener('cancel', event => { event.preventDefault(); dialog.close() })
   dialog.addEventListener('close', () => {
+    dialog.remove()
     document.body.style.overflow = overflow
     if (previous?.isConnected) previous.focus({ preventScroll: true })
   })
@@ -112,7 +113,8 @@ export function showAppReleaseUpdateNotice(message: string, onRefresh: () => voi
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
   })
   ;(document.fullscreenElement ?? document.body).appendChild(dialog)
+  try { dialog.showModal() } catch { dialog.remove(); return }
   document.body.style.overflow = 'hidden'
-  dialog.showModal()
   later.focus({ preventScroll: true })
+  return true
 }

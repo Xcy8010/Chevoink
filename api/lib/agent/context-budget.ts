@@ -122,6 +122,14 @@ export function fitAgentOutputTokens(window: number, requested: number, inputTok
   return Math.min(requested, Math.max(0, window - inputTokens - Math.max(2_048, Math.ceil(window * 0.05))))
 }
 
+/** Increase only a confirmed truncated draft's next allowance, never a
+ * normal turn, frozen request or a model with no declared extra capacity. */
+export function fitDraftOutputTokens(window: number, current: number, inputTokens: number,
+  declared: number | undefined, truncated: boolean): number {
+  const requested = truncated && declared && declared > current ? Math.min(current * 2, declared) : current
+  return fitAgentOutputTokens(window, requested, inputTokens)
+}
+
 export function targetContextTokens(usableTokens: number): number {
   return Math.floor(usableTokens * AGENT_CONTEXT_TARGET_TOKENS / AGENT_CONTEXT_USABLE_TOKENS)
 }

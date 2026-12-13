@@ -14,6 +14,7 @@ import { readGoalExecution } from './goal-fence.js'
 import { estimateProviderRequestTokens } from './context-budget.js'
 import { DataAccessError } from '../prisma.js'
 import { LocalModelTransportError } from '../local-model-broker.js'
+import { argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
 import { persistProviderPreview } from './runtime-provider-preview.js'
 import { providerRequestOutputLimit } from '../ai-responses-route.js'
 import { SEMANTIC_ACTION, prepareSemanticModelOperation, type SummarySource } from './runtime-semantic-cursor.js'
@@ -169,7 +170,8 @@ export async function beginDurableChat(input: {
   return {
     replay,
     attemptId: attempt.id,
-    preview: execution.lease.device && pending && !replay
+    // During a correction wait for the actual call before showing prose.
+    preview: execution.lease.device && pending && !replay && !argumentRepairTools(pending.state.messages).length && !pendingDraftRepair(pending.state.messages)
       ? (batch: number, delta: string) => persistProviderPreview(execution.lease, pending, { ...identity, operationId: operation.id }, batch, delta)
       : undefined,
     async observe(usage: ProviderUsageObservation) {

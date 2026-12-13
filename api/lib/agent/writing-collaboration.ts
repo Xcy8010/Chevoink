@@ -31,16 +31,17 @@ export function writingCollaborationGuidance(reviewWorkflow: boolean, sequential
   return legacy + '\n' + forwardWriting
 }
 
-const outlineDraftGuidance = '新大纲已有目标和素材时可直接写。把作者要求的篇幅分给各幕；三幕大纲约200字时，每幕可写约70字。用几句连续动作交代谁为了什么目标做了什么，证据指向谁，误判造成什么，后来怎样证实并收回开头线索。让动机、证据、转折和结局落到具体人和事件。篇幅不足时补情节，稿内不写字数说明。'
-const chapterDraftGuidance = '写入前用原请求核对成稿的必要情节、篇幅和章末动作。作者要求角色做完的事，在正文写清行动完成及结果。想做、准备做或刚开始做只写到开头。把篇幅用在具体行动和后果上。已有定义的工具直接用。彼此独立的前文、计划和档案检索放在同一轮调用。补记前合用已有结果，只查缺项；同一张卡的新事实合在一次更新，不同卡在同一轮分别调用。需要先看结果或核实新版本的操作分开。保存与必要核对已完成就交付，不为总结重读整章。'
+const outlineDraftGuidance = '材料齐就写。细纲按指定场次写清行动、冲突、结果，留下章末线索。长篇新细纲先存完整一场，按回执追加至写全。大纲按幕分配篇幅，三幕200字每幕约70字。写清人物动机、证据指向、误判的后果、转折和开头线索如何印证。篇幅不足时补情节，稿内不标字数。'
+const chapterDraftGuidance = '按原请求核对情节、篇幅和章末动作，写清行动完成及结果，不能停在打算或刚开始。直接用已有工具，独立的前文、计划和档案查询放同一轮。补记只查缺项，同卡合并更新，不同卡可同轮。依赖回执或新版本时分开。保存并核对后就交付，不为总结重读整章。'
 
-export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined): ChatMessage[] {
+export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined, allowance?: number): ChatMessage[] {
   if (!intent) return messages
   const firstConversation = messages.findIndex(message => message.role !== 'system')
   const position = firstConversation < 0 ? messages.length : firstConversation
   const policy = messages.some(message => message.role === 'system' && message.content.includes(forwardWriting))
-  const guidance: ChatMessage = { role: 'system', content: intent === 'outline' ? outlineDraftGuidance
-    : chapterDraftGuidance + (policy ? '' : forwardWriting) }
+  const space = allowance ? `常规单次${allowance} token含推理和参数。别在推理中预写，留足收尾空间。能写全就一次提交，长稿按场景续写。\n` : ''
+  const guidance: ChatMessage = { role: 'system', content: space + (intent === 'outline' ? outlineDraftGuidance
+    : chapterDraftGuidance + (policy ? '' : forwardWriting)) }
   return [...messages.slice(0, position), guidance, ...messages.slice(position)]
 }
 
