@@ -280,6 +280,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
       }
       const message = pauseExplanation(String(body.reason))
       if (message && body.reason === 'provider_routes_exhausted') return { code: 'AI_PROVIDER_ROUTES_EXHAUSTED', message, at }
+      if (message && (body.reason === 'model_configuration_changed' || body.reason === 'custom_model_not_found')) return { code: body.reason, message, at }
       if (message && body.reason === 'provider_auth_error') return { code: 'AI_PROVIDER_AUTH_ERROR', message, at }
       if (message) pause = { code: String(body.reason), message, at }
     } else if (typeof body.code === 'string' && typeof body.message === 'string' && (body.recoverable !== true || body.code === 'run_paused')) {

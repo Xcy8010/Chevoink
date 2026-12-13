@@ -10,6 +10,7 @@ import { type ChapterDraftState, type ChapterPendingReview, type PlanPendingRevi
 import ChapterChangeReview, { NextReviewFilePill } from './ChapterChangeReview'
 import PlanChangeReview from './PlanChangeReview'
 import PlanMarkdownEditor from './PlanMarkdownEditor'
+import { useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import LocalFirstTextarea from './LocalFirstTextarea'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 
@@ -65,6 +66,7 @@ type EditorCanvasProps = {
   onSelectMobileChapter?: () => void
   mobileScope?: string | null
   /** Agent 正在流式生成的只读正文；未落库前覆盖显示但不触发用户草稿。 */
+  writePosition?: WritePosition
   streamingContent?: string
   writeLocked?: boolean
 }
@@ -117,6 +119,7 @@ export default function EditorCanvas({
   variant = 'default',
   onSelectMobileChapter,
   mobileScope,
+  writePosition,
   streamingContent,
   writeLocked = false,
 }: EditorCanvasProps) {
@@ -151,6 +154,7 @@ export default function EditorCanvas({
     mobileReviewScroll.current = null
   }, [editorViewport, mobileChapterEditor, mobileChapterScope, reviewingChapter])
 
+  useWritePosition(writePosition, workspaceDocument ? undefined : chapterDraft?.id, isMobile ? editorViewport : streamingTextarea.nodeRef)
   if (workspaceDocument) {
     if (isMobile) {
       return (

@@ -427,6 +427,8 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
         })
         await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
           connectionLost ? 'connection_lost' : serviceUnavailable ? 'provider_service_unavailable'
+            : detail.code === 'MODEL_CONFIGURATION_CHANGED' ? 'model_configuration_changed'
+            : detail.code === 'CUSTOM_MODEL_NOT_FOUND' ? 'custom_model_not_found'
             : isRuntimeSerializationConflict(error) ? 'save_conflict' : timedOut ? 'server_timeout' : 'needs_input')
       } catch (pauseError) {
         // A database outage or lost lease cannot be repaired by an unfenced
@@ -1291,6 +1293,8 @@ export async function recoverStaleLoopRuns(): Promise<void> {
  * 续跑时的模型选择：跟随作者当前选择；缺省沿用原任务档位。
  */
 export type ContinueLoopRunModelSelection = {
+  customModelRevision?: number
+  creditRecoveryOnly?: true
   modelTier?: CreditModelTier
   customModelId?: string | null
   reasoningEffort?: ModelReasoningEffort
@@ -1527,6 +1531,14 @@ async function continueLoopRunLocked(
   // question is context for the Agent, not a server-side permission decision.
   await assertManagedAttachmentsAccess(queuedInput?.attachments, userId)
   // A genuinely admitted continuation follows the author's current selection.
+  // A preference restored from a different tab is not a new selection.
+  if (model?.creditRecoveryOnly) {
+    const failure = run.modelTier !== 'custom' && run.status === 'failed'
+      ? await prisma.agentRunEvent.findFirst({ where: { runId: run.id, type: { in: ['run.started', 'error'] } },
+        orderBy: { seq: 'desc' }, select: { type: true, payload: true } }) : null
+    if (failure?.type !== 'error' || !z.object({ code: z.enum(['credits_exhausted', 'credits_reserved']) }).safeParse(failure.payload).success)
+      model = undefined
+  }
   const nextTier = (model?.modelTier ?? run.modelTier) as CreditModelTier
   const nextCustomModelId = nextTier === 'custom' ? model?.customModelId ?? run.customModelId ?? null : null
   if (nextTier === 'custom' && !nextCustomModelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '请选择要使用的自定义模型。')
@@ -1538,6 +1550,15 @@ async function continueLoopRunLocked(
   const nextModelRuntime = storedPrice
     ? await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort, undefined, false, storedPrice)
     : await getModelTierRuntime(nextTier, userId, nextCustomModelId, nextReasoningEffort)
+  if (nextTier === 'custom') {
+    const saved = z.object({ customModelAdmission: z.object({ id: z.string(), revision: z.number().int().positive() }) }).safeParse(run.startRequest)
+    const admitted = saved.success && saved.data.customModelAdmission.id === nextCustomModelId
+      ? saved.data.customModelAdmission.revision : undefined
+    const expected = model?.modelTier === 'custom' && model.customModelId === nextCustomModelId
+      ? model.customModelRevision ?? admitted : admitted
+    if (!expected || expected !== nextModelRuntime.customModelRevision)
+      throw new DataAccessError(409, 'MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
+  }
   try {
     // This only flushes the old event journal. A transient read/flush failure
     // can be retried here before registering an executor or calling a model.
@@ -1602,6 +1623,7 @@ async function continueLoopRunLocked(
       ...(continuationRetirements.length ? { legacyContinuationRetirements: continuationRetirements } : {}) } } : {}),
     modelTier: nextTier,
     customModelId: nextCustomModelId,
+    ...(nextTier === 'custom' ? { continueCustomRevision: nextModelRuntime.customModelRevision } : {}),
     reasoningEffort: nextReasoningEffort,
     ...(activation && activationReceipt ? { activationResume: activation,
       toolAuthorityCeiling: new Map(activationReceipt.toolAuthority) } : {}),

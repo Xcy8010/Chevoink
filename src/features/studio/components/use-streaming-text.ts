@@ -3,6 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 
 /** The viewer keeps its immediate completion flush; live chat may drain received text independently. */
 export function useStreamingTextState(text: string, streaming: boolean, identity: string, animateInitial = false) {
+  const { text: shown, pending } = useTextReveal(text, streaming, identity, animateInitial, 'default')
+  return { text: shown, pending }
+}
+
+export function useWritingText(text: string, identity: string) {
+  return useTextReveal(text, true, identity, true, 'writing')
+}
+
+function useTextReveal(text: string, streaming: boolean, identity: string, animateInitial: boolean, pace: 'default' | 'writing') {
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
   const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden')
   const [visible, setVisible] = useState({ text: streaming && animateInitial && !hidden ? '' : text, identity })
@@ -40,6 +49,7 @@ export function useStreamingTextState(text: string, streaming: boolean, identity
       return
     }
     let lastFrame = performance.now()
+    let credit = 0
     const tick = (now: number) => {
       timer.current = null
       const target = pending.current
@@ -47,9 +57,23 @@ export function useStreamingTextState(text: string, streaming: boolean, identity
       const frameMs = Math.max(8, Math.min(32, now - lastFrame))
       lastFrame = now
       const remaining = target.text.length - length
-      // Pace a complete chat reply across frames even when the server delivers it in one event.
-      const step = animateInitial ? Math.min(remaining / 180, Math.max(0.25, target.text.length / 1000)) : remaining / 180
-      let end = Math.min(target.text.length, length + Math.max(1, Math.ceil(step * frameMs)))
+      let count: number
+      if (pace === 'writing') {
+        // Carry fractional characters between frames instead of draining a small
+        // network chunk immediately. Catch up when a whole document arrives.
+        const rate = Math.min(Math.max(0.045, remaining / 140), Math.max(0.24, target.text.length / 1500))
+        credit += rate * frameMs
+        count = Math.floor(credit)
+        credit -= count
+        if (!count) {
+          timer.current = requestAnimationFrame(tick)
+          return
+        }
+      } else {
+        const step = animateInitial ? Math.min(remaining / 180, Math.max(0.25, target.text.length / 1000)) : remaining / 180
+        count = Math.max(1, Math.ceil(step * frameMs))
+      }
+      let end = Math.min(target.text.length, length + count)
       // Do not split an astral Unicode character between animation frames.
       if (end < target.text.length && /[\uD800-\uDBFF]/.test(target.text[end - 1])) end++
       current.current = { text: target.text.slice(0, end), identity: target.identity }
@@ -57,10 +81,10 @@ export function useStreamingTextState(text: string, streaming: boolean, identity
       if (end < target.text.length) timer.current = requestAnimationFrame(tick)
     }
     if (timer.current === null && current.current.text !== text) timer.current = requestAnimationFrame(tick)
-  }, [text, identity, streaming, reduced, hidden, animateInitial])
+  }, [text, identity, streaming, reduced, hidden, animateInitial, pace])
   useEffect(() => () => { if (timer.current !== null) cancelAnimationFrame(timer.current); timer.current = null }, [])
   const shown = !streaming || reduced || hidden || visible.identity !== identity || !text.startsWith(visible.text) ? text : visible.text
-  return { text: shown, pending: shown !== text }
+  return { text: shown, pending: shown !== text, motion: streaming && !reduced && !hidden }
 }
 
 export function useStreamingText(text: string, streaming: boolean, identity: string) {

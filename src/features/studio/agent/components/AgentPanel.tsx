@@ -106,7 +106,7 @@ import { useMessageScroll } from './use-message-scroll'
 import { useComposerInset } from './use-composer-inset'
 import { useRunControls, type ContinueModelIntent } from './use-run-controls'
 import { AgentInterruptionNotice } from './AgentInterruptionNotice'
-import { interruptionMessage, pauseExplanation } from '../../../../../shared/agent-interruption'
+import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
 import { MessageTime, UserMessageActions } from './MessageActions'
@@ -734,9 +734,20 @@ export function AgentPanel({
     setGoalDetail(null)
   }, [sessionId, goal?.id])
   const continueModelRef = useRef<ContinueModelIntent | null>(null)
-  function chooseContinueModel(model: ContinueAgentLoopRunModel | undefined) {
+  function chooseContinueModel(model: ContinueAgentLoopRunModel | undefined, effortOnly = false) {
     const target = runId ?? resumeableRunId
-    if (target && model) continueModelRef.current = { runId: target, model }
+    if (!target || !model) return
+    // An effort change cannot authorize a different endpoint or refresh a stale pick.
+    if (effortOnly && model.modelTier === 'custom') {
+      const prior = continueModelRef.current
+      if (prior?.runId === target && prior.model.customModelId === model.customModelId && !prior.model.creditRecoveryOnly) {
+        continueModelRef.current = { runId: target, model: { ...prior.model, reasoningEffort: model.reasoningEffort } }
+      }
+      return
+    }
+    const picked = model.modelTier === 'custom' && model.customModelId
+      ? customModelsQuery.data?.models.find(item => item.id === model.customModelId) : undefined
+    continueModelRef.current = { runId: target, model: picked?.revision ? { ...model, customModelRevision: picked.revision } : model }
   }
   const { stoppingRunId, continuingRunId,
     handleStop, handleContinue, handleResolveApproval, handleResolveQuestion } = useRunControls({
@@ -886,6 +897,9 @@ export function AgentPanel({
   const refetchCredits = creditSummaryQuery.refetch
   const previousActiveRef = useRef(active)
   const customModelsQuery = useQuery({ queryKey: ['credits', 'custom-models'], queryFn: fetchCustomModels, staleTime: 30_000 })
+  useEffect(() => {
+    if (isCustomModelInterruption(errorCode)) void queryClient.invalidateQueries({ queryKey: ['credits', 'custom-models'] })
+  }, [errorCode, interruptionAt, queryClient])
   const modelPreference = useAgentModelPreference(novelId, sessionId, voiceScopeKey, {
     builtIn: creditSummaryQuery.data?.models, custom: customModelsQuery.data?.models,
   })
@@ -1522,8 +1536,9 @@ export function AgentPanel({
   const personalLimit = creditBlock?.toLowerCase() === 'credits_exhausted'
   const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : () => {
     // A persisted window choice survives a reload while the run-bound click ref does not.
-    if (usesOwnOrFreeModel && !modelPreference.fallback && (personalLimit || exhausted || creditBlock?.toLowerCase() === 'credits_reserved')) {
-      chooseContinueModel({ modelTier, customModelId, reasoningEffort: selectedReasoningEffort })
+    if (continueModelRef.current?.runId !== retryRunId && usesOwnOrFreeModel && !modelPreference.fallback
+      && !isCustomModelInterruption(errorCode) && (personalLimit || exhausted || creditBlock?.toLowerCase() === 'credits_reserved')) {
+      chooseContinueModel({ modelTier, customModelId, reasoningEffort: selectedReasoningEffort, creditRecoveryOnly: true })
     }
     return handleContinue()
   } : undefined
@@ -2064,7 +2079,7 @@ export function AgentPanel({
         {conversationLoading ? (showConversationSkeleton ? <ConversationSkeleton /> : null) : conversationReady ? (
           /* 已有内容直接呈现：切回已加载会话 / 同会话重用 / 直播收尾时不插任何加载态，做到「有缓存直接显示」。
              按会话取 key：跨会话切换重放淡入，同会话流式追加不重挂载 */
-          <div className="flex flex-col gap-4 pb-2">
+          <div className="agent-process-stack flex flex-col pb-2">
             <span role="status" className="sr-only">{copiedId ? '已复制' : ''}</span>
             {olderPagination?.hasMore ? (
               <div className="flex justify-center pb-1">
@@ -2227,7 +2242,7 @@ export function AgentPanel({
                 </AgentProcessRegion>
               )
             })}
-            {showThinkingAfterRun ? <div className="agent-reading-column">
+            {showThinkingAfterRun ? <div className="agent-reading-column -mt-1">
               <AuthorThinking />
             </div> : null}
             {/* 分支副本尚无新对话：底部分隔线提示可从此继续聊，一发新消息就消失 */}
@@ -2369,7 +2384,7 @@ export function AgentPanel({
           customModelId={customModelId}
           onCustomModelChange={id => chooseContinueModel(modelPreference.selectCustomModel(id))}
           reasoningSelections={{ ...reasoningSelections, [selectedModelKey]: selectedReasoningEffort }}
-          onReasoningEffortChange={(key, effort) => chooseContinueModel(modelPreference.selectReasoningEffort(key, effort))}
+          onReasoningEffortChange={(key, effort) => chooseContinueModel(modelPreference.selectReasoningEffort(key, effort), true)}
           referenceOptions={referenceOptions}
           skills={pinnableSkills}
           onOpenSkillManager={onOpenSkills}

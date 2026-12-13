@@ -3,6 +3,7 @@ import { BookOpenText, Bot, ChevronDown, CircleHelp, ClipboardCheck, Download, F
 import './activity-tool-motion.css'
 
 import { cn } from '@/lib/utils'
+import { ReplyInk } from '../../components/ReplyInk'
 import { useStreamingTextState } from '../../components/use-streaming-text'
 import { useAgentStore } from '../agentStore'
 import { getMemorySpotlight } from '../tool-argument-view'
@@ -298,8 +299,6 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, paused, c
   </li>
 })
 
-const glyphSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
-
 function ActivityStatusText({ text, live: streamLive, completing, groupId, ticket, settle }: {
   text: string; live: boolean; completing: boolean; groupId: string; ticket?: string; settle?: ActivityMotion['settle']
 }) {
@@ -309,10 +308,12 @@ function ActivityStatusText({ text, live: streamLive, completing, groupId, ticke
   const live = streamLive || completionInk
   const [revealing, setRevealing] = useState(() => live && document.visibilityState !== 'hidden'
     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  const length = !revealing || !live ? 0 : glyphSegmenter ? Array.from(glyphSegmenter.segment(text)).length : Array.from(text).length
-  const duration = 410 + Math.min(700, length * 42)
+  // Reserve the line once and reveal the same glyphs at the writing cadence.
+  const stagger = Math.min(22, 520 / Math.max(1, text.length - 1))
+  const duration = REPLY_INK_SETTLE_MS + stagger * (text.length - 1)
   useEffect(() => {
     if (!live || !revealing) {
+      if (!live && revealing) setRevealing(false)
       if (ticket) settle?.(groupId, ticket)
       return
     }
@@ -331,8 +332,11 @@ function ActivityStatusText({ text, live: streamLive, completing, groupId, ticke
     }
   }, [duration, live, revealing, groupId, ticket, settle])
   if (!live || !revealing) return <span>{text}</span>
-  return <span data-activity-ink style={{ animationDuration: `${duration}ms` }}
-    onAnimationEnd={() => setRevealing(false)}>{text}</span>
+  return <span data-activity-ink onAnimationEnd={event => {
+    if (event.target === event.currentTarget || event.target === event.currentTarget.lastElementChild) setRevealing(false)
+  }}>
+    <ReplyInk text={text} from={0} stagger={stagger} />
+  </span>
 }
 
 const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, active, continuing, chapters, readOnly, awaitingApprovalCallId, animateLive, activityMotion }: {
@@ -399,24 +403,44 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     } else label = activitySummary(part, runActive, chapters, false, grouped && !readChapterIds, group.staleReviewCalls?.has(part), group.serial, paused)
   }
   if (label && group.authoredTitle && !label.includes(group.authoredTitle)) label = `${label} · ${group.authoredTitle}`
+  // Terminal history may omit a live activity title or some tool arguments.
+  // Preserve only a settled success for exactly the same calls, never the running caption.
+  const settled = useRef<{ key: string; text: string }>()
+  const successful = !waiting && !group.unfinished && !paused && !currentBatch && !group.staleReviewCalls?.size
+    && part?.status === 'success' && !part.partialWrite && !namedInProgress && !running
+    && !(runActive && continuingStatus)
+  const settledKey = successful ? JSON.stringify([group.runId, group.id, group.stageStart,
+    stageCalls.map(call => [call.callId, call.toolName, call.status])]) : undefined
+  if (!runActive && group.completed && settledKey && settled.current?.key === settledKey) label = settled.current.text
+  useLayoutEffect(() => {
+    if (runActive) settled.current = settledKey && label ? { key: settledKey, text: label } : undefined
+  }, [runActive, settledKey, label])
   const showingActivity = Boolean(running && !waiting)
   // A static label still settles its ticket so the next reply can appear.
   const ownsMotion = !activityMotion || activityMotion.groupId === group.id
   const motionAllowed = ownsMotion && !activityMotion?.suspended
   const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
-  // A terminal receipt can clear the live set in the same paint as its final label.
-  const paintedProgress = useRef<string>()
-  const completing = paintedProgress.current === group.id && !shimmer && !waiting && !group.unfinished
-    && part?.status === 'success' && !readOnly && !activityMotion?.suspended && (ownsMotion || !activityMotion?.groupId)
+  // The presentation ticket may be gone by the time a title changes, e.g.
+  // a pause or a final receipt. Only animate transitions of a painted live row.
+  const paintedProgress = useRef<{ id: string; label: string; succeeded: boolean }>()
+  const previous = paintedProgress.current
+  const completing = previous?.id === group.id && previous.label !== label
+    && !readOnly && !activityMotion?.suspended
+    // A parallel tool returning late must not restart an older row.
+    && (ownsMotion || !activityMotion?.groupId || (previous.succeeded && !group.unfinished && part?.status === 'success'))
   const wasLive = useRef(false)
-  const callIdentity = JSON.stringify([part?.subagentCallId, part?.callId, part?.toolName])
   useLayoutEffect(() => {
-    paintedProgress.current = shimmer ? group.id : undefined
+    if (!activityMotion?.suspended) {
+      // A paragraph may own motion between the last tool and its closing title.
+      const keep = paintedProgress.current?.id === group.id && paintedProgress.current.label === label
+      paintedProgress.current = label && runActive && (keep || shimmer || waiting || (motionAllowed && animateLive))
+        ? { id: group.id, label, succeeded: part?.status === 'success' } : undefined
+    }
     wasLive.current = Boolean(animateLive)
-  }, [animateLive, shimmer, group.id])
+  }, [activityMotion?.suspended, animateLive, group.id, label, motionAllowed, part?.status, runActive, shimmer, waiting])
 
   return <div className="min-w-0" data-author-activity data-author-step>
-    <button type="button" aria-expanded={open} aria-controls={detailsId}
+    <button type="button" aria-expanded={open} aria-controls={detailsId} aria-label={label}
       onClick={() => setOpen(value => !value)}
       className="agent-activity-step min-h-7 w-fit max-w-full text-left text-sm font-medium leading-7 text-[var(--text-secondary)] focus-visible:underline focus-visible:outline-none">
       <span className="agent-activity-line items-center">
@@ -428,7 +452,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
               data-activity-preparing={showingActivity && running?.preparing || undefined}
               data-activity-running={showingActivity && !running?.preparing || undefined}
               className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
-              {label && <ActivityStatusText key={JSON.stringify([callIdentity, label])} text={label} groupId={group.id} completing={completing}
+              {label && <ActivityStatusText key={label} text={label} groupId={group.id} completing={completing}
                 live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
                 ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
             </span>
@@ -564,5 +588,5 @@ export const AuthorActivityParts = memo(function AuthorActivityParts({
           animateLive={!readOnly && group.receiptKeys.some(key => liveToolReceiptIds?.has(key))} />
       </AgentProcessRegion>
   })
-  return entries.some(Boolean) ? <div className="flex flex-col gap-3 font-medium">{entries}</div> : null
+  return entries.some(Boolean) ? <div className="agent-process-stack flex flex-col font-medium">{entries}</div> : null
 })

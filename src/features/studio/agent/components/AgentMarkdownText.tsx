@@ -1,4 +1,6 @@
-import { Component, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, memo, type ReactNode } from 'react'
+import { ReplyInk } from '../../components/ReplyInk'
+import { useReplyInkStart } from '../../components/use-reply-ink'
 import type { Element, Root } from 'hast'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -64,7 +66,6 @@ function removeProtocolText() {
 }
 
 const heading = 'mb-2 mt-4 text-base font-semibold first:mt-0'
-const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
 
 // Annotate just the visible writing edge, after Markdown has produced its semantic elements.
 function markReplyInk(from: number) {
@@ -88,16 +89,7 @@ const components: Components = {
   span: ({ node, children, ...props }) => {
     const offset = node?.properties.dataInkStart
     if (typeof offset !== 'number' || typeof children !== 'string') return <span {...props}>{children}</span>
-    const start = graphemes?.segment(children).containing(offset)?.index ?? offset
-    const tail = children.slice(start)
-    const letters = graphemes ? Array.from(graphemes.segment(tail), g => g.segment) : Array.from(tail)
-    let index = start
-    return <>{children.slice(0, start)}{letters.map(letter => {
-      const key = index
-      index += letter.length
-      return /\s/u.test(letter) ? <Fragment key={key}>{letter}</Fragment>
-        : <span key={key} className="agent-reply-ink">{letter}</span>
-    })}</>
+    return <ReplyInk text={children} from={offset} />
   },
   h1: ({ children }) => <h3 className={heading}>{children}</h3>,
   h2: ({ children }) => <h4 className={heading}>{children}</h4>,
@@ -118,7 +110,7 @@ const components: Components = {
   td: ({ children }) => <td className="min-w-24 border-b border-[var(--border-subtle)] px-3 py-2 align-top">{children}</td>,
 }
 
-export const REPLY_INK_SETTLE_MS = 180
+export { REPLY_INK_SETTLE_MS } from '../../components/use-reply-ink'
 
 const plugins = [remarkGfm, repairCjkBold, removeProtocolText]
 
@@ -126,25 +118,7 @@ const plugins = [remarkGfm, repairCjkBold, removeProtocolText]
 // layout with the history, so parsing cannot move adjacent tool rows later.
 function Markdown({ text, replyInk }: { text: string; replyInk: boolean }) {
   const source = escapeLiteralActivityLine(stripAgentProtocolArtifacts(text))
-  const previous = useRef('')
-  const [inkFrom, setInkFrom] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const before = previous.current
-    previous.current = source
-    if (source === before) return
-    if (replyInk && source.startsWith(before) && document.visibilityState !== 'hidden'
-      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setInkFrom(start => start ?? before.length)
-    } else {
-      setInkFrom(null)
-    }
-  }, [source, replyInk])
-  useEffect(() => {
-    if (inkFrom === null) return
-    const timer = window.setTimeout(() => setInkFrom(null), REPLY_INK_SETTLE_MS)
-    return () => window.clearTimeout(timer)
-  }, [inkFrom, source])
-  const from = inkFrom === null ? null : Math.max(inkFrom, source.length - 64)
+  const from = useReplyInkStart(source, replyInk)
   return <ReactMarkdown skipHtml remarkPlugins={plugins} rehypePlugins={from === null ? undefined : [[markReplyInk, from]]}
     urlTransform={safeMarkdownUrl} components={components}>
     {source}

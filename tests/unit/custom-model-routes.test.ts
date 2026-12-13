@@ -47,10 +47,10 @@ describe('custom model routes capability validation', () => {
     await request(app).post('/credits/models').send({ ...body, toolCallingProtocol: 'chat' }).expect(201)
     expect(mocks.validate.mock.calls[0][0]).not.toHaveProperty('toolCallingProtocol')
     expect(mocks.create).toHaveBeenCalledWith({ data: expect.objectContaining({ metadata: { ...verifiedResponses, contextWindowTokens: 258000 } }) })
-    mocks.findMany.mockResolvedValue([{ ...target, displayName: 'Saved', createdAt: target.updatedAt, enabled: true,
+    mocks.findMany.mockResolvedValue([{ ...target, revision: 7, displayName: 'Saved', createdAt: target.updatedAt, enabled: true,
       metadata: verifiedResponses }])
     const response = await request(app).get('/credits/models').expect(200)
-    expect(response.body.data.models).toMatchObject([{ id: target.id, apiKeyConfigured: true }])
+    expect(response.body.data.models).toMatchObject([{ id: target.id, revision: 7, apiKeyConfigured: true }])
     expect(response.body.data.models[0]).not.toHaveProperty('toolCallingProtocol')
     expect(response.text).not.toContain(target.apiKeyCiphertext)
   })
@@ -157,4 +157,17 @@ describe('custom model routes capability validation', () => {
     expect(mocks.validate).not.toHaveBeenCalled()
     expect(mocks.create).not.toHaveBeenCalled()
   })
+})
+
+it.each([{}, { displayName: 'renamed' }, { baseUrl: target.baseUrl + '/', modelName: target.modelName }])('retains the execution revision on equivalent save %o', async patch => {
+  mocks.findFirst.mockResolvedValue({ ...target, enabled: true, metadata: { ...verified, contextWindowTokens: 258000,
+    capabilityValidation: { ...verified.capabilityValidation, checkedAt: '2026-09-01T00:00:00Z' } } })
+  await request(app).patch('/credits/models/model-id').send(patch).expect(200)
+  expect(mocks.updateMany.mock.calls[0][0].data).not.toHaveProperty('revision')
+})
+
+it.each([{ enabled: false }, { modelName: 'other' }, { apiKey: 'new-synthetic-key' }, { baseUrl: 'https://other.invalid/v1' }])('advances execution revision for %o', async patch => {
+  mocks.findFirst.mockResolvedValue({ ...target, enabled: true, metadata: { ...verified, contextWindowTokens: 258000 } })
+  await request(app).patch('/credits/models/model-id').send(patch).expect(200)
+  expect(mocks.updateMany.mock.calls[0][0].data.revision).toEqual({ increment: 1 })
 })

@@ -28,6 +28,23 @@ function metrics(node: HTMLElement) {
   return { grow: (next: number) => { height = next } }
 }
 const frame = () => act(() => vi.advanceTimersByTime(20))
+it('resumes when a line wraps between scrolling to the bottom and the scroll event', () => {
+  const view = render(<Scroll content="一" />)
+  const node = screen.getByRole('textbox')
+  const size = metrics(node)
+  frame()
+  fireEvent.wheel(node, { deltaY: -100 })
+  node.scrollTop = 300
+  fireEvent.scroll(node)
+  fireEvent.wheel(node, { deltaY: 200 })
+  node.scrollTop = 400
+  size.grow(632)
+  view.rerender(<Scroll content="一二" />)
+  fireEvent.scroll(node)
+  frame()
+  expect(node.scrollTop).toBe(432)
+})
+
 it('follows growth despite layout scroll events, pauses for human wheel/keyboard scroll and resumes at the real bottom', () => {
   const view = render(<StrictMode><Scroll content="一" /></StrictMode>)
   const node = screen.getByRole('textbox')
@@ -144,6 +161,18 @@ it('flushes pending author input before the streaming lock without committing pr
   view.unmount()
   expect(commit).toHaveBeenCalledTimes(1)
 })
+it.each([['a', 115], ['b', 0]] as const)('restores only a matching write position for chapter %s', (chapterId, top) => {
+  const change = vi.fn()
+  const draft = { id: 'a', title: '章', summary: '', content: '原文', orderIndex: 1, revision: 1, localOnly: false, status: 'draft' as const, visibility: 'private' as const }
+  const props = { draft, positionScope: 'task-a', selection: { start: 0, end: 0, text: '' }, onChange: change, onSelectionChange: vi.fn(), onAddSelection: vi.fn(), onClose: vi.fn(), onBlur: vi.fn() }
+  const position = { current: { chapterId, top: 115, atBottom: false } }
+  render(<StudioChapterViewer {...props} writePosition={position} />)
+  const node = screen.getByRole('textbox')
+  expect(node.scrollTop).toBe(top)
+  expect(position.current).toBeNull()
+  expect(change).not.toHaveBeenCalled()
+})
+
 it('keeps Work viewer IME input across lock and failed-write unlock without committing streamed text', () => {
   const change = vi.fn()
   const draft = { id: 'a', title: '章', summary: '', content: '原文', orderIndex: 1, revision: 1, localOnly: false, status: 'draft' as const, visibility: 'private' as const }

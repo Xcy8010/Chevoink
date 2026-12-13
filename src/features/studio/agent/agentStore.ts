@@ -1854,7 +1854,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           return {
             ...base,
             phase: 'paused',
-            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'server_timeout' || event.reason === 'save_conflict' || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
+            ...(pauseExplanation(event.reason) && (!state.errorCode || event.reason === 'server_timeout' || event.reason === 'save_conflict' || event.reason === 'model_configuration_changed' || event.reason === 'custom_model_not_found' || event.reason === 'provider_routes_exhausted' || event.reason === 'provider_service_unavailable' || event.reason === 'model_receipt_pending')
               ? { errorCode: event.reason, errorMessage: pauseExplanation(event.reason), interruptionAt: event.ts } : {}),
             openReportIds: [],
             textRevealTargets: {},

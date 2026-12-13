@@ -191,6 +191,7 @@ export type ExecuteAgentRunParams = {
   authorContinue?: Extract<AgentStreamEvent, { type: 'run.started' }>['authorContinue']
   modelTier?: CreditModelTier
   customModelId?: string | null
+  continueCustomRevision?: number
   reasoningEffort?: import('../../../shared/contracts/index.js').ModelReasoningEffort
   tokenBudget?: number
   /** 作者在输入框里手动指定本轮要用的技能 id。 */
@@ -375,13 +376,15 @@ function extractStreamingToolDraft(toolName: string, raw: string): AgentToolDraf
   const chapterContentKey = toolName === 'chapter_edit_range' ? 'newText' : 'content'
   if (['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range'].includes(toolName)) {
     const content = readStreamingJsonString(raw, chapterContentKey)
-    if (content === undefined) return undefined
-    return { kind: 'chapter', toolName, targetId: readStreamingJsonString(raw, 'chapterId'), title: readStreamingJsonString(raw, 'title'), content }
+    const title = readStreamingJsonString(raw, 'title')
+    if (content === undefined && !(toolName === 'chapter_create' && title)) return undefined
+    return { kind: 'chapter', toolName, targetId: readStreamingJsonString(raw, 'chapterId'), title, content: content ?? '' }
   }
   if (toolName === 'plan_save') {
     const content = readStreamingJsonString(raw, 'content')
-    if (content === undefined) return undefined
-    return { kind: 'plan', toolName, targetId: readStreamingJsonString(raw, 'planId'), title: readStreamingJsonString(raw, 'title'), content }
+    const title = readStreamingJsonString(raw, 'title')
+    if (content === undefined && !(toolName === 'plan_save' && title)) return undefined
+    return { kind: 'plan', toolName, targetId: readStreamingJsonString(raw, 'planId'), title, content: content ?? '' }
   }
   return undefined
 }
@@ -862,7 +865,7 @@ async function finalizeLegacyRun(
   writingDelivery?: { messageId: string; subject: { userId: string; novelId: string; runId: string }; expected: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>>; signal: AbortSignal; parts?: AgentMessagePart[]; replaceCandidate?: boolean; displayText?: string; nextPrompt?: string },
   withFailureStatus = false,
   limitedDelivery?: { subject: { userId: string; novelId: string; runId: string }; expected: LimitedWritingDelivery; signal: AbortSignal; messageId: string },
-  pauseReason: 'user_stop' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' = 'user_stop',
+  pauseReason: 'user_stop' | 'model_configuration_changed' | 'custom_model_not_found' | 'needs_input' | 'review_receipt_pending' | 'review_retry_decision' | 'connection_lost' = 'user_stop',
   terminalFence?: (tx: Prisma.TransactionClient) => Promise<void>,
   responseDelivery?: { subject: { userId: string; novelId: string; sessionId: string; runId: string }; expected: TaskResponse;
     signal: AbortSignal; messageId: string; parts: AgentMessagePart[]; assertObligations: () => void; nextPrompt?: string },
@@ -1306,6 +1309,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       { userId: params.userId, runId, modelConfigId: storedRun.modelConfigId, modelConfigRevision: storedRun.modelConfigRevision }] as const
     let modelRuntime = selectWeightedModelRuntime(await (storedPrice
       ? getModelTierRuntime(...originalModel, false, storedPrice) : getModelTierRuntime(...originalModel)))
+    if (params.continueCustomRevision != null && (modelRuntime.tier !== 'custom' || modelRuntime.customModelRevision !== params.continueCustomRevision))
+      throw new DataAccessError(409, 'MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
     const storedStart = storedRun.startRequest
     const customAdmission = storedStart && typeof storedStart === 'object' && !Array.isArray(storedStart) ? storedStart.customModelAdmission : null
     let selectedRunModel = legacyModelIdentity(storedRun)
@@ -3979,6 +3984,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       bus.emit({ type: 'error', code: error.code.toLowerCase(), message, recoverable: false })
       await flushLiveTurn()
       await finalizeRun(runId, bus, 'failed', usage, turn, message, message)
+      return
+    }
+    if (error instanceof DataAccessError && (error.code === 'MODEL_CONFIGURATION_CHANGED' || error.code === 'CUSTOM_MODEL_NOT_FOUND')) {
+      await finalizeRun(runId, bus, 'paused', usage, turn, error.message, error.message, false, undefined, undefined, undefined, true,
+        undefined, error.code === 'MODEL_CONFIGURATION_CHANGED' ? 'model_configuration_changed' : 'custom_model_not_found')
       return
     }
     if (error instanceof DataAccessError && error.code === 'CONTEXT_COMPACTION_USAGE_UNCONFIRMED') {

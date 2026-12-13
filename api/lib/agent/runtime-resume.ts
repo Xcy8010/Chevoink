@@ -165,26 +165,26 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     if (unavailable) return runtimeError('AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
     return runtimeError('MODEL_RETRY_BLOCKED', MODEL_RETRY_BLOCKED_MESSAGE)
   }
-  const retry = rejected && !unavailable ? await readCorrectedModelForRetry(tx, state, rejected) : null
+  const custom = state.configuration.model.tier === 'custom'
+  const retry = rejected && !unavailable && !custom ? await readCorrectedModelForRetry(tx, state, rejected) : null
   let configuration = retry?.configuration ?? state.configuration
   let reopen = retry?.rejected
   if (operation && (rejected || unsent)) {
     const model = configuration.model
     const price = readOriginalModelPrice(model, operation)
     if (!price) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型请求的计费回执不完整，请核对后重试。')
-    if (model.tier === 'custom') {
-      const current = await tx.aiModelConfig.findFirst({ where: { id: model.customModelId ?? '', ownerUserId: root.userId }, select: { revision: true } })
-      if (!current || current.revision !== model.customModelRevision) {
-        return runtimeError('MODEL_CONFIGURATION_CHANGED', '原自定义模型的配置已变更，请在输入框发送新请求。')
-      }
-    }
     if (!model.tokenPrice) configuration = { ...configuration, model: { ...model, tokenPrice: price } }
     // Lite keeps its verified route sweep for non-quota HTTP failures.
     if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
-  const replacement = explicitRetry && unsent && captured.retryModel
-    ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel)
+  // Leave committed results and in-flight tools on their existing receipts.
+  const customResume = custom && explicitRetry && (state.frame.state.phase === 'idle' || rejected || unsent || operation?.status === 'prepared')
+    ? await (await import('./runtime-admission-model.js')).resolveCustomContinuation(tx, root.userId, configuration.model,
+      captured.retryModel?.creditRecoveryOnly ? undefined : captured.retryModel, operation?.status === 'prepared')
     : null
+  const replacement = customResume ?? (!custom && explicitRetry && unsent && captured.retryModel
+    ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel)
+    : null)
   if (replacement) configuration = { ...configuration, model: replacement }
   const model = configuration.model
   const now = await databaseNow(tx)
@@ -221,7 +221,11 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     configurationHash = runtimeJson({ configuration: frozen, inputHash: root.inputHash }).hash
     await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration: frozen, configurationHash } })
   }
-  if (replacement && unsent) {
+  if (customResume) {
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      eventKey: `custom-model-resume:${resumed.id}`, type: 'model.custom_resumed',
+      payload: { fromHash: state.head.configurationHash, toHash: configurationHash, pauseId: pause.id } } })
+  } else if (replacement && unsent) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
       operationId: unsent.attempt.operationId, eventKey: `model-credit-retry:${resumed.id}`, type: 'model.credit_retried',
       payload: { attemptId: unsent.attempt.id, fromHash: state.head.configurationHash, toHash: configurationHash } } })

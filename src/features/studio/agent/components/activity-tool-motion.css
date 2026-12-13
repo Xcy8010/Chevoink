@@ -1,34 +1,8 @@
-/* Paint the writing edge over a single shaped run so its baseline and line breaks stay fixed. */
-@property --agent-status-edge {
-  syntax: '<length-percentage>';
-  inherits: false;
-  initial-value: 0%;
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .agent-activity-label.agent-processing-shimmer {
-    --agent-status-tone: var(--text-secondary);
-    --agent-status-peak: #adb5c0;
-    background-image: linear-gradient(90deg, var(--agent-status-tone) 37%,
-      var(--agent-status-peak) 48%, var(--agent-status-peak) 51%, var(--agent-status-tone) 60%);
-  }
-  html.dark .agent-activity-label.agent-processing-shimmer {
-    --agent-status-tone: color-mix(in srgb, var(--text-tertiary) 85%, var(--surface-default));
-    --agent-status-peak: #fff;
-  }
-  .agent-processing-shimmer:has([data-activity-ink]) {
-    background: none;
-    animation: none;
-  }
-  [data-activity-ink] {
-    background-image: linear-gradient(90deg,
-      var(--agent-status-tone, var(--text-secondary)) calc(var(--agent-status-edge) - 4.5em),
-      var(--agent-status-peak, var(--text-primary)) calc(var(--agent-status-edge) - 1.7em),
-      var(--agent-status-peak, var(--text-primary)) var(--agent-status-edge));
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    mask-image: linear-gradient(90deg, black calc(var(--agent-status-edge) - .35em), transparent var(--agent-status-edge));
-    animation: agent-status-ink linear both;
+  /* Reserve unpainted letters without starting a second shimmer on the label. */
+  [data-activity-ink] .agent-reply-ink {
+    opacity: 0;
+    animation-fill-mode: forwards;
   }
   /* Only the newly arrived reply glyphs get this highlight. */
   .agent-reply-ink {
@@ -39,13 +13,6 @@
     background-clip: text;
     -webkit-text-fill-color: transparent;
   }
-}
-
-@keyframes agent-status-ink {
-  from { --agent-status-edge: 0%; filter: blur(.7px); }
-  /* The text is fully visible here. Keep the last letters lit before the tail clears them. */
-  66%, 79% { --agent-status-edge: calc(100% + .4em); filter: blur(0); }
-  to { --agent-status-edge: calc(100% + 4.5em); filter: blur(0); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -60,7 +27,7 @@
 }
 
 @media (forced-colors: active) {
-  [data-activity-ink], .agent-reply-ink { -webkit-text-fill-color: CanvasText; }
+  .agent-reply-ink { -webkit-text-fill-color: CanvasText; }
 }
 
 /* Keep the 16px icon slot fixed. Only the working part of each glyph moves. */

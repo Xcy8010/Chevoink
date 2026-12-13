@@ -109,6 +109,9 @@ import { createPlanDocumentActions } from './components/plan-document-actions'
 import { createPlanReviewActions } from './components/plan-review-actions'
 import { openWorkDocument } from './components/work-viewer-events'
 import { adoptChapterResult, canApplyChapterSnapshot, claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ReviewStreamCursor } from './components/chapter-stream-handoff'
+import { useWritePreview } from './components/use-write-preview'
+import type { ChapterPosition } from './components/chapter-viewer-layout'
+import { WritePreview } from './components/WritePreview'
 import { useLiveChapter } from './components/use-live-chapter'
 import { hasChapterBuffer } from './lib/chapter-input-buffer'
 import { useChapterSnapshot } from './components/use-chapter-snapshot'
@@ -445,18 +448,22 @@ export default function StudioWorkspace() {
   const [plansLoadedNovelId, setPlansLoadedNovelId] = useState<string | null>(null)
   const [planSaveFailure, setPlanSaveFailure] = useState<{ scope: string; message: string } | null>(null)
   const planRefreshEpoch = useRef(0)
-  const refreshPlanLinks = useCallback(() => {
+  const loadPlanLinks = useCallback(async () => {
     const owner = workspaceOwnerRef.current
     const epoch = ++planRefreshEpoch.current
-    void listNovelPlanFiles(owner.novelId).then(items => {
+    return listNovelPlanFiles(owner.novelId).then(items => {
       if (workspaceOwnerRef.current !== owner || planRefreshEpoch.current !== epoch) return
       setServerPlanFiles(current => items.map(item => {
         const previous = current.find(plan => plan.backendArtifactId === item.id)
         return mergeServerPlanFile(item, previous)
       }))
       setPlansLoadedNovelId(owner.novelId)
-    }).catch(() => { /* Keep the saved response and retry links on the next refresh. */ })
+      return true
+    })
   }, [])
+  const refreshPlanLinks = useCallback(() => {
+    void loadPlanLinks().catch(() => { /* Keep current drafts until the next refresh. */ })
+  }, [loadPlanLinks])
   useEffect(() => {
     if (!agentSessionId) return
     const owner = workspaceOwnerRef.current
@@ -1213,6 +1220,7 @@ export default function StudioWorkspace() {
   // 不会触发 effect 重置 selectedChapterId），避免缓存陈旧导致后续
   // 保存/发布等增量更新基于旧数据、再被 effect 覆盖回 state 时丢章
   const agentRefreshTimerRef = useRef<number | null>(null)
+  const workspaceReadEpoch = useRef(0)
   const agentChangedChapterIdsRef = useRef<Set<string>>(new Set())
   const agentWorkspaceDirtyRef = useRef(false)
   const chapterQueryRefetchRef = useRef(chapterQuery.refetch)
@@ -1234,6 +1242,15 @@ export default function StudioWorkspace() {
     hydratedScope: workPanelScope, draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef,
     setDraft: setChapterDraft, setDirty: setChapterDirty, setSaveState: setChapterSaveState,
     setLastSavedAt: setChapterLastSavedAt, setSaveMessage: setChapterSaveMessage })
+  const bufferedEditor = useRef<() => boolean>(() => false)
+  bufferedEditor.current = () => chapterDirtyRef.current || Boolean(chapterDraftChoice) || hasChapterBuffer(manuscriptKey)
+  const { accept: previewWrite, preview, close: closePreview } = useWritePreview(chapterStreamOwner, autoFollow && !bufferedEditor.current())
+  const previewKey = preview?.key
+  const writePosition = useRef<ChapterPosition | null>(null)
+  useLayoutEffect(() => { writePosition.current = null }, [chapterStreamOwner])
+  useLayoutEffect(() => {
+    if (previewKey && workspacePerspective === 'work') openWorkDocument(taskUiScope)
+  }, [previewKey, taskUiScope, workspacePerspective])
   // 切章守卫与编辑器 blur flush 可能几乎同时触发保存，in-flight 期间直接跳过，避免并发写同一章节。
   const selectedChapterIdStateRef = useRef(selectedChapterId)
   selectedChapterIdStateRef.current = selectedChapterId
@@ -1241,11 +1258,10 @@ export default function StudioWorkspace() {
   // 自动追踪：Agent 写入章节时编辑器跟随跳转（用户正在手动编辑未保存时不打断）
   const agentFollowChapterRef = useRef<(chapterId: string) => void>(() => {})
   agentFollowChapterRef.current = (chapterId: string) => {
-    if (!useAgentStore.getState().autoFollow) {
+    if (!useAgentStore.getState().autoFollow || bufferedEditor.current()) {
       return
     }
     // 自动追踪更新正文查看器；检查区页签由用户选择，不随正文增量重置。
-    if (chapterId !== selectedChapterId && chapterDirtyRef.current) return
     if (workspacePerspective === 'work') {
       openWorkDocument(taskUiScope)
       setWorkRightOpen(true)
@@ -1311,7 +1327,7 @@ export default function StudioWorkspace() {
       const live = useAgentStore.getState()
       adoptChapterResult({ event, origin: chapterStreamOwner,
         current: chapterStreamOwnerRef.current, activeSessionId: live.activeSessionId, activeRunId: live.runId,
-        selectedChapterId: selectedChapterIdStateRef.current, dirty: chapterDirtyRef.current, draft: chapterDraftStateRef.current },
+        selectedChapterId: selectedChapterIdStateRef.current, dirty: bufferedEditor.current(), draft: chapterDraftStateRef.current },
       afterState, { draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef, setDraft: setChapterDraft,
         setDirty: setChapterDirty, setSaveState: setChapterSaveState })
 
@@ -1396,10 +1412,23 @@ export default function StudioWorkspace() {
   const refreshWorkspaceAfterAgentWrite = useCallback(async (throwOnError = false) => {
     const owner = workspaceOwnerRef.current
     if (owner.novelId !== activeNovelId) return
+    const epoch = ++workspaceReadEpoch.current
     agentWorkspaceDirtyRef.current = false
     try {
-      const payload = await getStudioPayload(activeNovelId)
-      if (workspaceOwnerRef.current !== owner) return
+      // A local save may change the cached tree while this GET is in flight.
+      const previous = localStudioPayloadRef.current
+      let payload = await getStudioPayload(activeNovelId)
+      if (workspaceOwnerRef.current !== owner || epoch !== workspaceReadEpoch.current) return
+      if (localStudioPayloadRef.current !== previous) {
+        const newer = localStudioPayloadRef.current
+        payload = await getStudioPayload(activeNovelId)
+        if (workspaceOwnerRef.current !== owner || epoch !== workspaceReadEpoch.current) return
+        if (localStudioPayloadRef.current !== newer) {
+          agentWorkspaceDirtyRef.current = true
+          if (throwOnError) throw new Error('作品正在更新，请稍后刷新。')
+          return
+        }
+      }
       // Agent 改过书名/简介/标签后必须同步重置作品表单，否则 novelDirty 会被判为脏，
       // 1200ms 自动保存会用旧表单把 Agent 刚落库的内容覆盖回去；
       // 仅当用户自己有未保存的手动修改时才保留表单不动
@@ -1412,7 +1441,7 @@ export default function StudioWorkspace() {
       // 失效的 selectedChapterId 会让后续发送在后端报章节 404，
       // 此前前端把它误判成会话删除而清空整段对话（P0 数据丢失事故根因）
       const currentChapterId = selectedChapterIdStateRef.current
-      if (currentChapterId && !chapterDirtyRef.current && !payload.chapters.some((chapter) => chapter.id === currentChapterId)) {
+      if (currentChapterId && !bufferedEditor.current() && !payload.chapters.some((chapter) => chapter.id === currentChapterId)) {
         const fallbackChapter = payload.chapters[0] ?? null
         setSelectedChapterId(fallbackChapter?.id ?? null)
         setSelectedTreeItemId(fallbackChapter ? `chapter:${fallbackChapter.id}` : 'catalog')
@@ -1450,32 +1479,47 @@ export default function StudioWorkspace() {
           queryClient.removeQueries({ queryKey: ['studio-chapter', activeNovelId, chapterId], exact: true, type: 'inactive' })
         }
       }
-      if (currentChapterId && changedChapterIds.has(currentChapterId) && !chapterDirtyRef.current) {
+      if (currentChapterId && changedChapterIds.has(currentChapterId) && !bufferedEditor.current()) {
         void chapterQueryRefetchRef.current()
       }
     } catch (error) {
-      if (workspaceOwnerRef.current !== owner) return
+      if (workspaceOwnerRef.current !== owner || epoch !== workspaceReadEpoch.current) return
       // 静默失败：run 结束或下一次写入事件仍会触发刷新
       agentWorkspaceDirtyRef.current = true
       if (throwOnError) throw error
     }
   }, [activeNovelId, queryClient, syncStudioPayload])
 
+  const refreshTree = useCallback(async () => {
+    const owner = workspaceOwnerRef.current
+    try {
+      const read = refreshWorkspaceAfterAgentWrite(true)
+      const epoch = workspaceReadEpoch.current
+      const [, plans] = await Promise.all([read, loadPlanLinks()])
+      if (plans && owner === workspaceOwnerRef.current && epoch === workspaceReadEpoch.current) toast.success('作品树已刷新')
+    } catch {
+      if (owner === workspaceOwnerRef.current) toast.error('作品树同步未完成，请重试。')
+    }
+  }, [loadPlanLinks, refreshWorkspaceAfterAgentWrite, toast])
+
   // A turn can finish on a second device before we attach to its stream.
   const refreshCompletedRemoteWrites = useCallback((messages: AgentUIMessage[]) => {
     let wrote = false
+    let wrotePlans = false
     for (const message of messages) {
       for (const part of message.parts) {
-        if (part.type !== 'tool-call' || part.status !== 'success' || !WORKSPACE_WRITE_TOOLS.has(part.toolName)
-          || isPlanFolderWriteTool(part.toolName)) continue
+        if (part.type !== 'tool-call' || part.status !== 'success') continue
+        if (isPlanFolderWriteTool(part.toolName)) { wrotePlans = true; continue }
+        if (!WORKSPACE_WRITE_TOOLS.has(part.toolName)) continue
         wrote = true
         if (part.display && 'chapterId' in part.display && typeof part.display.chapterId === 'string') {
           agentChangedChapterIdsRef.current.add(part.display.chapterId)
         }
       }
     }
+    if (wrotePlans) refreshPlanLinks()
     if (wrote) void refreshWorkspaceAfterAgentWrite()
-  }, [refreshWorkspaceAfterAgentWrite])
+  }, [refreshWorkspaceAfterAgentWrite, refreshPlanLinks])
 
   const deletedNovelCleanupRef = useRef(handleNovelDeletedFromSidebar)
   deletedNovelCleanupRef.current = handleNovelDeletedFromSidebar
@@ -1486,6 +1530,7 @@ export default function StudioWorkspace() {
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
       const journalReplay = !live.trackLocalRequestTiming && live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
+      if (!journalReplay && live.autoFollow && !bufferedEditor.current()) previewWrite(event)
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
         if (agentRefreshTimerRef.current !== null) {
@@ -1589,7 +1634,8 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        if (!journalReplay) {
+        if (!journalReplay && live.autoFollow && !bufferedEditor.current()) {
+          setWorkViewer('document')
           setActiveAgentArtifactId(planArtifact.id)
           setSelectedTreeItemId(`plan:server-${display.artifactId}`)
         }
@@ -1660,7 +1706,8 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        if (!journalReplay) {
+        if (!journalReplay && live.autoFollow && !bufferedEditor.current()) {
+          setWorkViewer('document')
           setActiveAgentArtifactId(planArtifact.id)
           setSelectedTreeItemId(`plan:server-${display.artifactId}`)
         }
@@ -1761,14 +1808,19 @@ export default function StudioWorkspace() {
 
         captureAgentChapterReview(event)
 
-        // 去抖合并连续写入（如 chapter_create 紧跟 chapter_write）
-        if (agentRefreshTimerRef.current !== null) {
-          window.clearTimeout(agentRefreshTimerRef.current)
-        }
-        agentRefreshTimerRef.current = window.setTimeout(() => {
+        // A new node must appear promptly. Other writes share one bounded window,
+        // so a long stream of receipts cannot keep pushing a refresh back.
+        const structural = event.chapterCreated || event.toolName === 'chapter_create' || event.toolName === 'volume_create'
+        if (structural && !journalReplay) {
+          if (agentRefreshTimerRef.current !== null) window.clearTimeout(agentRefreshTimerRef.current)
           agentRefreshTimerRef.current = null
           void refreshWorkspaceAfterAgentWrite()
-        }, 600)
+        } else if (agentRefreshTimerRef.current === null) {
+          agentRefreshTimerRef.current = window.setTimeout(() => {
+            agentRefreshTimerRef.current = null
+            void refreshWorkspaceAfterAgentWrite()
+          }, 160)
+        }
         return
       }
 
@@ -1780,16 +1832,17 @@ export default function StudioWorkspace() {
         void refreshWorkspaceAfterAgentWrite()
       }
     },
-    [activeNovelId, taskUiUserId, chapterStreamOwner, captureAgentChapterReview, queryClient, refreshWorkspaceAfterAgentWrite],
+    [activeNovelId, taskUiUserId, chapterStreamOwner, captureAgentChapterReview, previewWrite, queryClient, refreshWorkspaceAfterAgentWrite, setWorkViewer],
   )
 
   useEffect(
     () => () => {
-      if (agentRefreshTimerRef.current !== null) {
-        window.clearTimeout(agentRefreshTimerRef.current)
-      }
+      if (agentRefreshTimerRef.current !== null) window.clearTimeout(agentRefreshTimerRef.current)
+      agentRefreshTimerRef.current = null
+      agentChangedChapterIdsRef.current = new Set()
+      agentWorkspaceDirtyRef.current = false
     },
-    [],
+    [activeNovelId],
   )
 
   const selectedCover = useMemo(
@@ -1972,7 +2025,7 @@ export default function StudioWorkspace() {
   ], [catalogDocument?.content, catalogDocument?.title, catalogPreview.content, catalogPreview.title, chapters, savedPlanFiles])
 
   const activeLiveToolDraft = useMemo(() => Object.values(liveToolDrafts).at(-1) ?? null, [liveToolDrafts])
-  const livePlanTarget = activeLiveToolDraft?.kind === 'plan'
+  const livePlanTarget = activeLiveToolDraft?.kind === 'plan' && activeLiveToolDraft.targetId && activeLiveToolDraft.content
     ? savedPlanFiles.find((plan) => plan.id === activeLiveToolDraft.targetId || plan.backendArtifactId === activeLiveToolDraft.targetId) ?? null
     : null
   const chapterStreamingPreview = chapterDraft && chapterDraft.id === selectedChapterId
@@ -2147,7 +2200,7 @@ export default function StudioWorkspace() {
 
     if (selectedTreeItemId.startsWith('chapter:')) {
       const chapterId = selectedTreeItemId.slice('chapter:'.length)
-      // Agent 刚创建的章节要等 600ms 去抖刷新后才进入本地列表，此间不回弹选中项（fix2a 自动追踪）
+      // Agent 刚创建的章节要等目录读回后才进入本地列表，此间不回弹选中项（fix2a 自动追踪）
       if (
         !chapters.some((chapter) => chapter.id === chapterId) &&
         !agentChangedChapterIdsRef.current.has(chapterId)
@@ -4438,11 +4491,16 @@ export default function StudioWorkspace() {
     )
   }
 
+  const writing = preview && !savedPlanFiles.some(plan => plan.localDraft && selectedTreeItemId === 'plan:' + plan.id)
+    ? <WritePreview key={preview.key} frame={preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
+
   // Mobile and IDE use the same editing/review contract; only presentation differs.
   function renderEditor(presentation: Pick<ComponentProps<typeof EditorCanvas>, 'variant' | 'onSelectMobileChapter' | 'mobileScope'> = {}) {
+    if (writing) return writing
     return (
     <EditorCanvas
       {...presentation}
+      writePosition={writePosition}
       chapterDraft={chapterDraft}
       chapterRecoveryKey={chapterDraftChoice ? undefined : manuscriptKey}
       reviewEvidence={reviewEvidence?.scope === taskUiScope && reviewEvidence?.chapterId === chapterDraft?.id ? reviewEvidence : undefined}
@@ -4622,6 +4680,7 @@ export default function StudioWorkspace() {
             {mobileView === 'chapters' ? (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
                 <ChapterSidebar
+                  onRefreshTree={refreshTree}
                   taskScope={taskUiScope}
                   embedded
                   chapters={chapters}
@@ -4887,6 +4946,7 @@ export default function StudioWorkspace() {
                   tab={workInspectorTab}
                   onTabChange={tab => { if (allowInspectorTab(tab)) setWorkInspectorTab(tab) }}
                   workTree={<ChapterSidebar
+                  onRefreshTree={refreshTree}
                   taskScope={taskUiScope}
                     embedded chapters={chapters} volumes={volumes} savedPlans={savedPlanFiles}
                     selectedChapterId={workPanelReady ? selectedChapterId : null} selectedTreeItemId={workPanelReady ? selectedTreeItemId : null}
@@ -4921,7 +4981,8 @@ export default function StudioWorkspace() {
                   skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
                   contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                 />}
-                viewer={workViewerMode ? <StudioChapterViewer
+                viewer={writing ?? (workViewerMode ? <StudioChapterViewer
+                  writePosition={writePosition}
                   positionScope={taskUiScope}
                   chapterRecoveryKey={chapterDraftChoice ? undefined : manuscriptKey}
                   reviewEvidence={reviewEvidence?.scope === taskUiScope && reviewEvidence?.chapterId === workChapterDraft?.id ? reviewEvidence : undefined}
@@ -4940,7 +5001,7 @@ export default function StudioWorkspace() {
                   onBlur={handleEditorBlurFlush}
                   streamingContent={workViewerStreamingPreview}
                   writeLocked={workViewerStreamingPreview !== undefined}
-                /> : undefined}
+                /> : undefined)}
                 rightOpen={workRightOpen}
                 scopeKey={workPanelReady ? workPanelScope : undefined}
                 inspectorWidth={panelWidths.workInspector}

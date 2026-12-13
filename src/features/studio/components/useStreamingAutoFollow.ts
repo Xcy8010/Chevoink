@@ -5,6 +5,7 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
   active: boolean,
   content: string | undefined,
   scope?: string,
+  smooth = false,
 ): { ref: RefCallback<T>; nodeRef: MutableRefObject<T | null>; onScroll: () => void } {
   const nodeRef = useRef<T | null>(null)
   const activeRef = useRef(active)
@@ -12,6 +13,7 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
   const follow = useRef(true)
   const intentUntil = useRef(0)
   const observedTop = useRef(0)
+  const intentBottom = useRef<number>()
   const frame = useRef(0)
   const detach = useRef<(() => void) | null>(null)
   const previous = useRef({ active: false, scope })
@@ -22,24 +24,37 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
   const schedule = useCallback(() => {
     cancel()
     if (!activeRef.current || !follow.current) return
-    frame.current = requestAnimationFrame(() => {
+    const followBottom = () => {
       frame.current = 0
       const node = nodeRef.current
-      if (node && activeRef.current && follow.current) {
-        node.scrollTop = node.scrollHeight
-        observedTop.current = node.scrollTop
-      }
-    })
-  }, [cancel])
+      if (!node || !activeRef.current || !follow.current) return
+      const distance = node.scrollHeight - node.clientHeight - node.scrollTop
+      if (distance <= 0) return
+      // Ease a line wrap, but jump directly to the end of a pre-existing chapter.
+      if (smooth && distance > 1 && distance < node.clientHeight) {
+        const before = node.scrollTop
+        node.scrollTop += Math.max(1, distance * 0.35)
+        if (node.scrollTop > before) frame.current = requestAnimationFrame(followBottom)
+      } else node.scrollTop = node.scrollHeight
+      observedTop.current = node.scrollTop
+    }
+    frame.current = requestAnimationFrame(followBottom)
+  }, [cancel, smooth])
   const onScroll = useCallback(() => {
     const node = nodeRef.current
     if (!node) return
     const moved = node.scrollTop !== observedTop.current
+    const down = node.scrollTop > observedTop.current
     observedTop.current = node.scrollTop
     if (!moved || Date.now() > intentUntil.current) return
-    follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 12
+    // A new line can arrive between the gesture and its scroll event.
+    const bottom = node.scrollHeight - node.clientHeight
+    const target = down ? Math.min(bottom, intentBottom.current ?? bottom) : bottom
+    intentBottom.current = undefined
+    follow.current = target - node.scrollTop <= 12
     if (!follow.current) cancel()
-  }, [cancel])
+    else if (down) schedule()
+  }, [cancel, schedule])
   const setRef = useCallback((node: T | null) => {
     if (nodeRef.current === node) return
     detach.current?.()
@@ -49,7 +64,10 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
     follow.current = true
     intentUntil.current = 0
     if (!node) return
-    const intent = () => { intentUntil.current = Date.now() + 1200 }
+    const intent = () => {
+      intentUntil.current = Date.now() + 1200
+      intentBottom.current = node.scrollHeight - node.clientHeight
+    }
     const pointerMove = (event: PointerEvent) => { if (event.buttons) intent() }
     const key = (event: KeyboardEvent) => {
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) intent()

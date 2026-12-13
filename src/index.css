@@ -900,7 +900,7 @@ html[data-native-layout-pending] body::after {
   from { background-position: 100% 0; }
   52%, to { background-position: 0% 0; }
 }
-.agent-processing-shimmer,
+.agent-processing-shimmer:not(.agent-activity-label),
 .agent-tool-running-label {
   background: linear-gradient(
     90deg,
@@ -1530,11 +1530,12 @@ html.dark .studio-workspace .agent-composer-goal { background: #333333; }
 }
 
 /* Received Agent content settles without changing real task/tool status. */
+.agent-opening-thinking { margin-inline-start: .25rem; }
 .agent-activity-line {
+  padding-inline: .25rem;
   display: grid;
   grid-template-columns: 1rem minmax(0, 1fr);
   column-gap: .5rem;
-  padding-inline: .25rem;
 }
 .agent-activity-detail { margin-inline-start: 1.75rem; }
 [data-author-timer]:not(:has([data-clock-ticking])) + .agent-opening-thinking { display: none; }
@@ -1587,7 +1588,19 @@ body.autohide-scrollbars .agent-activity-scroll::-webkit-scrollbar-thumb { backg
   .agent-activity-step:enabled:is(:hover, :focus-visible) .agent-activity-label:not(.agent-processing-shimmer) { color: var(--text-primary); }
   html.dark .agent-activity-step:enabled:is(:hover, :focus-visible) .agent-activity-label:not(.agent-processing-shimmer) { color: #fff; }
 }
-.agent-process-region { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 200ms var(--easing-default), opacity 160ms ease; }
+/* Shrink the flex gap with its row so unmounting doesn't move the answer. */
+.agent-process-stack { --process-gap: .75rem; row-gap: var(--process-gap); }
+.agent-conversation-width > .agent-process-stack { --process-gap: 1rem; }
+.agent-process-stack > .agent-process-region[data-agent-process-open='false']:not(:last-child),
+.agent-process-stack > [data-agent-process-open='true'] ~ .agent-process-region[data-agent-process-open='false']:last-child {
+  margin-block-end: calc(-1 * var(--process-gap));
+}
+.agent-process-region {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 200ms var(--easing-default), margin-block-end 200ms var(--easing-default), opacity 160ms ease;
+}
 .agent-process-region[data-agent-process-open='false'] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
 /* Collapsing history must paint inside its own row until the exit ends. */
 .agent-reading-column.agent-process-region[data-agent-process-open='false'] { content-visibility: visible; }

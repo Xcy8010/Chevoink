@@ -948,6 +948,14 @@ describe('server assessment fallback in the real execution loop', () => {
       writeProgress: 2, stagnantBatches: 0, toolRestrictions: [{ ...restriction, inputHash: expect.any(String) }] } })
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
+  it('does not dispatch if the custom model changed after Continue admission', async () => {
+    mocks.modelRuntime.mockResolvedValue({ tier: 'custom', provider: 'fixture', modelName: 'other', multiplierBps: 0,
+      customModelRevision: 6, contextWindowTokens: 128000 })
+    await executeAgentRun({ runId: 'run', sessionId: 'session', userId: 'user', novelId: 'novel', chapterId: 'c',
+      mode: 'build', modelTier: 'custom', customModelId: 'mine', continueCustomRevision: 5, prompt: '继续' })
+    expect(mocks.chat).not.toHaveBeenCalled()
+    expect(events().at(-1)).toMatchObject({ type: 'run.paused', reason: 'model_configuration_changed' })
+  })
   it('does not grant a schema-blocked resume a reading grace or bypass unknown review outcomes', async () => {
     const taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt: '写下一章' })
     taskSpec.scope.writing = { version: 1, kind: 'bounded', targets: [{ orderIndex: 49, chapterId: null }], titleAndBodyOnly: false, repairAuthorized: false }

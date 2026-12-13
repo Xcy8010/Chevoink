@@ -630,7 +630,12 @@ it('inks a changed working label in place and keeps its animation across paramet
   expect(screen.getByRole('button', { name: '正在整理创作计划' })).toBe(row)
   const ink = row.querySelector<HTMLElement>('[data-activity-ink]')
   expect(ink?.textContent).toBe('正在整理创作计划')
-  expect(ink?.style.animationDuration).toBe('746ms')
+  const letters = ink!.querySelectorAll<HTMLElement>('.agent-reply-ink')
+  expect(letters).toHaveLength(8)
+  expect(letters[0].style.animationDelay).toBe('0ms')
+  expect(letters[1].style.animationDelay).toBe('22ms')
+  fireEvent(letters[0], new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  expect(row.querySelector('[data-activity-ink]')).toBe(ink)
   view.rerender(renderStatus('整理创作计划', 120))
   expect(row.querySelector('[data-activity-ink]')).toBe(ink)
 })
@@ -848,19 +853,20 @@ it('shows one parameter preview and uses actual call events to advance the visib
   expect(document.activeElement).toBe(toggle)
   expect(ink()).not.toBe(readingInk)
   const writing = ink()
-  const shapedText = writing.firstChild
-  expect(shapedText?.textContent).toBe('正在查看章节')
-  expect(writing.childNodes).toHaveLength(1)
+  expect(writing.textContent).toBe('正在查看章节')
+  expect(writing.querySelectorAll('.agent-reply-ink')).toHaveLength(6)
   // React 18 listens for the WebKit event in DOMs without AnimationEvent.
   const endEvent = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd'
   fireEvent(writing, new Event(endEvent, { bubbles: true }))
   expect(ink()).toBeNull()
-  expect(writing.firstChild).toBe(shapedText)
-  expect(toggle.contains(shapedText)).toBe(true)
+  expect(toggle.contains(writing)).toBe(true)
+  expect(writing.textContent).toBe('正在查看章节')
+  expect(writing.childNodes).toHaveLength(1)
+  expect(writing.querySelector('.agent-reply-ink')).toBeNull()
   expect(screen.getByRole('button', { name: '正在查看章节', expanded: true })).toBe(toggle)
 })
 
-it('replays the ink when a different live tool uses the same author-facing label', () => {
+it('keeps a single ink pass when a different tool uses the same visible label', () => {
   const row = (name: string) => <AuthorActivityParts messageId="tools" runActive
     parts={[call(name, name, { status: 'running', args: {} })]}
     liveToolReceiptIds={new Set([JSON.stringify(['tools', null, name])])} />
@@ -872,9 +878,13 @@ it('replays the ink when a different live tool uses the same author-facing label
   expect(screen.getByRole('button', { name: '正在核对前文' })).toBe(step)
   const second = step.querySelector('[data-activity-ink]')
   expect(second).toBeTruthy()
-  expect(second).not.toBe(first)
+  expect(second).toBe(first)
   view.rerender(row('project_search'))
   expect(step.querySelector('[data-activity-ink]')).toBe(second)
+  fireEvent(second!.lastElementChild!, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  expect(step.querySelector('[data-activity-ink]')).toBeNull()
+  view.rerender(row('chapter_read'))
+  expect(step.querySelector('[data-activity-ink]')).toBeNull()
 })
 
 it.each(['opening', 'following-turn'])('finishes the opening ink before showing the next tool in %s', toolMessageId => {
@@ -1885,6 +1895,45 @@ it('keeps the import confirmation reachable without opening the activity', () =>
   expect(screen.getByRole('link', { name: '核对原文并确认导入' }).getAttribute('href')).toBe('/studio/novel/work?import=ready')
 })
 
+it('finishes the previous title with ink when the next stage already owns the animation ticket', () => {
+  vi.useFakeTimers()
+  const read = message('first', [activity, call('read', 'chapter_read')])
+  const plan = message('next', [{ type: 'text', text: '我已核对老周的出场时间，接下来整理细纲。' }, { type: 'activity-title', title: '整理下一章细纲' }, call('write', 'plan_save', { status: 'running' })])
+  const live = new Set([JSON.stringify(['first', null, 'read']), JSON.stringify(['next', null, 'write'])])
+  const show = (messages: AgentUIMessage[]) => <Transcript active="r" messages={messages} liveToolReceiptIds={live} />
+  const view = render(show([read]))
+  const ink = view.container.querySelector('[data-activity-ink]')!
+  fireEvent(ink, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  view.rerender(show([read, plan]))
+  // The intervening report paints before the following tool is admitted.
+  act(() => vi.advanceTimersByTime(50))
+  expect(screen.getByRole('button', { name: '已' + goalTitle }).querySelector('[data-activity-ink]')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '正在整理下一章细纲' }).querySelector('[data-activity-ink]')).toBeTruthy()
+})
+
+it('inks live title changes and the transition to pause once, without replaying restored labels', () => {
+  const pending = call('two', 'chapter_read', { status: 'running' })
+  const renderStep = (title: string, paused = false) => {
+    const item = message('lookup', [{ type: 'activity-title', title }, pending])
+    return <Transcript active={paused ? undefined : 'r'} messages={paused ? [{ ...item, runTiming: stoppedTiming }] : [item]}
+      liveToolReceiptIds={paused ? undefined : new Set([JSON.stringify(['lookup', null, 'two'])])} />
+  }
+  const view = render(renderStep('核对前文'))
+  const ink = () => view.container.querySelector('[data-activity-ink]')
+  expect(ink()?.textContent).toBe('正在核对前文')
+  fireEvent(ink()!, new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  view.rerender(renderStep('检查章节衔接'))
+  expect(ink()?.textContent).toBe('正在检查章节衔接')
+  view.rerender(renderStep('检查章节衔接', true))
+  expect(ink()?.textContent).toBe('已暂停检查章节衔接')
+  const pausedInk = ink()
+  view.rerender(renderStep('检查章节衔接', true))
+  expect(ink()).toBe(pausedInk)
+  view.unmount()
+  const history = render(renderStep('检查章节衔接', true))
+  expect(history.container.querySelector('[data-activity-ink]')).toBeNull()
+})
+
 it('shows a paused group and interrupted tool alongside completed siblings, then resumes in place', () => {
   const read = call('one', 'chapter_read', { args: { chapterId: 'internal-chapter-id' } })
   const pending = call('two', 'chapter_read', { args: { chapterId: 'other' }, status: 'running' })
@@ -1920,4 +1969,19 @@ it('keeps a confirmed pre-edit review distinct from a failed or interrupted curr
   expect(view.container.textContent).not.toMatch(/未完成|重试|已暂停/)
   expect(screen.getByRole('button', { name: '行文自然度复查完成' })).toBe(row)
   expect(view.container.querySelectorAll('[data-activity-tool="quality_analyze"]')).toHaveLength(1)
+})
+
+it('keeps a finished step caption on terminal hydration without freezing the next stage', () => {
+  const id = 'dm-' + '1'.repeat(48)
+  const report = { type: 'text' as const, text: '资料齐了，继续下一步。' }
+  const done = call('outline', 'plan_read')
+  const next = call('next', 'memory_search')
+  const live = message(id, [activity, done, report, next])
+  const view = render(<Transcript active="r" messages={[live]} />)
+  const first = view.container.querySelector('.agent-activity-step')
+  expect(first?.textContent).toContain(goalTitle)
+  const caption = first?.textContent
+  view.rerender(<Transcript messages={completed([message(id, [done, report, next])])} />)
+  expect(view.container.querySelector('.agent-activity-step')?.textContent).toBe(caption)
+  expect(view.container.querySelectorAll('.agent-activity-step')[1]?.textContent).not.toContain(goalTitle)
 })

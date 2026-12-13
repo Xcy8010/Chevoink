@@ -234,7 +234,7 @@ it.each(['custom', 'lite'] as const)('keeps %s usable on a depleted wallet and s
   const windowData = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced', model: tier === 'custom' ? model : null } }
   client.setQueryData(['agent', 'window-configuration', sessionId], windowData)
   const capabilities = { reasoningEfforts: ['high'], defaultReasoningEffort: 'high' }
-  client.setQueryData(['credits', 'custom-models'], { models: [{ id: 'own', enabled: true, apiKeyConfigured: true, displayName: 'GLM', ...capabilities }] })
+  client.setQueryData(['credits', 'custom-models'], { models: [{ id: 'own', revision: 7, enabled: true, apiKeyConfigured: true, displayName: 'GLM', ...capabilities }] })
   const summary = { totalRemaining: 0, balance: 0, reserved: 0, models: [
     { tier: 'speed', label: '极速', available: true, selectedByDefault: true, multiplier: 1, ...capabilities },
     { tier: 'lite', label: '免费', available: true, multiplier: 0, ...capabilities },
@@ -254,7 +254,9 @@ it.each(['custom', 'lite'] as const)('keeps %s usable on a depleted wallet and s
   </ToastProvider></QueryClientProvider>)
   expect(screen.queryByText('本期额度已用完')).toBeNull()
   fireEvent.click(await screen.findByRole('button', { name: /^重试/ }))
-  await waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining(model)))
+  await waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({
+    ...model, creditRecoveryOnly: true, ...(tier === 'custom' ? { customModelRevision: 7 } : {}),
+  })))
   await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
   act(() => {
     client.setQueryData(['credits', 'summary'], { ...summary })
@@ -1326,4 +1328,40 @@ it('ignores a history response that arrives after its task conversation was dele
   expect(readSessionMessagesCache(sessionId)).toBeNull()
   view.unmount()
   client.clear()
+})
+
+it('keeps the version explicitly clicked before another window edits the model, even at zero balance', async () => {
+  const sessionId = 'manual-custom', runId = 'paused-custom'
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  seedPanelModels(client, sessionId)
+  const own = { id: 'own', revision: 7, enabled: true, apiKeyConfigured: true, displayName: 'Test BYOK',
+    reasoningEfforts: ['high'], defaultReasoningEffort: 'high' }
+  const config = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced',
+    model: { modelTier: 'custom', customModelId: own.id, reasoningEffort: 'high' } } }
+  client.setQueryData(['agent', 'window-configuration', sessionId], config)
+  client.setQueryData(['credits', 'custom-models'], { models: [own] })
+  client.setQueryData(['credits', 'summary'], { totalRemaining: 0, balance: 0, reserved: 0, models: [] })
+  const submitted = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/continue')) submitted(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ success: true, data: String(url).endsWith('/configuration') ? config
+      : String(url).includes('model-assignments') ? { effective: {} }
+      : String(url).endsWith('/continue') ? { runId: 'next', sessionId, status: 'queued' } : null }))
+  })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId, { code: 'needs_input', message: '任务已暂停', at: new Date(0).toISOString() })
+  const { container } = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  const pick = Array.from(container.querySelectorAll('[data-composer-model-options] button')).find(el => el.textContent?.includes(own.displayName))
+  expect(pick).toBeTruthy()
+  fireEvent.click(pick!)
+  act(() => { client.setQueryData(['credits', 'custom-models'], { models: [{ ...own, revision: 8 }] }) })
+  fireEvent.click(await screen.findByRole('button', { name: /^重试/ }))
+  await waitFor(() => expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    customModelId: own.id, customModelRevision: 7,
+  })))
+  expect(submitted.mock.calls[0][0]).not.toHaveProperty('creditRecoveryOnly')
 })

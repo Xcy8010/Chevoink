@@ -1,3 +1,4 @@
+import { modelReasoningEffortSchema } from '../../../shared/contracts/agent-model-assignments.js'
 import { env } from '../../config/env.js'
 import { getModelTierRuntime } from '../credits.js'
 import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
@@ -41,10 +42,49 @@ export async function resolveCreditRetryModel(tx: RuntimeTx, userId: string, pre
     return runtimeError('MODEL_SELECTION_REQUIRED', '本次继续需要选择自定义模型或免费模型，也可以在额度恢复后使用原模型。')
   }
   if (tier === 'custom') {
+    if (selection.customModelRevision != null && selection.customModelRevision !== runtime.customModelRevision)
+      return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
     const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM ai_model_configs WHERE id = ${customId}
       AND owner_user_id = ${userId} AND revision = ${runtime.customModelRevision} AND enabled = true FOR SHARE`
     if (!rows.length) return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变化，请重新选择。')
   } else await assertAdmittedModelVersion(tx, runtime)
   return freezeExecutionModel(runtime, customId, runtime.customModelRevision, price,
     Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens))
+}
+
+type FrozenModel = Awaited<ReturnType<typeof import('./runtime-state.js').readExecutionStateInTransaction>>['configuration']['model']
+
+/** Only the author's Continue can refresh a custom route. A saved preference
+ * alone is not consent to send the conversation to a different endpoint. */
+export async function resolveCustomContinuation(tx: RuntimeTx, userId: string, original: FrozenModel,
+  selection: ContinueLoopRunModelSelection | undefined, prepared: boolean) {
+  const selected = selection?.modelTier === 'custom' ? selection : undefined
+  const id = selected ? selected.customModelId : original.customModelId
+  if (selection?.modelTier && !selected)
+    return runtimeError('CUSTOM_MODEL_SELECTION_REQUIRED', '请使用自定义模型继续原任务。如需改用内置模型，请发送新要求。')
+  if (!id || selected && !selected.customModelRevision) {
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '请重新选择要继续使用的自定义模型。')
+  }
+  const [locked] = await tx.$queryRaw<{ revision: number }[]>`SELECT revision FROM ai_model_configs
+    WHERE id = ${id} AND owner_user_id = ${userId} AND enabled = true AND archived_at IS NULL FOR SHARE`
+  if (!locked) return runtimeError('CUSTOM_MODEL_NOT_FOUND', '自定义模型已停用或删除，请重新选择后继续。')
+  if (selected && selected.customModelRevision !== locked.revision)
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
+  const same = id === original.customModelId
+  const effort = selected?.reasoningEffort ?? (same ? modelReasoningEffortSchema.parse(original.reasoningEffort) : undefined)
+  if (same && locked.revision === original.customModelRevision && effort === original.reasoningEffort) return null
+  const runtime = await getModelTierRuntime('custom', userId, id, effort)
+  if (runtime.tier !== 'custom' || runtime.customModelRevision !== locked.revision || runtime.multiplierBps !== 0)
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
+  const price = original.tokenPrice ?? tokenPriceSchema.parse({ version: 'credits-v1-exact', modelTier: 'custom', multiplierBps: 0 })
+  if (price.modelTier !== 'custom' || price.multiplierBps !== 0)
+    return runtimeError('RUNTIME_PRICE_INVALID', '原自定义模型计费信息不一致。')
+  const next = freezeExecutionModel(runtime, id, locked.revision, price,
+    Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens))
+  const unchanged = same && next.routeRevision === original.routeRevision
+  if (!unchanged && prepared)
+    return runtimeError('MODEL_PREPARED_ROUTE_CHANGED', '已有待发送的请求，请恢复原模型配置后继续，或发送新要求。')
+  if (!unchanged && !selected)
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
+  return prepared ? { ...original, customModelRevision: locked.revision } : next
 }

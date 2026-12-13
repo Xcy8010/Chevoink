@@ -163,6 +163,8 @@ export const startAgentLoopRunSchema = z.object({
 
 /** POST /api/agent/runs/:runId/continue（可选：续跑跟随作者当前的模型选择；缺省沿用原任务档位） */
 export const continueAgentLoopRunSchema = z.object({
+  customModelRevision: z.number().int().positive().safe().optional(),
+  creditRecoveryOnly: z.literal(true).optional(),
   modelTier: selectableModelTierSchema.optional(),
   customModelId: z.string().trim().min(1).max(64).nullable().optional(),
   reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),

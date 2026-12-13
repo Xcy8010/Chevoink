@@ -199,6 +199,7 @@ export type ReferralPayload = {
 
 export type CustomModelView = {
   id: string
+  revision?: number
   provider: string
   displayName: string
   modelName: string

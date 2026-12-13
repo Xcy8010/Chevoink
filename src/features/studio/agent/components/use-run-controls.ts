@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { AgentQuestionDecision, PendingAgentQuestion } from '../../../../../shared/contracts/agent-events.js'
 import { AGENT_RECONNECT_STOP_MESSAGE } from '../../../../../shared/agent-reconnect.js'
-import { interruptionNeedsStatusCheck } from '../../../../../shared/agent-interruption.js'
+import { interruptionNeedsStatusCheck, isCustomModelInterruption } from '../../../../../shared/agent-interruption.js'
 import { AgentApiError, continueAgentLoopRun, resolveAgentApproval, resolveAgentQuestion, stopAgentLoopRun, type ContinueAgentLoopRunModel } from '../agentApi'
 import { isRunActive, useAgentStore, type AgentRunPhase, type PendingApproval, type PendingQuestion } from '../agentStore'
 
@@ -97,7 +97,8 @@ export function useRunControls({ runId, resumeableRunId, sessionId, authorId, ph
       }
       if (error instanceof AgentApiError && error.code) {
         const code = error.code === 'AI_PROVIDER_SERVICE_UNAVAILABLE' ? 'provider_service_receipt_pending' : error.code
-        if (interruptionNeedsStatusCheck(code)) {
+        if (isCustomModelInterruption(code) && selectedModelRef && selectedModelRef.current === intent) selectedModelRef.current = null
+        if (interruptionNeedsStatusCheck(code) || isCustomModelInterruption(code)) {
           useAgentStore.getState().noteResumeableRun(target, { code, message: error.message, at: new Date().toISOString() })
           return true
         }

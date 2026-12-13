@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { projectAgentToolSummary } from '../../../../../shared/agent-author-view'
-import { interruptionMessage } from '../../../../../shared/agent-interruption'
+import { interruptionMessage, isCustomModelInterruption } from '../../../../../shared/agent-interruption'
 import './agent-interruption-notice.css'
 
 type RetryRecord = { attempts: number; lastClick: number }
@@ -33,7 +33,8 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   const shownMessage = interruptionMessage(code, message)
   const failedAt = Date.parse(at ?? '') || 0
   const canRetry = Boolean(retry)
-  const availableAt = retryAvailableAt(failedAt, readRetry(key))
+  const correctingModel = isCustomModelInterruption(code)
+  const availableAt = correctingModel ? 0 : retryAvailableAt(failedAt, readRetry(key))
   const remaining = Math.max(0, Math.ceil((availableAt - clock.now) / 1000))
   useEffect(() => {
     if (!canRetry || availableAt <= Date.now()) { setClock({ now: Date.now() }); return }
@@ -51,10 +52,13 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   }, [key])
   const onRetry = async () => {
     const current = readRetry(key), now = Date.now()
-    if (!canRetry || !retry || pending || now < retryAvailableAt(failedAt, current)) return
-    const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
-    recent.set(key, next)
-    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the in-memory deadline. */ }
+    if (!retry || pending) return
+    if (!correctingModel) {
+      if (now < retryAvailableAt(failedAt, current)) return
+      const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
+      recent.set(key, next)
+      try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the in-memory deadline. */ }
+    }
     setClock({ now })
     setPending(true)
     try { await retry() } finally { setPending(false) }
@@ -88,7 +92,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
       {canRetry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-        {pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
+        {correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
       </button>}
     </div>
   </div>

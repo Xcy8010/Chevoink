@@ -1,7 +1,7 @@
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { BookOpen, ChevronDown, ChevronRight, FilePlus2, FileText, FolderPlus, FolderTree, GripVertical, NotebookPen, NotebookText, PencilLine, ScrollText, Settings2, Trash2, type LucideIcon } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronRight, FilePlus2, FileText, FolderPlus, FolderTree, GripVertical, NotebookPen, NotebookText, PencilLine, RefreshCw, ScrollText, Settings2, Trash2, type LucideIcon } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { formatNumberedChapterTitle } from '../lib/document-title'
@@ -78,6 +78,7 @@ type ChapterSidebarProps = {
   onSelectCatalog: () => void
   onCreateChapter: () => void
   onCreateChapterInVolume?: (volumeId: string) => void
+  onRefreshTree?: () => void
   onCreateVolume?: () => void
   onCreatePlan: () => void
   onCreatePlanKind?: (kind: CreatePlanKind, parentPlanId?: string) => void
@@ -120,6 +121,7 @@ function ScopedChapterSidebar({
   novelTitle,
   onCreateChapter,
   onCreateChapterInVolume,
+  onRefreshTree,
   onCreateVolume,
   onCreatePlan,
   onCreatePlanKind,
@@ -262,6 +264,7 @@ function ScopedChapterSidebar({
       } else if (openSettings) add('重命名', PencilLine, openSettings)
     }
 
+    if (onRefreshTree && target.kind !== 'chapter') add('刷新', RefreshCw, onRefreshTree)
     switch (target.kind) {
       case 'novel':
         addNewPlan()

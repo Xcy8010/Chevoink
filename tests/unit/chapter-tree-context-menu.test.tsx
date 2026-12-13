@@ -65,6 +65,18 @@ it('flips the hovered submenu near the viewport edge and creates the chosen plan
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
+it('keeps keyboard focus without styling pointer-opened refresh as selected', async () => {
+  const user = userEvent.setup()
+  render(<ChapterSidebar {...props} onRefreshTree={vi.fn()} onCreatePlanKind={vi.fn()} />)
+  await user.click(screen.getByRole('button', { name: '合成作品的更多操作' }))
+  const refresh = screen.getByRole('menuitem', { name: '刷新' })
+  expect(document.activeElement).toBe(refresh)
+  expect(refresh.className).not.toContain('focus:bg-')
+  expect(refresh.className).toContain('focus-visible:bg-')
+  await user.keyboard('{ArrowDown}')
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '新建计划' }))
+})
+
 it('navigates the submenu by keyboard and restores focus when dismissed', async () => {
   const user = userEvent.setup()
   render(<ChapterSidebar {...props} onCreatePlanKind={vi.fn()} />)
@@ -157,4 +169,17 @@ it('expands and collapses descendants together and leaves unavailable volume act
   expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
   fireEvent.click(screen.getByRole('menuitem', { name: '重命名' }))
   expect(onOpenVolumeSettings).toHaveBeenCalledExactlyOnceWith('v1')
+})
+
+it('refreshes the novel, plan folders, individual plans and volumes from the same context menu', () => {
+  const onRefreshTree = vi.fn()
+  render(<ChapterSidebar {...props} onRefreshTree={onRefreshTree} />)
+  fireEvent.click(screen.getByRole('button', { name: '计划共2个' }))
+  for (const name of ['合成作品', '计划', '大纲', '细纲', '全书大纲', '开篇细纲', '远行']) {
+    fireEvent.click(screen.getByRole('button', { name: name + '的更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '刷新' }))
+  }
+  fireEvent.contextMenu(screen.getByRole('button', { name: '合成作品' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '刷新' }))
+  expect(onRefreshTree).toHaveBeenCalledTimes(8)
 })

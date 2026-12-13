@@ -4,6 +4,7 @@ import { packOrder, planOrder } from '../../shared/membership.js'
 import { changeCreditResetCardPreference, getCreditResetCardInventory, listCreditResetCardHistory, redeemCreditResetCard } from '../lib/credit-reset-cards.js'
 import { getPublicCreditPolicy } from '../lib/credit-policy.js'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
@@ -265,6 +266,7 @@ router.get('/models', async (req: Request, res: Response): Promise<void> => {
         return {
           ...capabilities,
           id: model.id,
+          revision: model.revision,
           provider: model.provider,
           displayName: model.displayName,
           modelName: model.modelName,
@@ -329,6 +331,15 @@ router.post('/models', async (req: Request, res: Response): Promise<void> => {
   }
 })
 
+// Revalidation updates its timestamp on every save. Display names and probe
+// timestamps do not affect the route used by an already running task.
+function executionMetadata(metadata: Record<string, unknown>) {
+  const check = metadata.capabilityValidation
+  if (!check || typeof check !== 'object' || Array.isArray(check)) return metadata
+  const { checkedAt: _checkedAt, ...result } = check as Record<string, unknown>
+  return { ...metadata, capabilityValidation: result }
+}
+
 router.patch('/models/:modelId', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
@@ -344,9 +355,11 @@ router.patch('/models/:modelId', async (req: Request, res: Response): Promise<vo
       }
       const token = decryptSecret(target.apiKeyCiphertext!)
       const capabilities = body.enabled === false ? undefined : await validateModel(userId, res, { provider: target.provider, modelName: target.modelName, baseUrl: target.baseUrl!, apiKey: token })
+      const next = { ...(capabilities ? revalidatedMetadata : metadata), ...capabilities, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS }
+      const enabled = body.enabled !== false
+      const changed = enabled !== target.enabled || !isDeepStrictEqual(executionMetadata(metadata), executionMetadata(next))
       const updated = await prisma.aiModelConfig.updateMany({ where: { id: target.id, ownerUserId: userId, updatedAt: target.updatedAt }, data: {
-        revision: { increment: 1 }, displayName: body.displayName, enabled: body.enabled === false ? false : true,
-        metadata: { ...(capabilities ? revalidatedMetadata : metadata), ...capabilities, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS },
+        ...(changed ? { revision: { increment: 1 } } : {}), displayName: body.displayName, enabled, metadata: next,
       } })
       if (updated.count !== 1) throw new DataAccessError(409, 'CUSTOM_MODEL_CHANGED', '校验期间模型已变更，请重新打开配置后保存。')
       if (body.enabled === false) localModelBroker.revoke(connectorKey(token))
@@ -359,21 +372,21 @@ router.patch('/models/:modelId', async (req: Request, res: Response): Promise<vo
       provider: body.provider ?? target.provider, modelName: body.modelName ?? target.modelName,
       baseUrl: (body.baseUrl ?? target.baseUrl)!, apiKey,
     })
+    const next = { ...revalidatedMetadata, ...capabilities, contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS }
+    const changed = Boolean(body.apiKey) || (body.provider ?? target.provider) !== target.provider
+      || (body.modelName ?? target.modelName) !== target.modelName || (body.baseUrl?.replace(/\/$/, '') ?? target.baseUrl) !== target.baseUrl
+      || (body.enabled ?? target.enabled) !== target.enabled || !isDeepStrictEqual(executionMetadata(metadata), executionMetadata(next))
     const updated = await prisma.aiModelConfig.updateMany({
       where: { id: target.id, ownerUserId: userId, updatedAt: target.updatedAt },
       data: {
-        revision: { increment: 1 },
+        ...(changed ? { revision: { increment: 1 } } : {}),
         provider: body.provider,
         displayName: body.displayName,
         modelName: body.modelName,
         baseUrl: body.baseUrl?.replace(/\/$/, ''),
         apiKeyCiphertext: body.apiKey ? encryptSecret(body.apiKey) : undefined,
         enabled: body.enabled,
-        metadata: {
-          ...revalidatedMetadata,
-          ...capabilities,
-          contextWindowTokens: AGENT_CONTEXT_WINDOW_TOKENS,
-        },
+        metadata: next,
       },
     })
     if (updated.count !== 1) throw new DataAccessError(409, 'CUSTOM_MODEL_CHANGED', '校验期间模型已变更，请重新打开配置后保存。')

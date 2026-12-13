@@ -376,3 +376,33 @@ it('keeps same-model reasoning changes on the admitted revision instead of repla
   await continueLoopRun('u',run.id,{modelTier:'speed',reasoningEffort:'low'})
   expect(mocks.runUpdate).toHaveBeenCalledWith({where:{id:run.id},data:{modelTier:'speed',customModelId:null,reasoningEffort:'low'}})
 })
+
+it.each(['original', 'changed', 'picked', 'stale', 'restored'] as const)('pins the exact custom revision for legacy resume: %s', async scenario => {
+  const source = { ...run, modelTier: 'custom', customModelId: 'mine', startRequest: {
+    sessionId: run.sessionId, novelId: run.novelId, chapterId: run.chapterId, mode: 'build', prompt: '写第19章。' + '完整原始要求'.repeat(100),
+    customModelAdmission: { id: 'mine', revision: 2 } } }
+  mocks.find.mockReset().mockImplementation(async args => args.where.id ? source : { id: run.id })
+  const customModelRevision = scenario === 'original' ? 2 : 5
+  mocks.tierRuntime.mockResolvedValue({ tier: 'custom', customModelRevision })
+  const result = continueLoopRun('u', run.id, scenario === 'original' || scenario === 'changed' ? undefined : {
+    modelTier: 'custom', customModelId: 'mine', customModelRevision: scenario === 'stale' ? 4 : 5,
+    ...(scenario === 'restored' ? { creditRecoveryOnly: true } : {}),
+  })
+  if (scenario === 'original' || scenario === 'picked') {
+    await expect(result).resolves.toMatchObject({ runId: run.id })
+    expect(mocks.execute.mock.calls[0][0]).toMatchObject({ continueCustomRevision: customModelRevision })
+  } else {
+    await expect(result).rejects.toMatchObject({ code: 'MODEL_CONFIGURATION_CHANGED' })
+    expect(mocks.execute).not.toHaveBeenCalled()
+  }
+})
+
+it.each(['paused', 'different-error', 'older-credit-error', 'verified-credit-error'])('checks the exact legacy failure before using restored preferences: %s', async cause => {
+  const source = { ...run, status: cause === 'paused' ? 'paused' : 'failed' }
+  mocks.find.mockReset().mockImplementation(async args => args.where.id ? source : { id: run.id })
+  mocks.terminal.mockResolvedValue({ id: 'event', type: cause === 'older-credit-error' ? 'run.started' : 'error',
+    payload: { code: cause === 'different-error' ? 'provider_auth_error' : 'credits_exhausted' } })
+  mocks.tierRuntime.mockImplementation(async tier => ({ tier, customModelRevision: tier === 'custom' ? 5 : undefined }))
+  await continueLoopRun('u', run.id, { modelTier: 'custom', customModelId: 'another', customModelRevision: 5, creditRecoveryOnly: true })
+  expect(mocks.execute.mock.calls[0][0].modelTier).toEqual(cause === 'verified-credit-error' ? 'custom' : 'speed')
+})

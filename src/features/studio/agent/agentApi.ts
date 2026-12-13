@@ -145,6 +145,8 @@ export function observeAgentNextPrompt(sessionId: string, runId: string, signal:
 
 /** 续跑时携带的模型选择：缺省沿用原任务档位 */
 export type ContinueAgentLoopRunModel = {
+  customModelRevision?: number
+  creditRecoveryOnly?: true
   modelTier: CreditModelTier
   customModelId?: string | null
   reasoningEffort?: ModelReasoningEffort

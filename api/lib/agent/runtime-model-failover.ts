@@ -255,13 +255,14 @@ export function readOriginalModelPrice(
 export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution, confirmedRejection?: RejectedRoute) {
   const previous = state.configuration.model
   const tier = creditModelTierSchema.parse(previous.tier)
-  const custom = tier === 'custom'
-  const id = custom ? previous.customModelId : previous.modelConfigId
-  const revision = custom ? previous.customModelRevision : previous.modelConfigRevision
+  // Custom routes require the author's selected revision at the resume boundary.
+  if (tier === 'custom') return null
+  const id = previous.modelConfigId
+  const revision = previous.modelConfigRevision
   const pending = state.frame.state.pendingOperationId
   if (!id || !revision || !pending || state.frame.state.phase !== 'awaiting_operation') return null
   const current = await tx.aiModelConfig.findFirst({
-    where: { id, ownerUserId: custom ? state.root.userId : null, enabled: true, archivedAt: null, revision: { gt: revision } },
+    where: { id, ownerUserId: null, enabled: true, archivedAt: null, revision: { gt: revision } },
     select: { revision: true },
   })
   if (!current) return null
@@ -271,10 +272,9 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
   const price = readOriginalModelPrice(previous, operation)
   if (!price) return null
 
-  const runtime = selectWeightedModelRuntime(await getModelTierRuntime(tier, state.root.userId, custom ? id : null,
+  const runtime = selectWeightedModelRuntime(await getModelTierRuntime(tier, state.root.userId, null,
     modelReasoningEffortSchema.parse(previous.reasoningEffort), undefined, false, price))
-  if (runtime.tier !== tier || (custom ? runtime.customModelRevision !== current.revision
-    : runtime.modelConfigId !== id || runtime.modelConfigRevision !== current.revision)) return null
+  if (runtime.tier !== tier || runtime.modelConfigId !== id || runtime.modelConfigRevision !== current.revision) return null
 
   const modelName = runtime.modelName ?? env.aiTextModel
   const route = { provider: runtime.provider, model: modelName,
@@ -287,7 +287,7 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
     reasoningEffort: route.reasoningEffort,
     ...(route.toolCallingProtocol ? { toolCallingProtocol: route.toolCallingProtocol } : {}),
     ...(route.weightedRoute ? { weightedRoute: route.weightedRoute } : {}),
-    ...(custom ? { customModelRevision: current.revision } : { modelConfigRevision: current.revision }),
+    modelConfigRevision: current.revision,
     maxOutputTokens: Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens),
     contextWindowTokens: resolveSessionContextWindow(env.agentContextWindowTokens, runtime.contextWindowTokens),
     routeRevision: modelRouteRevision(route), tokenPrice: price } } }

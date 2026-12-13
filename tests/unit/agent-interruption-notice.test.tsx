@@ -109,3 +109,13 @@ it('leaves provider credentials and URLs out of the diagnostic draft', () => {
   view.unmount()
   client.clear()
 })
+
+it.each(['MODEL_CONFIGURATION_CHANGED', 'model_configuration_changed', 'CUSTOM_MODEL_NOT_FOUND'])('offers immediate continuation after correcting %s', async code => {
+  const retry = vi.fn(async () => {})
+  render(<AgentInterruptionNotice code={code} message="任务执行中断，请重试。" at={new Date().toISOString()} identity="config" retry={retry} />)
+  expect(screen.getByText(/自定义模型/)).toBeTruthy()
+  expect(screen.queryByText(/重试/)).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续' })))
+  expect(retry).toHaveBeenCalledOnce()
+  expect(localStorage.length).toBe(0)
+})

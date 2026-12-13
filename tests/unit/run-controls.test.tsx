@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { AgentApiError } from '../../src/features/studio/agent/agentApi'
 import { useRunControls, type ContinueModelIntent } from '../../src/features/studio/agent/components/use-run-controls'
 import type { PendingQuestion } from '../../src/features/studio/agent/agentStore'
 import type { PendingAgentQuestion } from '../../shared/contracts/agent-events'
 
-const mocks = vi.hoisted(() => ({ resume: vi.fn(), stop: vi.fn(), approval: vi.fn(), question: vi.fn(), begin: vi.fn(), restore: vi.fn(), clearQuestion: vi.fn(), refreshQuestion: vi.fn() }))
+const mocks = vi.hoisted(() => ({ resume: vi.fn(), note: vi.fn(), stop: vi.fn(), approval: vi.fn(), question: vi.fn(), begin: vi.fn(), restore: vi.fn(), clearQuestion: vi.fn(), refreshQuestion: vi.fn() }))
 vi.mock('../../src/features/studio/agent/agentApi', async importOriginal => ({
   AgentApiError: (await importOriginal<typeof import('../../src/features/studio/agent/agentApi')>()).AgentApiError,
   continueAgentLoopRun: mocks.resume, stopAgentLoopRun: mocks.stop,
@@ -13,7 +14,7 @@ vi.mock('../../src/features/studio/agent/agentApi', async importOriginal => ({
 }))
 vi.mock('../../src/features/studio/agent/agentStore', () => ({
   isRunActive: (phase: string) => phase === 'running',
-  useAgentStore: { getState: () => ({ beginRun: mocks.begin, resumeRun: mocks.restore }) },
+  useAgentStore: { getState: () => ({ beginRun: mocks.begin, resumeRun: mocks.restore, noteResumeableRun: mocks.note }) },
 }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -196,6 +197,18 @@ it('does not restore a late continue response over a newer run in the same sessi
   act(() => { pending = result.current.handleContinue() })
   rerender({ sessionId: 'a', runId: 'new-run' })
   await act(async () => { finish({ runId: 'run' }); await pending })
+  expect(connect).not.toHaveBeenCalled()
+  expect(mocks.restore).not.toHaveBeenCalled()
+})
+
+it('reports a stale custom model as a recoverable pause without dispatch or automatic retry', async () => {
+  const model = { modelTier: 'custom' as const, customModelId: 'one', customModelRevision: 3 }
+  const selected = { current: { runId: 'run', model } }
+  mocks.resume.mockRejectedValueOnce(new AgentApiError('配置已更改', 409, 'MODEL_CONFIGURATION_CHANGED'))
+  const { result, connect } = fixture(selected)
+  await act(async () => { await result.current.handleContinue() })
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith('run', model)
+  expect(mocks.note).toHaveBeenCalledWith('run', expect.objectContaining({ code: 'MODEL_CONFIGURATION_CHANGED' }))
   expect(connect).not.toHaveBeenCalled()
   expect(mocks.restore).not.toHaveBeenCalled()
 })

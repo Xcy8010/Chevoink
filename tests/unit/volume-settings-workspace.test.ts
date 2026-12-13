@@ -84,9 +84,27 @@ describe('volume settings parent wiring', () => {
     await expect(request).resolves.toBe(false)
     expect(context.toast.error).not.toHaveBeenCalled()
   })
+  it('discards a late tree when a local chapter was added during the read', async () => {
+    const gate = deferred<unknown>(), reread = deferred<unknown>(), context = guardContext()
+    const localStudioPayloadRef = { current: {} }
+    const getStudioPayload = vi.fn().mockReturnValueOnce(gate.promise).mockReturnValueOnce(reread.promise)
+    const setChapters = vi.fn()
+    const refresh = callback('refreshWorkspaceAfterAgentWrite', { ...context, getStudioPayload, setChapters,
+      localStudioPayloadRef, workspaceReadEpoch: { current: 0 }, agentWorkspaceDirtyRef: { current: false } })
+    const request = refresh(true)
+    localStudioPayloadRef.current = { chapters: [{ id: 'new' }] }
+    gate.resolve({ chapters: [] })
+    await Promise.resolve()
+    expect(getStudioPayload).toHaveBeenCalledTimes(2)
+    expect(setChapters).not.toHaveBeenCalled()
+    context.workspaceOwnerRef.current = { novelId: 'other', epoch: 2 }
+    reread.resolve({})
+    await expect(request).resolves.toBeUndefined()
+    expect(setChapters).not.toHaveBeenCalled()
+  })
   it('drops late workspace payloads when ownership changes', async () => {
     const context = guardContext(), gate = deferred<unknown>()
-    const refresh = callback('refreshWorkspaceAfterAgentWrite', { ...context, agentWorkspaceDirtyRef: { current: true }, getStudioPayload: () => gate.promise })
+    const refresh = callback('refreshWorkspaceAfterAgentWrite', { ...context, workspaceReadEpoch: { current: 0 }, localStudioPayloadRef: { current: null }, agentWorkspaceDirtyRef: { current: true }, getStudioPayload: () => gate.promise })
     const request = refresh()
     context.workspaceOwnerRef.current = { novelId: 'other', epoch: 2 }
     gate.resolve({})

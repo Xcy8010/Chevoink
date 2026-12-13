@@ -532,7 +532,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   if (runtime.tier !== tier.data) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原模型档位不可用，不能静默回退。')
   if (tier.data === 'custom' && configuration.model.customModelRevision != null
     && runtime.customModelRevision !== configuration.model.customModelRevision) {
-    return runtimeError('MODEL_CONFIGURATION_CHANGED', '原自定义模型的配置已变更，请在输入框发送新请求。')
+    return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变更，请重新选择后继续。')
   }
   const currentWindow = runtime.contextWindowTokens ?? env.agentContextWindowTokens
   const routeWindow = Math.min(prepared?.admittedContext?.contextWindowTokens ?? configuration.model.contextWindowTokens ?? currentWindow, currentWindow)
