@@ -638,6 +638,13 @@ it('inks a changed working label in place and keeps its animation across paramet
   expect(row.querySelector('[data-activity-ink]')).toBe(ink)
   view.rerender(renderStatus('整理创作计划', 120))
   expect(row.querySelector('[data-activity-ink]')).toBe(ink)
+  fireEvent(letters[letters.length - 1], new Event('AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd', { bubbles: true }))
+  expect(row.querySelector('[data-activity-ink]')).toBeNull()
+  const running = row.querySelector('.agent-activity-label.agent-processing-shimmer')
+  expect(running?.textContent).toBe('正在整理创作计划')
+  view.rerender(renderStatus('整理创作计划', 160))
+  expect(row.querySelector('.agent-processing-shimmer')).toBe(running)
+  expect(row.querySelector('[data-activity-ink]')).toBeNull()
 })
 
 it('keeps the visible progress row when a single event retires several parameter streams', () => {

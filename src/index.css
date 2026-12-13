@@ -900,7 +900,7 @@ html[data-native-layout-pending] body::after {
   from { background-position: 100% 0; }
   52%, to { background-position: 0% 0; }
 }
-.agent-processing-shimmer:not(.agent-activity-label),
+.agent-processing-shimmer,
 .agent-tool-running-label {
   background: linear-gradient(
     90deg,

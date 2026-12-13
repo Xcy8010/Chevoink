@@ -1,5 +1,20 @@
 @media (prefers-reduced-motion: no-preference) {
-  /* Reserve unpainted letters without starting a second shimmer on the label. */
+  .agent-activity-label.agent-processing-shimmer {
+    --agent-status-tone: var(--text-secondary);
+    --agent-status-peak: #adb5c0;
+    background-image: linear-gradient(90deg, var(--agent-status-tone) 37%,
+      var(--agent-status-peak) 48%, var(--agent-status-peak) 51%, var(--agent-status-tone) 60%);
+  }
+  html.dark .agent-activity-label.agent-processing-shimmer {
+    --agent-status-tone: color-mix(in srgb, var(--text-tertiary) 85%, var(--surface-default));
+    --agent-status-peak: #fff;
+  }
+  /* Let the glyphs finish once before the running label starts its loop. */
+  .agent-activity-label.agent-processing-shimmer:has([data-activity-ink]) {
+    background: none;
+    color: var(--text-secondary);
+    animation: none;
+  }
   [data-activity-ink] .agent-reply-ink {
     opacity: 0;
     animation-fill-mode: forwards;
