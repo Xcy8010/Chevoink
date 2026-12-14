@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
 import { requestJson } from '@/app/api-client'
 import { useShellStore } from '@/store/useShellStore'
 import { plans, isPlan } from '../../../shared/membership'

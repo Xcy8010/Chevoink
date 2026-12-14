@@ -96,12 +96,14 @@ export function AppRoutes() {
   const previous = previousPage.current
   const canShowPrevious = previous && !(studioBlocked && /^\/studio(?:\/|$)/i.test(previous.pathname))
   // The session cache rotates after sign-in, taking previousPage with it. Keep
-  // Studio underneath the closing dialog until the router commits the redirect.
-  const redirectParams = authMode && viewer ? new URLSearchParams(location.search) : null
+  // the originating Welcome or Studio page behind the dialog until redirect.
+  const redirectParams = authMode ? new URLSearchParams(location.search) : null
   const returnPath = redirectParams && redirectParams.get('recovery') !== '1' ? authRedirectPath(redirectParams.get('redirect')) : ''
-  const returningToStudio = /^\/studio(?:[/?#]|$)/i.test(returnPath) && !needsEmailBinding
+  const returningToWelcome = webClient && /^\/welcome\/?(?:[?#]|$)/i.test(returnPath)
+  const returningToStudio = viewer && /^\/studio(?:[/?#]|$)/i.test(returnPath) && !needsEmailBinding
     && (location.state?.resumeOwner === undefined || location.state.resumeOwner === viewer)
-  const background = hasOverlay ? (canShowPrevious ? previous : returningToStudio ? returnPath : '/') : location
+  const fallbackPage = returningToWelcome || returningToStudio ? returnPath : '/'
+  const background = hasOverlay ? (canShowPrevious ? previous : fallbackPage) : location
   const closeOverlay = () => navigate(background, { replace: true })
 
   if (webEntry) {

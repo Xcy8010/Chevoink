@@ -1,7 +1,8 @@
+import { SiteLink } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import { StudioAccountDialogContext, STUDIO_PHONE_REQUEST } from '@/features/account/studio-phone-access'
 import { ACCOUNT_REQUIREMENT_EVENT } from '@/app/api-client'
@@ -58,8 +59,8 @@ function LegacyEmailBindingDialog() {
         })
       }} />
       <nav className="mt-5 flex items-center justify-between gap-3 text-sm" aria-label="账户帮助">
-        <Link className="rounded text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
-          to="/account/docs?doc=faq#doc-security" target={newTabTarget()} rel="noreferrer">帮助</Link>
+        <SiteLink className="rounded text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+          to="/account/docs?doc=faq#doc-security" target={newTabTarget()} rel="noreferrer">帮助</SiteLink>
         <button type="button" disabled={saving || signingOut} onClick={() => void signOut()}
           className="rounded text-[var(--text-secondary)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 disabled:opacity-50">
           {signingOut ? '退出中…' : '退出登录'}

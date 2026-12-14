@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
 import AuthPromptDialog from '@/components/ui/AuthPromptDialog'
 import { useShellStore } from '@/store/useShellStore'
 

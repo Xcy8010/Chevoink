@@ -13,7 +13,7 @@ import AuthPromptDialog from '../../src/components/ui/AuthPromptDialog'
 import { useShellStore } from '../../src/store/useShellStore'
 import type { AuthSessionPayload, User } from '../../shared/contracts'
 
-const mocks = vi.hoisted(() => ({ requestJson: vi.fn(), hydrateReadingSync: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn() }))
+const mocks = vi.hoisted(() => ({ home: vi.fn(), requestJson: vi.fn(), hydrateReadingSync: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn() }))
 vi.mock('../../src/app/api-client', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/app/api-client')>(),
   requestJson: mocks.requestJson,
@@ -26,13 +26,15 @@ vi.mock('../../src/app/route-config', async () => {
   const { default: EmailAccountSettings } = await import('../../src/app/routes/settings/EmailAccountSettings')
   const { default: LegalPage } = await import('../../src/features/site-content/LegalPage')
   const { useShellStore: useFixtureShellStore } = await import('../../src/store/useShellStore')
+  function Home() { mocks.home(); return <p>首页内容</p> }
   function AccountSettings() {
     const user = useFixtureShellStore(state => state.sessionUser)
     return user && <EmailAccountSettings user={user} />
   }
   return {
     appRoutes: [
-      { path: '/', useShell: false, element: <p>首页内容</p> },
+      { path: '/', useShell: false, element: <Home /> },
+      { path: '/welcome', useShell: false, element: <p>欢迎页内容</p> },
       { path: '/appeal', useShell: false, element: <p>独立申诉页</p> },
       { path: '/report', useShell: false, element: <p>公众举报页</p> },
       { path: '/me', useShell: false, element: <><p>个人中心内容</p><Link to="/studio/novel/n1">进入创作区</Link><Link to="/administrator">普通页面</Link><Link to="/login">登录</Link><Link to="/register">注册</Link></> },
@@ -506,6 +508,15 @@ it.each(['/login', '/register'])('redirects a signed-in session at %s and still 
   expect(screen.getAllByRole('dialog')).toEqual([screen.getByRole('dialog', { name: '请先绑定邮箱' })])
   expect(mocks.requestJson).not.toHaveBeenCalled()
   expect(mocks.toastSuccess).not.toHaveBeenCalled()
+})
+
+it.each(['login', 'register'])('never mounts Home when the session remounts during %s from Welcome', async mode => {
+  const target = '/welcome?from=header#explore'
+  mocks.home.mockClear()
+  mountApp('/' + mode + '?redirect=' + encodeURIComponent(target), { ...legacyUser, emailVerified: true })
+  expect(await screen.findByText('欢迎页内容')).toBeTruthy()
+  await waitFor(() => expect(location.pathname + location.search + location.hash).toBe(target))
+  expect(mocks.home).not.toHaveBeenCalled()
 })
 
 it('returns a restored session to its full destination and still requires studio phone verification', async () => {

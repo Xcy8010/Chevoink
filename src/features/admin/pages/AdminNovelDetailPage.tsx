@@ -1,3 +1,4 @@
+import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -140,7 +141,7 @@ export default function AdminNovelDetailPage() {
                     <Eye size={14} />
                     内部预览
                   </Link>
-                  <a
+                  <SiteAnchor
                     href={`/novel/${novel.id}`}
                     target={newTabTarget()}
                     rel="noreferrer"
@@ -148,7 +149,7 @@ export default function AdminNovelDetailPage() {
                   >
                     <ExternalLink size={14} />
                     前台预览
-                  </a>
+                  </SiteAnchor>
                   <Link
                     to={`/admin/users/${novel.author.id}/creation-records`}
                     className="inline-flex h-9 items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--border-strong)] px-3 text-sm text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"

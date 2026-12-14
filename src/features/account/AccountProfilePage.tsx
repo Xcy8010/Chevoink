@@ -1,7 +1,8 @@
 import { isWebClient } from '@/lib/web-client'
 import { ChevronRight, Copy, Check, KeyRound, Phone, CalendarDays, Settings2, LogOut } from 'lucide-react'
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ApiClientError, requestJson } from '@/app/api-client'

@@ -1,3 +1,4 @@
+import { SiteLink } from '@/components/EmbeddedRouteLink'
 import WebPageLink from './WebPageLink'
 import { SIDEBAR_NAV, SIDEBAR_COLLAPSE_KEY, readAccountSidebarCollapsed, type AccountNavId } from './account-navigation'
 import { isWebClient, newTabTarget } from '@/lib/web-client'
@@ -9,7 +10,7 @@ import { agentMarkUrl } from '@/lib/brand-assets'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, PenLine, Settings2 } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 
 import { requestJson } from '@/app/api-client'
 import AppImage from '@/components/ui/AppImage'
@@ -143,7 +144,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       </>
     )
     const itemClass = 'block w-full rounded-[10px] px-3 py-2.5 text-left transition-colors hover:bg-[#f4f4f2] dark:hover:bg-[var(--surface-muted)]'
-    if ('to' in item) return <Link key={item.title} to={item.to} className={itemClass}>{body}</Link>
+    if ('to' in item) return <SiteLink key={item.title} to={item.to} className={itemClass}>{body}</SiteLink>
     if (item.action === 'support') {
       return supportUrl && (
         <a key={item.title} href={supportUrl} target={newTabTarget()} rel="noopener noreferrer" className={itemClass}>
@@ -181,7 +182,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       <p>{user?.email ?? user?.phone ?? user?.nickname ?? '启创墨域账户'}</p>
       {!web && <p>{planLabel}</p>}
       <WebPageLink to="/account/profile">个人设置</WebPageLink>
-      {withSidebar && <Link to="/settings">应用设置</Link>}
+      {withSidebar && <SiteLink to="/settings">应用设置</SiteLink>}
       <WebPageLink to="/account/plan">套餐定价</WebPageLink>
       <WebPageLink to="/">返回首页</WebPageLink>
       {!web && withSidebar && navCards.filter(card => card.id !== 'pricing').flatMap(card => card.items.map(renderCardItem))}
@@ -202,9 +203,9 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
     const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose
     return <div data-page={active} className={cn('account-center', web ? 'account-web' : 'account-native')}>
       <header className="account-center-header">
-        <Link to="/me" className="account-center-back" aria-label="返回个人中心">
+        <SiteLink to="/me" className="account-center-back" aria-label="返回个人中心">
           <ArrowLeft size={19} aria-hidden="true" />
-        </Link>
+        </SiteLink>
         <span>账户中心</span>
         {accountMenu}
       </header>
@@ -243,10 +244,10 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       {/* 注意：Tailwind v3 不支持 var() 颜色加 alpha 修饰符（类不生成），深色顶栏必须用实底变量 */}
       <header className="sticky top-0 z-40 border-b border-[#e8e8e5] bg-[#f6f6f4]/95 backdrop-blur-xl dark:border-[var(--border-subtle)] dark:bg-[var(--app-bg)]">
         <div className="flex h-16 items-center gap-1 px-4 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5 pr-3">
+          <SiteLink to="/" className="flex items-center gap-2.5 pr-3">
             <AppImage src={agentMarkUrl} alt="" className="h-8 w-8 rounded-[9px]" />
             <span className="text-base font-semibold tracking-tight">Chevoink</span>
-          </Link>
+          </SiteLink>
           <nav className="hidden items-center md:flex">
             {navCards.map((card) => (
               <div key={card.id} className="group relative">
@@ -279,14 +280,14 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
                   <p className="mt-0.5 truncate text-xs text-[var(--text-tertiary)]">{user?.email ?? user?.phone ?? '启创墨域账户'}</p>
                 </div>
                 <div className="my-1 h-px bg-[#ececea] dark:bg-[var(--border-subtle)]" />
-                <Link to="/" className={menuItemClass}>
+                <SiteLink to="/" className={menuItemClass}>
                   Chevoink 网页版
                   <PenLine className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
-                </Link>
-                <Link to="/account/profile" className={menuItemClass}>
+                </SiteLink>
+                <SiteLink to="/account/profile" className={menuItemClass}>
                   个人设置
                   <Settings2 className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
-                </Link>
+                </SiteLink>
                 <div className="my-1 h-px bg-[#ececea] dark:bg-[var(--border-subtle)]" />
                 <button type="button" onClick={() => void handleLogout()} className={cn(menuItemClass, 'w-full hover:text-[var(--color-error)]')}>
                   退出

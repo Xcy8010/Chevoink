@@ -6,8 +6,15 @@ export function isWebClient() {
 }
 
 // Mobile browsers may return a WindowProxy even for a blocked popup.
+export function isEmbeddedMobileWeb() {
+  if (!isWebClient() || typeof navigator === 'undefined') return false
+  // Desktop WeChat also advertises MicroMessenger.
+  return /MicroMessenger|MQQBrowser|\bQQ\//i.test(navigator.userAgent)
+    && (isMobileClientPlatform() || /\bMobile\b/i.test(navigator.userAgent))
+}
+
 export function isMobileWebClient() {
-  return isWebClient() && isMobileClientPlatform()
+  return isWebClient() && (isMobileClientPlatform() || isEmbeddedMobileWeb())
 }
 
 export function newTabTarget() {

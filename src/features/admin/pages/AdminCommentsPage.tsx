@@ -1,3 +1,4 @@
+import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
@@ -130,14 +131,14 @@ export default function AdminCommentsPage() {
                     </div>
                     <div className="flex shrink-0 gap-1.5">
                       {comment.targetHref ? (
-                        <a
+                        <SiteAnchor
                           href={comment.targetHref}
                           target={newTabTarget()}
                           rel="noreferrer"
                           className="inline-flex h-9 items-center rounded-[var(--radius-pill)] border border-[var(--border-strong)] px-3 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
                         >
                           查看
-                        </a>
+                        </SiteAnchor>
                       ) : null}
                       <AdminRowActions><Button size="sm" variant="ghost" onClick={() => setPendingDelete(comment)}>
                         删除

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import AccountExternalLink from '../../src/features/account/AccountExternalLink'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import WebMasthead from '../../src/features/account/WebMasthead'
 import WebPageLink from '../../src/features/account/WebPageLink'
@@ -59,4 +60,36 @@ it.each([
     expect(link.getAttribute('target')).toBe(target)
   }
   expect(screen.getByRole('link', { name: '指南' }).getAttribute('target')).toBeNull()
+})
+
+function Destination() {
+  const { pathname, search, hash, state } = useLocation()
+  return <output>{pathname + search + hash + (state?.source ?? '')}</output>
+}
+
+it.each(['Android Mobile QQ/9.1', 'iPhone MicroMessenger/8', 'Mobile MQQBrowser/6'])('routes in place without exposing a native navigation link on %s', userAgent => {
+  vi.stubGlobal('navigator', { userAgent })
+  render(<MemoryRouter initialEntries={['/welcome']}>
+    <WebPageLink to="/community" state={{ source: 'welcome' }}>社区</WebPageLink>
+    <WebPageLink to="/">首页</WebPageLink>
+    <WebPageLink to="/studio" onClick={event => event.preventDefault()}>取消</WebPageLink>
+    <AccountExternalLink href="/account/docs?doc=faq#help">指南</AccountExternalLink>
+    <AccountExternalLink href="https://example.test/">外部</AccountExternalLink>
+    <AccountExternalLink href="/file" download="">文件</AccountExternalLink>
+    <Destination />
+  </MemoryRouter>)
+  const link = (name: string) => screen.getByRole('link', { name })
+  for (const label of ['社区', '首页', '指南']) {
+    expect(link(label).hasAttribute('href')).toBe(false)
+    expect(link(label).hasAttribute('target')).toBe(false)
+  }
+  fireEvent.click(link('社区'))
+  expect(screen.getByRole('status').textContent).toBe('/communitywelcome')
+  fireEvent.keyDown(link('指南'), { key: 'Enter' })
+  fireEvent.click(link('取消'))
+  expect(screen.getByRole('status').textContent).toBe('/account/docs?doc=faq#help')
+  fireEvent.click(link('首页'))
+  expect(screen.getByRole('status').textContent).toBe('/?view=home')
+  expect(link('外部').getAttribute('href')).toBe('https://example.test/')
+  expect(link('文件').getAttribute('href')).toBe('/file')
 })

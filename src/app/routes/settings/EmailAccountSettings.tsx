@@ -1,7 +1,8 @@
+import { SiteLink } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useState, type ReactNode } from 'react'
 import { KeyRound, Mail, Smartphone } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 
 import { useToast } from '@/components/ui/toast-context'
 import { requiresLegacyEmailBinding } from '@/features/account/account-access'
@@ -66,8 +67,8 @@ export default function EmailAccountSettings({ user, children }: { user: User; c
           ? <PasswordVerificationForm user={user} onSaved={() => { open(null); toast.success('登录密码已保存') }} onSaving={setSaving} />
           : <IdentityVerificationForm kind={shownDialog} initialValue={shownDialog === 'email' ? initialEmail : undefined}
               submitLabel="验证并保存" onSaved={() => open(null)} onSaving={setSaving} />}
-        {shownDialog === 'email' && <Link className="mt-4 inline-block rounded text-sm text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
-          to="/account/docs?doc=faq#doc-security" target={newTabTarget()} rel="noreferrer">帮助</Link>}
+        {shownDialog === 'email' && <SiteLink className="mt-4 inline-block rounded text-sm text-[var(--color-brand)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2"
+          to="/account/docs?doc=faq#doc-security" target={newTabTarget()} rel="noreferrer">帮助</SiteLink>}
       </AccountDialog>}
     </section>
   )

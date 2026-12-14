@@ -43,7 +43,7 @@ it('keeps plan details accessible when the public price cannot be loaded', async
   expect(screen.getByRole('link', { name: '下载客户端', exact: true }).getAttribute('href')).toBe('/account/download')
 })
 
-it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['Android 14 Mobile', null], ['iPhone', null], ['ChevoinkApp/1.0.18', null]] as const)('opens Studio from the primary Welcome action on %s', (userAgent, target) => {
+it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['ChevoinkApp/1.0.18', null]] as const)('opens Studio from the primary Welcome action on %s', (userAgent, target) => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
   const client = new QueryClient()
   render(<MemoryRouter initialEntries={['/welcome']}><QueryClientProvider client={client}>
@@ -61,4 +61,20 @@ it.each([['Mozilla/5.0 (Windows NT 10.0)', '_blank'], ['Android 14 Mobile', null
     fireEvent.click(action)
     expect(screen.getByRole('heading', { name: '创作区' })).toBeTruthy()
   }
+})
+
+it.each(['Android 14 Mobile', 'iPhone', 'Android Mobile QQ/9.1', 'iPhone MicroMessenger/8.0', 'Mobile MQQBrowser/6.2 MicroMessenger/8.0'])('opens Studio without a browser link or popup on %s', agent => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  render(<MemoryRouter initialEntries={['/welcome']}><QueryClientProvider client={new QueryClient()}>
+    <Routes>
+      <Route path="/welcome" element={<WelcomePage />} />
+      <Route path="/studio" element={<h1>创作区</h1>} />
+    </Routes>
+  </QueryClientProvider></MemoryRouter>)
+  const action = screen.getByRole('button', { name: '立即体验' })
+  expect(action.closest('a')).toBeNull()
+  fireEvent.click(action)
+  expect(screen.getByRole('heading', { name: '创作区' })).toBeTruthy()
+  expect(open).not.toHaveBeenCalled()
 })

@@ -1,3 +1,4 @@
+import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { openSitePage } from '@/lib/site-tab'
 import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../../../shared/contracts/agent-window-configuration.js'
@@ -155,14 +156,14 @@ function GeneralPanel(props: Props) {
           </span>
           <ChevronRight className="h-4 w-4 text-[var(--text-tertiary)]" />
         </button>
-        <a href="/settings?section=devices" target={isNativeApp() ? undefined : newTabTarget()} rel="noopener noreferrer" className="studio-settings-row studio-settings-row-link spacious">
+        <SiteAnchor href="/settings?section=devices" target={isNativeApp() ? undefined : newTabTarget()} rel="noopener noreferrer" className="studio-settings-row studio-settings-row-link spacious">
           <Smartphone className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
           <span className="min-w-0 flex-1 text-sm font-medium">设备管理</span>
           <ChevronRight className="h-4 w-4 text-[var(--text-tertiary)]" />
-        </a>
+        </SiteAnchor>
         <div className="flex flex-wrap gap-x-5 gap-y-2 py-3 text-sm text-[var(--text-secondary)]">
-          <a href="/legal?kind=terms" target={newTabTarget()} rel="noopener noreferrer" className="rounded-sm underline-offset-4 hover:underline">用户协议</a>
-          <a href="/legal?kind=privacy" target={newTabTarget()} rel="noopener noreferrer" className="rounded-sm underline-offset-4 hover:underline">隐私政策</a>
+          <SiteAnchor href="/legal?kind=terms" target={newTabTarget()} rel="noopener noreferrer" className="rounded-sm underline-offset-4 hover:underline">用户协议</SiteAnchor>
+          <SiteAnchor href="/legal?kind=privacy" target={newTabTarget()} rel="noopener noreferrer" className="rounded-sm underline-offset-4 hover:underline">隐私政策</SiteAnchor>
         </div>
       </SettingsGroup>
     </div>
