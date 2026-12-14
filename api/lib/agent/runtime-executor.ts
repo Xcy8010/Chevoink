@@ -582,14 +582,17 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       message.role === 'user' && message.historySourceId?.startsWith('live-')
       || message.role === 'assistant' && message.toolCalls?.some(call => call.name === 'ask_user'))
   const candidateTools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
-    .filter(tool => offerCover || offerCoverTool(tool.function.name, false, initialPrompt ?? ''))
     .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
   const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,
     !prepared && !replyingToInput && !finishingMemory && !textOnlyModel && effectiveTools
       && (toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol)
       ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens) : null)
-  const { tools, note } = selection
+  // Verify the device's complete tool window before narrowing the model presentation.
+  // Prepared requests retain their original definitions for exact recovery.
+  const { note } = selection
+  const tools = offerCover ? selection.tools
+    : selection.tools.filter(tool => offerCoverTool(tool.function.name, false, initialPrompt ?? ''))
   const repairingArguments = !prepared && !replyingToInput && !finishingMemory && nativeRepairTools(frame.state.messages)
     .some(name => tools.some(tool => tool.function.name === name))
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
