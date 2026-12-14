@@ -6,7 +6,7 @@ import { extractTitleChapterNumber } from './tools/read-tools.js'
 
 type Step = { name: string; instruction: string; fields?: string[]; bound?: Record<string, string>; read?: string; prior?:string }
 export async function localCreativeStep(input: {userId:string; novelId:string; sessionId:string; runId:string; prompt:string},
-  cover: {kind:string; offer?:string}): Promise<Step | undefined> {
+  cover: {kind:string; offer?:string; authorBrief?:string}): Promise<Step | undefined> {
   const {userId, novelId, sessionId, runId, prompt} = input
   const previous = yes.test(prompt.trim()) ? await prisma.agentMessage.findFirst({
     where:{sessionId, runId:{not:runId}}, orderBy:[{createdAt:'desc'},{id:'desc'}], select:{role:true,parts:true},
@@ -15,7 +15,8 @@ export async function localCreativeStep(input: {userId:string; novelId:string; s
   const text = parts.flatMap(p => p && typeof p === 'object' && !Array.isArray(p) && p.type === 'text' && typeof p.text === 'string' ? [p.text] : []).join('\n')
   const request = creativeRequest(prompt,text)
   if (cover.kind === 'one' && cover.offer) return {name:'cover_generate',fields:['prompt'],instruction:AGENT_COVER_DESIGN+'作者已接受以下唯一方案。按该画面生成一张封面：'+cover.offer}
-  if (/封面/u.test(request) && cover.kind === 'denied' && /推荐|方案|方向|构图/u.test(request) && !/章节|大纲|价格|费用/u.test(request))
+  if (cover.kind === 'one' && cover.authorBrief) return {name:'cover_generate',fields:['prompt'],instruction:'按作者原始画面描述生成一张候选书封，只适配排版，保留全部画面细节。'}
+  if (cover.kind === 'denied' && /^(?:请|帮我|给我|先|只)*(?:推荐|构思|建议).{0,16}封面(?:方案|方向|构图)[。！!]?$/u.test(request))
     return {name:'',instruction:'只推荐一个符合当前作品的画面，最后单独问“要按这个方案生成一张封面吗？”'}
   if (yes.test(prompt.trim()) && text && !request && /还是|或者|哪/u.test(text))
     return {name:'',instruction:'上一问有多个选择，作者尚未选定。用一句简短的创作问题澄清，不代选。'}

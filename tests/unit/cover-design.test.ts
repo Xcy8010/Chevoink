@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DataAccessError } from '../../api/lib/prisma.js'
 import { generateCoverPromptData } from '../../api/lib/ai-service.js'
 import { COVER_PROMPT_CONTENT_POLICY } from '../../api/lib/generative-content-policy.js'
 import { localCreativeStep } from '../../api/lib/agent/local-creative-step.js'
@@ -10,13 +11,17 @@ import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
 import { enforceCoverTitleInPrompt } from '../../api/lib/agent/tools/cover-prompt.js'
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), novel: vi.fn(), read: vi.fn(), vision: vi.fn(), refusal: vi.fn(),
+  tier: vi.fn(), available: vi.fn(), fetch: vi.fn(), novel: vi.fn(), read: vi.fn(), vision: vi.fn(), refusal: vi.fn(),
   assigned: vi.fn(async () => ({ runtime: {
     tier: 'custom', multiplierBps: 0, provider: 'fixture', modelName: 'assigned-cover-writer', baseUrl: 'https://writer.invalid/v1',
     apiKey: 'synthetic', reasoningEffort: 'none', reasoningEfforts: ['none'], visionEnabled: false, contextWindowTokens: 16000,
   } })),
 }))
 
+vi.mock('../../api/lib/credits.js', async original => ({ ...await original<object>(),
+  getModelTierRuntime: mocks.tier, getDefaultAgentModelTier: mocks.available, assertCreditAccess: vi.fn(),
+  reserveTokenCredits: vi.fn(), consumeTokenCredits: vi.fn(async () => ({ chargedMilli: 0 })),
+}))
 vi.mock('../../api/lib/agent/model-assignment-context.js', async original => ({ ...await original<object>(), assignedTaskModel: mocks.assigned }))
 vi.mock('../../api/lib/tool-model-config.js', async original => ({ ...await original<object>(), getToolModelRuntime: vi.fn(async () => ({
   provider: 'fixture', apiKey: 'synthetic', modelName: 'gpt-image-2', baseUrl: 'https://image.invalid/v1/images/generations',
@@ -27,6 +32,7 @@ vi.mock('../../api/lib/governance-observation.js', async original => ({ ...await
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: {
   user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) },
   novel: { findFirst: mocks.novel },
+  aiModelConfig: { findFirst: async () => null },
   aiUsageLog: {
     create: vi.fn(async () => ({ id: 'usage' })), findUnique: vi.fn(async () => null),
     update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })),
@@ -45,10 +51,47 @@ function reply(content: string) {
 describe('novel cover art direction', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.fetch.mockReset()
     vi.stubGlobal('fetch', mocks.fetch)
     mocks.novel.mockResolvedValue({ id: request.novelId })
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it.each(['standard', 'custom'] as const)('uses the active %s composer model without an alternate writer', async modelTier => {
+    const modelSelection = { modelTier, ...(modelTier === 'custom' ? { customModelId: 'author-api' } : {}), reasoningEffort: 'none' as const }
+    mocks.tier.mockResolvedValueOnce({
+      tier: modelTier, ...(modelTier === 'standard' ? { admittedTaskPrice: { version: 'credits-v1-exact', modelTier, multiplierBps: 0 } } : {}),
+      multiplierBps: 0, provider: 'fixture', modelName: 'active-writer', baseUrl: 'https://writer.invalid/v1',
+      apiKey: 'synthetic', reasoningEffort: 'none', reasoningEfforts: ['none'], visionEnabled: false, contextWindowTokens: 16000,
+    })
+    mocks.fetch.mockResolvedValueOnce(reply('合成封面画面'))
+    await generateCoverPromptData('owner', { ...request, modelSelection })
+    expect(mocks.tier).toHaveBeenCalledExactlyOnceWith(modelTier, 'owner', modelSelection.customModelId, 'none', undefined, true)
+    expect(mocks.assigned).not.toHaveBeenCalled()
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).model).toBe('active-writer')
+  })
+
+  it('never switches a rejected current model to a paid default', async () => {
+    mocks.tier.mockRejectedValueOnce(new DataAccessError(403, 'MODEL_PLAN_REQUIRED', '当前套餐无法使用此模型。'))
+    await expect(generateCoverPromptData('owner', { ...request, modelSelection: { modelTier: 'standard' } })).rejects.toMatchObject({ code: 'MODEL_PLAN_REQUIRED' })
+    expect(mocks.assigned).not.toHaveBeenCalled()
+    expect(mocks.tier).toHaveBeenCalledOnce()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not charge a guessed tier for a legacy client without a selected model', async () => {
+    vi.mocked(mocks.assigned as () => Promise<unknown>).mockResolvedValueOnce(undefined)
+    await expect(generateCoverPromptData('owner', request)).rejects.toMatchObject({ code: 'MODEL_SELECTION_REQUIRED' })
+    expect(mocks.tier).not.toHaveBeenCalled()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not replace a restricted author assignment', async () => {
+    mocks.assigned.mockRejectedValueOnce(new DataAccessError(403, 'MODEL_PLAN_REQUIRED', '当前套餐无法使用此模型。'))
+    await expect(generateCoverPromptData('owner', request)).rejects.toMatchObject({ code: 'MODEL_PLAN_REQUIRED' })
+    expect(mocks.available).not.toHaveBeenCalled()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
 
   it('sends a single design brief with the exact title, source material, policy and reference to the selected writer', async () => {
     const referenceImageUrl = '/api/uploads/agent-attachments/owner/reference.webp'
@@ -62,7 +105,7 @@ describe('novel cover art direction', () => {
     expect(mocks.novel).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'book', authorId: 'owner' } }))
     expect(mocks.read).toHaveBeenCalledExactlyOnceWith(referenceImageUrl, 'owner')
     expect(mocks.vision).toHaveBeenCalledExactlyOnceWith(image, expect.stringContaining('不抄录文字'), expect.objectContaining({ userId: 'owner', novelId: 'book' }))
-    expect(mocks.assigned).toHaveBeenCalledExactlyOnceWith('owner', 'book', 'cover_prompt')
+    expect(mocks.assigned).toHaveBeenCalledExactlyOnceWith('owner', 'book', 'main')
     expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith('https://writer.invalid/v1/chat/completions', expect.anything())
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body)
     expect(body.model).toBe('assigned-cover-writer')

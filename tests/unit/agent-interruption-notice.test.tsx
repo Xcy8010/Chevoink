@@ -83,9 +83,9 @@ it.each([
 it.each(['model_receipt_pending', 'AI_PROVIDER_QUOTA_USAGE_PENDING', 'provider_service_receipt_pending',
   'MODEL_RETRY_BLOCKED', 'credits_settlement_pending'])('submits an actual retry for %s', async code => {
   const retry = vi.fn(async () => {})
-  render(<AgentInterruptionNotice code={code} message="等待核对" at={null} identity={code} retry={retry} />)
+  render(<AgentInterruptionNotice code={code} message="等待核对" at={code === 'model_receipt_pending' ? new Date().toISOString() : null} identity={code} retry={retry} />)
   expect(screen.queryByRole('button', { name: '核对状态' })).toBeNull()
-  if (code.toLowerCase().startsWith('model_')) expect(screen.getByText(/重试会先核对上次结果/)).toBeTruthy()
+  expect(screen.queryByText(/重试会先核对上次结果/)).toBeNull()
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
   expect(retry).toHaveBeenCalledOnce()
 })

@@ -1,3 +1,4 @@
+import type { AgentModelSelection } from '../../../../../shared/contracts/agent-model-assignments.js'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { studioPhoneRequired } from '@/features/account/studio-phone-access'
@@ -209,6 +210,7 @@ type AgentPanelProps = {
   onOpenStudioSettings?: (section: 'general' | 'models' | 'operations' | 'archives') => void
   /** 打开技能区：输入框「+」菜单里发现需要新建/导入/启用技能时直达。 */
   onOpenSkills?: () => void
+  onCoverModelSelection?: (selection: AgentModelSelection | undefined) => void
   onImportModelSelection?: (novelId: string, selection: NovelImportModelSelection | null) => void
 }
 
@@ -271,6 +273,7 @@ export function AgentPanel({
   taskReadNotice,
   onOpenStudioSettings,
   onOpenSkills,
+  onCoverModelSelection,
   onImportModelSelection,
   referenceOptions = [],
 }: AgentPanelProps) {
@@ -951,6 +954,12 @@ export function AgentPanel({
   const savedReasoningEffort = reasoningSelections[selectedModelKey]
   const selectedReasoningEffort = resolveComposerModelEffort(modelPreference.preferredEffort, modelSelectionExplicit || inheritMain,
     savedReasoningEffort, selectedModelCapability)
+  const coverModelReady = modelReady && !modelPreference.missing && !modelPreference.unavailable && !modelPreference.loadError
+  useLayoutEffect(() => {
+    onCoverModelSelection?.(coverModelReady && modelTier !== 'basic' && (modelTier !== 'custom' || customModelId)
+      ? { modelTier, ...(modelTier === 'custom' && customModelId ? { customModelId } : {}), reasoningEffort: selectedReasoningEffort }
+      : undefined)
+  }, [onCoverModelSelection, coverModelReady, modelTier, customModelId, selectedReasoningEffort])
   const importAssignment = modelPreference.importAssignment
   useEffect(() => {
     const selected = !modelSelectionExplicit ? importAssignment : undefined

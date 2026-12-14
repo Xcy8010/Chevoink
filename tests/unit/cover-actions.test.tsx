@@ -21,7 +21,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals() })
 
 function fixture(overrides: Partial<Parameters<typeof useCoverActions>[0]> = {}) {
   const state: Parameters<typeof useCoverActions>[0] = {
-    activeNovelId: 'novel', currentNovel: null, isActiveNovel: (id) => id === 'novel',
+    activeNovelId: 'novel', modelSelection: { modelTier: 'lite' }, currentNovel: null, isActiveNovel: (id) => id === 'novel',
     coverForm: { novelTitle: ' Title ', summary: ' Summary ', genre: 'fantasy', protagonist: '', stylePreference: '', prompt: 'Cover', negativePrompt: '', size: '768x1024', count: 1 },
     setCoverForm: vi.fn(), setCoverMessage: vi.fn(), setCoverAssets: vi.fn(), setSelectedCoverId: vi.fn(),
     setCurrentNovel: vi.fn(), syncStudioPayload: vi.fn(), ...overrides,
@@ -70,7 +70,7 @@ it('normalizes prompt inputs and sends the composed prompt before clearing the u
   api.images.mockResolvedValue({ images: [asset] })
   await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
   expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Generated', negativePrompt: 'Exclude' }))
-  expect(api.prompt).toHaveBeenCalledWith({ novelId: 'novel', novelTitle: 'Title', summary: 'Summary', genre: 'fantasy', protagonist: undefined, stylePreference: 'Cover' })
+  expect(api.prompt).toHaveBeenCalledWith({ modelSelection: { modelTier: 'lite' }, novelId: 'novel', novelTitle: 'Title', summary: 'Summary', genre: 'fantasy', protagonist: undefined, stylePreference: 'Cover' })
   const update = vi.mocked(state.setCoverForm).mock.calls[0][0]
   expect(typeof update === 'function' ? update(state.coverForm) : update).toEqual({ ...state.coverForm, prompt: '' })
   const newer = { ...state.coverForm!, prompt: 'newer' }
@@ -291,4 +291,29 @@ it('keeps the same ordered reference list for prompt and image generation', asyn
   }))
   expect(api.prompt.mock.calls[0][0].stylePreference).toContain(draftPrompt)
   expect(api.attach).toHaveBeenCalledTimes(2)
+})
+
+it('retains the exact submitted composition after prompt preparation', async () => {
+  const { result } = fixture()
+  const draftPrompt = '竖版封面构图，上方留白。画面左侧一辆蓝车，右侧一座塔，背景为港口，冷色调，水彩质感。'
+  api.prompt.mockResolvedValueOnce({ prompt: '改变了车辆和灯塔的位置' })
+  api.images.mockResolvedValueOnce({ images: [asset] })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync({ ...request, draftPrompt }) })
+  expect(api.images).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: draftPrompt }))
+})
+
+it.each([{ modelTier: 'custom' as const, customModelId: 'author-api' }, { modelTier: 'lite' as const }])('passes the active text selection only to the writer: %o', async modelSelection => {
+  api.prompt.mockResolvedValue({ prompt: '海风中的渡口' })
+  api.images.mockResolvedValue({ images: [] })
+  const { result } = fixture({ modelSelection })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
+  expect(api.prompt).toHaveBeenCalledWith(expect.objectContaining({ modelSelection }))
+  expect(api.images).toHaveBeenCalledWith(expect.not.objectContaining({ modelSelection: expect.anything() }))
+})
+
+it('does not submit a guessed model while the current selection is unresolved', async () => {
+  const { result } = fixture({ modelSelection: undefined })
+  await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('请先选择模型')
+  expect(api.prompt).not.toHaveBeenCalled()
+  expect(api.images).not.toHaveBeenCalled()
 })

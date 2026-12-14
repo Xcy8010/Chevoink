@@ -2758,7 +2758,7 @@ describe('original task context on resume', () => {
     const failing = tool(name, async () => { throw new DataAccessError(502, 'AI_PROVIDER_TIMEOUT', 'gateway timeout') })
     mocks.tools = [failing]
     queue(response('', [call('q1', name, '{"compilationId":"first"}'), call('q2', name, '{"compilationId":"second"}'), call('q3', name, '{}')]), response('操作未完成，正文保留。'))
-    await run()
+    await run(name === 'cover_generate' ? '生成一张封面。' : undefined)
     expect(failing.execute).toHaveBeenCalledOnce()
     expect(mocks.chat).toHaveBeenCalledOnce()
     expect(events().filter(event => event.type === 'tool.result')).toEqual(expect.arrayContaining([expect.objectContaining({ summary: '模型网关超时', ok: false })]))
@@ -3237,6 +3237,33 @@ describe('tool execution authority (real dispatch, mocked global registry)', () 
     expect(mocks.chat.mock.calls[0][0].messages[0].content).toContain('不播报或展示内容审核进度及通过信息')
     expect(writer.execute).not.toHaveBeenCalled()
     expect(result).toMatchObject({ ok: false, report: '这项请求无法生成。该请求涉及《用户服务协议》禁止生成的内容。可以改写为非露骨的情感冲突。', toolCallCount: 0 })
+  })
+
+  it('skips an unrelated cover proposal and continues the same batch and final answer', async () => {
+    const cover = tool('cover_generate', async () => { throw new Error('must not dispatch') }, false)
+    const read = tool('chapter_read', async () => ({ output: '主角守着灯塔。' }))
+    const promptSet = tool('cover_prompt_set', async () => { throw new Error('must not change cover prompt') }, false)
+    mocks.tools = [cover, promptSet, read]
+    mocks.openAITools.mockReturnValue(mocks.tools.map(item => ({ type: 'function', function: { name: item.name,
+      description: item.description, parameters: { type: 'object', properties: {} } } })))
+    queue(response('', [call('wrong-image', cover.name), call('wrong-edit', promptSet.name), call('read-text', read.name)]), response('人物小传：他是最后一任守塔人。'))
+    await run('根据现有章节写人物小传，封面画面仅供参考。')
+    expect(cover.execute).not.toHaveBeenCalled()
+    expect(promptSet.execute).not.toHaveBeenCalled()
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.deferred', callId: 'wrong-image', execution: 'not_dispatched' }))
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+
+  it('continues the task when the generation tool reports a refusal after admission', async () => {
+    const cover = tool('cover_generate', async () => ({ outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED', output: '未授权生成封面' }), false)
+    const read = tool('chapter_read', async () => ({ output: '灯塔里只有一个人。' }))
+    mocks.tools = [cover, read]
+    queue(response('', [call('refused', cover.name), call('read-after-refusal', read.name)]), response('章节中只有一位守塔人，未制作封面。'))
+    await run('生成一张封面，核对本章有几个人。')
+    expect(cover.execute).toHaveBeenCalledOnce()
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
 
   it('passes a cover refusal to the Agent without inviting another tool or retry', async () => {

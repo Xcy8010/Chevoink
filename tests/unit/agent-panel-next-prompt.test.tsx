@@ -249,9 +249,11 @@ it.each(['custom', 'lite'] as const)('keeps %s usable on a depleted wallet and s
   })
   useAgentStore.getState().restoreMessages([], sessionId)
   useAgentStore.getState().noteResumeableRun(runId, { code: 'credits_exhausted', message: '本期额度已用尽', at: new Date(0).toISOString() })
+  const coverWriter = vi.fn()
   render(<QueryClientProvider client={client}><ToastProvider>
-    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} onCoverModelSelection={coverWriter} />
   </ToastProvider></QueryClientProvider>)
+  await waitFor(() => expect(coverWriter).toHaveBeenLastCalledWith(model))
   expect(screen.queryByText('本期额度已用完')).toBeNull()
   fireEvent.click(await screen.findByRole('button', { name: /^重试/ }))
   await waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({

@@ -108,7 +108,7 @@ export function useAgentModelPreference(novelId: string, sessionId: string | nul
   const loading = Boolean(novelId) && (windowConfiguration.loading || !explicit && assignments.isPending && !assignments.data)
   return { modelTier: choice.modelTier, customModelId: choice.customModelId ?? null, reasoningSelections: effectiveReasoningSelections,
     hasPickedModel: () => explicit && pickedModel() === modelKey, acknowledgePick,
-    preferredEffort: choice.reasoningEffort, explicit, inheritMain, sendModelExplicit, unavailable, catalogPending, fallback,
+    preferredEffort: choice.reasoningEffort, explicit, inheritMain, sendModelExplicit, unavailable, catalogPending, fallback, missing,
     importAssignment: assignments.data?.effective.import_analysis?.selection,
     loading, loadError,
     retryLoad: () => Promise.all([

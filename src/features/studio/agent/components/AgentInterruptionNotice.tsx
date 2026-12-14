@@ -32,9 +32,11 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   const [feedback, setFeedback] = useState<string | null>(null)
   const shownMessage = interruptionMessage(code, message)
   const failedAt = Date.parse(at ?? '') || 0
+  // A pending receipt can be checked immediately. Throttle subsequent clicks as usual.
+  const retryFrom = code?.toLowerCase() === 'model_receipt_pending' ? 0 : failedAt
   const canRetry = Boolean(retry)
   const correctingModel = isCustomModelInterruption(code)
-  const availableAt = correctingModel ? 0 : retryAvailableAt(failedAt, readRetry(key))
+  const availableAt = correctingModel ? 0 : retryAvailableAt(retryFrom, readRetry(key))
   const remaining = Math.max(0, Math.ceil((availableAt - clock.now) / 1000))
   useEffect(() => {
     if (!canRetry || availableAt <= Date.now()) { setClock({ now: Date.now() }); return }
@@ -54,7 +56,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     const current = readRetry(key), now = Date.now()
     if (!retry || pending) return
     if (!correctingModel) {
-      if (now < retryAvailableAt(failedAt, current)) return
+      if (now < retryAvailableAt(retryFrom, current)) return
       const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
       recent.set(key, next)
       try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the in-memory deadline. */ }
@@ -82,10 +84,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
     <span className="agent-interruption-copy flex min-w-0 flex-1 items-center gap-2.5">
       <CircleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
-      <span className="agent-interruption-text min-w-0 break-words"><span>{shownMessage}</span>
-        {canRetry && ['model_receipt_pending', 'model_retry_blocked'].includes(code?.toLowerCase() ?? '') &&
-          <span className="block text-xs text-[var(--text-secondary)]">重试会先核对上次结果，确认前不会重复发送。发送新要求会开始新任务。</span>}
-      </span>
+      <span className="agent-interruption-text min-w-0 break-words">{shownMessage}</span>
     </span>
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}

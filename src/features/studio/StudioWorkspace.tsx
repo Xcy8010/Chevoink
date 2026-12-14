@@ -1,3 +1,4 @@
+import type { AgentModelSelection } from '../../../shared/contracts/agent-model-assignments.js'
 import { takeGuestDraft } from './guest-composer-draft'
 import { useStudioPresence } from './components/use-studio-presence'
 import { appReleaseSupports } from '@/features/app-releases/bootstrap'
@@ -2948,7 +2949,13 @@ export default function StudioWorkspace() {
     queryClient.setQueryData(['studio-chapter', activeNovelId, chapterId], chapter)
   }
 
+  const coverScope = JSON.stringify([taskUiUserId, activeNovelId, taskUiScope, agentSessionId])
+  const [coverWriter, setCoverWriter] = useState<{ scope: string; selection?: AgentModelSelection }>()
+  const handleCoverModelSelection = useCallback((selection: AgentModelSelection | undefined) => {
+    setCoverWriter({ scope: coverScope, selection })
+  }, [coverScope])
   const { coverPromptMutation, coverImageMutation, coverUploadMutation, coverSelectMutation } = useCoverActions({
+    modelSelection: coverWriter?.scope === coverScope ? coverWriter.selection : undefined,
     activeNovelId, currentNovel, coverForm, isActiveNovel: ((owner) => (novelId) => workspaceOwnerRef.current === owner && owner.novelId === novelId)(workspaceOwnerRef.current),
     setCoverForm, setCoverMessage, setCoverAssets, setSelectedCoverId, setCurrentNovel, syncStudioPayload,
   })
@@ -4361,6 +4368,7 @@ export default function StudioWorkspace() {
     if (sessionResolutionError) return <div role="alert" className="flex h-full flex-col items-center justify-center gap-4 p-6 text-sm text-[var(--text-secondary)]"><p>{sessionResolutionError}</p><button type="button" className="rounded-lg border border-[var(--border-subtle)] px-4 py-2" onClick={() => setSessionResolutionAttempt(value => value + 1)}>重新读取任务</button></div>
     return (
       <AgentPanel
+          onCoverModelSelection={handleCoverModelSelection}
           onImportModelSelection={handleImportModelSelection}
           voiceScopeKey={taskUiScope}
           mobileScrollbar={!desktopLayout}

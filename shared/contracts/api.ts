@@ -483,6 +483,7 @@ export type ChapterAssistResponse = ApiSuccess<{
 }>
 
 export type GenerateCoverPromptRequest = {
+  modelSelection?: import('./agent-model-assignments.js').AgentModelSelection
   novelId?: string
   novelTitle: string
   summary: string

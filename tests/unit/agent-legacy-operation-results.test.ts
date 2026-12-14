@@ -20,6 +20,7 @@ vi.mock('../../api/lib/agent/model-assignment-context.js', () => ({ assignedTask
 vi.mock('../../api/lib/agent/model-assignments.js', () => ({ admitAssignedModel: mocks.admit }))
 vi.mock('../../api/lib/agent/run-service.js', () => ({ startLoopRun: mocks.start, forkAgentSessionData: mocks.fork }))
 
+import { readCoverGenerationAuthority } from '../../api/lib/agent/cover-generation-authority.js'
 import { coverAttachments, coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { taskSendTool, taskSpawnTool } from '../../api/lib/agent/tools/task-orchestration-tools.js'
 
@@ -49,6 +50,19 @@ beforeEach(() => {
 })
 
 describe('legacy cover generation result truth', () => {
+  it('does not dispatch an image even when the model selects the wrong tool for a character biography', async () => {
+    const text = '悬疑，竖版封面构图，顶部留白。画面中央是灯塔，背景是海面，水彩质感。按这个写人物小传。'
+    const tx = {
+      agentMessage: { findFirst: async () => ({ id: 'author-message', parts: [{ type: 'text', text }] }) },
+      agentRun: { findFirst: async () => ({ id: 'run' }), findFirstOrThrow: async () => ({ startRequest: { prompt: text } }) },
+      agentChildExecutionGrant: { findUnique: async () => null }, agentSession: { findFirst: async () => ({}) },
+    }
+    const authority = await readCoverGenerationAuthority(tx as unknown as Parameters<typeof readCoverGenerationAuthority>[0], context())
+    const ctx = { ...context(), agentReviewReadbackEnabled: true, coverGenerationAuthority: authority }
+    const result = await coverGenerateTool.execute(ctx, { prompt: '生成一张作品封面' })
+    expect(result).toMatchObject({ failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' })
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
   it('blocks declined generation before the image service', async () => {
     const ctx = { ...context(), coverGenerationAuthority: { kind: 'denied' as const } }
     expect(await coverGenerateTool.execute(ctx, { prompt: '书封提示词' })).toMatchObject({ outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' })

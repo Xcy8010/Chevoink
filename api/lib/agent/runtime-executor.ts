@@ -1,3 +1,6 @@
+import { mayOfferCoverGeneration, offerCoverTool } from './cover-generation-authority.js'
+import { originalPrompt } from './original-request.js'
+import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
 import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
@@ -572,7 +575,14 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
     || message.role === 'system' && message.content.startsWith(CHAPTER_MEMORY_MARKER))
   const finishingMemory = memoryCheck?.role === 'system'
+  // Leave prepared requests intact. After author input, the owned reply determines scope at dispatch.
+  const initialPrompt = originalPrompt(current.state.originalRequest)
+  const offerCover = prepared || lease.parent || !initialPrompt || !agentReviewReadbackEnabled(originalSpec.scope)
+    || mayOfferCoverGeneration(initialPrompt) || frame.state.messages.some(message =>
+      message.role === 'user' && message.historySourceId?.startsWith('live-')
+      || message.role === 'assistant' && message.toolCalls?.some(call => call.name === 'ask_user'))
   const candidateTools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
+    .filter(tool => offerCover || offerCoverTool(tool.function.name, false, initialPrompt ?? ''))
     .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
   const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,

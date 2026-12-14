@@ -212,3 +212,15 @@ it('reports a stale custom model as a recoverable pause without dispatch or auto
   expect(connect).not.toHaveBeenCalled()
   expect(mocks.restore).not.toHaveBeenCalled()
 })
+
+it('checks the same run on a pending receipt and connects only after reconciliation', async () => {
+  const { result, connect } = fixture()
+  mocks.resume.mockRejectedValueOnce(new AgentApiError('待核对', 409, 'MODEL_RECEIPT_PENDING'))
+    .mockResolvedValueOnce({ runId: 'resumed', eventStartSeq: 3 })
+  await act(() => result.current.handleContinue())
+  expect(mocks.note).toHaveBeenCalledWith('run', expect.objectContaining({ code: 'MODEL_RECEIPT_PENDING' }))
+  expect(connect).not.toHaveBeenCalled()
+  await act(() => result.current.handleContinue())
+  expect(mocks.resume.mock.calls).toEqual([['run', null], ['run', null]])
+  expect(connect).toHaveBeenCalledOnce()
+})

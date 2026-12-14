@@ -64,7 +64,7 @@ import { isBodyWriteAction, resolveChapterWriteTarget, restoreLegacyChapterWrite
 import { findOwnedPlan, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { routedPlanSaveArgs } from './tools/durable-plan.js'
 import { isLocalModelProvider } from '../../../shared/local-model.js'
-import { readCoverGenerationAuthority } from './cover-generation-authority.js'
+import { coverGenerationDeniedMessage, mayOfferCoverGeneration, offerCoverTool, readCoverGenerationAuthority } from './cover-generation-authority.js'
 import { isNovelDirectionSetup } from './task-spec.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../shared/contracts/novel-tags.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
@@ -1763,6 +1763,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const initialTools = (await currentToolPolicy()).tools
     const initialNames = new Set(initialTools.map(tool => tool.name))
     const studio = agentReviewReadbackEnabled(taskSpec.scope)
+    // Only narrow the initial tool menu. A later instruction or answered question can change scope.
+    let offerCover = !studio || continuingTask || !!ownedGoalExecution || !!sessionPolicy?.spawnedFromSessionId
+      || mayOfferCoverGeneration(params.prompt)
     const localSingle = studio && isLocalModelProvider(modelRuntime.provider ?? '') && !isTextOnlyModel(modelRuntime)
       && params.mode === 'build' && !params.resume && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
       && !params.attachments?.length && !params.selection
@@ -2441,6 +2444,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           }
         }
         if (supplements.length) {
+          offerCover = true
+          if (creative?.name === 'cover_generate') creative = undefined
           liveInputs.push(...supplements)
           completedWritingWrapUp.value = null
           chapterMemoryWrapUp = false
@@ -2601,8 +2606,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         bootstrapCall = {id: randomUUID(), name:'chapter_read', arguments:JSON.stringify({chapterId:focusedTurn.read})}
       }
       const presented = focusedTurn ? creativeDefinitions(availableDefinitions) : availableDefinitions
+      const coversAvailable = offerCover || Boolean(toolContext.authorQuestionAnswers?.size)
       const openAITools = textOnlyModel || attachmentPause ? [] : presented
         .filter(definition => toolContext.toolAuthority?.has(definition.function.name)
+          && offerCoverTool(definition.function.name, coversAvailable, params.prompt)
           && (!liveInputs.length || supplementalAttachments.length > 0 && ['view_image', 'read_file'].includes(definition.function.name)))
       const toolDefinitionTokens = estimateToolDefinitionTokens(openAITools)
       const textOnlyWebQuestionRequired = !liveInputs.length && textOnlyModel && !publicVerification && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
@@ -3387,6 +3394,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const knownBatchReviewResults = new Map<string, string>()
       for (let callIndex = 0; callIndex < effectiveToolCalls.length; callIndex += 1) {
         let call = effectiveToolCalls[callIndex]
+        if (!offerCoverTool(call.name, coversAvailable, params.prompt)) {
+          const reason = call.name === 'cover_generate' ? coverGenerationDeniedMessage : '未修改作品封面提示词，继续作者要求的任务。'
+          deferToolProposal(call, reason, messageId, bus)
+          messages.push({ role: 'tool', toolCallId: call.id, content: reason })
+          continue
+        }
         if (call.name === 'read_file' && !liveInputs.length && !bootstrapCall && attachmentStage.pauseNotice()) {
           const reason = '附件本段读取已结束，剩余提议未执行。'
           deferToolProposal(call, reason, messageId, bus)
@@ -3618,6 +3631,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           undefined, coordinatedCommit || bootstrapCall?.id === call.id ? async () => { await bus.persist() } : undefined,
           Boolean(family && writeCutoffs[family]))
         if (!outcome) continue
+        if (outcome.failureCode === 'COVER_GENERATION_NOT_AUTHORIZED') {
+          offerCover = false
+          if (creative?.name === 'cover_generate') creative = undefined
+        }
         if (admittedPublicStep && publicWebQueue) {
           if (outcome.part.status === 'success' && call.name === 'web_search') publicWebQueue.push(...publicWebReadSteps(outcome.part.display))
           if (outcome.failureCode && /^(?:CREDIT_WEB_TOOL_PENDING|RESEARCH_REQUEST_UNCERTAIN|RESEARCH_REQUEST_ALREADY_RESERVED)$/u.test(outcome.failureCode)) {

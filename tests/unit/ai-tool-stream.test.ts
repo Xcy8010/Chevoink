@@ -916,3 +916,15 @@ describe('lossless tool argument transport', () => {
     expect(() => new SseDataDecoder(() => { throw new Error('consumer failed') }).push('data: {}\n\n')).toThrow('consumer failed')
   })
 })
+
+it.each([true, false])('keeps a complete SSE response only after DONE on a socket reset (%s)', async complete => {
+  const data = 'data: {"choices":[{"delta":{"content":"片段"}}]}\n\n' + (complete ? 'data: [DONE]\n\ndata: {broken' : '')
+  const fetcher = vi.fn(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(data)) },
+    pull(controller) { controller.error(new TypeError('terminated')) },
+  })))
+  vi.stubGlobal('fetch', fetcher)
+  if (complete) await expect(invoke()).resolves.toMatchObject({ content: '片段' })
+  else await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_INCOMPLETE' })
+  expect(fetcher).toHaveBeenCalledOnce()
+})

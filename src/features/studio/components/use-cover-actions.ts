@@ -1,3 +1,4 @@
+import { hasCoverScene } from '../../../../shared/cover-scene'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { buildApiUrl } from '@/app/api-base'
@@ -13,6 +14,7 @@ import { isCoverFollowUp } from '../lib/cover-workshop'
 import type { CoverFormState } from '../types'
 
 type CoverActions = {
+  modelSelection: import('../../../../shared/contracts/agent-model-assignments.js').AgentModelSelection | undefined
   activeNovelId: string
   currentNovel: Novel | null
   coverForm: CoverFormState | null
@@ -34,7 +36,7 @@ function prependCovers(incoming: CoverAsset[], previous: CoverAsset[]) {
 
 /** Cover API mutations and cache propagation, independent from editor/layout orchestration. */
 export function useCoverActions({
-  activeNovelId, currentNovel, coverForm, isActiveNovel, setCoverForm, setCoverMessage,
+  activeNovelId, currentNovel, coverForm, modelSelection, isActiveNovel, setCoverForm, setCoverMessage,
   setCoverAssets, setSelectedCoverId, setCurrentNovel, syncStudioPayload,
 }: CoverActions) {
   const queryClient = useQueryClient()
@@ -65,11 +67,12 @@ export function useCoverActions({
     return uploadReference(new File([blob], url.pathname.split('/').pop()!, { type: blob.type }))
   }
 
-  async function prepareCoverPrompt({ novelId, referenceImageUrl, additionalReferenceImageUrls, draftPrompt, previousDesign, editOriginal }: {
-    novelId: string; referenceImageUrl?: string; additionalReferenceImageUrls?: string[]; draftPrompt: string; previousDesign?: string; editOriginal?: boolean
+  async function prepareCoverPrompt({ writer = modelSelection, novelId, referenceImageUrl, additionalReferenceImageUrls, draftPrompt, previousDesign, editOriginal }: {
+    writer?: CoverActions['modelSelection']; novelId: string; referenceImageUrl?: string; additionalReferenceImageUrls?: string[]; draftPrompt: string; previousDesign?: string; editOriginal?: boolean
   }) {
     if (!coverForm) throw new Error('封面参数尚未准备完成')
     const form = coverForm
+    if (!writer) throw new Error('请先选择模型。')
     const followUp = !editOriginal && isCoverFollowUp(draftPrompt)
     const preferences = [
       !editOriginal && currentNovel?.tags.length && '作品标签：' + currentNovel.tags.join('、'),
@@ -79,6 +82,7 @@ export function useCoverActions({
       !followUp && draftPrompt.trim(),
     ]
     return generateCoverPrompt({
+      modelSelection: writer,
       novelId,
       novelTitle: currentNovel?.displayTitle?.trim() || currentNovel?.title.trim() || form.novelTitle.trim(),
       summary: currentNovel?.summary.trim() || form.summary.trim() || '暂无简介',
@@ -123,6 +127,9 @@ export function useCoverActions({
       const form = coverForm
       if (!form) throw new Error('封面参数尚未准备完成')
       if (request.editOriginal && (!request.reference || !request.draftPrompt.trim())) throw new Error('请选择原图并描述要修改的地方。')
+      // Bind the click to this window before any asynchronous reference uploads.
+      const writer = modelSelection
+      if (!writer) throw new Error('请先选择模型。')
       const sources = Array.isArray(request.reference) ? request.reference : request.reference ? [request.reference] : []
       if (sources.length > 4) throw new Error('最多添加 4 张参考图。')
       const urls: string[] = []
@@ -141,13 +148,18 @@ export function useCoverActions({
         ...(request.editOriginal ? { editOriginal: true } : {}),
       }
       const design = await coverPromptMutation.mutateAsync({
-        ...source, draftPrompt: request.draftPrompt, previousDesign: request.previousDesign,
+        ...source, writer, draftPrompt: request.draftPrompt, previousDesign: request.previousDesign,
       })
       if (!isActiveNovel(request.novelId)) throw new Error('作品已切换，未生成封面。')
       if (!design.prompt.trim()) throw new Error('没有得到可用的封面设计，请调整描述。')
       const negativePrompt = form.negativePrompt.trim() || design.negativePrompt?.trim()
+      // Preserve the submitted composition after the design/policy check. The image
+      // service adds the owned book's title and byline separately from this text.
+      const original = request.draftPrompt.trim()
+      const prompt = !request.editOriginal && !request.previousDesign && hasCoverScene(original)
+        ? original : design.prompt.trim()
       return generateCoverImages({
-        ...source, prompt: design.prompt.trim(), size: FIXED_NOVEL_COVER_SIZE, count: form.count,
+        ...source, prompt, size: FIXED_NOVEL_COVER_SIZE, count: form.count,
         ...(negativePrompt ? { negativePrompt } : {}),
       })
     },

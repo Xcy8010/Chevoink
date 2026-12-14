@@ -67,7 +67,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     const runtime = await resolveCoverImageRuntime(undefined, userId)
     const routes = coverImageRuntimes(runtime, request.editOriginal, Boolean(request.additionalReferenceImageUrls)).map(value => publicRoute(value.route))
     const contentPolicy = await contentPolicyEnabledForUser(userId, tx)
-    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: [request.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(request.referenceImageUrl), bookTitle, byline),
+    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: [request.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(request.referenceImageUrl), bookTitle, byline, request.prompt),
         coverReferenceOrder(1 + (request.additionalReferenceImageUrls?.length ?? 0), request.editOriginal)].filter(Boolean).join('\n'),
       ...(request.referenceImageUrl && !request.editOriginal && !request.additionalReferenceImageUrls ? { referenceInstruction: COVER_REFERENCE_DESCRIPTION } : {}),
       ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),

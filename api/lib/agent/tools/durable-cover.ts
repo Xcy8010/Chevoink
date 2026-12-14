@@ -221,7 +221,8 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   if (!capability || tool.name !== 'cover_generate' || capability.lease.userId !== ctx.userId || capability.lease.runId !== ctx.runId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '封面生成缺少原任务能力。')
   const lease = { ...capability.lease }, normalize = (value: unknown) => Object.fromEntries(Object.entries(coverGenerateTool.parameters.parse(normalizeToolInput(tool, value))).filter(([, value]) => value !== undefined))
   const args = normalize(raw)
-  const admission = await withRunLease(lease, async tx => {
+  type Admission = { work?: CoverWork; coverConsentSource?: string; coverDenied?: boolean; authorBrief?: string }
+  const admission: Admission = await withRunLease(lease, async tx => {
     const old = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: capability.operationKey } } })
     if (old) {
       if (runtimeJson(old.inputSnapshot).hash !== old.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
@@ -235,7 +236,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
     if (authority.kind === 'denied') return { coverDenied: true as const }
     if (authority.kind === 'one') {
       const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${authority.sourceMessageId}` }, select: { id: true } })
-      return used ? { coverDenied: true as const } : { coverConsentSource: authority.sourceMessageId }
+      return used ? { coverDenied: true as const } : { coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
     }
     return {}
   })
@@ -244,7 +245,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
     const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true, author: { select: { nickname: true } } } })
     if (!novel) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品不存在或无权访问。')
     const parsed = coverGenerateTool.parameters.parse(args), count = admission.coverConsentSource ? 1 : parsed.count ?? 1
-    const prompt = enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
+    const prompt = admission.authorBrief ?? enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
     const urls = await coverAttachments(ctx, parsed.referenceImageNumbers)
     const references = urls?.map((url, i) => ({ number: parsed.referenceImageNumbers![i], url }))
     const runtime = await resolveCoverImageRuntime(undefined, ctx.userId)
@@ -253,7 +254,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
     const contentPolicy = await contentPolicyEnabledForUser(ctx.userId)
     work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, title: novel.title, displayTitle: novel.displayTitle, prompt,
       ...(references && { references }),
-      designBrief: [coverImageBrief(Boolean(references), novel.displayTitle?.trim() || novel.title, coverByline(novel.author.nickname)),
+      designBrief: [coverImageBrief(Boolean(references), novel.displayTitle?.trim() || novel.title, coverByline(novel.author.nickname), prompt),
         coverReferenceOrder(references?.length ?? 0)].filter(Boolean).join('\n'),
       count, size: FIXED_NOVEL_COVER_SIZE, assetIds: Array.from({ length: count }, () => randomUUID()), route: routes[0].route,
       ...(contentPolicy ? { contentPolicy: true } : {}),

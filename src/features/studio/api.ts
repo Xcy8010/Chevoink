@@ -83,7 +83,7 @@ function normalizeFetchError(error: unknown): string {
 }
 
 function normalizeResponseError(status: number, message?: string): string {
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return '登录状态已失效，请重新登录后再试。'
   }
 
@@ -125,8 +125,9 @@ export async function requestData<T>(path: string, options?: RequestDataOptions)
 
     if (!response.ok) {
       const failure = result && typeof result === 'object' && 'error' in result ? result.error : undefined
-      const required = notifyAccountRequirement(response.status, failure?.code)
-      const message = required && failure?.message ? failure.message : normalizeResponseError(response.status, failure?.message ?? (rawText || undefined))
+      notifyAccountRequirement(response.status, failure?.code)
+      const message = normalizeResponseError(response.status,
+        failure?.message || (response.status === 403 ? undefined : rawText || undefined))
       throw new ApiClientError(message, response.status, failure?.fieldErrors, failure?.code)
     }
 

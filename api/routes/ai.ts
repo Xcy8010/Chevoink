@@ -1,3 +1,4 @@
+import { agentModelSelectionSchema } from '../../shared/contracts/agent-model-assignments.js'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 
@@ -24,6 +25,7 @@ const hasEditSource = (input: { editOriginal?: boolean; referenceImageUrl?: stri
   (!input.editOriginal && !input.additionalReferenceImageUrls) || Boolean(input.referenceImageUrl?.trim())
 
 const coverPromptSchema = z.object({
+  modelSelection: agentModelSelectionSchema.optional(),
   novelId: z.string().min(1).max(64).optional(),
   novelTitle: z.string().min(1),
   summary: z.string().min(1),
@@ -84,6 +86,7 @@ router.post('/cover-prompt', async (req: Request, res: Response): Promise<void> 
     const body = parseBody(coverPromptSchema, req.body, '请提供作品标题、简介和题材。')
 
     const payload = await generateCoverPromptData(userId, {
+      modelSelection: body.modelSelection,
       novelId: body.novelId,
       novelTitle: body.novelTitle.trim(),
       summary: body.summary.trim(),

@@ -1,14 +1,15 @@
+import { hasCoverScene } from '../../../shared/cover-scene.js'
 import type { Prisma } from '@prisma/client'
 import { originalPrompt, readOriginalTaskRequest } from './original-request.js'
 import type { ToolContext } from './tools/types.js'
 
 export type CoverGenerationAuthority =
   | { kind: 'denied' | 'unchanged' }
-  | { kind: 'one'; sourceMessageId: string; offer?: string }
+  | { kind: 'one'; sourceMessageId: string; offer?: string; authorBrief?: string }
 
 const affirmative = /^(?:好(?:的|呀|啊|吧)?|行(?:的)?|可以(?:的)?|同意|嗯嗯?|ok(?:ay)?|yes)[。！!.\s]*$/iu
 const coverSubject = /(?:封面|书封|book cover)/iu
-const action = '(?:生成|制作|设计|做|画|绘制|出|创作|配|弄|整|试做|落成|generate|make|create|design)'
+const action = '(?:生成|制作|设计|做|画(?!面|风|质)|绘制|出(?!版)|创作|配(?!合|色)|弄|整(?!理)|试做|落成|generate|make|create|design)'
 const noGeneration = /^(?:(?:请|这次|现在|目前|先)\s*)*(?:暂时不要|暂时不|不需要|不要|不必|不用|无需|暂不|先别|先不|不|别|禁止|停止)\s*(?:(?:再|帮我|给我|为我|直接)\s*)*(?:生成|制作|设计|做|画|绘制|出图|生图)(?:\s*(?:任何|新(?:的)?|一张|两张|作品|小说|这个|该)?\s*(?:封面|书封)(?:候选(?:图)?|图)?)?(?:\s*(?:了|就好|即可|先))?\s*$/u
 const coverFirstRefusal = /^(?:作品)?(?:封面|书封)(?:先|暂时)?(?:不要|别|不用|不必|不)(?:再)?(?:生成|制作|设计|做|画)(?:了)?$/u
 const proposalObject = /(?:封面|书封)(?:(?:候选|设计|生成|专用|参考)?(?:的|用的)?)(?:方案|建议|提示词|文案|构图|思路|灵感|说明|示例|教程)|(?:多少钱|价格|收费|费用|查价|询价|报价|好贵|太贵|很贵|失败了|怎么|如何|要不要|是否|问我)/iu
@@ -16,7 +17,7 @@ const onlyOtherAction = /^(?:(?:请|先|只|仅|先只|先给我|请帮我|帮�
 const directAction = new RegExp('^(?:(?:请(?:你)?|麻烦(?:你)?|能(?:否|不能)|可以|请帮我|帮我|给我|为我|我想(?:请你|让你)?|我(?:已经)?(?:明确)?(?:同意|确认|授权)|能帮我|然后|并且?|再|先|只|直接|现在|开始|马上|立刻)\\s*){0,6}(?:(?:按照|按|用|根据|参考|给|为|替|替我|帮|把|将|给这本|给小说)\\s*[^。！？，、，；;]{0,44}?)?(' + action + '[^。！？，、，；;]{0,90})', 'iu')
 const contextualAction = new RegExp('^' + action + '(?:吧|一下|一张|一个|一版|两张|候选(?:图)?|图片|一下吧)?\\s*$', 'iu')
 const delegated = /(?:封面|书封).{0,18}(?:交给你(?:来做|负责|处理)?|你来(?:做|画|生成|制作|负责|处理)|你全权负责|由你全权决定|你来定(?:风格|画面)?并做)/u
-const coverFirstAction = new RegExp('^(?:封面|书封)\\s*(?:(?:则|就|也|请|帮我|由你|直接|先|只|仅|最多|按.{1,40}|用.{1,40})\\s*)*' + action, 'iu')
+const coverFirstAction = new RegExp('^(?:封面|书封)\\s*(?:(?:则|就|也|请|帮我|由你|直接|先|只|仅|最多|按.{1,40}|用.{1,40})\\s*)*' + action + '(?!师)(?:一下|一张|一版|两张|候选(?:图)?|图片|吧)?$', 'iu')
 const offerAction = new RegExp(action + '[^。！？!?；;，,\\n]{0,55}(?:封面|书封|book cover)', 'iu')
 const offerCue = /^(?:(?:你)?(?:要不要|要|需要|是否(?:需要|要)?|愿意让我|想让我|希望)(?:我|让我)?|我(?:可以|来)|(?:下一步)?建议|shall i|would you like me to)\s*(?:[，,：:]\s*)?/iu
 const awaitsConfirmation = /(?:先|之前|前)(?:再)?(?:让|请|等|由)(?:我|你|作者)(?:先|再)?(?:确认|批准|同意|决定|点头|审核)|(?:等(?:待)?|待|征得|经过|经)(?:我|你|作者)(?:的)?(?:确认|批准|同意|决定|点头|审核)|(?:我|你|作者)(?:先|再)?(?:确认|批准|同意|决定|点头|审核)(?:之后|以后|后|才|再)|(?:确认|同意|点头)(?:之后|以后|后)再(?:生成|制作|设计|做|画)|(?:先|提前)(?:问我|征求(?:我|你的)意见)|(?:(?:需要|请)(?:我|你|作者)(?:先|再)|(?:我|你|作者)先)(?:确认|批准|同意|点头|审核)|confirm(?:ation)?[^。！？!?]{0,28}before|until (?:i|you) (?:confirm|approve)/iu
@@ -26,7 +27,14 @@ const alternatives = /(?:还是|或者|或是|要么|二选一|也可以|也可|
 const priceCondition = /(?:先查(?:询)?价|先问价|(?:如果|若|只要|只有|必须|前提).{0,28}(?:免费|不收费|不扣费|额度|价格|费用|元))/iu
 
 function outsideQuotes(value: string) {
-  return value.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|「[^」]*」|『[^』]*』|“[^”]*”|^>\s.*$/gmu, '')
+  return value.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|《[^》]*》|「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^'\n]*'|^[ \t]*>.*$/gmu, '')
+}
+
+function authorRequest(text: string) {
+  const request = outsideQuotes(text).trim()
+  // A polite imperative and an instruction to edit then render still have a generation verb.
+  return request.replace(/^(?:可以|能不能|能否)(帮我|给我|为我)([^？?。]+)吗[?？]?$/u, '$1$2')
+    .replace(/^(?:请|帮我|请帮我)?(?:修改|优化|润色|调整)提示词(?:之)?后[，,]?\s*(?=(?:直接|再)?(?:生成|画|制作))/u, '')
 }
 
 function clausesOf(text: string) {
@@ -56,23 +64,79 @@ function conditionsPending(author: string): boolean {
     || clausesOf(author).some(clause => /^(?:如果|若(?:是|要|有|无|没)|只要|只有|除非|前提|等到|待到|until|only if|unless|provided that)/iu.test(clause))
 }
 
+// Check the requested deliverable, not just a verb and a nearby mention of a cover.
+const coverTarget = /(?:封面|书封|book cover)(?:候选图?|图|图片)?(?:供我(?:选择|挑选)|就够|就好|即可|吧|一下|看看|给我看看)?[.\s]*$/iu
+const textTask = /(?:续写|撰写|写作|写(?:一|个|场景|诗|首|第)|取名|起名|命名|书名推荐|取.{0,4}书名|简介|小传|分镜|描写如下|档案|译成|英文版|改成英文|关键词|转成|存档|素材|小说内容|只做|只想|建议|打分|评分|几分|分数|校对|查错|提示语)/u
+const deferred = /(?:等我|先确认|先核对价格|先查价|先报(?:个)?价|暂缓|先别动|下一步再做|仅供参考|仅作参考|只作参考|(?:先别|不要|不用|别|禁止|暂不|请勿)(?:直接|真的|实际)?(?:生图|出图|做图|生成(?:图片)?(?:$|[。！？!?；;，,\s])))/iu
+const inquiry = /价格|查价|询价|费用|额度|扣费|成本|预算|免费|积分|多少钱|多钱|价钱|收费|报价|credits?|行吗|可以吗|能否|请问|多贵|几块钱|多久|多少|几分钟|吗(?:[。！\s]|$)/iu
+
+function coverDiscussionOnly(author: string) {
+  // Qualifiers apply to the whole message, including a later example that looks imperative.
+  const request = author.replace(/(?:不要|不用|无需)(?:主动)?(?:报价|询价|查价)/gu, '')
+  return deferred.test(request) || clausesOf(request).some(clause => inquiry.test(clause)
+    && !/^(?:画面|背景|标题|书名|不要写)/u.test(clause)) || /[?？]/u.test(request)
+    || /(?:只|仅)(?:需|要|用|帮我)?(?:看|写|翻译|润色|改写|优化|讨论|分析|评价|点评)|(?:改|写|优化|调整|润色|编辑|完善|整理|修改)(?:一下|下|这个|这段|封面|生图|图片|的)*提示词|举例|例子|示例|引用|转述|(?:说|写道|表示|原话|提到)[：:]|讨论封面|封面是什么/iu.test(request)
+}
+
+function standaloneCoverBrief(author: string) {
+  const clauses = clausesOf(author)
+  if (!hasCoverScene(author) || conditionsPending(author) || explicitRefusal(clauses)) return false
+  if (clauses.some(clause => onlyOtherAction.test(clause) || proposalObject.test(clause.replace(/(?:书封|封面)构图/gu, '构图')))) return false
+  const reference = /提示词|prompt|引用|摘自|范文|例如|示例|样例|范例|原文|摘录|参考资料|仅供|仅作|只作|只供|别人|这段|举例|案例|摘录自|转发|样本|借鉴|仅参考/iu
+  const otherTask = /讨论|看看|评价|分析|解释|检查|翻译|润色|优化|改写|修改|扩写|缩写|正文|大纲|细纲|文案|保存|收藏|记住|记录|暂存|应用|对比|点评|复述|总结|提取/u
+  const withheld = /请勿|先等|确认|暂缓|稍后|暂时不|先不|暂不|不要|不用|不必|不许|无需|禁止|别(?:再|画|做|出|生成|生图|制作)|不(?:出图|生图|生成|需要|想|可|做|画|制作)|未授权|等我|先问|再说|拒绝|取消|暂停|停止/u
+  // A caption or a pasted passage attached to a writing request is not a standalone brief.
+  const heading = /^[\p{Script=Han}A-Za-z0-9 ]{0,12}(?:封面|书封|book cover)(?:设计|构图|画面|插画|图)?(?:[：:]|$)/iu
+  const [first, second] = clauses
+  if (!first) return false
+  // Allow a short genre label before the cover heading. Prose introducing a pasted brief is not a label.
+  const genre = /^[\p{Script=Han}A-Za-z0-9 ]{1,12}$/u
+  const directive = /^(?:请|把|将|帮|给|按|告诉|先|只|仅|这是|以下|下面|已有|原来|写|接着|换|下一步)|资料|内容|要求|任务|描述如下|例子/u
+  if (!directCoverGeneration(first) && (directive.test(first)
+    || !(heading.test(first) || genre.test(first) && second && heading.test(second)))) return false
+  // An instruction following the artwork can make the artwork input to another job.
+  // Explicit rendering requests are still handled separately by directCoverGeneration.
+  if (clauses.slice(1).some(clause => /^(?:请|麻烦|帮我|给我|替我|为我|能不能|可否|根据|按照|用这|写|编写|配一段)/u.test(clause))) return false
+  if (textTask.test(author)) return false
+  return !reference.test(author) && !otherTask.test(author) && !withheld.test(author)
+}
+
 function directCoverGeneration(author: string): boolean {
   const clauses = clausesOf(author)
-  if (explicitRefusal(clauses) || conditionsPending(author)) return false
-  const hasCoverContext = coverSubject.test(author)
+  if (!coverSubject.test(author) || explicitRefusal(clauses) || conditionsPending(author) || coverDiscussionOnly(author)) return false
   return clauses.some(clause => {
     if (onlyOtherAction.test(clause)) return false
     if (coverSubject.test(clause)) {
-      const effect = directAction.exec(clause)?.[1]
-      if (effect && !proposalObject.test(effect)
-        || !proposalObject.test(clause) && (coverFirstAction.test(clause) || delegated.test(clause))) return true
+      // Keep a scene after “生成封面：” separate from the requested object.
+      const [prefix] = clause.split(/[：:]/u, 1)
+      const command = coverTarget.test(prefix) ? prefix : clause
+      const effect = directAction.exec(command)?.[1]
+      if (proposalObject.test(command)) return false
+      if (effect && coverTarget.test(effect) && !/(?:关于|一份|调查|报告|资料|整理)/u.test(effect)) return true
+      if (coverFirstAction.test(clause) && !/^(?:封面|书封)(?:设计|生成|制作)$/u.test(clause) || delegated.test(clause)) return true
     }
-    return hasCoverContext && contextualAction.test(clause.replace(/^(?:直接|先|只|再|就|请)\s*/u, ''))
+    return contextualAction.test(clause.replace(/^(?:直接|先|只|再|就|请)\s*/u, ''))
   })
 }
 
+/** Tool presentation only. Authoritative checks still run against the owned message before dispatch. */
+export function mayOfferCoverGeneration(prompt: string) {
+  const author = authorRequest(prompt)
+  // Short replies require the preceding authenticated turn to decide.
+  return affirmative.test(author) || directCoverGeneration(author)
+    || !coverDiscussionOnly(author) && standaloneCoverBrief(author)
+}
+
+// A text job may include cover artwork as source material. Keep prompt editing available
+// when requested without treating that edit as permission to buy an image.
+export function offerCoverTool(name: string, generate: boolean, prompt: string) {
+  if (generate) return true
+  if (name === 'cover_generate') return false
+  return name !== 'cover_prompt_set' || /提示词|提示语|prompt/iu.test(prompt)
+}
+
 export function coverGenerationDecision(authorText: string, precedingAssistantText?: string): 'denied' | 'one' | 'unchanged' {
-  const author = outsideQuotes(authorText).trim()
+  const author = authorRequest(authorText)
   if (affirmative.test(author)) return precedingCoverOffer(precedingAssistantText) ? 'one' : 'denied'
   if (!directCoverGeneration(author)) return 'denied'
   return oneOnlyCover.test(author) ? 'one' : 'unchanged'
@@ -123,19 +187,23 @@ export async function readCoverGenerationAuthority(tx: Prisma.TransactionClient,
     }
   }
   const originalText = original.prompt ?? ''
-  const sourceText = originalPrompt(source?.parts) ?? originalText
+  const currentText = originalPrompt(source?.parts)
+  const sourceText = currentText ?? originalText
+  // Never infer consent from a child brief, an old request, or an assistant offer.
+  const author = authorRequest(sourceText)
+  if (coverDiscussionOnly(author)) return { kind: 'denied' }
+  const multiple = /(?:两|二|[2-9]|多|几)\s*(?:张|款|版|种|幅|个候选)/u.test(author)
+  if (!original.parentRunId && source && currentText && standaloneCoverBrief(author)
+    && !(multiple && directCoverGeneration(author))) {
+    return { kind: 'one', sourceMessageId: source.id, authorBrief: sourceText.trim() }
+  }
   const sourceDecision = coverGenerationDecision(sourceText)
-  const originalDecision = coverGenerationDecision(originalText)
+  const originalDecision = sourceText === originalText ? sourceDecision : coverGenerationDecision(originalText)
   if (sourceDecision === 'one') return source ? { kind: 'one', sourceMessageId: source.id } : { kind: 'denied' }
   if (sourceDecision === 'unchanged' && originalDecision !== 'one') return { kind: 'unchanged' }
-  if (!affirmative.test(outsideQuotes(sourceText).trim())) {
-    const currentClauses = clausesOf(outsideQuotes(sourceText))
-    if (explicitRefusal(currentClauses) || conditionsPending(sourceText)
-      || currentClauses.some(clause => {
-        if (!coverSubject.test(clause)) return false
-        const effect = directAction.exec(clause)?.[1]
-        return onlyOtherAction.test(clause) || !!effect && proposalObject.test(effect)
-      })) return { kind: 'denied' }
+  if (!affirmative.test(author)) {
+    if (currentText && currentText !== originalText && sourceDecision === 'denied'
+      && !/^(?:继续|接着|请继续|继续执行|继续任务)[。！!\s]*$/u.test(currentText)) return { kind: 'denied' }
     if (originalDecision !== 'one') return { kind: originalDecision }
     const admitted = await tx.agentMessage.findFirst({ where: { runId: original.sourceRunId, role: 'user',
       NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } })

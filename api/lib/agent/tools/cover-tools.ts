@@ -69,7 +69,7 @@ export const coverGenerateTool = defineTool({
     }
 
     // 服务端强制保险：清洗「无文字」类负向短语，并确保提示词要求封面带书名标题文字
-    const finalPrompt = enforceCoverTitleInPrompt(args.prompt.trim(), novel.title, novel.displayTitle)
+    const finalPrompt = authority?.kind === 'one' && authority.authorBrief ? authority.authorBrief : enforceCoverTitleInPrompt(args.prompt.trim(), novel.title, novel.displayTitle)
 
     const references = await coverAttachments(ctx, args.referenceImageNumbers)
     const operationId = authority?.kind === 'one'

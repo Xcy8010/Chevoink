@@ -1,4 +1,5 @@
 import { withCoverRequest } from './governance-cover-requests.js'
+import { hasCoverScene } from '../../shared/cover-scene.js'
 import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_EDIT_PROMPT, COVER_PROMPT_DESIGN, COVER_REFERENCE_DESCRIPTION, COVER_REFERENCE_GUIDANCE, coverByline, coverImageBrief, coverImagePrompt, withCoverByline } from './cover-design.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { assertGovernanceAllowed } from './governance-access.js'
@@ -1538,9 +1539,14 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
 
   const responsesFrame = useResponses ? createResponsesToolFrameAdapter(contentPolicy) : null
+  let receivedDone = false
   const frames = new SseDataDecoder(data => {
+    if (receivedDone) return
     if (data.trim() === '[DONE]') {
-      if (!responsesFrame) streamFinished = true
+      if (!responsesFrame) {
+        streamFinished = true
+        receivedDone = true
+      }
       return
     }
     if (!data.trim()) return
@@ -1564,6 +1570,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       frames.push(decoder.decode(value, { stream: true }))
       await persistObservation()
       if (previewText) await flushPreview()
+      // The SSE terminator closes the response even if the gateway keeps the socket open.
+      if (receivedDone) break
     }
     frames.push(decoder.decode(), true)
     if (!streamFinished) throw new Error('模型连接提前结束，未执行未确认完整的工具；请继续当前任务。')
@@ -2197,6 +2205,13 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
   const book = input.novelId ? await prisma.novel.findFirst({ where: { id: input.novelId, authorId: userId },
     select: { author: { select: { nickname: true } } } }) : undefined
   if (input.novelId && !book) throw new DataAccessError(404, 'NOT_FOUND', '作品不存在或无权访问。')
+  // Resolve only the current composer's text model. Old clients can use a saved main
+  // assignment, but must not silently purchase a different default or cover-specific tier.
+  const selection = input.modelSelection
+  const writer = selection
+    ? await getModelTierRuntime(selection.modelTier, userId, selection.customModelId, selection.reasoningEffort, undefined, true)
+    : (await assignedTaskModel(userId, input.novelId, 'main'))?.runtime
+  if (!writer) throw new DataAccessError(409, 'MODEL_SELECTION_REQUIRED', '请先选择模型。')
   const byline = coverByline(book?.author?.nickname)
   const contentPolicy = await contentPolicyEnabledForUser(userId)
   const reference = input.referenceImageUrl ? await readCoverReference(input.referenceImageUrl, userId) : undefined
@@ -2227,6 +2242,9 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
   const prompt = await generateTextCompletion(systemPrompt, userPrompt, {
     userId,
     action: 'generateCoverPrompt',
+    explicitModelSelection: true,
+    modelRuntime: writer,
+    reasoningEffort: writer.reasoningEffort,
     coverContentPolicy: contentPolicy,
     novelId: input.novelId,
     targetType: 'coverPrompt',
@@ -2266,7 +2284,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   const ownedBook = input.novelId ? await ensureNovelOwner(userId, input.novelId) : undefined
   // The workshop can send only a scene description. Agent prompts already carry their governed title.
   const byline = coverByline(ownedBook?.author?.nickname)
-  const bookTitle = options.origin === 'http' ? ownedBook?.displayTitle?.trim() || ownedBook?.title.trim() : undefined
+  const bookTitle = options.origin === 'http' || hasCoverScene(input.prompt) ? ownedBook?.displayTitle?.trim() || ownedBook?.title.trim() : undefined
   if (!input.operationId) await assertGovernanceAllowed(userId, 'agent')
   if (input.operationId) return (await import('./image-operation.js')).executeImageOperation(userId, input, options.signal, options.origin, bookTitle, byline)
   options.signal?.throwIfAborted()
@@ -2286,7 +2304,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
   try {
   await assertGoalProviderAdmission()
   options.signal?.throwIfAborted()
-    const prompt = coverImagePrompt(input, [input.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(input.referenceImageUrl), bookTitle, byline),
+    const prompt = coverImagePrompt(input, [input.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(input.referenceImageUrl), bookTitle, byline, input.prompt),
       coverReferenceOrder(1 + (input.additionalReferenceImageUrls?.length ?? 0), input.editOriginal)].filter(Boolean).join('\n'))
     generated = await generateImageUrls({ ...input, prompt }, { userId, signal: options.signal, contentPolicy,
       onKnownFailure: async (runtime, httpStatus, empty) => {
