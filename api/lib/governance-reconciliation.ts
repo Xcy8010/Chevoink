@@ -68,7 +68,9 @@ async function findLocal(kind:string, id:string): Promise<Local|null> {
       if (typeof key !== 'string' || !key.startsWith('image:') || v.action !== 'generateCoverImage') return null
       const imagePrice = await frozenFixedPrice({ userId:v.userId, idempotencyKey:key, sourceType:'image_generation', referenceId:null, metadata:null })
       return { owner:v.userId, actionId:id, key, imagePrice, recordedCharge:v.creditChargeMilli, settled:v.billingStatus==='observed',
-        reported:v.usageSource==='fixed_unit', price:null, multiplier:0, input:null, output:null, cache:null, exempt:false, reserved:false }
+        // Direct covers are observed after asset creation and have no token usage source.
+        reported:v.usageSource==='fixed_unit' || (v.targetType==='coverAsset' && v.usageSource===null && Boolean(v.targetId)),
+        price:null, multiplier:0, input:null, output:null, cache:null, exempt:false, reserved:false }
     }
     return {owner:v.userId,actionId:id,key:'usage:'+id,price:v.billingSnapshot,multiplier:v.multiplierBps,settled:v.billingStatus==='settled',input:v.requestTokens,output:v.responseTokens,cache:v.promptCacheHitTokens,reported:v.usageSource==='reported',recordedCharge:v.creditChargeMilli,exempt:v.billingStatus==='exempt',reserved:v.reservedCreditMilli>0}
   }

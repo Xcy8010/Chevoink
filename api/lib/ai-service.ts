@@ -208,7 +208,7 @@ async function recordUsage(input: {
       billingStatus: input.preparedUsageId ? input.modelTier === 'custom' ? 'exempt'
         : input.usageSource === 'unknown' && (input.requestTokens == null || input.responseTokens == null) ? 'pending_usage' : 'observed' : null,
       ...(input.imageCharge ? { billingSnapshot: input.imageCharge, creditChargeMilli: input.imageCharge.amountMilli,
-        usageSource: 'fixed_unit', billingStatus: 'observed' } : {}),
+        billingStatus: 'observed' } : {}),
   }
   const usageLog = input.preparedUsageId
     ? await prisma.aiUsageLog.update({ where: { id: input.preparedUsageId, userId: input.userId,

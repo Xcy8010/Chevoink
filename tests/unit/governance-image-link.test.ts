@@ -36,7 +36,7 @@ beforeEach(() => {
 
 it.each(['imageCharge', 'coverAsset'])('joins the exact %s image debit, ignoring upstream token counts', async targetType => {
   if (targetType === 'coverAsset') db.aiUsageLog.findUnique.mockResolvedValueOnce({
-    ...usage, targetType, targetId: 'asset-id', billingSnapshot: {amountMilli: 7200, chargeKey: key},
+    ...usage, targetType, targetId: 'asset-id', usageSource:null, billingSnapshot: {amountMilli: 7200, chargeKey: key},
   })
   expect(await read()).toMatchObject({state:'matched', userId:'owner', actionId:'image-log', expectedMilli:7200, chargedMilli:7200})
   expect(db.creditLedgerEntry.findMany).toHaveBeenCalledWith(expect.objectContaining({
