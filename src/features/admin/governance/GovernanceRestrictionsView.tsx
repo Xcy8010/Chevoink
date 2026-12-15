@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import Button from '@/components/ui/Button'
@@ -91,7 +92,7 @@ export function GovernanceRestrictionsView({ userId = '', sourceId, initialReaso
         <Button variant="primary" type="submit" disabled={mutation.isPending || query.isFetching || query.isError || (!edit && !legacyIssue && !scopes.length)}>{edit?.action==='revoke'?'撤销此项限制':edit?'延长期限':'执行限制'}</Button>
         {edit && <Button onClick={()=>{setEdit(null);setReason(initialReason)}}>取消编辑</Button>}</div>
     </form></AdminCard>
-    <AdminCard><label className="text-sm">筛选范围<select className={fieldClass} value={filter} onChange={e=>{setFilter(e.target.value as typeof filter);setCursor('')}}><option value="">全部范围</option>{restrictionScopes.map(s=><option key={s} value={s}>{restrictionLabels[s]}</option>)}</select></label>
+    <AdminCard><div className="text-sm">筛选范围<AdminChoiceFilter label="筛选范围" value={filter} options={restrictionScopes.map(s => [s, restrictionLabels[s]])} onChange={choice => {setFilter(choice as typeof filter);setCursor('')}}  /></div>
       <AdminPanelState state={query.isPending?'loading':query.isError?'error':!query.data?.items.length?'empty':'ready'}>
         {query.data?.items.map(row=>{ const active=!row.revokedAt && (!row.expiresAt || Date.parse(row.expiresAt)>Date.now())
           return <article className="space-y-2 border-b border-[var(--border-subtle)] py-4 text-sm" key={row.id}>

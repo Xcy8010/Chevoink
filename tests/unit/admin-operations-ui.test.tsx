@@ -34,7 +34,8 @@ it('applies identifier/model filters in the API URL, and clears unsupported mode
   fireEvent.change(screen.getByLabelText('Run ID'), { target: { value: 'run-synthetic' } })
   fireEvent.click(screen.getByRole('button', { name: '应用筛选' }))
   await waitFor(() => { const url = new URL(request.mock.lastCall![0], 'https://fixture.example.com'); expect(url.searchParams.get('model')).toBe('model + synthetic'); expect(url.searchParams.get('runId')).toBe('run-synthetic') })
-  fireEvent.change(screen.getByLabelText('记录来源'), { target: { value: 'web_tools' } })
+  fireEvent.click(screen.getByRole('button', { name: '记录来源筛选' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: '网页工具回执' }))
   await waitFor(() => { const url = new URL(request.mock.lastCall![0], 'https://fixture.example.com'); expect(url.searchParams.get('source')).toBe('web_tools'); expect(url.searchParams.has('model')).toBe(false); expect(url.searchParams.get('runId')).toBe('run-synthetic') })
 })
 

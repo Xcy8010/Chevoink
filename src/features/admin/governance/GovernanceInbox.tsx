@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -288,13 +289,12 @@ export function GovernanceInbox({ kind }: { kind?: 'report' | 'appeal' | 'usage'
       {kind === 'usage' && <ManualUsageCase onCreated={() => void client.invalidateQueries({ queryKey: ['governance'] })}/>}
     </div>
     <div className="flex flex-wrap items-end gap-3">
-      <label className="min-w-36 text-xs text-[var(--text-secondary)]">案件状态<select className={control} value={params.get('status') ?? ''} onChange={e => change('status', e.target.value)}>
-        <option value="">全部状态</option>{statuses.map(s => <option key={s} value={s}>{caseStatuses[s]}</option>)}</select></label>
+      <div className="min-w-36 text-xs text-[var(--text-secondary)]">案件状态<AdminChoiceFilter label="案件状态" value={params.get('status') ?? ''} options={statuses.map(s => [s, caseStatuses[s]])} onChange={choice => change('status', choice)}  /></div>
       <label className="flex min-h-10 items-center gap-2"><input type="checkbox" checked={params.get('overdue') === 'true'} onChange={e => change('overdue', e.target.checked ? 'true' : '')}/>仅看逾期</label>
       <details className="min-w-48"><summary className="cursor-pointer py-2">更多筛选</summary>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <label>对象<select className={control} value={params.get('target') ?? ''} onChange={e => change('target',e.target.value)}><option value="">全部</option>{targets.map(v => <option key={v} value={v}>{labels[v]}</option>)}</select></label>
-          {kind !== 'appeal' && <label>案件理由<select className={control} value={params.get('category') ?? ''} onChange={e => change('category',e.target.value)}><option value="">全部</option>{Object.entries(kind === 'usage' ? usageCategories : kind === 'report' ? reportReasons : {...reportReasons,...usageCategories}).map(([v,label]) => <option key={v} value={v}>{label}</option>)}</select></label>}
+          <div>对象<AdminChoiceFilter label="对象" value={params.get('target') ?? ''} options={targets.map(v => [v, labels[v]])} onChange={choice => change('target',choice)}  /></div>
+          {kind !== 'appeal' && <div>案件理由<AdminChoiceFilter label="案件理由" value={params.get('category') ?? ''} options={Object.entries(kind === 'usage' ? usageCategories : kind === 'report' ? reportReasons : {...reportReasons,...usageCategories})} onChange={choice => change('category',choice)}  /></div>}
           <label>被调查账号<input className={control} value={params.get('userId') ?? ''} onChange={e => change('userId', e.target.value)}/></label>
           <label>提交日期起<input type="date" className={control} value={params.get('after') ?? ''} onChange={e => change('after',e.target.value)}/></label>
         </div></details>

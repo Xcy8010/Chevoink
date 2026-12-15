@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronRight, Copy, RefreshCw, Search } from 'lucide-react'
@@ -155,10 +156,8 @@ export default function AdminOrdersPage() {
       <AdminTextInput wrapperAs="label" className="admin-order-search" leading={<Search size={17} aria-hidden="true" />} type="search"
         aria-label="搜索订单" placeholder="订单号、交易号或用户昵称" value={draft} maxLength={64} onChange={e=>setDraft(e.target.value)} />
       <button>搜索</button>
-      <select aria-label="状态筛选" value={status} onChange={e=>{setStatus(e.target.value);setPage(1)}}><option value="">全部状态</option>
-        {Object.entries(refunds?refundLabels:orderLabels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>
-      <select aria-label="商品筛选" value={product} onChange={e=>{setProduct(e.target.value);setPage(1)}}><option value="">全部商品</option>
-        {Object.entries({...plans,...packs}).filter(([id])=>id!=='free').map(([id,item])=><option key={id} value={id}>{item.name}</option>)}</select>
+      <AdminChoiceFilter label="状态" value={status} options={Object.entries(refunds ? refundLabels : orderLabels)} onChange={choice => {setStatus(choice);setPage(1)}} />
+      <AdminChoiceFilter label="商品" value={product} options={Object.entries({ ...plans, ...packs }).filter(([id]) => id !== 'free').map(([id, item]) => [id, item.name])} onChange={choice => {setProduct(choice);setPage(1)}} />
       <button type="button" onClick={clear}>重置</button>
     </form>
     <div className="admin-order-row admin-order-heading"><span>商品 / 墨域订单号</span><span>用户 / {refunds?'申请':'下单'}时间</span><span>订单金额</span><span>状态</span></div>

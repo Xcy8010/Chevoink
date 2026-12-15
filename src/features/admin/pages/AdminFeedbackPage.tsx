@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminDialog } from '../admin-dialog'
 import { useAdminQueryState } from '../admin-query-state'
@@ -149,18 +150,10 @@ export default function AdminFeedbackPage() {
             </Button>
           </form>
 
-          <select
-            value={kind}
-            onChange={(event) => {
-              setKind(event.target.value as '' | FeedbackKind)
+          <AdminChoiceFilter label="类别" value={kind} options={[['bug','问题反馈'],['suggestion','建议']]} onChange={choice => {
+              setKind(choice as '' | FeedbackKind)
               setPage(1)
-            }}
-            aria-label="筛选条件" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-          >
-            <option value="">全部类别</option>
-            <option value="bug">问题反馈</option>
-            <option value="suggestion">建议</option>
-          </select>
+            }} />
         </div>
       </AdminCard>
 

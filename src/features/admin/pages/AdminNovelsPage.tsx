@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
 import { AdminRowActions } from './AdminPageControls'
@@ -90,20 +91,10 @@ export default function AdminNovelsPage() {
             </Button>
           </form>
 
-          <select
-            value={status}
-            onChange={(event) => {
-              setStatus(event.target.value)
+          <AdminChoiceFilter label="状态" value={status} options={[['draft','草稿'],['published','连载中'],['completed','已完结'],['archived','已归档']]} onChange={choice => {
+              setStatus(choice)
               setPage(1)
-            }}
-            aria-label="筛选条件" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-          >
-            <option value="">全部状态</option>
-            <option value="draft">草稿</option>
-            <option value="published">连载中</option>
-            <option value="completed">已完结</option>
-            <option value="archived">已归档</option>
-          </select>
+            }} />
         </div>
       </AdminCard>
 

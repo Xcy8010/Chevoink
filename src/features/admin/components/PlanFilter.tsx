@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from './AdminMultiFilter'
 import { planOrder, plans } from '../../../../shared/membership'
 import type { AdminMembershipTag } from '../../../../shared/contracts/admin'
 
@@ -24,18 +25,6 @@ export function MembershipTag({
 
 export function PlanFilter({ value, onChange }: { value: string; onChange: (plan: string) => void }) {
   return (
-    <select
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      aria-label="套餐筛选"
-      className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm"
-    >
-      <option value="">全部套餐</option>
-      {planOrder.map((id) => (
-        <option key={id} value={id}>
-          {plans[id].name}
-        </option>
-      ))}
-    </select>
+    <AdminChoiceFilter label="套餐" value={value} options={planOrder.map(id => [id, plans[id].name])} onChange={choice => onChange(choice)} />
   )
 }

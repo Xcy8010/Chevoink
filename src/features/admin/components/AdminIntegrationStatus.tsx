@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from './AdminMultiFilter'
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
@@ -39,7 +40,7 @@ export default function AdminIntegrationStatus({ client = DEFAULT_CLIENT, window
   return <AdminCard className="mb-4 min-w-0"><section aria-label="云枢只读集成状态">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">云枢只读观测与对账</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">墨域本地业务账为主；外部记录不与本地用量相加，不覆盖 Credits、费率或历史快照。</p></div><Button disabled={query.isFetching} onClick={() => void query.refetch()}>刷新集成状态</Button></div>
     <AdminPanelState state={query.isPending ? 'loading' : query.isError ? 'error' : 'ready'}>{data && current ? <div className="mt-4 space-y-4">
-      <label className="block text-sm">观测来源<select aria-label="观测来源" className="mt-1 block min-h-11 max-w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] px-3" value={resource} onChange={event => setResource(event.target.value as AdminIntegrationResource)}>{Object.entries(LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <div className="block text-sm">观测来源<AdminChoiceFilter label="观测来源" value={resource} resetTo="gateway_charges" options={Object.entries(LABELS)} onChange={choice => setResource(choice as AdminIntegrationResource)}  /></div>
       <div className="flex flex-wrap items-center gap-3"><StatusPill tone={current.state === 'failed' ? 'danger' : 'neutral'}>{STATES[current.state]}</StatusPill><Button disabled={!current.canRead || !selectedWindow || mutation.isPending} aria-describedby="integration-blockers" onClick={() => { if (selectedWindow) mutation.mutate({ resource, window: selectedWindow }) }}>读取只读快照</Button></div>
       <div id="integration-blockers" className="text-sm text-[var(--text-secondary)]">{current.blockingReasons.length ? <ul className="list-inside list-disc space-y-2">{current.blockingReasons.map(reason => <li key={reason}>{reason}</li>)}</ul> : !selectedWindow ? <p>尚未提供可核的统计期间，读取暂不可用。</p> : <p>仅读取已授权来源；不会修改模型、执行作者任务或覆盖本地账务。</p>}</div>
       {mutation.isError ? <p role="alert">读取结果尚未确认，请刷新集成状态核对；系统不会自动重试。</p> : null}

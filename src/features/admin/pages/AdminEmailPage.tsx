@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import AdminUserTimeFields from '../components/AdminUserTimeFields'
 import {
   ADMIN_USER_TIME_ERROR, EMPTY_ADMIN_USER_TIME_DRAFT, adminUserTimeDraft, parseAdminUserTimeDraft,
@@ -413,19 +414,13 @@ export default function AdminEmailPage() {
                 {name:'浅尝创作',filters:{minCreations:1,maxCreations:3}},
                 {name:'近期活跃',filters:{activeWithinDays:7}}, ...(segments.data?.items ?? []),
               ].map((tag,index)=><button type="button" key={index} className="mail-chip" onClick={()=>updateFilter(tag.filters)}>{tag.name}</button>)}</div>
-              <label className="grid gap-1 text-sm">订阅套餐
+              <div className="grid gap-1 text-sm">订阅套餐
                 <PlanFilter value={filters.plan ?? ''} onChange={value => updateFilter({ plan: (value || undefined) as Filters['plan'] })}/>
-              </label>
-              <label className="text-sm">账号角色
-                <select className={field} value={filters.role ?? ''} onChange={event => updateFilter({ role: (event.target.value || undefined) as Filters['role'] })}>
-                  <option value="">全部</option><option value="user">普通用户</option><option value="author">作者</option><option value="admin">管理员</option>
-                </select>
-              </label>
-              <label className="text-sm">测试员资格
-                <select className={field} value={filters.tester ?? ''} onChange={event => updateFilter({ tester: (event.target.value || undefined) as Filters['tester'] })}>
-                  <option value="">全部</option><option value="effective">有效测试员</option><option value="other">其他账号</option>
-                </select>
-              </label>
+              </div>
+              <div className="text-sm">账号角色
+                <AdminChoiceFilter label="账号角色" value={filters.role ?? ''} options={[['user','普通用户'],['author','作者'],['admin','管理员']]} onChange={choice => updateFilter({ role: (choice || undefined) as Filters['role'] })} /></div>
+              <div className="text-sm">测试员资格
+                <AdminChoiceFilter label="测试员资格" value={filters.tester ?? ''} options={[['effective','有效测试员'],['other','其他账号']]} onChange={choice => updateFilter({ tester: (choice || undefined) as Filters['tester'] })} /></div>
               <div className="sm:col-span-2">
                 <AdminUserTimeFields value={audienceTime} onChange={updateAudienceTime} fieldClass={field} />
                 {!audienceTimeValid ? <p role="alert">{ADMIN_USER_TIME_ERROR}</p> : null}

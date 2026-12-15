@@ -40,9 +40,15 @@ it('automatically reads records, pages and filters without inventing local task 
   fireEvent.click(screen.getByRole('button',{name:'下一页'}))
   await waitFor(()=>expect(read).toHaveBeenLastCalledWith(expect.objectContaining({page:2}),expect.any(AbortSignal)))
   await screen.findAllByText('gateway-today-2')
-  fireEvent.change(screen.getByLabelText('云枢记录类型'),{target:{value:'error'}})
+  fireEvent.click(screen.getByRole('button', { name: '云枢记录类型筛选' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: '错误日志' }))
   await waitFor(()=>expect(read).toHaveBeenLastCalledWith(expect.objectContaining({page:1,kind:'error'}),expect.any(AbortSignal)))
-  expect(screen.getByRole('option',{name:'错误日志'})).toBeTruthy()
+  const filter = await screen.findByRole('button', { name: '云枢记录类型筛选' })
+  expect(filter.textContent).toContain('错误日志')
+  fireEvent.click(filter)
+  expect((screen.getByRole('checkbox', { name:'错误日志' }) as HTMLInputElement).checked).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name:'清空' }))
+  await waitFor(()=>expect(read).toHaveBeenLastCalledWith(expect.objectContaining({page:1,kind:'all'}),expect.any(AbortSignal)))
 })
 
 it('does not let a late old-period response replace a new period',async()=>{

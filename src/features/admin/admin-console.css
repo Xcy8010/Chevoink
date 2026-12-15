@@ -172,7 +172,7 @@
 .admin-workspace .admin-content :is(article,section,li,fieldset,details).rounded-xl.border:not([role=dialog], [role=alert], .admin-form-group) {
   border-width:0 0 1px;
   border-radius:0;
-  padding-inline:0;
+  padding-inline:clamp(12px,1.4vw,20px);
 }
 .admin-content .admin-section > .overflow-x-auto { border:0; border-radius:0 }
 .admin-content .admin-section > ul > li:last-child { border-bottom:0 }
@@ -216,7 +216,7 @@
 .admin-content .admin-orders nav button { border:none; background:transparent; color:var(--text-secondary); border-radius:0; padding-inline:2px }
 .admin-content .admin-orders nav button[aria-pressed=true] { border-bottom:2px solid currentColor; font-weight:600; color:var(--text-primary) }
 .admin-content .admin-email { max-width:none }
-.admin-content .mail-sheet { border:none; padding-inline:0; border-radius:0 }
+.admin-content .mail-sheet { padding:clamp(16px, 2vw, 26px); border-radius:12px }
 .admin-content .admin-editor-body fieldset.admin-form-group,.admin-portal .admin-editor-body fieldset.admin-form-group {
   border:0; border-top:1px solid var(--border-default); padding:16px 0; margin:0; border-radius:0;
 }
@@ -356,7 +356,7 @@
   .admin-model-columns { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px 12px }
   .admin-model-columns > div:last-child { justify-self:end }
   .admin-model-columns > div:nth-child(3), .admin-model-columns > span:nth-child(5) { text-align:right }
-  .admin-content .admin-section > div > form:has(.admin-text-input) { min-width:0; max-width:100% }
+  .admin-content .admin-section > div > form:has(.admin-text-input) { min-width:0 }
   .admin-content .admin-page-header > div { min-width:0; flex-wrap:wrap }
 }
 
@@ -405,4 +405,39 @@
 @media(max-width:380px) {
   .admin-user-selects .admin-filter-trigger { padding-inline:6px; gap:2px }
   .admin-user-selects .admin-filter-trigger svg { width:12px }
+}
+
+/* Keep actions readable while the adjacent flexible field yields space. */
+:is(.admin-content, .admin-portal) form:has(.admin-text-input) { min-width:0; max-width:100% }
+:is(.admin-content, .admin-portal) form.flex:has(> .admin-text-input) { align-items:center }
+:is(.admin-content, .admin-portal) form.flex > .admin-text-input { flex:1 1 0; min-width:0; width:auto }
+:is(.admin-content, .admin-portal) :is(form, .admin-toolbar, .admin-user-search, .mail-actions) > button {
+  flex-shrink:0; max-width:100%; white-space:normal; word-break:keep-all; overflow-wrap:anywhere;
+}
+.admin-content form.flex.max-w-sm:has(> .admin-text-input) { flex:0 1 24rem; max-width:100% }
+.admin-content form:has(> .admin-text-input) > button[type=submit],
+.admin-content .admin-user-search > button[type=submit] { white-space:nowrap; flex:none }
+:is(.admin-content,.admin-portal) :where(h1,h2,h3,h4,p,dd,dt,legend,label,summary,li,td) {
+  overflow-wrap:anywhere;
+}
+:is(.admin-content,.admin-portal) :where(fieldset, .grid > *, .mail-fields > *, .mail-heading > *, .mail-actions > *) { min-width:0 }
+:is(.admin-content,.admin-portal) :where(input,select,textarea,iframe,fieldset) { max-width:100% }
+.admin-content .admin-filter-panel { max-height:min(360px, calc(100dvh - 16px)); overscroll-behavior:contain }
+.admin-content .admin-filter-heading { position:sticky; top:-6px; z-index:1; background:var(--surface-elevated) }
+.admin-content .admin-filter-panel label { width:100%; white-space:normal; text-align:left }
+.admin-content .admin-filter-panel input[type=checkbox] { min-height:0; padding:0 }
+.admin-content .admin-multi-filter { min-width:min(100%,104px) }
+.admin-content .admin-filter-trigger { min-width:0; max-width:min(100%,220px) }
+.admin-content .admin-user-selects .admin-multi-filter { min-width:0 }
+.admin-content .admin-filter-trigger span { min-width:0 }
+.admin-content .admin-orders form .admin-filter-trigger { padding:6px 12px; min-height:36px; border-radius:8px }
+.admin-content .admin-orders form .admin-filter-heading button { padding:6px 10px; min-height:32px; border:none; background:transparent }
+.admin-content .mail-fields :is(select,input,textarea), .admin-content .mail-fields .admin-filter-trigger { width:100%; max-width:100% }
+.admin-content .mail-fields .admin-multi-filter { margin-top:4px }
+.admin-content .mail-proof { overflow:hidden }
+.admin-content .mail-sheet :where(.mail-actions,.mail-heading,.mail-body-toolbar) { flex-wrap:wrap }
+@media(max-width:767px) {
+  .admin-content form:has(> .admin-text-input) > button[type=submit],
+  .admin-content .admin-filter-trigger { min-height:44px }
+  .admin-content .mail-tabs,.admin-content .mail-steps { gap:8px; flex-wrap:wrap }
 }

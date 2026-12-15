@@ -4,17 +4,40 @@ import './credit-actions.css'
 
 type Choice = readonly [value: string, label: string]
 
-export function AdminMultiFilter({ label, options, value, onChange }: {
+type FilterProps = {
   label: string
   options: readonly Choice[]
   value: string
   onChange: (value: string) => void
+}
+
+export function AdminChoiceFilter(props: FilterProps & { resetTo?: string }) {
+  return <AdminMultiFilter {...props} single />
+}
+
+export function AdminMultiFilter({ label, options, value, onChange, single = false, resetTo = '' }: FilterProps & {
+  single?: boolean
+  resetTo?: string
 }) {
   const { open, setOpen, anchor, panel, id } = useAdminPopover(true)
-  const selected = new Set(value ? value.split(',') : [])
+  const selected = new Set(single ? [value] : value ? value.split(',') : [])
   const names = options.filter(([key]) => selected.has(key)).map(([, name]) => name)
+  const active = single ? value !== resetTo : selected.size > 0
+  if (single && value && value !== resetTo && !names.length) names.push(value)
   const title = names.length ? label + ' · ' + names.join('、') : '全部' + label
+  function choose(value: string) {
+    onChange(value)
+    if (single) {
+      setOpen(false)
+      anchor.current?.focus({ preventScroll: true })
+    }
+  }
+
   function toggle(key: string) {
+    if (single) {
+      choose(key === value ? resetTo : key)
+      return
+    }
     const next = new Set(selected)
     if (next.has(key)) next.delete(key)
     else next.add(key)
@@ -25,7 +48,7 @@ export function AdminMultiFilter({ label, options, value, onChange }: {
     <div className="admin-multi-filter">
       <button type="button" ref={anchor} className="admin-filter-trigger" title={title}
         aria-label={label + '筛选'} aria-description={title} aria-expanded={open}
-        aria-controls={open ? id : undefined} data-active={selected.size > 0}
+        aria-controls={open ? id : undefined} data-active={active}
         onClick={() => setOpen(!open)}>
         <span>{names.length === 1 ? names[0] : label}</span>
         {selected.size > 1 && <b>{selected.size}</b>}
@@ -34,7 +57,7 @@ export function AdminMultiFilter({ label, options, value, onChange }: {
       {open && <div ref={panel} id={id} className="credit-actions-panel admin-filter-panel" role="group" aria-label={label}>
         <div className="admin-filter-heading">
           <span>{label}</span>
-          <button type="button" disabled={!selected.size} onClick={() => onChange('')}>清空</button>
+          <button type="button" disabled={!active} onClick={() => choose(resetTo)}>{resetTo && resetTo !== 'all' ? '重置' : '清空'}</button>
         </div>
         {options.map(([key, name]) => (
           <label key={key} onMouseDown={event => {

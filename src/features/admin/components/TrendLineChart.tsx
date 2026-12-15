@@ -50,7 +50,7 @@ export default function TrendLineChart({ labels, values = [], series, label = '�
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 text-[11px] leading-none text-[var(--text-tertiary)]">{ticks.map(tick => <span key={tick} className="absolute left-0 -translate-y-1/2" style={{ top: `${y(tick) / H * 100}%` }}>{new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(tick)}</span>)}</div>
       {selected !== null ? <div role="status" aria-live="polite" className="admin-chart-tooltip" style={{ left: `${Math.max(20, Math.min(75, x(selected) / W * 100))}%` }}><p className="mb-1 font-medium">{labels[selected] ?? `第 ${selected + 1} 项`}</p>{lines.map((line, index) => <p key={line.label} className="flex items-center gap-2"><i className="h-2 w-2 rounded-full" style={{ background: line.color ?? `var(--chart-${index + 1})` }} />{line.label}<strong className="ml-auto pl-4 tabular-nums">{line.values[selected] === undefined ? '未采集' : format(line.values[selected])}</strong></p>)}</div> : null}
     </div>
-    <div aria-hidden="true" className="relative h-6 text-[11px] text-[var(--text-tertiary)]">{xTicks.map(index => <span key={index} className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${x(index) / W * 100}%` }}>{labels[index] ?? ''}</span>)}</div>
+    <div aria-hidden="true" className="relative h-6 text-[11px] text-[var(--text-tertiary)]">{xTicks.map(index => <span key={index} className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `clamp(2em, ${x(index) / W * 100}%, 100% - 2em)` }}>{labels[index] ?? ''}</span>)}</div>
     <span className="sr-only">使用左右方向键查看数据，Home 与 End 跳至首尾。</span>
   </div>
 }

@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminNumberQuery } from './admin-page-query'
@@ -89,18 +90,10 @@ export default function AdminCommentsPage() {
             </Button>
           </form>
 
-          <select
-            value={category}
-            onChange={(event) => {
-              setCategory(event.target.value)
+          <AdminChoiceFilter label="类型" value={category} options={[['novel','作品评论（含章节/段落评论）'],['post','帖子评论']]} onChange={choice => {
+              setCategory(choice)
               setPage(1)
-            }}
-            aria-label="筛选条件" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-          >
-            <option value="">全部类型</option>
-            <option value="novel">作品评论（含章节/段落评论）</option>
-            <option value="post">帖子评论</option>
-          </select>
+            }} />
         </div>
       </AdminCard>
 

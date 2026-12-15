@@ -1,3 +1,4 @@
+import { AdminChoiceFilter } from '../components/AdminMultiFilter'
 import { useQuery } from '@tanstack/react-query'
 import TextInput from '../components/AdminTextInput'
 import { listAdminAuditLogs } from '../api'
@@ -28,7 +29,7 @@ export default function AdminLogsPage() {
   return <div>
     <AdminPageHeader title="操作审计" />
     <AdminCard className="mb-4"><div className="flex flex-wrap items-end gap-3">
-      <label className="text-sm">对象类型<select aria-label="对象类型" value={targetType} onChange={event => { setTargetType(event.target.value); setPage(1) }} className="mt-1 block min-h-11 rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] px-3"><option value="">全部对象</option>{Object.entries(TARGET_TYPE_LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <div className="text-sm">对象类型<AdminChoiceFilter label="对象类型" value={targetType} options={Object.entries(TARGET_TYPE_LABELS)} onChange={choice => { setTargetType(choice); setPage(1) }}  /></div>
       <label className="text-sm">操作代码<TextInput aria-label="动作代码" value={action} onChange={event => { setAction(event.target.value); setPage(1) }} placeholder="完整动作代码" /></label>
       <details className="w-full"><summary className="min-h-11 cursor-pointer py-3 text-sm">更多筛选</summary><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><label className="text-sm">操作者<TextInput value={operator} onChange={event => { setOperator(event.target.value); setPage(1) }} placeholder="管理员昵称 / ID" /></label><label className="text-sm">对象 ID<TextInput value={object} onChange={event => { setObject(event.target.value); setPage(1) }} placeholder="对象 ID" /></label><label className="text-sm">开始日期<TextInput type="date" value={from} onChange={event => { setFrom(event.target.value); setPage(1) }} /></label><label className="text-sm">结束日期<TextInput type="date" value={to} onChange={event => { setTo(event.target.value); setPage(1) }} /></label></div><p className="mt-3 text-xs text-[var(--text-secondary)]">日期按北京时间筛选。</p></details>
     </div></AdminCard>
