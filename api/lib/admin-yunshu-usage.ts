@@ -144,11 +144,31 @@ function modelHealth(rows: AdminYunshuCall[]) {
   })).sort((a,b) => (b.errorCount + b.streamErrorCount) - (a.errorCount + a.streamErrorCount))
 }
 
+function aggregateModels(records: AdminYunshuCall[]) {
+  const models = new Map<string, AdminYunshuModelUsage['models'][number]>()
+  for (const row of records) {
+    const key = JSON.stringify([row.modelName, row.group])
+    let model = models.get(key)
+    if (!model) {
+      model = { modelName: row.modelName, group: row.group, requestCount: 0, requestTokens: 0, responseTokens: 0, cacheHitTokens: 0, cacheWriteTokens: 0, errorCount: 0, refundCount: 0 }
+      models.set(key, model)
+    }
+    if (row.kind === 'error') { model.errorCount++; continue }
+    if (row.kind === 'refund') { model.refundCount++; continue }
+    model.requestCount++
+    for (const field of ['requestTokens', 'responseTokens', 'cacheHitTokens', 'cacheWriteTokens'] as const) {
+      const value = row[field] ?? null, old = model[field]
+      model[field] = old !== null && value !== null && Number.isSafeInteger(old + value) ? old + value : null
+    }
+  }
+  return [...models.values()].sort((a, b) => b.requestCount - a.requestCount || a.modelName.localeCompare(b.modelName))
+}
+
 export function createAdminYunshuUsageService(overrides: Partial<Dependencies> = {}) {
   const deps: Dependencies = { loadToken: protectedToken, loadSources: platformSources, fetch: (...args) => fetch(...args), now: Date.now, ...overrides }
   const salt = randomBytes(32)
   const fingerprint = (value: unknown) => createHmac('sha256', salt).update(JSON.stringify(value)).digest('hex')
-  const cache = new Map<AdminYunshuUsagePeriod, { identity: string; at: number; value: AdminYunshuModelUsage; records: AdminYunshuCall[] }>()
+  const cache = new Map<AdminYunshuUsagePeriod, { identity: string; mappingId: string; baseline: number; at: number; value: AdminYunshuModelUsage; records: AdminYunshuCall[] }>()
   const active = new Map<AdminYunshuUsagePeriod, { identity: string; windowFrom: string; promise: Promise<AdminYunshuModelUsage> }>()
   type Display = AdminYunshuOperations['cost']['display']
   type Balance = AdminYunshuOperations['balance']
@@ -167,8 +187,9 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     const response = await deps.fetch(`${ORIGIN}${path}${query ? `?${query}` : ''}`, { method: 'GET', headers: credential ? { Authorization: `Bearer ${credential}` } : {}, redirect: 'error', signal })
     if (response.status === 429) {
       const header = response.headers.get('Retry-After') ?? ''
-      const seconds = /^\d+$/.test(header) ? Number(header) : NaN
-      const wait = Number.isSafeInteger(seconds) && seconds >= 0 && Number.isSafeInteger(deps.now() + seconds * 1000) && Number.isFinite(new Date(deps.now() + seconds * 1000).getTime()) ? seconds : 1200
+      const seconds = /^\d+$/.test(header) ? Number(header)
+        : header.endsWith('GMT') ? Math.ceil((Date.parse(header) - deps.now()) / 1000) : NaN
+      const wait = Number.isSafeInteger(seconds) && seconds > 0 && Number.isSafeInteger(deps.now() + seconds * 1000) && Number.isFinite(new Date(deps.now() + seconds * 1000).getTime()) ? seconds : 1200
       retryAt = Math.max(retryAt, deps.now() + wait * 1000)
     }
     if (!response.ok || !response.body) {
@@ -215,10 +236,17 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     if (identity !== scopeIdentity) { cache.clear(); auxCache.clear(); mappingCache = undefined; mappingActive = undefined; scopeIdentity = identity }
     const previous = cache.get(period)
     if (retryAt > deps.now()) {
-      if (previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale', lastAttemptAt: new Date(attemptedAt).toISOString(), message: rateLimitMessage() }
+      empty.retryAt = new Date(retryAt).toISOString()
+      if (previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale', retryAt: empty.retryAt, lastAttemptAt: new Date(attemptedAt).toISOString(), message: rateLimitMessage() }
       return { ...empty, state: 'error', lastAttemptAt: new Date(attemptedAt).toISOString(), message: rateLimitMessage() }
     }
     if (previous?.identity === identity && attemptedAt - previous.at < 60000 && previous.value.window.from === empty.window.from) return structuredClone(previous.value)
+    // Serialize different periods so the next reader can use the completed interval.
+    const other = [...active.entries()].find(([key, entry]) => key !== period && entry.identity === identity)
+    if (other) {
+      await waitForRead(other[1].promise, callerSignal)
+      return read(period, callerSignal)
+    }
     const inFlight = active.get(period)
     let operation = inFlight?.identity === identity && inFlight.windowFrom === empty.window.from ? inFlight.promise : undefined
     if (!operation) {
@@ -260,70 +288,103 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
           const allowed = mapping.allowed
           Object.assign(status, mapping.status)
           empty.sources = status
+          const mappingId = fingerprint([...allowed].sort((a,b) => a-b))
+          for (const [key, item] of cache) if (item.mappingId !== mappingId) cache.delete(key)
           if (!allowed.size) return { ...empty, state: 'partial' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: status.configured ? '平台令牌暂无可验证记录，来源未知；未查询全部网关数据。' : '没有可查询的云枢平台模型配置。' }
-          const models = new Map<string, AdminYunshuModelUsage['models'][number]>()
-          const records: AdminYunshuCall[] = []
-          const seen = new Map<string, number>()
-          let complete = false
-          let uncertain = false
-          let expectedTotal: number | null = null
-          let received = 0
-          for (let page = 1; page <= 100; page++) {
-            const query = new URLSearchParams({ p: String(page), page_size: '100', start_timestamp: String(Math.floor(window.from.getTime() / 1000)), end_timestamp: String(Math.ceil(window.to.getTime() / 1000) - 1) })
-            const response = z.object({ success: z.literal(true), data: z.object({ page: count.positive(), page_size: count.positive().max(100), total: count, items: z.array(wireLog).max(100) }) }).parse(await get('/api/log/', token!, signal, query, accountBytes))
-            const data = response.data
-            if (data.page !== page || data.page_size !== 100) throw new Error('YUNSHU_PAGE_INVALID')
-            if (expectedTotal !== null && expectedTotal !== data.total) uncertain = true
-            expectedTotal ??= data.total
-            received += data.items.length
-            const pageOccurrences = new Map<string, number>()
-            for (const row of data.items) {
-              if (!allowed.has(row.token_id) || row.created_at * 1000 < window.from.getTime() || row.created_at * 1000 >= window.to.getTime()) continue
-              if (![2, 5, 6].includes(row.type)) continue
-              const dedupe = fingerprint(row)
-              const occurrence = (pageOccurrences.get(dedupe) ?? 0) + 1
-              pageOccurrences.set(dedupe, occurrence)
-              // Preserve same-page multiplicity; across offset pages only the
-              // maximum observed multiplicity is safe to count as new evidence.
-              if (occurrence <= (seen.get(dedupe) ?? 0)) { uncertain = true; continue }
-              if (!row.request_id) uncertain = true
-              const key = JSON.stringify([row.model_name, row.group ?? null])
-              let model = models.get(key)
-              if (!model) { model = { modelName: row.model_name || '未知模型', group: row.group ?? null, requestCount: 0, requestTokens: 0, responseTokens: 0, cacheHitTokens: 0, cacheWriteTokens: 0, errorCount: 0, refundCount: 0 }; models.set(key, model) }
-              let other: Record<string, unknown> = {}
-              try { const value: unknown = JSON.parse(row.other ?? '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) other = value as Record<string, unknown> } catch { uncertain = true }
-              const stream = other.stream_status && typeof other.stream_status === 'object' && !Array.isArray(other.stream_status) ? other.stream_status as Record<string, unknown> : null
-              const duration = row.use_time !== undefined && row.use_time > 0 && Number.isSafeInteger(row.use_time * 1000) ? row.use_time * 1000 : null
-              const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-              const writes = tokenCount(other.cache_creation_tokens)
-              const short = tokenCount(other.cache_creation_tokens_5m), long = tokenCount(other.cache_creation_tokens_1h)
-              const values = { requestTokens: row.prompt_tokens ?? null, responseTokens: row.completion_tokens ?? null, cacheHitTokens: tokenCount(other.cache_tokens), cacheWriteTokens: writes ?? (short !== null || long !== null ? (short ?? 0) + (long ?? 0) : null) }
-              records.push({ id: `${dedupe}:${occurrence}`, createdAt: new Date(row.created_at * 1000).toISOString(), modelName: model.modelName, group: model.group,
-                kind: row.type === 2 ? 'consume' : row.type === 5 ? 'error' : 'refund', requestId: row.request_id && /^[A-Za-z0-9_.:-]{1,128}$/.test(row.request_id) ? row.request_id : null,
-                requestTokens: row.type === 2 ? row.prompt_tokens ?? null : null, responseTokens: row.type === 2 ? row.completion_tokens ?? null : null,
-                ...(row.is_stream && stream?.status === 'error' ? { streamIssue: streamIssue(stream) } : {}),
-                durationMs: duration, streamOutcome: row.is_stream && (stream?.status === 'ok' || stream?.status === 'error') ? stream.status : 'unknown',
-                ...(row.type === 2 ? { cacheHitTokens: values.cacheHitTokens, cacheWriteTokens: values.cacheWriteTokens } : {}),
-                quota: row.quota !== undefined && row.quota >= 0 ? String(row.quota) : null })
-              if (row.type === 5) { model.errorCount++; continue }
-              if (row.type === 6) { model.refundCount++; continue }
-              model.requestCount++
-              for (const field of ['requestTokens', 'responseTokens', 'cacheHitTokens', 'cacheWriteTokens'] as const) {
-                const value = values[field], old = model[field]
-                model[field] = old !== null && value !== null && Number.isSafeInteger(old + value) ? old + value : null
-              }
-            }
-            for (const [row, occurrences] of pageOccurrences) seen.set(row, Math.max(seen.get(row) ?? 0, occurrences))
-            if (received >= data.total || data.items.length < 100) { complete = received === data.total; break }
+          const from = window.from.getTime()
+          const to = window.to.getTime()
+          // Reuse only verified complete ranges. Replace the overlap wholesale:
+          // identical calls in the same second and separate refunds must survive.
+          const candidates = [...cache.values()].filter(item => item.identity === identity &&
+            item.mappingId === mappingId && item.value.paginationComplete &&
+            attemptedAt - item.baseline < 6 * 3600000 && Date.parse(item.value.window.to) > from &&
+            Date.parse(item.value.window.to) <= to)
+          const base = candidates.sort((a,b) => Math.max(from, Date.parse(a.value.window.from)) - Math.max(from, Date.parse(b.value.window.from)) || b.at - a.at)[0]
+          const left = base ? Math.max(from, Date.parse(base.value.window.from)) : from
+          // A refreshed day may already contain the tail of an older monthly view.
+          const tail = base && candidates.find(item => item.at > base.at && attemptedAt - item.at < 60000 &&
+            Date.parse(item.value.window.from) <= Date.parse(base.value.window.to) - 300000)
+          const fresh = base && (tail || attemptedAt - base.at < 60000)
+          const right = base ? fresh ? Date.parse(base.value.window.to)
+            : Math.max(left, Math.floor(Date.parse(base.value.window.to) / 1000) * 1000 - 300000) : from
+          const join = tail ? Math.max(left, Date.parse(tail.value.window.from)) : right
+          const records = base ? base.records.filter(row => Date.parse(row.createdAt) >= left && Date.parse(row.createdAt) < join) : []
+          if (tail) {
+            for (const row of tail.records) if (Date.parse(row.createdAt) >= join) records.push(row)
           }
-          const value: AdminYunshuModelUsage = { ...empty, state: 'partial', observedAt: new Date(deps.now()).toISOString(), lastAttemptAt: new Date(attemptedAt).toISOString(), sources: status,
-            paginationComplete: complete && !uncertain, models: [...models.values()].sort((a, b) => b.requestCount - a.requestCount || a.modelName.localeCompare(b.modelName)),
+          const ranges = fresh ? [[from, left]] : [[right, to], [from, left]]
+          const seen = new Map<string, number>()
+          let uncertain = false
+          let complete = true
+          let pages = 0
+          for (const [start, end] of ranges) {
+            if (start >= end) continue
+            let expectedTotal: number | null = null
+            let received = 0
+            let finished = false
+            for (let page = 1; ++pages <= 100; page++) {
+              const query = new URLSearchParams({ p: String(page), page_size: '100', start_timestamp: String(Math.floor(start / 1000)), end_timestamp: String(Math.ceil(end / 1000) - 1) })
+              const response = z.object({ success: z.literal(true), data: z.object({ page: count.positive(), page_size: count.positive().max(100), total: count, items: z.array(wireLog).max(100) }) }).parse(await get('/api/log/', token!, signal, query, accountBytes))
+              const data = response.data
+              if (data.page !== page || data.page_size !== 100) throw new Error('YUNSHU_PAGE_INVALID')
+              if (expectedTotal !== null && expectedTotal !== data.total) uncertain = true
+              expectedTotal ??= data.total
+              received += data.items.length
+              const pageOccurrences = new Map<string, number>()
+              for (const row of data.items) {
+                if (!allowed.has(row.token_id) || row.created_at * 1000 < start || row.created_at * 1000 >= end) continue
+                if (![2, 5, 6].includes(row.type)) continue
+                const dedupe = fingerprint(row)
+                const occurrence = (pageOccurrences.get(dedupe) ?? 0) + 1
+                pageOccurrences.set(dedupe, occurrence)
+                // Preserve same-page multiplicity; across offset pages only the
+                // maximum observed multiplicity is safe to count as new evidence.
+                if (occurrence <= (seen.get(dedupe) ?? 0)) { uncertain = true; continue }
+                if (!row.request_id) uncertain = true
+                let other: Record<string, unknown> = {}
+                try { const value: unknown = JSON.parse(row.other ?? '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) other = value as Record<string, unknown> } catch { uncertain = true }
+                const stream = other.stream_status && typeof other.stream_status === 'object' && !Array.isArray(other.stream_status) ? other.stream_status as Record<string, unknown> : null
+                const duration = row.use_time !== undefined && row.use_time > 0 && Number.isSafeInteger(row.use_time * 1000) ? row.use_time * 1000 : null
+                const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+                const writes = tokenCount(other.cache_creation_tokens)
+                const short = tokenCount(other.cache_creation_tokens_5m), long = tokenCount(other.cache_creation_tokens_1h)
+                const values = { requestTokens: row.prompt_tokens ?? null, responseTokens: row.completion_tokens ?? null, cacheHitTokens: tokenCount(other.cache_tokens), cacheWriteTokens: writes ?? (short !== null || long !== null ? (short ?? 0) + (long ?? 0) : null) }
+                records.push({ id: `${dedupe}:${occurrence}`, createdAt: new Date(row.created_at * 1000).toISOString(), modelName: row.model_name || '未知模型', group: row.group ?? null,
+                  kind: row.type === 2 ? 'consume' : row.type === 5 ? 'error' : 'refund', requestId: row.request_id && /^[A-Za-z0-9_.:-]{1,128}$/.test(row.request_id) ? row.request_id : null,
+                  requestTokens: row.type === 2 ? row.prompt_tokens ?? null : null, responseTokens: row.type === 2 ? row.completion_tokens ?? null : null,
+                  ...(row.is_stream && stream?.status === 'error' ? { streamIssue: streamIssue(stream) } : {}),
+                  durationMs: duration, streamOutcome: row.is_stream && (stream?.status === 'ok' || stream?.status === 'error') ? stream.status : 'unknown',
+                  ...(row.type === 2 ? { cacheHitTokens: values.cacheHitTokens, cacheWriteTokens: values.cacheWriteTokens } : {}),
+                  quota: row.quota !== undefined && row.quota >= 0 ? String(row.quota) : null })
+              }
+              for (const [row, occurrences] of pageOccurrences) seen.set(row, Math.max(seen.get(row) ?? 0, occurrences))
+              if (received >= data.total || data.items.length < 100) { finished = received === data.total; break }
+            }
+            complete &&= finished
+          }
+          records.sort((a,b) => b.createdAt.localeCompare(a.createdAt))
+          if (records.length > 10000) { records.length = 10000; complete = false }
+          if (!complete && previous?.value.paginationComplete && cache.get(period) === previous &&
+            previous.value.window.from === empty.window.from) throw new Error('YUNSHU_INCOMPLETE_REFRESH')
+          if (fresh) empty.window.to = (tail ?? base).value.window.to
+          const value: AdminYunshuModelUsage = { ...empty, state: 'partial', observedAt: fresh ? (tail ?? base).value.observedAt : new Date(deps.now()).toISOString(), lastAttemptAt: new Date(attemptedAt).toISOString(), sources: status,
+            paginationComplete: complete && !uncertain, models: aggregateModels(records),
             message: '来源为当前平台配置令牌的云枢实际日志；令牌可能共享，历史更换、日志保留及迟到退款覆盖未核实，不代表完整对账。' + (!complete || uncertain ? ' 本次分页或记录标识存在不完整情况。' : '') + (status.unresolved ? ' 部分配置来源未识别。' : '') }
           const currentIdentity = fingerprint([await deps.loadToken(), await deps.loadSources()])
           if (scopeIdentity !== identity || currentIdentity !== identity) { cache.clear(); return { ...empty, state: 'error', message: '平台来源配置已变化，请刷新后重新查询。' } }
-          cache.set(period, { identity, at: deps.now(), value, records })
+          const entry = { identity, mappingId, baseline: base?.baseline ?? attemptedAt, at: fresh ? (tail ?? base).at : attemptedAt, value, records }
+          cache.set(period, entry)
+          // Keep covered subwindows usable even if the next gateway call is throttled.
+          if (value.paginationComplete) for (const key of ['today','week','month'] as const) {
+            const boundary = analyticsWindow(key === 'today' ? 'day' : key, new Date(attemptedAt)).from
+            if (key === period || boundary < window.from || boundary.toISOString() >= value.window.to) continue
+            const subset = records.filter(row => row.createdAt >= boundary.toISOString())
+            cache.set(key, { ...entry, records: subset, value: { ...value, period: key,
+              window: { from: boundary.toISOString(), to: value.window.to }, models: aggregateModels(subset) } })
+          }
           return value
         } catch (error) {
+          if (retryAt > deps.now()) empty.retryAt = new Date(retryAt).toISOString()
           let currentIdentity: string | null = null
           try { currentIdentity = fingerprint([await deps.loadToken(), await deps.loadSources()]) } catch { /* Configuration failure invalidates prior scope. */ }
           if (currentIdentity !== identity || scopeIdentity !== identity) {
@@ -343,7 +404,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
               accessFailure: error.status, message: '云枢' + source + reason + '，请核对' +
                 (source === '管理日志' ? '服务端只读凭据及 log:read 权限。' : '平台模型的令牌配置。') }
           }
-          if (scopeIdentity === identity && previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败或超时；保留上次成功快照，未重试。' }
+          if (scopeIdentity === identity && cache.get(period) === previous && previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale' as const, retryAt: empty.retryAt, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败或超时；保留上次成功快照，未重试。' }
           return { ...empty, sources: status, state: 'error' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败、权限不足或返回无效；未显示估算值，未重试。' }
         }
       })()
@@ -351,6 +412,9 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
       active.set(period, entry)
       void operation.finally(() => { if (active.get(period) === entry) active.delete(period) })
     }
+    return waitForRead(operation, callerSignal)
+  }
+  async function waitForRead(operation: Promise<AdminYunshuModelUsage>, callerSignal?: AbortSignal) {
     if (!callerSignal) return structuredClone(await operation)
     callerSignal.throwIfAborted()
     let abort: () => void = () => {}
@@ -401,7 +465,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
           ? kind === 'balance' ? '云枢管理账号余额读取被拒绝；现有凭据需要 profile:read。' : '云枢状态接口拒绝读取；单位换算未知。'
           : kind === 'balance' ? '云枢管理账号余额读取失败；未用令牌额度或本地 Credits 替代。' : '云枢状态或单位配置读取失败；保留原始网关额度，换算未知。'
         const value: Display | Balance = !(error instanceof GatewayAccessError) && previous?.identity === identity && previous.value.observedAt ? { ...structuredClone(previous.value), state: 'stale', message } : { ...empty, state: 'error', message }
-        auxCache.set(kind, { identity, at: deps.now(), value })
+        if (retryAt <= deps.now()) auxCache.set(kind, { identity, at: deps.now(), value })
         return value
       }
     })()
@@ -461,6 +525,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     display = { ...display, deduction: displayQuota(deduction, liveUnit), refund: displayQuota(refund, liveUnit), net: displayQuota(net, liveUnit) }
     balance = { ...balance, displayRemaining: displayQuota(balance.remainingQuota, liveUnit), displayUsed: displayQuota(balance.usedQuota, liveUnit) }
     return structuredClone({ ...meta,
+      ...(retryAt > deps.now() ? { retryAt: new Date(retryAt).toISOString() } : {}),
       records: { items: filtered.slice((page - 1) * query.pageSize, page * query.pageSize).map(row => row.requestId && (consumptionCounts.get(row.requestId) ?? 0) > 1 ? { ...row, ambiguousConsumption: true } : row), page, pageSize: query.pageSize, total: filtered.length, totalPages, hasMore: page < totalPages, totalObserved: rows.length, kind: query.kind },
       health: summarizeHealth(rows),
       ...(query.view === 'health' ? { modelHealth: modelHealth(rows) } : {}),

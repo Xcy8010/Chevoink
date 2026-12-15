@@ -1,3 +1,4 @@
+import { yunshuRefresh } from '../yunshu-refresh'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
@@ -27,7 +28,7 @@ export default function AdminYunshuModelUsage({ period }: { period: 'today' | 'w
     queryFn: ({ signal }) => getAdminYunshuModelUsage(period, signal),
     retry: false,
     staleTime: 60_000,
-    refetchInterval: q => foreground && !q.state.data?.accessFailure ? 60_000 : false,
+    refetchInterval: q => foreground ? yunshuRefresh(q.state.data) : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   })

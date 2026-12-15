@@ -14,7 +14,9 @@ Periods use UTC+8 calendar boundaries, Monday-start weeks, and a fixed request-t
 
 Only type 2 consumes contribute request/token totals; type 5 errors and type 6 refunds are separate counts. Missing token or cache evidence remains null. Cache reads/writes are separate from input tokens; cache creation totals are not added again to duration-specific breakdowns. Gateway quota is never converted to cash or Chevoink Credits. This endpoint does not write the local ledger or change existing integration reconciliation gates.
 
-Source-token identity observations are shared across periods for 30 minutes in process memory, with concurrent discovery coalesced; unresolved identities remain unresolved. Credential or platform-source changes invalidate this identity cache. Usage snapshots still expire after 60 seconds. An upstream HTTP 429 pauses all gateway reads until its seconds-based `Retry-After` deadline and returns a safe UTC+8 recovery time; old same-scope data is marked stale, otherwise the result is an error. There is no automatic retry. 来源令牌识别快照在进程内跨期间共用30分钟，并合并并发识别；未知来源仍保持未知。凭据或平台来源变更立即使映射失效，用量快照仍为60秒。云枢返回429时按秒制 `Retry-After` 暂停所有外部读取并显示 UTC+8 恢复时间；同范围旧数据标过期，无旧数据则返回错误，不自动重试。
+Verified token mappings are shared for 30 minutes. Complete, sanitized snapshots are shared across periods for 60 seconds. Fetch only uncovered history and replace the last five minutes on refresh. Rebuild after six hours for older corrections. Respect numeric and HTTP-date Retry-After globally. Active views resume after the deadline. No estimates or stale exchange-rate conversions.
+
+仅复用同凭据、同来源、同令牌映射下已完整分页的脱敏记录。来源映射缓存 30 分钟，快照有效期 60 秒。跨周期只补缺失区间，刷新时整段替换最近五分钟的重叠数据，每六小时按需重读历史以核对更早的变动。429 期间暂停所有云枢请求，按秒数或 HTTP 日期解析恢复时间，前台页面到期重新读取。旧快照标记过期，不估算、不用过期汇率换算。
 
 仅类型2消费计入请求和 Token，类型5错误、类型6退款分别计数。缺失用量/缓存证据为 null；缓存读写与输入分列，不把缓存写入总项和分时明细重复相加。不把网关 quota 转成现金或墨域 Credits，不写本地账本，不改变原有集成对账门禁。
 

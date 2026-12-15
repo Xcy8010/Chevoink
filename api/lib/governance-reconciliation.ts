@@ -129,5 +129,5 @@ export async function readGovernanceReconciliation(page:number, signal:AbortSign
       state:'unknown',reason:'所选业务在本期可见上游日志中缺少唯一对应记录',expectedMilli:null,chargedMilli:null,refundMilli:null})
   }
   const fixedFees = await readFixedFeeReceipts(page, userId, actionId)
-  return { state:upstream.state, paginationComplete:upstream.paginationComplete, fixedFees:fixedFees.items, observedAt:upstream.observedAt,message:upstream.message,page:focused?page:upstream.records.page,hasMore:focused?usage.length>20 || attempts.length>20 || fixedFees.hasMore:upstream.records.hasMore,rows }
+  return { state:upstream.state, retryAt:upstream.retryAt, paginationComplete:upstream.paginationComplete, fixedFees:fixedFees.items, observedAt:upstream.observedAt,message:upstream.message,page:focused?page:upstream.records.page,hasMore:focused?usage.length>20 || attempts.length>20 || fixedFees.hasMore:upstream.records.hasMore,rows }
 }

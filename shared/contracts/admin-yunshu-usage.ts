@@ -6,6 +6,7 @@ export type AdminYunshuModelUsage = {
   window: { from: string; to: string }
   observedAt: string | null
   state: 'unconfigured' | 'ready' | 'partial' | 'stale' | 'error'
+  retryAt?: string
   accessFailure?: 401 | 403
   coverage: 'partial'
   paginationComplete: boolean

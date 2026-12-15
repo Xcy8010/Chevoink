@@ -1,3 +1,4 @@
+import { yunshuRefresh } from './yunshu-refresh'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
@@ -18,6 +19,7 @@ export default function GovernanceReconciliation() {
     queryKey: ['governance-reconciliation', filter.toString()],
     queryFn: ({signal}) => requestJson<Payload>('/api/admin/governance/reconciliation?' + filter, {signal}),
     retry: false,
+    refetchInterval: q => yunshuRefresh(q.state.data, false),
   })
   const setPage = (next: number) => {
     filter.set('page', String(next))

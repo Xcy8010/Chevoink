@@ -1,3 +1,4 @@
+import { yunshuRefresh, limitLabel } from '../yunshu-refresh'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, MessageSquare, Activity, CircleDollarSign, ShieldAlert } from 'lucide-react'
@@ -13,11 +14,11 @@ export default function AdminDashboardPage() {
   const gateway = useQuery({
     queryKey: ['admin','yunshu-operations','today','health',1,'all'],
     queryFn: ({ signal }) => getAdminYunshuOperations({ period:'today', view:'health', page:1, pageSize:20, kind:'all' }, signal),
-    staleTime: 60_000, retry: false, refetchInterval: query => query.state.data?.accessFailure ? false : 60_000, refetchIntervalInBackground: false,
+    staleTime: 60_000, retry: false, refetchInterval: query => yunshuRefresh(query.state.data), refetchIntervalInBackground: false,
   })
   const log = gateway.data
   const unavailable = gateway.isPending ? '加载中…' : gateway.isError ? '读取失败'
-    : log?.accessFailure === 401 ? '认证失败' : log?.accessFailure === 403 ? '权限不足' : log?.state === 'error' ? '读取失败'
+    : log?.accessFailure === 401 ? '认证失败' : log?.accessFailure === 403 ? '权限不足' : log?.state === 'error' ? log.retryAt ? limitLabel(log.retryAt) : '读取失败'
     : log?.state === 'unconfigured' ? '未配置' : log?.state === 'stale' ? '旧快照'
     : !log?.observedAt ? '无快照' : !log.paginationComplete || log.sources.unresolved ? '覆盖不全' : null
   const pending = log && log.cost.unknownDeductionCount + log.cost.unknownRefundCount

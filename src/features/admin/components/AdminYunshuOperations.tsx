@@ -1,3 +1,4 @@
+import { yunshuRefresh } from '../yunshu-refresh'
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -50,7 +51,7 @@ export default function AdminYunshuOperations({ period, view }: Pick<AdminYunshu
     window.addEventListener('focus',update); window.addEventListener('blur',update); document.addEventListener('visibilitychange',update)
     return () => { window.removeEventListener('focus',update); window.removeEventListener('blur',update); document.removeEventListener('visibilitychange',update) }
   },[])
-  const query = useQuery({queryKey:['admin','yunshu-operations',period,view,page,kind],queryFn:({signal})=>getAdminYunshuOperations({period,view,page,pageSize:20,kind},signal),retry:false,staleTime:60_000,refetchInterval:q=>foreground&&!q.state.data?.accessFailure?60_000:false,refetchIntervalInBackground:false})
+  const query = useQuery({queryKey:['admin','yunshu-operations',period,view,page,kind],queryFn:({signal})=>getAdminYunshuOperations({period,view,page,pageSize:20,kind},signal),retry:false,staleTime:60_000,refetchInterval:q=>foreground ? yunshuRefresh(q.state.data) : false,refetchIntervalInBackground:false})
   const data = query.data
   const state = query.isError ? data?.observedAt ? 'stale' : 'error' : data?.state
   const failure = !query.isError && (state === 'error' || state === 'stale') ? data?.message : null
