@@ -14,11 +14,15 @@ export async function readGoalReceipt(owner: string, sourceKey: string) {
 
 const info = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 type Charge = { sourceType: string; metadata: unknown; userId: string; referenceId: string | null; idempotencyKey: string }
-async function frozenFixedPrice(entry: Charge): Promise<number | null> {
+export async function frozenFixedPrice(entry: Charge): Promise<number | null> {
   const metadata = info(entry.metadata)
   if (entry.sourceType === 'image_generation') {
     // Every retry on this image charge must agree on the frozen price.
-    const usage = await prisma.aiUsageLog.findMany({ where: { userId: entry.userId, providerType: 'image', targetType: 'imageCharge', targetId: entry.idempotencyKey }, select: { billingSnapshot: true }, take: 9 })
+    const usage = await prisma.aiUsageLog.findMany({ where: { userId: entry.userId, providerType: 'image', OR: [
+      { targetType: 'imageCharge', targetId: entry.idempotencyKey },
+      { targetType: 'coverAsset', billingSnapshot: { path: ['chargeKey'], equals: entry.idempotencyKey } },
+    ] }, select: { billingSnapshot: true, billingStatus: true }, take: 9 })
+    if (usage.filter(v => v.billingStatus === 'observed').length > 1) return null
     const amounts = usage.map(v => info(v.billingSnapshot).amountMilli)
     const amount = amounts[0]
     if (amounts.length > 0 && amounts.length <= 8 && typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 && amounts.every(v => v === amount)) return amount

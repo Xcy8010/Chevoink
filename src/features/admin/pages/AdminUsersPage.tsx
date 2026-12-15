@@ -1,13 +1,14 @@
-import { MembershipTag, PlanFilter } from '../components/PlanFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
+import { planOrder, plans } from '../../../../shared/membership'
+import { MembershipTag } from '../components/PlanFilter'
 import { UserRestrictionPanel } from '../governance/GovernanceRestrictionsView'
 import AdminUserIdentityDialog from '../components/AdminUserIdentityDialog'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
-import { AdminRowActions } from './AdminPageControls'
-import { useState } from 'react'
+import { AdminActions } from '../components/CreditActions'
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
 import TextInput from '../components/AdminTextInput'
@@ -31,6 +32,8 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const time = useAdminUserTimeQuery()
+  const [showTime, setShowTime] = useState(() => Object.values(time.draft).some(Boolean))
+  useEffect(() => setKeyword(search), [search])
   const [role, setRole] = useAdminQueryState('role', '')
   const [plan,setPlan]=useAdminQueryState('plan','')
   const [status, setStatus] = useAdminQueryState('status', '')
@@ -48,10 +51,9 @@ export default function AdminUsersPage() {
       listAdminUsers({
         ...time.applied.data,
         search: search || undefined,
-        role: role || undefined,
-        banned: status === 'true' ? 'true' : status === 'false' ? 'false' : undefined,
-        plan:plan||undefined,
-        online: status === 'online' ? 'true' : undefined,
+        role: role ? role.split(',').flatMap(id => id === 'user' ? ['user', 'author'] : [id]).join(',') : undefined,
+        status: status || undefined,
+        plan: plan || undefined,
         page,
         pageSize,
       }),
@@ -95,7 +97,7 @@ export default function AdminUsersPage() {
 
       {pendingBan && <UserRestrictionPanel key={pendingBan.id} user={pendingBan} onClose={() => setPendingBan(null)} onSaved={invalidate} />}
       <AdminCard>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="admin-filters admin-user-filters">
           <form
             className="grid w-full gap-2"
             onSubmit={(event) => {
@@ -105,47 +107,42 @@ export default function AdminUsersPage() {
               setPage(1)
             }}
           >
-            <div className="flex w-full max-w-sm gap-2">
+            <div className="admin-user-search">
               <TextInput aria-label="搜索用户" value={keyword} placeholder="昵称 / 手机号 / 邮箱"
                 onChange={(event) => setKeyword(event.target.value)} />
               <Button type="submit" variant="primary" disabled={!time.draftValid}>搜索</Button>
+              <Button type="button" aria-expanded={showTime} aria-controls="user-times" onClick={() => setShowTime(!showTime)}>
+                时间筛选{Object.values(time.draft).some(Boolean) ? ' · 已设置' : ''}
+              </Button>
             </div>
-            <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+            <div className="admin-time-fields" id="user-times" hidden={!showTime}>
+              <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+            </div>
             {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
             {Object.values(time.draft).some(Boolean) || Object.keys(time.applied.data ?? {}).length > 0
               ? <Button type="button" size="sm" className="justify-self-start" onClick={() => { time.clear(); setPage(1) }}>清空时间条件</Button> : null}
           </form>
 
-          <div className="grid w-full grid-cols-3 gap-2 [&>select]:min-w-0 [&>select]:px-1.5 sm:flex sm:w-auto sm:[&>select]:px-3">
-            <PlanFilter value={plan} onChange={id=>{setPlan(id);setPage(1)}}/>
-            <select
-              value={role}
-              onChange={(event) => {
-                setRole(event.target.value)
-                setPage(1)
-              }}
-              aria-label="角色筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-            >
-              <option value="">全部角色</option>
-              <option value="user">用户</option>
-              <option value="admin">管理</option>
-            </select>
-            <select
-              value={status}
-              onChange={(event) => {
-                setStatus(event.target.value)
-                setPage(1)
-              }}
-              aria-label="状态筛选" className="h-11 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 text-sm text-[var(--text-primary)] outline-none"
-            >
-              <option value="">全部状态</option>
-              <option value="false">正常</option>
-              <option value="true">已封禁</option>
-              <option value="online">在线</option>
-            </select>
+          <div className="admin-user-selects">
+            <AdminMultiFilter label="套餐" value={plan} options={planOrder.map(id => [id, plans[id].name])}
+              onChange={value => { setPlan(value); setPage(1) }} />
+            <AdminMultiFilter label="角色" value={role} options={[['user', '用户'], ['admin', '管理员']]}
+              onChange={value => { setRole(value); setPage(1) }} />
+            <AdminMultiFilter label="状态" value={status} options={[['false', '正常'], ['true', '已封禁'], ['online', '在线']]}
+              onChange={value => { setStatus(value); setPage(1) }} />
           </div>
+          {(search || keyword || role || status || plan || Object.values(time.draft).some(Boolean) || !time.applied.success) &&
+            <Button type="button" variant="ghost" onClick={() => {
+              setSearch('')
+              setKeyword('')
+              setRole('')
+              setStatus('')
+              setPlan('')
+              time.clear()
+              setPage(1)
+            }}>重置筛选</Button>}
         </div>
-        <div className="my-4 border-t border-[var(--border-subtle)]" />
+
         <AdminPanelState
           state={query.isLoading ? 'loading' : query.isError ? 'error' : data && data.items.length === 0 ? 'empty' : 'ready'}
         >
@@ -176,14 +173,7 @@ export default function AdminUsersPage() {
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <span className="text-sm text-[var(--text-secondary)]">{user.isSuperAdmin?'超级管理员':user.role === 'admin' ? '管理员' : '用户'}</span>{user.tester?.effective||user.isSuperAdmin?<StatusPill tone="success">测试员</StatusPill>:user.tester?.enabled?<StatusPill>测试已过期</StatusPill>:null}
-                      <details className="group relative ml-auto">
-                        <summary aria-label={`${user.nickname}的用户操作`} className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2">
-                          操作<ChevronDown size={14} aria-hidden="true" className="group-open:rotate-180" />
-                        </summary>
-                        <div className="absolute right-0 top-full z-10 grid min-w-max gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">
-                          {renderUserActions(user)}
-                        </div>
-                      </details>
+                      <div className="ml-auto"><AdminActions subject={user.nickname}>{renderUserActions(user)}</AdminActions></div>
                     </div>
                   </li>
                 ))}
@@ -233,9 +223,9 @@ export default function AdminUsersPage() {
                         <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(user.createdAt)}</td>
                         <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(user.lastActiveAt)}</td>
                         <td className="py-2.5">
-                          <AdminRowActions label="用户操作">
+                          <AdminActions subject={user.nickname}>
                             {renderUserActions(user)}
-                          </AdminRowActions>
+                          </AdminActions>
                         </td>
                       </tr>
                     ))}

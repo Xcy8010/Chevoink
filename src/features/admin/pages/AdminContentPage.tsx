@@ -1,3 +1,4 @@
+import { AdminActions } from '../components/CreditActions'
 import { useToast } from '@/components/ui/toast-context'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
 import { refreshPublishedAnnouncements } from '@/features/site-content/announcement-inbox-api'
@@ -130,7 +131,7 @@ export default function AdminContentPage({settingsOnly=false}:{settingsOnly?:boo
     <AdminPageHeader title={settingsOnly?'站点设置':'公告与帮助政策'} extra={settingsOnly?<Button variant="primary" disabled={busy||query.isLoading||query.isError||publicQuery.isLoading&&!settingsRow} onClick={()=>choose(settingsRow??null,'settings')}>编辑站点资料</Button>:undefined}/>
     {!settingsOnly?<div className="admin-toolbar admin-content-toolbar">
       <><input aria-label="搜索内容" placeholder="搜索标题或编号" className={inputClass} value={search} onChange={event=>setSearch(event.target.value)}/><select aria-label="内容类型" className={inputClass} value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部类型</option>{(['announcement','help','terms','privacy'] as const).map(kind=><option key={kind} value={kind}>{labels[kind]}</option>)}</select></>
-      <div className="flex flex-wrap gap-2 md:ml-auto">{(['announcement','help','terms','privacy'] as const).map(kind=><Button key={kind} disabled={busy} onClick={()=>choose(null,kind)}>新建{labels[kind]}</Button>)}</div>
+      <div className="md:ml-auto"><AdminActions label="新建" subject="选择内容类型">{(['announcement','help','terms','privacy'] as const).map(kind=><Button key={kind} disabled={busy} onClick={()=>choose(null,kind)}>新建{labels[kind]}</Button>)}</AdminActions></div>
     </div>:null}
     {query.isLoading?<p role="status" className="py-12 text-center">加载中…</p>:query.isError?<p role="alert" className="py-8">内容读取失败。<button onClick={()=>void query.refetch()}>重试</button></p>:settingsOnly?<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,1fr)]">
       <AdminCard><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">当前公开资料</h2><StatusPill tone={publicQuery.data?.settings?'success':'neutral'}>{publicQuery.data?.settings?'已发布':'默认资料'}</StatusPill></div>

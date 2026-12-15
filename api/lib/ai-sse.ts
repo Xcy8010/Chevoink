@@ -34,6 +34,27 @@ export class SseDataDecoder {
   }
 }
 
+/** [DONE] closes the protocol. Let the HTTP body finish without delaying delivery
+ * or decoding any more events. A gateway that never closes still releases its slot. */
+export async function finishSseBody(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  const timer = setTimeout(cancel, 1000)
+  try {
+    // Most responses are already at EOF. Bound trailing bytes and empty chunks too.
+    for (let i = 0; i < 4; i++) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      if (chunk.value.byteLength > 4096) break
+    }
+    cancel()
+  } catch {
+    // A transport error after the terminal event cannot invalidate it.
+  } finally {
+    clearTimeout(timer)
+    reader.releaseLock()
+  }
+}
+
 /** Guard one stream read with an inactivity window: a silent gateway must fail
  * fast instead of holding the caller until the outer call deadline. */
 export function readWithIdleTimeout<T>(

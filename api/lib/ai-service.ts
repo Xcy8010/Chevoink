@@ -19,12 +19,12 @@ import { readGoalExecution } from './agent/goal-fence.js'
 import { assertGoalProviderAdmission, reserveGoalUsage, syncGoalLegacyUsage } from './agent/goal-budget.js'
 import { beginTextRequest, recordTextRequestFailure, type TextRequestRecord } from './text-request-trace.js'
 import { isKnownTextRequestBilling, isKnownZeroTextRequestBilling } from './agent/text-request-billing.js'
-import { SseDataDecoder, readWithIdleTimeout } from './ai-sse.js'
+import { SseDataDecoder, readWithIdleTimeout, finishSseBody } from './ai-sse.js'
 import { buildResponsesToolRequest, createResponsesToolFrameAdapter, responsesUsageToChat } from './ai-responses-tools.js'
 import { requiresResponsesToolProtocol, resolveResponsesEndpoint } from './ai-responses-route.js'
 import type { ResponsesContinuation } from './ai-responses-continuation.js'
 import { createNextPromptStream, isNovelSetupPredictionTurn, splitNextPrompt } from './agent/next-prompt.js'
-import { recordYunshuResponse } from './yunshu-request-link.js'
+import { recordYunshuResponse, yunshuResponseId } from './yunshu-request-link.js'
 import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasoning-capability.js'
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
@@ -160,6 +160,7 @@ function estimateTokenCount(value: string): number {
 }
 
 async function recordUsage(input: {
+  imageCharge?: { chargeKey: string; amountMilli: number }
   preparedUsageId?: string
   usageSource?: 'reported' | 'estimated' | 'unknown'
   userId: string
@@ -206,6 +207,8 @@ async function recordUsage(input: {
       usageSource: input.usageSource ?? null,
       billingStatus: input.preparedUsageId ? input.modelTier === 'custom' ? 'exempt'
         : input.usageSource === 'unknown' && (input.requestTokens == null || input.responseTokens == null) ? 'pending_usage' : 'observed' : null,
+      ...(input.imageCharge ? { billingSnapshot: input.imageCharge, creditChargeMilli: input.imageCharge.amountMilli,
+        usageSource: 'fixed_unit', billingStatus: 'observed' } : {}),
   }
   const usageLog = input.preparedUsageId
     ? await prisma.aiUsageLog.update({ where: { id: input.preparedUsageId, userId: input.userId,
@@ -1414,6 +1417,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const decoder = new TextDecoder()
   const reader = response.body.getReader()
   let streamFinished = false
+  let streamFailure: 'provider_failed' | 'early_eof' | 'quota' | 'transport_closed' | undefined
 
   const handleDelta = (parsed: {
     error?: unknown
@@ -1465,8 +1469,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         completionTokens: completionUsageObserved ? usage.completionTokens : null,
         totalTokens: parsed.usage.total_tokens ?? null })
     }
-    if (parsed.error) throw isProviderQuotaError(parsed.error) ? providerQuotaError(tier === 'custom')
-      : new Error('模型在流式生成中返回错误，未执行工具；请重试当前任务。')
+    if (parsed.error) {
+      streamFailure = isProviderQuotaError(parsed.error) ? 'quota' : 'provider_failed'
+      if (streamFailure === 'quota') throw providerQuotaError(tier === 'custom')
+      throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型在流式生成中返回错误，未执行工具；请重试当前任务。')
+    }
 
     const choice = parsed.choices?.[0]
     if (!choice || providerRefused) return
@@ -1543,7 +1550,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const frames = new SseDataDecoder(data => {
     if (receivedDone) return
     if (data.trim() === '[DONE]') {
-      if (!responsesFrame) {
+      if (!responsesFrame || responsesFrame.completed()) {
         streamFinished = true
         receivedDone = true
       }
@@ -1562,7 +1569,16 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       const { done, value } = await (reviewTransport
         ? readWithIdleTimeout(reader, env.aiTextStreamIdleMs, () => new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
           '模型响应长时间没有新内容，已中止本次请求；检查未完成。'))
-        : reader.read())
+        : reader.read()).catch((error: unknown) => {
+        // A body reader can abort independently of the run controller. Never
+        // translate a transport failure into a user stop or a dispatch retry.
+        if (!requestSignal?.aborted && !params.signal?.aborted && error instanceof Error
+          && (error.name === 'AbortError' || /abort/i.test(error.message))) {
+          streamFailure = 'transport_closed'
+          throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型连接中途断开，未取得完整结果；本轮工具未执行，已保存内容和已知用量保留。请稍后继续当前任务。')
+        }
+        throw error
+      })
       if (done) {
         break
       }
@@ -1574,7 +1590,10 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       if (receivedDone) break
     }
     frames.push(decoder.decode(), true)
-    if (!streamFinished) throw new Error('模型连接提前结束，未执行未确认完整的工具；请继续当前任务。')
+    if (!streamFinished) {
+      streamFailure = 'early_eof'
+      throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型连接提前结束，未执行未确认完整的工具；请继续当前任务。')
+    }
     const visibleTail = providerRefused ? undefined : nextPromptStream?.finish()
     if (visibleTail) {
       addPreview(visibleTail)
@@ -1583,6 +1602,18 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     await persistObservation(true)
     if (previewText) await flushPreview(true)
   } catch (error) {
+    // Correlate interrupted calls without recording upstream payloads, prompts or errors.
+    const gatewayRequestId = tier === 'custom' ? null : yunshuResponseId(response)
+    if (gatewayRequestId) {
+      const cause = streamFailure ?? (requestSignal?.aborted
+        ? requestSignal.reason?.name === 'TimeoutError' ? 'timeout' : 'local_abort'
+        : error instanceof TypeError && error.message === 'terminated' ? 'transport_closed'
+        : error instanceof DataAccessError && error.code === 'AI_PROVIDER_TIMEOUT' ? 'timeout' : 'processing_error')
+      console.warn('[yunshu-stream-interrupted]', JSON.stringify({
+        gatewayRequestId, cause, hasContent: Boolean(content), hasUsage: promptUsageObserved && completionUsageObserved,
+        hasToolFragments: toolCallsByIndex.size > 0, terminalObserved: streamFinished,
+      }))
+    }
     // A bad later frame/read must not erase usage already parsed from this read.
     await persistObservation(true)
     await durable?.interrupted(params.signal?.aborted ? 'aborted' : 'stream_error', { content, reasoning })
@@ -1601,8 +1632,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     throw error
   } finally {
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
+    if (receivedDone) void finishSseBody(reader)
+    else {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
   }
 
   const truncated = (finishReason as ChatCompletionResult['finishReason']) === 'length'
@@ -2090,6 +2124,7 @@ export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProvi
 async function generateImageUrls(
   input: CoverReferenceRequest,
   options: { userId: string; signal?: AbortSignal; contentPolicy?: boolean; beforeDispatch?: (runtime: CoverImageRuntime) => Promise<void>;
+    onResponse: (response: Awaited<ReturnType<typeof requestCoverImages>>) => Promise<void>
     onKnownFailure?: (runtime: CoverImageRuntime, status: number, empty: boolean) => Promise<void> },
 ) {
   const pool = await resolveCoverImageRuntime(undefined, options.userId)
@@ -2100,6 +2135,7 @@ async function generateImageUrls(
     await options.beforeDispatch?.(runtime)
     options.signal?.throwIfAborted()
     const response = await requestCoverImages(runtime, providerRequest, options.signal)
+    await options.onResponse(response)
     // Read the complete body before classifying it. Partial bodies are unknown.
     const body = await response.text()
     let imageUrls: string[]
@@ -2297,6 +2333,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     modelName: env.aiImageModel, action: 'generateCoverImage', durationMs: 0, billingStatus: 'prepared', usageSource: 'unknown',
     targetType: 'imageCharge', targetId: chargeKey,
   } }))
+  let lastResponse: Awaited<ReturnType<typeof requestCoverImages>> | undefined
   let observation = goal ? await createObservation() : null
   if (observation) await reserveGoalUsage(`legacy:${observation.id}`, 0)
   let charged = false, dispatched = false, pendingMembershipActivation = false
@@ -2307,17 +2344,24 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     const prompt = coverImagePrompt(input, [input.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(input.referenceImageUrl), bookTitle, byline, input.prompt),
       coverReferenceOrder(1 + (input.additionalReferenceImageUrls?.length ?? 0), input.editOriginal)].filter(Boolean).join('\n'))
     generated = await generateImageUrls({ ...input, prompt }, { userId, signal: options.signal, contentPolicy,
+      onResponse: async response => {
+        lastResponse = response
+        if (observation) await recordYunshuResponse(response, userId, { kind: 'usage', id: observation.id })
+      },
       onKnownFailure: async (runtime, httpStatus, empty) => {
-        if (!observation) await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,
-          providerType: 'image', providerMode: runtime.route.providerMode, providerName: runtime.route.provider, modelName: runtime.route.modelName,
-          action: 'generateCoverImageRouteFailure', targetType: 'imageCharge', targetId: chargeKey,
-          durationMs: 0, creditChargeMilli: 0, billingStatus: 'provider_rejected', usageSource: 'fixed_unit',
-          billingEvidence: { chargeKey, httpStatus, outcome: empty ? 'empty' : 'rejected',
-            ...(runtime.route.routeId ? { routeId: runtime.route.routeId } : {}) } } }))
+        if (!observation) {
+          const failure = await withoutGoalEffects(() => prisma.aiUsageLog.create({ data: { userId, novelId: input.novelId ?? null, agentRunId: goal?.runId,
+            providerType: 'image', providerMode: runtime.route.providerMode, providerName: runtime.route.provider, modelName: runtime.route.modelName,
+            action: 'generateCoverImageRouteFailure', targetType: 'imageCharge', targetId: chargeKey,
+            durationMs: 0, creditChargeMilli: 0, billingStatus: 'provider_rejected', usageSource: 'fixed_unit',
+            billingSnapshot: { amountMilli }, billingEvidence: { chargeKey, httpStatus, outcome: empty ? 'empty' : 'rejected',
+              ...(runtime.route.routeId ? { routeId: runtime.route.routeId } : {}) } } }))
+          if (lastResponse) await recordYunshuResponse(lastResponse, userId, { kind: 'usage', id: failure.id })
+        }
         if (observation) {
           const observationId = observation.id
           await withoutGoalEffects(() => prisma.aiUsageLog.update({ where: { id: observationId }, data: {
-            modelName: runtime.route.modelName, billingStatus: 'provider_rejected', usageSource: 'fixed_unit', creditChargeMilli: 0,
+            modelName: runtime.route.modelName, billingSnapshot: { amountMilli }, billingStatus: 'provider_rejected', usageSource: 'fixed_unit', creditChargeMilli: 0,
             requestTokens: 0, responseTokens: 0, billingEvidence: { chargeKey, httpStatus, outcome: empty ? 'empty' : 'rejected' } } }))
           await syncGoalLegacyUsage(observation.id)
           observation = null
@@ -2373,7 +2417,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     // tokens. An actual image response confirms this non-token operation.
     await withoutGoalEffects(() => prisma.aiUsageLog.update({ where: { id: observationId }, data: {
       modelName: generated.modelName, durationMs: generated.durationMs, requestTokens: 0, responseTokens: 0,
-      creditChargeMilli: amountMilli, usageSource: 'fixed_unit', billingStatus: 'observed',
+      billingSnapshot: { amountMilli }, creditChargeMilli: amountMilli, usageSource: 'fixed_unit', billingStatus: 'observed',
     } }))
     await syncGoalLegacyUsage(observation.id)
   }
@@ -2393,8 +2437,11 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
 
   // Usage persistence is not a provider failure. In particular it must never
   // enter the no-result refund branch after the image was generated.
-  if (!observation) await recordUsage({ userId, providerType: 'image', action: 'generateCoverImage', modelName: generated.modelName,
-    targetType: 'coverAsset', targetId: images[0]?.id, durationMs: generated.durationMs })
+  if (!observation) {
+    const usage = await recordUsage({ userId, providerType: 'image', action: 'generateCoverImage', modelName: generated.modelName,
+      targetType: 'coverAsset', targetId: images[0]?.id, durationMs: generated.durationMs, imageCharge: { chargeKey, amountMilli } })
+    if (lastResponse) await recordYunshuResponse(lastResponse, userId, { kind: 'usage', id: usage.id })
+  }
 
   return {
     images,

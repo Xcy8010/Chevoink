@@ -47,3 +47,31 @@ it('preserves uncertainty when the gateway repeats a consumption ID or its cache
   expect(compareGovernanceReceipt({ ...row, ambiguousConsumption: true }, local, ledger, null)).toMatchObject({ state: 'unknown', userId: null })
   expect(compareGovernanceReceipt({ ...row, cacheHitTokens: 90 }, { ...local, cache: 60 }, ledger, null).state).toBe('unknown')
 })
+
+it('does not manufacture a zero charge or a discrepancy when the debit entry is absent', () => {
+  expect(compareGovernanceReceipt(row,local,null,null)).toMatchObject({state:'unknown',chargedMilli:null,expectedMilli:milli})
+  expect(compareGovernanceReceipt(row,{...local,recordedCharge:null},null,null)).toMatchObject({state:'unknown',chargedMilli:null})
+})
+
+it.each(['generations','edits'])('accepts only direct Yunshu image %s receipts', action => {
+  const id = '2'.repeat(23) + 'a'.repeat(16)
+  const response = { url:'https://yunshu.chevolink.com/v1/images/' + action, redirected:false, headers:new Headers({'x-oneapi-request-id':id}) }
+  expect(yunshuResponseId(response)).toBe(id)
+  expect(yunshuResponseId({...response,redirected:true})).toBeNull()
+  expect(yunshuResponseId({...response,url:response.url.replace('chevolink.com','chevolink.com.invalid')})).toBeNull()
+  expect(yunshuResponseId({...response,headers:new Headers({'x-oneapi-request-id':'arbitrary'})})).toBeNull()
+})
+it('matches only confirmed image usage against its frozen price and original image debit', () => {
+  const image = {...local,key:'image:http:one',imagePrice:6000,recordedCharge:6000,input:null,output:null}
+  const charge = {...ledger,sourceType:'image_generation',kind:'usage',deltaMilli:-6000}
+  const check = (patch:Partial<typeof image> = {}) => compareGovernanceReceipt(row,{...image,...patch},charge,null).state
+  expect(check()).toBe('matched')
+  expect(check({recordedCharge:0})).toBe('difference')
+  expect(check({imagePrice:5000})).toBe('difference')
+  expect(check({settled:false})).toBe('unknown')
+  expect(compareGovernanceReceipt(row,{...image,imagePrice:null},charge,null).state).toBe('unknown')
+  expect(compareGovernanceReceipt(row,image,null,null).state).toBe('unknown')
+  expect(compareGovernanceReceipt(row,image,{...charge,sourceType:'text'},null).state).toBe('unknown')
+  expect(compareGovernanceReceipt(row,image,charge,{...charge,kind:'refund',deltaMilli:6000}).state).toBe('refunded')
+  expect(compareGovernanceReceipt(row,image,charge,{...charge,kind:'refund',deltaMilli:6000,userId:'another'}).state).toBe('unknown')
+})

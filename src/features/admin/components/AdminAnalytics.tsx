@@ -21,6 +21,7 @@ export default function AdminAnalytics({ scope, period: controlledPeriod, view =
   return (
     <section className="mb-6 space-y-4" aria-label={scope === 'dashboard' ? '平台统计' : '创作统计'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
+        {scope === 'dashboard' && <h2 className="mr-auto text-base font-semibold">平台趋势</h2>}
         {!controlledPeriod ? <div className="flex rounded-xl border border-[var(--border-default)] p-1" aria-label="统计粒度">
           {(['day', 'week', 'month'] as const).map((item, i) => <button key={item} type="button" aria-pressed={period === item} onClick={() => setPeriod(item)} className={`min-h-11 rounded-lg px-4 text-sm ${period === item ? 'bg-[var(--surface-contrast)] text-[var(--text-contrast)]' : 'text-[var(--text-secondary)]'}`}>{['本日', '本周', '本月'][i]}</button>)}
         </div> : null}
@@ -63,8 +64,8 @@ export default function AdminAnalytics({ scope, period: controlledPeriod, view =
         </div> : null}
         <details className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-default)] px-4 text-xs text-[var(--text-secondary)]"><summary className="flex min-h-11 cursor-pointer items-center">统计口径</summary><div className="space-y-2 pb-4"><p className="text-xs leading-6 text-[var(--text-secondary)]">{period === 'day' ? '本日 · 按小时' : period === 'week' ? '本周 · 按天（周一起）' : '本月 · 按天'} · UTC+8 · 数值为范围合计，当前周期尚未结束。点击卡片展开，仅统计本期起点至当前时间，不填充未来时段。</p>
           <p className="leading-6">{scope === 'dashboard' ? '作品按保留记录统计，发布按发布时间；邀请为已兑换的唯一受邀用户。Token 为已记录用量（不含未知部分），Credits 为调用计费毛额，未扣后续退款。' : scope === 'credits' ? 'Credits 为调用计费毛额，未扣后续退款；用量缺失部分保持未知。' : scope === 'cost' ? 'Token 为已记录用量（不含未知部分）。成本为公开价估算，非供应商账单；缺价格或用量的部分保持未知。' : '按范围内发起执行的当前状态统计，工具未知结果不计为成功。'}</p>
-        </div></details>
-        <p className="text-xs text-[var(--text-tertiary)]">快照时间：{new Date(data.to).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</p>
+        </div>
+        <p className="text-xs text-[var(--text-tertiary)]">快照时间：{new Date(data.to).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</p></details>
       </> : null}
     </section>
   )

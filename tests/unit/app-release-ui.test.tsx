@@ -9,7 +9,7 @@ const mocks=vi.hoisted(()=>({request:vi.fn(),success:vi.fn(),error:vi.fn(),info:
 vi.mock('../../src/components/ui/toast-context',()=>({useToast:()=>({success:mocks.success,error:mocks.error,info:mocks.info})}))
 vi.mock('../../src/app/api-client',()=>({requestJson:mocks.request}))
 vi.mock('../../src/features/admin/admin-shared',()=>({useAdminSession:()=>({admin:mocks.admin})}))
-vi.mock('../../src/features/admin/AdminLayout',()=>({AdminCard:({children}:{children:React.ReactNode})=><section>{children}</section>,AdminPageHeader:({title}:{title:string})=><h1>{title}</h1>}))
+vi.mock('../../src/features/admin/AdminLayout',()=>({AdminCard:({children}:{children:React.ReactNode})=><section>{children}</section>,AdminPageHeader:({title,extra}:{title:string;extra?:React.ReactNode})=><><h1>{title}</h1>{extra}</>}))
 const id='candidate-version',operationId='00000000-0000-4000-8000-000000000001'
 const release:AdminAppRelease={id,label:'候选版本',sourceSha:'a'.repeat(40),artifactSha256:'b'.repeat(64),publicNotes:{features:['新增可见功能'],fixes:['修复可见问题'],changes:[]},validationState:'verified',verifiedAt:'2026-11-06T00:00:00Z',compatibility:{api:1,schema:1,task:1,legalConsentUi:true},capabilities:['siteContent'],ciRunId:'123',createdAt:'2026-11-06T00:00:00Z'}
 const index:AdminAppReleaseIndex={releases:[release],stable:{releaseId:'stable-version',revision:3,enabled:true},test:{releaseId:id,revision:4,enabled:true},operations:[]}
@@ -28,7 +28,7 @@ it('blocks unvalidated/incompatible previews and keeps non-super administrators 
 it('renders public release notes without source, artifact hashes or engineering diagnostics',async()=>{mocks.request.mockResolvedValue({mode:'artifact',channel:'test',release:{id,label:'公开版本',notes:release.publicNotes,capabilities:[],entryUrl:'/entry',sourceSha:release.sourceSha,artifactSha256:release.artifactSha256,ciRunId:'internal'}});mount(<AppVersionPage/>);await screen.findByText('公开版本 · 测试版');expect(document.body.textContent).toContain('新增可见功能');expect(document.body.textContent).not.toContain(release.sourceSha);expect(document.body.textContent).not.toContain(release.artifactSha256);expect(document.body.textContent).not.toContain('internal')})
 it('sends the clicked row and action directly to preview without mutation',async()=>{
  mocks.request.mockImplementation(async(path:string)=>path.endsWith('/preview')?preview:{...index,test:null})
- mount();fireEvent.click(await screen.findByRole('button',{name:'分配测试版'}));await screen.findByRole('dialog')
+ mount();fireEvent.click(await screen.findByRole('button',{name:'操作'}));fireEvent.click(screen.getByRole('button',{name:'分配测试版'}));await screen.findByRole('dialog')
  expect(mocks.request).toHaveBeenCalledWith('/api/admin/app-releases/preview',expect.objectContaining({body:JSON.stringify({action:'assign_test',releaseId:id})}))
  expect(mocks.request.mock.calls.some(call=>call[0]==='/api/admin/app-releases/execute')).toBe(false)
 })
@@ -49,10 +49,11 @@ it('keeps unresolved reconciliation fenced and releases only a confirmed not-app
 it('shows contextual channel actions and keeps candidate-wide release in version details',async()=>{
  const stable={...release,id:'stable-version',label:'当前稳定'},candidate={...release,id:'next-version',label:'下一候选'},history={...release,id:'history-version',label:'历史稳定'}
  mocks.request.mockImplementation(async(path:string)=>path.endsWith('/preview')?{...preview,release:candidate}:{...index,releases:[stable,release,candidate,history],operations:[{...receipt,releaseId:stable.id,previousReleaseId:history.id}]})
- mount();await screen.findByRole('button',{name:'查看下一候选详情'})
+ mount();await screen.findByText('下一候选',{selector:'strong'})
  const stableRow=screen.getByText('当前稳定',{selector:'strong'}).closest('tr')!
  expect(within(stableRow).getAllByRole('button')).toHaveLength(1)
  const candidateRow=screen.getByText('下一候选',{selector:'strong'}).closest('tr')!
+ fireEvent.click(within(candidateRow).getByRole('button',{name:'操作'}))
  expect(within(candidateRow).getByRole('button',{name:'分配测试版'})).toBeTruthy()
  expect(within(candidateRow).queryByRole('button',{name:'撤回测试分流'})).toBeNull()
  expect(within(candidateRow).queryByRole('button',{name:'回退至此版本'})).toBeNull()
@@ -73,7 +74,8 @@ it.each([
  let resolve!: (receipt:AppReleaseReceipt)=>void
  const current={...index,...(action==='assign_test'||action==='rollback'?{test:null}:{}),operations:action==='rollback'?[{...receipt,releaseId:'stable-version',previousReleaseId:id}]:[]}
  mocks.request.mockImplementation(async(path:string)=>path.endsWith('/preview')?{...preview,action}:path.endsWith('/execute')?new Promise<AppReleaseReceipt>(done=>{resolve=done}):current)
- mount();fireEvent.click(await screen.findByRole('button',{name:button}));await screen.findByRole('dialog')
+ mount();if(action==='assign_test'||action==='rollback') fireEvent.click(await screen.findByRole('button',{name:'操作'}))
+ fireEvent.click(await screen.findByRole('button',{name:button}));await screen.findByRole('dialog')
  fireEvent.change(screen.getByRole('textbox',{name:'输入版本编号确认'}),{target:{value:id}})
  const confirm=screen.getByRole('button',{name:'确认本次操作'})
  fireEvent.click(confirm);fireEvent.click(confirm)
@@ -114,6 +116,7 @@ it('shows exact Beijing seconds and real activation periods separately from regi
  expect(await screen.findByText('登记 2026-11-06 08:00:00（北京时间）')).toBeTruthy()
  expect(screen.getByText('测试：2026-11-07 05:07:21 — 2026-11-07 05:20:34')).toBeTruthy()
  expect(screen.getByText('稳定：2026-11-07 05:20:34 — 至今')).toBeTruthy()
+ fireEvent.click(screen.getByRole('button',{name:'操作'}))
  fireEvent.click(screen.getByRole('button',{name:'查看候选版本详情'}))
  expect(screen.getByRole('dialog').textContent).toContain('生效时段（北京时间）')
  expect(screen.getByRole('dialog').textContent).toContain('2026-11-07 05:07:21')

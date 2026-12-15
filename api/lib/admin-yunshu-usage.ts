@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
-import type { AdminYunshuCall, AdminYunshuModelUsage, AdminYunshuOperations, AdminYunshuOperationsQuery, AdminYunshuUsagePeriod } from '../../shared/contracts/admin-yunshu-usage.js'
+import type { StreamIssue, AdminYunshuCall, AdminYunshuModelUsage, AdminYunshuOperations, AdminYunshuOperationsQuery, AdminYunshuUsagePeriod } from '../../shared/contracts/admin-yunshu-usage.js'
 import { env } from '../config/env.js'
 import { prisma } from './prisma.js'
 import { decryptSecret } from './secret-box.js'
@@ -12,6 +12,23 @@ import { readWeightedRoutes } from './model-weighted-config.js'
 import { adminModelKind } from './model-lifecycle.js'
 import { getToolModelRuntime } from './tool-model-config.js'
 import { analyticsWindow } from './data/admin-analytics.js'
+
+// Never return upstream free text: it can contain addresses, payloads or credentials.
+function streamIssue(stream: Record<string, unknown>): StreamIssue {
+  const error = typeof stream.end_error === 'string' ? stream.end_error.toLowerCase() : ''
+  if (stream.response_status === 'failed') return 'response_failed'
+  if (error.includes('connection reset by peer')) return 'reset'
+  if (error.includes('context canceled') || stream.end_reason === 'client_gone' || stream.end_reason === 'client_disconnect') return 'cancelled'
+  if (error.includes('deadline exceeded') || error.includes('i/o timeout')) return 'timeout'
+  if (stream.end_reason === 'eof' || error === 'unexpected eof') return 'eof'
+  return 'other'
+}
+
+class GatewayAccessError extends Error {
+  constructor(readonly status: 401 | 403, readonly endpoint: string) {
+    super('YUNSHU_ACCESS_DENIED')
+  }
+}
 
 const ORIGIN = 'https://yunshu.chevolink.com'
 const count = z.number().int().nonnegative().safe()
@@ -91,6 +108,42 @@ async function platformSources(): Promise<Source[]> {
 }
 
 /** Read-only gateway observations. This never reconciles or writes local billing. */
+function summarizeHealth(rows: AdminYunshuCall[]): AdminYunshuOperations['health'] {
+  const consume = rows.filter(row => row.kind === 'consume')
+  const errors = rows.filter(row => row.kind === 'error')
+  const streamSuccessCount = consume.filter(row => row.streamOutcome === 'ok').length
+  const failures = consume.filter(row => row.streamOutcome === 'error')
+  const streamErrorCount = failures.length
+  const streamIssues: Partial<Record<StreamIssue,number>> = {}
+  for (const row of failures) {
+    const key = row.streamIssue ?? 'other'
+    streamIssues[key] = (streamIssues[key] ?? 0) + 1
+  }
+  const calls = [...consume, ...errors]
+  const samples = calls.flatMap(row => row.durationMs === null ? [] : [row.durationMs]).sort((a, b) => a - b)
+  return {
+    observation: errors.length || streamErrorCount ? 'attention' : consume.length ? 'observed' : 'no_samples',
+    consumeCount: consume.length, errorCount: errors.length, refundCount: rows.length - calls.length,
+    ...(streamErrorCount ? { streamIssues } : {}), streamSuccessCount, streamErrorCount, unknownOutcomeCount: consume.length - streamSuccessCount - streamErrorCount,
+    durationSamples: samples.length, p50Ms: samples[Math.ceil(samples.length * .5) - 1] ?? null,
+    p95Ms: samples[Math.ceil(samples.length * .95) - 1] ?? null,
+    lastSampleAt: calls.reduce<string | null>((last, row) => !last || row.createdAt > last ? row.createdAt : last, null),
+  }
+}
+
+function modelHealth(rows: AdminYunshuCall[]) {
+  const groups = new Map<string, AdminYunshuCall[]>()
+  for (const row of rows) {
+    const key = JSON.stringify([row.modelName, row.group])
+    const bucket = groups.get(key)
+    if (bucket) bucket.push(row)
+    else groups.set(key, [row])
+  }
+  return Array.from(groups.values(), calls => ({
+    modelName: calls[0].modelName, group: calls[0].group, ...summarizeHealth(calls),
+  })).sort((a,b) => (b.errorCount + b.streamErrorCount) - (a.errorCount + a.streamErrorCount))
+}
+
 export function createAdminYunshuUsageService(overrides: Partial<Dependencies> = {}) {
   const deps: Dependencies = { loadToken: protectedToken, loadSources: platformSources, fetch: (...args) => fetch(...args), now: Date.now, ...overrides }
   const salt = randomBytes(32)
@@ -120,7 +173,8 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel().catch(() => {})
-      throw new Error(response.status === 403 ? 'YUNSHU_READ_FORBIDDEN' : 'YUNSHU_READ_FAILED')
+      if (response.status === 401 || response.status === 403) throw new GatewayAccessError(response.status, path)
+      throw new Error('YUNSHU_READ_FAILED')
     }
     const reader = response.body.getReader()
     let size = 0
@@ -247,6 +301,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
               records.push({ id: `${dedupe}:${occurrence}`, createdAt: new Date(row.created_at * 1000).toISOString(), modelName: model.modelName, group: model.group,
                 kind: row.type === 2 ? 'consume' : row.type === 5 ? 'error' : 'refund', requestId: row.request_id && /^[A-Za-z0-9_.:-]{1,128}$/.test(row.request_id) ? row.request_id : null,
                 requestTokens: row.type === 2 ? row.prompt_tokens ?? null : null, responseTokens: row.type === 2 ? row.completion_tokens ?? null : null,
+                ...(row.is_stream && stream?.status === 'error' ? { streamIssue: streamIssue(stream) } : {}),
                 durationMs: duration, streamOutcome: row.is_stream && (stream?.status === 'ok' || stream?.status === 'error') ? stream.status : 'unknown',
                 ...(row.type === 2 ? { cacheHitTokens: values.cacheHitTokens, cacheWriteTokens: values.cacheWriteTokens } : {}),
                 quota: row.quota !== undefined && row.quota >= 0 ? String(row.quota) : null })
@@ -268,7 +323,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
           if (scopeIdentity !== identity || currentIdentity !== identity) { cache.clear(); return { ...empty, state: 'error', message: '平台来源配置已变化，请刷新后重新查询。' } }
           cache.set(period, { identity, at: deps.now(), value, records })
           return value
-        } catch {
+        } catch (error) {
           let currentIdentity: string | null = null
           try { currentIdentity = fingerprint([await deps.loadToken(), await deps.loadSources()]) } catch { /* Configuration failure invalidates prior scope. */ }
           if (currentIdentity !== identity || scopeIdentity !== identity) {
@@ -277,6 +332,16 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
             if (mappingCache?.identity === identity) mappingCache = undefined
             if (mappingActive?.identity === identity) mappingActive = undefined
             return { ...empty, state: 'error' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: '管理员凭据或平台来源配置已变化或不可用，未显示旧范围数据。' }
+          }
+          if (error instanceof GatewayAccessError) {
+            // Access was rejected. Do not present a previously authorized snapshot as current.
+            cache.clear()
+            auxCache.delete('balance')
+            const reason = error.status === 401 ? '认证失败（401）' : '权限不足（403）'
+            const source = error.endpoint === '/api/log/token' ? '平台令牌识别' : '管理日志'
+            return { ...empty, state: 'error' as const, sources: status, lastAttemptAt: new Date(attemptedAt).toISOString(),
+              accessFailure: error.status, message: '云枢' + source + reason + '，请核对' +
+                (source === '管理日志' ? '服务端只读凭据及 log:read 权限。' : '平台模型的令牌配置。') }
           }
           if (scopeIdentity === identity && previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败或超时；保留上次成功快照，未重试。' }
           return { ...empty, sources: status, state: 'error' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败、权限不足或返回无效；未显示估算值，未重试。' }
@@ -330,10 +395,12 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
           if (auxCache.get(kind)?.identity === identity) auxCache.delete(kind)
           return { ...empty, state: 'error', message: '凭据或平台来源已变化或不可用，未显示旧范围数据。' }
         }
-        const message = retryAt > deps.now() ? rateLimitMessage() : error instanceof Error && error.message === 'YUNSHU_READ_FORBIDDEN'
-          ? kind === 'balance' ? '云枢管理账号余额读取被拒绝；现有凭据需要 profile:read，只读记录仍可用。' : '云枢状态接口拒绝读取；单位换算未知。'
+        const message = retryAt > deps.now() ? rateLimitMessage() : error instanceof GatewayAccessError && error.status === 401
+          ? kind === 'balance' ? '云枢余额认证失败（401），请核对管理凭据。' : '云枢状态接口认证失败（401）。'
+          : error instanceof GatewayAccessError
+          ? kind === 'balance' ? '云枢管理账号余额读取被拒绝；现有凭据需要 profile:read。' : '云枢状态接口拒绝读取；单位换算未知。'
           : kind === 'balance' ? '云枢管理账号余额读取失败；未用令牌额度或本地 Credits 替代。' : '云枢状态或单位配置读取失败；保留原始网关额度，换算未知。'
-        const value: Display | Balance = previous?.identity === identity && previous.value.observedAt ? { ...structuredClone(previous.value), state: 'stale', message } : { ...empty, state: 'error', message }
+        const value: Display | Balance = !(error instanceof GatewayAccessError) && previous?.identity === identity && previous.value.observedAt ? { ...structuredClone(previous.value), state: 'stale', message } : { ...empty, state: 'error', message }
         auxCache.set(kind, { identity, at: deps.now(), value })
         return value
       }
@@ -355,9 +422,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     const filtered = rows.filter(row => (query.kind === 'all' || row.kind === query.kind) && (!requestIds || (row.requestId && requestIds.has(row.requestId))))
     const totalPages = Math.max(1, Math.ceil(filtered.length / query.pageSize))
     const page = Math.min(query.page, totalPages)
-    const consume = rows.filter(row => row.kind === 'consume'), errors = rows.filter(row => row.kind === 'error'), refunds = rows.filter(row => row.kind === 'refund')
-    const streamOk = consume.filter(row => row.streamOutcome === 'ok').length, streamError = consume.filter(row => row.streamOutcome === 'error').length
-    const samples = [...consume, ...errors].flatMap(row => row.durationMs === null ? [] : [row.durationMs]).sort((a, b) => a - b)
+    const consume = rows.filter(row => row.kind === 'consume'), refunds = rows.filter(row => row.kind === 'refund')
     const unknownDeductionCount = consume.filter(row => row.quota === null).length, unknownRefundCount = refunds.filter(row => row.quota === null).length
     const available = usage.observedAt !== null
     const deduction = available && !unknownDeductionCount ? consume.reduce((sum, row) => sum + BigInt(row.quota!), 0n).toString() : null
@@ -397,9 +462,8 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     balance = { ...balance, displayRemaining: displayQuota(balance.remainingQuota, liveUnit), displayUsed: displayQuota(balance.usedQuota, liveUnit) }
     return structuredClone({ ...meta,
       records: { items: filtered.slice((page - 1) * query.pageSize, page * query.pageSize).map(row => row.requestId && (consumptionCounts.get(row.requestId) ?? 0) > 1 ? { ...row, ambiguousConsumption: true } : row), page, pageSize: query.pageSize, total: filtered.length, totalPages, hasMore: page < totalPages, totalObserved: rows.length, kind: query.kind },
-      health: { observation: errors.length || streamError ? 'attention' : consume.length ? 'observed' : 'no_samples', consumeCount: consume.length, errorCount: errors.length, refundCount: refunds.length, streamSuccessCount: streamOk, streamErrorCount: streamError, unknownOutcomeCount: consume.length - streamOk - streamError,
-        durationSamples: samples.length, p50Ms: samples.length ? samples[Math.ceil(samples.length * 0.5) - 1] : null, p95Ms: samples.length ? samples[Math.ceil(samples.length * 0.95) - 1] : null,
-        lastSampleAt: [...consume, ...errors].reduce<string | null>((last, row) => last === null || row.createdAt > last ? row.createdAt : last, null) },
+      health: summarizeHealth(rows),
+      ...(query.view === 'health' ? { modelHealth: modelHealth(rows) } : {}),
       cost: { deductionQuota: deduction, refundQuota: refund, netQuota: net, unknownDeductionCount, unknownRefundCount, display }, balance })
   }
   return { read, operations }

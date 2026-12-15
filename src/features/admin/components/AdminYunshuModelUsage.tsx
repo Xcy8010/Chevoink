@@ -27,7 +27,7 @@ export default function AdminYunshuModelUsage({ period }: { period: 'today' | 'w
     queryFn: ({ signal }) => getAdminYunshuModelUsage(period, signal),
     retry: false,
     staleTime: 60_000,
-    refetchInterval: foreground ? 60_000 : false,
+    refetchInterval: q => foreground && !q.state.data?.accessFailure ? 60_000 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   })

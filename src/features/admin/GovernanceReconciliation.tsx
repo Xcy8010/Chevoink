@@ -1,30 +1,69 @@
-import { useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
 import type { GovernanceReconciliation as Payload } from '../../../shared/contracts/governance-reconciliation'
 
 const labels = { unknown:'待核实',matched:'已匹配',pending:'待结算',provider_error:'供应商异常',refunded:'合法退款',difference:'账本差异' }
 export default function GovernanceReconciliation() {
-  const [page,setPage] = useState(1)
-  const [filter,setFilter] = useState('')
-  const query = useQuery({queryKey:['governance-reconciliation',page,filter],queryFn:({signal})=>requestJson<Payload>('/api/admin/governance/reconciliation?page='+page+filter,{signal}),retry:false})
+  const [params, setParams] = useSearchParams()
+  const page = Math.max(1, Number(params.get('page')) || 1)
+  const requestId = params.get('requestId') ?? ''
+  const userId = params.get('userId') ?? ''
+  const actionId = params.get('actionId') ?? ''
+  const filter = new URLSearchParams({ page: String(page) })
+  if (requestId) filter.set('requestId', requestId)
+  if (userId) filter.set('userId', userId)
+  if (actionId) filter.set('actionId', actionId)
+  const query = useQuery({
+    queryKey: ['governance-reconciliation', filter.toString()],
+    queryFn: ({signal}) => requestJson<Payload>('/api/admin/governance/reconciliation?' + filter, {signal}),
+    retry: false,
+  })
+  const setPage = (next: number) => {
+    filter.set('page', String(next))
+    setParams(filter)
+  }
   const data = query.data
   return <section aria-label="异常使用与对账" className="space-y-3">
     <h2 className="font-semibold">云枢三方对账</h2>
-    <p className="text-sm">近一个月的平台令牌记录，覆盖范围有限。待核实记录由管理员查证。</p>
-    <form className="flex flex-wrap gap-2" onSubmit={e=>{
+    <p className="text-sm">本月的平台令牌记录，覆盖范围有限。待核实记录由管理员查证。</p>
+    <form key={filter.toString()} className="flex flex-wrap items-end gap-2" onSubmit={e=>{
       e.preventDefault()
       const form = new FormData(e.currentTarget)
-      const params = new URLSearchParams()
-      for (const key of ['userId','actionId']) { const value=String(form.get(key)??'').trim(); if(value) params.set(key,value) }
-      setFilter(params.size?'&'+params.toString():''); setPage(1)
-    }}><label>用户 ID <input name="userId" maxLength={64} className="border rounded p-1"/></label><label>业务 ID <input name="actionId" maxLength={64} className="border rounded p-1"/></label><button type="submit">查询</button></form>
+      const next = new URLSearchParams()
+      for (const key of ['userId','actionId','requestId']) {
+        const value = String(form.get(key) ?? '').trim()
+        if (value) next.set(key,value)
+      }
+      if (next.has('requestId') && next.size > 1) {
+        const field = e.currentTarget.elements.namedItem('requestId') as HTMLInputElement
+        field.setCustomValidity('请单独使用云枢请求编号查询')
+        field.reportValidity()
+        return
+      }
+      if (page === 1 && next.toString() === new URLSearchParams(params).toString()) void query.refetch()
+      else setParams(next)
+    }} onInput={event => (event.currentTarget.elements.namedItem('requestId') as HTMLInputElement).setCustomValidity('')}>
+      {([['userId','用户 ID',userId],['actionId','业务 ID',actionId],['requestId','云枢请求编号',requestId]] as const).map(([key,label,value]) =>
+        <label className="grid min-w-0 flex-1 gap-1 basis-44" key={key}>{label}
+          <input name={key} defaultValue={value} maxLength={key === 'requestId' ? 128 : 64} className="min-w-0 rounded-lg border bg-[var(--surface-default)] px-3 py-2"/>
+        </label>)}
+      <button type="submit" className="rounded-lg border px-4 py-2" disabled={query.isFetching}>查询</button>
+      <button type="reset" className="px-3 py-2" onClick={()=>setParams({})}>重置</button>
+    </form>
     {query.isPending && <p role="status">正在读取…</p>}
     {query.isError && <button onClick={()=>void query.refetch()}>读取失败，重试</button>}
-    {data && <><p role="status">{data.message}</p>{!data.rows.length && !data.fixedFees.length && <p>当前页没有可核对的记录。</p>}
+    {data && <><p role="status">{data.message}</p>
+    {data.observedAt && <p>{data.state === 'stale' ? '旧快照' : '日志快照'} · {new Date(data.observedAt).toLocaleString('zh-CN',{ timeZone:'Asia/Shanghai' })}</p>}
+    {!data.rows.length && !data.fixedFees.length && (data.observedAt && data.paginationComplete && data.state !== 'stale'
+      ? <p>当前页没有可核对的记录。</p> : <p>上游记录不完整，暂时无法核实。</p>)}
+    {['error','stale','unconfigured'].includes(data.state) && <button disabled={query.isFetching} onClick={()=>void query.refetch()}>重新读取</button>}
     <ul className="divide-y">{data.rows.map((r,i)=><li key={i} className="space-y-1 py-3 text-sm">
       <strong>{labels[r.state]}</strong> · {new Date(r.observedAt).toLocaleString('zh-CN')}<p>{r.reason}</p>
       <p className="break-all">请求 {r.upstreamId ?? '未知'}{r.userId && ' · 用户 '+r.userId}{r.actionId && ' · 业务 '+r.actionId}</p>
+      {r.userId && r.actionId && r.upstreamId && r.state === 'difference' && (data.state === 'ready' || data.state === 'partial') && data.paginationComplete &&
+        <Link className="inline-block underline" to={'/admin/governance/usage?userId=' + encodeURIComponent(r.userId)}
+          state={{ receipt: r.upstreamId }}>登记人工核查</Link>}
       {r.goal && <p>目标 {r.goal.goalId} · 已记 {r.goal.creditsMicros} 微 Credits · 预留 {r.goal.reservedTokens} tokens</p>}
       {r.chargedMilli !== null && <p>实扣 {r.chargedMilli/1000} Credits{r.expectedMilli!==null && ' · 历史应扣 '+r.expectedMilli/1000}{r.refundMilli!==null && ' · 退款 '+r.refundMilli/1000}</p>}
     </li>)}</ul>

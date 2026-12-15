@@ -6,7 +6,7 @@ export const adminNavigation = [
     { to: '/admin/posts', label: '社区帖子', keywords: '社区管理 社区 帖子' },
     { to: '/admin/comments', label: '社区评论', keywords: '评论 作品 帖子' },
     { to: '/admin/feedback', label: '用户反馈', keywords: '建议 待处理' },
-    { to: '/admin/messages', label: '消息稽核', keywords: '私人消息 稽核' },
+    { to: '/admin/messages', label: '消息审核', keywords: '私人消息 稽核' },
   ] },
   { label: '用户与权益', items: [
     { to: '/admin/users', label: '用户管理', keywords: '角色 身份 测试员 资格 权益 封禁' },
@@ -15,7 +15,7 @@ export const adminNavigation = [
     { to: '/admin/credits', label: 'Credits 权益', keywords: '账户 额度 套餐 升级 降级 全局政策 暂停 重置 奖励 赠送 扣减 覆盖' },
   ] },
   { label: '创作运营', items: [
-    { to: '/admin/creation-records', label: '创作运行', keywords: '任务 运行 工具 导入 统计' },
+    { to: '/admin/creation-records', label: '创作记录', keywords: '创作运行 任务 运行 工具 导入 统计' },
     { to: '/admin/evals', label: '创作盲评', keywords: '评测 套件 量表' },
     { to: '/admin/craft', label: '合法文笔库', keywords: '授权 来源 审核' },
   ] },

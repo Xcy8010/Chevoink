@@ -42,7 +42,7 @@ export default function AdminMembershipPlanDialog({ user, current, resetsAt, onC
 
   return createPortal(<div className="admin-portal fixed inset-0 z-[160] flex items-center justify-center overflow-y-auto bg-black/35 p-4 backdrop-blur-[2px]">
     <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
-      className="my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
+      className="admin-dialog-sheet my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 id={titleId} className="text-lg font-semibold">调整套餐</h2>

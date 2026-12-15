@@ -112,3 +112,32 @@ it('filters active and scheduled plan terms alongside account status and project
   ] }] })
   expect(result.items[0].membership).toEqual({ plan: 'plus', remainingDays: 1, betaDays: 2 })
 })
+
+it('combines multiple plans, roles and statuses before counting and paging', async () => {
+  await listAdminUsersData({
+    role: ['user', 'author'], status: ['true', 'online'], plan: ['plus', 'pro69'],
+    search: 'river', activeWithinDays: 7, page: 2, pageSize: 10,
+  })
+  const where = capturedWhere()
+  expect(where).toMatchObject({
+    role: { in: ['user', 'author'] }, lastActiveAt: { gte: expect.any(Date) },
+    OR: expect.arrayContaining([{ nickname: { contains: 'river', mode: 'insensitive' } }]),
+    AND: [
+      { OR: [{ bannedAt: { not: null } }, { accountRestrictions: { some: { scope: 'platform' } } },
+        { lastActiveAt: { gte: expect.any(Date) } }] },
+      { OR: ['plus', 'pro69'].map(plan => ({ OR: expect.arrayContaining([
+        expect.objectContaining({ creditAccount: expect.objectContaining({ membershipPlan: plan }) }),
+      ]) })) },
+    ],
+  })
+  expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 10, take: 10 }))
+})
+
+it('keeps online users within normal and combines normal with restricted as all users', async () => {
+  await listAdminUsersData({ status: ['false', 'online'], page: 1, pageSize: 10 })
+  expect(capturedWhere()).toMatchObject({ bannedAt: null, accountRestrictions: { none: { scope: 'platform' } } })
+  expect(capturedWhere().lastActiveAt).toBeUndefined()
+  mocks.count.mockClear()
+  await listAdminUsersData({ status: ['true', 'false'], page: 1, pageSize: 10 })
+  expect(capturedWhere()).toEqual({})
+})

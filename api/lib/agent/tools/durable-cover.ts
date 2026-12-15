@@ -1,3 +1,4 @@
+import { recordYunshuResponse } from '../../yunshu-request-link.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { assertGovernanceAllowed } from '../../governance-access.js'
 import { recordRefusalLead } from '../../governance-observation.js'
@@ -137,7 +138,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
         idempotencyKey: prepared.input.chargeKey, referenceId: prepared.operation.id, ...(work.version === 2 ? { multiplierBps: work.price.effectiveMultiplierBps } : {}), metadata: { novelId: work.novelId, agentCover: binding, ...(work.version === 2 ? { price: work.price, ...(work.price.activity ? { activity: work.price.activity } : {}) } : {}) } })
       await tx.aiUsageLog.create({ data: { id: prepared.input.usageLogId, userId: ctx.userId, novelId: work.novelId, agentRunId: parent.operation.originRunId,
         providerType: 'image', providerMode: work.route.providerMode, modelName: work.route.modelName, action: 'generateCoverImage', durationMs: 0,
-        targetType: 'imageCharge', targetId: prepared.input.chargeKey, creditChargeMilli: work.amountMilli, usageSource: 'unknown', billingStatus: 'pending_usage',
+        targetType: 'imageCharge', targetId: prepared.input.chargeKey, billingSnapshot: { amountMilli: work.amountMilli }, creditChargeMilli: work.amountMilli, usageSource: 'unknown', billingStatus: 'pending_usage',
         billingEvidence: { taskRootId: lease.taskRootId, operationId: prepared.operation.id } } })
       const marked = await markProviderDispatchedInTransaction(tx, lease, current.id, 0)
       if (!marked.dispatchGranted) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原图片派发未能原子提交。')
@@ -148,6 +149,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     // Transport/partial body/storage failure keeps the original attempt unknown.
     try {
       const response = await requestCoverImages(runtime, providerRequest, ctx.signal)
+      await recordYunshuResponse(response, ctx.userId, { kind: 'usage', id: prepared.input.usageLogId })
       saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () { /* Complete empty HTTP body. */ })())
     } catch (error) {
       await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown').catch(() => undefined)

@@ -1,6 +1,6 @@
+import { AdminActions } from '../components/CreditActions'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminQueryState } from '../admin-query-state'
-import { AdminRowActions } from './AdminPageControls'
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpenCheck, FileInput, ShieldCheck, Trash2 } from 'lucide-react'
@@ -135,7 +135,7 @@ export default function AdminCraftLibraryPage() {
   return <div>
     <AdminPageHeader
       title="合法文笔库"
-      description="生产语料先登记权利、再独立审批、最后受控导入。Agent 仅召回抽象技法卡与统计画像，不返回第三方原文。"
+      description="语料须经授权和独立审批。仅提供写作技法和统计信息，不展示原文。"
       extra={
         <div className="flex items-center gap-2">
           {admin?.isSuperAdmin ? <Button variant="primary" onClick={() => setCreateOpen((open) => !open)}>{createOpen ? '收起登记' : '登记来源'}</Button> : null}
@@ -191,11 +191,11 @@ export default function AdminCraftLibraryPage() {
             {source.auditNote ? <p className="mt-3 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">审计说明：{source.auditNote}</p> : null}
             {source.sourceUrl ? <a href={source.sourceUrl} target={newTabTarget()} rel="noreferrer" className="mt-2 inline-block text-xs underline underline-offset-4">查看权利证据</a> : null}
             </details>
-            {admin?.isSuperAdmin && source.id !== 'builtin.agent3.craft.v1' ? <AdminRowActions label="来源操作"><div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--border-subtle)] pt-3">
+            {admin?.isSuperAdmin && source.id !== 'builtin.agent3.craft.v1' ? <AdminActions label="来源操作" subject={source.name}>
               {source.rightsStatus !== 'revoked' ? <><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'approved' }); setAuditNote('') }}>批准</Button><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'rejected' }); setAuditNote('') }}>拒绝</Button></> : null}
               {canImport ? <Button size="sm" onClick={() => setImportSourceId(source.id)}><FileInput className="h-4 w-4" />受控导入文档</Button> : null}
               {source.rightsStatus !== 'revoked' ? <Button size="sm" className="text-[var(--color-error)]" onClick={() => { setRevokeSourceId(source.id); setRevokeReason('') }}>撤权并清理</Button> : null}
-            </div></AdminRowActions> : null}
+            </AdminActions> : null}
             {review?.sourceId === source.id ? <div className="mt-3 rounded-lg border border-[var(--border-default)] p-3"><p className="text-sm font-medium">{review.decision === 'approved' ? '批准来源' : '拒绝来源'}</p><textarea autoFocus rows={3} className={`${textareaClass} mt-2`} placeholder="填写可审计的审批依据" value={auditNote} onChange={(event) => setAuditNote(event.target.value)} /><div className="mt-2 flex gap-2"><Button size="sm" variant="primary" disabled={!auditNote.trim() || reviewMutation.isPending} onClick={() => reviewMutation.mutate()}>确认</Button><Button size="sm" onClick={() => setReview(null)}>取消</Button></div></div> : null}
             {importSourceId === source.id ? <div className="mt-3 rounded-lg border border-[var(--border-default)] p-3"><p className="text-sm font-medium">受控导入合法原文</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">仅在来源已批准且明确允许商业使用、原文存储和索引时可执行。正文不会直接提供给 Agent。</p><div className="mt-3 grid gap-3 sm:grid-cols-2"><input className={inputClass} placeholder="文档标题" value={documentForm.title} onChange={(event) => setDocumentForm((form) => ({ ...form, title: event.target.value }))} /><input className={inputClass} placeholder="作者/权利人署名（可选）" value={documentForm.authorName} onChange={(event) => setDocumentForm((form) => ({ ...form, authorName: event.target.value }))} /></div><textarea rows={8} className={`${textareaClass} mt-3`} placeholder="粘贴已确认有权存储和索引的正文，至少 200 字" value={documentForm.content} onChange={(event) => setDocumentForm((form) => ({ ...form, content: event.target.value }))} /><div className="mt-2 flex gap-2"><Button size="sm" variant="primary" disabled={!documentForm.title.trim() || documentForm.content.trim().length < 200 || importMutation.isPending} onClick={() => importMutation.mutate()}>确认导入</Button><Button size="sm" onClick={() => setImportSourceId(null)}>取消</Button></div></div> : null}
             {revokeSourceId === source.id ? <div className="mt-3 rounded-lg border border-[var(--color-error)]/40 p-3"><p className="text-sm font-medium text-[var(--color-error)]">撤权将删除原文、画像和派生索引</p><textarea autoFocus rows={3} className={`${textareaClass} mt-2`} placeholder="填写撤权原因" value={revokeReason} onChange={(event) => setRevokeReason(event.target.value)} /><div className="mt-2 flex gap-2"><Button size="sm" variant="primary" className="bg-[var(--color-error)] text-white hover:bg-[var(--color-error)]" disabled={!revokeReason.trim() || revokeMutation.isPending} onClick={() => revokeMutation.mutate()}>确认撤权</Button><Button size="sm" onClick={() => setRevokeSourceId(null)}>取消</Button></div></div> : null}

@@ -928,3 +928,76 @@ it.each([true, false])('keeps a complete SSE response only after DONE on a socke
   else await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_INCOMPLETE' })
   expect(fetcher).toHaveBeenCalledOnce()
 })
+
+it.each(['completed','failed','missing'] as const)('requires a verified Responses terminal before DONE on reset (%s)', async status => {
+  const terminal = { type:'response.' + status, response: {status, output:[], usage:{input_tokens:9,output_tokens:3}} }
+  const payload = (status === 'missing' ? '' : 'data: ' + JSON.stringify(terminal) + '\n\n') + 'data: [DONE]\n\n'
+  const fetcher = vi.fn(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(payload)) },
+    pull(controller) { controller.error(new TypeError('terminated')) },
+  })))
+  vi.stubGlobal('fetch',fetcher)
+  const call = chatWithTools({ messages:[{role:'user',content:'合成任务'}], provider:'custom', model:'gpt-6.1-terra',
+    providerBaseUrl:'https://yunshu.chevolink.com/v1',providerApiKey:'fake-test-key',
+    tools:[{type:'function',function:{name:'inspect',description:'Synthetic',parameters:{type:'object'}}}],
+    usageLog:{userId:'test',action:'test'} })
+  if (status === 'completed') await expect(call).resolves.toMatchObject({usage:{promptTokens:9,completionTokens:3}})
+  else await expect(call).rejects.toThrow()
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://yunshu.chevolink.com/v1/responses',expect.anything())
+})
+
+it.each(['provider_failed','early_eof'] as const)('preserves unknown dispatch on %s without reissuing or logging payloads', async cause => {
+  const requestId = '2'.repeat(23) + 'a'.repeat(16)
+  const partial = {choices:[{delta:{tool_calls:[{index:0,id:'call',function:{name:'inspect',arguments:'{"private":'}}]}}]}
+  const frames:unknown[] = [partial]
+  if (cause === 'provider_failed') frames.push({error:{message:'private provider payload'}})
+  const response = new Response(frames.map(f=>'data: '+JSON.stringify(f)+'\n\n').join(''), {headers:{'x-oneapi-request-id':requestId}})
+  Object.defineProperty(response, 'url', {value:'https://yunshu.chevolink.com/v1/chat/completions'})
+  const fetcher = vi.fn(async () => response)
+  vi.stubGlobal('fetch',fetcher)
+  const warn = vi.spyOn(console,'warn').mockImplementation(()=>{})
+  try {
+    await expect(invoke()).rejects.toMatchObject({code:'AI_PROVIDER_INCOMPLETE'})
+    expect(fetcher).toHaveBeenCalledOnce()
+    const observed = warn.mock.calls.find(([tag])=>tag==='[yunshu-stream-interrupted]')
+    expect(JSON.parse(String(observed?.[1]))).toMatchObject({gatewayRequestId:requestId,cause,hasToolFragments:true,terminalObserved:false})
+    expect(JSON.stringify(observed)).not.toContain('private')
+  } finally { warn.mockRestore() }
+})
+
+it.each([true,false])('distinguishes a controller stop from an aborted HTTP body (stop=%s)', async stop => {
+  const controller = new AbortController()
+  const fetcher = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    pull(stream) {
+      if (stop) controller.abort()
+      stream.error(new DOMException('aborted','AbortError'))
+    },
+  })))
+  vi.stubGlobal('fetch',fetcher)
+  const call = chatWithTools({ messages:[], tools:[], signal:controller.signal, providerApiKey:'fake-test-key',
+    usageLog:{userId:'test',action:'test'} })
+  await expect(call).rejects.toMatchObject(stop ? {name:'AbortError'} : {code:'AI_PROVIDER_INCOMPLETE'})
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it('allows a completed gateway body to close naturally without processing trailing events', async () => {
+  const cancel = vi.fn()
+  let end!: () => void
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (s:string) => controller.enqueue(new TextEncoder().encode(s))
+      send('data: {"choices":[{"delta":{"content":"已完成"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+      end = () => { send('data: {"choices":[{"delta":{"content":"忽略尾部"}}]}\n\n'); controller.close() }
+    }, cancel,
+  })
+  const fetcher = vi.fn(async () => new Response(body))
+  vi.stubGlobal('fetch', fetcher)
+  const result = await chatWithTools({messages:[{role:'user',content:'合成任务'}],tools:[],providerApiKey:'fixture',
+    usageLog:{userId:'test',action:'agentLoopTurn',modelTier:'custom'}})
+  expect(result.content).toBe('已完成')
+  expect(cancel).not.toHaveBeenCalled()
+  end()
+  await vi.waitFor(()=>expect(body.locked).toBe(false))
+  expect(cancel).not.toHaveBeenCalled()
+  expect(fetcher).toHaveBeenCalledOnce()
+})

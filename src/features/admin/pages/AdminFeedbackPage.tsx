@@ -82,6 +82,7 @@ export default function AdminFeedbackPage() {
     onSuccess: (_result, input) => {
       toast.success(input.next === 'accepted' ? '已标记为采纳' : input.next === 'ignored' ? '已忽略该反馈' : '已撤销，回到待处理')
       void queryClient.invalidateQueries({ queryKey: ['admin', 'feedback'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'attention', 'feedback'] })
     },
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '操作失败'),
   })
@@ -93,7 +94,7 @@ export default function AdminFeedbackPage() {
     row.status === 'pending' ? (
       <>
         <Button size="sm" variant="primary" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ id: row.id, next: 'accepted' })}>
-          已采纳
+          采纳
         </Button>
         <Button size="sm" variant="ghost" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ id: row.id, next: 'ignored' })}>
           忽略
@@ -107,14 +108,15 @@ export default function AdminFeedbackPage() {
 
   return (
     <div>
-      <AdminPageHeader title="用户反馈 / 建议" />
+      <AdminPageHeader title="用户反馈" />
 
       <AdminCard className="mb-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="admin-feedback-tabs">
             {STATUS_TABS.map((tab) => (
               <button
                 key={tab.status}
+                aria-current={status === tab.status ? 'page' : undefined}
                 type="button"
                 onClick={() => {
                   setStatus(tab.status)
@@ -187,13 +189,11 @@ export default function AdminFeedbackPage() {
                           </>
                         ) : null}
                       </div>
-                      <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">联系方式：{row.contact?.trim() || '未填写'}</p>
                     </button>
                     <div className="flex shrink-0 items-center justify-end gap-1.5">
                       <Button size="sm" variant="ghost" onClick={() => setDetailId(row.id)}>
                         详情
                       </Button>
-                      {rowActions(row)}
                     </div>
                   </li>
                 ))}
@@ -278,7 +278,7 @@ export default function AdminFeedbackPage() {
                 </>
               ) : null}
             </AdminPanelState></div>
-            {detail?<footer className="admin-editor-footer"><Button onClick={()=>setDetailId(null)}>完成</Button><div className="flex gap-2">{rowActions(detail)}</div></footer>:null}
+            {detail?<footer className="admin-editor-footer"><span /><div className="flex gap-2">{rowActions(detail)}</div></footer>:null}
           </div>
         </div>
       ) : null}

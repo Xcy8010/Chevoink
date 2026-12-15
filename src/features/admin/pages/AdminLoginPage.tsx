@@ -134,13 +134,13 @@ export default function AdminLoginPage() {
   }
 
   return (
-    <div className="admin-workspace flex min-h-screen items-center justify-center bg-[var(--app-bg)] px-4 py-10">
+    <div className="admin-workspace admin-login flex min-h-screen items-center justify-center bg-[var(--app-bg)] px-4 py-10">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-3">
           <img src="/favicon.png" alt="启创墨域 Logo" width={44} height={44} className="h-11 w-11 rounded-md object-contain" />
           <div>
-            <h1 className="text-lg font-semibold tracking-[-0.01em] text-[var(--text-primary)]">启创墨域 · 管理后台</h1>
-            <p className="text-sm text-[var(--text-secondary)]">仅限管理员访问，操作全程留痕</p>
+            <h1 className="text-lg font-semibold tracking-[-0.01em] text-[var(--text-primary)]">管理员登录</h1>
+
           </div>
         </div>
 
@@ -290,7 +290,7 @@ export default function AdminLoginPage() {
           </div>
 
           <Button type="submit" variant="primary" size="lg" className="w-full" disabled={isSubmitting}>
-            {isSubmitting ? '登录中…' : '登录管理后台'}
+            {isSubmitting ? '登录中…' : '登录'}
           </Button>
 
           <p className="text-center text-xs text-[var(--text-secondary)]">

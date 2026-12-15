@@ -148,7 +148,7 @@ export default function AdminAgentEvalsPage() {
     <div className="space-y-5">
       <AdminPageHeader
         title="创作盲评"
-        description="固定量表、匿名候选、可追溯授权；评审过程中不展示候选真实来源。"
+        description="评审期间隐藏候选来源。"
       />
 
       <AdminSectionTabs tabs={[{id:'suites',label:'评测套件'},{id:'create',label:'创建与样本'},{id:'review',label:'盲评'},{id:'results',label:'结果与门禁'}].filter(item => admin?.isSuperAdmin || !['create','results'].includes(item.id))} value={tab} onChange={setTab} label="创作盲评分区" />

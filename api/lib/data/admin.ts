@@ -508,32 +508,49 @@ export async function setUserRoleData(
 
 export async function listAdminUsersData(input: {
   search?: string
-  role?: string
+  role?: 'user' | 'author' | 'admin' | ('user' | 'author' | 'admin')[]
+  status?: ('true' | 'false' | 'online')[]
   banned?: boolean
   online?: boolean
-  plan?: PlanId
+  plan?: PlanId | PlanId[]
   page: number
   pageSize: number
 } & AdminUserTimeFilters): Promise<{ items: AdminUserRow[]; pagination: Pagination }> {
   const now = new Date()
   const where: Prisma.UserWhereInput = { ...adminUserSearchWhere(input.search), ...adminUserTimeWhere(input, now) }
-  if (input.role) {
-    where.role = input.role as Prisma.UserWhereInput['role']
-  }
-  const activePlatform = { scope:'platform', ...effectiveRestrictionWhere(now) }
-  if (input.online) {
-    where.lastActiveAt = { gte: onlineWindowStart() }
-  }
-  if (input.online || input.banned === false) {
+  if (input.role) where.role = Array.isArray(input.role) ? { in: input.role } : input.role
+  const activePlatform = { scope: 'platform', ...effectiveRestrictionWhere(now) }
+  const banned: Prisma.UserWhereInput[] = [
+    { bannedAt: { not: null } },
+    { accountRestrictions: { some: activePlatform } },
+  ]
+  const conditions: Prisma.UserWhereInput[] = []
+  if (input.status?.length) {
+    // Normal includes all unrestricted users, including those currently online.
+    const normal = input.status.includes('false')
+    const restricted = input.status.includes('true')
+    if (restricted && !normal) {
+      if (input.status.includes('online')) banned.push({ lastActiveAt: { gte: onlineWindowStart() } })
+      conditions.push({ OR: banned })
+    } else if (!restricted) {
+      where.bannedAt = null
+      where.accountRestrictions = { none: activePlatform }
+      if (!normal) where.lastActiveAt = { gte: onlineWindowStart() }
+    }
+  } else if (input.online || input.banned === false) {
+    if (input.online) where.lastActiveAt = { gte: onlineWindowStart() }
     where.bannedAt = null
-    where.accountRestrictions = { none:activePlatform }
+    where.accountRestrictions = { none: activePlatform }
   } else if (input.banned === true) {
-    where.AND = [{ OR: [{ bannedAt:{ not:null } }, {accountRestrictions:{some:activePlatform}}] }]
+    conditions.push({ OR: banned })
   }
 
   if (input.plan) {
-    where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), membershipUserWhere(input.plan, now)]
+    const plans = Array.isArray(input.plan) ? input.plan : [input.plan]
+    const terms = plans.map(plan => membershipUserWhere(plan, now))
+    if (terms.length) conditions.push(terms.length === 1 ? terms[0] : { OR: terms })
   }
+  if (conditions.length) where.AND = conditions
   const [formalAt, total, records] = await Promise.all([
     getFormalMembershipAt(),
     prisma.user.count({ where }),

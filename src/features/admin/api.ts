@@ -295,6 +295,7 @@ export function revokeAdminCorpusSource(sourceId: string, reason: string): Promi
 /* ---------------- 用户管理 ---------------- */
 
 export function listAdminUsers(input: AdminUserTimeFilters & {
+  status?: string
   plan?: string
   search?: string
   role?: string

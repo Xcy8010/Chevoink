@@ -16,6 +16,7 @@ import { useAdminSession } from './admin-shared'
 import { adminNavigation, adminCurrentPage, searchAdminPages } from './admin-navigation'
 import './admin-workspace.css'
 import './admin-fields.css'
+import './admin-console.css'
 import { useAdminDialog } from './admin-dialog'
 import { clearAdminModelHistoryDrafts } from './components/AdminModelDraftRecovery'
 
@@ -49,6 +50,37 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('chevoink-admin-sidebar-collapsed') === 'true')
   const [search, setSearch] = useState('')
+  const searchBox = useRef<HTMLDivElement>(null)
+  const accountMenu = useRef<HTMLDetailsElement>(null)
+  const matches = searchAdminPages(search)
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || document.querySelector('[aria-modal="true"],dialog[open]')) return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        const input = searchBox.current?.querySelector('input')
+        input?.focus()
+        input?.select()
+      }
+      if (event.key === 'Escape' && accountMenu.current?.open) {
+        accountMenu.current.open = false
+        accountMenu.current.querySelector('summary')?.focus()
+      }
+    }
+    const outside = (event: PointerEvent) => {
+      if (accountMenu.current?.open && !accountMenu.current.contains(event.target as Node)) accountMenu.current.open = false
+    }
+    document.addEventListener('keydown', shortcut)
+    document.addEventListener('pointerdown', outside)
+    return () => {
+      document.removeEventListener('keydown', shortcut)
+      document.removeEventListener('pointerdown', outside)
+    }
+  }, [])
+  useEffect(() => {
+    setSearch('')
+    if (accountMenu.current) accountMenu.current.open = false
+  }, [location.pathname])
   const [pinned, setPinned] = useState(() => localStorage.getItem('chevoink-admin-model-pin') !== 'false')
   const mobileDialogRef = useAdminDialog(moreOpen, () => setMoreOpen(false))
   const mainRef = useRef<HTMLElement>(null)
@@ -151,7 +183,7 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
   </>
   return <div className="admin-workspace flex h-[100dvh] overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
     <a href="#admin-main" className="admin-skip-link">跳到主要内容</a>
-    <aside style={{ visibility: sidebarCollapsed ? 'hidden' : undefined }} className={cn(sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-[222px]', "admin-sidebar hidden h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--surface-default)] md:flex")}>
+    <aside ref={element => { if (element) element.inert = sidebarCollapsed }} aria-hidden={sidebarCollapsed} data-collapsed={sidebarCollapsed} className={cn(sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-[222px]', "admin-sidebar hidden h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--surface-default)] md:flex")}>
       <Link to="/admin" className="admin-brand"><img src="/favicon.png" alt="" width={32} height={32} />启创墨域</Link>
       <nav aria-label="后台业务导航" className="min-h-0 flex-1 overflow-y-auto px-4 pb-5">{navigation()}</nav>
 
@@ -159,15 +191,40 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
     <div className="flex min-w-0 flex-1 flex-col">
       <header className="admin-topbar">
         <div className="flex items-center gap-2 text-sm"><button type="button" aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => { localStorage.setItem('chevoink-admin-sidebar-collapsed', String(!value)); return !value })} className="hidden h-11 w-11 items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] md:inline-flex">{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button></div>
+        {!related?.tabs.length && <div className="admin-context">{currentGroup ?? '管理后台'}</div>}
+        {!!related?.tabs.length && <nav className="admin-related" aria-label={related.name}>
+          {related.paths.map((path, index) => <NavLink key={path} to={path}>{related.tabs[index]}</NavLink>)}
+        </nav>}
         <div className="admin-tools">
-          <div className="admin-page-search" onBlur={event => {
+          <div ref={searchBox} className="admin-page-search" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) setSearch('')
-          }}><TextInput aria-label="搜索后台页面及操作" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSearch('') }} placeholder="搜索页面与操作" leading={<Search size={16} />} className="w-full" />
-            {search ? <div role="region" aria-label="页面搜索结果" className="absolute left-0 top-full z-50 mt-2 max-h-[65dvh] w-[min(320px,90vw)] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">{searchAdminPages(search).length ? searchAdminPages(search).map(item => <Link key={item.to} to={item.to} onClick={() => setSearch('')} className="flex min-h-11 items-center rounded-lg px-3 text-sm hover:bg-[var(--surface-muted)]">{item.label}</Link>) : <p role="status" className="p-3 text-sm">没有匹配页面</p>}</div> : null}
+          }}><TextInput aria-label="搜索后台页面及操作" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {
+              if (event.key === 'Escape') setSearch('')
+              if (search.trim() && matches.length) {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  navigate(matches[0].to)
+                  setSearch('')
+                }
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  searchBox.current?.querySelector('a')?.focus()
+                }
+              }
+             }} placeholder="搜索页面" aria-keyshortcuts="Control+k Meta+k" trailing={!search && <kbd>Ctrl K</kbd>} leading={<Search size={16} />} className="w-full" />
+            {search.trim() ? <div role="region" onKeyDown={event => {
+              const item = event.target as HTMLElement
+              if (event.key === 'Escape') { setSearch(''); searchBox.current?.querySelector('input')?.focus() }
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                const next = event.key === 'ArrowDown' ? item.nextElementSibling : item.previousElementSibling
+                if (next instanceof HTMLElement) next.focus()
+                else if (event.key === 'ArrowUp') searchBox.current?.querySelector('input')?.focus()
+              }
+            }} aria-label="页面搜索结果" className="absolute left-0 top-full z-50 mt-2 max-h-[65dvh] w-[min(320px,90vw)] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-2 shadow-lg">{matches.length ? matches.map(item => <Link key={item.to} to={item.to} onClick={() => setSearch('')} className="flex min-h-11 items-center rounded-lg px-3 text-sm hover:bg-[var(--surface-muted)]">{item.label}</Link>) : <p role="status" className="p-3 text-sm">没有匹配页面</p>}</div> : null}
           </div>
           <Link to="/admin#attention" className="hidden min-h-11 shrink-0 items-center whitespace-nowrap px-3 text-sm sm:flex">待办</Link>
           <AnnouncementBell placement="admin" viewerId={admin.id} />
-          <details className="relative shrink-0" onBlur={event => {
+          <details ref={accountMenu} className="relative shrink-0" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
           }} onKeyDown={event => {
             if (event.key === 'Escape') {
@@ -180,9 +237,7 @@ export default function AdminLayout({ children }: { children?: ReactNode }) {
         </div>
       </header>
       <main id="admin-main" ref={mainRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"><div ref={contentRef} className="admin-content">
-        {!!related?.tabs.length && <nav className="admin-related" aria-label={related.name}>
-          {related.paths.map((path, index) => <NavLink key={path} to={path}>{related.tabs[index]}</NavLink>)}
-        </nav>}
+
         <Suspense fallback={<AdminRouteLoading/>}>{children ?? <Outlet />}</Suspense></div></main>
       <nav aria-label="手机后台导航" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[var(--border-default)] bg-[var(--surface-default)] pb-[var(--bottom-bar-inset)] md:hidden">{mobileItems.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/admin'} className={({ isActive }) => cn('flex min-h-16 flex-col items-center justify-center gap-1 text-xs', (isActive || sectionPath === item.to) ? 'font-semibold text-[var(--color-brand)]' : 'text-[var(--text-secondary)]')}><item.icon size={20} />{item.label}</NavLink>)}<button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)} className="flex min-h-16 flex-col items-center justify-center gap-1 text-xs"><Menu size={20} />全部</button></nav>
       {moreOpen ? <div ref={mobileDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="全部管理页面" className="fixed inset-0 z-[100] flex flex-col bg-[var(--surface-default)] md:hidden"><div className="flex min-h-16 items-center justify-between border-b border-[var(--border-default)] px-5"><h2 className="text-lg font-semibold">全部管理页面</h2><button type="button" aria-label="关闭全部管理页面" onClick={() => setMoreOpen(false)} className="flex h-11 w-11 items-center justify-center"><X size={20} /></button></div><nav aria-label="全部业务导航" className="overflow-y-auto p-5 pb-[calc(24px+var(--safe-bottom))]">{navigation(true)}</nav></div> : null}
@@ -224,14 +279,7 @@ export function AdminCard({ children, className }: { children: ReactNode; classN
 /* ---------------- 状态标签 ---------------- */
 
 export function StatusPill({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'success' | 'danger' | 'warning' }) {
-  const toneClass = {
-    neutral: 'bg-[var(--surface-muted)] text-[var(--text-secondary)]',
-    success: 'bg-[var(--color-success)]/15 text-[var(--color-success)]',
-    danger: 'bg-[var(--color-error)]/15 text-[var(--color-error)]',
-    warning: 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]',
-  }[tone]
-
-  return <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs', toneClass)}>{children}</span>
+  return <span className="admin-status" data-tone={tone}>{children}</span>
 }
 
 /* ---------------- 分页 ---------------- */
@@ -327,6 +375,7 @@ export function AdminPager({
             onChange={(event) => setDraft(event.target.value.replace(/\D/g, ''))}
             onBlur={commitDraft}
             onKeyDown={(event) => {
+              if (event.key === 'Escape') setDraft(String(page))
               if (event.key === 'Enter') {
                 commitDraft()
               }
@@ -371,6 +420,10 @@ export function AdminSearchBar({
   return (
     <form onSubmit={handleSubmit} className="flex w-full max-w-md gap-2">
       <TextInput aria-label={placeholder} value={draft} placeholder={placeholder} onChange={(event) => setDraft(event.target.value)} />
+      {(value || draft) && <button type="button" aria-label="清空搜索" className="admin-clear" onClick={() => {
+        setDraft('')
+        if (value) onSearch('')
+      }}><X size={16} /></button>}
       <Button type="submit" variant="primary">
         搜索
       </Button>
@@ -420,7 +473,7 @@ export function AdminConfirmDialog({
   const blocked = confirmText !== undefined && typed.trim() !== confirmText
 
   return (
-    <div className="admin-portal fixed inset-0 z-[130] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={dialogRef} tabIndex={-1}>
+    <div className="admin-portal admin-confirm fixed inset-0 z-[130] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={loading} ref={dialogRef} tabIndex={-1}>
       <div className="w-full max-w-md rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-5">
         <h3 id={titleId} className="text-base font-semibold">{title}</h3>
         <div className="mt-2 text-sm text-[var(--text-secondary)]">{description}</div>

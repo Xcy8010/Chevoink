@@ -24,6 +24,7 @@ export default function AdminCreationRecordsPage() {
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const time = useAdminUserTimeQuery()
+  const [showTime, setShowTime] = useState(() => Object.values(time.draft).some(Boolean))
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [tab, setTab] = useAdminQueryState('tab', 'tasks')
   const [indexItems, setIndexItems] = useState<AdminCreationRecordsIndexRow[]>([])
@@ -67,7 +68,7 @@ export default function AdminCreationRecordsPage() {
   if (!userId) {
     return (
       <div>
-        <AdminPageHeader title="创作运行" />
+        <AdminPageHeader title="创作记录" />
         <AdminSectionTabs tabs={[{id:'tasks',label:'任务记录'},{id:'creators',label:'创作者'},{id:'tools',label:'工具与导入'},{id:'stats',label:'统计'}]} value={tab} onChange={setTab} label="创作运行分区" />
         {tab === 'tools' || tab === 'stats' ? <AdminAnalytics scope="creation" view={tab === 'tools' ? 'tools' : 'stats'} /> : null}
         {tab === 'tasks' ? <AdminRunRecords /> : null}
@@ -82,10 +83,13 @@ export default function AdminCreationRecordsPage() {
           }}
         >
           <div className="flex w-full max-w-md gap-2">
-            <TextInput value={keyword} placeholder="昵称 / 手机号 / 邮箱（留空显示全部）" onChange={event => setKeyword(event.target.value)} />
+            <TextInput value={keyword} placeholder="昵称 / 手机号 / 邮箱" onChange={event => setKeyword(event.target.value)} />
             <Button type="submit" variant="primary" disabled={!time.draftValid}>搜索</Button>
+          <Button type="button" aria-controls="time-fields" aria-expanded={showTime} onClick={() => setShowTime(!showTime)}>
+            时间筛选{Object.values(time.draft).some(Boolean) ? ' · 已设置' : ''}
+          </Button>
           </div>
-          <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
+          <div id="time-fields" hidden={!showTime}><AdminUserTimeFields value={time.draft} onChange={time.setDraft} /></div>
           {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
           {Object.values(time.draft).some(Boolean) || Object.keys(time.applied.data ?? {}).length > 0
             ? <Button type="button" size="sm" className="justify-self-start" onClick={() => { time.clear(); setPage(1) }}>清空时间条件</Button> : null}

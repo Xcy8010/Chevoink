@@ -13,6 +13,23 @@ beforeEach(()=>{vi.clearAllMocks();client=new QueryClient({defaultOptions:{queri
 afterEach(()=>{cleanup();client.clear();vi.restoreAllMocks();vi.useRealTimers()})
 const element=(view:AdminYunshuOperationsQuery['view'],period:'today'|'month'='today')=><QueryClientProvider client={client}><MemoryRouter><AdminYunshuOperations key={`${view}:${period}`} view={view} period={period}/></MemoryRouter></QueryClientProvider>
 
+it('shows normalized gateway reasons on the health and records views', async () => {
+  read.mockImplementation(async query=>{
+    const data:Payload = fixture(query)
+    data.health.streamIssues = {cancelled:35, reset:1, response_failed:4}
+    data.health.streamErrorCount = 40
+    data.records.items[0].streamOutcome = 'error'
+    data.records.items[0].streamIssue = 'reset'
+    return data
+  })
+  const view=render(element('health'))
+  expect(await screen.findByText('请求取消')).toBeTruthy()
+  expect(screen.getByText('上游响应失败')).toBeTruthy()
+  view.rerender(element('records'))
+  const table=await screen.findByRole('table',{name:'云枢调用明细'})
+  expect(within(table).getByText('连接被重置')).toBeTruthy()
+})
+
 it('automatically reads records, pages and filters without inventing local task identity',async()=>{
   render(element('records'))
   const table=await screen.findByRole('table',{name:'云枢调用明细'})

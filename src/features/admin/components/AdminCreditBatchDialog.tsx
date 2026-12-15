@@ -86,7 +86,7 @@ export default function AdminCreditBatchDialog({ selection, draft, formal, recip
     confirmation={adminCreditBatchConfirmation} onConfirm={submit} onClose={onClose} />
 
   return createPortal(<div className="admin-portal fixed inset-0 z-[160] flex items-center justify-center overflow-y-auto bg-black/35 p-4 backdrop-blur-[2px]">
-    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
+    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="admin-dialog-sheet my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
       <h2 id={titleId} className="text-lg font-semibold">{title}</h2>
       <form className="mt-4 space-y-4" onSubmit={event => { event.preventDefault(); void prepare() }}>
         {draft.kind === 'adjust' ? <>

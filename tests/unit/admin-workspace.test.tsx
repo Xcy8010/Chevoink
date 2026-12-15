@@ -119,3 +119,30 @@ it('collapses desktop sidebar without leaving invisible navigation focus targets
   expect(screen.getByRole('navigation', { name: '后台业务导航' })).toBeTruthy()
   localStorage.removeItem('chevoink-admin-sidebar-collapsed')
 })
+
+it('moves keyboard focus among page matches and returns to search on Escape', () => {
+  renderLayout()
+  const input = screen.getByRole('textbox', { name: '搜索后台页面及操作' })
+  fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
+  expect(document.activeElement).toBe(input)
+  fireEvent.change(input, { target: { value: '协议' } })
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  const [first, second] = within(screen.getByRole('region', {name:'页面搜索结果'})).getAllByRole('link')
+  expect(document.activeElement).toBe(first)
+  fireEvent.keyDown(first, {key:'ArrowDown'})
+  expect(document.activeElement).toBe(second)
+  fireEvent.keyDown(second, {key:'Escape'})
+  expect(document.activeElement).toBe(input)
+  expect(screen.queryByRole('region', {name:'页面搜索结果'})).toBeNull()
+})
+
+it('only dismisses the topmost confirmation on a single Escape', () => {
+  const parent = vi.fn(), child = vi.fn()
+  render(<>
+    <AdminConfirmDialog open title="父层" description="第一层" onCancel={parent} onConfirm={vi.fn()} />
+    <AdminConfirmDialog open title="子层" description="第二层" onCancel={child} onConfirm={vi.fn()} />
+  </>)
+  fireEvent.keyDown(document, {key:'Escape'})
+  expect(child).toHaveBeenCalledOnce()
+  expect(parent).not.toHaveBeenCalled()
+})

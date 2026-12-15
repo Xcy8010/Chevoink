@@ -537,17 +537,25 @@ router.get('/dashboard', async (req: Request, res: Response): Promise<void> => {
 
 /* ---------------- 用户管理 ---------------- */
 
+function userFilterValues<const T extends readonly [string, ...string[]]>(choices: T) {
+  return z.string().transform(value => value.split(',')).pipe(z.array(z.enum(choices)).max(choices.length)).optional()
+}
+
+const userListFilters = adminUserTimeFilterQuery.safeExtend({
+  plan: userFilterValues(planOrder),
+  role: userFilterValues(['user', 'author', 'admin']),
+  status: userFilterValues(['true', 'false', 'online']),
+})
+
 router.get('/users', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
   try {
     await requireAdmin(req)
-    const { plan, ...time } = parseBody(adminUserTimeFilterQuery.safeExtend({ plan: z.enum(planOrder).optional() }), req.query, '用户筛选条件无效。')
+    const filters = parseBody(userListFilters, req.query, '用户筛选条件无效。')
     const payload = await listAdminUsersData({
-      ...time,
-      plan,
+      ...filters,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      role: typeof req.query.role === 'string' ? req.query.role : undefined,
       banned:
         req.query.banned === 'true' ? true : req.query.banned === 'false' ? false : undefined,
       online: req.query.online === 'true' ? true : undefined,
@@ -1088,9 +1096,9 @@ router.get('/governance/reconciliation', async (req, res) => {
   try {
     const actor=await requireAdmin(req)
     await requireAppReleaseCapability(req, 'platformGovernance')
-    const { page, userId, actionId } = parseBody(z.object({page:z.coerce.number().int().min(1).max(1000000).default(1),userId:z.string().min(1).max(64).optional(),actionId:z.string().min(1).max(64).optional()}).strict(), req.query, '查询条件无效。')
-    await recordAdminAuditLog({adminId:actor.id, action:'governance.reconciliation.read',targetType:'billing_review',targetId:actionId??userId??'upstream',detail:{page},ip:getRequestIp(req)})
-    const result = await readGovernanceReconciliation(page, stop.signal, userId, actionId)
+    const { page, userId, actionId, requestId: gatewayId } = parseBody(z.object({requestId:z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),page:z.coerce.number().int().min(1).max(1000000).default(1),userId:z.string().min(1).max(64).optional(),actionId:z.string().min(1).max(64).optional()}).strict(), req.query, '查询条件无效。')
+    await recordAdminAuditLog({adminId:actor.id, action:'governance.reconciliation.read',targetType:'billing_review',targetId:actionId??userId??'upstream',detail:{page,byRequest:Boolean(gatewayId)},ip:getRequestIp(req)})
+    const result = await readGovernanceReconciliation(page, stop.signal, userId, actionId, gatewayId)
     if (!stop.signal.aborted) res.json(buildSuccess(requestId, result))
   } catch (error) {
     if (!stop.signal.aborted) sendRouteError(res,requestId,error)

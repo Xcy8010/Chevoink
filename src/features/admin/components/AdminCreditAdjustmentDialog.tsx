@@ -41,7 +41,7 @@ export default function AdminCreditAdjustmentDialog({ user, bonusBalance, onClos
 
   if (prepared) return <AdminDangerActionDialog open title={`确认调整 ${user.nickname} 的奖励 Credits`} description={`奖励余额从 ${formatCreditAmount(before / 1000)} 变为 ${formatCreditAmount(after! / 1000)} Credits。原因：${prepared.reason ?? adminCreditEmailReasons.bonus}`} confirmation="ADJUST_CREDITS" onConfirm={submit} onClose={onClose} />
   return createPortal(<div className="admin-portal fixed inset-0 z-[160] flex items-center justify-center overflow-y-auto bg-black/35 p-4 backdrop-blur-[2px]">
-    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="credit-adjustment-title" className="my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
+    <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="credit-adjustment-title" className="admin-dialog-sheet my-auto w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--surface-default)] p-6 shadow-xl">
       <div className="flex items-start justify-between gap-4"><div><h2 id="credit-adjustment-title" className="text-lg font-semibold">调整奖励 Credits</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">{user.nickname}</p><p className="mt-1 break-all text-xs text-[var(--text-tertiary)]">{user.id}</p></div><button type="button" onClick={onClose} aria-label="关闭 Credits 调整" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--surface-muted)]"><X size={18} /></button></div>
       <form className="mt-5 space-y-5" onSubmit={event => {
         event.preventDefault()

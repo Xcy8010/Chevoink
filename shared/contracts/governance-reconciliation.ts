@@ -16,6 +16,8 @@ export type ReconciliationRow = {
   refundMilli: number | null
 }
 export type GovernanceReconciliation = {
+  state: import('./admin-yunshu-usage.js').AdminYunshuOperations['state']
+  paginationComplete: boolean
   observedAt: string | null
   message: string
   page: number

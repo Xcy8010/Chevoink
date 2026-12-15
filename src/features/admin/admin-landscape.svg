@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 300" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".25"><stop stop-color="#112339"/><stop offset=".5" stop-color="#385573"/><stop offset="1" stop-color="#b6cad6"/></linearGradient>
+    <linearGradient id="fog" x2="0" y2="1"><stop stop-color="#47627c"/><stop offset="1" stop-color="#b0c5d3"/></linearGradient>
+    <linearGradient id="shade"><stop stop-color="#0c1e35" stop-opacity=".97"/><stop offset=".55" stop-color="#132e49" stop-opacity=".8"/><stop offset="1" stop-color="#183659" stop-opacity="0"/></linearGradient>
+    <filter id="grain"><feTurbulence baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/></filter>
+    <filter id="ink" x="-5%" width="110%"><feTurbulence type="fractalNoise" baseFrequency=".035 .095" numOctaves="5" result="ridge"/><feDisplacementMap in="SourceGraphic" in2="ridge" scale="26" xChannelSelector="R" yChannelSelector="B"/></filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1400V300H0z"/>
+  <circle cx="1174" cy="81" r="35" fill="#f4e6ce" opacity=".93"/>
+  <g filter="url(#ink)">
+    <path fill="#809ab1" d="M480 168L650 62 680 79 777 29 904 120 933 86 1030 135 1089 90 1144 136 1248 96 1283 110 1420 40V310H480Z"/>
+    <path fill="url(#fog)" d="M300 172L450 90 490 84 595 123 727 87 865 180 917 155 960 108 984 113 1001 86 1066 157 1167 193 1209 150 1250 131 1333 49 1420 97V310H300Z"/>
+    <path fill="url(#fog)" d="M600 200L811 125 875 148 947 206 1070 220 1168 179 1220 165 1246 138 1289 113 1316 106 1390 23 1420 15V320H600Z"/>
+    <path fill="#2d4c67" d="M790 312L1108 253 1170 213 1215 200 1250 162 1278 163 1322 121 1368 99 1420 52V320Z"/>
+    <path fill="#152f48" d="M900 310L1160 268 1280 205 1310 202 1375 140 1420 132V320Z"/>
+    <path fill="#0e2036" d="M1100 320L1310 265 1350 227 1420 182V320Z"/>
+  </g>
+  <path fill="url(#shade)" d="M0 0H1400V300H0z"/>
+  <path fill="#172f47" d="M1070 63q8 0 12 4 4-7 15-9-10 4-14 13-6-6-13-8m-32 16q6-1 9 2 3-5 10-6-7 3-9 9-4-4-10-5m79-36q5 0 7 2 3-5 9-5-5 2-8 8-3-3-8-5"/>
+  <path filter="url(#grain)" opacity=".095" d="M0 0H1400V300H0z"/>
+</svg>

@@ -368,3 +368,19 @@ it('refunds one debit if a secondary reference disappears after a rejected first
   expect([...m.rows.values()].filter(row => row.kind === 'refund').map(row => row.deltaMilli)).toEqual([6000])
   expect(m.operation).toMatchObject({ state: 'failed', routeIndex: 1, errorCode: 'COVER_REFERENCE_FAILED' })
 })
+
+it('links a physical gateway response to its image usage once across replay', async () => {
+  const requestId = '1'.repeat(23)+'a'.repeat(16)
+  const capability = vi.spyOn(await import('../../api/lib/app-releases.js'), 'hasPlatformGovernanceCapability').mockResolvedValue(true)
+  const createMany = vi.fn()
+  m.tx.yunshuRequestLink = {createMany}
+  m.dispatch.mockResolvedValueOnce({ url:'https://yunshu.chevolink.com/v1/images/generations', redirected:false,
+    headers:new Headers({'x-oneapi-request-id':requestId}),status:200,body:JSON.stringify({data:[{url:'https://result.invalid/image.png'}]}) })
+  await executeImageOperation('owner',input)
+  await executeImageOperation('owner',input)
+  expect(capability).toHaveBeenCalledWith('owner',expect.anything())
+  capability.mockRestore()
+  expect(createMany).toHaveBeenCalledExactlyOnceWith({data:[{kind:'usage',localId:[...m.logs.keys()][0],requestId}],skipDuplicates:true})
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+})

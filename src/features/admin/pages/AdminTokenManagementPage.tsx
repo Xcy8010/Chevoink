@@ -11,13 +11,12 @@ import { getAdminTokenManagement } from '../api'
 import SupplierBalances from '../components/SupplierBalances'
 import { AdminCallRecords, AdminLocalHealth } from '../components/AdminOperationsLists'
 import AdminYunshuOperations from '../components/AdminYunshuOperations'
-import AdminAnalytics from '../components/AdminAnalytics'
 import TrendLineChart from '../components/TrendLineChart'
 import AdminYunshuModelUsage from '../components/AdminYunshuModelUsage'
 
 function LocalRecords({ children }: { children: ReactNode }) {
   const [open,setOpen] = useState(false)
-  return <details className="mt-6" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-3 text-sm text-[var(--text-secondary)]">墨域本地记录与估算</summary>{open ? children : null}</details>
+  return <details className="mt-6" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-3 text-sm text-[var(--text-secondary)]">其他来源明细</summary>{open ? children : null}</details>
 }
 
 function formatCacheRate(hit: number | null, miss: number | null) {
@@ -51,10 +50,10 @@ export default function AdminTokenManagementPage() {
         </div>
       } />
       <AdminSectionTabs tabs={[{id:'usage',label:'用量'},{id:'calls',label:'调用记录'},{id:'health',label:'健康'},{id:'cost',label:'成本与余额'}]} value={tab} onChange={setTab} label="用量与运行分区" />
-      <p className="mb-4 text-xs text-[var(--text-secondary)]">云枢模型用量、调用与健康观测 · 云枢实际扣费与管理账号余额 · 墨域本地用量与趋势均按 UTC+8 统计</p>
+      <p className="mb-4 text-xs text-[var(--text-secondary)]">统计时间为北京时间。</p>
       {tab === 'calls' || tab === 'health' || tab === 'cost' ? <>
         <AdminYunshuOperations key={`${tab}:${period}`} period={period} view={tab === 'calls' ? 'records' : tab} />
-        <LocalRecords key={tab}>{tab === 'calls' ? <AdminCallRecords /> : tab === 'health' ? <AdminLocalHealth /> : <><SupplierBalances /><AdminAnalytics scope="cost" period={period === 'today' ? 'day' : period} /></>}</LocalRecords>
+        <LocalRecords key={tab}>{tab === 'calls' ? <AdminCallRecords /> : tab === 'health' ? <AdminLocalHealth /> : <SupplierBalances />}</LocalRecords>
       </> : null}
       {tab === 'usage' ? <AdminYunshuModelUsage period={period} /> : null}
       {tab === 'usage' ? <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>

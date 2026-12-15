@@ -1,6 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { readWithIdleTimeout } from '../../api/lib/ai-sse.js'
+import { finishSseBody, readWithIdleTimeout } from '../../api/lib/ai-sse.js'
+
+it('releases a completed SSE body even if the gateway never closes it', async () => {
+  vi.useFakeTimers()
+  try {
+    const cancel = vi.fn()
+    const stream = new ReadableStream<Uint8Array>({cancel})
+    const cleanup = finishSseBody(stream.getReader())
+    await vi.advanceTimersByTimeAsync(1000)
+    await cleanup
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(stream.locked).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
 
 describe('流式静默看门狗', () => {
   it('静默超过窗口时以调用方错误快速失败，不占用整次调用等待上限', async () => {

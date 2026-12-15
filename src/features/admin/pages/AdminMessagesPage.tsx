@@ -74,7 +74,7 @@ export default function AdminMessagesPage() {
 
   return (
     <div>
-      <AdminPageHeader title="消息稽核" description="仅限经授权的违规调查，访问将留痕。" />
+      <AdminPageHeader title="消息审核" description="仅限经授权的违规调查，访问将留痕。" />
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
         {/* 会话列表 */}

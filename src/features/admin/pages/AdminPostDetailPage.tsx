@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 
 import { getAdminPostDetail } from '../api'
-import { AdminCard, AdminPanelState, StatusPill } from '../AdminLayout'
+import { AdminCard, AdminPanelState } from '../AdminLayout'
 import { formatDateTime } from '../admin-shared'
 
 export default function AdminPostDetailPage() {
@@ -33,8 +33,9 @@ export default function AdminPostDetailPage() {
         {detail ? (
           <div className="space-y-4">
             <AdminCard>
+              <h1 className="mb-3 font-semibold">帖子详情</h1>
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-secondary)]">
-                <StatusPill>{detail.post.author.nickname}</StatusPill>
+                <Link className="text-sm font-semibold hover:underline" to={`/admin/users/${detail.post.author.id}`}>{detail.post.author.nickname}</Link>
                 {detail.post.topicTitle ? <span>#{detail.post.topicTitle}</span> : null}
                 <span>·</span>
                 <span>{formatDateTime(detail.post.createdAt)}</span>
@@ -43,7 +44,7 @@ export default function AdminPostDetailPage() {
                   {detail.post.likeCount} 赞 · {detail.post.commentCount} 评论
                 </span>
               </div>
-              <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed">{detail.post.content}</p>
+              <p className="admin-post-content">{detail.post.content}</p>
               {detail.post.imageUrls.length > 0 ? (
                 <div className="mt-3 grid grid-cols-3 gap-2">
                   {detail.post.imageUrls.map((url) => (

@@ -1,3 +1,4 @@
+import { AdminActions } from '../components/CreditActions'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useState } from 'react'
@@ -141,6 +142,7 @@ export default function AdminNovelDetailPage() {
                     <Eye size={14} />
                     内部预览
                   </Link>
+                  <AdminActions label="作品管理" subject={novel.displayTitle ?? novel.title}>
                   <SiteAnchor
                     href={`/novel/${novel.id}`}
                     target={newTabTarget()}
@@ -171,6 +173,7 @@ export default function AdminNovelDetailPage() {
                   >
                     删除作品
                   </Button>
+                  </AdminActions>
                 </div>
               </div>
 

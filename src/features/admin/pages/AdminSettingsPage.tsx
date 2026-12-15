@@ -8,7 +8,7 @@ import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import type { AdminCaptchaPayload } from '../../../../shared/contracts/index.js'
 import { adminBindPhone, adminChangeMyPassword, adminLogout, adminSendBindSmsCode, getAdminCaptcha } from '../api'
-import { AdminCard, AdminPageHeader } from '../AdminLayout'
+import { AdminCard, AdminPageHeader, AdminSectionTabs } from '../AdminLayout'
 import { useAdminSession } from '../admin-shared'
 
 export default function AdminSettingsPage() {
@@ -16,6 +16,7 @@ export default function AdminSettingsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { admin } = useAdminSession()
+  const [panel, setPanel] = useState<'password' | 'phone'>('password')
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -128,11 +129,11 @@ export default function AdminSettingsPage() {
     <div>
       <AdminPageHeader title="管理员安全" />
 
-      <div className="grid min-w-0 grid-cols-1 items-start gap-5 md:grid-cols-2">
-      <AdminCard className="min-w-0">
-        <h2 className="mb-1 text-sm font-semibold">修改登录密码</h2>
+      <AdminSectionTabs label="安全设置" tabs={[{id:'password',label:'登录密码'},{id:'phone',label:'绑定手机'}]} value={panel} onChange={setPanel} />
+      <div className="max-w-lg">
+      <AdminCard className={panel === 'password' ? '' : 'hidden'}>
         <p className="mb-4 text-xs text-[var(--text-secondary)]">
-          修改成功后当前会话将退出，需使用新密码重新登录。
+          修改后需重新登录。
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -175,10 +176,9 @@ export default function AdminSettingsPage() {
         </form>
       </AdminCard>
 
-      <AdminCard className="min-w-0">
-        <h2 className="mb-1 text-sm font-semibold">绑定手机号</h2>
+      <AdminCard className={panel === 'phone' ? '' : 'hidden'}>
         <p className="mb-4 text-xs text-[var(--text-secondary)]">
-          当前绑定：{admin?.phone ?? '未绑定'}。绑定后可在登录页使用手机号 + 密码或短信验证码登录。
+          当前绑定：{admin?.phone ?? '未绑定'}
         </p>
 
         <div className="space-y-4">

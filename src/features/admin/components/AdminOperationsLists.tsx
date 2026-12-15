@@ -64,7 +64,7 @@ function OperationsFilters({ kind }: { kind: Kind }) {
   </div></AdminCard>
 }
 function SourceContext({ data }: { data: AdminOperationsContext }) {
-  return <div className="mb-4 min-w-0 text-sm text-[var(--text-secondary)]"><p>来源 {data.source} · UTC+8 · 快照 {time(data.snapshotAt)}</p><p className="mt-1">{time(data.window.from)} — {time(data.window.to)} · 按记录创建时间</p><details><summary className="min-h-11 cursor-pointer py-3">来源与覆盖范围</summary><ul className="list-inside list-disc space-y-2">{data.coverage.map(item => <li key={item}>{item}</li>)}</ul></details></div>
+  return <div className="mb-4 min-w-0 text-sm text-[var(--text-secondary)]"><details><summary className="min-h-11 cursor-pointer py-3">来源与覆盖范围</summary><p>来源 {data.source} · UTC+8 · 快照 {time(data.snapshotAt)}</p><p className="mt-1">{time(data.window.from)} — {time(data.window.to)} · 按记录创建时间</p><ul className="list-inside list-disc space-y-2">{data.coverage.map(item => <li key={item}>{item}</li>)}</ul></details></div>
 }
 function useOperationsPage(kind: Kind) {
   const [params, setParams] = useSearchParams()

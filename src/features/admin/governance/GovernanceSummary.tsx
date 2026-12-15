@@ -12,6 +12,7 @@ const queues = [
 export default function GovernanceSummary() {
   const query = useQuery({
     queryKey: ['governance', 'summary'],
+    refetchInterval: 60_000, refetchIntervalInBackground: false, retry: false,
     queryFn: () => requestJson<Record<(typeof queues)[number]['key'], number>>('/api/admin/governance/summary'),
   })
   if (query.isError) return <button type="button" className="underline" onClick={() => void query.refetch()}>待办统计读取失败，重试</button>

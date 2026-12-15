@@ -1,7 +1,7 @@
 import { MembershipTag } from '../components/PlanFilter'
 import { UserRestrictionPanel } from '../governance/GovernanceRestrictionsView'
 import AdminUserIdentityDialog from '../components/AdminUserIdentityDialog'
-import { AdminRowActions } from './AdminPageControls'
+import { AdminActions } from '../components/CreditActions'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
@@ -65,9 +65,9 @@ export default function AdminUserDetailPage() {
       <AdminPanelState loadingLayout="profile" state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
         {user && detail ? (
           <div className="space-y-4">
-            <AdminCard>
+            <AdminCard className="admin-profile">
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex items-center gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   {user.avatarUrl ? (
                     <img src={user.avatarUrl} alt={user.nickname} className="h-14 w-14 rounded-full object-cover" />
                   ) : (
@@ -76,7 +76,7 @@ export default function AdminUserDetailPage() {
                     </span>
                   )}
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h1 className="text-lg font-semibold">{user.nickname}</h1><MembershipTag detail membership={user.membership}/>
                       {user.bannedAt ? (
                         <StatusPill tone="danger">已封禁</StatusPill>
@@ -92,14 +92,8 @@ export default function AdminUserDetailPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    to={`/admin/users/${userId}/creation-records`}
-                    className="inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)] px-3 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    创作记录
-                  </Link>
-                  <AdminRowActions label="账户管理"><Button onClick={()=>setShowIdentity(true)}>编辑身份</Button>
+                <AdminActions label="账户管理" subject={user.nickname}>
+                  <Button onClick={()=>setShowIdentity(true)}>编辑身份</Button>
                   {user.role !== 'admin' && !user.isSuperAdmin && user.id !== admin?.id ? (
                     <>
                       <Button onClick={() => setShowBanDialog(true)}>管理使用限制</Button>
@@ -109,11 +103,16 @@ export default function AdminUserDetailPage() {
                     </>
                   ) : (
                     <StatusPill tone="warning">管理员账号</StatusPill>
-                  )}</AdminRowActions>
-                </div>
+                  )}
+                </AdminActions>
               </div>
 
-              <details className="mt-4"><summary className="min-h-11 cursor-pointer py-3 text-sm">基本资料与联系方式</summary><dl className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              <nav aria-label="用户关联管理" className="admin-user-links">
+                <Link to={`/admin/users/${userId}/creation-records`}>创作记录</Link>
+                <Link to={`/admin/credits?search=${encodeURIComponent(userId)}`}>Credits 账户</Link>
+                <Link to={`/admin/logs?targetType=user&object=${encodeURIComponent(userId)}`}>操作审计</Link>
+              </nav>
+              <details className="mt-4"><summary className="min-h-11 cursor-pointer py-3 text-sm">联系方式与账户信息</summary><dl className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
                 {[
                   ['手机号', user.phone ?? '未绑定'],
                   ['邮箱', user.email ?? '未绑定'],
@@ -136,12 +135,9 @@ export default function AdminUserDetailPage() {
                   </div>
                 ))}
               </dl></details>
-              <nav aria-label="用户关联管理" className="mt-3 flex flex-wrap gap-3 text-sm"><Link className="inline-flex min-h-11 items-center underline" to={`/admin/credits?search=${encodeURIComponent(userId)}`}>Credits 账户</Link><Link className="inline-flex min-h-11 items-center underline" to={`/admin/logs?targetType=user&object=${encodeURIComponent(userId)}`}>相关操作审计</Link></nav>
-            </AdminCard>
 
-            <AdminCard>
-              <h2 className="mb-3 text-sm font-semibold">内容统计</h2>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+              <h2 className="mb-3 text-sm font-semibold">内容与用量</h2>
+              <div className="admin-detail-metrics grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
                 {[
                   { label: '作品', value: detail.stats.novels, to: `/admin/novels?search=${encodeURIComponent(user.nickname)}` },
                   { label: '帖子', value: detail.stats.posts, to: `/admin/posts?search=${encodeURIComponent(user.nickname)}` },

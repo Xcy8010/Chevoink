@@ -34,8 +34,8 @@ it('keeps human feedback primary and preserves structured client details behind 
  expect(within(details).getByText('宽度')).toBeTruthy();expect(within(details).getByText('390')).toBeTruthy()
  expect(within(details).getByText('是')).toBeTruthy();expect(within(details).getByText('zh-CN')).toBeTruthy()
  expect(details.textContent).not.toContain('{"platform"')
- expect(within(dialog).getByRole('button',{name:'已采纳'}).closest('footer')).toBeTruthy()
- fireEvent.click(within(dialog).getByRole('button',{name:'已采纳'}))
+ expect(within(dialog).getByRole('button',{name:'采纳'}).closest('footer')).toBeTruthy()
+ fireEvent.click(within(dialog).getByRole('button',{name:'采纳'}))
  await waitFor(()=>expect(mocks.status).toHaveBeenCalledWith('synthetic-feedback','accepted'))
 })
 it('shows only the suite list on the suites tab and preserves both creation drafts across tab changes',async()=>{

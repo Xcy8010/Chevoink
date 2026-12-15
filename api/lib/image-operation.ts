@@ -1,3 +1,4 @@
+import { recordYunshuResponse } from './yunshu-request-link.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
 import { assertGovernanceAllowed } from './governance-access.js'
@@ -149,6 +150,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
         signal?.throwIfAborted()
         imageDispatched = true
         const response = await requestCoverImages(runtime, providerRequest, signal)
+        await recordYunshuResponse(response, userId, { kind: 'usage', id: work.attempts[index] })
         saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () {})())
       } catch (error) {
         await creditTransaction(async tx => {

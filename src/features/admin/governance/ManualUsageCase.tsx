@@ -1,17 +1,21 @@
+import { useLocation } from 'react-router-dom'
 import { useState } from 'react'
 import { usageCategories } from '../../../../shared/contracts/governance-cases'
 import { action, control, errorText, post } from '@/features/governance/common'
 export default function ManualUsageCase({ onCreated }: { onCreated: () => void }) {
+  const location = useLocation()
+  const receipt = location.state?.receipt
+  const linked = typeof receipt === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(receipt)
   const [key, setKey] = useState(() => crypto.randomUUID()),
-    [user, setUser] = useState(''),
-    [category, setCategory] = useState('resale'),
+    [user, setUser] = useState(linked ? new URLSearchParams(location.search).get('userId') ?? '' : ''),
+    [category, setCategory] = useState(linked ? 'billing' : 'resale'),
     [risk, setRisk] = useState('observe'),
-    [evidence, setEvidence] = useState(''),
+    [evidence, setEvidence] = useState(linked ? '云枢请求 ' + receipt : ''),
     [statement, setStatement] = useState(''),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('')
   return (
-    <details>
+    <details open={linked || undefined}>
       <summary className="cursor-pointer">登记人工核查案件</summary>
       <form
         className="space-y-3"

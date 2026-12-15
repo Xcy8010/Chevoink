@@ -161,3 +161,47 @@ it('replaces a prior successful scope with a cleared business-error DTO when sco
     expect(JSON.stringify(value)).not.toMatch(/scope-A-model|1000000|250000|private-/)
   }
 })
+
+it('groups real observations by model and group before pagination without inferring success', async () => {
+  const f = fixture([
+    row({ group: 'a', request_id: 'one' }),
+    row({ group: 'b', request_id: 'two', type: 5, use_time: 0 }),
+    row({ group: 'b', request_id: 'three', other: '{}', use_time: 0, quota: undefined }),
+    row({ group: 'b', request_id: 'four', model_name: 'image', type: 6 }),
+    row({ token_id: 99, group: 'private' }),
+  ])
+  const data = await f.service.operations(query({ view: 'health', pageSize: 1 }))
+  expect(data.modelHealth).toHaveLength(3)
+  expect(data.modelHealth).toEqual(expect.arrayContaining([
+    expect.objectContaining({ group:'a', streamSuccessCount:1, p95Ms:2000 }),
+    expect.objectContaining({ group:'b', errorCount:1, unknownOutcomeCount:1, p50Ms:null, p95Ms:null }),
+    expect.objectContaining({ modelName:'image', observation:'no_samples', refundCount:1 }),
+  ]))
+  expect(data.cost).toMatchObject({ unknownDeductionCount:1, netQuota:null })
+  const filtered = await f.service.operations(query(), undefined, new Set(['two']))
+  expect(filtered.records.items.map(item => item.requestId)).toEqual(['two'])
+})
+
+it.each([401,403] as const)('reports gateway access failure %i without exposing the response or retaining authorized data', async status => {
+  const f = fixture()
+  await f.service.read('today')
+  f.advance()
+  f.fetcher.mockResolvedValueOnce(new Response('private-denial', { status }))
+  const data = await f.service.operations(query())
+  expect(data).toMatchObject({ state:'error', accessFailure:status, observedAt:null, records:{items:[]}, cost:{netQuota:null} })
+  expect(data.message).toContain(String(status))
+  expect(data.message).toContain('log:read')
+  expect(JSON.stringify(data)).not.toContain('private-denial')
+})
+
+it('returns only bounded stream failure categories and preserves all forty errors', async () => {
+  const logs = Array.from({length:40}, (_,i) => row({ request_id:'stream-'+i, other:JSON.stringify({stream_status:{
+    status:'error', ...(i<35 ? {end_reason:'client_gone',end_error:'context canceled'} : i<39 ? {end_reason:'eof',response_status:'failed',errors:['private detail']} :
+      {end_error:'read tcp private-host: connection reset by peer'}),
+  }}) }))
+  const value = await fixture(logs).service.operations(query({view:'health'}))
+  expect(value.health.streamErrorCount).toBe(40)
+  expect(value.health.streamIssues).toEqual({cancelled:35,response_failed:4,reset:1})
+  expect(value.modelHealth?.[0].streamIssues).toEqual(value.health.streamIssues)
+  expect(JSON.stringify(value)).not.toMatch(/private|end_error|context canceled|read tcp/)
+})
