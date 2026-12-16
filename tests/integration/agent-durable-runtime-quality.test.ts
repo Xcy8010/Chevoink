@@ -586,7 +586,7 @@ describe.runIf(available)('quality report integrity and atomic repair', () => {
 describe.runIf(available)('durable quality actual tool chain', () => {
   const scenarios = ['retain', 'mixed-retain', 'no-op-repair', 'format-35', 'complete-35', 'source-id', 'invalid-source-id', 'success', 'repair', 'evidence-corrected', 'evidence-unresolved', 'format', 'truncated', 'format-retry', 'unknown', 'stale-chapter', 'stale-compiler', 'rollback-resume', 'late-resume', 'protected', 'missing', 'long', 'repair-stale', 'stale-source', 'approval-denied', 'standalone', 'context-change', 'full-chain', 'original-request', 'original-request-resume', 'legacy-quality-resume', 'legacy-quality-stale', 'v9-quality-resume', 'v2-quality-resume', 'v2-quality-stale', 'json-noise', 'duplicate-keys', 'mixed-source', 'v4-parser-noise', 'format-valid', 'format-valid-repair', 'format-recovery-unknown', 'format-recovery-stale', 'format-recovery-rollback', 'format-expired', 'old-format-full-chain', 'v9-format-full-chain', 'format-reprepare', 'synthetic-mechanical', 'synthetic-partial', 'v5-parser-mechanical', 'v6-parser-mechanical', 'v7-parser-mechanical'] as const
   for (const scenario of scenarios) it(`${scenario} preserves paid results and atomic business effects`, {
-    timeout: scenario === 'v9-format-full-chain' ? DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS : undefined,
+    timeout: ['old-format-full-chain', 'v9-format-full-chain'].includes(scenario) ? DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS : undefined,
   }, async ({ signal }) => {
     const lifecycle = createDurableTestLifecycle(signal, ['old-format-full-chain', 'v9-format-full-chain'].includes(scenario)
       ? entry => console.info('[durable-quality-stage]', JSON.stringify(entry)) : undefined)
