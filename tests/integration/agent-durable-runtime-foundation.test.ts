@@ -756,14 +756,20 @@ describe.skipIf(!available)('B0 durable runtime foundation (real isolated PG)', 
       expect(attempts).toBe(3)
       expect(await revision()).toBe(initial + 1)
       attempts = 0
-      await expect(save(3)).rejects.toMatchObject({ code: 'P2034' })
-      expect(attempts).toBe(3)
-      expect(await revision()).toBe(initial + 1)
+      // The first extended recovery attempt must commit exactly once.
+      await save(3)
+      expect(attempts).toBe(4)
+      expect(await revision()).toBe(initial + 2)
+      attempts = 0
+      // Initial transaction plus all five retries rolled back. No seventh write.
+      await expect(save(6)).rejects.toMatchObject({ code: 'P2034' })
+      expect(attempts).toBe(6)
+      expect(await revision()).toBe(initial + 2)
       await expect(withRunLease(token, async () => 'available')).resolves.toBe('available')
       expect(durablePauseSchema.parse({ reason: 'save_conflict', runIds: [f.runId], sourceRevision: 2,
         sourceHash: 'b'.repeat(64) }).reason).toBe('save_conflict')
     })
-  })
+  }, 15_000) // Exercise real database backoff (up to 8.35s across all three saves).
 
   it('fences the old owner after expiry/takeover and does not resurrect it by heartbeat', async () => {
     await fixture(async f => {
