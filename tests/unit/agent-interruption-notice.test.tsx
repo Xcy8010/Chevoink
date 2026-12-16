@@ -142,3 +142,14 @@ it('keeps retry immediate when only a historical run_paused message survives', (
   expect(screen.queryByText(/保存进度时发生冲突/)).toBeNull()
   expect(screen.getByRole('button', { name: '重试' })).toHaveProperty('disabled', false)
 })
+
+it.each(['needs_input', 'run_paused', null])('bypasses even a saved retry countdown for a resumable generic %s interruption', async code => {
+  const identity = 'interrupted-' + code
+  localStorage.setItem('chevoink:agent:retry:' + identity, JSON.stringify({ attempts: 5, lastClick: Date.now() - 5000 }))
+  const retry = vi.fn(async () => {})
+  render(<AgentInterruptionNotice code={code} message="任务执行中断，请重试。" at={new Date().toISOString()} identity={identity} retry={retry} />)
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.queryByText('任务执行中断，请重试。')).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
+  expect(retry).toHaveBeenCalledOnce()
+})

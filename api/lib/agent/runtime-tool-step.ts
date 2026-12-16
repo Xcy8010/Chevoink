@@ -12,6 +12,7 @@ import { accountProfileTool, accountPreferencesGetTool, accountPreferencesUpdate
   accountRuleOperationsTool, accountRuleSetTool, accountRuleRemoveTool, creationSettingsTool } from './tools/personalization-tools.js'
 import { readEffectiveNativeTooling, readNativeToolAdmission, type NativeToolAdmission } from './native-tool-policy.js'
 import { z } from 'zod'
+import { sameToolParameterContract } from './runtime-tool-contract.js'
 import { originalToolParameterSchemas } from './tool-schema.js'
 import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters, typedMemorySaveParameters } from './memory-tool-parameters.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
@@ -252,7 +253,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       const source = (await verifiedAssistantToolViews(tx, lease.taskRootId, frame, current.configuration.tools, originalScope)).find(item => item.function.name === call.name)
       if (!source) return { reject: { cursor, callId: call.id } }
       published = source
-    } else if (!sourceContract && !originalToolParameterSchemas(tool, originalScope).some(schema => runtimeJson(schema).hash === runtimeJson(definition.function.parameters).hash)) {
+    } else if (!sourceContract && !originalToolParameterSchemas(tool, originalScope).some(schema => sameToolParameterContract(schema, definition.function.parameters))) {
       runtimeError('RUNTIME_IDENTITY_CONFLICT', '工具 schema 与原任务不一致。')
     }
     if (call.name === 'ask_user') {

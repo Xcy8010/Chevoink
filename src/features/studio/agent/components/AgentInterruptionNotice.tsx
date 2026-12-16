@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { projectAgentToolSummary } from '../../../../../shared/agent-author-view'
-import { interruptionMessage, isCustomModelInterruption } from '../../../../../shared/agent-interruption'
+import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import './agent-interruption-notice.css'
 
 type RetryRecord = { attempts: number; lastClick: number }
@@ -36,7 +36,10 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   const retryFrom = code?.toLowerCase() === 'model_receipt_pending' ? 0 : failedAt
   const canRetry = Boolean(retry)
   const correctingModel = isCustomModelInterruption(code)
-  const progressPause = ['save_conflict', 'server_timeout'].includes(code?.toLowerCase() ?? '')
+  const reason = code?.toLowerCase() ?? ''
+  const genericResume = canRetry && ['', 'run_paused', 'needs_input'].includes(reason)
+    && shownMessage === pauseExplanation('needs_input')
+  const progressPause = genericResume || ['save_conflict', 'server_timeout'].includes(reason)
     || ((!code || code === 'run_paused') && /^(保存进度时发生冲突|服务器处理任务超时)/u.test(message))
   const availableAt = correctingModel || progressPause ? 0 : retryAvailableAt(retryFrom, readRetry(key))
   const remaining = Math.max(0, Math.ceil((availableAt - clock.now) / 1000))

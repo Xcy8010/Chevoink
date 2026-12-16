@@ -20,6 +20,7 @@ import { normalizeToolInput } from './input-validation.js'
 import { readExecutionStateInTransaction } from '../runtime-state.js'
 import { parseToolArgsTolerant } from '../tool-argument-parser.js'
 import { assertToolApproval } from '../runtime-approval.js'
+import { sameToolParameterContract } from '../runtime-tool-contract.js'
 import { originalToolParameterSchemas } from '../tool-schema.js'
 import { taskSpecSchema } from '../../../../shared/contracts/task-spec-contracts.js'
 import { novelExportSchema } from '../../../../shared/contracts/novel-export.js'
@@ -37,7 +38,7 @@ async function assertCapture(tx: RuntimeTx, ctx: ToolContext, tool: AgentTool, a
   const tooling = await (await import('../native-tool-policy.js')).readEffectiveNativeTooling(tx, lease, current.configuration, taskSpecSchema.parse(current.originalSpec))
   const grant = tooling.toolAuthority.find(item => item.name === tool.name)
   const definition = tooling.tools.find(item => item.function.name === tool.name)
-  if (!grant || grant.permission === 'deny' || !definition || !originalToolParameterSchemas(tool, taskSpecSchema.parse(current.originalSpec).scope).some(schema => runtimeJson(schema).hash === runtimeJson(definition.function.parameters).hash)) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原任务未允许此次导出。')
+  if (!grant || grant.permission === 'deny' || !definition || !originalToolParameterSchemas(tool, taskSpecSchema.parse(current.originalSpec).scope).some(schema => sameToolParameterContract(schema, definition.function.parameters))) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原任务未允许此次导出。')
   const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
   const session = await tx.agentSession.findUnique({ where: { id: root.sessionId } })
   const effective = session && session.userId === ctx.userId && session.novelId === ctx.novelId && applySessionToolPolicy([{ ...tool,

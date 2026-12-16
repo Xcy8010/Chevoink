@@ -23,7 +23,7 @@ import { available,claim,novelFixture } from '../support/agent-durable-runtime-f
 
 describe.runIf(available)('durable structural mutation batch', () => {
   it.each(['volume_update', 'volume_move', 'volume_delete', 'chapter_move', 'chapter_move_to_volume', 'chapter_split', 'chapter_merge',
-    'missing-baseline', 'missing-content', 'stale', 'body-changed', 'protected', 'effect-gap', 'nonempty-delete', 'approval', 'structure-checkpoint', 'structure-noop'] as const)('%s preserves original structure decisions and receipts', async scenario => {
+    'missing-baseline', 'missing-content', 'stale', 'body-changed', 'protected', 'effect-gap', 'legacy-merge-gap', 'nonempty-delete', 'approval', 'structure-checkpoint', 'structure-noop'] as const)('%s preserves original structure decisions and receipts', async scenario => {
     const originalTurns = env.agentMaxTurns
     const checkpoints = scenario.startsWith('structure-')
     if (checkpoints) env.agentMaxTurns = 1
@@ -33,9 +33,10 @@ describe.runIf(available)('durable structural mutation batch', () => {
       const secondVolume = await prisma.volume.create({ data: { novelId: f.novelId, title: '第二卷', orderIndex: 2 } })
       const original = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
       await prisma.chapter.update({ where: { id: f.chapterId }, data: { content: '前半后半', wordCount: 4 } })
-      const source = scenario === 'chapter_merge' ? await prisma.chapter.create({ data: { novelId: f.novelId, authorId: f.userId,
+      const legacyMerge = scenario === 'legacy-merge-gap'
+      const source = scenario === 'chapter_merge' || legacyMerge ? await prisma.chapter.create({ data: { novelId: f.novelId, authorId: f.userId,
         volumeId: original.volumeId, title: '合并来源', content: '后文', wordCount: 2, orderIndex: 2, orderInVolume: 2 } }) : null
-      const actualName = ['missing-baseline', 'stale', 'protected', 'effect-gap', 'approval'].includes(scenario) ? 'volume_move'
+      const actualName = scenario === 'legacy-merge-gap' ? 'chapter_merge' : ['missing-baseline', 'stale', 'protected', 'effect-gap', 'approval'].includes(scenario) ? 'volume_move'
         : checkpoints ? 'volume_update' : scenario === 'missing-content' ? 'chapter_split' : scenario === 'nonempty-delete' ? 'volume_delete'
           : scenario === 'body-changed' ? 'chapter_move_to_volume' : scenario
       const args: Record<string, unknown> = actualName === 'volume_update' ? { volumeId: secondVolume.id, title: scenario === 'structure-noop' ? '第二卷' : '修改卷名' }
@@ -44,6 +45,11 @@ describe.runIf(available)('durable structural mutation batch', () => {
         : actualName === 'chapter_split' ? { chapterId: f.chapterId, splitOffset: 2, newChapterTitle: '后半章' }
         : actualName === 'chapter_merge' ? { targetChapterId: f.chapterId, sourceChapterId: source!.id, separator: '\n' }
         : { chapterId: f.chapterId, targetVolumeId: secondVolume.id, position: 1 }
+      // Pre-r141 merge schema before the revision field notes were added.
+      const legacyParameters = z.object({
+        targetChapterId: z.string().min(1), sourceChapterId: z.string().min(1), separator: z.string().max(16).default('\n\n'),
+        expectedTargetRevision: z.number().int().positive().optional(), expectedSourceRevision: z.number().int().positive().optional(),
+      })
       const tools = [volumeListTool, structureOutlineTool, chapterReadTool, volumeUpdateTool, volumeMoveTool, volumeDeleteTool,
         chapterMoveTool, chapterMoveToVolumeTool, chapterSplitTool, chapterMergeTool]
       const readCalls = scenario === 'missing-baseline' ? [] : [{ id: 'layout', name: 'volume_list', arguments: '{}' },
@@ -54,7 +60,7 @@ describe.runIf(available)('durable structural mutation batch', () => {
       const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' }
       await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: modelRouteRevision(route) },
-        tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(legacyMerge && tool.name === 'chapter_merge' ? legacyParameters : tool.parameters, { io: 'input' }) } })),
         toolAuthority: tools.map(tool => ({ name: tool.name, permission: scenario === 'approval' && tool.name === actualName ? 'ask' : 'allow', alwaysConfirm: false, dangerous: false })),
         protectedChapterIds: scenario === 'protected' ? [f.chapterId] : [], pinnedSkillVersions: [] },
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
@@ -78,12 +84,17 @@ data: [DONE]
       for (const _read of readCalls) expect((await executeDurableToolStep(lease, signal)).kind).toBe('tool')
       if (scenario === 'stale') await prisma.chapter.update({ where: { id: f.chapterId }, data: { revision: { increment: 1 }, title: '外部变更' } })
       if (scenario === 'body-changed') await prisma.chapter.update({ where: { id: f.chapterId }, data: { revision: { increment: 1 }, content: '作者刚修改正文' } })
-      if (scenario === 'effect-gap') {
+      if (scenario === 'effect-gap' || legacyMerge) {
         const originalCommit = runtimeOperations.commitOperationEffect
         vi.spyOn(runtimeOperations, 'commitOperationEffect').mockImplementationOnce((token, operationId, inputHash, apply) =>
           originalCommit(token, operationId, inputHash, async tx => { await apply(tx); throw new Error('fixture effect transaction interrupted') }))
         await expect(executeDurableToolStep(lease, signal)).rejects.toThrow('fixture effect transaction interrupted')
         expect((await prisma.volume.findUniqueOrThrow({ where: { id: secondVolume.id } })).orderIndex).toBe(2)
+        if (legacyMerge) {
+          expect((await loadExecutionState(f.userId, f.runId)).frame.state.phase).toBe('awaiting_operation')
+          expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('前半后半')
+          expect((await prisma.chapter.findUniqueOrThrow({ where: { id: source!.id } })).content).toBe('后文')
+        }
         expect(await prisma.agentEffectReceipt.count({ where: { operation: { taskRootId: f.rootId, action: actualName } } })).toBe(0)
       }
       if (scenario === 'approval') {
@@ -119,16 +130,20 @@ data: [DONE]
       const pending = await prisma.agentExecutionFrame.findFirstOrThrow({ where: { taskRootId: f.rootId, snapshot: { path: ['pendingOperationId'], equals: operation.id } } })
       await reduceExecutionReceipt(lease, { expectedRevision: pending.revision, expectedHash: pending.snapshotHash, operationId: operation.id })
       expect(await prisma.volume.findMany({ where: { novelId: f.novelId }, orderBy: { id: 'asc' } })).toEqual(beforeReplay)
+      if (legacyMerge) {
+        expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('前半后半\n后文')
+        expect(await prisma.agentEffectReceipt.count({ where: { operationId: operation.id } })).toBe(1)
+      }
       const validation = await executeDurableToolStep(lease, signal)
       expect(validation.kind === 'tool' && validation.result.validationEvidence?.passed).toBe(true)
-      if (scenario === 'chapter_split' || scenario === 'chapter_merge') {
+      if (actualName === 'chapter_split' && !rejected || actualName === 'chapter_merge') {
         const frame = (await loadExecutionState(f.userId, f.runId)).frame
         const deliveries = await withRunLease(lease, async tx => {
           const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: f.rootId } })
           return collectDurableDeliverables(tx, root, (await collectDurableToolEvidence(tx, root.id, frame.revision)).effects)
         })
         expect(deliveries).toHaveLength(2)
-        expect(deliveries.map(item => item.status).sort()).toEqual(scenario === 'chapter_merge' ? ['current', 'removed'] : ['current', 'current'])
+        expect(deliveries.map(item => item.status).sort()).toEqual(actualName === 'chapter_merge' ? ['current', 'removed'] : ['current', 'current'])
       }
       expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: actualName } })).toBe(1)
       if (scenario === 'structure-checkpoint') {

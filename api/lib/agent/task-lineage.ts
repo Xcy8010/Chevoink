@@ -24,7 +24,14 @@ export async function previousHistoryTask(userId: string, sessionId: string, run
       SELECT id, created_at, status, task_root_id FROM earlier WHERE task_id = (SELECT task_id FROM earlier ORDER BY created_at DESC, id DESC LIMIT 1)
     )
     SELECT p.id, CASE WHEN p.status = 'paused' AND p.task_root_id IS NOT NULL THEN
-      (SELECT e.payload->>'reason' IN ('save_conflict', 'server_timeout') FROM agent_execution_outbox e
+      (SELECT e.payload->>'reason' IN ('save_conflict', 'server_timeout')
+        OR (e.payload->>'reason' = 'needs_input' AND EXISTS (
+          SELECT 1 FROM agent_execution_states s
+          JOIN agent_execution_frames f ON f.task_root_id = s.task_root_id AND f.revision = s.revision
+          JOIN agent_operations o ON o.task_root_id = s.task_root_id AND o.id = f.snapshot->>'pendingOperationId'
+          WHERE s.task_root_id = p.task_root_id AND f.snapshot->>'phase' = 'awaiting_operation'
+            AND o.kind = 'tool' AND o.status = 'prepared'
+        )) FROM agent_execution_outbox e
        WHERE e.run_id = p.id AND e.task_root_id = p.task_root_id AND e.type = 'run.paused'
        ORDER BY e.sequence DESC LIMIT 1) ELSE false END AS "progressPaused",
       (SELECT m.id FROM previous r JOIN agent_messages m ON m.run_id = r.id

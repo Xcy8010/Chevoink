@@ -40,6 +40,8 @@ describe('DB-only runtime transaction retries', () => {
     const timeout = known('P2028')
     timeout.stack = 'Error: private text here\n    at readEvidence (D:/private/api/lib/agent/runtime-evidence.ts:36:22)'
     expect(runtimeFailureDetail(timeout)).toEqual({ code: 'P2028', site: 'runtime-evidence.ts:36:22' })
+    timeout.stack = 'Error: private text here\n    at runtimeError (/api/lib/agent/runtime-common.ts:14:9)\n    at execute (/api/lib/agent/runtime-tool-step.ts:256:7)'
+    expect(runtimeFailureDetail(timeout)).toEqual({ code: 'P2028', site: 'runtime-tool-step.ts:256:7' })
     expect(runtimeFailureDetail({ code: 'P2028', message: 'manuscript' })).toEqual({ code: 'UNEXPECTED_RUNTIME_ERROR' })
   })
   it('recovers a rolled-back query timeout, but never repeats an unknown commit', async () => {

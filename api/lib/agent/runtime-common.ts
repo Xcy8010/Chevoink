@@ -76,7 +76,7 @@ export function runtimeJson(value: unknown): { value: Prisma.InputJsonValue; has
 export function runtimeFailureDetail(error: unknown) {
   const code = error instanceof DataAccessError || error instanceof Prisma.PrismaClientKnownRequestError
     ? error.code : error instanceof z.ZodError ? 'INVALID_RUNTIME_DATA' : 'UNEXPECTED_RUNTIME_ERROR'
-  const site = error instanceof Error ? error.stack?.split('\n').find(line => /^\s+at .*[/\\]api[/\\]lib[/\\]agent[/\\]/u.test(line))
+  const site = error instanceof Error ? error.stack?.split('\n').filter(line => !/\bat (?:Object\.)?runtimeError \(/u.test(line)).find(line => /^\s+at .*[/\\]api[/\\]lib[/\\]agent[/\\]/u.test(line))
     ?.match(/[/\\]api[/\\]lib[/\\]agent[/\\]([a-z0-9-]+\.[cm]?[jt]s:\d+:\d+)\)?$/u)?.[1] : undefined
   return { code: /^[A-Z0-9_]{1,96}$/.test(code) ? code : 'UNEXPECTED_RUNTIME_ERROR', ...(site && { site }) }
 }
