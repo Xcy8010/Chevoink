@@ -5,7 +5,7 @@ import { runtimeJsonHash, type RuntimeTx } from '../../api/lib/agent/runtime-com
 import { continueAgentLoopRunSchema } from '../../shared/contracts/schemas.js'
 
 const f = vi.hoisted(() => ({
-  root: { id: 'task', novelId: 'novel', sessionId: 'session', userId: 'owner', executionLocation: 'cloud', authorizationMode: 'legacy', status: 'paused', inputHash: 'hash' },
+  root: { id: 'task', novelId: 'novel', sessionId: 'session', userId: 'owner', executionLocation: 'cloud', placementProtocolVersion: 1, authorizationMode: 'legacy', status: 'paused', inputHash: 'hash' },
   run: { id: 'old', userId: 'owner', status: 'paused', sessionId: 'session', novelId: 'novel', startRequest: null },
   read: vi.fn(), frame: vi.fn(), policy: vi.fn(), runtime: vi.fn(), carry: vi.fn(), reject: vi.fn(), unsent: vi.fn(), advance: vi.fn(),
 }))
@@ -56,6 +56,7 @@ function setup(changes: Partial<typeof route> = {}, status?: string) {
   return { create, update, lock, resume, tx }
 }
 beforeEach(() => {
+  f.root.executionLocation = 'cloud'
   vi.clearAllMocks()
   f.policy.mockReturnValue({})
   f.reject.mockReset()
@@ -181,7 +182,9 @@ it.each(['standard', 'lite'])('does not implicitly reprice a custom task as %s',
   expect(create).not.toHaveBeenCalled()
 })
 
-it.each(['dispatched', 'unknown'])('continues an interrupted %s cloud turn from its bound pause', async status => {
+it.each([['dispatched', 'cloud'], ['unknown', 'cloud'], ['dispatched', 'device'], ['unknown', 'device']])(
+  'continues an interrupted %s %s turn from its bound pause', async (status, location) => {
+  f.root.executionLocation = location
   const { resume, tx, create } = setup({ customModelRevision: 2 }, status)
   f.policy.mockReturnValue({ version: 3 })
   const sourceHash = 'e'.repeat(64)

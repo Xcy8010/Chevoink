@@ -18,6 +18,11 @@ it.each(['busy', 'stale', 'unavailable', 'contended', 'safe'])('protects the API
           expect(start).toBe(processIdentity.start)
           expect(fenced).toBe(true)
           expect(sql).toContain('expires_at')
+          expect(sql).toContain("p.type='question.parked'")
+          expect(sql).toContain("b.event_key='question-answer:'")
+          expect(sql).toContain("NOT l.device_effect_active AND l.last_device_effect_state='waiting'")
+          expect(sql).toContain('a.dispatched_at < (to_timestamp($1')
+          expect(sql).toContain('b.operation_id=o.id AND b.id<>a.id')
           return scenario === 'unavailable' ? [] : [{ busy: scenario === 'busy' }]
         },
       })

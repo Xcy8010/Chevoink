@@ -148,7 +148,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   const original = state.configuration.model
   const continuation = operation && ['dispatched', 'unknown'].includes(operation.status)
     && original.tier === 'custom' && original.customModelId && original.tokenPrice?.multiplierBps === 0
-    && root.executionLocation === 'cloud' && budget.policy.version === 3 && parsedPause.data.reason !== 'user_stop'
+    && hasIndependentObservation(root) && budget.policy.version === 3 && parsedPause.data.reason !== 'user_stop'
     && operation.taskRootId === root.id && operation.operationKey === 'exec:' + (state.frame.state.nextOperationSequence - 1)
     && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
     ? await interruptedTurn(tx, operation, original.customModelId) : null
