@@ -9,7 +9,7 @@ export const novelExportTool = defineTool({
   name: 'novel_export',
   title: '一键导出',
   description:
-    '把当前作品一键导出为 zip 下载包：包含规划、目录、正文（按卷分文件夹，卷下逐章存为 txt）、作品信息以及发布建议；includeMemories 为 true 时另含创作记忆原文。发布建议由 AI 按番茄小说官方词表生成。作者说"一键导出"时调用；支持按需裁剪：chapterIds 只导出指定章节，includePlans/includeCatalog/includeInfo/includeChapters 置 false 可排除对应部分。作者要求导出创作记忆时将 includeMemories 设为 true。',
+    '把当前作品一键导出为 zip 下载包：包含规划、目录、正文（按卷分文件夹，卷下逐章存为 txt）、作品信息以及发布建议；includeMemories 为 true 时另含创作记忆原文。发布建议由 AI 按番茄小说官方词表生成。作者说"一键导出"时调用；支持按需裁剪：chapterIds 只导出指定章节，includePlans/includeCatalog/includeInfo/includeChapters 置 false 可排除对应部分。作者要求导出创作记忆时将 includeMemories 设为 true。打包后仅说明结果，文件入口由客户端提供，不编造路径、有效期或保存状态。发布建议缺失时不重复导出。',
   parameters: z.object({
     includePlans: z.boolean().optional().describe('是否包含「规划」文件夹，默认 true；作者明确不要规划时置 false'),
     includeMemories: z.boolean().optional().describe('是否包含当前作品「创作记忆」原文，默认 false；作者要求时置 true'),
@@ -36,7 +36,7 @@ export const novelExportTool = defineTool({
     const exportId = createStoredExport(ctx.userId, result.buffer, result.fileName)
 
     return {
-      output: `导出完成：${result.fileName}（含${result.summary}）。下载链接 15 分钟内有效，已生成下载卡片，作者点击即可保存到本地。请提醒作者尽快下载。`,
+      output: `导出完成：${result.fileName}（含${result.summary}）。点击回复下方的文件名即可打开。`,
       summary: `一键导出 · ${result.summary}`,
       display: {
         kind: 'exportReady',

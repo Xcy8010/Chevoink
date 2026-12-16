@@ -94,7 +94,7 @@ export async function executeDurableCreate(ctx: ToolContext, args: { title: stri
       && result.snapshot.field === 'content' && result.snapshot.previousValue === ''
     return runtimeJson({ toolResult: result, memoryJobId: memoryJob?.id ?? null, ...(createdBody ? { progress: { kind: 'content_revision', targetId: target.id,
       beforeHash: runtimeJson({ content: '' }).hash, afterHash: runtimeJson({ content: target.content }).hash } } : {}) }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || ![...PLAN_FAILURE_CODES, 'TASK_SCOPE_REQUIRED', 'AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'VOLUME_NOT_FOUND', 'NOVEL_NOT_FOUND', 'AUTHOR_SCOPE_PROTECTED', 'AUTHOR_CHAPTER_SCOPE', 'SCOPE_NEEDS_INPUT', 'INVALID_ARGUMENTS', 'RUNTIME_SCOPE_MISMATCH'].includes(error.code)) throw error
     const recovery = error.code === 'AUTHOR_CHAPTER_SCOPE' ? toolFailureRecovery(error.code) : undefined
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code,
@@ -104,5 +104,5 @@ export async function executeDurableCreate(ctx: ToolContext, args: { title: stri
   const failed = failedToolResultSchema.safeParse(receipt.result)
   const result = z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-  return failed.success ? { ...failed.data.toolResult, outcome: 'failed' } : result.toolResult as ToolResult
+  return failed.success ? { ...failed.data.toolResult, outcome: 'failed', failureCode: failed.data.code } : result.toolResult as ToolResult
 }

@@ -7,9 +7,9 @@ import { MAIN_RUN_FILTER } from './runtime-child.js'
 export async function previousHistoryTask(userId: string, sessionId: string, runId: string, db: Prisma.TransactionClient = prisma) {
   // One snapshot and round trip. Read only the legacy JSON identity, never a
   // task's full prompt/specification or any manuscript into the runtime.
-  const runs = await db.$queryRaw<{ id: string; requestId: string | null }[]>`
+  const runs = await db.$queryRaw<{ id: string; requestId: string | null; progressPaused: boolean | null }[]>`
     WITH owned AS (
-      SELECT r.id, r.created_at, COALESCE('task:' || r.task_root_id,
+      SELECT r.id, r.created_at, r.status, r.task_root_id, COALESCE('task:' || r.task_root_id,
         CASE WHEN jsonb_typeof(r.task_spec->'id') = 'string' THEN 'task:' || NULLIF(r.task_spec->>'id', '') END,
         'run:' || r.id) AS task_id
       FROM agent_runs r
@@ -21,12 +21,17 @@ export async function previousHistoryTask(userId: string, sessionId: string, run
     ), earlier AS (
       SELECT r.* FROM owned r, first_current c WHERE (r.created_at, r.id) < (c.created_at, c.id)
     ), previous AS (
-      SELECT id, created_at FROM earlier WHERE task_id = (SELECT task_id FROM earlier ORDER BY created_at DESC, id DESC LIMIT 1)
+      SELECT id, created_at, status, task_root_id FROM earlier WHERE task_id = (SELECT task_id FROM earlier ORDER BY created_at DESC, id DESC LIMIT 1)
     )
-    SELECT p.id, (SELECT m.id FROM previous r JOIN agent_messages m ON m.run_id = r.id
+    SELECT p.id, CASE WHEN p.status = 'paused' AND p.task_root_id IS NOT NULL THEN
+      (SELECT e.payload->>'reason' IN ('save_conflict', 'server_timeout') FROM agent_execution_outbox e
+       WHERE e.run_id = p.id AND e.task_root_id = p.task_root_id AND e.type = 'run.paused'
+       ORDER BY e.sequence DESC LIMIT 1) ELSE false END AS "progressPaused",
+      (SELECT m.id FROM previous r JOIN agent_messages m ON m.run_id = r.id
       WHERE m.session_id = ${sessionId} AND m.role = 'user' AND m.id NOT LIKE 'live-%' ORDER BY m.created_at, m.id LIMIT 1) AS "requestId"
     FROM previous p ORDER BY p.created_at, p.id`
-  return { runIds: runs.map(run => run.id), requestId: runs[0]?.requestId ?? null }
+  return { runIds: runs.map(run => run.id), requestId: runs[0]?.requestId ?? null,
+    ...(runs.at(-1)?.progressPaused ? { progressPaused: true } : {}) }
 }
 
 /** A continuation shares failure state with its original request. It may

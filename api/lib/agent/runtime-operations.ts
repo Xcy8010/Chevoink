@@ -1,8 +1,8 @@
 import { estimateProviderRequestTokens } from './context-budget.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { randomUUID } from 'node:crypto'
-import type { Prisma } from '@prisma/client'
-import { databaseNow, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
+import { Prisma } from '@prisma/client'
+import { databaseNow, isRuntimeSerializationConflict, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
 import { withManuscriptRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { STRUCTURE_MUTATIONS } from './runtime-common.js'
 import { prisma } from '../prisma.js'
@@ -114,7 +114,7 @@ function prepareOperationWrite(token: RunLeaseToken, input: PrepareOperationInpu
 
 /** Work must perform only DB effects through tx, after caller's tool/effect authorization. */
 export async function commitOperationEffect(token: RunLeaseToken, operationId: string, inputHash: string,
-  work: (tx: RuntimeTx) => Promise<Prisma.InputJsonValue>) {
+  work: (tx: RuntimeTx) => Promise<Prisma.InputJsonValue>, recoverToolRollback?: AbortSignal) {
   token = { ...token }
   // Only manuscript adapters acquire the novel lock before the root lease.
   // This lookup selects lock order, not effect authority; the same TX rechecks
@@ -122,9 +122,32 @@ export async function commitOperationEffect(token: RunLeaseToken, operationId: s
   const operation = await prisma.agentOperation.findFirst({ where: { id: operationId, taskRootId: token.taskRootId }, select: { action: true } })
   const manuscript = operation && [...STRUCTURE_MUTATIONS, 'task_scope_bind', 'chapter_create', 'chapter_rename', 'chapter_write', 'chapter_append', 'chapter_edit_range',
     'novel_create', 'novel_publish', 'novel_archive', 'research_dossier_build', 'creative_critique', 'creative_revision_draft', 'story_compiler_prepare', 'scene_task_build', 'chapter_bridge_get', 'chapter_bridge_commit', 'quality_analyze', 'continuity_validate', 'chapter_review_batch', 'changeset_apply', 'changeset_rollback'].includes(operation.action)
-  const effect = (tx: RuntimeTx) => commitOperationEffectInTransaction(tx, token, operationId, inputHash, work)
-  if (operation && ['chapter_bridge_get', 'chapter_bridge_commit', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'quality_analyze', 'continuity_validate', 'chapter_review_batch'].includes(operation.action)) return withManuscriptRunLease(token, effect, { timeoutMs: 20_000 })
-  return (manuscript ? withManuscriptRunLease : withRunLease)(token, effect)
+  let queryTimeout: Prisma.PrismaClientKnownRequestError | undefined
+  const effect = async (tx: RuntimeTx) => {
+    queryTimeout = undefined
+    try { return await commitOperationEffectInTransaction(tx, token, operationId, inputHash, work) }
+    catch (error) {
+      // A timeout escaping the callback cannot be a lost commit response.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2028') queryTimeout = error
+      throw error
+    }
+  }
+  const extended = operation && [...STRUCTURE_MUTATIONS, 'chapter_bridge_get', 'chapter_bridge_commit', 'chapter_write',
+    'chapter_append', 'chapter_edit_range', 'quality_analyze', 'continuity_validate', 'chapter_review_batch'].includes(operation.action)
+  try {
+    const guard = manuscript ? withManuscriptRunLease : withRunLease
+    if (extended) return await guard(token, effect, { timeoutMs: 20_000, ...(recoverToolRollback && { signal: recoverToolRollback }) })
+    if (recoverToolRollback) return await guard(token, effect, { signal: recoverToolRollback })
+    return await guard(token, effect)
+  } catch (error) {
+    // Only opted-in, transactional tools consume a no-effect observation.
+    // An outer P2028, disconnect or missing acknowledgement stays unknown.
+    const rolledBack = isRuntimeSerializationConflict(error) || (queryTimeout !== undefined && queryTimeout === error)
+    if (!recoverToolRollback || !rolledBack) throw error
+    recoverToolRollback.throwIfAborted()
+    return recordToolFailure(token, { operationId, inputHash, code: 'TOOL_WRITE_ROLLED_BACK',
+      summary: '本次修改未生效', output: '本次修改已回滚。重新读取相关内容和最新版本，核对已完成的改动，按作者最新要求继续剩余工作。不要重复已完成的操作。' })
+  }
 }
 
 /** Caller holds the same root/lease transaction for admission and effects. */

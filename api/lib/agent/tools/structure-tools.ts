@@ -263,13 +263,13 @@ export const chapterSplitTool = defineTool({
 export const chapterMergeTool = defineTool({
   name: 'chapter_merge',
   title: '合并章节',
-  description: '把来源章节正文合并到目标章节末尾并删除来源章节，随后原子压缩结构。执行前必须读取两章并确认方向。',
+  description: '把来源章节正文合并到目标章节末尾并删除来源章节，随后原子压缩结构。执行前必须读取两章并确认方向。没有明确 revision 时仅传 targetChapterId 和 sourceChapterId，严禁猜测修订号。',
   parameters: z.object({
     targetChapterId: z.string().min(1),
     sourceChapterId: z.string().min(1),
     separator: z.string().max(16).default('\n\n'),
-    expectedTargetRevision: z.number().int().positive().optional(),
-    expectedSourceRevision: z.number().int().positive().optional(),
+    expectedTargetRevision: z.number().int().positive().optional().describe('仅填写读取目标章返回的 revision；未提供时省略，绝非章号或字数'),
+    expectedSourceRevision: z.number().int().positive().optional().describe('仅填写读取来源章返回的 revision；未提供时省略，绝非章号或字数'),
   }),
   permission: STRUCTURE_PERMISSION,
   readOnly: false,

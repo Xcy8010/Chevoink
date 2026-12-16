@@ -1,3 +1,4 @@
+mod exports;
 mod navigation;
 mod update;
 mod window;
@@ -15,7 +16,7 @@ use tauri_plugin_window_state::{StateFlags, WindowExt};
 fn desktop_get_info(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
     authorize(&window)?;
     Ok(
-        serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "saveHandshake": 1, "settingsActions": 1, "windowCaption": 1, "updateDialogs": 1}),
+        serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "exportFiles": 1, "saveHandshake": 1, "settingsActions": 1, "windowCaption": 1, "updateDialogs": 1}),
     )
 }
 
@@ -206,11 +207,14 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(exports::ExportFiles::default())
         .manage(window::CloseState::default())
         .manage(update::UpdateState::default())
         .manage(Mutex::new(CaptionLoad::default()))
         .invoke_handler(tauri::generate_handler![
             desktop_get_info,
+            exports::desktop_save_export,
+            exports::desktop_open_export,
             desktop_report_state,
             desktop_settings_action,
             desktop_update_check,

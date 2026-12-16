@@ -123,14 +123,14 @@ async function assertCurrentLease(tx: RuntimeTx, token: RunLeaseToken, taskRootI
 }
 
 /** Serializes revocation and effects; expiry is rechecked before transaction commit. */
-export async function withRunLease<T>(token: RunLeaseToken, work: (tx: RuntimeTx) => Promise<T>, options?: { timeoutMs?: 20000 }): Promise<T> {
+export async function withRunLease<T>(token: RunLeaseToken, work: (tx: RuntimeTx) => Promise<T>, options?: { timeoutMs?: 20000; signal?: AbortSignal }): Promise<T> {
   const captured = { ...token }
   const contentionScope = await readParentContentionScope(captured.userId, captured.runId, true)
   // Standalone cloud runs otherwise take competing serializable snapshots
   // for the writer and the history projector on the same run.
   return runtimeTransaction(tx => withRunLeaseInTransaction(tx, captured, work), { contentionBackoff: true,
     contentionScope: contentionScope ?? { userId: captured.userId, parentRootId: 'run:' + captured.runId },
-    deadline: contentionScope?.deadline, ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) })
+    deadline: contentionScope?.deadline, progressRecovery: true, signal: options?.signal, ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) })
 }
 
 /** A parked executor has unwound its heartbeat and relinquishes ownership in
@@ -156,7 +156,7 @@ export async function withManuscriptRunLease<T>(token: RunLeaseToken, work: (tx:
     await lockWritingRunLineage(tx, { userId: captured.userId, novelId: run.novelId, runId: captured.runId })
     return withRunLeaseInTransaction(tx, captured, work)
   }, { contentionBackoff: true, contentionScope: contentionScope ?? { userId: captured.userId, parentRootId: 'run:' + captured.runId },
-    deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}), ...(stagnationProof ? { stagnationProof, signal } : {}) })
+    deadline: contentionScope?.deadline, ...(timeoutMs ? { timeoutMs } : {}), progressRecovery: !stagnationProof, stagnationProof, signal })
 }
 
 /** Allows a dedicated adapter to acquire user/manuscript/session/goal first.

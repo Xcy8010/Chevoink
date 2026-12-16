@@ -1,15 +1,17 @@
 import { StudioPresence } from './StudioPresence'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, CircleAlert, FolderDown, LoaderCircle, X } from 'lucide-react'
 
 import { useToast } from '@/components/ui/toast-context'
+import { useShellStore } from '@/store/useShellStore'
 import { isNativeApp } from '@/lib/native-app'
+import { androidExports, fetchAgentExport, saveExport } from '../lib/export-delivery'
+import { ExportFileLink } from './ExportFileLink'
 import { cn } from '@/lib/utils'
 import type { ChapterListItem } from '../../../../shared/contracts/index.js'
 
 import {
   downloadNovelExportZip,
-  openExportDownloadInBrowser,
   requestNovelExportLink,
   type NovelExportRequest,
 } from '../lib/export-download'
@@ -81,6 +83,8 @@ export default function ExportDialog({ open, novelId, novelTitle, chapters, onCl
   })
   const [chapterMode, setChapterMode] = useState<'all' | 'custom'>('all')
   const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([])
+  const generation = useRef<symbol | null>(null)
+  const inFlight = useRef(false)
   const [exporting, setExporting] = useState(false)
   // 额度用尽兑底提示：导出本身成功，仅作品建议未包含（用户要求自定义弹窗而非 toast）
   const [creditsNoticeOpen, setCreditsNoticeOpen] = useState(false)
@@ -91,10 +95,11 @@ export default function ExportDialog({ open, novelId, novelTitle, chapters, onCl
       setSections({ plans: true, memories: true, catalog: true, chapters: true, info: true })
       setChapterMode('all')
       setSelectedChapterIds([])
-      setExporting(false)
       setCreditsNoticeOpen(false)
     }
-  }, [open])
+    generation.current = Symbol()
+    return () => { generation.current = null }
+  }, [open, novelId])
 
   const allChapterIds = useMemo(() => chapters.map((chapter) => chapter.id), [chapters])
   const customValid = chapterMode === 'all' || selectedChapterIds.length > 0
@@ -113,6 +118,11 @@ export default function ExportDialog({ open, novelId, novelTitle, chapters, onCl
   }
 
   const handleExport = async () => {
+    if (!canExport || inFlight.current) return
+    inFlight.current = true
+    const epoch = generation.current
+    const owner = useShellStore.getState().sessionUser?.id
+    const owned = () => useShellStore.getState().sessionUser?.id === owner
     setExporting(true)
     try {
       const options: NovelExportRequest = {
@@ -124,30 +134,21 @@ export default function ExportDialog({ open, novelId, novelTitle, chapters, onCl
         chapterIds: sections.chapters && chapterMode === 'custom' ? selectedChapterIds : undefined,
       }
 
-      if (isNativeApp()) {
-        // APP 壳内 WebView 会吞掉 blob 下载（下载了也找不到文件）：
-        // 服务端打包暂存后拿一次性链接，外跳系统浏览器完成保存
-        const link = await requestNovelExportLink(novelId, options)
-        openExportDownloadInBrowser(link.downloadUrl)
-        toast.success('导出打包完成，已跳转系统浏览器下载，完成后请查看手机「下载」文件夹。')
-        if (link.adviceCreditsExhausted) {
-          setExporting(false)
-          setCreditsNoticeOpen(true)
-          return
-        }
-      } else {
-        const adviceCreditsExhausted = await downloadNovelExportZip(novelId, options)
-        toast.success('导出完成，文件已开始下载。')
-        if (adviceCreditsExhausted) {
-          setExporting(false)
-          setCreditsNoticeOpen(true)
-          return
-        }
-      }
-
-      onClose()
+      const result = isNativeApp() && !androidExports()
+        ? await requestNovelExportLink(novelId, options)
+        : await downloadNovelExportZip(novelId, options)
+      if (!owned()) return
+      const file = 'blob' in result ? await saveExport(result.blob, result.fileName, owned)
+        : await fetchAgentExport('/api/agent/exports/' + result.exportId, result.fileName, owned)
+      if (!owned()) return
+      toast.pinSuccess(file.saveFailed ? '打包完成，未能自动保存' : '导出成功', <ExportFileLink file={file} compact />)
+      if (generation.current !== epoch) return
+      if (result.adviceCreditsExhausted) setCreditsNoticeOpen(true)
+      else onClose()
     } catch (error) {
-      toast.error(error instanceof Error && error.message ? error.message : '导出失败，请稍后重试。')
+      if (owned()) toast.error(error instanceof Error && error.message ? error.message : '导出失败，请稍后重试。')
+    } finally {
+      inFlight.current = false
       setExporting(false)
     }
   }

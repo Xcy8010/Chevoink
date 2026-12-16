@@ -24,6 +24,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "desktop_get_info",
+            "desktop_save_export",
+            "desktop_open_export",
             "desktop_report_state",
             "desktop_settings_action",
             "desktop_update_check",

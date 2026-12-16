@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
   coverAsset: { findMany: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
 }))
 vi.mock('../../api/lib/prisma.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/prisma.js')>(), prisma: db,
@@ -170,7 +171,7 @@ describe('import archival: bounded creative data scope', () => {
   })
 
   it('uses active default/placement/layout/hash and count-checked two-phase ordering', async () => {
-    // Exercise an actual displacement, not a layout that is already normalized.
+    db.$executeRaw.mockResolvedValue(1)
     db.chapter.findMany.mockResolvedValue([{ ...chapter, orderIndex: 2, orderInVolume: 2 }])
     expect(await ensureDefaultVolume(tx, 'n')).toBe(volume)
     await resolveChapterPlacement(tx, 'n', 'v')
@@ -179,18 +180,39 @@ describe('import archival: bounded creative data scope', () => {
     for (const [query] of db.volume.findFirst.mock.calls) expect(query.where).toMatchObject({ novelId: 'n', archivedAt: null })
     for (const [query] of db.volume.findMany.mock.calls) expect(query.where).toEqual({ novelId: 'n', archivedAt: null })
     for (const [query] of db.chapter.findMany.mock.calls) expect(query.where).toEqual(activeChapterScope('n'))
-    expect(db.chapter.updateMany).toHaveBeenCalledTimes(2)
-    expect(db.chapter.updateMany.mock.calls[0][0].data).toEqual({ orderIndex: -1, orderInVolume: -1 })
-    expect(db.chapter.updateMany.mock.calls[1][0].data).toMatchObject({ orderIndex: 1, orderInVolume: 1, volumeId: 'v' })
-    for (const [query] of db.chapter.updateMany.mock.calls) expect(query.where.AND[1]).toEqual(activeChapterScope())
-    expect(db.chapter.updateMany.mock.calls[1][0].data.revision).toEqual({ increment: 1 })
-    db.chapter.updateMany.mockClear()
+    expect(db.$executeRaw).toHaveBeenCalledTimes(2)
+    const [stage, apply] = db.$executeRaw.mock.calls
+    expect(JSON.parse(stage[1])).toEqual([{ id: 'c', rev: 4, slot: -1, dest: 'v', global_pos: 1, local_pos: 1 }])
+    expect(apply[2]).toBe(stage[1])
+    for (const call of [stage, apply]) {
+      expect(call.at(-1)).toBe('n')
+      const sql = call[0].join('?')
+      expect(sql).toContain('c.novel_id = ? AND c.id = p.id AND c.revision = p.rev AND c.archived_at IS NULL')
+      expect(sql).toContain('v.id = c.volume_id AND v.novel_id = c.novel_id AND v.archived_at IS NULL')
+    }
+    expect(apply[0].join('?')).toContain('c.order_index = p.slot AND c.order_in_volume = p.slot')
+    expect(apply[0].join('?')).toContain('revision = c.revision + 1')
+    db.$executeRaw.mockClear()
     db.chapter.findMany.mockResolvedValue([chapter])
     await normalizeNovelStructure(tx, 'n')
+    expect(db.$executeRaw).not.toHaveBeenCalled()
     expect(db.chapter.updateMany).not.toHaveBeenCalled()
+    expect(db.volume.updateMany).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 2])('aborts the whole layout if a revision disappears at batch step %i', async step => {
+    db.chapter.findMany.mockResolvedValue(Array.from({ length: 419 }, (_, i) => ({
+      ...chapter, id: 'ch' + i, orderIndex: i + 2, orderInVolume: i + 2,
+    })))
+    if (step === 2) db.$executeRaw.mockResolvedValueOnce(419)
+    db.$executeRaw.mockResolvedValueOnce(418)
+    await expect(normalizeNovelStructure(tx, 'n')).rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+    expect(db.$executeRaw).toHaveBeenCalledTimes(step)
+    expect(JSON.parse(db.$executeRaw.mock.calls[0][1])).toHaveLength(419)
   })
 
   it('fails ordering immediately if an observed row becomes archived', async () => {
+    db.volume.findMany.mockResolvedValue([{ ...volume, orderIndex: 2 }])
     db.volume.updateMany.mockResolvedValue({ count: 0 })
     await expect(normalizeNovelStructure(tx, 'n')).rejects.toMatchObject({ code: 'VOLUME_REVISION_CONFLICT' })
     expect(db.chapter.updateMany).not.toHaveBeenCalled()

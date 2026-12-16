@@ -610,7 +610,8 @@ async function loadSessionHistory(
   })
   const costs = new Map(plain.flatMap(item => item.group).map(message => [message, estimateChatMessageTokens(message)]))
   const missingRequest = !resumedRunId && !request && (hasRunIdentity || !!after)
-  return { plain, hasEarlier, missingRequest, costs, recoveryPointers, required: [...authorInputs.values(), ...pendingReceipts],
+  const pausedRequestId = priorTask?.progressPaused ? priorTask.requestId : null
+  return { plain, hasEarlier, missingRequest, pausedRequestId, costs, recoveryPointers, required: [...authorInputs.values(), ...pendingReceipts],
     tokens: [...costs.values()].reduce((sum, count) => sum + count, 0) }
 }
 
@@ -641,12 +642,16 @@ function priorCheckpointHistory(checkpoint: ContextCheckpoint, budget: number): 
   return [message]
 }
 
-function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, recoveryPointers, required, tokens }: Awaited<ReturnType<typeof loadSessionHistory>>, budget: number, fresh: boolean): ChatMessage[] {
+function fitSessionHistory({ plain, hasEarlier, missingRequest, pausedRequestId, costs, recoveryPointers, required, tokens }: Awaited<ReturnType<typeof loadSessionHistory>>, budget: number, fresh: boolean): ChatMessage[] {
   const all = plain.flatMap(item => item.group)
   // If no author anchor survived, even a single remaining assistant message
   // cannot establish what the immediately preceding task said or requested.
   const boundary: ChatMessage = { role: 'system', content: '上一个任务的原始请求未进入此窗口；追溯其发言时按 previous_task 范围核对。' }
-  if (missingRequest) {
+  if (pausedRequestId) {
+    boundary.content = '上个任务暂停，进度需要核对。以本次要求为准。若接续原任务，先核对原要求、最新内容和操作回执，再完成剩余工作。不得重复已完成或结果未明的操作。若改做其他任务，不执行旧操作。'
+      + (missingRequest ? ' 原要求不在窗口内，可用 session_history_search 按 previous_task 核对。' : '')
+  }
+  if (missingRequest || pausedRequestId) {
     const size = estimateChatMessageTokens(boundary)
     if (size <= budget) {
       all.push(boundary)
@@ -657,6 +662,7 @@ function fitSessionHistory({ plain, hasEarlier, missingRequest, costs, recoveryP
 
   const newestFirst = [...plain].reverse()
   const exchange = ['user', 'assistant'].map(role => newestFirst.find(item => item.inExchange && item.role === role && item.speech))
+  if (pausedRequestId && exchange[0]?.id !== pausedRequestId) exchange.unshift(plain.find(item => item.id === pausedRequestId))
   const refs = fresh ? exchange.flatMap(item => item?.id ? [item.id] : []).join('、') : ''
   const notice = (count: number): ChatMessage => ({ role: 'system', content:
     `[早前对话共 ${count} 组消息或回执未完整进入当前窗口${hasEarlier ? '，另有更早的记录' : ''}；如需核对原话，按可用权限使用 session_history_search / session_message_read，缺少读取能力时请作者提供原文，禁止猜测${refs ? '。最近发言消息 ID：' + refs : ''}]` })

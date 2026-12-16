@@ -89,12 +89,15 @@ export function isRuntimeSerializationConflict(error: unknown): boolean {
 /** The callback is database-only: it may retry. Never put a provider/network call here. */
 export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>, options: {
   contentionBackoff?: boolean; contentionScope?: ParentContentionScope; signal?: AbortSignal; deadline?: number; timeoutMs?: 20000
-  transactionDeadline?: number; stagnationProof?: boolean
+  transactionDeadline?: number; stagnationProof?: boolean; progressRecovery?: boolean
 } = {}): Promise<T> {
   options = { ...options, ...(options.contentionScope ? { contentionScope: { ...options.contentionScope } } : {}) }
-  const proofDeadline = options.stagnationProof
+  const recovery = options.progressRecovery && !options.stagnationProof
+  const retryDeadline = options.stagnationProof || recovery
     ? Math.min(Date.now() + 45_000, options.deadline ?? Infinity, options.transactionDeadline ?? Infinity) : undefined
-  for (let attempt = 0; attempt < 4; attempt++) {
+  if (recovery) options.deadline = retryDeadline
+  for (let attempt = 0; attempt < (recovery ? 6 : 4); attempt++) {
+    if (recovery) options.signal?.throwIfAborted()
     let entered = false
     let rolledBackTimeout: unknown
     try {
@@ -104,9 +107,9 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       const deadline = Math.min(Date.now() + 5000, options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
       const permit = options.contentionScope ? await parentContentionGate.acquire(options.contentionScope, { deadline, signal: options.signal }) : undefined
       try {
-        if (permit && options.signal?.aborted) runtimeError('RUNTIME_CONTENTION_ABORTED', '数据库等待已取消，尚未执行。')
+        if ((permit || recovery) && options.signal?.aborted) runtimeError('RUNTIME_CONTENTION_ABORTED', '数据库等待已取消，尚未执行。')
         const now = Date.now()
-        const remaining = (options.transactionDeadline ?? Infinity) - now
+        const remaining = ((recovery ? retryDeadline : options.transactionDeadline) ?? Infinity) - now
         const maxWait = Math.min(permit ? Math.floor(deadline - now) : 5000, remaining)
         if (maxWait <= 0) runtimeError('RUNTIME_CONTENTION_TIMEOUT', '数据库等待已超时，尚未执行。')
         const timeout = Math.min(options.timeoutMs ?? 10000, remaining)
@@ -132,19 +135,20 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       const noConnection = !entered && attempt === 0 && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2024'
       const expired = noConnection || (rolledBackTimeout !== undefined && error === rolledBackTimeout)
       const canRetry = !options.signal?.aborted && Date.now() < Math.min(options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
-      // Long tasks can still collide while recording progress after the third
-      // attempt. Only a confirmed rollback of this DB-only proof may take one
-      // more fresh snapshot. Reacquire all fences; never replay the tool.
-      if (canRetry && attempt === 2 && proofDeadline !== undefined && isRuntimeSerializationConflict(error)) {
-        const delay = 500 + Math.floor(Math.random() * 501)
-        if (Date.now() + delay >= proofDeadline) throw error
+      // The proof has one extra attempt. Leased progress can take up to
+      // five retries in 45s, only after a confirmed serialization rollback.
+      // Each attempt reacquires the lease and reads any existing receipt.
+      if (canRetry && attempt >= 2 && attempt < (recovery ? 5 : 3)
+        && retryDeadline !== undefined && isRuntimeSerializationConflict(error)) {
+        const delay = (500 + Math.floor(Math.random() * 501)) * (attempt - 1)
+        if (Date.now() + delay >= retryDeadline) throw error
         await contentionDelay(delay)
-        if (options.signal?.aborted || Date.now() >= proofDeadline) throw error
-        options.transactionDeadline = proofDeadline
+        if (options.signal?.aborted || Date.now() >= retryDeadline) throw error
+        options.transactionDeadline = retryDeadline
         continue
       }
       if (canRetry && (conflict || (expired && options.transactionDeadline === undefined)) && attempt < 2) {
-        // Ordinary three DB-only attempts and fresh snapshots. Child workers can
+        // First three DB-only attempts and fresh snapshots. Child workers can
         // desynchronize bounded SSI contention; never retry a paid HTTP call.
         // Maximum combined delay: 150 + 300 = 450ms.
         if (options.contentionBackoff) await contentionDelay(attempt === 0 ? 50 + Math.floor(Math.random() * 101) : 100 + Math.floor(Math.random() * 201))

@@ -106,6 +106,8 @@ import { useConversationDistance } from './use-conversation-distance'
 import { useMessageScroll } from './use-message-scroll'
 import { useComposerInset } from './use-composer-inset'
 import { useRunControls, type ContinueModelIntent } from './use-run-controls'
+import { exportReplies } from '../lib/export-replies'
+import { AgentExport } from './AgentExport'
 import { AgentInterruptionNotice } from './AgentInterruptionNotice'
 import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
@@ -309,6 +311,8 @@ export function AgentPanel({
   const openReportIds = useAgentStore(state => state.openReportIds)
   const resumeAwaitingOutput = useAgentStore(state => state.resumeAwaitingOutput)
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
+  const exportsByMessage = useMemo(() => exportReplies(displayedMessages, blockInfoById, liveToolReceiptIds),
+    [displayedMessages, blockInfoById, liveToolReceiptIds])
   const finishTextReveal = useAgentStore(state => state.finishTextReveal)
   const pendingApproval = useAgentStore((state) => state.pendingApproval)
   const streamedQuestion = useAgentStore((state) => state.pendingQuestion)
@@ -2177,7 +2181,8 @@ export function AgentPanel({
               const settling = settlingBlocks.has(block?.firstId)
               const processOpen = !hasProcess || blockRunActive || settling || isBlockExpanded(block, message.runId)
               const liveReply = message.id.startsWith('live-reply-')
-              const wholeMessageIsProcess = hasProcess && !showSummary && !finalText && !receipt && !liveReply
+              const exports = exportsByMessage.get(message.id)
+              const wholeMessageIsProcess = !exports && hasProcess && !showSummary && !finalText && !receipt && !liveReply
               const messageKey = JSON.stringify([novelId, sessionId, voiceScopeKey ?? null, message.id])
               const revealText = presentedRevealTargets?.[message.id]
               const authorParts = <AuthorActivityParts
@@ -2198,7 +2203,7 @@ export function AgentPanel({
                 awaitingApprovalCallId={pendingApproval?.callId}
                 reportVisibility={reportVisibility}
               />
-              if (!showSummary && !hasActivity && !hasAuthorText && !receipt) {
+              if (!showSummary && !hasActivity && !hasAuthorText && !receipt && !exports) {
                 return revealText !== undefined && !reportVisibility?.deferred ? <Suspense key={messageKey} fallback={null}>{authorParts}</Suspense> : null
               }
 
@@ -2216,6 +2221,7 @@ export function AgentPanel({
                   {authorParts}
                   {receipt ? <AuthorProgressText text={receipt} /> : null}
                   </Suspense>
+                  {exports?.map(item => <AgentExport key={JSON.stringify([userId, item.url])} item={item} owner={userId} />)}
                   {/* Only confirmed completed replies expose copy and branch actions. */}
                   {isBlockLast && !messageRunActive && !settling && message.completedAt && (finalText || receipt) ? (
                     <div className="mt-1 flex items-center justify-start gap-0.5">

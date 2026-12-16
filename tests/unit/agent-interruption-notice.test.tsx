@@ -66,8 +66,6 @@ it.each([
 })
 
 it.each([
-  ['server_timeout', '执行遇到异常', '服务器处理任务超时，请重试。'],
-  ['save_conflict', '执行遇到异常', '保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。'],
   ['approval_timeout', '等待确认的时间到了。你的进度已经保留。', 'Agent 等待你确认操作超时，请重试。'],
   [null, '执行遇到异常，已暂停并保留原始进度。继续前将核对未确认操作，不会自动重复执行。', '任务执行中断，请重试。'],
   [null, '任务停在了上一步……', '任务执行中断，请重试。'],
@@ -118,4 +116,29 @@ it.each(['MODEL_CONFIGURATION_CHANGED', 'model_configuration_changed', 'CUSTOM_M
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续' })))
   expect(retry).toHaveBeenCalledOnce()
   expect(localStorage.length).toBe(0)
+})
+
+it.each(['save_conflict', 'server_timeout'])('resumes %s immediately without a warning or cooldown', async code => {
+  let finish!: () => void
+  const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const row = <AgentInterruptionNotice code={code} message="旧版保存失败提示" at={new Date().toISOString()} identity="progress" retry={retry} />
+  const mounted = render(row)
+  expect(screen.queryByText('旧版保存失败提示')).toBeNull()
+  expect(screen.queryByRole('button', { name: '反馈' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  fireEvent.click(screen.getByRole('button', { name: '正在重试' }))
+  expect(retry).toHaveBeenCalledOnce()
+  await act(async () => finish())
+  mounted.unmount()
+  render(row)
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(retry).toHaveBeenCalledTimes(2)
+  await act(async () => finish())
+})
+
+it('keeps retry immediate when only a historical run_paused message survives', () => {
+  render(<AgentInterruptionNotice code="run_paused" message="保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。"
+    identity="legacy-progress" at={new Date().toISOString()} retry={async () => {}} />)
+  expect(screen.queryByText(/保存进度时发生冲突/)).toBeNull()
+  expect(screen.getByRole('button', { name: '重试' })).toHaveProperty('disabled', false)
 })

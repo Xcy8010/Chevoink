@@ -77,7 +77,7 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
       ...(expected.versionOnly ? { versionOnly: true } : {}) } },
       planAfter: { id: saved.id, title: saved.title, content: saved.content, removed: action === 'plan_delete' }, progress: { kind: 'content_revision', targetId: saved.id,
       beforeHash: runtimeJson({ content: target?.content ?? '' }).hash, afterHash: runtimeJson({ content: saved.content }).hash } }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !error.code.startsWith('PLAN_')) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '计划写入未执行' })
   })

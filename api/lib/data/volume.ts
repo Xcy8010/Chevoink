@@ -90,6 +90,7 @@ async function loadLayout(tx: StructureTx, novelId: string) {
  */
 async function rewriteChapterLayout(
   tx: StructureTx,
+  novelId: string,
   volumes: Pick<PrismaVolume, 'id'>[],
   byVolume: Map<string, ChapterPlacement[]>,
 ) {
@@ -109,34 +110,39 @@ async function rewriteChapterLayout(
   const temporaryFloor = flattened.reduce((minimum, chapter) => Math.min(minimum, chapter.orderIndex, chapter.orderInVolume), 0)
   // Unchanged chapters already occupy their final slots. Only displaced rows
   // need temporary slots; touching the others would change their updatedAt.
-  for (let index = 0; index < changedRows.length; index += 1) {
-    const { chapter } = changedRows[index]
-    await updateActiveChapter(tx, { id: chapter.id, revision: chapter.revision },
-      { orderIndex: temporaryFloor - index - 1, orderInVolume: temporaryFloor - index - 1 })
-  }
-
-  for (const { row, chapter } of changedRows) {
-    await updateActiveChapter(tx, { id: chapter.id, revision: chapter.revision }, {
-      volumeId: row.volumeId,
-      orderInVolume: row.orderInVolume,
-      orderIndex: row.orderIndex,
-      revision: { increment: 1 },
-    })
-  }
+  if (!changedRows.length) return
+  // Two statements even for a whole-book shift. No manuscript text crosses
+  // this boundary. A partial match aborts the caller's entire transaction.
+  const placements = JSON.stringify(changedRows.map(({ row, chapter }, index) => ({
+    id: chapter.id, rev: chapter.revision, slot: temporaryFloor - index - 1,
+    dest: row.volumeId, global_pos: row.orderIndex, local_pos: row.orderInVolume,
+  })))
+  const staged = await tx.$executeRaw`
+    UPDATE chapters AS c SET order_index = p.slot, order_in_volume = p.slot
+    FROM jsonb_to_recordset(${placements}::jsonb) AS p(id text, rev int, slot int)
+    WHERE c.novel_id = ${novelId} AND c.id = p.id AND c.revision = p.rev AND c.archived_at IS NULL
+      AND EXISTS (SELECT 1 FROM volumes v WHERE v.id = c.volume_id AND v.novel_id = c.novel_id AND v.archived_at IS NULL)`
+  if (staged !== changedRows.length) throw new DataAccessError(409, CHAPTER_REVISION_CONFLICT_CODE, CHAPTER_REVISION_CONFLICT_MESSAGE)
+  const applied = await tx.$executeRaw`
+    UPDATE chapters AS c SET volume_id = p.dest, order_index = p.global_pos, order_in_volume = p.local_pos,
+      revision = c.revision + 1, updated_at = ${new Date()}
+    FROM jsonb_to_recordset(${placements}::jsonb) AS p(id text, rev int, slot int, dest text, global_pos int, local_pos int)
+    WHERE c.novel_id = ${novelId} AND c.id = p.id AND c.revision = p.rev AND c.archived_at IS NULL
+      AND c.order_index = p.slot AND c.order_in_volume = p.slot
+      AND EXISTS (SELECT 1 FROM volumes v WHERE v.id = c.volume_id AND v.novel_id = c.novel_id AND v.archived_at IS NULL)
+      AND EXISTS (SELECT 1 FROM volumes v WHERE v.id = p.dest AND v.novel_id = c.novel_id AND v.archived_at IS NULL)`
+  if (applied !== changedRows.length) throw new DataAccessError(409, CHAPTER_REVISION_CONFLICT_CODE, CHAPTER_REVISION_CONFLICT_MESSAGE)
 }
 
 async function rewriteVolumeOrder(tx: StructureTx, volumes: PrismaVolume[]) {
   const temporaryFloor = volumes.reduce((minimum, volume) => Math.min(minimum, volume.orderIndex), 0)
-  for (let index = 0; index < volumes.length; index += 1) {
-    await updateActiveVolume(tx, { id: volumes[index].id, revision: volumes[index].revision }, { orderIndex: temporaryFloor - index - 1 })
+  const moved = volumes.map((volume, index) => ({ volume, orderIndex: index + 1 }))
+    .filter(({ volume, orderIndex }) => volume.orderIndex !== orderIndex)
+  for (const [index, { volume }] of moved.entries()) {
+    await updateActiveVolume(tx, { id: volume.id, revision: volume.revision }, { orderIndex: temporaryFloor - index - 1 })
   }
-  for (let index = 0; index < volumes.length; index += 1) {
-    const volume = volumes[index]
-    const orderIndex = index + 1
-    await updateActiveVolume(tx, { id: volume.id, revision: volume.revision }, {
-      orderIndex,
-      revision: volume.orderIndex === orderIndex ? undefined : { increment: 1 },
-    })
+  for (const { volume, orderIndex } of moved) {
+    await updateActiveVolume(tx, { id: volume.id, revision: volume.revision }, { orderIndex, revision: { increment: 1 } })
   }
 }
 
@@ -145,7 +151,7 @@ export async function normalizeNovelStructure(tx: StructureTx, novelId: string) 
   await ensureDefaultVolume(tx, novelId)
   const layout = await loadLayout(tx, novelId)
   await rewriteVolumeOrder(tx, layout.volumes)
-  await rewriteChapterLayout(tx, layout.volumes, layout.byVolume)
+  await rewriteChapterLayout(tx, novelId, layout.volumes, layout.byVolume)
 }
 
 export async function resolveChapterPlacement(
@@ -186,7 +192,7 @@ export async function placeCreatedChapter(
     if (index >= 0) bucket.splice(index, 1)
   }
   target.splice(Math.max(0, Math.min(zeroBasedPosition, target.length)), 0, chapter)
-  await rewriteChapterLayout(tx, layout.volumes, layout.byVolume)
+  await rewriteChapterLayout(tx, novelId, layout.volumes, layout.byVolume)
 }
 
 export async function listVolumesData(userId: string, novelId: string, transaction: Prisma.TransactionClient = prisma): Promise<VolumeListItem[]> {
@@ -262,7 +268,7 @@ export async function moveVolumeData(
     volumes.splice(clampPosition(input.position, volumes.length), 0, moved)
     await rewriteVolumeOrder(tx, volumes)
     const layout = await loadLayout(tx, novelId)
-    await rewriteChapterLayout(tx, volumes, layout.byVolume)
+    await rewriteChapterLayout(tx, novelId, volumes, layout.byVolume)
     return toVolume(await tx.volume.findFirstOrThrow({ where: { id: volumeId, novelId, ...activeVolumeWhere } }))
   }
   return transaction ? move(transaction) : prisma.$transaction(move)
@@ -291,7 +297,7 @@ export async function deleteVolumeData(userId: string, novelId: string, volumeId
       layout.byVolume.set(destination.id, index > 0 ? [...adjacent, ...source] : [...source, ...adjacent])
       layout.byVolume.delete(volumeId)
       const remaining = volumes.filter(volume => volume.id !== volumeId)
-      await rewriteChapterLayout(tx, remaining, layout.byVolume)
+      await rewriteChapterLayout(tx, novelId, remaining, layout.byVolume)
       // Historical import versions retain their FK; hiding the removed volume
       // preserves those records without exposing it in the active work tree.
       if (await tx.chapter.count({ where: { volumeId } })) {
@@ -338,7 +344,7 @@ export async function moveChapterData(
       if (index >= 0) bucket.splice(index, 1)
     }
     target.splice(clampPosition(input.position, target.length), 0, chapter)
-    await rewriteChapterLayout(tx, layout.volumes, layout.byVolume)
+    await rewriteChapterLayout(tx, novelId, layout.volumes, layout.byVolume)
     return toChapter(await tx.chapter.findFirstOrThrow({ where: { id: chapterId, ...activeChapterScope(novelId) } }))
   }
   return transaction ? move(transaction) : prisma.$transaction(move)

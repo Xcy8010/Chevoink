@@ -8,10 +8,8 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Download,
   Eye,
   FileText,
-  FolderDown,
   GitBranch,
   Library,
   LoaderCircle,
@@ -21,7 +19,6 @@ import {
   Wrench,
 } from 'lucide-react'
 
-import { buildApiUrl } from '@/app/api-base'
 import { cn } from '@/lib/utils'
 import { ProcessDuration } from './ProcessDuration'
 import { ResearchCard } from './ResearchCard'
@@ -812,27 +809,8 @@ export function ToolDisplayRenderer({
         </p>
       )
     case 'exportReady':
-      return (
-        <div className="border-t border-[var(--border-subtle)] py-2.5 pl-5">
-          <div className="flex items-center gap-2">
-            <FolderDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium text-[var(--text-primary)]">{display.fileName}</p>
-              <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-secondary)]">
-                含{projectAgentAuthorText(display.detail)} · 链接 15 分钟内有效
-              </p>
-            </div>
-          </div>
-          {!readOnly ? <a
-            href={buildApiUrl(display.downloadUrl)}
-            download={display.fileName}
-            className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--surface-contrast)] px-3 text-xs font-medium text-[var(--text-contrast)] transition hover:bg-[var(--surface-contrast-hover)]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            下载导出包
-          </a> : null}
-        </div>
-      )
+      // The actionable file belongs to the visible reply, outside the collapsed tool details.
+      return <p className="break-all text-sm text-[var(--text-secondary)]">{display.fileName}</p>
     case 'question': {
       const questions = display.questions ?? [display]
       return (

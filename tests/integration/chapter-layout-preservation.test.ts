@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { afterAll, describe, expect, it } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
-import { moveChapterData, normalizeNovelStructure, placeCreatedChapter } from '../../api/lib/data/volume.js'
+import { mergeChaptersData, moveChapterData, normalizeNovelStructure, placeCreatedChapter } from '../../api/lib/data/volume.js'
 import { verifyTestDatabase } from '../support/database-preflight.js'
 import { isTestDatabaseRequired } from '../support/database-availability.js'
 
@@ -35,6 +35,28 @@ async function withLayout(work: (tx: Prisma.TransactionClient, userId: string, n
 }
 
 describe.skipIf(!available)('chapter layout preserves rows outside actual structure changes', () => {
+  it('merges in a 420-chapter book without disturbing the first volume or repeating the effect', () => withLayout(async (tx, userId, novelId, volumes) => {
+    await tx.chapter.createMany({ data: Array.from({ length: 414 }, (_, i) => ({
+      novelId, authorId: userId, volumeId: volumes[1], title: 'Chapter ' + (i + 7), content: 'Unchanged ' + i,
+      orderIndex: i + 7, orderInVolume: i + 4, revision: 7,
+    })) })
+    const chapters = () => tx.chapter.findMany({ where: { novelId }, orderBy: { orderIndex: 'asc' } })
+    const firstVolume = () => tx.volume.findUniqueOrThrow({ where: { id: volumes[0] } })
+    const untouched = await firstVolume()
+    const before = await chapters()
+    const merge = () => mergeChaptersData(userId, novelId, before[3].id, {
+      sourceChapterId: before[4].id, expectedTargetRevision: 7, expectedSourceRevision: 7, separator: '\n',
+    }, tx)
+    expect(await merge()).toMatchObject({ content: 'Synthetic body\nSynthetic body', revision: 8 })
+    expect(await merge()).toBeNull()
+    const after = await chapters()
+    expect(await firstVolume()).toEqual(untouched)
+    expect(after.slice(0, 3)).toEqual(before.slice(0, 3))
+    expect(after.slice(4)).toMatchObject(before.slice(5).map(({ id, content, orderIndex, orderInVolume }) => ({
+      id, content, revision: 8, orderIndex: orderIndex - 1, orderInVolume: orderInVolume - 1,
+    })))
+  }))
+
   it('normalization and second-volume append preserve complete existing chapter rows', () => withLayout(async (tx, userId, novelId, volumes) => {
     const before = await tx.chapter.findMany({ where: { novelId }, orderBy: { orderIndex: 'asc' } })
     await normalizeNovelStructure(tx, novelId)

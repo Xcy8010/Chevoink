@@ -5,5 +5,5 @@
   "local": false,
   "windows": ["main"],
   "remote": { "urls": ["https://chevoink.chevolink.com"] },
-  "permissions": ["allow-desktop-get-info", "allow-desktop-report-state", "allow-desktop-settings-action", "allow-desktop-update-check", "allow-desktop-update-download", "allow-desktop-update-install", "allow-desktop-caption"]
+  "permissions": ["allow-desktop-get-info", "allow-desktop-save-export", "allow-desktop-open-export", "allow-desktop-report-state", "allow-desktop-settings-action", "allow-desktop-update-check", "allow-desktop-update-download", "allow-desktop-update-install", "allow-desktop-caption"]
 }

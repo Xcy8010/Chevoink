@@ -1,6 +1,5 @@
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
-import { openExternalUrl } from '@/lib/native-app'
 import type { NovelExportOptions } from '../../../../shared/contracts/novel-export.js'
 
 /** 一键导出选项：与后端 exportNovelSchema 对齐 */
@@ -49,8 +48,8 @@ export function triggerBlobDownload(blob: Blob, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-/** 请求服务端组装 zip 并直接触发下载；返回是否因额度用尽跳过了发布建议；错误体解析后端中文文案抛出 */
-export async function downloadNovelExportZip(novelId: string, options: NovelExportRequest): Promise<boolean> {
+/** 仅打包一次。下载、预览和另存共用同一份文件。 */
+export async function downloadNovelExportZip(novelId: string, options: NovelExportRequest) {
   const response = await fetch(buildApiUrl(`/api/novels/${novelId}/export`), {
     method: 'POST',
     credentials: 'include',
@@ -79,8 +78,7 @@ export async function downloadNovelExportZip(novelId: string, options: NovelExpo
   const blob = await response.blob()
   const fileName = parseDownloadFileName(response.headers.get('Content-Disposition')) ?? '作品一键导出.zip'
 
-  triggerBlobDownload(blob, fileName)
-  return response.headers.get('X-Advice-Credits-Exhausted') === '1'
+  return { blob, fileName, adviceCreditsExhausted: response.headers.get('X-Advice-Credits-Exhausted') === '1' }
 }
 
 /** APP 壳专用：服务端打包并暂存后返回一次性下载链接（链接 15 分钟内有效） */
@@ -116,13 +114,4 @@ export async function requestNovelExportLink(novelId: string, options: NovelExpo
   }
 
   return payload.data
-}
-
-/**
- * APP 壳内触发导出下载：壳内 WebView 会吞掉 blob/同源下载（下载了也找不到文件），
- * 统一外跳系统浏览器完成保存；普通浏览器直接新开标签页。
- */
-export function openExportDownloadInBrowser(downloadUrl: string): void {
-  const absoluteUrl = new URL(downloadUrl, window.location.href).toString()
-  openExternalUrl(absoluteUrl)
 }

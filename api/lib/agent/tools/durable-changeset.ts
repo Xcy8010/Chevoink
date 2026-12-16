@@ -53,7 +53,7 @@ export async function executeDurableChangeSet(ctx: ToolContext, tool: AgentTool,
     if (result.outcome === 'failed') return runtimeError('CHANGESET_TARGET_MISSING', result.output)
     ctx.signal.throwIfAborted()
     return runtimeJson({ toolResult: result }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !/^(CHANGESET_|EMPTY_CHANGESET|UNSUPPORTED_CHANGESET_|INVALID_TITLE_REPLACEMENT|AUTHOR_|TASK_SCOPE_REQUIRED|SCOPE_NEEDS_INPUT|IMPORT_SCOPE_CHANGED)/.test(error.code)) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '变更集未应用新改动' })
   })

@@ -74,7 +74,7 @@ export async function executeDurableStructure(ctx: ToolContext, tool: AgentTool,
     return runtimeJson({ toolResult: { ...result, observedStructure: { kind: 'structure', id: ctx.novelId, hash: afterHash } },
       contentBefore, contentAfter, memoryJobIds,
       progress: { kind: 'structure_revision', targetId: ctx.novelId, beforeHash: result.semanticTransition?.beforeHash, afterHash: result.semanticTransition?.afterHash } }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !['AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'STRUCTURE_TARGET_NOT_FOUND', 'STRUCTURE_REVISION_CONFLICT', 'VOLUME_REVISION_CONFLICT', 'CHAPTER_REVISION_CONFLICT',
       'AUTHOR_SCOPE_PROTECTED', 'AUTHOR_CHAPTER_SCOPE', 'LAST_VOLUME_REQUIRED', 'VOLUME_NOT_EMPTY', 'VOLUME_NOT_FOUND', 'NOVEL_NOT_FOUND', 'INVALID_SPLIT_OFFSET', 'INVALID_MERGE_TARGET'].includes(error.code)) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '结构操作未执行' })
@@ -82,5 +82,5 @@ export async function executeDurableStructure(ctx: ToolContext, tool: AgentTool,
   const failure = failedToolResultSchema.safeParse(receipt.result)
   const result = z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-  return failure.success ? { ...failure.data.toolResult, outcome: 'failed' } : result.toolResult as ToolResult
+  return failure.success ? readFailedToolResult(receipt.result) : result.toolResult as ToolResult
 }

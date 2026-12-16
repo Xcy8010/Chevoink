@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 export type DesktopInfo = {
   version: string
+  exportFiles?: number
   settingsActions?: number
   updateDialogs?: number
 }

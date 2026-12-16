@@ -201,7 +201,7 @@ export async function executeDurableExport(ctx: ToolContext, tool: AgentTool, ra
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId, operationId: prepared.operation.id, runId: admitted.operation.originRunId,
         eventKey: `export:${frozen.exportId}`, type: 'export.published', payload: runtimeJson(publication).value } })
       const missing = frozen.advice.kind !== 'omitted' && outcome.kind !== 'ready'
-      const toolResult: ToolResult = { output: `已打包：${result.fileName}（含${result.summary}）。下载链接15分钟内有效，已生成下载卡片。${missing ? '发布建议未生成，其它原文完整保留；不要重复导出来重试建议。' : ''}`,
+      const toolResult: ToolResult = { output: `已打包：${result.fileName}（含${result.summary}）。点击回复下方的文件名即可打开。${missing ? '发布建议未生成，其他已选内容已打包。' : ''}`,
         summary: `一键导出 · ${result.summary}${missing ? ' · 建议未生成' : ''}`, ...(missing ? { outcome: 'failed' as const, failureCode: 'EXPORT_ADVICE_UNAVAILABLE' } : {}),
         display: { kind: 'exportReady', downloadUrl: `/api/agent/exports/${frozen.exportId}`, fileName: result.fileName, detail: result.summary } }
       return runtimeJson({ toolResult, publication }).value

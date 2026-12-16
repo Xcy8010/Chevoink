@@ -1017,6 +1017,18 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(String(resumedWorkspace?.content)).toContain(longEntry)
   })
 
+  it.each(['接着处理第二卷', '改成只检查，不合并'])('preserves a paused request without overriding new input %s', async prompt => {
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([{ id: 'original', requestId: 'source' },
+      { id: 'retry', requestId: 'source', progressPaused: true }])
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValueOnce([{
+      id: 'source', runId: 'original', createdAt: new Date(), role: 'user', parts: [{ type: 'text', text: '第一卷不动，从第二卷开始合并短章。' }],
+    }] as never)
+    const { messages } = await assembleContext({ ...buildInput(), prompt })
+    expect(messages.some(m => String(m.content).includes('第一卷不动'))).toBe(true)
+    expect(messages.some(m => m.role === 'system' && String(m.content).includes('不得重复已完成或结果未明的操作'))).toBe(true)
+    expect(messages.at(-1)?.content).toContain(prompt)
+  })
+
   it.each([[false, false], [false, true], [true, false], [true, true]])(
     'attributes the prior tool-only opening without quoting an earlier task (long: %s, final speech: %s)', async (long, hasFinal) => {
     const at = new Date('2026-11-27T03:25:42Z')

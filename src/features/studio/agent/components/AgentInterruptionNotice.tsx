@@ -36,7 +36,9 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   const retryFrom = code?.toLowerCase() === 'model_receipt_pending' ? 0 : failedAt
   const canRetry = Boolean(retry)
   const correctingModel = isCustomModelInterruption(code)
-  const availableAt = correctingModel ? 0 : retryAvailableAt(retryFrom, readRetry(key))
+  const progressPause = ['save_conflict', 'server_timeout'].includes(code?.toLowerCase() ?? '')
+    || ((!code || code === 'run_paused') && /^(保存进度时发生冲突|服务器处理任务超时)/u.test(message))
+  const availableAt = correctingModel || progressPause ? 0 : retryAvailableAt(retryFrom, readRetry(key))
   const remaining = Math.max(0, Math.ceil((availableAt - clock.now) / 1000))
   useEffect(() => {
     if (!canRetry || availableAt <= Date.now()) { setClock({ now: Date.now() }); return }
@@ -55,7 +57,7 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
   const onRetry = async () => {
     const current = readRetry(key), now = Date.now()
     if (!retry || pending) return
-    if (!correctingModel) {
+    if (!correctingModel && !progressPause) {
       if (now < retryAvailableAt(retryFrom, current)) return
       const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
       recent.set(key, next)
@@ -80,6 +82,12 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     ].filter(Boolean).join('\n'))
   }
 
+  // Existing paused runs still need the real resume action. The task timeline
+  // already shows their status. A fresh prompt remains an independent action.
+  if (progressPause) return canRetry ? <button type="button" disabled={pending} onClick={() => void onRetry()}
+    className="self-start rounded-lg px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
+    {pending ? '正在重试' : '重试'}
+  </button> : null
   return <><div role="status"
     className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
     <span className="agent-interruption-copy flex min-w-0 flex-1 items-center gap-2.5">

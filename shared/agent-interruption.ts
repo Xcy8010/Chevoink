@@ -44,7 +44,7 @@ export function pauseExplanation(reason?: string) {
     case 'custom_model_not_found': return '原自定义模型已停用或删除。请重新启用或选择其他自定义模型后继续。'
     case 'custom_model_selection_required': return '请使用自定义模型继续原任务。如需改用内置模型，请发送新要求。'
     case 'model_prepared_route_changed': return '已有待发送的请求。请恢复原自定义模型配置后继续，或发送新要求。'
-    case 'save_conflict': return '保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。'
+    case 'save_conflict': return TASK_EXECUTION_PAUSED_MESSAGE
     case 'child_incomplete': return '子任务尚未完成，请查看子任务的执行情况。'
     case 'operation_pending': return '有操作尚未确认，请检查任务详情后重试。'
     case 'needs_input': return TASK_EXECUTION_PAUSED_MESSAGE

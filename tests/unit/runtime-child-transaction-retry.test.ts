@@ -158,3 +158,34 @@ describe('recording a progress proof after a persistent serialization conflict',
     expect(mocks.transaction).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('leased progress retry boundary', () => {
+  const options = { contentionBackoff: true, progressRecovery: true }
+  it('breaks a repeated collision and reacquires a fresh snapshot', async () => {
+    mocks.transaction.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
+      .mockImplementationOnce(callback => callback({ fresh: true }))
+    await expect(runtimeTransaction(async tx => tx, options)).resolves.toEqual({ fresh: true })
+    expect(mocks.delay).toHaveBeenCalledTimes(3)
+    expect(mocks.delay.mock.calls[2][0]).toBeGreaterThanOrEqual(500)
+  })
+  it('never exceeds five retries and does not retry a lost commit acknowledgement', async () => {
+    mocks.transaction.mockRejectedValue(conflict)
+    await expect(runtimeTransaction(async () => undefined, options)).rejects.toBe(conflict)
+    expect(mocks.transaction).toHaveBeenCalledTimes(6)
+    const lost = new Prisma.PrismaClientKnownRequestError('unknown', { code: 'P2028', clientVersion: 'test' })
+    mocks.transaction.mockImplementation(async callback => { await callback({}); throw lost })
+    await expect(runtimeTransaction(async () => undefined, options)).rejects.toBe(lost)
+    expect(mocks.transaction).toHaveBeenCalledTimes(7)
+  })
+  it('stops before another transaction after cancellation or budget expiry', async () => {
+    vi.useFakeTimers()
+    mocks.transaction.mockRejectedValue(conflict)
+    const controller = new AbortController()
+    mocks.delay.mockImplementationOnce(() => controller.abort())
+    await expect(runtimeTransaction(async () => undefined, { ...options, signal: controller.signal })).rejects.toBe(conflict)
+    expect(mocks.transaction).toHaveBeenCalledTimes(1)
+    mocks.delay.mockImplementationOnce(() => vi.advanceTimersByTime(45_000))
+    await expect(runtimeTransaction(async () => undefined, options)).rejects.toBe(conflict)
+    expect(mocks.transaction).toHaveBeenCalledTimes(2)
+  })
+})

@@ -408,6 +408,41 @@ it.each([true, false])('shows the original thinking animation until resumed outp
   client.clear()
 })
 
+it.each(['', '接着合并第二卷', '只检查，不要再合并'])('recovers a saved progress conflict via retry or a fresh prompt [%s]', async prompt => {
+  const sessionId = 'paused-merge-session', runId = 'paused-merge'
+  const submitted = vi.fn()
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  seedPanelModels(client, sessionId)
+  const config = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced', model: null } }
+  client.setQueryData(['agent', 'window-configuration', sessionId], config)
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const run = url.endsWith('/continue') || url.endsWith('/api/agent/runs')
+    if (run) submitted(url, JSON.parse(String(init?.body ?? '{}')))
+    return new Response(JSON.stringify({ success: true, data: run ? { runId: 'next', sessionId, status: 'queued' }
+      : url.endsWith('/configuration') ? config : null }))
+  })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().noteResumeableRun(runId, { code: 'save_conflict', message: '保存进度时发生冲突', at: new Date().toISOString() })
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
+  expect(screen.queryByText(/保存进度时发生冲突/)).toBeNull()
+  if (prompt) {
+    const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
+    editor.textContent = prompt
+    fireEvent.input(editor)
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  } else fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
+  expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(prompt ? '/api/agent/runs' : '/api/agent/runs/' + runId + '/continue'),
+    prompt ? expect.objectContaining({ prompt, sessionId }) : expect.anything())
+  client.clear()
+})
+
 it('refreshes a stale Continue button without replaying a request or displaying a server error', async () => {
   const sessionId = 'stale-continue-session', runId = 'old-paused-run'
   const ts = new Date().toISOString()

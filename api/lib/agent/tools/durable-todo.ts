@@ -118,7 +118,8 @@ export async function executeDurableTodo(ctx: ToolContext, raw: unknown): Promis
     return runtimeJson({ todoItems: items, toolResult: { summary: `待办 ${progress} 已完成`,
       output: `待办清单已更新（${progress} 已完成）：\n${renderTodoItems(items)}\n${items.some(item => item.status === 'pending' || item.status === 'in_progress') ? '继续执行未完成工作；受阻应如实说明，不得假勾选。' : '请核对实际交付，不以勾选清单替代成果验证。'}`,
       display: { kind: 'todoList', items } } }).value
-  })
+  }, ctx.signal)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
+  if (failedToolResultSchema.safeParse(receipt.result).success) return readFailedToolResult(receipt.result)
   return resultSchema.parse(receipt.result).toolResult as ToolResult
 }

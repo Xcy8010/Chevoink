@@ -4,6 +4,7 @@ export type ToastTone = 'success' | 'error' | 'info'
 
 export type ToastContextValue = {
   toast: (message: string, tone?: ToastTone) => void
+  pinSuccess: (message: string, action: import('react').ReactNode) => void
   success: (message: string) => void
   error: (message: string) => void
   info: (message: string) => void
