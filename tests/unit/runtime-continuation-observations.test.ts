@@ -10,7 +10,7 @@ import type { executionSnapshotSchema } from '../../api/lib/agent/runtime-state.
 type Snapshot = z.infer<typeof executionSnapshotSchema>
 type Frame = { revision: number; snapshotHash: string; previousHash: string | null; state: Snapshot }
 type Event = { taskRootId: string; runId: string; eventKey: string; type: string; payload: Record<string, unknown> }
-const mocks = vi.hoisted(() => ({ frames: new Map<number, Frame>(), current: 0, events: [] as Event[], progress: '0',
+const mocks = vi.hoisted(() => ({ frames: new Map<number, Frame>(), current: 0, events: [] as Event[], progress: '0', tier: 'speed',
   denied: null as Error | null, budget: vi.fn(), children: [] as unknown[] }))
 vi.mock('../../api/lib/agent/runtime-lease.js', () => ({ withManuscriptRunLease: vi.fn(async (_token, work) => work({
   agentExecutionOutbox: { findFirst: async ({ where }: { where: { type: string; runId?: string } }) =>
@@ -21,7 +21,7 @@ vi.mock('../../api/lib/agent/runtime-lease.js', () => ({ withManuscriptRunLease:
 vi.mock('../../api/lib/agent/runtime-budget.js', () => ({ assertProviderBudget: mocks.budget }))
 vi.mock('../../api/lib/agent/runtime-evidence.js', () => ({ collectDurableToolEvidence: vi.fn(async () => ({ progressSequence: mocks.progress, effects: [] })) }))
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({
-  readExecutionStateInTransaction: vi.fn(async () => ({ frame: mocks.frames.get(mocks.current) })),
+  readExecutionStateInTransaction: vi.fn(async () => ({ frame: mocks.frames.get(mocks.current), configuration: { model: { tier: mocks.tier } } })),
   readExecutionFrame: vi.fn(async (_tx, _root, revision: number) => mocks.frames.get(revision)),
   saveExecutionStateInTransaction: vi.fn(async (_tx, _token, input: { expectedRevision: number; expectedHash: string; snapshot: Snapshot }) => {
     const frame = mocks.frames.get(mocks.current)!
@@ -54,6 +54,7 @@ function cutoff(index: number, repeated: boolean, chars = 1700) {
   source.snapshotHash = runtimeJson(source.state).hash
 }
 beforeEach(() => {
+  mocks.tier = 'speed'
   mocks.frames.clear(); mocks.events = []; mocks.current = 0; mocks.progress = '0'; mocks.children = []; mocks.denied = null
   mocks.budget.mockReset(); mocks.budget.mockImplementation(async () => { if (mocks.denied) throw mocks.denied })
 })
@@ -103,6 +104,12 @@ describe('native repeated observations preserve progress truth without a task-st
     }
     expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 3, chapterChars: 700 })
     expect(mocks.events.at(-1)?.payload.progressSequence).toBe('0')
+  })
+  it.each(['speed', 'custom'])('checks the %s budget after a completed tool batch', async tier => {
+    mocks.tier = tier
+    observedBatch(1)
+    await advanceDurableToolStagnation(lease)
+    expect(mocks.budget).toHaveBeenCalledWith(expect.anything(), lease.taskRootId, tier === 'custom')
   })
   it('records ten actual unchanged batches and replays each once without attention or counter reset', async () => {
     for (let index = 1; index <= 10; index++) {

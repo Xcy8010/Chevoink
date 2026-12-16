@@ -482,7 +482,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   if (prepared && 'refreshed' in prepared) return { kind: 'context' as const, frame: prepared.refreshed! }
   if (prepared && 'exhaustedRoutes' in prepared) return rejectedModelPause(prepared.exhaustedRoutes!, prepared.httpStatus!)
   if (prepared && 'interruptedProvider' in prepared) return { kind: 'needs_attention' as const,
-    pauseReason: 'model_receipt_pending' as const, frame: prepared.interruptedProvider!,
+    observeProvider: true as const, pauseReason: 'model_receipt_pending' as const, frame: prepared.interruptedProvider!,
     reason: pauseExplanation('model_receipt_pending')! }
   if (prepared && 'rejectedProvider' in prepared) return rejectedModelPause(prepared.rejectedProvider!, prepared.httpStatus!)
   if (prepared?.terminalProvider) return { kind: 'needs_attention' as const, authorInputRequired: true, frame: prepared.terminalProvider, reason: '原模型请求已取得失败回执，保留原任务和用量以供核对。' }
@@ -723,7 +723,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         return operation?.status === 'unknown' && hasIndependentObservation(root) ? { frame } : null
       })
       if (interrupted?.recovery) return applyModelRecovery(lease, signal, interrupted.recovery)
-      if (interrupted?.frame) return { kind: 'needs_attention' as const, pauseReason: 'model_receipt_pending' as const,
+      if (interrupted?.frame) return { kind: 'needs_attention' as const, observeProvider: true as const, pauseReason: 'model_receipt_pending' as const,
         frame: interrupted.frame, reason: pauseExplanation('model_receipt_pending')! }
       throw error
     }
@@ -751,7 +751,9 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
         if (error instanceof PlacedLocalModelUnavailable) return { kind: 'waiting_dependency' as const }
         throw error
       })
-      if (step.kind === 'needs_attention' && 'pauseReason' in step && step.pauseReason === 'model_receipt_pending'
+      // A pre-dispatch budget hold may use the same notice. It has no live
+      // provider to observe and must never be retried as a late delivery.
+      if (step.kind === 'needs_attention' && 'observeProvider' in step && step.observeProvider
         && !lease.parent && !lease.device && step.frame.state.pendingOperationId) {
         const id = step.frame.state.pendingOperationId
         const ready = await observeInterruptedTurn(ownedSignal, () => withRunLease(lease, async tx => {
