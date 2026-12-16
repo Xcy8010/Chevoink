@@ -10,6 +10,7 @@ BASELINE="${3:?expected active SHA}"
 ARCHIVE="${4:?archive path}"
 MANIFEST="${5:?baseline manifest}"
 PUBLICATION="${6:-full}"
+[[ "${7:-ordinary}" == ordinary || "${7:-ordinary}" == protect-agents ]]
 [[ "$PUBLICATION" == full || "$PUBLICATION" == api-only ]]
 [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$BASELINE" =~ ^[a-f0-9]{40}$ && "$ARCHIVE_HASH" =~ ^[a-f0-9]{64}$ ]]
 [[ "$ARCHIVE" == "/tmp/chevoink-$REVISION.tar.gz" && "$MANIFEST" == "/tmp/chevoink-$REVISION-baseline.json" ]]
@@ -59,7 +60,7 @@ snapshot_process() {
 verify_baseline
 PROCESS_BEFORE=$(snapshot_process)
 # The helper accepts byte-identical schemas or an exact reviewed migration plan.
-# There is no generic schema override; routine releases never connect to the DB.
+# There is no generic schema override; the optional protected cutover also checks active leases.
 MIGRATION_PLAN=$(node scripts/verify-release-migration.mjs plan "$STAGE" "$CURRENT")
 if [[ "$MIGRATION_PLAN" == "20261112090000_email_account_auth" && "$PUBLICATION" != api-only ]]; then
   echo '[chevoink] email account migration requires API-only deployment' >&2
@@ -120,7 +121,11 @@ fi
 
 # Normal authorized restart with native recovery; no task/accounting edits.
 phase stopping
-pm2 stop 0
+if [[ "${7:-ordinary}" == protect-agents ]]; then
+  node scripts/stop-protected-api.mjs "$PROCESS_BEFORE" "$REVISION"
+else
+  pm2 stop 0
+fi
 node --input-type=module - "$PROCESS_BEFORE" <<'JS'
 import {existsSync} from 'node:fs';
 if(existsSync('/proc/'+JSON.parse(process.argv[2]).pid)) throw Error('old API process still exists');

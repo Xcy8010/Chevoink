@@ -9,26 +9,23 @@ import { AgentInterruptionNotice } from '../../src/features/studio/agent/compone
 
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear() })
 
-it('counts failed retries within the task across a remount, caps at five minutes, and isolates another task', async () => {
-  vi.useFakeTimers()
-  const at = '2026-12-01T10:00:00Z'
-  vi.setSystemTime(new Date(at))
-  const retry = vi.fn(async () => {})
-  const row = (identity: string) => <AgentInterruptionNotice code="ai_provider_quota_exceeded" message="额度不足" at={at} identity={identity} retry={retry} />
-  let view = render(row('task-a'))
-  expect(screen.getByText('所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。')).toBeTruthy()
-  for (let attempt = 0; attempt < 22; attempt++) {
-    const seconds = Math.min(300, (attempt + 1) * 15)
-    const button = screen.getByRole('button', { name: `重试（${seconds}秒）` })
-    expect(button).toHaveProperty('disabled', true)
-    fireEvent.click(button)
-    expect(retry).toHaveBeenCalledTimes(attempt)
-    await act(() => vi.advanceTimersByTimeAsync(seconds * 1000))
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
-    if (attempt === 0) { view.unmount(); view = render(row('task-a')) }
-  }
-  view.rerender(row('task-b'))
-  expect(screen.getByRole('button', { name: '重试' })).toHaveProperty('disabled', false)
+it.each(['model_receipt_pending', 'ai_provider_quota_exceeded', 'server_timeout'])('deduplicates only in flight for %s, ignoring old cooldowns', async code => {
+  localStorage.setItem('chevoink:agent:retry:task-a', JSON.stringify({ attempts: 20, lastClick: Date.now() }))
+  let finish!: () => void
+  const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const row = <AgentInterruptionNotice code={code} message="等待恢复" at={new Date().toISOString()} identity="task-a" retry={retry} />
+  const view = render(row)
+  const button = screen.getByRole('button', { name: '重试' })
+  act(() => { fireEvent.click(button); fireEvent.click(button) })
+  expect(retry).toHaveBeenCalledOnce()
+  expect(button).toHaveProperty('disabled', true)
+  await act(async () => finish())
+  expect(button).toHaveProperty('disabled', false)
+  view.unmount()
+  render(row)
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(retry).toHaveBeenCalledTimes(2)
+  await act(async () => finish())
 })
 
 it.each([
@@ -48,7 +45,7 @@ it.each([
   if (retryOffered) {
     expect(pauseExplanation(code)).toBe(message)
     expect(button.nextElementSibling).toBe(retry)
-    expect(retry).toHaveProperty('disabled', true)
+    expect(retry).toHaveProperty('disabled', false)
   } else {
     expect(retry).toBeNull()
   }

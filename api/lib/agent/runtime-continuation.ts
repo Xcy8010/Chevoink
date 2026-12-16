@@ -176,7 +176,7 @@ const stagnationSchema = z.object({ version: z.literal(1), sourceRevision: z.num
 export async function advanceDurableToolStagnation(token: RunLeaseToken, signal?: AbortSignal) {
   const lease = { ...token }
   return withManuscriptRunLease(lease, async tx => {
-    const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const { frame, configuration } = await readExecutionStateInTransaction(tx, lease.taskRootId)
     if (frame.state.phase !== 'idle' || frame.state.messages.at(-1)?.role !== 'tool') return null
     let assistantIndex = frame.state.messages.length - 1
     while (assistantIndex >= 0 && frame.state.messages[assistantIndex].role === 'tool') assistantIndex--
@@ -184,7 +184,7 @@ export async function advanceDurableToolStagnation(token: RunLeaseToken, signal?
     if (assistant?.role !== 'assistant' || !assistant.toolCalls?.length) return null
     const observed = frame.state.messages.slice(assistantIndex + 1)
     if (!assistant.toolCalls.every(call => observed.some(message => message.role === 'tool' && message.toolCallId === call.id))) return null
-    await assertProviderBudget(tx, lease.taskRootId)
+    await assertProviderBudget(tx, lease.taskRootId, configuration.model.tier === 'custom')
     const previous = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId, type: 'execution.stagnation' }, orderBy: { sequence: 'desc' } })
     if (!previous && frame.state.stagnation) return runtimeError('RUNTIME_RECEIPT_INVALID', '执行帧的停滞证明缺少原判定事件。')
     let prior: z.infer<typeof stagnationSchema> | null = null

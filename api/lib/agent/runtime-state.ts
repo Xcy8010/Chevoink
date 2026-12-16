@@ -1,3 +1,4 @@
+import { resumeGuidance } from './runtime-interrupted-turn.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentExecutionFrame } from '@prisma/client'
 import { z } from 'zod'
@@ -233,14 +234,15 @@ export async function saveExecutionStateInTransaction(tx: RuntimeTx, token: RunL
 }
 
 /** Explicit resume admission holds the source run and task locks and has
- * created the replacement run. The confirmed rejection has no model delivery. */
-export function appendModelRetryFrameInTransaction(tx: RuntimeTx, resumed: { taskRootId: string; runId: string }, frame: Awaited<ReturnType<typeof readExecutionFrame>>) {
+ * created the replacement run. Only explicit continuation adds recovery context. */
+export function appendModelRetryFrameInTransaction(tx: RuntimeTx, resumed: { taskRootId: string; runId: string }, frame: Awaited<ReturnType<typeof readExecutionFrame>>, interruptedAttempt?: string) {
   return executionStateWrite(resumed, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-    snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null } }, true)(tx)
+    snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null,
+      ...(interruptedAttempt ? { messages: [...frame.state.messages, { role: 'system', content: resumeGuidance }] } : {}) } }, true, interruptedAttempt)(tx)
 }
 
 function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
-  input: { expectedRevision: number; expectedHash: string; snapshot: unknown }, explicitModelRetry = false) {
+  input: { expectedRevision: number; expectedHash: string; snapshot: unknown }, explicitModelRetry = false, interruptedAttempt?: string) {
   const lease = { ...token }, snapshot = parseSnapshot(input.snapshot)
   const revision = input.expectedRevision, expectedHash = input.expectedHash
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= 2147483647 || !/^[a-f0-9]{64}$/.test(expectedHash)) runtimeError('RUNTIME_STATE_INVALID', '执行版本或摘要无效。')
@@ -281,7 +283,14 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
           && runtimeJsonHash({ ...before, phase: 'idle', pendingOperationId: null, messages: [...before.messages, last] }) === snapshot.hash
           && await recordedMissingReview(tx, operation, expectedHash, last.toolCallId)
       }
-      if (!deferredReview && !['succeeded', 'failed', 'cancelled'].includes(operation.status)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')
+      let continued = false
+      if (explicitModelRetry && interruptedAttempt && operation.taskRootId === lease.taskRootId && operation.action === 'workspaceAgent'
+        && operation.kind === 'provider' && !operation.parentOperationId && ['dispatched', 'unknown'].includes(operation.status)) {
+        const marker = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'model-continue:' + interruptedAttempt } })
+        continued = marker?.type === 'model.author_continued' && marker.runId === lease.runId
+          && marker.taskRootId === lease.taskRootId && marker.operationId === operation.id
+      }
+      if (!continued && !deferredReview && !['succeeded', 'failed', 'cancelled'].includes(operation.status)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')
       if (!operation.inputSnapshot || runtimeJsonHash(operation.inputSnapshot) !== operation.inputHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原操作输入回执损坏。')
       if (operation.kind === 'provider' && operation.status === 'cancelled' && after.phase === 'idle'
         && runtimeJsonHash({ ...before, phase: 'idle', pendingOperationId: null }) === snapshot.hash) {
@@ -291,10 +300,10 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
             return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原请求未派发的回执无法核对，暂不能重试。')
           }
         } else await assertUnsentPersonalizationRequest(tx, lease.taskRootId, operation.id)
-      } else if (operation.kind === 'provider') {
+      } else if (operation.kind === 'provider' && !continued) {
         const attempt = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: operation.status, dispatchedAt: { not: null } }, orderBy: { createdAt: 'desc' } })
         if (!attempt?.result || !attempt.resultHash || runtimeJsonHash(attempt.result) !== attempt.resultHash) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原模型结果回执，不能跳过。')
-      } else if (!deferredReview && (!operation.effectReceipt || runtimeJsonHash(operation.effectReceipt.result) !== operation.effectReceipt.resultHash)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原工具效果回执，不能跳过。')
+      } else if (!continued && !deferredReview && (!operation.effectReceipt || runtimeJsonHash(operation.effectReceipt.result) !== operation.effectReceipt.resultHash)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原工具效果回执，不能跳过。')
     }
     await insertFrame(tx, lease, revision + 1, expectedHash, snapshot)
     const updated = await tx.agentExecutionState.updateMany({ where: { taskRootId: lease.taskRootId, revision }, data: { revision: revision + 1 } })

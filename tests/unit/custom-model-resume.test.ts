@@ -1,21 +1,21 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { resumeDurableTaskInTransaction } from '../../api/lib/agent/runtime-resume.js'
 import { freezeExecutionModel } from '../../api/lib/agent/runtime-admission-model.js'
-import type { RuntimeTx } from '../../api/lib/agent/runtime-common.js'
+import { runtimeJsonHash, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import { continueAgentLoopRunSchema } from '../../shared/contracts/schemas.js'
 
 const f = vi.hoisted(() => ({
-  root: { id: 'task', novelId: 'novel', sessionId: 'session', userId: 'owner', authorizationMode: 'legacy', status: 'paused', inputHash: 'hash' },
+  root: { id: 'task', novelId: 'novel', sessionId: 'session', userId: 'owner', executionLocation: 'cloud', authorizationMode: 'legacy', status: 'paused', inputHash: 'hash' },
   run: { id: 'old', userId: 'owner', status: 'paused', sessionId: 'session', novelId: 'novel', startRequest: null },
-  read: vi.fn(), runtime: vi.fn(), carry: vi.fn(), reject: vi.fn(), unsent: vi.fn(), advance: vi.fn(),
+  read: vi.fn(), frame: vi.fn(), policy: vi.fn(), runtime: vi.fn(), carry: vi.fn(), reject: vi.fn(), unsent: vi.fn(), advance: vi.fn(),
 }))
 vi.mock('../../api/lib/agent/runtime-common.js', async original => ({
   ...await original<typeof import('../../api/lib/agent/runtime-common.js')>(),
   databaseNow: () => new Date(), lockRunRoot: () => f,
 }))
 vi.mock('../../api/lib/agent/manuscript-scope.js', () => ({ assertAgentManuscriptCurrent: vi.fn() }))
-vi.mock('../../api/lib/agent/runtime-state.js', () => ({ readExecutionStateInTransaction: f.read, appendModelRetryFrameInTransaction: f.advance }))
-vi.mock('../../api/lib/agent/runtime-budget.js', () => ({ readTaskBudgetInTransaction: () => ({ policy: {}, budget: { checkpointCount: 0 } }), taskTurnLimit: () => 20 }))
+vi.mock('../../api/lib/agent/runtime-state.js', () => ({ readExecutionFrame: f.frame, readExecutionStateInTransaction: f.read, appendModelRetryFrameInTransaction: f.advance }))
+vi.mock('../../api/lib/agent/runtime-budget.js', () => ({ readTaskBudgetInTransaction: () => ({ policy: f.policy(), budget: { checkpointCount: 0 } }), taskTurnLimit: () => 20 }))
 vi.mock('../../api/lib/agent/runtime-model-failover.js', async original => ({
   ...await original<typeof import('../../api/lib/agent/runtime-model-failover.js')>(),
   readRejectedRoute: f.reject, readRetryableUnsentModel: f.unsent, confirmRejectedModelRoute: vi.fn(),
@@ -57,6 +57,7 @@ function setup(changes: Partial<typeof route> = {}, status?: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  f.policy.mockReturnValue({})
   f.reject.mockReset()
   f.unsent.mockReset()
   f.advance.mockImplementation((_tx, _scope, frame) => frame)
@@ -178,4 +179,36 @@ it.each(['standard', 'lite'])('does not implicitly reprice a custom task as %s',
   const { resume, create } = setup()
   await expect(resume({ modelTier })).rejects.toMatchObject({ code: 'CUSTOM_MODEL_SELECTION_REQUIRED' })
   expect(create).not.toHaveBeenCalled()
+})
+
+it.each(['dispatched', 'unknown'])('continues an interrupted %s cloud turn from its bound pause', async status => {
+  const { resume, tx, create } = setup({ customModelRevision: 2 }, status)
+  f.policy.mockReturnValue({ version: 3 })
+  const sourceHash = 'e'.repeat(64)
+  const source = { ...pause, payload: { runIds: ['old'], reason: 'needs_input', sourceRevision: 33, sourceHash } }
+  const inputSnapshot = { input: { billing: price } }
+  const requestSnapshot = { request: { prompt: '合并短章' } }
+  const result = status === 'unknown' ? { outcome: 'unknown', result: { reason: 'transport' } } : null
+  const op = { id: 'op', taskRootId: 'task', originRunId: 'old', operationKey: 'exec:11', kind: 'provider',
+    action: 'workspaceAgent', parentOperationId: null, status, inputSnapshot, inputHash: runtimeJsonHash(inputSnapshot) }
+  Object.assign(tx.agentOperation, { findUniqueOrThrow: () => op })
+  Object.assign(tx.agentExecutionOutbox, {
+    findFirst: ({ where }: { where: { type: string } }) => where.type === 'run.paused' ? source : null,
+    findUnique: ({ where }: { where: { id?: string } }) => where.id === pause.id ? source : null,
+  })
+  Object.assign(tx.agentRun, { findUnique: () => ({ ...f.run, taskRootId: 'task', modelTier: 'custom', customModelId: 'one', startRequest: { prompt: '合并短章' } }) })
+  Object.assign(tx, { agentGoalExecution: { findFirst: () => null }, agentProviderAttempt: { findMany: () => [{
+    id: 'sent', runId: 'old', status, dispatchedAt: new Date(), completedAt: null, requestSnapshot, requestHash: runtimeJsonHash(requestSnapshot),
+    result, resultHash: result ? runtimeJsonHash(result) : null,
+  }] } })
+  const state = await f.read()
+  state.frame.snapshotHash = sourceHash
+  f.frame.mockResolvedValue({ snapshotHash: sourceHash })
+  const resumed = await resume()
+  expect(create).toHaveBeenCalledOnce()
+  expect(resumed.run).toMatchObject({ taskRootId: 'task', currentTurn: 5, customModelId: 'one' })
+  expect(f.advance).toHaveBeenCalledWith(tx, { taskRootId: 'task', runId: resumed.run.id }, state.frame, 'sent')
+  expect(tx.agentExecutionOutbox.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    type: 'model.author_continued', operationId: 'op', payload: expect.objectContaining({ pauseId: 'pause', attemptId: 'sent' }),
+  }) })
 })

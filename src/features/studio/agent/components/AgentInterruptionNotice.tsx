@@ -1,39 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { projectAgentToolSummary } from '../../../../../shared/agent-author-view'
 import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import './agent-interruption-notice.css'
 
-type RetryRecord = { attempts: number; lastClick: number }
-const empty: RetryRecord = { attempts: 0, lastClick: 0 }
-const recent = new Map<string, RetryRecord>()
-
-function readRetry(key: string): RetryRecord {
-  const cached = recent.get(key) ?? empty
-  try {
-    const value = JSON.parse(localStorage.getItem(key) ?? 'null') as RetryRecord | null
-    if (value && Number.isInteger(value.attempts) && value.attempts >= 0 && Number.isFinite(value.lastClick) && value.lastClick >= cached.lastClick) return value
-  } catch { /* An in-memory record also works in private browsing. */ }
-  return cached
-}
-
-function retryAvailableAt(failedAt: number, record: RetryRecord) {
-  return Math.max(failedAt, record.lastClick) + Math.min(20, record.attempts + 1) * 15_000
-}
-
-export function AgentInterruptionNotice({ code, message, at, identity, runId, retry }: {
+export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
   code: string | null; message: string; at: string | null; identity: string; runId?: string | null
   retry?: () => Promise<void>
 }) {
-  const key = 'chevoink:agent:retry:' + identity
-  const [clock, setClock] = useState(() => ({ now: Date.now() }))
+  const failedAt = Date.parse(at ?? '') || 0
+  const submitting = useRef(false)
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const shownMessage = interruptionMessage(code, message)
-  const failedAt = Date.parse(at ?? '') || 0
-  // A pending receipt can be checked immediately. Throttle subsequent clicks as usual.
-  const retryFrom = code?.toLowerCase() === 'model_receipt_pending' ? 0 : failedAt
   const canRetry = Boolean(retry)
   const correctingModel = isCustomModelInterruption(code)
   const reason = code?.toLowerCase() ?? ''
@@ -41,34 +21,14 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     && shownMessage === pauseExplanation('needs_input')
   const progressPause = genericResume || ['save_conflict', 'server_timeout'].includes(reason)
     || ((!code || code === 'run_paused') && /^(保存进度时发生冲突|服务器处理任务超时)/u.test(message))
-  const availableAt = correctingModel || progressPause ? 0 : retryAvailableAt(retryFrom, readRetry(key))
-  const remaining = Math.max(0, Math.ceil((availableAt - clock.now) / 1000))
-  useEffect(() => {
-    if (!canRetry || availableAt <= Date.now()) { setClock({ now: Date.now() }); return }
-    const timer = window.setInterval(() => {
-      const now = Date.now()
-      setClock({ now })
-      if (now >= availableAt) window.clearInterval(timer)
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [availableAt, canRetry])
-  useEffect(() => {
-    const refresh = (event: StorageEvent) => { if (event.key === key) setClock({ now: Date.now() }) }
-    window.addEventListener('storage', refresh)
-    return () => window.removeEventListener('storage', refresh)
-  }, [key])
   const onRetry = async () => {
-    const current = readRetry(key), now = Date.now()
-    if (!retry || pending) return
-    if (!correctingModel && !progressPause) {
-      if (now < retryAvailableAt(retryFrom, current)) return
-      const next = { attempts: Math.min(20, current.attempts + 1), lastClick: now }
-      recent.set(key, next)
-      try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the in-memory deadline. */ }
-    }
-    setClock({ now })
+    if (!retry || submitting.current) return
+    submitting.current = true
     setPending(true)
-    try { await retry() } finally { setPending(false) }
+    try { await retry() } finally {
+      submitting.current = false
+      setPending(false)
+    }
   }
   const openFeedback = () => {
     // Use the author-facing diagnostic instead of attaching raw provider responses or task contents.
@@ -100,9 +60,9 @@ export function AgentInterruptionNotice({ code, message, at, identity, runId, re
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
-      {canRetry && <button type="button" disabled={pending || remaining > 0} onClick={() => void onRetry()}
+      {canRetry && <button type="button" disabled={pending} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-        {correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : remaining ? `重试（${remaining}秒）` : '重试'}
+        {correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : '重试'}
       </button>}
     </div>
   </div>

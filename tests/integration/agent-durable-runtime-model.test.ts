@@ -5,8 +5,8 @@ import { stopLoopRun,streamLoopRun } from '../../api/lib/agent/run-service.js'
 import { pollToolApproval,requestToolApproval,resolveDurableApproval } from '../../api/lib/agent/runtime-approval.js'
 import { loadDurableEvents,publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
-import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
-import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
+import { pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
+import { modelRouteRevision, prepareModelCursorOperation } from '../../api/lib/agent/runtime-model-cursor.js'
 import { currentNativeToolViews } from '../../api/lib/agent/runtime-tool-view.js'
 import { reduceExecutionReceipt } from '../../api/lib/agent/runtime-reducer.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
@@ -27,6 +27,53 @@ import { assertProviderBudget, readTaskBudget } from '../../api/lib/agent/runtim
 import { withRunLease } from '../../api/lib/agent/runtime-lease.js'
 
 describe.runIf(available)('model tool model durable execution chain', () => {
+  it.each(['dispatched', 'unknown'] as const)('continues a cloud custom %s turn once without replaying it', async status => {
+    await fixture(async f => {
+      const model = await prisma.aiModelConfig.create({ data: { key: randomUUID(), ownerUserId: f.userId, tier: 'custom',
+        provider: 'fixture', modelName: 'fixture', baseUrl: 'https://provider.invalid/v1', displayName: '模拟模型', enabled: true } })
+      await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: { executionLocation: 'cloud', placementProtocolVersion: 1 } })
+      await prisma.agentRun.update({ where: { id: f.runId }, data: { modelTier: 'custom', customModelId: model.id,
+        startRequest: { prompt: '合并短章' }, status: 'running', startedAt: new Date() } })
+      const lease = await claim(f)
+      const price = { version: 'credits-v1-exact', modelTier: 'custom', multiplierBps: 0 } as const
+      const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' as const }
+      const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
+        creativeFreedom: 'balanced', qualityMode: 'premium', model: { tier: 'custom', provider: route.provider, modelName: route.model,
+          tokenPrice: price, customModelId: model.id, customModelRevision: model.revision, reasoningEffort: 'high', routeRevision: modelRouteRevision(route) },
+        tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: {
+        version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '合并短章' }], successfulToolSignatures: [] } })
+      const dispatch = async (token: typeof lease, frame: typeof initial.frame) => {
+        const request = { messages: frame.state.messages }
+        const { operation, pending } = await prepareModelCursorOperation(token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
+          { key: 'exec:' + frame.state.nextOperationSequence, action: 'workspaceAgent', request, price })
+        const attempt = await providerOperations.prepareProviderAttempt(token, { operationId: operation.id, attemptKey: '1',
+          provider: 'fixture', model: 'fixture', request })
+        expect((await providerOperations.markProviderDispatched(token, attempt.id)).dispatchGranted).toBe(true)
+        return { pending, attempt, operation }
+      }
+      const { pending, attempt, operation } = await dispatch(lease, initial.frame)
+      const identity = { userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
+      if (status === 'unknown') await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'transport' } })
+      await pauseDurableTaskForAttention(lease, { expectedRevision: pending.revision, expectedHash: pending.snapshotHash },
+        status === 'unknown' ? 'model_receipt_pending' : 'needs_input')
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+      const input = { userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true as const }
+      const resumed = await resumeDurableTask(input)
+      expect((await resumeDurableTask(input)).run.id).toBe(resumed.run.id)
+      expect(resumed.taskRootId).toBe(f.rootId)
+      const saved = await loadExecutionState(f.userId, resumed.run.id)
+      expect(saved.frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, turn: 1, nextOperationSequence: 1 })
+      expect(saved.frame.state.messages.at(-1)).toMatchObject({ role: 'system', content: expect.stringContaining('已保存的进度') })
+      const next = await claim({ userId: f.userId, runId: resumed.run.id })
+      expect((await readTaskBudget(next)).unresolvedAttempts).toBe(1n)
+      await providerOperations.recordProviderResult({ ...identity, outcome: 'succeeded', result: { content: '迟到响应' } })
+      const after = await dispatch(next, saved.frame)
+      expect(after.operation.id).not.toBe(operation.id)
+      expect(await prisma.agentProviderAttempt.count({ where: { operationId: operation.id } })).toBe(1)
+    })
+  })
+
   it.each(['known', 'unknown', 'byok-unknown', 'byok-capped'] as const)('binds the %s independent summary result to one paid attempt on its original frame', async outcome => {
     await fixture(async f => {
       const window = getCreditWindow()

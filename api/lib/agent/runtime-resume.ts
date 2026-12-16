@@ -1,3 +1,4 @@
+import { interruptedTurn } from './runtime-interrupted-turn.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { assertAgentManuscriptCurrent, assertAgentManuscriptRevisionCurrent } from './manuscript-scope.js'
@@ -144,7 +145,14 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // A verified author goal continuation may reopen a proven unsent marker
   // on the original route. It cannot refresh a routed rejection or an unknown.
   const operation = explicitRetry || (goalContinuation && modelCursor?.status === 'cancelled') ? modelCursor : null
-  if (operation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
+  const original = state.configuration.model
+  const continuation = operation && ['dispatched', 'unknown'].includes(operation.status)
+    && original.tier === 'custom' && original.customModelId && original.tokenPrice?.multiplierBps === 0
+    && root.executionLocation === 'cloud' && budget.policy.version === 3 && parsedPause.data.reason !== 'user_stop'
+    && operation.taskRootId === root.id && operation.operationKey === 'exec:' + (state.frame.state.nextOperationSequence - 1)
+    && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
+    ? await interruptedTurn(tx, operation, original.customModelId) : null
+  if (operation && !continuation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
     return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
   }
   const quota = operation?.status === 'failed' ? await readRejectedRoute(tx, state, operation, 'quota_retry') : null
@@ -178,7 +186,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
   // Leave committed results and in-flight tools on their existing receipts.
-  const customResume = custom && explicitRetry && (state.frame.state.phase === 'idle' || rejected || unsent || operation?.status === 'prepared')
+  const customResume = custom && explicitRetry && (state.frame.state.phase === 'idle' || continuation || rejected || unsent || operation?.status === 'prepared')
     ? await (await import('./runtime-admission-model.js')).resolveCustomContinuation(tx, root.userId, configuration.model,
       captured.retryModel?.creditRecoveryOnly ? undefined : captured.retryModel, operation?.status === 'prepared')
     : null
@@ -213,7 +221,12 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     const key = modelCursor?.operationKey ?? `exec:${state.frame.state.nextOperationSequence}`
     await carryModelRecoveryReceipts(tx, root.id, key, resumed.id)
   }
-  if (reopen || unsent) {
+  if (continuation && operation) {
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      operationId: operation.id, eventKey: 'model-continue:' + continuation.attemptId, type: 'model.author_continued',
+      payload: { ...continuation, pauseId: pause.id } } })
+    frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame, continuation.attemptId)
+  } else if (reopen || unsent) {
     frame = await appendModelRetryFrameInTransaction(tx, { taskRootId: root.id, runId: resumed.id }, state.frame)
   }
   if (configuration !== state.configuration) {

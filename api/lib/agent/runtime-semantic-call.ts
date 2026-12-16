@@ -95,7 +95,7 @@ export async function callDurableContextSummary(input: {
     await withRunLease(lease, async tx => {
       const op = await tx.agentOperation.findUnique({ where })
       if (!op || op.status !== 'failed') throw error
-      await assertProviderBudget(tx, lease.taskRootId)
+      await assertProviderBudget(tx, lease.taskRootId, model.tier === 'custom')
     })
     return null
   }

@@ -12,6 +12,7 @@ param(
   [string]$RequestSha,
   [ValidateNotNullOrEmpty()][string]$AndroidPublicEntryBaseline,
   [switch]$SkipLocalChecks,
+  [switch]$ProtectActiveAgents,
   [switch]$ApiOnly
 )
 
@@ -101,7 +102,8 @@ try {
     $priorPublicIndexHash = ((Invoke-Checked ssh.exe ($sshArguments + @("${UserName}@${HostName}", 'sha256sum /var/www/chevoink/current/index.html'))) -split '\s+')[0]
     if ($priorPublicIndexHash -notmatch '^[a-f0-9]{64}$') { throw 'Cannot verify the current public launcher.' }
   }
-  $remote = "set -eu; test `"`$(sha256sum '$remoteArchive' | cut -d' ' -f1)`" = '$($package.archiveSha256)'; mkdir -m 700 '/opt/chevoink/app/release-$revision'; tar -xzf '$remoteArchive' -C '/opt/chevoink/app/release-$revision'; cd '/opt/chevoink/app/release-$revision'; tr -d '\r' < deploy/deploy-production.sh | bash -s -- '$revision' '$($package.archiveSha256)' '$ExpectedCurrentRevision' '$remoteArchive' '$remoteManifest' '$publication'"
+  $guard = if ($ProtectActiveAgents) { 'protect-agents' } else { 'ordinary' }
+  $remote = "set -eu; test `"`$(sha256sum '$remoteArchive' | cut -d' ' -f1)`" = '$($package.archiveSha256)'; mkdir -m 700 '/opt/chevoink/app/release-$revision'; tar -xzf '$remoteArchive' -C '/opt/chevoink/app/release-$revision'; cd '/opt/chevoink/app/release-$revision'; tr -d '\r' < deploy/deploy-production.sh | bash -s -- '$revision' '$($package.archiveSha256)' '$ExpectedCurrentRevision' '$remoteArchive' '$remoteManifest' '$publication' '$guard'"
   Invoke-Checked ssh.exe ($sshArguments + @("${UserName}@${HostName}", $remote))
   $health = (Invoke-Checked curl.exe @('--fail', '--silent', '--show-error', '--max-time', '20', "$PublicUrl/api/health")) -join "`n" | ConvertFrom-Json
   if (-not $health.success -or $health.data.appEnv -ne 'production') { throw 'Public production health check failed.' }

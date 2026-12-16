@@ -1,3 +1,4 @@
+import { ownModelOperation } from './runtime-interrupted-turn.js'
 import { estimateProviderRequestTokens } from './context-budget.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { randomUUID } from 'node:crypto'
@@ -313,7 +314,7 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
         await (await import('./tools/durable-batch-review.js')).assertBatchReviewSources(tx, token, source.input)
       } else if (manuscriptScope) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '作品派发锁不能借给其他工具步骤。')
     }
-    await assertProviderBudget(tx, token.taskRootId)
+    await assertProviderBudget(tx, token.taskRootId, ownModelOperation(operation))
     if (token.parent) {
       const grant = await tx.agentChildExecutionGrant.findUniqueOrThrow({ where: { childRunId: token.runId } })
       const frozen = (await import('./runtime-child.js')).verifyChildGrant(grant)

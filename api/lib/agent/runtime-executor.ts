@@ -37,6 +37,7 @@ import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQue
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
 import { ModelRouteRejected } from '../model-route-pool.js'
+import { observeInterruptedTurn } from './runtime-interrupted-turn.js'
 import { planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
 import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
 import { hasIndependentObservation, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
@@ -440,11 +441,16 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     const nextRoute = await advanceRejectedModelRoute(tx, lease, state, operation)
     if (nextRoute) return nextRoute
     if (!lease.parent && hasIndependentObservation(state.root) && !operation.parentOperationId
-      && operation.action === 'workspaceAgent' && operation.status === 'unknown') {
+      && operation.action === 'workspaceAgent' && ['unknown', 'dispatched'].includes(operation.status)) {
       return { interruptedProvider: state.frame }
     }
     // A confirmed rejection is actionable, while a dispatched attempt whose
     // result is still unknown can only wait for its original evidence.
+    if (!lease.device && !lease.parent && operation.status === 'failed' && operation.action === 'workspaceAgent'
+      && !operation.parentOperationId && hasIndependentObservation(state.root)) {
+      const recovery = await planModelRecovery(tx, lease, state, operation, 0)
+      if (recovery) return { recovery }
+    }
     if (lease.device && ['failed', 'cancelled'].includes(operation.status)) {
       const rejected = await readRejectedRoute(tx, state, operation)
       if (rejected?.httpStatus === 401) return { rejectedProvider: state.frame, httpStatus: 401 }
@@ -459,7 +465,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (source.state.phase !== 'idle' || operation.operationKey !== `exec:${source.state.nextOperationSequence}`
       || state.frame.state.turn !== source.state.turn + 1 || state.frame.state.nextOperationSequence !== source.state.nextOperationSequence + 1
       || runtimeJson(state.frame.state.messages).hash !== runtimeJson(source.state.messages).hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '未派发模型请求缺少原准入位置。')
-    await assertProviderBudget(tx, lease.taskRootId)
+    await assertProviderBudget(tx, lease.taskRootId, state.configuration.model.tier === 'custom')
     if (runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型请求输入损坏。')
     const measurement = await tx.agentExecutionOutbox.findUnique({
       where: { eventKey: `context-usage:${operation.id}` },
@@ -516,7 +522,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     // An assistant answer is only a candidate for completion/continuation review.
     // Do not manufacture another user "continue" message or infer success here.
     if (last?.role === 'assistant') return { review: true as const, frame: state.frame }
-    await assertProviderBudget(tx, lease.taskRootId)
+    await assertProviderBudget(tx, lease.taskRootId, state.configuration.model.tier === 'custom')
     return { state }
   })
   if ('review' in current && current.review === true) return { kind: 'completion_review' as const, frame: current.frame,
@@ -745,6 +751,16 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
         if (error instanceof PlacedLocalModelUnavailable) return { kind: 'waiting_dependency' as const }
         throw error
       })
+      if (step.kind === 'needs_attention' && 'pauseReason' in step && step.pauseReason === 'model_receipt_pending'
+        && !lease.parent && !lease.device && step.frame.state.pendingOperationId) {
+        const id = step.frame.state.pendingOperationId
+        const ready = await observeInterruptedTurn(ownedSignal, () => withRunLease(lease, async tx => {
+          const op = await tx.agentOperation.findFirst({ where: { id, taskRootId: lease.taskRootId,
+            action: 'workspaceAgent', kind: 'provider', parentOperationId: null }, select: { status: true } })
+          return op?.status
+        }))
+        if (ready) continue
+      }
       if (step.kind === 'waiting_dependency' || step.kind === 'deletion_ready' || step.kind === 'completion_review' || step.kind === 'waiting_approval' || step.kind === 'waiting_question' || step.kind === 'waiting_import' || step.kind === 'needs_attention') return step
     }
   })
