@@ -528,6 +528,7 @@ export type AgentStreamEventBody =
       args: unknown
       /** 高危操作（发布/删除/下架）不允许"总是允许" */
       allowAlways: boolean
+      taskApproved?: true
       expiresAt: string
     }
   | { type: 'permission.resolved'; callId: string; approved: boolean; approvalId?: string }
@@ -659,6 +660,7 @@ export interface StartAgentLoopRunRequest {
   /** UUID for matching this author message to local delivery UI, without idempotency semantics. */
   clientRequestId?: string
   publicWebQuestion?: string
+  taskApprovalTools?: string[]
   sessionId: EntityId
   novelId: EntityId
   chapterId?: EntityId | null

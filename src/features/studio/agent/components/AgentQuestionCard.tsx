@@ -1,3 +1,4 @@
+import { decisionCard, decisionRing as focusRing } from './agent-decision-styles'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -24,7 +25,6 @@ type DraftProgress = { step: number; drafts: Record<number, Draft> }
 type OpenDetail = { option: number; anchor: HTMLButtonElement }
 const emptyDraft: Draft = { choice: null, customAnswer: '' }
 const submissionFailed = '提交失败，请稍后再试。'
-const focusRing = 'focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--text-secondary)]'
 
 function draftHasExpired(expiresAt: string | undefined) {
   return expiresAt !== undefined && Date.parse(expiresAt) <= Date.now()
@@ -69,7 +69,7 @@ function readAnswer(prompt: AgentQuestionPrompt, draft: Draft) {
   return formatAgentQuestionOption(selected)
 }
 
-function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: 'open' | 'closing'; id: string; anchor: HTMLButtonElement; detail: string; onClose: () => void }) {
+export function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: 'open' | 'closing'; id: string; anchor: HTMLButtonElement; detail: string; onClose: () => void }) {
   const tooltip = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number; above: boolean }>()
   useLayoutEffect(() => {
@@ -358,7 +358,7 @@ function QuestionForm({ question, onAnswer, coverImages, draftStorageKey, draftE
   return (
     <form aria-labelledby={`${id}-title`} aria-busy={submitting} data-agent-question onKeyDown={handleKeyDown}
       onSubmit={event => event.preventDefault()}
-      className="mb-3 mx-auto w-full max-w-[620px] min-w-0 overflow-hidden rounded-[18px] border border-[var(--border-strong)] bg-[var(--surface-elevated,var(--surface-default))] shadow-[0_8px_26px_rgba(0,0,0,0.12)]">
+      className={decisionCard}>
       <header className="flex items-start justify-between gap-3 px-4 py-3">
         <h3 id={`${id}-title`} ref={heading} tabIndex={-1}
           className="min-w-0 break-words text-base font-semibold leading-6 text-[var(--text-primary)] outline-none">

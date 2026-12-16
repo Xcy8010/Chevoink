@@ -11,6 +11,7 @@ import { observedReviewOutcome, projectedReviewAction, type ReviewOutcome } from
 import { readSettledQualityReviews, readQualityReviewAdmission } from './quality-review-admission.js'
 import { observeChapterReviewProgress, observeLegacyContentProgress, observeRequiredResult, observeSemanticTransition, observeSemanticReadProgress, observeWritingWorkflowMilestone, nextStagnantBatch } from './semantic-progress.js'
 import { freezeWritingScope, effectiveWritingTaskSpec, readWritingScope, readCompletedWritingDelivery, readRecoveredChapterDelivery, readCompletedWritingPresentation, readSavedChapterWrapUp, requiresCompletedWritingPresentation, completedWritingPresentationText, assertCompletedWritingDelivery, usesBriefStandaloneWritingClosing, WritingDeliveryChanged } from './writing-scope.js'
+import { isTaskApprovalTool } from '../../../shared/agent-approval.js'
 import { cancelPendingRunInputs, readPendingRunInputs, markRunInputsConsumed, hasPendingRunInputs, type LiveRunInput } from './live-run-input.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { buildGoalSteeringMessage, LIVE_INPUT_CONTINUE_GUIDANCE, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
@@ -173,6 +174,7 @@ export type ExecuteAgentRunParams = {
   chapterId: string | null
   mode: AgentExecutionMode
   prompt: string
+  taskApprovalTools?: string[]
   /** Read from the authenticated original admission, including Continue. */
   publicWebQuestion?: string
   predictNextPrompt?: boolean
@@ -576,8 +578,9 @@ export async function handleToolCall(
     failureCode = 'RESEARCH_VERIFICATION_PERMISSION'
     return fail('联网查证权限不足', publicWebAuthorityMessage(call.name === 'web_search' ? 'search' : 'read'), 'denied')
   }
-  const needAsk = Boolean(hardConfirmation || (permission === 'ask' && !env.agentAutoApprove
-    && !(hasAlwaysAllow(ctx.sessionId, tool.name) && !tool.dangerous)))
+  const needAsk = Boolean(hardConfirmation || (permission === 'ask' && !env.agentAutoApprove))
+  const taskEligible = !hardConfirmation && !subagent && isTaskApprovalTool(tool.name)
+  const taskAllowed = needAsk && taskEligible && hasAlwaysAllow(runId, tool.name)
   let admittedArgs = validated.data
   let resolvedWriteChapterId = ctx.resolvedWriteChapterId
   if ((ctx.sequentialWritingEnabled ?? sequentialWritingEnabled({ scope: ctx.writingScope }))
@@ -624,11 +627,11 @@ export async function handleToolCall(
     return fail('续跑协作约束', orchestrationBlock, 'failed')
   }
 
-  // 审批：'ask' 且未被会话级“总是允许”覆盖时，挂起等待前端批复；
+  // 审批：'ask' 且未被任务级“始终允许”覆盖时，挂起等待前端批复；
   // 全权限开关（默认开）短路审批：产品决策为 agent 自主判断所有动作，翻 env 可回退
-  let humanApproved = false
+  let humanApproved = taskAllowed
 
-  if (needAsk) {
+  if (needAsk && !taskAllowed) {
     const expiresAt = new Date(Date.now() + env.agentApprovalTimeoutMs).toISOString()
     await prisma.agentRun.update({ where: { id: runId }, data: { status: 'awaiting_approval' } }).catch(() => {})
     bus.emit({
@@ -637,13 +640,13 @@ export async function handleToolCall(
       toolName: tool.name,
       title: tool.title,
       args: admittedArgs,
-      allowAlways: !tool.dangerous && !hardConfirmation,
+      allowAlways: taskEligible,
       expiresAt,
     })
 
     const { setGoalRunPhase } = await import('./goal-runtime.js')
     await setGoalRunPhase(ctx.userId, runId, 'awaiting_approval')
-    const decision = await waitForApproval(runId, call.id, tool.name, env.agentApprovalTimeoutMs, ctx.signal)
+    const decision = await waitForApproval(runId, call.id, tool.name, env.agentApprovalTimeoutMs, ctx.signal, taskEligible)
     if (!ctx.signal.aborted) await setGoalRunPhase(ctx.userId, runId, 'executing')
     bus.emit({ type: 'permission.resolved', callId: call.id, approved: decision.approved })
     await prisma.agentRun.update({ where: { id: runId }, data: { status: 'running' } }).catch(() => {})
@@ -654,8 +657,8 @@ export async function handleToolCall(
     }
 
     humanApproved = true
-    if (decision.alwaysAllow && !tool.dangerous && !hardConfirmation) {
-      grantAlwaysAllow(ctx.sessionId, tool.name)
+    if (decision.alwaysAllow && taskEligible) {
+      grantAlwaysAllow(runId, tool.name)
     }
   }
 
@@ -682,7 +685,7 @@ export async function handleToolCall(
       ctx.signal.throwIfAborted()
       if (ctx.personalizationToolRulesEnabled) {
         const recent = applyPersonalizationToolRules([tool], ctx.mode, await readPersonalizationRules(ctx.userId))[0]
-        if (!recent || recent.alwaysConfirm && !humanApproved)
+        if (!recent || recent.alwaysConfirm && (!humanApproved || taskAllowed))
           throw new DataAccessError(409, 'PERSONALIZATION_PERMISSION_CHANGED', '当前个性化权限没有批准本次操作。')
       }
       enteredToolExecution = true
@@ -1036,6 +1039,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
 
   const registration = { controller, bus, sessionId: params.sessionId, userId: params.userId, eventStartSeq: params.eventStartSeq ?? 0, connectionStopReady: false }
   registerActiveRun(runId, registration)
+  for (const name of params.taskApprovalTools ?? []) grantAlwaysAllow(runId, name)
   const stopOwnExecutor = async () => {
     if (getActiveRun(runId)?.controller === controller) deregisterActiveRun(runId)
     try { if (getRunEventBus(runId) === bus) await disposeRunEventBus(runId, bus); else await bus.close() } catch {

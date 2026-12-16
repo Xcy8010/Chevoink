@@ -696,9 +696,9 @@ export function AgentPanel({
   const { rendered: capsuleScope } = useStudioPresence(hasCapsules && !dockExpanded ? sendScope : null, 230)
   const taskStatusAvailable = taskStatus?.available
   const composerScopePending = conversationLoading || (sessionResolving && !voiceScopeKey)
-  const visibleQuestion = storeLoadedSessionId === sessionId && conversationReady && !conversationLoading && !workConversation.collapsed
-    ? pendingQuestion
-    : null
+  const decisionVisible = storeLoadedSessionId === sessionId && conversationReady && !conversationLoading && !workConversation.collapsed
+  const visibleQuestion = decisionVisible ? pendingQuestion : null
+  const visibleApproval = decisionVisible ? pendingApproval : null
   const questionRunId = visibleQuestion && 'runId' in visibleQuestion ? visibleQuestion.runId : runId
   const questionDraftKey = visibleQuestion && questionOwner && sessionId && questionRunId
     ? `chevoink:question-draft:v1:${JSON.stringify([questionOwner, sessionId,
@@ -1373,7 +1373,7 @@ export function AgentPanel({
 
 
   const handleSend = useCallback(
-    async (prompt: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string) => {
+    async (prompt: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[]) => {
       setActionError(null)
       setActionNotice(null)
       deliveryErrorRef.current = null
@@ -1385,7 +1385,7 @@ export function AgentPanel({
       const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion])
+      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
@@ -1411,6 +1411,7 @@ export function AgentPanel({
             mode: 'build' as const,
             prompt,
             ...(publicWebQuestion ? { publicWebQuestion } : {}),
+            ...(taskApprovalTools?.length ? { taskApprovalTools } : {}),
             predictNextPrompt: true as const,
             supplementNextPrompt: true as const,
             agentQuestionProtocol: 2 as const,
@@ -1431,8 +1432,8 @@ export function AgentPanel({
           }
           const enqueue = async (requireActiveOnly: boolean) => {
             queueRetry.current = { signature: retryKey, id: clientRequestId }
-            const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly ? liveInputRequest(input) : input,
-              ...(targetRunId ? { targetRunId } : requireActiveOnly ? { requireActiveOnly: true } : {}) })
+            const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly && (targetRunId || !taskApprovalTools?.length) ? liveInputRequest(input) : input,
+              ...(targetRunId ? { targetRunId } : requireActiveOnly && !taskApprovalTools?.length ? { requireActiveOnly: true } : {}) })
             if (picked && !requireActiveOnly && !receipt.targetRunId) modelPreference.acknowledgePick()
             const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
             if (receipt.targetRunId && receipt.messageId) {
@@ -2271,9 +2272,6 @@ export function AgentPanel({
                 <span className="h-px flex-1 bg-[var(--border-subtle)]" />
               </div>
             ) : null}
-            {pendingApproval ? (
-              <AgentPermissionCard approval={pendingApproval} onResolve={handleResolveApproval} />
-            ) : null}
           </div>
         ) : !emptyTask || !mobileIntegratedHeader ? null : (
           <AgentEmptyWelcome
@@ -2306,7 +2304,7 @@ export function AgentPanel({
             runActive={activityRunActive}
             pendingReviewCount={pendingReviewCount}
             reviewBusy={reviewBusy}
-            behindQuestion={Boolean(visibleQuestion)}
+            behindQuestion={Boolean(visibleQuestion || visibleApproval)}
             onApproveAllReviews={onApproveAllReviews}
             onRejectAllReviews={onRejectAllReviews}
           />
@@ -2369,6 +2367,8 @@ export function AgentPanel({
         onExpand={() => openGoalEditor()}
         onDismiss={goalBar.dismiss}
       /> : null}
+        {visibleApproval && <AgentPermissionCard key={JSON.stringify([runId, visibleApproval.approvalId, visibleApproval.callId])}
+          approval={visibleApproval} onResolve={handleResolveApproval} />}
         {visibleQuestion ? (
           <AgentQuestionCard key={JSON.stringify([questionRunId, visibleQuestion.requestId, visibleQuestion.callId])}
             question={visibleQuestion} coverImages={questionCoverImages} draftStorageKey={questionDraftKey}

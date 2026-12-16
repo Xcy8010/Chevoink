@@ -5,7 +5,7 @@ import type { AgentQuestionDecision } from '../../../shared/contracts/index.js'
  * - 'ask' 工具触发 permission.ask 事件后，循环在此挂起等待前端批复
  * - POST /api/agent/runs/:runId/approvals 调 resolveApproval 唤醒
  * - 超时视为拒绝（优雅收尾）；run 停止时全部挂起审批立即拒绝
- * - "总是允许"按 session 记忆（高危工具不允许）
+ * - "总是允许"仅限当前执行中的同一工具
  */
 
 export type ApprovalDecision = {
@@ -15,24 +15,25 @@ export type ApprovalDecision = {
 }
 
 type PendingApproval = {
+  taskEligible: boolean
   toolName: string
   resolve: (decision: ApprovalDecision) => void
   timer: NodeJS.Timeout
 }
 
 const pendingByRun = new Map<string, Map<string, PendingApproval>>()
-const alwaysAllowBySession = new Map<string, Set<string>>()
+const alwaysAllowByRun = new Map<string, Set<string>>()
 
-export function hasAlwaysAllow(sessionId: string, toolName: string): boolean {
-  return alwaysAllowBySession.get(sessionId)?.has(toolName) ?? false
+export function hasAlwaysAllow(runId: string, toolName: string): boolean {
+  return alwaysAllowByRun.get(runId)?.has(toolName) ?? false
 }
 
-export function grantAlwaysAllow(sessionId: string, toolName: string) {
-  let names = alwaysAllowBySession.get(sessionId)
+export function grantAlwaysAllow(runId: string, toolName: string) {
+  let names = alwaysAllowByRun.get(runId)
 
   if (!names) {
     names = new Set()
-    alwaysAllowBySession.set(sessionId, names)
+    alwaysAllowByRun.set(runId, names)
   }
 
   names.add(toolName)
@@ -44,6 +45,7 @@ export function waitForApproval(
   toolName: string,
   timeoutMs: number,
   signal: AbortSignal,
+  taskEligible = false,
 ): Promise<ApprovalDecision> {
   return new Promise((resolve) => {
     let pending = pendingByRun.get(runId)
@@ -72,7 +74,7 @@ export function waitForApproval(
     )
 
     pending.set(callId, {
-      toolName,
+      taskEligible, toolName,
       resolve: settle,
       timer,
     })
@@ -103,7 +105,18 @@ export function resolveApproval(
 }
 
 /** run 收尾时清理：所有挂起审批按拒绝处理 */
+export function grantLiveRunTools(runId: string, names: string[]) {
+  for (const name of names) {
+    grantAlwaysAllow(runId, name)
+    for (const pending of pendingByRun.get(runId)?.values() ?? []) {
+      if (pending.toolName === name && pending.taskEligible)
+        pending.resolve({ approved: true, alwaysAllow: true, timedOut: false })
+    }
+  }
+}
+
 export function rejectAllApprovals(runId: string) {
+  alwaysAllowByRun.delete(runId)
   const pending = pendingByRun.get(runId)
 
   if (!pending) {

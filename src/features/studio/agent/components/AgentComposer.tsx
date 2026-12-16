@@ -3,6 +3,7 @@ import { requestStudioPhoneVerification } from '@/features/account/studio-phone-
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../../../../shared/contracts/agent-window-configuration.js'
+import { composerTaskApprovals, approvalLabel } from '../../../../../shared/agent-approval.js'
 import { readNextPromptText } from '../../../../../shared/contracts/agent-next-prompt.js'
 import { TIER_LABELS } from '../../../account/ledger-label'
 import { PUBLIC_WEB_QUESTION_LIMIT } from '../../../../../shared/contracts/public-web-research.js'
@@ -88,7 +89,7 @@ type AgentComposerProps = {
   disabled?: boolean
   draftReadOnly?: boolean
   /** 可返回 Promise：启动失败时抛错，输入框保留草稿与附件 */
-  onSend: (prompt: string, attachments: AgentAttachmentMeta[], creativeFreedom: CreativeFreedom, qualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string) => Promise<void> | void
+  onSend: (prompt: string, attachments: AgentAttachmentMeta[], creativeFreedom: CreativeFreedom, qualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[]) => Promise<void> | void
   onStop: () => void
   onContinue?: () => Promise<void>
   continueLabel?: string
@@ -378,6 +379,7 @@ export function AgentComposer({
   const [expandedScope, setExpandedScope] = useState<string | null>(null)
   const [draftWraps, setDraftWraps] = useState(false)
   const [textWraps, setTextWraps] = useState(false)
+  const taskGrants = composerTaskApprovals(prompt)
   const blankDraft = isComposerBlank(prompt)
   const hardBreak = prompt.includes('\n')
   const multiline = hardBreak || (!blankDraft && textWraps)
@@ -566,7 +568,7 @@ export function AgentComposer({
   const showPlaceholder = !composing && (submitting || (blankDraft && !hardBreak && references.length === 0))
   const offeredNextPrompt = showPlaceholder && !running && !stopping && !disabled && !sending && !voiceActive &&
     !pendingVoice && !showContinue && !goalMode && !goalActive && uploading === 0 && attachments.length === 0
-    ? readNextPromptText(nextPrompt) : undefined
+    ? (nextPrompt?.includes('始终允许') ? undefined : readNextPromptText(nextPrompt)) : undefined
   const sendLock = useRef(new Set<string>())
   const currentScope = useRef(scope)
   const focusAfterSend = useRef<string | null>(null)
@@ -829,6 +831,7 @@ export function AgentComposer({
     }
     if (requestStudioPhoneVerification()) return
     const effectivePrompt = buildComposerPrompt(current.draft, current.references)
+    const submittedGrants = composerTaskApprovals(current.draft)
     if (pinnedSubagent && pinnedSubagent.novelId !== novelId) {
       setAttachError('指定的子 Agent 不属于当前作品，请取消后重新选择。')
       return
@@ -868,6 +871,9 @@ export function AgentComposer({
         if (pinnedSubagent) await submitGoal(objective, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent.id)
         else await submitGoal(objective, pending, creativeFreedom, qualityMode, pinned)
         if (sameComposerDraftScope(currentScope.current, sendingScope)) setGoalMode(false)
+      } else if (submittedGrants.length) {
+        await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent?.id, publicSearch?.query.trim(), submittedGrants)
+        if (publicSearch) setPublicSearchDraft(draft => draft === publicSearch ? null : draft)
       } else if (publicSearch) {
         await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, undefined, publicSearch.query.trim())
         setPublicSearchDraft(draft => draft === publicSearch ? null : draft)
@@ -1307,6 +1313,7 @@ export function AgentComposer({
       {attachError && (
         <p className="mb-1.5 px-1 text-[11px] text-red-500">{attachError}</p>
       )}
+      {taskGrants.length > 0 && !goalMode && <p role="status" className="mb-1 px-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">当前任务始终允许 · {taskGrants.map(approvalLabel).join("、")}</p>}
       {centered && <span ref={inlineRuler} aria-hidden="true" className="agent-inline-ruler">{prompt}</span>}
       <div data-composer-field className="relative min-h-12">
         {multiline && <button type="button" aria-label={expanded ? '收起输入框' : '展开输入框'} aria-expanded={expanded}

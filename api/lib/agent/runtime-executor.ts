@@ -798,7 +798,9 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
         // This is only a wake-up signal, never authorization to apply an effect.
         // Malformed decisions are rejected by the original tool on the next step.
         if (decision) return question && decision.type === 'question.cancelled' ? 'cancelled' as const : 'resolved' as const
-        return Date.parse(deadline.expiresAt) - (await databaseNow(tx)).getTime() <= 0 ? 'expired' as const : 'pending' as const
+        if (Date.parse(deadline.expiresAt) <= (await databaseNow(tx)).getTime()) return 'expired' as const
+        if (!question && await (await import('./runtime-approval.js')).acceptWaitingTaskGrant(tx, token, request)) return 'resolved' as const
+        return 'pending' as const
       })
       if (outcome !== 'pending') return outcome
       await delay(1000, undefined, { signal: ownedSignal })

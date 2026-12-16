@@ -74,7 +74,7 @@ export async function assertCurrentToolPolicy(tx: RuntimeTx, token: RunLeaseToke
     if (typeof input?.callId !== 'string' || typeof normalization.sourceSnapshotHash !== 'string'
       || typeof normalization.rawArguments !== 'string' || typeof normalization.normalizedArgsHash !== 'string') return runtimeError('RUNTIME_RECEIPT_INVALID', '原工具审批身份缺失。')
     const { assertToolApproval } = await import('./runtime-approval.js')
-    await assertToolApproval(tx, token, normalization.sourceSnapshotHash, input.callId, operation.action, normalization.rawArguments, normalization.normalizedArgsHash)
+    await assertToolApproval(tx, token, normalization.sourceSnapshotHash, input.callId, operation.action, normalization.rawArguments, normalization.normalizedArgsHash, grant.alwaysConfirm)
   }
 }
 

@@ -1,80 +1,132 @@
-import { useState } from 'react'
-import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation.js'
-import { ShieldAlert, TriangleAlert } from 'lucide-react'
-
-import Button from '@/components/ui/Button'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
+import { OptionTooltip } from './AgentQuestionCard'
+import { Info, LoaderCircle } from 'lucide-react'
+import { approvalLabel } from '../../../../../shared/agent-approval.js'
 import type { PendingApproval } from '../agentStore'
-
-/**
- * 审批卡（plan/13 §4.7）：写操作/高危操作暂停等待用户裁决。
- * - 高危操作（allowAlways=false）隐藏"总是允许"，并以警示色强调
- */
+import { decisionCard, decisionRing } from './agent-decision-styles'
 
 type AgentPermissionCardProps = {
   approval: PendingApproval
   onResolve: (approved: boolean, alwaysAllow: boolean) => Promise<void> | void
 }
 
-export function AgentPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
-  const [submitting, setSubmitting] = useState(false)
-  const dangerous = !approval.allowAlways
+const once = { label: '允许一次', shortcut: 'Ctrl+Enter', approved: true, task: false }
+const task = { label: '始终允许', shortcut: 'Ctrl+A+Enter', approved: true, task: true }
+const deny = { label: '拒绝本次', shortcut: 'Esc', approved: false, task: false }
+const choices = [once, task, deny]
+const singleUse = [once, deny]
 
-  const handleResolve = async (approved: boolean, alwaysAllow = false) => {
-    if (submitting) {
-      return
+export function AgentPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+  const title = useId()
+  const detailId = useId()
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  const tooltip = useStudioPresence(anchor)
+  const closeDetail = useCallback(() => setAnchor(null), [])
+  const card = useRef<HTMLElement>(null)
+  const [pending, setPending] = useState<string>()
+  const locked = useRef(false)
+  const options = approval.allowAlways ? choices : singleUse
+
+  const decide = useCallback(async (option: typeof once) => {
+    if (locked.current) return
+    setAnchor(null)
+    locked.current = true
+    setPending(option.label)
+    try { await onResolve(option.approved, option.task) }
+    finally { locked.current = false; setPending(undefined) }
+  }, [onResolve])
+
+  useEffect(() => {
+    let aHeld = false
+    const release = () => { aHeld = false }
+    const isA = (event: KeyboardEvent) => event.code === 'KeyA' || event.key.toLowerCase() === 'a'
+    function onRelease(event: KeyboardEvent) {
+      if (isA(event) || event.key === 'Control') release()
     }
-    setSubmitting(true)
-    try {
-      await onResolve(approved, alwaysAllow)
-    } finally {
-      setSubmitting(false)
+    function onKey(event: KeyboardEvent) {
+      const root = card.current
+      if (!root || locked.current || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || event.altKey || event.metaKey || event.shiftKey) return
+      const hold = event.ctrlKey && isA(event)
+      if (event.repeat && !hold) return
+      const authorize = event.ctrlKey && event.key === 'Enter'
+      if (event.ctrlKey && !authorize && !hold) return
+      if (anchor && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeDetail()
+        return
+      }
+      const target = event.target
+      if (!(target instanceof Node && root.contains(target))) {
+        if (target !== window && target !== document && target !== document.body) return
+        if (document.activeElement !== document.body && !root.contains(document.activeElement)) return
+        if (document.querySelector('[aria-modal="true"], dialog[open], [role="menu"]') || root.closest('[inert], [aria-hidden="true"]')) return
+      }
+      if (hold) {
+        if (!event.repeat) aHeld = true
+        if (approval.allowAlways) event.preventDefault()
+        return
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-decision]'))
+        const current = buttons.findIndex(button => button === document.activeElement)
+        const next = event.key === 'ArrowDown' ? current + 1 : (current < 0 ? 0 : current) - 1
+        buttons[(next + buttons.length) % buttons.length]?.focus({ preventScroll: true })
+      } else {
+        if (authorize && aHeld && !approval.allowAlways) {
+          event.preventDefault()
+          return
+        }
+        const option = event.key === 'Escape' ? deny : authorize ? (aHeld ? task : once) : undefined
+        if (!option) return
+        void decide(option)
+      }
+      event.preventDefault()
+      event.stopPropagation()
     }
-  }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keyup', onRelease, true)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onRelease, true)
+      window.removeEventListener('blur', release)
+    }
+  }, [approval.allowAlways, decide, anchor, closeDetail])
 
   return (
-    <div
-      className={
-        dangerous
-          ? 'rounded-[18px] border border-amber-300 bg-amber-50 px-4 py-3'
-          : 'rounded-[18px] border border-[var(--border-strong)] bg-[var(--surface-default)] px-4 py-3'
-      }
-    >
-      <div className="flex items-center gap-2">
-        {dangerous ? (
-          <TriangleAlert className="h-4 w-4 shrink-0 text-amber-600" />
-        ) : (
-          <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-        )}
-        <p className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)]">
-          {dangerous ? '高危操作需要确认' : '等待你的确认'}
-        </p>
+    <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
+      <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">
+        允许小墨<span>{approvalLabel(approval.toolName)}</span>吗？
+      </h3>
+      <div className="px-2 pb-2">
+        {options.map(option => (
+          <div key={option.label} className="relative flex min-h-11 items-center gap-1 rounded-lg px-2 hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]">
+            <button data-decision type="button" disabled={Boolean(pending)}
+              aria-description={option.task ? option.shortcut : undefined}
+              aria-keyshortcuts={option.task ? undefined : option.approved ? option.shortcut.replace('Ctrl', 'Control') : 'Escape'}
+              onClick={() => void decide(option)}
+              className="min-h-11 shrink-0 text-left text-sm font-medium leading-5 text-[var(--text-primary)] after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-1 focus-visible:after:-outline-offset-1 focus-visible:after:outline-[var(--text-secondary)] disabled:opacity-60">
+              {option.label}
+            </button>
+            {option.task && (
+              <button type="button" disabled={Boolean(pending)} aria-label="查看授权范围" aria-expanded={Boolean(anchor)}
+                aria-controls={anchor ? detailId : undefined} aria-describedby={anchor ? detailId : undefined}
+                className={`relative z-10 inline-flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:h-9 sm:w-7 ${anchor ? 'text-[var(--text-primary)]' : ''} ${decisionRing}`}
+                onClick={event => setAnchor(anchor ? null : event.currentTarget)}>
+                <Info aria-hidden className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {pending === option.label ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" />
+              : <kbd aria-hidden className="pointer-events-none ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{option.shortcut}</kbd>}
+          </div>
+        ))}
+        {tooltip.rendered && <OptionTooltip phase={tooltip.phase} id={detailId} anchor={tooltip.rendered}
+          detail={`仅限当前任务。小墨再次执行“${approvalLabel(approval.toolName)}”时不会重复询问。其他操作和新任务不受影响。`}
+          onClose={closeDetail} />}
       </div>
-      <p className="mt-2 text-sm leading-6 text-[var(--text-primary)]">
-        Agent 请求执行：<span className="font-medium">{getAgentToolPresentation(approval.toolName).label}</span>
-      </p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={submitting}
-          onClick={() => void handleResolve(true)}
-        >
-          允许
-        </Button>
-        <Button size="sm" variant="secondary" disabled={submitting} onClick={() => void handleResolve(false)}>
-          拒绝
-        </Button>
-        {approval.allowAlways ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={submitting}
-            onClick={() => void handleResolve(true, true)}
-          >
-            本次会话总是允许
-          </Button>
-        ) : null}
-      </div>
-    </div>
+    </section>
   )
 }

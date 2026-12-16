@@ -123,7 +123,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
     expect(JSON.stringify(next?.state.messages).includes('old-turn')).toBe(canRead)
     expect(await advanceDurableContext(lease, 'guidance')).toBeNull()
   }))
-  it.each(['wrapped', 'default-target', 'syntax-repair', 'mismatch', 'incomplete', 'frozen-denied', 'stale', 'append', 'edit', 'approved', 'approval-denied', 'approval-expired', 'approval-scope', 'approval-stopped'] as const)('%s', async scenario => {
+  it.each(['wrapped', 'default-target', 'syntax-repair', 'mismatch', 'incomplete', 'frozen-denied', 'stale', 'append', 'edit', 'approved', 'approval-denied', 'approval-expired', 'approval-scope', 'approval-task', 'approval-composer', 'approval-stopped'] as const)('%s', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await fixture(async f => {
       const window = getCreditWindow()
@@ -162,18 +162,28 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       if (needsApproval && scenario !== 'frozen-denied') {
         const requestInput = { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, callId: 'write-call', timeoutMs: scenario === 'approval-expired' ? 1 : 60_000,
           normalize: (raw: unknown) => ({ ...chapterWriteTool.parameters.parse(raw), chapterId: f.chapterId }) }
+        const { grantTaskTools, taskToolGrant } = await import('../../api/lib/agent/task-tool-grants.js')
+        if (scenario === 'approval-composer') await withRunLease(lease, tx => grantTaskTools(tx, lease, ['chapter_write'], 'composer', 'author-message'))
         const request = await requestToolApproval(lease, requestInput)
         expect((await requestToolApproval(lease, { ...requestInput, timeoutMs: 120_000 })).payload).toEqual(request.payload)
-        if (scenario !== 'approval-expired') expect(await pollToolApproval(lease, requestInput)).toMatchObject({ status: 'pending', sourceEventId: request.id,
-          event: { type: 'permission.ask', approvalId: request.id, args: { chapterId: f.chapterId }, allowAlways: false } })
+        if (scenario !== 'approval-expired' && scenario !== 'approval-composer') expect(await pollToolApproval(lease, requestInput)).toMatchObject({ status: 'pending', sourceEventId: request.id,
+          event: { type: 'permission.ask', approvalId: request.id, args: { chapterId: f.chapterId }, allowAlways: true } })
         const decision = { userId: f.userId, runId: f.runId, requestId: request.id, callId: 'write-call', approved: scenario !== 'approval-denied', alwaysAllow: false }
-        if (scenario === 'approval-expired') {
+        if (scenario === 'approval-composer' || scenario === 'approval-task') {
+          if (scenario === 'approval-task') {
+            await resolveDurableApproval({ ...decision, alwaysAllow: true })
+            await expect(resolveDurableApproval(decision)).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
+          }
+          expect(await withRunLease(lease, tx => taskToolGrant(tx, lease, 'chapter_write'))).toBeTruthy()
+          expect(await withRunLease(lease, tx => taskToolGrant(tx, lease, 'chapter_append'))).toBeNull()
+          expect(await pollToolApproval(lease, requestInput)).toMatchObject({ status: 'approved', event: { approved: true } })
+        } else if (scenario === 'approval-expired') {
           await expect(resolveDurableApproval(decision)).rejects.toMatchObject({ code: 'RUNTIME_APPROVAL_EXPIRED' })
           expect(await pollToolApproval(lease, requestInput)).toMatchObject({ status: 'expired', event: { type: 'permission.resolved', approvalId: request.id, approved: false } })
           await expect(resolveDurableApproval(decision)).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
         } else if (scenario === 'approval-scope') {
           await expect(resolveDurableApproval({ ...decision, callId: 'another-call' })).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
-          await expect(resolveDurableApproval({ ...decision, alwaysAllow: true })).rejects.toMatchObject({ code: 'RUNTIME_APPROVAL_SCOPE_INVALID' })
+          await expect(resolveDurableApproval({ ...decision, approved: false, alwaysAllow: true })).rejects.toMatchObject({ code: 'RUNTIME_APPROVAL_SCOPE_INVALID' })
         } else if (scenario === 'approval-stopped') {
           await stopLoopRun(f.userId, f.runId)
           await expect(resolveDurableApproval(decision)).rejects.toMatchObject({ code: 'RUNTIME_APPROVAL_NOT_PENDING' })

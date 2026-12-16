@@ -813,6 +813,10 @@ export async function startLoopRunLocked(
 
       const root = await (await import('./runtime-identity.js')).initializeDurableTaskInTransaction(tx,
         { userId, runId: created.id, sourceMessageId: admittedMessageId, tokenBudget: input.tokenBudget, placement })
+      if (freshAuthorRequest && input.taskApprovalTools?.length) {
+        await (await import('./task-tool-grants.js')).grantTaskTools(tx, { taskRootId: root.id, userId, runId: created.id },
+          input.taskApprovalTools, 'composer', admittedMessageId ?? created.id)
+      }
       executionLocation = isDeviceExecutionPlacement(root) ? 'device' : isCloudExecutionPlacement(root) ? 'cloud' : undefined
       await tx.agentRunLease.create({ data: { runId: created.id } })
       const startHash = runtimeJsonHash(created.startRequest)
@@ -890,6 +894,7 @@ export async function startLoopRunLocked(
     chapterId,
     mode: input.mode,
     prompt: input.prompt,
+    taskApprovalTools: networkAdmission && !options.completedQuestion && !options.schedule ? input.taskApprovalTools : undefined,
     publicWebQuestion: networkAdmission ? readHumanAdmission(run.startRequest)?.request.publicWebQuestion : undefined,
     predictNextPrompt: Boolean(networkAdmission && input.predictNextPrompt && (!input.agentProfile || input.agentProfile === 'orchestrator')),
     selection: input.selection ?? null,
@@ -1605,6 +1610,7 @@ async function continueLoopRunLocked(
     chapterId: run.chapterId,
     mode: run.mode === 'act' ? 'build' : run.mode,
     prompt: resumePrompt,
+    taskApprovalTools: !activation ? readHumanAdmission(run.startRequest)?.request.taskApprovalTools : undefined,
     publicWebQuestion: !activation ? readHumanAdmission(run.startRequest)?.request.publicWebQuestion : undefined,
     predictNextPrompt: !activation && readHumanAdmission(run.startRequest)?.request.predictNextPrompt,
     attachments: queuedInput?.attachments,

@@ -1812,6 +1812,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         }
 
         case 'permission.ask':
+          if (event.taskApproved) return base
           return {
             ...base,
             phase: 'awaiting_approval',

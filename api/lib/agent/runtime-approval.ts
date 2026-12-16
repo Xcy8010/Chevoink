@@ -1,4 +1,6 @@
 import { DataAccessError } from '../prisma.js'
+import { isTaskApprovalTool } from '../../../shared/agent-approval.js'
+import { grantTaskTools, taskToolGrant } from './task-tool-grants.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { databaseNow, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
@@ -13,8 +15,8 @@ import { writingServiceManifestSchema } from './coordinated-writing-input.js'
 
 const requestSchema = z.object({ version: z.literal(1), callId: z.string(), toolName: z.string(), sourceRevision: z.number().int().nonnegative(),
   sourceHash: z.string(), rawArguments: z.string(), args: z.unknown(), argsHash: z.string(), expiresAt: z.string().datetime(),
-  writingServices: writingServiceManifestSchema.optional() }).strict()
-const decisionSchema = z.object({ version: z.literal(1), requestId: z.string(), requestHash: z.string(), approved: z.boolean(), userId: z.string(), timedOut: z.literal(true).optional() }).strict()
+  taskEligible: z.literal(true).optional(), taskGrantId: z.string().optional(), writingServices: writingServiceManifestSchema.optional() }).strict()
+const decisionSchema = z.object({ version: z.literal(1), requestId: z.string(), requestHash: z.string(), approved: z.boolean(), userId: z.string(), taskScope: z.literal(true).optional(), automaticGrantId: z.string().optional(), timedOut: z.literal(true).optional() }).strict()
 // Historical readers validate already saved facts without invoking the active
 // reader below, whose timeout observation can create a new refusal event.
 export { requestSchema as recordedToolApprovalRequestSchema, decisionSchema as recordedToolApprovalDecisionSchema }
@@ -37,7 +39,7 @@ export async function projectApprovalEvent(tx: RuntimeTx, source: AgentExecution
     if (!parsed.success || source.eventKey !== requestKey(source.taskRootId, parsed.data.sourceHash, parsed.data.callId)
       || runtimeJson(parsed.data.args).hash !== parsed.data.argsHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '审批事件源损坏。')
     return { type: 'permission.ask', approvalId: source.id, callId: parsed.data.callId, toolName: parsed.data.toolName,
-      title: parsed.data.toolName, args: displayedApprovalArgs(parsed.data), expiresAt: parsed.data.expiresAt, allowAlways: false }
+      title: parsed.data.toolName, args: displayedApprovalArgs(parsed.data), expiresAt: parsed.data.expiresAt, allowAlways: Boolean(parsed.data.taskEligible), ...(parsed.data.taskGrantId ? { taskApproved: true as const } : {}) }
   }
   const decision = decisionSchema.safeParse(source.payload)
   if (source.type !== 'approval.resolved' || !decision.success || decision.data.userId !== userId
@@ -65,7 +67,7 @@ export async function pollToolApproval(token: RunLeaseToken, input: { expectedRe
     if (!outcome) return runtimeError('RUNTIME_APPROVAL_REQUIRED', '尚未创建审批请求。')
     const event: AgentStreamEventBody = outcome.status === 'pending'
       ? { type: 'permission.ask', approvalId: outcome.request.id, callId: call.id, toolName: call.name, title: call.name,
-        args: displayedApprovalArgs(outcome.requestData), allowAlways: false, expiresAt: outcome.requestData.expiresAt }
+        args: displayedApprovalArgs(outcome.requestData), allowAlways: Boolean(outcome.requestData.taskEligible), expiresAt: outcome.requestData.expiresAt }
       : { type: 'permission.resolved', approvalId: outcome.request.id, callId: call.id, approved: outcome.status === 'approved' }
     return { status: outcome.status, event, sourceEventId: outcome.decision?.id ?? outcome.request.id }
   })
@@ -138,11 +140,42 @@ export async function requestToolApproval(token: RunLeaseToken, input: { expecte
     }
     if (grant.permission !== 'ask' && !grant.alwaysConfirm && !serviceConfirmation) runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原工具不需要本次确认。')
     if (current.frame.revision !== frame.revision) runtimeError('RUNTIME_STATE_CONFLICT', '不能为已经离开的执行位置新建审批。')
+    const taskEligible = !grant.alwaysConfirm && !serviceConfirmation && !writingServices && isTaskApprovalTool(call.name)
+    const taskGrantId = taskEligible ? await taskToolGrant(tx, token, call.name) : null
     const now = await databaseNow(tx)
-    return tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
-      eventKey: key, type: 'approval.requested', payload: { version: 1, callId: call.id, toolName: call.name, sourceRevision: frame.revision,
+    const request = await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
+      eventKey: key, type: 'approval.requested', payload: { version: 1, ...(taskEligible ? { taskEligible: true } : {}), ...(taskGrantId ? { taskGrantId } : {}), callId: call.id, toolName: call.name, sourceRevision: frame.revision,
         sourceHash: frame.snapshotHash, rawArguments: call.arguments, args: args.value, argsHash: args.hash, expiresAt: new Date(now.getTime() + input.timeoutMs).toISOString(), ...(writingServices ? { writingServices } : {}) } } })
+    if (taskGrantId) await recordTaskApproval(tx, token, request, taskGrantId)
+    return request
   })
+}
+
+// Even a task grant produces a new decision for the exact normalized call.
+async function recordTaskApproval(tx: RuntimeTx, actor: Pick<RunLeaseToken, 'taskRootId' | 'runId' | 'userId'>, request: AgentExecutionOutbox, automaticGrantId: string) {
+  const { taskRootId, runId, userId } = actor
+  await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId, runId,
+    eventKey: 'approval-decision:' + request.id, type: 'approval.resolved',
+    payload: { version: 1, requestId: request.id, requestHash: runtimeJson(request.payload).hash, approved: true, userId, taskScope: true, automaticGrantId } } })
+}
+
+// The executor holds the lease, has checked expiry and found no previous
+// decision. A live author message may have granted this tool while waiting.
+export async function acceptWaitingTaskGrant(tx: RuntimeTx, token: RunLeaseToken, request: AgentExecutionOutbox) {
+  const parsed = requestSchema.parse(request.payload)
+  if (!parsed.taskEligible || parsed.writingServices || request.taskRootId !== token.taskRootId
+    || request.eventKey !== requestKey(token.taskRootId, parsed.sourceHash, parsed.callId)
+    || runtimeJson(parsed.args).hash !== parsed.argsHash) return false
+  const grantId = await taskToolGrant(tx, token, parsed.toolName)
+  if (!grantId) return false
+  const current = await readExecutionStateInTransaction(tx, token.taskRootId)
+  if (current.frame.snapshotHash !== parsed.sourceHash || current.frame.revision !== parsed.sourceRevision || current.frame.state.phase !== 'idle') return false
+  const tooling = await (await import('./native-tool-policy.js')).readEffectiveNativeTooling(tx, token, current.configuration,
+    (await import('../../../shared/contracts/task-spec-contracts.js')).taskSpecSchema.parse(current.originalSpec), 'share')
+  const policy = tooling.toolAuthority.find(grant => grant.name === parsed.toolName)
+  if (!policy || policy.permission === 'deny' || policy.alwaysConfirm || (await databaseNow(tx)).getTime() >= Date.parse(parsed.expiresAt)) return false
+  await recordTaskApproval(tx, token, request, grantId)
+  return true
 }
 
 /** Authenticated user decision, not a worker lease. Root/run lock serializes stop. */
@@ -150,7 +183,6 @@ export async function resolveDurableApproval(input: { userId: string; runId: str
   input = { ...input }
   runtimeId(input.requestId)
   if (typeof input.callId !== 'string' || !input.callId || typeof input.approved !== 'boolean' || typeof input.alwaysAllow !== 'boolean') runtimeError('RUNTIME_INPUT_INVALID', '审批身份与决定字段不完整。')
-  if (input.alwaysAllow) runtimeError('RUNTIME_APPROVAL_SCOPE_INVALID', '本次审批只允许当前调用，不能扩展为会话永久授权。')
   return runtimeTransaction(async tx => {
     const goal = await readGoalExecution(input.userId, input.runId, tx)
     if (goal) await assertGoalRevisionFence(tx, goal)
@@ -159,10 +191,12 @@ export async function resolveDurableApproval(input: { userId: string; runId: str
     const parsed = requestSchema.safeParse(request?.payload)
     if (!request || !parsed.success || parsed.data.callId !== input.callId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '审批请求不属于当前调用。')
     const payload = parsed.data
+    if (input.alwaysAllow && (!input.approved || !payload.taskEligible || payload.writingServices))
+      runtimeError('RUNTIME_APPROVAL_SCOPE_INVALID', '这次操作需要单独确认。')
     if (runtimeJson(payload.args).hash !== payload.argsHash) runtimeError('RUNTIME_RECEIPT_INVALID', '审批参数摘要不一致。')
     if (request.eventKey !== requestKey(root.id, payload.sourceHash, payload.callId)) runtimeError('RUNTIME_RECEIPT_INVALID', '审批请求身份不一致。')
     const requestHash = runtimeJson(request.payload).hash
-    const decision = { version: 1, requestId: request.id, requestHash, approved: input.approved, userId: input.userId }
+    const decision = { version: 1, requestId: request.id, requestHash, approved: input.approved, userId: input.userId, ...(input.alwaysAllow ? { taskScope: true } : {}) }
     const old = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `approval-decision:${request.id}` } })
     if (old) {
       if (old.taskRootId !== root.id || old.type !== 'approval.resolved' || runtimeJson(old.payload).hash !== runtimeJson(decision).hash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '审批已有不同决定，不能覆盖。')
@@ -172,15 +206,18 @@ export async function resolveDurableApproval(input: { userId: string; runId: str
     const current = await readExecutionStateInTransaction(tx, root.id)
     if (current.frame.revision !== payload.sourceRevision || current.frame.snapshotHash !== payload.sourceHash || current.frame.state.phase !== 'idle') runtimeError('RUNTIME_APPROVAL_NOT_PENDING', '当前任务已离开待审批位置。')
     if ((await databaseNow(tx)).getTime() >= Date.parse(payload.expiresAt)) runtimeError('RUNTIME_APPROVAL_EXPIRED', '审批已超时。')
+    if (input.alwaysAllow) await grantTaskTools(tx, { taskRootId: root.id, runId: run.id, userId: input.userId }, [payload.toolName], 'button', request.id)
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: run.id, eventKey: `approval-decision:${request.id}`, type: 'approval.resolved', payload: decision } })
     return { resolved: true }
   })
 }
 
 /** Caller holds withRunLease; absence/denial never grants an effect. */
-export async function assertToolApproval(tx: RuntimeTx, token: RunLeaseToken, sourceHash: string, callId: string, toolName: string, rawArguments: string, argsHash: string) {
+export async function assertToolApproval(tx: RuntimeTx, token: RunLeaseToken, sourceHash: string, callId: string, toolName: string, rawArguments: string, argsHash: string, mandatory = false) {
   const outcome = await readToolApprovalOutcome(tx, token, sourceHash, callId, toolName, rawArguments)
   if (!outcome || outcome.status === 'pending') return runtimeError('RUNTIME_APPROVAL_REQUIRED', '尚未收到明确审批。')
+  if (mandatory && decisionSchema.parse(outcome.decision.payload).automaticGrantId)
+    return runtimeError('RUNTIME_APPROVAL_REQUIRED', '当前权限要求单独确认此操作。')
   if (outcome.requestData.argsHash !== argsHash) runtimeError('RUNTIME_RECEIPT_INVALID', '审批不匹配实际参数。')
   if (outcome.status === 'expired') runtimeError('RUNTIME_APPROVAL_EXPIRED', '审批已超时。')
   if (outcome.status === 'denied') runtimeError('RUNTIME_APPROVAL_DENIED', '用户拒绝本次调用。')
@@ -251,6 +288,9 @@ export async function readToolApprovalOutcome(tx: RuntimeTx, token: RunLeaseToke
   if (!resolved.success) return runtimeError('RUNTIME_RECEIPT_INVALID', '审批决定损坏。')
   if (decision.taskRootId !== token.taskRootId || decision.type !== 'approval.resolved' || resolved.data.requestId !== request.id
     || resolved.data.userId !== token.userId || resolved.data.requestHash !== runtimeJson(request.payload).hash) runtimeError('RUNTIME_RECEIPT_INVALID', '审批决定身份不一致。')
+  if (resolved.data.automaticGrantId && (!resolved.data.approved || !parsed.data.taskEligible || parsed.data.writingServices
+    || resolved.data.automaticGrantId !== await taskToolGrant(tx, token, toolName)))
+    return runtimeError('RUNTIME_RECEIPT_INVALID', '当前任务的操作授权不匹配。')
   if (resolved.data.timedOut && resolved.data.approved) runtimeError('RUNTIME_RECEIPT_INVALID', '超时决定不能批准操作。')
   return { status: resolved.data.approved ? 'approved' as const : resolved.data.timedOut ? 'expired' as const : 'denied' as const,
     request, requestData: parsed.data, decision }

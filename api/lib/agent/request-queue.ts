@@ -103,6 +103,12 @@ async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: 
     type: 'attachment', kind: item.kind, name: item.name, url: item.url, ...(item.size === undefined ? {} : { size: item.size }),
   }))]
   const message = await tx.agentMessage.create({ data: { id: messageId, sessionId: input.sessionId, runId: targetRunId, role: 'user', parts }, select: { createdAt: true } })
+  if (input.taskApprovalTools?.length) {
+    const run = await tx.agentRun.findFirstOrThrow({ where: { id: targetRunId, userId, sessionId: input.sessionId, novelId: input.novelId },
+      select: { taskRootId: true } })
+    if (run.taskRootId) await (await import('./task-tool-grants.js')).grantTaskTools(tx,
+      { userId, runId: targetRunId, taskRootId: run.taskRootId }, input.taskApprovalTools, 'composer', messageId)
+  }
   return { id, targetRunId, messageId, messageCreatedAt: message.createdAt.toISOString() }
 }
 
@@ -114,7 +120,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
     const session = await ownedSession(userId, input.sessionId)
     if (session.novelId !== input.novelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '会话与作品不匹配。')
     await assertManagedAttachmentsAccess(input.attachments, userId)
-    return prisma.$transaction(async tx => {
+    const receipt: EnqueueAgentResult = await prisma.$transaction(async tx => {
       // Same order as run admission; the pending row and import's busy check
       // cannot pass each other, including when the manuscript is empty.
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
@@ -125,6 +131,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
         if (liveInputStatuses.includes(prior.status)) {
           const saved = prior.payload as Record<string, unknown>
           if (typeof saved.targetRunId !== 'string' || targetRunId && saved.targetRunId !== targetRunId
+            || runtimeJson(saved.taskApprovalTools ?? []).hash !== runtimeJson(input.taskApprovalTools ?? []).hash
             || saved.prompt !== input.prompt || (saved.chapterId ?? null) !== (input.chapterId ?? null)
             || runtimeJson([saved.selection ?? null, saved.attachments ?? []]).hash !== runtimeJson([input.selection ?? null, input.attachments ?? []]).hash) throw conflict()
           const messageId = liveRunMessageId(id, typeof saved.clientRequestId === 'string' ? saved.clientRequestId : undefined)
@@ -137,7 +144,9 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       const request = { ...input, mode: 'build' as const }
       const consent = humanOrigin === 'http' ? await bindCurrentTaskGoalConsent(tx, userId, request) : null
       const configurationConsent = humanOrigin === 'http' && !consent ? await bindConfigurationConsent(tx, userId, request) : null
-      const target = humanOrigin === 'http' ? await liveTarget(tx, userId, request, targetRunId) : null
+      // A simultaneous start in another tab must never acquire this author's grant.
+      const target = humanOrigin === 'http' && (targetRunId || !request.taskApprovalTools?.length)
+        ? await liveTarget(tx, userId, request, targetRunId) : null
       if (requireActiveOnly && !target) throw endedInputTarget()
       if (target && !consent && !configurationConsent) return addLiveMessage(tx, userId, id, request, target)
       const count = await tx.agentQueuedRequest.count({ where: { userId, status: { in: editable } } })
@@ -160,6 +169,14 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
           : consent ? { status: alreadyEnabled ? 'consented' : 'held', error: alreadyEnabled ? null : '已关联当前任务；等待当前工具轮结束后启用目标模式。' } : {}) } })
       return { id }
     })
+    // Wake only the authenticated in-process legacy run, after the live
+    // message commits. Durable runs consume the transaction's grant instead.
+    if (humanOrigin && targetRunId && receipt.targetRunId === targetRunId && input.taskApprovalTools?.length) {
+      const active = (await import('./active-runs.js')).getActiveRun(targetRunId)
+      if (active?.bus && active.userId === userId && active.sessionId === input.sessionId && !active.controller.signal.aborted)
+        (await import('./permissions.js')).grantLiveRunTools(targetRunId, input.taskApprovalTools)
+    }
+    return receipt
   })
 }
 
@@ -198,7 +215,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     if (action === 'delete') data.status = 'cancelled'
     if (action === 'edit') {
       const parsed = startAgentLoopRunSchema.parse({ ...input, prompt,
-        ...(prompt?.trim() !== input.prompt.trim() ? { publicWebQuestion: undefined } : {}) })
+        ...(prompt?.trim() !== input.prompt.trim() ? { publicWebQuestion: undefined, taskApprovalTools: undefined } : {}) })
       data.payload = (admission ? withHumanAdmission(parsed, admission.grant.clientPlacementProtocol) : parsed) as Prisma.InputJsonValue
     }
     if (action === 'steer') {
@@ -206,7 +223,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
         await lockNovelActiveScope(tx, input.novelId)
         const target = await liveTarget(tx, userId, input)
-        return target ? addLiveMessage(tx, userId, id, input, target, revision) : null
+        return target ? addLiveMessage(tx, userId, id, { ...input, taskApprovalTools: undefined }, target, revision) : null
       })
       if (delivered) return {}
       data.priority = 1
