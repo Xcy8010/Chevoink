@@ -52,6 +52,7 @@ public class MainActivity extends BridgeActivity {
         // 必须在 super.onCreate 之前注册，Bridge 初始化时才能收进插件表
         registerPlugin(ImmersiveModePlugin.class);
         registerPlugin(ChevoinkSpeechPlugin.class);
+        registerPlugin(ChevoinkExportsPlugin.class);
         super.onCreate(savedInstanceState);
         if (getBridge() == null) return;
         // Older documents start fitted. Updated documents explicitly opt in through the bridge.
