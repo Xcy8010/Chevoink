@@ -2,7 +2,7 @@ import { AGENT_RECONNECT_STOP_MESSAGE } from './agent-reconnect.js'
 
 export const REVIEW_RETRY_DECISION = '任务要求的检查还没有返回结果。重新检查可能再次收费，请决定是否重试。'
 
-export const MODEL_RECEIPT_PENDING_MESSAGE = '模型连接中断，上一次请求的结果尚未确认。'
+export const MODEL_RECEIPT_PENDING_MESSAGE = '模型连接中断，请切换其它模型或稍后重试'
 
 export const PROVIDER_AUTH_ERROR_MESSAGE = '供应商模型认证失败，请联系管理员或稍后重试。'
 

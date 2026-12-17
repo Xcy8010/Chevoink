@@ -186,7 +186,7 @@ export async function beginDurableChat(input: {
       await recordProviderResult({ ...identity, outcome: 'succeeded', result: runtimeJson(parsed).value })
       return withSettlement(parsed)
     },
-    async interrupted(reason: 'transport_error' | 'stream_error' | 'aborted', partial?: { content: string; reasoning: string }) {
+    async interrupted(reason: 'transport_error' | 'stream_error' | 'aborted' | 'provider_refusal', partial?: { content: string; reasoning: string }) {
       await recordProviderResult({ ...identity, outcome: 'unknown', result: { reason, ...(partial ?? {}) } })
       await observeGoalUsage(goalUsageKey, { inputTokens: null, outputTokens: null, creditsMilli: 0, status: 'unknown' })
     },

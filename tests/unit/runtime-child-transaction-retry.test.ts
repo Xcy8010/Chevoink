@@ -125,7 +125,7 @@ describe('bounded child DB contention timing', () => {
 
 describe('recording a progress proof after a persistent serialization conflict', () => {
   const options = { contentionBackoff: true, stagnationProof: true }
-  it('rechecks on a fourth fresh snapshot and never retries beyond it', async () => {
+  it('rechecks on fresh snapshots and stops after five retries', async () => {
     const work = vi.fn().mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
       .mockRejectedValueOnce(conflict).mockResolvedValueOnce('saved')
     mocks.transaction.mockImplementation(callback => callback({}))
@@ -134,7 +134,7 @@ describe('recording a progress proof after a persistent serialization conflict',
     expect(mocks.delay.mock.calls[2][0]).toBeGreaterThanOrEqual(500)
     mocks.transaction.mockRejectedValue(conflict)
     await expect(runtimeTransaction(work, options)).rejects.toBe(conflict)
-    expect(mocks.transaction).toHaveBeenCalledTimes(8)
+    expect(mocks.transaction).toHaveBeenCalledTimes(10)
   })
   it('does not extend unknown commit outcomes, uniqueness errors or elapsed budgets', async () => {
     const unknown = new Prisma.PrismaClientKnownRequestError('unknown', { code: 'P2028', clientVersion: 'test' })

@@ -205,3 +205,19 @@ it('returns only bounded stream failure categories and preserves all forty error
   expect(value.modelHealth?.[0].streamIssues).toEqual(value.health.streamIssues)
   expect(JSON.stringify(value)).not.toMatch(/private|end_error|context canceled|read tcp/)
 })
+
+it.each([
+  ['zero', 0, null, true], ['charged', 7938, null, false], ['partial', 7938, 7900, false],
+  ['refunded', 7938, 7938, true], ['missing', undefined, null, false], ['quota', 0, null, false],
+  ['wrong', 0, null, false], ['duplicate', 0, null, false], ['success', 0, null, false],
+] as const)('verifies the exact failed gateway stream and charge before recovery: %s', async (kind, cost, refund, expected) => {
+  const id = '1'.repeat(39)
+  const record = row({ request_id: kind === 'wrong' ? '2'.repeat(39) : id, quota: cost,
+    other: JSON.stringify({ stream_status: { end_reason: 'handler_stop', response_status: kind === 'success' ? 'completed' : 'failed',
+      end_error: kind === 'quota' ? 'insufficient_quota' : 'An error occurred processing your request. You can retry.' } }) })
+  const rows = [record]
+  if (kind === 'duplicate') rows.push(record)
+  if (refund != null) rows.push({ ...record, type: 6, quota: refund })
+  const { service } = fixture(rows)
+  expect(await service.confirmedStreamFailure(id, now - 65000, now, new AbortController().signal)).toBe(expected)
+})

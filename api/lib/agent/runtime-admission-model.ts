@@ -33,11 +33,20 @@ export async function resolveCreditRetryModel(tx: RuntimeTx, userId: string, pre
   code: string, selection: ContinueLoopRunModelSelection) {
   const tier = selection.modelTier
   if (!tier || !['CREDITS_EXHAUSTED', 'CREDITS_RESERVED'].includes(code)) return null
+  return resolveInterruptedSelection(tx, userId, selection, previousTier)
+}
+
+export async function resolveInterruptedSelection(tx: RuntimeTx, userId: string, selection: ContinueLoopRunModelSelection, previousTier?: string) {
+  const tier = selection.modelTier
+  if (!tier || tier === 'custom' && (!selection.customModelId || (!previousTier && !selection.customModelRevision)))
+    return runtimeError('MODEL_SELECTION_REQUIRED', '请重新选择模型。')
   const customId = tier === 'custom' ? selection.customModelId ?? null : null
   const runtime = selectWeightedModelRuntime(await getModelTierRuntime(tier, userId, customId, selection.reasoningEffort, undefined, true))
   if (runtime.tier !== tier) return runtimeError('MODEL_SELECTION_REQUIRED', '所选模型已不可用，请重新选择。')
   const price = runtime.tokenPrice ?? tokenPriceSchema.parse({ version: 'credits-v1-exact', modelTier: tier, multiplierBps: runtime.multiplierBps })
-  if (runtime.multiplierBps !== 0 || price.version !== 'credits-v1-exact' || price.multiplierBps !== 0 || price.modelTier !== tier) {
+  if (price.modelTier !== tier || tier === 'custom' && (price.multiplierBps !== 0 || runtime.multiplierBps !== 0))
+    return runtimeError('RUNTIME_PRICE_INVALID', '所选模型计费信息不一致。')
+  if (previousTier && (runtime.multiplierBps !== 0 || price.version !== 'credits-v1-exact' || price.multiplierBps !== 0)) {
     if (tier === previousTier) return null
     return runtimeError('MODEL_SELECTION_REQUIRED', '本次继续需要选择自定义模型或免费模型，也可以在额度恢复后使用原模型。')
   }

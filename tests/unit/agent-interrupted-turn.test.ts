@@ -107,3 +107,36 @@ it('keeps the original frame, signatures and unknown charge when the process exi
   await expect(assertProviderBudget(tx, 'root')).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
   expect(await readTaskBudgetInTransaction(tx, 'root')).toMatchObject({ unresolvedAttempts: 1n, continuedOperations: ['op'] })
 })
+
+it.each(['speed', 'lite', 'custom'] as const)('moves only a failed %s text turn forward and leaves its signed request intact', async tier => {
+  const { op, run, a, tx, events } = fixture()
+  const price = tier === 'speed' ? { version: 'credits-v2-itemized', modelTier: tier, multiplierBps: 12500, rateCardId: 'fixture',
+    rates: { inputNano: 900, outputNano: 1500, cacheNano: 100 } } : { version: 'credits-v1-exact', modelTier: tier, multiplierBps: 0 }
+  op.inputSnapshot = { input: { billing: price } }
+  op.inputHash = runtimeJsonHash(op.inputSnapshot)
+  op.status = a.status = 'unknown'
+  const result = { outcome: 'unknown', result: { reason: 'stream_error', content: '未完成' } }
+  Object.assign(a, { result, resultHash: runtimeJsonHash(result) })
+  Object.assign(run, { modelTier: tier, customModelId: tier === 'custom' ? 'model' : null })
+  const modelId = tier === 'custom' ? 'model' : tier
+  const proof = await interruptedTurn(tx, op, modelId)
+  expect(proof).toMatchObject({ requestHash: a.requestHash, attemptId: a.id })
+  expect(await interruptedTurn(tx, op, 'other')).toBeNull()
+  events.set('model-continue:attempt', { type: 'model.stream_continued', taskRootId: 'root', operationId: op.id,
+    sequence: 3n, runId: op.originRunId, payload: proof })
+  expect(await hasTurnContinuation(tx, 'root', op.id, a.id)).toBe(true)
+  expect(a.status).toBe('unknown')
+  a.requestHash = 'tampered'
+  expect(await hasTurnContinuation(tx, 'root', op.id, a.id)).toBe(false)
+})
+
+it('does not reset recovery time or slots when the repair instruction is appended', async () => {
+  const { withinStreamWindow } = await import('../../api/lib/agent/runtime-stream-recovery.js')
+  const { recoveryHistory, resumeGuidance } = await import('../../api/lib/agent/runtime-interrupted-turn.js')
+  const messages = [{ role: 'user', content: '继续' }]
+  expect(recoveryHistory(messages)).toBe(recoveryHistory([...messages, { role: 'system', content: resumeGuidance }]))
+  expect(recoveryHistory(messages)).not.toBe(recoveryHistory([...messages, { role: 'user', content: resumeGuidance }]))
+  expect(withinStreamWindow(1, 45000, 4)).toBe(true)
+  expect(withinStreamWindow(1, 45001, 4)).toBe(false)
+  expect(withinStreamWindow(1, 2, 5)).toBe(false)
+})

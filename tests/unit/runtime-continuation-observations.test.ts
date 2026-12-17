@@ -109,7 +109,7 @@ describe('native repeated observations preserve progress truth without a task-st
     mocks.tier = tier
     observedBatch(1)
     await advanceDurableToolStagnation(lease)
-    expect(mocks.budget).toHaveBeenCalledWith(expect.anything(), lease.taskRootId, tier === 'custom')
+    expect(mocks.budget).toHaveBeenCalledWith(expect.anything(), lease.taskRootId, true)
   })
   it('records ten actual unchanged batches and replays each once without attention or counter reset', async () => {
     for (let index = 1; index <= 10; index++) {

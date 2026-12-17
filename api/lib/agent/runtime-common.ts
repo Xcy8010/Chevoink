@@ -92,8 +92,8 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
   transactionDeadline?: number; stagnationProof?: boolean; progressRecovery?: boolean
 } = {}): Promise<T> {
   options = { ...options, ...(options.contentionScope ? { contentionScope: { ...options.contentionScope } } : {}) }
-  const recovery = options.progressRecovery && !options.stagnationProof
-  const retryDeadline = options.stagnationProof || recovery
+  const recovery = options.progressRecovery || options.stagnationProof
+  const retryDeadline = recovery
     ? Math.min(Date.now() + 45_000, options.deadline ?? Infinity, options.transactionDeadline ?? Infinity) : undefined
   if (recovery) options.deadline = retryDeadline
   for (let attempt = 0; attempt < (recovery ? 6 : 4); attempt++) {
@@ -135,7 +135,7 @@ export async function runtimeTransaction<T>(work: (tx: RuntimeTx) => Promise<T>,
       const noConnection = !entered && attempt === 0 && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2024'
       const expired = noConnection || (rolledBackTimeout !== undefined && error === rolledBackTimeout)
       const canRetry = !options.signal?.aborted && Date.now() < Math.min(options.deadline ?? Infinity, options.transactionDeadline ?? Infinity)
-      // The proof has one extra attempt. Leased progress can take up to
+      // Progress proofs and saved frames share the same limit of
       // five retries in 45s, only after a confirmed serialization rollback.
       // Each attempt reacquires the lease and reads any existing receipt.
       if (canRetry && attempt >= 2 && attempt < (recovery ? 5 : 3)

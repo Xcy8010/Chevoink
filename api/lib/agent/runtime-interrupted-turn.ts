@@ -3,48 +3,65 @@ import type { AgentOperation } from '@prisma/client'
 import { runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 
-// A new author-directed turn has no right to apply an old response. Keep the
+// A new recovery turn has no right to apply an old response. Keep the
 // dispatch and its usage intact so the provider can still correct either one.
 export const resumeGuidance = '从已保存的进度继续原任务。上次模型响应未完整接收，请核对当前作品和工具回执，只处理剩余工作，不要重复已完成的修改。'
 
-export function ownModelOperation(op: AgentOperation) {
+export function recoveryHistory(messages: readonly { role: string; content?: unknown }[]) {
+  const last = messages.at(-1)
+  return runtimeJsonHash(last?.role === 'system' && last.content === resumeGuidance ? messages.slice(0, -1) : messages)
+}
+
+export function textModelPrice(op: AgentOperation) {
   if (op.kind !== 'provider' || op.parentOperationId || !['workspaceAgent', 'agent_context_summary'].includes(op.action)
-    || !op.inputSnapshot || runtimeJsonHash(op.inputSnapshot) !== op.inputHash) return false
+    || !op.inputSnapshot || runtimeJsonHash(op.inputSnapshot) !== op.inputHash) return null
   const price = tokenPriceSchema.safeParse((op.inputSnapshot as { input?: { billing?: unknown } }).input?.billing)
-  return price.success && price.data.modelTier === 'custom' && price.data.multiplierBps === 0
+  return price.success ? price.data : null
 }
 
-export async function interruptedTurn(tx: RuntimeTx, op: AgentOperation, modelId: string) {
+export function ownModelOperation(op: AgentOperation) {
+  const price = textModelPrice(op)
+  return price?.modelTier === 'custom' && price.multiplierBps === 0
+}
+
+export async function interruptedTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, changedRoute = false) {
   if (!['dispatched', 'unknown'].includes(op.status)) return null
-  return readTurn(tx, op, modelId)
+  return readTurn(tx, op, modelId, false, !changedRoute)
 }
 
-async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: string) {
-  if (op.action !== 'workspaceAgent' || !ownModelOperation(op)) return null
+export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, automatic = false, manual = false) {
+  const price = textModelPrice(op)
+  if (op.action !== 'workspaceAgent' || !price || (price.modelTier === 'custom' && price.multiplierBps !== 0)) return null
   const attempts = await tx.agentProviderAttempt.findMany({ where: { operationId: op.id }, take: 2 })
   const a = attempts[0]
   if (attempts.length !== 1 || a.runId !== op.originRunId || a.status !== op.status || !a.dispatchedAt
     || !a.requestSnapshot || runtimeJsonHash(a.requestSnapshot) !== a.requestHash) return null
   if (a.status === 'dispatched' ? a.result !== null || a.resultHash !== null || a.completedAt !== null
     : !a.result || runtimeJsonHash(a.result) !== a.resultHash || (a.result as { outcome?: string }).outcome !== a.status || (a.status === 'unknown' && a.completedAt !== null)) return null
+  if (manual && a.status === 'unknown') {
+    const reason = (a.result as { result?: { reason?: string } })?.result?.reason
+    if (reason === 'aborted' || reason === 'provider_refusal') return null
+  }
   const run = await tx.agentRun.findUnique({ where: { id: a.runId }, select: {
     taskRootId: true, modelTier: true, customModelId: true, startRequest: true, status: true,
   } })
-  if (run?.taskRootId !== op.taskRootId || run.status !== 'paused' || run.modelTier !== 'custom'
-    || run.customModelId !== modelId || !run.startRequest || typeof run.startRequest !== 'object'
+  if (run?.taskRootId !== op.taskRootId || (!automatic && run.status !== 'paused') || run.modelTier !== price.modelTier
+    || (run.modelTier === 'custom' ? run.customModelId !== modelId : run.customModelId != null || modelId !== run.modelTier) || !run.startRequest || typeof run.startRequest !== 'object'
     || Array.isArray(run.startRequest) || run.startRequest.tokenBudget !== undefined) return null
   return { attemptId: a.id, requestHash: a.requestHash, originalRunId: a.runId, modelId }
 }
 
 export async function hasTurnContinuation(tx: RuntimeTx, taskRootId: string, operationId: string, attemptId: string) {
   const marker = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'model-continue:' + attemptId } })
-  if (!marker || marker.taskRootId !== taskRootId || marker.operationId !== operationId || marker.type !== 'model.author_continued') return false
+  if (!marker || marker.taskRootId !== taskRootId || marker.operationId !== operationId || !['model.author_continued', 'model.stream_continued'].includes(marker.type)) return false
   const data = marker.payload as { pauseId?: string; modelId?: string }
-  if (!data?.pauseId || !data.modelId) return false
+  const automatic = marker.type === 'model.stream_continued'
+  if ((!automatic && !data.pauseId) || !data.modelId) return false
   const op = await tx.agentOperation.findUnique({ where: { id: operationId } })
   if (!op || op.taskRootId !== taskRootId) return false
   // A late final response can settle the original usage but cannot undo the author's decision.
-  const proof = await readTurn(tx, op, data.modelId)
+  const proof = await readTurn(tx, op, data.modelId, automatic)
+  if (automatic) return marker.runId === op.originRunId && !!proof && runtimeJsonHash(proof) === runtimeJsonHash(marker.payload)
   if (!proof || runtimeJsonHash({ ...proof, pauseId: data.pauseId }) !== runtimeJsonHash(marker.payload)) return false
   const admission = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'resume:' + data.pauseId } })
   return admission?.runId === marker.runId && admission?.type === 'run.resume.queued'

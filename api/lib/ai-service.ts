@@ -48,7 +48,7 @@ import { LocalModelTransportError } from './local-model-broker.js'
 import { prisma, DataAccessError } from './prisma.js'
 import { env } from '../config/env.js'
 import { invokeExactRouteWithRateLimitRetry, ModelRouteRejected, routeRejectionMayRetry, withModelRoutePool } from './model-route-pool.js'
-import { isProviderQuotaError, providerQuotaError } from './provider-quota-error.js'
+import { isProviderQuotaError, isTransientStreamFailure, providerQuotaError } from './provider-quota-error.js'
 import { getToolModelRuntime } from './tool-model-config.js'
 import { selectWeightedModelRuntime, weightedRouteEvidence } from './model-weighted-routing.js'
 import type { WeightedRouteSelection } from '../../shared/contracts/model-weighted-routes.js'
@@ -1417,7 +1417,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const decoder = new TextDecoder()
   const reader = response.body.getReader()
   let streamFinished = false
-  let streamFailure: 'provider_failed' | 'early_eof' | 'quota' | 'transport_closed' | undefined
+  let streamFailure: 'provider_transient' | 'provider_failed' | 'early_eof' | 'quota' | 'transport_closed' | undefined
 
   const handleDelta = (parsed: {
     error?: unknown
@@ -1470,7 +1470,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         totalTokens: parsed.usage.total_tokens ?? null })
     }
     if (parsed.error) {
-      streamFailure = isProviderQuotaError(parsed.error) ? 'quota' : 'provider_failed'
+      streamFailure = isProviderQuotaError(parsed.error) ? 'quota' : isTransientStreamFailure(parsed.error) ? 'provider_transient' : 'provider_failed'
       if (streamFailure === 'quota') throw providerQuotaError(tier === 'custom')
       throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型在流式生成中返回错误，未执行工具；请重试当前任务。')
     }
@@ -1616,7 +1616,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     // A bad later frame/read must not erase usage already parsed from this read.
     await persistObservation(true)
-    await durable?.interrupted(params.signal?.aborted ? 'aborted' : 'stream_error', { content, reasoning })
+    await durable?.interrupted(params.signal?.aborted ? 'aborted' : streamFailure === 'quota' || streamFailure === 'provider_failed'
+      ? 'provider_refusal' : 'stream_error', { content, reasoning })
     if (!durable && (promptUsageObserved || completionUsageObserved)) {
       // Keep only provider-observed amounts on interruption, including explicit
       // zero. Missing fields remain null; never estimate from partial tool JSON.

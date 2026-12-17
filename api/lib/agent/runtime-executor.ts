@@ -37,6 +37,7 @@ import { hasCancelledDurableQuestion, parkDurableQuestion, validateHistoricalQue
 import { assertProviderBudget } from './runtime-budget.js'
 import { PlacedLocalModelUnavailable } from './runtime-provider.js'
 import { ModelRouteRejected } from '../model-route-pool.js'
+import { continueBrokenStream } from './runtime-stream-recovery.js'
 import { observeInterruptedTurn } from './runtime-interrupted-turn.js'
 import { planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
 import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
@@ -465,7 +466,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (source.state.phase !== 'idle' || operation.operationKey !== `exec:${source.state.nextOperationSequence}`
       || state.frame.state.turn !== source.state.turn + 1 || state.frame.state.nextOperationSequence !== source.state.nextOperationSequence + 1
       || runtimeJson(state.frame.state.messages).hash !== runtimeJson(source.state.messages).hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '未派发模型请求缺少原准入位置。')
-    await assertProviderBudget(tx, lease.taskRootId, state.configuration.model.tier === 'custom')
+    await assertProviderBudget(tx, lease.taskRootId, true)
     if (runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型请求输入损坏。')
     const measurement = await tx.agentExecutionOutbox.findUnique({
       where: { eventKey: `context-usage:${operation.id}` },
@@ -522,7 +523,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     // An assistant answer is only a candidate for completion/continuation review.
     // Do not manufacture another user "continue" message or infer success here.
     if (last?.role === 'assistant') return { review: true as const, frame: state.frame }
-    await assertProviderBudget(tx, lease.taskRootId, state.configuration.model.tier === 'custom')
+    await assertProviderBudget(tx, lease.taskRootId, true)
     return { state }
   })
   if ('review' in current && current.review === true) return { kind: 'completion_review' as const, frame: current.frame,
@@ -761,7 +762,7 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
             action: 'workspaceAgent', kind: 'provider', parentOperationId: null }, select: { status: true } })
           return op?.status
         }))
-        if (ready) continue
+        if (ready || await continueBrokenStream(lease, ownedSignal, id)) continue
       }
       if (step.kind === 'waiting_dependency' || step.kind === 'deletion_ready' || step.kind === 'completion_review' || step.kind === 'waiting_approval' || step.kind === 'waiting_question' || step.kind === 'waiting_import' || step.kind === 'needs_attention') return step
     }
@@ -906,6 +907,12 @@ export async function advanceDeviceExecution(lease: RunLeaseToken, intent: Devic
     case 'waiting_approval':
       return 'waiting'
     case 'needs_attention': {
+      if ('observeProvider' in step && step.observeProvider && !lease.parent && step.frame.state.pendingOperationId) {
+        const id = step.frame.state.pendingOperationId
+        const ready = await observeInterruptedTurn(signal, () => withRunLease(lease, async tx =>
+          (await tx.agentOperation.findFirst({ where: { id, taskRootId: lease.taskRootId }, select: { status: true } }))?.status))
+        if (ready || await continueBrokenStream(lease, signal, id)) return 'progress'
+      }
       const review = 'pauseReason' in step ? step.pauseReason : undefined
       const reason = recordedPauseReason(review, 'importBoundary' in step || 'authorInputRequired' in step)
       signal.throwIfAborted()

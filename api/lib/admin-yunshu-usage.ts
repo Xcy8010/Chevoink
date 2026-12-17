@@ -531,8 +531,32 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
       ...(query.view === 'health' ? { modelHealth: modelHealth(rows) } : {}),
       cost: { deductionQuota: deduction, refundQuota: refund, netQuota: net, unknownDeductionCount, unknownRefundCount, display }, balance })
   }
-  return { read, operations }
+  // One bounded lookup by the gateway's own request id. Never trust upstream
+  // free text as a positive signal or translate a missing row into zero usage.
+  async function confirmedStreamFailure(id: string, dispatched: number, ended: number, signal: AbortSignal) {
+    if (!/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id) || retryAt > deps.now()) return false
+    try {
+      const token = await deps.loadToken()
+      if (!token) return false
+      const query = new URLSearchParams({ p: '1', page_size: '10', request_id: id,
+        start_timestamp: String(Math.floor(dispatched / 1000) - 2), end_timestamp: String(Math.ceil(ended / 1000) + 2) })
+      const result = z.object({ success: z.literal(true), data: z.object({ total: count, items: z.array(wireLog).max(10) }) })
+        .parse(await get('/api/log/', token, AbortSignal.any([signal, AbortSignal.timeout(4000)]), query))
+      const rows = result.data.items.filter(row => row.request_id === id && row.type === 2)
+      if (result.data.total !== result.data.items.length || rows.length !== 1) return false
+      const refunds = result.data.items.filter(row => row.request_id === id && row.type === 6)
+      const cost = rows[0].quota
+      if (cost == null || cost < 0 || refunds.length > 1
+        || (refunds.length ? refunds[0].quota !== cost || refunds[0].token_id !== rows[0].token_id : cost !== 0)) return false
+      const stream = JSON.parse(rows[0].other ?? '{}')?.stream_status
+      return stream?.response_status === 'failed' && stream.end_reason === 'handler_stop'
+        && /(?:you can retry|please retry|server.error|temporar(?:y|ily)|overload|try again|timed? ?out|unavailable)/i.test(JSON.stringify(stream))
+        && !/quota|balance|insufficient|billing|credit|context.length|invalid.request|authentication|permission|policy|rate.limit|limit.exceeded|额度|余额|欠费/i.test(JSON.stringify(stream))
+    } catch { return false }
+  }
+  return { read, operations, confirmedStreamFailure }
 }
 const service = createAdminYunshuUsageService()
+export const confirmedStreamFailure = service.confirmedStreamFailure
 export const getAdminYunshuModelUsage = service.read
 export const getAdminYunshuOperations = service.operations

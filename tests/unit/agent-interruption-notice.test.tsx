@@ -150,3 +150,14 @@ it.each(['needs_input', 'run_paused', null])('bypasses even a saved retry countd
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
   expect(retry).toHaveBeenCalledOnce()
 })
+
+it('shows the updated interruption and an explicit next action only after a failed retry response', async () => {
+  const retry = vi.fn(async () => {})
+  const row = (at: string) => <AgentInterruptionNotice code="model_receipt_pending" identity="one" at={at} retry={retry} message="旧提示" />
+  const view = render(row('2026-12-17T03:11:13Z'))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
+  view.rerender(row('2026-12-17T03:12:14Z'))
+  expect(screen.getByText('模型连接中断，请切换其它模型或稍后重试')).toBeTruthy()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '再次重试' })))
+  expect(retry).toHaveBeenCalledTimes(2)
+})

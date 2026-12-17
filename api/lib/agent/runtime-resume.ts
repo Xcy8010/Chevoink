@@ -146,12 +146,16 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // on the original route. It cannot refresh a routed rejection or an unknown.
   const operation = explicitRetry || (goalContinuation && modelCursor?.status === 'cancelled') ? modelCursor : null
   const original = state.configuration.model
+  const pick = captured.retryModel
+  const changedRoute = Boolean(pick?.modelTier && !pick.creditRecoveryOnly && (pick.modelTier !== original.tier
+    || pick.modelTier === 'custom' && pick.customModelId && pick.customModelId !== original.customModelId))
   const continuation = operation && ['dispatched', 'unknown'].includes(operation.status)
-    && original.tier === 'custom' && original.customModelId && original.tokenPrice?.multiplierBps === 0
+    && (original.tier === 'custom' ? original.customModelId && original.tokenPrice?.multiplierBps === 0
+      : operation.status === 'unknown' || original.tokenPrice?.multiplierBps === 0)
     && hasIndependentObservation(root) && budget.policy.version === 3 && parsedPause.data.reason !== 'user_stop'
     && operation.taskRootId === root.id && operation.operationKey === 'exec:' + (state.frame.state.nextOperationSequence - 1)
     && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
-    ? await interruptedTurn(tx, operation, original.customModelId) : null
+    ? await interruptedTurn(tx, operation, original.customModelId ?? original.tier, changedRoute) : null
   if (operation && !continuation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
     return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
   }
@@ -186,11 +190,15 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
   // Leave committed results and in-flight tools on their existing receipts.
-  const customResume = custom && explicitRetry && (state.frame.state.phase === 'idle' || continuation || rejected || unsent || operation?.status === 'prepared')
+  const switchTurn = (continuation || (explicitRetry && !custom && (reopen || unsent && !['CREDITS_RESERVED', 'CREDITS_EXHAUSTED'].includes(unsent.code))))
+    && pick?.modelTier && !pick.creditRecoveryOnly
+    && (pick.modelTier !== original.tier || original.tier !== 'custom' && pick.reasoningEffort && pick.reasoningEffort !== original.reasoningEffort)
+    ? await (await import('./runtime-admission-model.js')).resolveInterruptedSelection(tx, root.userId, pick) : null
+  const customResume = !switchTurn && custom && explicitRetry && (state.frame.state.phase === 'idle' || continuation || rejected || unsent || operation?.status === 'prepared')
     ? await (await import('./runtime-admission-model.js')).resolveCustomContinuation(tx, root.userId, configuration.model,
       captured.retryModel?.creditRecoveryOnly ? undefined : captured.retryModel, operation?.status === 'prepared')
     : null
-  const replacement = customResume ?? (!custom && explicitRetry && unsent && captured.retryModel
+  const replacement = switchTurn ?? customResume ?? (!custom && explicitRetry && unsent && captured.retryModel
     ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel)
     : null)
   if (replacement) configuration = { ...configuration, model: replacement }
@@ -234,7 +242,11 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     configurationHash = runtimeJson({ configuration: frozen, inputHash: root.inputHash }).hash
     await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration: frozen, configurationHash } })
   }
-  if (customResume) {
+  if (switchTurn && operation) {
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
+      operationId: operation.id, eventKey: 'model-switch:' + resumed.id, type: 'model.route.switched',
+      payload: { fromHash: state.head.configurationHash, toHash: configurationHash, pauseId: pause.id } } })
+  } else if (customResume) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
       eventKey: `custom-model-resume:${resumed.id}`, type: 'model.custom_resumed',
       payload: { fromHash: state.head.configurationHash, toHash: configurationHash, pauseId: pause.id } } })

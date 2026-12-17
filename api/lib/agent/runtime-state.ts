@@ -238,7 +238,7 @@ export async function saveExecutionStateInTransaction(tx: RuntimeTx, token: RunL
 export function appendModelRetryFrameInTransaction(tx: RuntimeTx, resumed: { taskRootId: string; runId: string }, frame: Awaited<ReturnType<typeof readExecutionFrame>>, interruptedAttempt?: string) {
   return executionStateWrite(resumed, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
     snapshot: { ...frame.state, phase: 'idle', pendingOperationId: null,
-      ...(interruptedAttempt ? { messages: [...frame.state.messages, { role: 'system', content: resumeGuidance }] } : {}) } }, true, interruptedAttempt)(tx)
+      ...(interruptedAttempt && frame.state.messages.at(-1)?.content !== resumeGuidance ? { messages: [...frame.state.messages, { role: 'system', content: resumeGuidance }] } : {}) } }, true, interruptedAttempt)(tx)
 }
 
 function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
@@ -287,7 +287,7 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
       if (explicitModelRetry && interruptedAttempt && operation.taskRootId === lease.taskRootId && operation.action === 'workspaceAgent'
         && operation.kind === 'provider' && !operation.parentOperationId && ['dispatched', 'unknown'].includes(operation.status)) {
         const marker = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'model-continue:' + interruptedAttempt } })
-        continued = marker?.type === 'model.author_continued' && marker.runId === lease.runId
+        continued = (marker?.type === 'model.author_continued' || marker?.type === 'model.stream_continued') && marker.runId === lease.runId
           && marker.taskRootId === lease.taskRootId && marker.operationId === operation.id
       }
       if (!continued && !deferredReview && !['succeeded', 'failed', 'cancelled'].includes(operation.status)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原操作尚未确认，不能跳过后继续。')

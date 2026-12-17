@@ -189,7 +189,7 @@ export async function renewRunLease(token: RunLeaseToken, ttlMs = 30000): Promis
   await runtimeTransaction(tx => withRunLeaseInTransaction(tx, token, async tx => {
     const now = await databaseNow(tx)
     await tx.agentRunLease.update({ where: { runId: token.runId }, data: { expiresAt: new Date(now.getTime() + ttlMs) } })
-  }), { contentionBackoff: true, contentionScope, deadline: contentionScope?.deadline })
+  }), { contentionBackoff: true, contentionScope, deadline: contentionScope?.deadline, progressRecovery: true })
 }
 
 /** Yield ownership after the local executor has fully unwound. Unlike stop,

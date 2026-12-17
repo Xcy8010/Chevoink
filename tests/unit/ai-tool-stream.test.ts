@@ -946,11 +946,12 @@ it.each(['completed','failed','missing'] as const)('requires a verified Response
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://yunshu.chevolink.com/v1/responses',expect.anything())
 })
 
-it.each(['provider_failed','early_eof'] as const)('preserves unknown dispatch on %s without reissuing or logging payloads', async cause => {
+it.each(['provider_failed','provider_transient','early_eof'] as const)('preserves unknown dispatch on %s without reissuing or logging payloads', async cause => {
   const requestId = '2'.repeat(23) + 'a'.repeat(16)
   const partial = {choices:[{delta:{tool_calls:[{index:0,id:'call',function:{name:'inspect',arguments:'{"private":'}}]}}]}
   const frames:unknown[] = [partial]
-  if (cause === 'provider_failed') frames.push({error:{message:'private provider payload'}})
+  if (cause === 'provider_failed') frames.push({error:{code:'invalid_request',message:'private provider payload please retry'}})
+  if (cause === 'provider_transient') frames.push({error:{code:'server_error',message:'An error occurred processing your request. You can retry.'}})
   const response = new Response(frames.map(f=>'data: '+JSON.stringify(f)+'\n\n').join(''), {headers:{'x-oneapi-request-id':requestId}})
   Object.defineProperty(response, 'url', {value:'https://yunshu.chevolink.com/v1/chat/completions'})
   const fetcher = vi.fn(async () => response)

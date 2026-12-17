@@ -146,12 +146,12 @@ export async function readTaskBudget(token: RunLeaseToken) {
   return withRunLease(captured, tx => readTaskBudgetInTransaction(tx, captured.taskRootId))
 }
 
-export async function assertProviderBudget(tx: RuntimeTx, taskRootId: string, ownModel = false): Promise<void> {
+export async function assertProviderBudget(tx: RuntimeTx, taskRootId: string, textModel = false): Promise<void> {
   const state = await readTaskBudgetInTransaction(tx, taskRootId)
   const incoming = await tx.agentChildExecutionGrant.findFirst({ where: { childRun: { taskRootId } } })
   if (incoming) {
     const aggregate = await readTaskBudgetInTransaction(tx, incoming.parentRootId)
     if (aggregate.unresolvedAttempts > 0n) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '父子任务仍有未确认的调用或用量，不能继续派发。')
   }
-  if (state.unresolvedAttempts > BigInt(incoming ? 0 : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + (ownModel ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
+  if (state.unresolvedAttempts > BigInt(incoming ? 0 : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + (textModel ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
 }
