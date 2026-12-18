@@ -72,6 +72,12 @@ describe('cover generation author intent', () => {
     ctx.authorQuestionAnswers.get('ask-call')!.question = '要不要先讨论如何生成封面？'
     expect(coverQuestionGrant(ctx)).toEqual({ kind: 'denied' })
     ctx.authorQuestionAnswers.get('ask-call')!.question = '要不要生成一张末日封面？'
+    ctx.authorQuestionAnswers.get('ask-call')!.question = '封面选什么风格？'
+    ctx.authorQuestionAnswers.get('ask-call')!.answer = '不用了，取消生图'
+    expect(coverQuestionGrant(ctx)).toEqual({ kind: 'denied' })
+    ctx.authorQuestionAnswers.get('ask-call')!.answer = '水墨风'
+    expect(coverQuestionGrant(ctx)).toBeUndefined()
+    ctx.authorQuestionAnswers.get('ask-call')!.question = '要不要生成一张末日封面？'
     ctx.authorQuestionAnswers.get('ask-call')!.answer = '暂不生成'
     expect(coverQuestionGrant(ctx)).toEqual({ kind: 'denied' })
   })
@@ -109,7 +115,7 @@ describe('cover generation author intent', () => {
 describe('standalone author cover brief', () => {
   const brief = '悬疑，竖版封面构图，顶部留白排标题。画面中央一座灯塔，背景是海面，冷色调，水彩质感。'
   async function decide(text: string, attachmentOnly = false, prompt = text) {
-    const tx = { agentMessage: { findFirst: vi.fn().mockResolvedValue({ id: 'author-message', parts: attachmentOnly ? [{ type: 'attachment' }] : [{ type: 'text', text }] }) } }
+    const tx = { agentMessage: { findFirst: vi.fn().mockResolvedValue({ id: 'author-message' }).mockResolvedValueOnce({ id: text === prompt ? 'author-message' : 'live-continue', parts: attachmentOnly ? [{ type: 'attachment' }] : [{ type: 'text', text }] }) } }
     const request = await import('../../api/lib/agent/original-request.js')
     const spy = vi.spyOn(request, 'readOriginalTaskRequest').mockResolvedValue({
       prompt, sourceRunId: 'run', parentRunId: null, spec: null, taskId: 'task',
@@ -118,6 +124,55 @@ describe('standalone author cover brief', () => {
       return await readCoverGenerationAuthority(tx as unknown as Parameters<typeof readCoverGenerationAuthority>[0], { userId: 'author', novelId: 'book', runId: 'run' })
     } finally { spy.mockRestore() }
   }
+
+  it.each([
+    '我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。',
+    '我想写一本东方玄幻悬疑小说。最后帮我设计一下作品封面并应用。',
+    '我想写一本玄幻小说。' + '故事发生在山城。'.repeat(180) + '最后请设计封面并应用。',
+    '设计并应用封面',
+    '把作品名称简介标签设置好后帮我制作并应用一张封面',
+    '最后给这本书配一张封面',
+    '参考市场上主流作品，帮我设计一版符合题材的封面并应用',
+    '设计封面：雪夜，一盏灯。',
+    '第一章写多少字？先保存书名简介和标签，再设计封面并应用。',
+    '书名、简介和标签都请你定，封面也请你设计好并直接用到这本书上。',
+    '你觉得主角怎么出场？先整理人物关系。接下来给这本小说做一张书封并应用。',
+    '完成前面的规划之后，麻烦你顺手把这本书的封面也给我画出来，作为当前作品的正式封面。',
+    '先设好简介和标签，别问我了，直接设计封面并用上。',
+    '设计一下作品封面并应用，之后告诉我你是怎么构思的。',
+    '最后给我设计封面并应用。' + '后续另有安排。'.repeat(200),
+  ])('uses the same author request for long tasks and dispatch: %s', async prompt => {
+    expect(mayOfferCoverGeneration(prompt)).toBe(true)
+    expect((await decide(prompt)).kind).not.toBe('denied')
+  })
+
+  it.each([
+    '请给封面生成一句宣传语',
+    '请生成封面上的宣传语',
+    '请生成一段关于封面的介绍',
+    '请创作一个以封面为线索的故事',
+    '请生成书名和简介并把上传图片设为封面',
+    '帮我写一段主角在设计封面的剧情。',
+    '我想开本书，最后不要帮我设计封面并应用。',
+    '完成书名简介后，先别给我制作封面。',
+    '整理大纲，最后只设计封面提示词，不要出图。',
+    '最后把设计好的作品封面应用上去。',
+    '最后帮我看看怎么生成封面并应用。',
+    '请应用我之前生成的那张封面。',
+    '整理小说资料，最后生成封面并应用需要多少钱？',
+    '写好简介后，如果我同意再制作封面并应用。',
+    '用户说：“最后帮我设计一下作品封面并应用。”请翻译成英文。',
+  ])('does not turn a mentioned, refused or existing image into a purchase: %s', async prompt => {
+    expect((await decide(prompt)).kind).toBe('denied')
+  })
+
+  it('keeps one cover bound to its original consent across continuation, ignoring unrelated counts', async () => {
+    const original = '参考两张人物图，设计作品封面并应用。'
+    const expected = { kind: 'one', sourceMessageId: 'author-message' }
+    expect(await decide(original)).toEqual(expected)
+    expect(await decide('继续', false, original)).toEqual(expected)
+    expect(await decide('请生成两张封面并应用其中一张')).toEqual({ kind: 'unchanged' })
+  })
 
   const textJobs = [
     '请续写下一章', '用来写正文', '按这个写人物小传', '只写细纲', '提炼关键词', '只改提示词', '帮我翻译成英文',

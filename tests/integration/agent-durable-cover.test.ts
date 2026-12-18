@@ -92,7 +92,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
     expect(await authority()).toEqual({ kind: 'denied' })
   }, undefined, '生成一张封面。'))
 
-  it.each([['好的', false], ['只生成一张封面。', false], ['只生成一张封面。', true]] as const)(
+  it.each([['我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。', false], ['好的', false], ['只生成一张封面。', false], ['只生成一张封面。', true]] as const)(
     'spends the single-image authorization once for %s (recover with rollout off: %s)', (userText, recovery) => fixture(async f => {
     const tool = coverGenerateTool
     let lease = await claim(f)

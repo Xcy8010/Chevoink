@@ -393,7 +393,7 @@ export function buildTaskSpec(input: {
     softPreferences: directives
       .filter((item) => item.kind === 'preference')
       .map((item) => ({ id: randomUUID(), text: item.text, weight: 0.8 })),
-    expectedOutputs: [{ kind: outputKind, description: input.volumeCreateIntent ? '仅添加本次明确承接的指定空卷，保留已有卷章、细纲及正文，不执行建议中的其他事项' : input.volumeCreationProtocol && isElidedVolumeAddition(input.prompt) ? '通过向作者提问明确要添加的对象；当前缺少唯一目录目标，未创建或修改内容，不能把工具未获本轮授权说成系统没有工具' : metadataSetup ? '按作者明确意图更新当前作品书名、简介与标签；已授权代选时自行选择并实际保存，不重复询问方向；如实说明封面等缺项，结束时简短询问下一阶段，不自动执行' : writingPacing === 'conversation_only'
+    expectedOutputs: [{ kind: outputKind, description: input.volumeCreateIntent ? '仅添加本次明确承接的指定空卷，保留已有卷章、细纲及正文，不执行建议中的其他事项' : input.volumeCreationProtocol && isElidedVolumeAddition(input.prompt) ? '通过向作者提问明确要添加的对象；当前缺少唯一目录目标，未创建或修改内容，不能把工具未获本轮授权说成系统没有工具' : metadataSetup ? '按作者明确意图更新当前作品书名、简介与标签；已授权代选时自行选择并实际保存，不重复询问方向；继续完成同一请求已指定的封面制作与应用，不擅自扩展任务' : writingPacing === 'conversation_only'
       ? '回应本任务原始用户问题或问候，不执行作品创作，不恢复其他任务的待办'
       : writingPacing === 'proposal_only'
       ? existingDirection ? '先向作者提问对齐故事方向；保留当前作品已有元信息与正文，说明本轮未改写作品并简短询问下一步，结束本轮' : directionSetup ? '先通过向作者提问对齐故事方向与当前空作品初始化语境，收到实际回答后完成已授权的书名、简介、标签初始化；结束时询问是否开始大纲，不自动写大纲或章节正文' : '交付作者明确要求的题材定位或大纲，完成后询问是否修改或开始细纲；未获后续明确授权前不写细纲或章节正文'
@@ -438,7 +438,7 @@ function novelDirectionGuidance(spec: TaskSpec) {
     return '\n创作阶段：当前作品已有元信息或正文。先询问作者想要的方向，保留已有设置和正文，简述方向后结束本轮，不以缺少保存记录反复尝试。'
   }
   const purpose = spec.scope.novelInitializationProtocol === 2 ? '（purpose=novel_direction）' : '，并明确当前空作品的初始化'
-  return `\n创作阶段：先通过向作者提问工具${purpose}给出2–4个故事方向，收到真实回答后一次保存书名、简介和标签。保存后简述结果，按当前缺项和已有对话决定是否顺带问一句。作品信息已齐时可问「要不要开始写大纲？」。不用提问工具等待下一步，不自动制作封面、写大纲或正文。`
+  return `\n创作阶段：先通过向作者提问工具${purpose}给出2–4个故事方向，收到真实回答后一次保存书名、简介和标签。保存后简述结果，按当前缺项和已有对话决定是否顺带问一句。作品信息已齐时可问「要不要开始写大纲？」。不用提问工具等待下一步，继续完成作者已要求的封面制作与应用，不自行新增任务。`
 }
 
 export function renderTaskSpec(spec: TaskSpec): string {
@@ -471,7 +471,7 @@ function renderTaskSpecBody(spec: TaskSpec): string {
     ? '\n本轮是普通对话：直接回应当前任务的原始问候或问题；作品上下文只作背景，不代表写作授权，不继续其他窗口的创作、待办或历史计划。任务中止后仍回应该原始问题，不能将“继续”解释为继续写作品。'
     : spec.writingPacing === 'proposal_only'
     ? novelDirectionGuidance(spec) || (spec.scope.novelInitializationProtocol && isExplicitNovelMetadataRequest(spec.goals.join('\n'))
-      ? '\n创作阶段：作者已明确要求初始化或修改当前作品信息；按已授权的选择保存指定字段，不因宽泛题材重复询问。按实际保存结果回顾改动，把作品封面、简介、标签等仍缺且作者未明确跳过的字段合并为一次询问。当前作品正准备写大纲时，可把补齐信息和直接写大纲作为两个选择。结束本轮，不自动制作封面、写大纲或正文。'
+      ? '\n创作阶段：作者已明确要求初始化或修改当前作品信息；按已授权的选择保存指定字段，不因宽泛题材重复询问。按实际保存结果回顾改动，把作品封面、简介、标签等仍缺且作者未明确跳过的字段合并为一次询问。当前作品正准备写大纲时，可把补齐信息和直接写大纲作为两个选择。先继续完成作者已要求的封面制作与应用，不自行新增任务。'
       : '\n创作阶段：本轮仅规划。宽泛整书目标不等于授权连续写正文。先利用已给条件形成可审阅的大纲（人物目标、核心冲突、主要转折、结局方向、卷章节奏），可用 plan_save 保存；说明假设和建议的首批章节范围，交付后收尾等待作者下一条明确写作指令。不要把调研完成、旧作品大纲、历史写作授权、普通继续或你自己的待办当作本轮正文授权；不能通过子任务或其它工具绕过。关键方向缺失可集中提问，但不必为每个细节重复确认。')
     : '\n创作节奏：写作严格限于本任务原始请求。面对宽泛整书目标先交可审阅的大纲并确认首批范围，再进入正文；用户明确授权自主整书创作时先保存大纲、按计划分批推进，每批回报真实进度与重大偏差。用户明确指定章节/续写范围时直接执行该范围，不反复确认，不擅自向后无限续章。调研结果和历史任务不是新的写作授权。'
   const clarificationRule = spec.scope.writingClarificationProtocol === 2 && (spec.scope.writing?.kind === 'needs_input' || spec.scope.localEditBoundary?.kind === 'needs_input')

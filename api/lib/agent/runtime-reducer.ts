@@ -1,3 +1,5 @@
+import { originalPrompt } from './original-request.js'
+import { requestsCoverWork } from './cover-generation-authority.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
 import { agentQuestionPromptsSchema } from '../../../shared/contracts/schemas.js'
@@ -194,7 +196,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
           && parsedInput.data.input.args.purpose === 'novel_direction' && display.success
         const metadata = z.object({ title: z.string().trim().min(1), summary: z.string().trim().min(1), tags: z.array(z.string()).min(1) })
           .safeParse(parsedInput.data.input.args)
-        const setupTitle = !failed && operation.action !== 'ask_user' && directionSetup && metadata.success ? metadata.data.title : ''
+        const setupTitle = !failed && operation.action !== 'ask_user' && directionSetup && !requestsCoverWork(originalPrompt(current.originalRequest) ?? spec.goals.join('\n')) && metadata.success ? metadata.data.title : ''
         const setupBlocked = directionSetup && isNovelSetupAuthorityFailure(operation.action, failure?.data?.code)
         if (timeout || cancelled || answeredDirection || answeredBatch || setupTitle || setupBlocked) {
           const finished = new Set(frame.state.messages.slice(assistantIndex + 1)

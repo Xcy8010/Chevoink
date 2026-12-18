@@ -3239,6 +3239,21 @@ describe('tool execution authority (real dispatch, mocked global registry)', () 
     expect(result).toMatchObject({ ok: false, report: '这项请求无法生成。该请求涉及《用户服务协议》禁止生成的内容。可以改写为非露骨的情感冲突。', toolCallCount: 0 })
   })
 
+  it('keeps cover creation and application available after earlier work in the same request', async () => {
+    const meta = tool('novel_update_meta', async () => ({ output: '已保存简介和标签' }), false)
+    const cover = tool('cover_generate', async () => ({ output: '候选已生成' }), false)
+    const apply = tool('cover_apply', async () => ({ output: '已应用' }), false)
+    mocks.tools = [meta, cover, apply]
+    mocks.openAITools.mockReturnValue(mocks.tools.map(item => ({ type: 'function', function: { name: item.name,
+      description: item.description, parameters: { type: 'object', properties: {} } } })))
+    queue(response('', [call('metadata', meta.name)]), response('', [call('image', cover.name)]),
+      response('', [call('apply', apply.name)]), response('已保存作品资料并应用封面。'))
+    await run('我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。')
+    expect(meta.execute).toHaveBeenCalledOnce()
+    expect(cover.execute).toHaveBeenCalledOnce()
+    expect(apply.execute).toHaveBeenCalledOnce()
+  })
+
   it('skips an unrelated cover proposal and continues the same batch and final answer', async () => {
     const cover = tool('cover_generate', async () => { throw new Error('must not dispatch') }, false)
     const read = tool('chapter_read', async () => ({ output: '主角守着灯塔。' }))
