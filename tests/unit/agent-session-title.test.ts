@@ -90,6 +90,13 @@ describe('Studio task naming', () => {
     expect(title).not.toMatch(/未命名作品|#|林辰|铜钱/)
   })
 
+  it('names the requested work without the placeholder or boilerplate', () => {
+    expect(fallbackSessionTitle('设计封面，不要应用')).toBe('设计作品封面')
+    expect(fallbackSessionTitle('雨落在南城的青石板上。\n请润色这段文字。')).toBe('润色这段文字')
+    expect(fallbackSessionTitle('先帮我设计一下封面并且应用。')).toBe('设计并应用封面')
+    expect(fallbackSessionTitle('我想写一本东方玄幻悬疑小说')).toBe('创作东方玄幻悬疑小说')
+  })
+
   it('recognizes only the system default title forms', () => {
     expect(isDefaultSessionTitle('新任务')).toBe(true)
     expect(isDefaultSessionTitle('雾港来信 写作会话')).toBe(true)

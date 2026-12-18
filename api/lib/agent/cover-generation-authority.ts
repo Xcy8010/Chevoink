@@ -15,6 +15,7 @@ const coverFirstRefusal = /^(?:作品)?(?:封面|书封)(?:先|暂时)?(?:不要
 const proposalObject = /(?:封面|书封)(?:(?:候选|设计|生成|专用|参考)?(?:的|用的)?)(?:方案|建议|提示词|文案|构图|思路|灵感|说明|示例|教程)|(?:多少钱|价格|收费|费用|查价|询价|报价|好贵|太贵|很贵|失败了|怎么|如何|要不要|是否|问我)/iu
 const onlyOtherAction = /^(?:(?:请|先|只|仅|先只|先给我|请帮我|帮我|给我)\s*)*(?:讨论|聊聊|讲(?:讲|解)?|推荐|介绍|描述|说明|构思|规划|想想|拟(?:定|个)|列(?:出|个)|应用|选择|选用|选|查看|看|检查|评价|查询|查查?|问|了解|报价|确认(?:价格))/u
 const directAction = new RegExp('^(?:(?:请(?:你)?|麻烦(?:你)?|能(?:否|不能)|可以|请帮我|帮我|给我|为我|我想(?:请你|让你)?|我(?:已经)?(?:明确)?(?:同意|确认|授权)|能帮我|然后|并且?|再|先|只|直接|现在|开始|马上|立刻)\\s*){0,6}(?:(?:按照|按|用|根据|参考|给|为|替|替我|帮|把|将|给这本|给小说)\\s*[^。！？，、，；;]{0,44}?)?(' + action + '[^。！？，、，；;]{0,90})', 'iu')
+const startsWithCreation = new RegExp('^(?:(?:请你?|麻烦你?|帮我|给我|为我|我想|先|再|直接|现在|马上|立刻)\\s*)*' + action + '(?!(?:过|好|出来|完成|完|好后)?的|过了|好了)', 'iu')
 const contextualAction = new RegExp('^' + action + '(?:吧|一下|一张|一个|一版|两张|候选(?:图)?|图片|一下吧)?\\s*$', 'iu')
 const delegated = /(?:封面|书封).{0,18}(?:交给你(?:来做|负责|处理)?|你来(?:做|画|生成|制作|负责|处理)|你全权负责|由你全权决定|你来定(?:风格|画面)?并做)/u
 const coverFirstAction = new RegExp('^(?:封面|书封)\\s*(?:(?:则|就|也|请|帮我|由你|直接|先|只|仅|最多|按.{1,40}|用.{1,40})\\s*)*' + action + '(?!师)(?:一下|一张|一版|两张|候选(?:图)?|图片|吧)?$', 'iu')
@@ -108,8 +109,12 @@ function directCoverGeneration(author: string): boolean {
     if (onlyOtherAction.test(clause)) return false
     if (coverSubject.test(clause)) {
       // Keep a scene after “生成封面：” separate from the requested object.
-      const [prefix] = clause.split(/[：:]/u, 1)
-      const command = coverTarget.test(prefix) ? prefix : clause
+      // An application after a creation command is a second operation.
+      // Existing images ("把我生成的封面直接应用") do not authorize paid rendering.
+      const creation = clause.replace(/((?:封面|书封)(?:候选图?|图|图片)?)\s*(?:并且?|然后|之后|再|后|顺便|并帮我)\s*(?:直接|自动|立即|帮我)?(?:应用|使用|设为封面|设为作品封面)(?:到(?:当前|本|这部)?作品|为作品封面)?[.\s]*$/u, '$1')
+      if (creation !== clause && !startsWithCreation.test(clause)) return false
+      const [prefix] = creation.split(/[：:]/u, 1)
+      const command = coverTarget.test(prefix) ? prefix : creation
       const effect = directAction.exec(command)?.[1]
       if (proposalObject.test(command)) return false
       if (effect && coverTarget.test(effect) && !/(?:关于|一份|调查|报告|资料|整理)/u.test(effect)) return true

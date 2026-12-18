@@ -682,3 +682,16 @@ it('unlocks a member model and shows its activity price while retaining the moun
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
   expect(onSend.mock.calls).toHaveLength(1)
 })
+
+it('keeps the welcome attachment menu inside the conversation and scrollable', () => {
+  render(<div data-agent-body><AgentComposer {...props()} welcome /></div>)
+  const menu = screen.getByLabelText('添加内容').closest('details')!
+  vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({ top: 300 } as DOMRect)
+  vi.spyOn(menu.closest('[data-agent-body]')!, 'getBoundingClientRect').mockReturnValue({ top: 70 } as DOMRect)
+  menu.open = true
+  fireEvent(menu, new Event('toggle'))
+  expect(menu.style.getPropertyValue('--attachment-room')).toBe('214px')
+  const card = menu.querySelector(':scope > div')!
+  expect(card.classList.contains('scrollbar-none')).toBe(true)
+  expect(card.classList.contains('overflow-y-auto')).toBe(true)
+})

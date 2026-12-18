@@ -121,6 +121,16 @@ async function bootstrapDiagnostic(runId: string, failures: ReturnType<typeof ob
 }
 
 describe.runIf(available)('fresh native admission and unstarted bootstrap', () => {
+  it('names a default window from the first author prompt before device dispatch', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const session = await prisma.agentSession.create({ data: { userId: f.userId, novelId: f.novelId, title: '未命名作品 写作会话' } })
+    const result = await startLoopRun(f.userId, { sessionId: session.id, novelId: f.novelId, mode: 'build',
+      prompt: '先帮我设计一下封面并且应用。' }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    expect(result.sessionTitle).toBe('设计并应用封面')
+    expect((await prisma.agentSession.findUniqueOrThrow({ where: { id: session.id } })).title).toBe(result.sessionTitle)
+  }))
+
   it('admits a fresh Free device task from the verified capability even outside the historical durable rollout', () => fixture(async f => {
     await ready(f)
     env.agentDurableRolloutUserIds = []

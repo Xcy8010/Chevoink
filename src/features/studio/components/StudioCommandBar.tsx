@@ -122,6 +122,7 @@ export default function StudioCommandBar(props: Props) {
     switch (key) {
       case 'novel':
         return <>
+          <button type="button" className={item} disabled={props.switchingNovel} onClick={() => { closeMenu(); props.onCreateNovel() }}><BookOpen className="h-3.5 w-3.5" />新建作品</button>
           {props.onCreateVolume ? <button type="button" className={item} onClick={() => { closeMenu(); props.onCreateVolume?.() }}><FolderPlus className="h-3.5 w-3.5" />新建卷</button> : null}
           <button type="button" className={item} onClick={() => { closeMenu(); props.onCreateChapter?.() }}><FilePlus2 className="h-3.5 w-3.5" />新建章</button>
           <button type="button" className={item} onClick={() => { closeMenu(); props.onCreatePlan?.() }}><NotebookPen className="h-3.5 w-3.5" />新建计划</button>

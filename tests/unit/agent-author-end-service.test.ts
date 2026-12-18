@@ -98,6 +98,16 @@ describe('author-ended run API boundary', () => {
     expect(workspace.items[0].activeAgent).toEqual(full.items[0].activeAgent)
     expect(JSON.stringify(workspace).length).toBeLessThan(JSON.stringify(full).length)
   })
+  it('projects the first prompt for legacy unnamed windows, independently of the latest preview', async () => {
+    db.agentSession.findMany.mockResolvedValueOnce([{
+      id: 'session', userId: 'user', novelId: 'novel', title: '未命名作品 写作会话', status: 'active',
+      createdAt: record.createdAt, updatedAt: record.createdAt, pinnedAt: null, toolPolicy: null,
+      runs: [{ novelId: 'novel', status: 'completed', inputSummary: '接着写', outputSummary: '完成' }],
+    }]).mockResolvedValueOnce([{ id: 'session', novelId: 'novel',
+      runs: [{ novelId: 'novel', inputSummary: '先帮我设计一下封面并且应用。' }] }])
+    const result = await listAgentSessionsData('user', 'novel')
+    expect(result.items[0]).toMatchObject({ title: '设计并应用封面', latestMessagePreview: '完成' })
+  })
   it('lists one scoped main run in stable order and returns only its author-visible preview', async () => {
     db.agentSession.findMany.mockResolvedValue([{
       id: 'session', userId: 'user', novelId: 'novel', title: '有效任务', status: 'active', lastRunAt: null,

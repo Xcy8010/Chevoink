@@ -25,7 +25,15 @@ function sanitizeGeneratedTitle(raw: string): string {
 /** A local task summary is also used by admission paths that never call a model. */
 export function fallbackSessionTitle(prompt: string): string {
   const lines = prompt.replace(/未命名作品/g, '').split(/[\r\n]+/).map(line => line.trim())
-  const request = lines.filter(line => /^(?:请|帮我|帮忙|麻烦|接下来|根据|参考|对|把|为|继续|续写|写|完成|润色|修订|修改|分析|检查|审阅|总结|规划|设计|整理|创建|生成)/.test(line)).at(-1) ?? ''
+  const request = lines.filter(line => /^(?:先|请|给我|我想|我要|帮我|帮忙|麻烦|接下来|根据|参考|对|把|为|继续|续写|写|完成|润色|修订|修改|分析|检查|审阅|总结|规划|设计|整理|创建|生成|制作|画|做|应用|更换|创作|开本|优化|完善|编写|调整|撰写|构建|梳理|对比|提取|翻译|制定|补充|扩写|改写)/u.test(line)).at(-1) ?? ''
+  const subject = request.replace(/^(?:先|请|麻烦|帮我|给我|我想|我要|帮忙|一下)+/u, '')
+  if (/^(?:设计|制作|生成|画|做|应用|更换)/u.test(subject) && /封面|书封/u.test(subject)) {
+    if (/提示词|方案|构图/u.test(subject)) return '设计封面方案'
+    if (/^(?:应用|更换)/u.test(subject)) return '更换作品封面'
+    return /应用|设为/u.test(subject) && !/(?:不要|不用|先不|别|暂不|不必)(?:直接)?(?:应用|设为)/u.test(subject) ? '设计并应用封面' : '设计作品封面'
+  }
+  const novel = subject.match(/^(?:创作|写|创建|开)(?:一本|一部|本|部)?(?:长篇)?([\p{Script=Han}]{1,8})小说/u)
+  if (novel) return '创作' + novel[1] + '小说'
   const chapterPattern = /第[一二三四五六七八九十百千万零〇两\d]{1,6}章/
   const chapter = request.match(chapterPattern)?.[0] ?? lines.join(' ').match(chapterPattern)?.[0]
   const action = /续写|继续/.test(request) ? '续写' : /润色/.test(request) ? '润色'
@@ -34,6 +42,10 @@ export function fallbackSessionTitle(prompt: string): string {
         : /创作|写|完成|生成|创建/.test(request) ? '创作' : '整理'
   const writing = ['续写', '润色', '修订', '创作'].includes(action)
   const topic = chapter ?? (request.match(/章节|人物|设定|大纲|书名|封面/)?.[0])
+  if (!chapter) {
+    const operation = subject.match(/^(?:续写|润色|检查|整理|优化|修改|修订|分析|总结|规划|设计|重写|完善|编写|调整|撰写|创建|构建|梳理|对比|提取|翻译|制定|补充|扩写|改写|帮忙)[\p{Script=Han}\d]{2,10}/u)?.[0]
+    if (operation && !operation.includes('写作会话')) return operation.length >= 6 ? operation : operation + '任务'
+  }
   const title = topic ? `${action}${topic}${writing && chapter ? '正文' : '任务'}` : `${action}作品写作任务`
   return Array.from(title).length <= 12 ? title : `${action}章节写作任务`
 }
@@ -44,7 +56,7 @@ function generatedSessionTitle(raw: string, prompt: string): string | null {
   const title = sanitizeGeneratedTitle(raw)
   const length = Array.from(title).length
   if (prompt.includes(title) && !/续写|创作|写作|润色|修订|修改|分析|检查|审阅|总结|规划|设计|整理|创建|生成|优化|完善|补写/.test(title)) return null
-  return length >= 6 && length <= 12 && !title.includes('未命名作品') && !/[，。！？、,.!?:：；;]/.test(title) ? title : null
+  return length >= 6 && length <= 12 && !/(未命名作品|写作会话)/.test(title) && !/[，。！？、,.!?:：；;]/.test(title) ? title : null
 }
 
 export async function autoNameSession(input: {

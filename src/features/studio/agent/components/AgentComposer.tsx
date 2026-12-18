@@ -1192,6 +1192,28 @@ export function AgentComposer({
 
   const compact = centered && !expanded && (!hardBreak && (blankDraft || !draftWraps)) && !attachments.length && !references.length && !pinnedSkills.length && !pinnedSubagent && !goalMode && !publicSearch && !attachError && !voiceActive && !pendingVoice && !uploading
   const composerRef = useComposerHeight<HTMLDivElement>(expanded ? 'expanded' : compact ? 'inline' : multiline ? 'multiline' : 'standard')
+  useLayoutEffect(() => {
+    const menu = attachmentMenuRef.current
+    const body = menu?.closest('[data-agent-body]')
+    if (!welcome || !menu || !body) return
+    const measure = () => {
+      if (!menu.open) return
+      const top = Math.max(0, body.getBoundingClientRect().top)
+      const room = menu.getBoundingClientRect().top - top - 16
+      menu.style.setProperty('--attachment-room', Math.max(0, room) + 'px')
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(body)
+    if (composerRef.current) observer?.observe(composerRef.current)
+    menu.addEventListener('toggle', measure)
+    measure()
+    return () => {
+      observer?.disconnect()
+      menu.removeEventListener('toggle', measure)
+      menu.style.removeProperty('--attachment-room')
+    }
+  }, [welcome, composerRef])
+
   function openToolbarMenu(event: MouseEvent<HTMLElement>, disabledMenu = false) {
     if (disabledMenu) { event.preventDefault(); return }
     for (const { current } of [attachmentMenuRef, creativeModeRef, modelMenuRef]) {
@@ -1402,7 +1424,7 @@ export function AgentComposer({
             >
               <Plus className="h-[22px] w-[22px] transition-transform group-open/attach:rotate-45" />
             </summary>
-            <div className="absolute bottom-full left-0 z-50 mb-2 max-h-[min(32rem,60dvh)] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass py-1 shadow-[0_14px_34px_rgba(15,23,42,0.16)]">
+            <div style={welcome ? { maxHeight: 'min(32rem, 40dvh, var(--attachment-room, 32dvh))' } : undefined} className={cn(welcome && 'scrollbar-none', "absolute bottom-full left-0 z-50 mb-2 max-h-[min(32rem,60dvh)] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass py-1 shadow-[0_14px_34px_rgba(15,23,42,0.16)]")}>
               {renderToolMenu(false)}
             </div>
           </details>

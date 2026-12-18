@@ -165,6 +165,7 @@ type AgentPanelProps = {
   questionAuthorId?: string
   selection?: { text: string; start?: number; end?: number } | null
   ensureSession: () => Promise<EntityId>
+  onSessionNamed?: (sessionId: string, title: string) => void
   /** SSE 事件透传：宿主据此同步章节树/编辑器等工作区状态 */
   onStreamEvent?: (event: AgentStreamEvent) => void
   onRemoteTurnCompleted?: (messages: AgentUIMessage[]) => void
@@ -248,6 +249,7 @@ export function AgentPanel({
   questionAuthorId,
   selection,
   ensureSession,
+  onSessionNamed,
   onStreamEvent,
   onRemoteTurnCompleted,
   pendingReviewCount = 0,
@@ -1478,6 +1480,7 @@ export function AgentPanel({
           }
         }
         if (!result) { useOutgoingMessages.getState().remove(outgoingId); return }
+        if (result.sessionTitle) onSessionNamed?.(resolvedSessionId, result.sessionTitle)
         if (cardCommand) {
           queueRetry.current = null
           if (cardCommand === 'use') void refetchCredits()
@@ -1535,7 +1538,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
+    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
   )
 
 

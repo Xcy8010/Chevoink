@@ -139,3 +139,13 @@ it('exposes the read-only history entry in the settings general panel for the cu
   fireEvent.click(await screen.findByRole('button', { name: /导入记录与恢复/ }))
   expect(onOpenImportHistory).toHaveBeenCalledOnce()
 })
+
+it('opens the shared new work flow before the volume entry', () => {
+  const create = vi.fn()
+  render(<MemoryRouter><StudioCommandBar {...commandProps} onCreateNovel={create} onCreateVolume={vi.fn()} /></MemoryRouter>)
+  fireEvent.click(screen.getByRole('button', { name: '作品' }))
+  const button = screen.getByRole('button', { name: '新建作品' })
+  expect(button.nextElementSibling?.textContent).toBe('新建卷')
+  fireEvent.click(button)
+  expect(create).toHaveBeenCalledOnce()
+})

@@ -706,6 +706,7 @@ export interface AgentReviewReceiptWait {
 }
 
 export interface StartAgentLoopRunResponse {
+  sessionTitle?: string
   requestModel?: AuthorRequestModel
   executionLocation?: 'device' | 'cloud'
   connectionStopToken?: string

@@ -90,7 +90,7 @@ import { hasCancelledDurableQuestion, readPendingDurableQuestion, recordQuestion
 import { readCompletedQuestionDecision, readPendingCompletedQuestion, recordCompletedQuestionDecision } from './runtime-question-followup.js'
 import { interactiveRunSlots, QUESTION_CLOSING_ROOT_STATUS } from './run-slots.js'
 import { streamDurableRun } from './runtime-stream.js'
-import { isDefaultSessionTitle } from './session-title.js'
+import { fallbackSessionTitle, isDefaultSessionTitle } from './session-title.js'
 import { withUserRunLock } from './run-lock.js'
 import { admitGoalRun, bindGoalRun, type GoalRunAdmission } from './goal-run-admission.js'
 import { assertGoalFence, readGoalExecution } from './goal-fence.js'
@@ -615,6 +615,7 @@ export async function startLoopRunLocked(
   const queuedRequest = options.queuedRequest
   const admittedMessageId = randomUUID()
   let initializeGoalDurable = false
+  let sessionTitle: string | undefined
   let initializeFreshDurable = false
   let replayedCompletedAnswer = false
   let executionLocation: StartAgentLoopRunResponse['executionLocation']
@@ -711,6 +712,17 @@ export async function startLoopRunLocked(
     }
     await tx.agentMessage.create({ data: { id: admittedMessageId, runId: created.id, sessionId: session.id,
       role: options.goal && options.goal.trigger !== 'author' ? 'system' : 'user', parts: admittedParts } })
+    // Name on admission: device and durable runs need not enter the legacy loop.
+    if (session.title && isDefaultSessionTitle(session.title) && !session.spawnedFromRunId
+      && !previousRun && !durablePrevious && (!options.goal || options.goal.trigger === 'author')) {
+      const title = fallbackSessionTitle(input.prompt)
+      const named = await tx.agentSession.updateMany({
+        where: { id: session.id, userId, novelId: session.novelId, title: session.title,
+          runs: { none: { ...MAIN_RUN_FILTER, id: { not: created.id } } } },
+        data: { title },
+      })
+      if (named.count) sessionTitle = title
+    }
     let placement: Awaited<ReturnType<typeof chooseNewExecutionPlacement>>
     // Opt in only a genuine fresh author admission. Async bootstrap,
     // old missing contracts, goal continuation and child briefs cannot mint a
@@ -865,7 +877,7 @@ export async function startLoopRunLocked(
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
   if (!executionLocation) ownScheduledConnection(run.id)
   const requestModel = authorRequestModel(run)
-  if (executionLocation === 'device') return { runId: run.id, sessionId: session.id, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, executionLocation, observerIndependent: true, requestModel }
+  if (executionLocation === 'device') return { runId: run.id, sessionId: session.id, sessionTitle, runGoalId: options.goal?.goalId ?? null, status: 'queued', streamUrl: `/api/agent/runs/${run.id}/stream`, executionLocation, observerIndependent: true, requestModel }
   if (initializeFreshDurable) {
     void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, run.id))
       .catch(() => console.error('[agent-loop] 初始化派发未确认', { runId: run.id }))
@@ -916,6 +928,7 @@ export async function startLoopRunLocked(
   return {
     runId: run.id,
     sessionId: session.id,
+    sessionTitle,
     requestModel,
     runGoalId: options.goal?.goalId ?? null,
     status: 'running',
@@ -2222,10 +2235,28 @@ export async function listAgentSessionsData(userId: string, novelId?: string, op
     (session) => session.runs?.length || session.lastRunAt || !isDefaultSessionTitle(session.title),
   )
 
+  // Old placeholder windows: project the first author request without rewriting history.
+  const placeholders = visible.filter(item => item.runs?.length && isDefaultSessionTitle(item.title))
+  const firstTitles = new Map<string, string>()
+  if (placeholders.length) {
+    const windows = await prisma.agentSession.findMany({
+      where: { userId, id: { in: placeholders.map(item => item.id) }, ...(novelId ? { novelId } : {}) },
+      select: { id: true, novelId: true, runs: {
+        where: { ...MAIN_RUN_FILTER, userId, OR: [{ goalExecution: null }, { goalExecution: { trigger: 'author' } }] },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 1,
+        select: { novelId: true, inputSummary: true },
+      } },
+    })
+    for (const window of windows) {
+      const first = window.runs[0]
+      if (first?.novelId === window.novelId && first.inputSummary) firstTitles.set(window.id, fallbackSessionTitle(first.inputSummary))
+    }
+  }
   return {
     items: visible.map(({ runs, ...session }) => {
       const latest = runs?.[0]
       const dto = toAgentSession({ ...session, ...(Array.isArray(runs) ? { hasAgentHistory: runs.length > 0 } : {}) })
+      if (isDefaultSessionTitle(dto.title)) dto.title = firstTitles.get(session.id) ?? '新任务'
       if (!latest || latest.novelId !== session.novelId) return dto
       // Non-author goal admissions use a system prompt. Failed or paused output summaries may contain service notices.
       const authorInput = !latest.goalExecution || latest.goalExecution.trigger === 'author' ? latest.inputSummary : null
@@ -2311,13 +2342,13 @@ export async function searchAgentSessionsData(userId: string, query: string) {
 }
 
 export async function createAgentSessionData(userId: string, input: CreateAgentSessionRequest) {
-  const novel = await ensureOwnedNovel(userId, input.novelId)
+  await ensureOwnedNovel(userId, input.novelId)
 
   const session = await prisma.agentSession.create({
     data: {
       userId,
       novelId: input.novelId,
-      title: input.title?.trim() || `${novel.title} 写作会话`,
+      title: input.title?.trim() || '新任务',
       status: 'active',
     },
   })

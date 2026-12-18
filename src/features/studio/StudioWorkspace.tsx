@@ -4390,6 +4390,11 @@ export default function StudioWorkspace() {
           activityChapters={activityChapters}
           selection={selectionChapter?.id === selectedChapterId && editorSelection.text.trim() ? editorSelection : null}
           ensureSession={ensureAgentLoopSession}
+          onSessionNamed={(sessionId, title) => {
+            setAgentTaskWindows(current => current.map(item => item.sessionId === sessionId && !item.customNamed
+              ? { ...item, title } : item))
+            void queryClient.invalidateQueries({ queryKey: ['agent', 'sessions'] })
+          }}
           onGoalSessionCreated={handleGoalSessionCreated}
           onStreamEvent={handleAgentStreamEvent}
           onRemoteTurnCompleted={refreshCompletedRemoteWrites}

@@ -2,7 +2,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { mayOfferCoverGeneration, offerCoverTool, readCoverGenerationAuthority, coverGenerationDecision, coverQuestionGrant, precedingCoverOffer } from '../../api/lib/agent/cover-generation-authority.js'
 
 describe('cover generation author intent', () => {
+  it.each(['先帮我设计一下封面并且应用。', '请生成书封后直接应用到当前作品', '做一张封面并设为作品封面'])('accepts a combined creation and application request: %s', prompt => {
+    expect(mayOfferCoverGeneration(prompt)).toBe(true)
+    expect(coverGenerationDecision(prompt)).not.toBe('denied')
+  })
+
+  it.each(['把我生成的封面直接应用', '将之前制作的书封应用到当前作品', '把生成的封面然后应用', '把我生成的封面图再应用', '把我之前做的封面再应用', '生成过的封面再应用', '设计好的封面图再应用'])('never buys another image for %s', prompt => {
+    expect(mayOfferCoverGeneration(prompt)).toBe(false)
+    expect(coverGenerationDecision(prompt)).toBe('denied')
+  })
+
   it.each([
+    '只应用已有封面，不要生成。',
+    '先帮我设计一下封面并且应用，等我确认后再生成。',
+    '帮我设计封面方案并且应用',
+
     '不要生成封面。',
     '我的要求是先不要生成封面。',
     '是否不要生成封面？',
