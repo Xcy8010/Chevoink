@@ -173,10 +173,15 @@ function multipleCovers(author: string) {
   return /(?:两|二|[2-9]|多|几)\s*(?:张|款|版|种|幅|个候选)(?:不同的?|作品|小说|候选|的)*(?:封面|书封)|(?:封面|书封)[^。！？；\n]*(?:生成|制作|画|做|出)(?:两|二|[2-9]|多|几)\s*(?:张|款|版|种|幅)/u.test(author)
 }
 
+function requestsApplication(author: string) {
+  return clausesOf(author).some(clause => /应用|设为/u.test(clause)
+    && !/(?:不|别|勿|无需|禁止|暂缓|以后再|稍后再|等我|供我|让我)[^，。]*(?:应用|设为)/u.test(clause))
+}
+
 function dispatchDecision(text: string) {
   const decision = coverGenerationDecision(text)
   const author = authorRequest(text)
-  return decision === 'unchanged' && /应用|设为/u.test(author) && !multipleCovers(author) ? 'one' : decision
+  return decision === 'unchanged' && requestsApplication(author) && !multipleCovers(author) ? 'one' : decision
 }
 
 function questionGrant(question: string, answer: string, sourceMessageId: string): CoverGenerationAuthority | undefined {

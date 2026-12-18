@@ -174,6 +174,10 @@ describe('standalone author cover brief', () => {
     expect(await decide('请生成两张封面并应用其中一张')).toEqual({ kind: 'unchanged' })
   })
 
+  it.each(['生成封面候选供我选择，不应用。', '制作封面候选，暂时不要自动应用。', '生成封面候选，先别设为作品封面。'])('preserves candidate count without application: %s', async text => {
+    expect(await decide(text)).toEqual({ kind: 'unchanged' })
+  })
+
   const textJobs = [
     '请续写下一章', '用来写正文', '按这个写人物小传', '只写细纲', '提炼关键词', '只改提示词', '帮我翻译成英文',
     '请拟一段简介', '为小说取三个书名', '给个分数', '查一下消耗', '只想听建议', '仅存档', '暂不出图',
