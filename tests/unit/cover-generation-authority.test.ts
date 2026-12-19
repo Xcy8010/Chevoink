@@ -177,7 +177,7 @@ describe('standalone author cover brief', () => {
     expect(grant).toEqual({ kind: 'one', sourceMessageId: 'author-message', candidateCount: 2 })
     expect(await decide(original, false, original, '要不要生成封面？')).toEqual(grant)
     expect(await decide(original, false, original, '要将哪张候选图设为作品封面？', '暂不应用')).toEqual(grant)
-    expect(await decide(original, false, original, '要不要生成一张封面？')).toEqual({ kind: 'one', sourceMessageId: 'author-message' })
+    expect(await decide(original, false, original, '要不要生成一张封面？')).toEqual({ kind: 'one', sourceMessageId: 'author-message', offer: '要不要生成一张封面？' })
     expect(await decide(original, false, original, '要不要生成封面？', '取消')).toEqual({ kind: 'denied' })
   })
 

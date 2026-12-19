@@ -92,8 +92,8 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
     expect(await authority()).toEqual({ kind: 'denied' })
   }, undefined, '生成一张封面。'))
 
-  it.each([['我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。', false], ['好的', false], ['只生成一张封面。', false], ['只生成一张封面。', true]] as const)(
-    'spends the single-image authorization once for %s (recover with rollout off: %s)', (userText, recovery) => fixture(async f => {
+  it.each([['我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。', false, 2], ['好的', false, 1], ['只生成一张封面。', false, 1], ['只生成一张封面。', true, 1]] as const)(
+    'spends the generation authorization once for %s (recover with rollout off: %s)', (userText, recovery, count) => fixture(async f => {
     const tool = coverGenerateTool
     let lease = await claim(f)
     const directory = await mkdtemp(path.join(os.tmpdir(), 'chevoink-cover-pg-'))
@@ -120,8 +120,8 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       vi.spyOn(ai, 'resolveCoverImageRuntime').mockResolvedValue(runtime)
       vi.spyOn(novelData, 'normalizeCoverImageUrl').mockResolvedValue('/api/uploads/novel-covers/single-fixture.png')
       const transport = vi.spyOn(ai, 'requestCoverImages').mockImplementation(async (_selected, input) => {
-        expect(input.count).toBe(1)
-        return new Response(JSON.stringify({ data: [{ url: 'https://images.invalid/one.png' }] })) as unknown as Awaited<ReturnType<typeof ai.requestCoverImages>>
+        expect(input.count).toBe(count)
+        return new Response(JSON.stringify({ data: Array.from({ length: count }, (_, i) => ({ url: 'https://images.invalid/' + i + '.png' })) })) as unknown as Awaited<ReturnType<typeof ai.requestCoverImages>>
       })
       const step = () => executeDurableToolStep(lease, controller().signal)
       if (recovery) {
@@ -134,12 +134,12 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       if (recovery) env.appEnv = 'production'
       try {
         await expect(step()).resolves.toMatchObject({ kind: 'tool',
-          result: { display: { kind: 'coverImages', images: [expect.any(Object)] } } })
+          result: { display: { kind: 'coverImages', images: Array.from({ length: count }, () => expect.any(Object)) } } })
       } finally { env.appEnv = previousEnv }
       await expect(executeDurableToolStep(lease, controller().signal)).resolves.toMatchObject({ kind: 'tool',
         result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
       expect(transport).toHaveBeenCalledOnce()
-      expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(1)
+      expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(count)
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'usage' }) })).toBe(1)
     } finally {
       vi.unstubAllEnvs()

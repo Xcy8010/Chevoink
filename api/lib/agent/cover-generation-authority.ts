@@ -246,7 +246,7 @@ export async function readCoverGenerationAuthority(tx: Prisma.TransactionClient,
   const grant = (id: string, text: string) => {
     const direct = sourceGrant(id, text)
     return confirmation?.kind === 'one' && confirmation.offer && !sourceGrant(id, confirmation.offer).candidateCount
-      ? { ...direct, candidateCount: undefined } : direct
+      ? { kind: 'one' as const, sourceMessageId: id, offer: confirmation.offer } : direct
   }
   if (coverDiscussionOnly(author)) return confirmation ?? { kind: 'denied' }
   if (!original.parentRunId && source && currentText && standaloneCoverBrief(author)

@@ -1,3 +1,4 @@
+import { isContinuationRequest } from '../../shared/agent-continuation.js'
 import { readCreditResetCardCommand } from '../../shared/credit-reset-card-command.js'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
@@ -27,6 +28,7 @@ function loadCallback(name: string, context: Record<string, unknown>) {
 }
 function sending(overrides: Record<string, unknown> = {}) {
   const context = {
+    goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
     inheritMain: true, creditSummaryQuery: { data: null }, modelTier: 'speed', customModelId: null, selectedReasoningEffort: 'high', modelSelectionExplicit: false,
@@ -42,6 +44,14 @@ function sending(overrides: Record<string, unknown> = {}) {
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+it('resumes the paused goal on a plain continuation without starting a second run', async () => {
+  const { context, send } = sending({ goalView: { goal: { status: 'paused' } } })
+  await send('继续')
+  expect(context.handleGoalResume).toHaveBeenCalledOnce()
+  expect(context.startAgentLoopRun).not.toHaveBeenCalled()
+  expect(context.enqueueAgentRequest).not.toHaveBeenCalled()
+})
+
 it.each(['running', 'awaiting_approval', 'awaiting_input', 'paused', 'failed', 'idle'] as const)('keeps picker intent separate from in-run input during %s', async phase => {
   const first = { id: 'one', runId: 'old', role: 'user' as const, parts: [], createdAt: new Date().toISOString(), requestModel: { modelTier: 'speed' as const } }
   useAgentStore.setState({ runId: 'old', phase, activeSessionId: 'session-a', loadedSessionId: 'session-a', messages: [first] })
