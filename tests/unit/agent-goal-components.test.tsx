@@ -6,10 +6,9 @@ import { AgentGoalBar } from '../../src/features/studio/agent/components/AgentGo
 import { GoalEditorDialog } from '../../src/features/studio/agent/components/GoalEditorDialog'
 import { formatCreditsMicros, formatGoalReason } from '../../src/features/studio/agent/components/goal-formatters'
 import { GoalModeChip } from '../../src/features/studio/agent/components/GoalModeChip'
-import type { AgentGoalDetail, AgentGoalSnapshot } from '../../shared/contracts/agent-goal.js'
+import type { AgentGoalSnapshot } from '../../shared/contracts/agent-goal.js'
 import { activateComposerDraft, promoteComposerDraft } from '../../src/features/studio/agent/composer-drafts'
 import { useAgentStore } from '../../src/features/studio/agent/agentStore'
-import { buildGoalResumeModel } from '../../src/features/studio/agent/goal-command'
 
 afterEach(() => {
   cleanup()
@@ -88,7 +87,10 @@ it('keeps an edited draft when the save returns a conflict error', () => {
   expect(screen.getByRole('alert').textContent).toContain('目标已在另一处更新。')
   fireEvent.click(screen.getByRole('button', { name: '保存目标' }))
   expect(onSave).toHaveBeenLastCalledWith('保留这份本地修改', expect.objectContaining({ revision: 1, stateVersion: 2 }))
-  fireEvent.click(screen.getByRole('button', { name: '读取新版并重新编辑' }))
+  expect(screen.queryByText('读取新版并重新编辑')).toBeNull()
+  expect(screen.queryByText('目标详情')).toBeNull()
+  view.rerender(<GoalEditorDialog open={false} goal={goal} busy={false} onClose={vi.fn()} onSave={onSave} />)
+  view.rerender(<GoalEditorDialog open goal={{ ...goal, objective: '另一窗口已保存的内容', revision: 2, stateVersion: 4 }} busy={false} onClose={vi.fn()} onSave={onSave} />)
   expect((screen.getByRole('textbox', { name: '目标' }) as HTMLTextAreaElement).value).toBe('另一窗口已保存的内容')
   fireEvent.change(screen.getByRole('textbox', { name: '目标' }), { target: { value: '基于新版重新修改' } })
   fireEvent.click(screen.getByRole('button', { name: '保存目标' }))
@@ -120,10 +122,13 @@ it('waits for a pending revision before accepting another edit', () => {
   const pending = { ...goal, objective: '远端更新', status: 'updating' as const, pendingRevision: 2, stateVersion: 3 }
   view.rerender(<GoalEditorDialog open goal={pending} busy={false} onClose={vi.fn()} onSave={onSave} />)
   expect((screen.getByRole('button', { name: '保存目标' }) as HTMLButtonElement).disabled).toBe(true)
-  expect((screen.getByRole('button', { name: '读取新版并重新编辑' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.queryByText('读取新版并重新编辑')).toBeNull()
   expect((screen.getByRole('textbox', { name: '目标' }) as HTMLTextAreaElement).value).toBe('本地草稿')
   view.rerender(<GoalEditorDialog open goal={{ ...pending, status: 'paused', pendingRevision: null, revision: 2, stateVersion: 4 }} busy={false} onClose={vi.fn()} onSave={onSave} />)
-  fireEvent.click(screen.getByRole('button', { name: '读取新版并重新编辑' }))
+  expect(screen.queryByText('读取新版并重新编辑')).toBeNull()
+  expect(screen.queryByText('目标详情')).toBeNull()
+  view.rerender(<GoalEditorDialog open={false} goal={goal} busy={false} onClose={vi.fn()} onSave={onSave} />)
+  view.rerender(<GoalEditorDialog open goal={{ ...goal, objective: '远端更新', revision: 2, stateVersion: 4 }} busy={false} onClose={vi.fn()} onSave={onSave} />)
   fireEvent.click(screen.getByRole('button', { name: '保存目标' }))
   expect(onSave).toHaveBeenCalledWith('远端更新', expect.objectContaining({ revision: 2, stateVersion: 4 }))
 })
@@ -142,34 +147,13 @@ it('starts from the current snapshot after closing or switching goals', () => {
   expect((screen.getByRole('textbox', { name: '目标' }) as HTMLTextAreaElement).value).toBe('另一任务')
 })
 
-it('shows usage, evidence and revision history in goal details', () => {
-  const detail: AgentGoalDetail = {
-    goal,
-    revisions: [{ revision: 1, objective: goal.objective, createdAt: goal.createdAt }],
-    evidence: [{ criterionId: 'author-objective', description: '前三章已完成', kind: 'objective', targetId: null, status: 'verified', receipt: {}, verifiedAt: goal.updatedAt }],
-    nextRevisionCursor: null,
-    nextEvidenceCursor: null,
-    completion: { progressHash: 'a'.repeat(64), canConfirm: false, needsAuthorVerification: false, blockers: [] },
-  }
-  render(<GoalEditorDialog open goal={goal} detail={detail} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
-  expect(screen.getByText('1200')).toBeTruthy()
-  expect(screen.queryByText('1200/50000')).toBeNull()
-  expect(screen.queryByText('0.003')).toBeNull()
-  expect(screen.getByText('版本历史')).toBeTruthy()
-  expect(screen.getByText('前三章已完成')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: '确认目标完成' })).toBeNull()
-})
-
-it('refreshes goal details and traps focus until the editor closes', () => {
+it('traps focus until the editor closes', () => {
   const trigger = document.createElement('button')
   document.body.append(trigger)
   trigger.focus()
-  const onLoadDetail = vi.fn()
-  const view = render(<GoalEditorDialog open goal={goal} detail={null} busy={false} onLoadDetail={onLoadDetail} onClose={vi.fn()} onSave={vi.fn()} />)
+  const view = render(<GoalEditorDialog open goal={goal} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
   const dialog = screen.getByRole('dialog')
   expect(dialog.contains(document.activeElement)).toBe(true)
-  fireEvent.click(screen.getByRole('button', { name: '刷新目标详情' }))
-  expect(onLoadDetail).toHaveBeenCalledOnce()
 
   const focusables = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]'))
   const first = focusables[0]
@@ -181,7 +165,7 @@ it('refreshes goal details and traps focus until the editor closes', () => {
   fireEvent.keyDown(last, { key: 'Tab' })
   expect(document.activeElement).toBe(first)
 
-  view.rerender(<GoalEditorDialog open={false} goal={goal} busy={false} onLoadDetail={onLoadDetail} onClose={vi.fn()} onSave={vi.fn()} />)
+  view.rerender(<GoalEditorDialog open={false} goal={goal} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
   expect(document.activeElement).toBe(trigger)
   trigger.remove()
 })
@@ -192,39 +176,6 @@ it('formats credit micros exactly and keeps implementation reason codes out of t
   expect(formatCreditsMicros('3000')).toBe('0.003')
   expect(formatGoalReason('GOAL_SCOPE_DECISION_REQUIRED')).toBe('请明确目标范围')
   expect(formatGoalReason('GOAL_UNKNOWN')).toBe('等待处理')
-})
-
-it('shows a Token ratio only for an effective verified user cap', () => {
-  const detail: AgentGoalDetail = { goal: { ...goal, executionControl: { version: 3, controlPolicy: 'until_completion', origin: 'user',
-    limits: { tokens: '9000', turns: null, activeTimeMs: null } } }, revisions: [], evidence: [], nextRevisionCursor: null, nextEvidenceCursor: null,
-  completion: { progressHash: 'a'.repeat(64), canConfirm: false, needsAuthorVerification: false, blockers: [] } }
-  const view = render(<GoalEditorDialog open goal={goal} detail={detail} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
-  expect(screen.getByText('1200/9000')).toBeTruthy()
-  view.rerender(<GoalEditorDialog open goal={goal} detail={{ ...detail, goal: { ...goal, executionControl: { version: 3, controlPolicy: 'until_completion',
-    origin: 'system_default', limits: { tokens: null, turns: null, activeTimeMs: null } } } }} busy={false} onClose={vi.fn()} onSave={vi.fn()} />)
-  expect(screen.getByText('1200')).toBeTruthy()
-  expect(screen.queryByText('1200/9000')).toBeNull()
-})
-
-it('shows author confirmation only for a confirmable completion review', () => {
-  const onConfirmCompletion = vi.fn()
-  const detail: AgentGoalDetail = {
-    goal,
-    revisions: [],
-    evidence: [],
-    nextRevisionCursor: null,
-    nextEvidenceCursor: null,
-    completion: { progressHash: 'b'.repeat(64), canConfirm: true, needsAuthorVerification: true, blockers: [] },
-  }
-  render(<GoalEditorDialog open goal={goal} detail={detail} busy={false} onClose={vi.fn()} onSave={vi.fn()} onConfirmCompletion={onConfirmCompletion} />)
-  fireEvent.click(screen.getByRole('button', { name: '确认目标完成' }))
-  expect(onConfirmCompletion).toHaveBeenCalledOnce()
-})
-
-it('uses the current effective model when a goal resumes', () => {
-  expect(buildGoalResumeModel('basic', 'stale-byok', 'low')).toEqual({ modelTier: 'speed', reasoningEffort: 'low' })
-  expect(buildGoalResumeModel('custom', 'byok-current', 'xhigh')).toEqual({ modelTier: 'custom', customModelId: 'byok-current', reasoningEffort: 'xhigh' })
-  expect(buildGoalResumeModel('speed', 'stale-byok', 'high')).toEqual({ modelTier: 'speed', reasoningEffort: 'high' })
 })
 
 it('keeps goal draft mode in the task scope during local-window promotion', () => {

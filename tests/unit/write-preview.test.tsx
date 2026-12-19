@@ -27,6 +27,10 @@ it('shows a named blank first, reveals a single saved receipt and drains after r
   expect(view.container.textContent).not.toContain(content)
   act(() => vi.advanceTimersByTime(4000))
   expect(view.container.textContent).toContain(content)
+  expect(hook.result.current.preview?.hold).toBe(true)
+  act(() => accept({ ...base, type: 'run.finished', status: 'succeeded', outputSummary: '', artifacts: [],
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } }))
+  view.rerender(<WritePreview frame={hook.result.current.preview!} close={close} />)
   act(() => vi.advanceTimersByTime(200))
   expect(hook.result.current.preview).toBeNull()
 })
@@ -103,4 +107,30 @@ it('drops failed proposals and never carries a chapter into a different workspac
   expect(hook.current.preview?.title).toBe('潮水')
   rerender({})
   expect(hook.current.preview).toBeNull()
+})
+
+it('keeps the reveal across independent plan appends until the run changes activity', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const { accept } = hook.result.current
+  act(() => accept(result))
+  const key = hook.result.current.preview?.key
+  act(() => accept({ ...result, callId: 'next', display: { kind: 'planDiff', artifactId: 'p',
+    title: '开场', beforeTitle: '开场', before: content, after: content + '更多' } }))
+  expect(hook.result.current.preview).toMatchObject({ key, hold: true, prefix: '', content: content + '更多' })
+  act(() => accept({ ...start, callId: 'another', toolName: 'chapter_read' }))
+  expect(hook.result.current.preview?.hold).toBe(true)
+  act(() => accept({ ...start, callId: 'question', toolName: 'ask_user' }))
+  expect(hook.result.current.preview?.hold).toBe(false)
+})
+it('masks a new chapter at call time before a saved body can arrive', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const { accept } = hook.result.current
+  act(() => accept({ ...start, toolName: 'chapter_write', args: { chapterId: 'ch', content } }))
+  expect(hook.result.current.preview).toMatchObject({ chapterId: 'ch', content: '', saved: false })
+  const key = hook.result.current.preview?.key
+  act(() => accept({ ...result, toolName: 'chapter_write', display:
+    { kind: 'chapterDiff', chapterId: 'ch', chapterTitle: '正文', before: '', after: content, appliedDirectly: true } }))
+  expect(hook.result.current.preview).toMatchObject({ key, content, saved: true })
 })

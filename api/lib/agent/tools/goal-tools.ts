@@ -2,10 +2,9 @@ import { z } from 'zod'
 
 import { prisma } from '../../prisma.js'
 import { readGoalExecution, assertGoalFence } from '../goal-fence.js'
-import { changeGoal, closeGoalActivity, goalSnapshot } from '../goal-store.js'
+import { goalSnapshot } from '../goal-store.js'
 import { inspectGoalEvidence } from '../goal-evidence.js'
 import { readGoalSavedProgress } from '../goal-saved-progress.js'
-import { databaseNow, runtimeJson } from '../runtime-common.js'
 import { defineTool, type ToolContext, type ToolResult } from './types.js'
 
 const READ_PERMISSION = { plan: 'allow', build: 'allow', review: 'allow' } as const
@@ -81,7 +80,7 @@ export const goalReadTool = defineTool({
 export const goalReportTool = defineTool({
   name: 'goal_report',
   title: '报告目标进度',
-  description: '报告目标进度、阻塞或需要作者确认。status=completed 只是候选声明，服务端会重新核对当前目标 revision 的真实章节/计划/研究报告/导入提交/封面回执、未完成操作和用量；条件不满足时不会写入完成证据。未知的自然语言条件必须使用 needs_author，并立即调用 ask_user，请作者明确范围。',
+  description: '按需核对目标进度。此工具只返回已保存的成果，不结束或暂停执行。交付后直接回复作者，系统自动结算。',
   parameters: goalReportSchema,
   permission: REPORT_PERMISSION,
   readOnly: false,
@@ -93,48 +92,12 @@ export const goalReportTool = defineTool({
       await assertGoalFence(tx, current.execution)
       const inspection = await inspectGoalEvidence(tx, current.goal)
       const blockers = inspection.blockers.filter(item => item.code !== 'RUN_EXECUTING' || item.id !== ctx.runId)
-      if (args.status !== 'completed') {
-        if (args.status !== 'needs_author') return { kind: 'observed' as const, goal: current.goal, inspection }
-        await assertGoalFence(tx, current.execution)
-        const now = await databaseNow(tx)
-        await closeGoalActivity(tx, current.goal, now)
-        const receipt = { source: 'goal_report', runId: ctx.runId, status: args.status,
-          criterionId: args.criterionId ?? null, messageHash: runtimeJson(args.message ?? '').hash }
-        await tx.agentGoalEvidence.upsert({
-          where: { goalId_revision_criterionId: { goalId: current.goal.id, revision: current.goal.currentRevision, criterionId: `agent-report:${ctx.runId}` } },
-          create: { goalId: current.goal.id, revision: current.goal.currentRevision, criterionId: `agent-report:${ctx.runId}`, kind: 'agent-report',
-            description: '模型报告需要作者确认目标范围或条件。', status: 'needs_author', receipt },
-          update: { kind: 'agent-report', description: '模型报告需要作者确认目标范围或条件。', status: 'needs_author', receipt, verifiedAt: null },
-        })
-        await changeGoal(tx, current.goal, { phase: 'awaiting_input', activeSince: null, nextEligibleAt: null, reasonCode: 'GOAL_SCOPE_DECISION_REQUIRED' }, 'awaiting_input')
-        return { kind: 'needs_author' as const, inspection }
-      }
-      if (inspection.needsScopeDecision || blockers.length > 0 || !inspection.hasDeliverable) {
-        return { kind: 'incomplete' as const, inspection }
-      }
-      await assertGoalFence(tx, current.execution)
-      const now = await databaseNow(tx)
-      await tx.agentGoalEvidence.upsert({
-        where: { goalId_revision_criterionId: { goalId: current.goal.id, revision: current.goal.currentRevision, criterionId: 'author-objective' } },
-        create: { goalId: current.goal.id, revision: current.goal.currentRevision, criterionId: 'author-objective', kind: 'objective',
-          description: inspection.objective, status: inspection.requirements.needsAuthorVerification ? 'needs_author' : 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now },
-        update: { status: inspection.requirements.needsAuthorVerification ? 'needs_author' : 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now },
-      })
-      if (inspection.requirements.needsAuthorVerification) {
-        await closeGoalActivity(tx, current.goal, now)
-        await changeGoal(tx, current.goal, { phase: 'awaiting_input', activeSince: null, nextEligibleAt: null,
-          reasonCode: 'GOAL_COMPLETION_REVIEW_REQUIRED' }, 'evidence.updated')
-        return { kind: 'author_review' as const, inspection }
-      }
-      return { kind: 'verified' as const, inspection }
+      return { kind: 'observed' as const, blockers, facts: inspection.facts }
     })
     if (result.kind === 'missing') return { outcome: 'failed', failureCode: 'GOAL_SCOPE_MISMATCH', output: '当前执行没有可报告的目标归属。' }
     if (result.kind === 'fenced') return { outcome: 'failed', failureCode: 'GOAL_EXECUTION_FENCED', output: '当前执行已不再是目标的活动 run，不能报告或改变目标状态。' }
-    if (result.kind === 'incomplete') return { outcome: 'failed', failureCode: 'GOAL_EVIDENCE_INCOMPLETE', output: `服务端未确认目标完成：${JSON.stringify({ blockers: result.inspection.blockers, facts: result.inspection.facts, progressHash: result.inspection.progressHash })}` }
-    if (result.kind === 'needs_author') return { outcome: 'failed', failureCode: 'GOAL_SCOPE_DECISION_REQUIRED', output: '目标需要作者确认范围或缺失条件。请立即使用 ask_user 提出明确问题；服务端已暂停自动接续。' }
-    if (result.kind === 'author_review') return { output: '当前成果已保存，请作者在目标详情中核对自然语言要求并确认完成。尚未把目标标为完成。', summary: '等待作者核对目标成果' }
-    if (result.kind === 'observed') return { output: JSON.stringify({ status: args.status, blockers: result.inspection.blockers, facts: result.inspection.facts, progressHash: result.inspection.progressHash }), summary: '记录目标进度观察' }
-    return { output: `服务端已核对当前目标 revision 的领域回执，完成证据已登记。${JSON.stringify({ progressHash: result.inspection.progressHash, facts: result.inspection.facts })}`, summary: '登记目标完成证据' }
+    return { output: JSON.stringify({ reported: args.status, blockers: result.blockers, facts: result.facts }),
+      summary: '已核对目标进度' }
   },
 })
 

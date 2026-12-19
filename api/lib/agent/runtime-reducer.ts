@@ -1,3 +1,4 @@
+import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { originalPrompt } from './original-request.js'
 import { requestsCoverWork } from './cover-generation-authority.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
@@ -182,6 +183,21 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         appended.historyReceipt = { operationId: operation.id, resultHash: receipt.resultHash,
           ...(summary ? { summary } : {}), ...(target ? { target } : {}),
           assistant: { revision: normalization.sourceRevision, hash: normalization.sourceSnapshotHash, messageIndex: assistantIndex } }
+      }
+      if (!failed && !lease.parent && operation.action === 'cover_generate' && assistant?.role === 'assistant'
+        && current.configuration.tools.some(tool => tool.function.name === 'ask_user')
+        && current.configuration.toolAuthority.some(grant => grant.name === 'ask_user' && grant.permission !== 'deny')) {
+        const selection = coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, callId)
+        if (selection) {
+          // No sibling proposed before the images existed can carry the author's choice.
+          const answered = new Set(frame.state.messages.slice(assistantIndex + 1)
+            .flatMap(item => item.role === 'tool' ? [item.toolCallId] : []))
+          for (const sibling of assistant.toolCalls ?? []) {
+            if (sibling.id !== callId && !answered.has(sibling.id)) followup.push({ role: 'tool', toolCallId: sibling.id,
+              content: '选图前拟定的调用未执行，请根据作者的回答继续。' })
+          }
+          followup.push(selection)
+        }
       }
       if (!lease.parent && assistant?.role === 'assistant' && ['ask_user', 'novel_create', 'novel_update_meta'].includes(operation.action)) {
         const spec = taskSpecSchema.safeParse(current.originalSpec).data

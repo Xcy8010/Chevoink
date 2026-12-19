@@ -5,7 +5,7 @@ import type { ToolContext } from './tools/types.js'
 
 export type CoverGenerationAuthority =
   | { kind: 'denied' | 'unchanged' }
-  | { kind: 'one'; sourceMessageId: string; offer?: string; authorBrief?: string }
+  | { kind: 'one'; sourceMessageId: string; candidateCount?: 2; offer?: string; authorBrief?: string }
 
 const affirmative = /^(?:好(?:的|呀|啊|吧)?|行(?:的)?|可以(?:的)?|同意|嗯嗯?|ok(?:ay)?|yes)[。！!.\s]*$/iu
 const coverSubject = /(?:封面|书封|book cover)/iu
@@ -173,15 +173,18 @@ function multipleCovers(author: string) {
   return /(?:两|二|[2-9]|多|几)\s*(?:张|款|版|种|幅|个候选)(?:不同的?|作品|小说|候选|的)*(?:封面|书封)|(?:封面|书封)[^。！？；\n]*(?:生成|制作|画|做|出)(?:两|二|[2-9]|多|几)\s*(?:张|款|版|种|幅)/u.test(author)
 }
 
-function requestsApplication(author: string) {
-  return clausesOf(author).some(clause => /应用|设为/u.test(clause)
-    && !/(?:不|别|勿|无需|禁止|暂缓|以后再|稍后再|等我|供我|让我)[^，。]*(?:应用|设为)/u.test(clause))
+// The source authorizes one generation request. A direct request normally
+// produces two options. A short confirmation keeps its original single grant.
+function sourceGrant(sourceMessageId: string, text: string): Extract<CoverGenerationAuthority, { kind: 'one' }> {
+  const author = authorRequest(text)
+  const single = oneOnlyCover.test(author) || !multipleCovers(author) && clausesOf(author).some(clause =>
+    /(?:生成|制作|设计|画|绘制|来|做|出|要|给我)\s*(?:一|1)\s*(?:张|版|款|幅)[^，。！？\n]{0,24}(?:封面|书封|候选图)|(?:封面|书封)[^，。！？\n]{0,10}(?:一|1)\s*(?:张|版|款|幅)|(?:^|请|只)(?:一|1)\s*(?:张|版|款|幅)(?:封面|书封)/u.test(clause))
+  return { kind: 'one', sourceMessageId, ...(!single && { candidateCount: 2 as const }) }
 }
 
-function dispatchDecision(text: string) {
-  const decision = coverGenerationDecision(text)
-  const author = authorRequest(text)
-  return decision === 'unchanged' && requestsApplication(author) && !multipleCovers(author) ? 'one' : decision
+export function coverCandidateCount(authority: CoverGenerationAuthority | undefined, requested?: number) {
+  if (!authority) return requested ?? 1 // Historical tasks have no Studio selection protocol.
+  return authority.kind === 'one' ? authority.candidateCount ?? 1 : requested ?? 2
 }
 
 function questionGrant(question: string, answer: string, sourceMessageId: string): CoverGenerationAuthority | undefined {
@@ -190,7 +193,7 @@ function questionGrant(question: string, answer: string, sourceMessageId: string
   if (withheldImage.test(reply) || /(?:取消|暂停|放弃|停止)(?:生成|制作|生图|出图|封面)/u.test(reply)) return { kind: 'denied' }
   if (!coverSubject.test(prompt)) return undefined
   if (/^(?:算了|暂不|不用了?|先不|不要|取消|不需要|否|不)[。！!，,\s]*$/u.test(reply)) return { kind: 'denied' }
-  if (directCoverGeneration(reply)) return { kind: 'one', sourceMessageId, offer: prompt }
+  if (directCoverGeneration(reply)) return { ...sourceGrant(sourceMessageId, reply), offer: prompt }
   if (!offerAction.test(prompt)) return undefined
   const implied = coverGenerationDecision(answer, prompt)
   if (implied !== 'denied'
@@ -224,38 +227,43 @@ export async function readCoverGenerationAuthority(tx: Prisma.TransactionClient,
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, sessionId: true, createdAt: true, parts: true },
   })
+  let confirmation: CoverGenerationAuthority | undefined
   if (!original.parentRunId) {
-    const liveGrant = coverQuestionGrant(subject, source?.createdAt)
-    if (liveGrant) return liveGrant
-    if (subject.durableCover) {
+    confirmation = coverQuestionGrant(subject, source?.createdAt)
+    if (!confirmation && subject.durableCover) {
       const answer = await (await import('./runtime-question.js')).readLatestOwnedQuestionAnswer(tx, subject.durableCover.lease, source?.createdAt)
-      if (answer) {
-        const grant = questionGrant(answer.question, answer.answer, answer.id)
-        if (grant) return grant
-      }
+      if (answer) confirmation = questionGrant(answer.question, answer.answer, answer.id)
     }
+    if (confirmation?.kind === 'denied') return confirmation
   }
   const originalText = original.prompt ?? ''
   const currentText = originalPrompt(source?.parts)
   const sourceText = currentText ?? originalText
   // Never infer consent from a child brief, an old request, or an assistant offer.
   const author = authorRequest(sourceText)
-  if (coverDiscussionOnly(author)) return { kind: 'denied' }
+  // A confirmation of an existing generation request spends that request's
+  // one key. A later selection must not make the original key available again.
+  const grant = (id: string, text: string) => {
+    const direct = sourceGrant(id, text)
+    return confirmation?.kind === 'one' && confirmation.offer && !sourceGrant(id, confirmation.offer).candidateCount
+      ? { ...direct, candidateCount: undefined } : direct
+  }
+  if (coverDiscussionOnly(author)) return confirmation ?? { kind: 'denied' }
   if (!original.parentRunId && source && currentText && standaloneCoverBrief(author)
     && !(multipleCovers(author) && directCoverGeneration(author))) {
-    return { kind: 'one', sourceMessageId: source.id, authorBrief: sourceText.trim() }
+    return { ...grant(source.id, sourceText), authorBrief: sourceText.trim() }
   }
-  const sourceDecision = dispatchDecision(sourceText)
-  const originalDecision = sourceText === originalText ? sourceDecision : dispatchDecision(originalText)
-  if (sourceDecision === 'one') return source ? { kind: 'one', sourceMessageId: source.id } : { kind: 'denied' }
-  if (sourceDecision === 'unchanged' && originalDecision !== 'one') return { kind: 'unchanged' }
+  const sourceDecision = coverGenerationDecision(sourceText)
+  const originalDecision = sourceText === originalText ? sourceDecision : coverGenerationDecision(originalText)
+  if (sourceDecision !== 'denied') return source ? grant(source.id, sourceText) : { kind: 'denied' }
+  if (confirmation && originalDecision === 'denied') return confirmation
   if (!affirmative.test(author)) {
-    if (currentText && currentText !== originalText && sourceDecision === 'denied'
+    if (currentText && currentText !== originalText
       && !/^(?:继续|接着|请继续|继续执行|继续任务)[。！!\s]*$/u.test(currentText)) return { kind: 'denied' }
-    if (originalDecision !== 'one') return { kind: originalDecision }
+    if (originalDecision === 'denied') return { kind: 'denied' }
     const admitted = await tx.agentMessage.findFirst({ where: { runId: original.sourceRunId, role: 'user',
       NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } })
-    return admitted ? { kind: 'one', sourceMessageId: admitted.id } : { kind: 'denied' }
+    return admitted ? grant(admitted.id, originalText) : { kind: 'denied' }
   }
   if (!source || original.parentRunId) return { kind: 'denied' }
   const preceding = await tx.agentMessage.findFirst({

@@ -15,7 +15,7 @@ export async function localCreativeStep(input: {userId:string; novelId:string; s
   const text = parts.flatMap(p => p && typeof p === 'object' && !Array.isArray(p) && p.type === 'text' && typeof p.text === 'string' ? [p.text] : []).join('\n')
   const request = creativeRequest(prompt,text)
   if (cover.kind === 'one' && cover.offer) return {name:'cover_generate',fields:['prompt'],instruction:AGENT_COVER_DESIGN+'作者已接受以下唯一方案。按该画面生成一张封面：'+cover.offer}
-  if (cover.kind === 'one' && cover.authorBrief) return {name:'cover_generate',fields:['prompt'],instruction:'按作者原始画面描述生成一张候选书封，只适配排版，保留全部画面细节。'}
+  if (cover.kind === 'one' && cover.authorBrief) return {name:'cover_generate',fields:['prompt'],instruction:'按作者原始画面描述生成候选书封，默认两张，只适配排版，保留全部画面细节。'}
   if (cover.kind === 'denied' && /^(?:请|帮我|给我|先|只)*(?:推荐|构思|建议).{0,16}封面(?:方案|方向|构图)[。！!]?$/u.test(request))
     return {name:'',instruction:'只推荐一个符合当前作品的画面，最后单独问“要按这个方案生成一张封面吗？”'}
   if (yes.test(prompt.trim()) && text && !request && /还是|或者|哪/u.test(text))
@@ -29,7 +29,7 @@ export async function localCreativeStep(input: {userId:string; novelId:string; s
     && !await prisma.agentArtifact.findFirst({where:{artifactType:'chapterPlan',run:{userId,novelId}},select:{id:true}}))
     return {name:'plan_save',fields:['title','content'],bound:{planKind:'outline'},instruction:'写出完整全书大纲，包含主线、人物、阶段、转折和结局，保存到计划。'}
   if (cover.kind !== 'denied' && /^(制作|做|生成|画|设计)(?:一张|一个|个|张)?(?:作品|小说)?封面[。！!]?$/u.test(start))
-    return {name:'cover_generate',fields:['prompt'],instruction:'结合作品题材生成一张 3:4 竖版书封。'+AGENT_COVER_DESIGN}
+    return {name:'cover_generate',fields:['prompt'],instruction:'结合作品题材生成 3:4 竖版书封，默认两张，作者要求一张时按一张生成。'+AGENT_COVER_DESIGN}
   const match = /^(?:制作|续写|接着写|写|创作|撰写|生成)(第[\d一二三四五六七八九十百零两]+章)(第[\d一二三四五六七八九十百零两]+节)?(?:正文)?[。！!]?$/u.exec(start)
   if (!match) return
   const order = extractTitleChapterNumber(match[1])

@@ -420,7 +420,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   }, [runActive, settledKey, label])
   const showingActivity = Boolean(running && !waiting)
   // A static label still settles its ticket so the next reply can appear.
-  const ownsMotion = !activityMotion || activityMotion.groupId === group.id
+  const ownsMotion = !activityMotion?.groupId || activityMotion.groupId === group.id
   const motionAllowed = ownsMotion && !activityMotion?.suspended
   const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
   // The presentation ticket may be gone by the time a title changes, e.g.
@@ -473,7 +473,10 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
           // later receipts. Show the confirmed result once, retaining reports
           // and child calls in their original positions.
           const recovered = index >= group.stageStart && !group.unfinished && call.status === 'failed'
-          const visible = !recovered ? [call] : index === calls.length - 1 && group.retriedBy ? [group.retriedBy] : []
+          // A pending append doesn't change the label or target of the saved file.
+          const receipt = call.status === 'running' && call.display && group.writeSegments?.has(key)
+            ? { ...call, status: 'success' as const } : call
+          const visible = !recovered ? [receipt] : index === calls.length - 1 && group.retriedBy ? [group.retriedBy] : []
           const receipts = [...visible, ...(group.childrenByCall.get(key) ?? [])].map(detail =>
             <ActivityDetail key={JSON.stringify([key, detail.subagentCallId ?? null, detail.callId])} part={detail} runActive={runActive} paused={paused && (group.unfinished || detail.status === 'running')} chapters={chapters} readOnly={readOnly}
               stale={group.staleReviewCalls?.has(detail)} reviewChapterRevisions={group.reviewChapterRevisions} />)

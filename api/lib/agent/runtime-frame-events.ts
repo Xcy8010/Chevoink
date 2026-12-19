@@ -1,3 +1,5 @@
+import { coverSelectionTurn } from './runtime-cover-contract.js'
+import { getAgentToolPresentation } from '../../../shared/agent-tool-presentation.js'
 import { rejectedMemorySection } from './memory-retry-target.js'
 import { z } from 'zod'
 import { REVIEW_OUTCOMES } from '../../../shared/review-lifecycle.js'
@@ -154,7 +156,22 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const wrapUp = previous.state.liveInputPhase !== 'reply' && !toolCall && previous.state.messages.some(message => message.role === 'assistant' && message.toolCalls?.some(call => isChapterBodyWriter(call.name)))
         ? await readSavedChapterWrapUp(tx, { runId: source.runId, novelId: current.root.novelId, userId: current.root.userId }, metadata.text)
         : undefined
-      const prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
+      let prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
+      // A tool-only first turn can omit its opening. Describe only the actual
+      // first operation, never infer completion or write into model history.
+      if (!prose.trim() && toolCall && frame.state.turn === 1 && toolCall.name !== 'ask_user') {
+        const binding = await tx.agentGoalExecution.findUnique({ where: { runId: source.runId },
+          select: { trigger: true, goalId: true, goalRevision: true } })
+        if (binding && binding.trigger !== 'subagent') {
+          const revision = await tx.agentGoalRevision.findUniqueOrThrow({ where: {
+            goalId_revision: { goalId: binding.goalId, revision: binding.goalRevision },
+          }, select: { objective: true } })
+          if (!/(?:不要|无需|不必|省略|别).{0,6}(?:汇报|过程|进度|开场)|只(?:要|输出|回复)正文/u.test(revision.objective)) {
+            const action = title ?? getAgentToolPresentation(toolCall.name).label
+            prose = '我先' + action.replace(/^正在/u, '') + '。'
+          }
+        }
+      }
       if (title) events.push({ type: 'activity.title', messageId, title })
       if (appended.reasoning) events.push({ type: 'reasoning.delta', messageId, delta: appended.reasoning })
       // A reply with no pending calls can be visible before completion is committed.
@@ -190,7 +207,9 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
         const answeredBatch = hasAnsweredQuestionBatch(args, parsedResult.data.toolResult.display)
         const title = z.object({ title: z.string().trim().min(1) }).safeParse(args)
         const blocked = terminal?.localCompletion?.kind === 'novel_setup_blocked'
-        let validTerminal = false
+        const selection = operation.action === 'cover_generate'
+          ? coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, appended.toolCallId) : undefined
+        let validTerminal = Boolean(selection && terminal && runtimeJson(terminal).hash === runtimeJson(selection).hash)
         if (terminal?.localCompletion?.operationId === operation.id && !terminal.toolCalls?.length) {
           if (blocked) {
             const failure = failedToolResultSchema.safeParse(receipt.result)

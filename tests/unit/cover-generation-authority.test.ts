@@ -114,14 +114,15 @@ describe('cover generation author intent', () => {
 
 describe('standalone author cover brief', () => {
   const brief = '悬疑，竖版封面构图，顶部留白排标题。画面中央一座灯塔，背景是海面，冷色调，水彩质感。'
-  async function decide(text: string, attachmentOnly = false, prompt = text) {
+  async function decide(text: string, attachmentOnly = false, prompt = text, question?: string, answer = '好的') {
     const tx = { agentMessage: { findFirst: vi.fn().mockResolvedValue({ id: 'author-message' }).mockResolvedValueOnce({ id: text === prompt ? 'author-message' : 'live-continue', parts: attachmentOnly ? [{ type: 'attachment' }] : [{ type: 'text', text }] }) } }
     const request = await import('../../api/lib/agent/original-request.js')
     const spy = vi.spyOn(request, 'readOriginalTaskRequest').mockResolvedValue({
       prompt, sourceRunId: 'run', parentRunId: null, spec: null, taskId: 'task',
     })
     try {
-      return await readCoverGenerationAuthority(tx as unknown as Parameters<typeof readCoverGenerationAuthority>[0], { userId: 'author', novelId: 'book', runId: 'run' })
+      return await readCoverGenerationAuthority(tx as unknown as Parameters<typeof readCoverGenerationAuthority>[0], { userId: 'author', novelId: 'book', runId: 'run',
+        authorQuestionAnswers: question ? new Map([['ask', { userId: 'author', novelId: 'book', runId: 'run', question, answer, answeredAt: new Date() }]]) : undefined })
     } finally { spy.mockRestore() }
   }
 
@@ -166,16 +167,35 @@ describe('standalone author cover brief', () => {
     expect((await decide(prompt)).kind).toBe('denied')
   })
 
-  it('keeps one cover bound to its original consent across continuation, ignoring unrelated counts', async () => {
+  it.each(['生成一张封面', '生成一张水墨风封面并应用', '请做1版小说封面'])('honors a single requested image: %s', async text => {
+    expect(await decide(text)).toEqual({ kind: 'one', sourceMessageId: 'author-message' })
+  })
+
+  it('keeps the same purchase identity through confirmation and selection', async () => {
+    const original = '帮我生成封面'
+    const grant = await decide(original)
+    expect(grant).toEqual({ kind: 'one', sourceMessageId: 'author-message', candidateCount: 2 })
+    expect(await decide(original, false, original, '要不要生成封面？')).toEqual(grant)
+    expect(await decide(original, false, original, '要将哪张候选图设为作品封面？', '暂不应用')).toEqual(grant)
+    expect(await decide(original, false, original, '要不要生成一张封面？')).toEqual({ kind: 'one', sourceMessageId: 'author-message' })
+    expect(await decide(original, false, original, '要不要生成封面？', '取消')).toEqual({ kind: 'denied' })
+  })
+
+  it('asks for two candidates even when application is part of the original task', async () => {
+    expect(await decide('帮我设计并应用一下小说封面')).toMatchObject({ candidateCount: 2 })
+    expect(await decide('请生成一张小说封面并应用')).toEqual({ kind: 'one', sourceMessageId: 'author-message' })
+  })
+
+  it('keeps one pair bound to its original consent across continuation, ignoring unrelated counts', async () => {
     const original = '参考两张人物图，设计作品封面并应用。'
-    const expected = { kind: 'one', sourceMessageId: 'author-message' }
+    const expected = { kind: 'one', sourceMessageId: 'author-message', candidateCount: 2 }
     expect(await decide(original)).toEqual(expected)
     expect(await decide('继续', false, original)).toEqual(expected)
-    expect(await decide('请生成两张封面并应用其中一张')).toEqual({ kind: 'unchanged' })
+    expect(await decide('请生成两张封面并应用其中一张')).toEqual({ kind: 'one', sourceMessageId: 'author-message', candidateCount: 2 })
   })
 
   it.each(['生成封面候选供我选择，不应用。', '制作封面候选，暂时不要自动应用。', '生成封面候选，先别设为作品封面。'])('preserves candidate count without application: %s', async text => {
-    expect(await decide(text)).toEqual({ kind: 'unchanged' })
+    expect(await decide(text)).toEqual({ kind: 'one', sourceMessageId: 'author-message', candidateCount: 2 })
   })
 
   const textJobs = [
@@ -213,11 +233,11 @@ describe('standalone author cover brief', () => {
   })
 
   it('binds a complete brief to one candidate on the author message', async () => {
-    expect(await decide(brief)).toEqual({ kind: 'one', sourceMessageId: 'author-message', authorBrief: brief })
+    expect(await decide(brief)).toEqual({ kind: 'one', sourceMessageId: 'author-message', candidateCount: 2, authorBrief: brief })
   })
 
   it.each(['请生成一张封面，', '封面设计，'])('retains a concrete composition following %s', async prefix => {
-    expect(await decide(prefix + brief)).toEqual({ kind: 'one', sourceMessageId: 'author-message', authorBrief: prefix + brief })
+    expect(await decide(prefix + brief)).toEqual({ kind: 'one', sourceMessageId: 'author-message', ...(prefix === '封面设计，' && { candidateCount: 2 }), authorBrief: prefix + brief })
   })
 
   it('does not reuse a previous brief on a later attachment', async () => {

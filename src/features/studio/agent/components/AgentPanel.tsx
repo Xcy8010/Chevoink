@@ -1,3 +1,4 @@
+import { isContinuationRequest } from '../../../../../shared/agent-continuation.js'
 import type { AgentModelSelection } from '../../../../../shared/contracts/agent-model-assignments.js'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
@@ -36,7 +37,6 @@ import { cn } from '@/lib/utils'
 import { useShellStore } from '@/store/useShellStore'
 import type {
   AgentAttachmentMeta,
-  AgentGoalDetail,
   AgentGoalSnapshot,
   AgentRollbackImpactPreview,
   AgentSession,
@@ -74,7 +74,6 @@ import {
   fetchAgentSessionPendingQuestion,
   fetchAgentGoal,
   fetchAgentGoalCapabilities,
-  fetchAgentGoalDetail,
   fetchAgentSessions,
   fetchRollbackImpactPreview,
   fetchSessionsRunStatus,
@@ -89,7 +88,6 @@ import { projectOutgoingMessages, useOutgoingMessages } from '../outgoing-messag
 import { unknownRunTiming } from '../../../../../shared/agent-timing.js'
 import { discardAgentRunHistory, isRunActive, readSessionMessagesCache, restoreActiveRunHistory, failSessionHistoryHydration, useAgentStore, type ComposerReference } from '../agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView, selectAgentPanelPhase } from '../goal-selectors'
-import { buildGoalResumeModel } from '../goal-command'
 import { formatSessionTime, getMessageText, shouldKeepLiveSessionMessages, skillPhaseLabel } from '../lib/panel-helpers'
 import { useAgentStream } from '../useAgentStream'
 import { useMissingNextPrompt } from '../useMissingNextPrompt'
@@ -497,14 +495,12 @@ export function AgentPanel({
   useEffect(() => {
     if (!sessionId) {
       disconnectGoal()
-      setGoalDetail(null)
       setGoalSnapshot(null, null)
       return
     }
     const current = useAgentStore.getState()
     const sameSession = current.goalSessionId === sessionId
     if (!sameSession) {
-      setGoalDetail(null)
       setGoalSnapshot(null, sessionId, 0)
     }
     connectGoal(sessionId, sameSession ? current.goalEventSequence : 0)
@@ -730,17 +726,13 @@ export function AgentPanel({
   const [goalEditorOpen, setGoalEditorOpen] = useState(false)
   const [goalEditorInitialObjective, setGoalEditorInitialObjective] = useState<string | undefined>(undefined)
   const [goalError, setGoalError] = useState<string | undefined>(undefined)
-  const [goalDetail, setGoalDetail] = useState<AgentGoalDetail | null>(null)
-  const [goalDetailBusy, setGoalDetailBusy] = useState(false)
   const goalEditorEpoch = useRef(0)
   useEffect(() => {
     goalEditorEpoch.current += 1
     setGoalEditorOpen(false)
     setGoalEditorInitialObjective(undefined)
     setGoalBusy(false)
-    setGoalDetailBusy(false)
     setGoalError(undefined)
-    setGoalDetail(null)
   }, [sessionId, goal?.id])
   const continueModelRef = useRef<ContinueModelIntent | null>(null)
   function chooseContinueModel(model: ContinueAgentLoopRunModel | undefined, effortOnly = false) {
@@ -893,12 +885,16 @@ export function AgentPanel({
   const silentReply = useProcessingHint(displayedMessages, livePresentationRun, panelPhase, !working,
     Boolean(lastBlock?.hasAuthorOutput && livePresentationRun && lastBlock.runIds?.includes(livePresentationRun)
       && !Object.keys(presentedRevealTargets ?? {}).length && !presentation.motion.groupId && !presentation.motion.ticket))
-  const showThinkingAfterRun = !liveInputWaiting && (showResumeThinking || silentReply
-    || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
-  const toolMotion = showThinkingAfterRun || liveInputWaiting || stoppingCurrentRun || observingInterrupted
-    ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
+  // The painted activity owns the loading indication, including gaps between calls.
+  const activityVisible = Boolean(currentActivity || continuingActivity || presentation.motion.groupId)
+  const resuming = showResumeThinking && goalView.ownedRun || working && lastUserRequest?.runId === runId
+    && lastUserRequest.parts.some(part => part.type === 'text' && isContinuationRequest(part.text)) && !lastBlock?.hasAuthorOutput
+  const showThinkingAfterRun = !activityVisible && !liveInputWaiting && (showResumeThinking || resuming || silentReply
+    || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
+  const toolMotion = showThinkingAfterRun || (!activityVisible && liveInputWaiting) || stoppingCurrentRun || observingInterrupted
+    ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
   const { exhausted, reportExhausted } = useAgentCreditLimit(creditSummaryQuery.data, creditSummaryQuery.dataUpdatedAt)
   liveCreditRejection.current = () => { reportExhausted(); void creditSummaryQuery.refetch() }
@@ -977,45 +973,12 @@ export function AgentPanel({
       : (selected || modelSelectionExplicit) && importTier !== 'basic' ? { kind: 'builtin', modelTier: importTier, reasoningEffort: effort } : { kind: 'basic' })
   }, [novelId, modelTier, customModelId, modelSelectionExplicit, selectedReasoningEffort, importAssignment, onImportModelSelection])
 
-  const loadGoalDetail = useCallback(async (target = goal) => {
-    if (!target || !sessionId) return
-    const editorEpoch = goalEditorEpoch.current
-    setGoalDetailBusy(true)
-    try {
-      const detail = await fetchAgentGoalDetail(sessionId, target.id)
-      const currentGoal = useAgentStore.getState().goal
-      if (viewSession.current === sessionId && goalEditorEpoch.current === editorEpoch && currentGoal?.id === target.id && detail.goal.stateVersion >= currentGoal.stateVersion) {
-        setGoalDetail(detail)
-        setGoalSnapshot(detail.goal, sessionId, 0)
-      }
-    } catch (error) {
-      if (viewSession.current === sessionId && goalEditorEpoch.current === editorEpoch && useAgentStore.getState().goal?.id === target.id) {
-        const message = error instanceof Error ? error.message : '目标详情读取失败，请稍后重试。'
-        setGoalError(message)
-        setActionError(message)
-      }
-    } finally {
-      if (viewSession.current === sessionId && goalEditorEpoch.current === editorEpoch) setGoalDetailBusy(false)
-    }
-  }, [goal, sessionId, setGoalSnapshot])
-
   const openGoalEditor = useCallback((initialObjective?: string) => {
     goalEditorEpoch.current += 1
     setGoalEditorInitialObjective(initialObjective)
     setGoalError(undefined)
-    setGoalDetail(null)
     setGoalEditorOpen(true)
-    if (goal) void loadGoalDetail(goal)
-  }, [goal, loadGoalDetail])
-
-  // A goal report can change the completion review state before the run-final
-  // hook observes the terminal run. Refresh an already-open detail view from
-  // the newer goal snapshot so the author confirmation button is not stale.
-  useEffect(() => {
-    if (!goalEditorOpen || !goal || !sessionId || !goalDetail) return
-    if (goalDetail.goal.id !== goal.id || goal.stateVersion <= goalDetail.goal.stateVersion) return
-    void loadGoalDetail(goal)
-  }, [goal, goalDetail, goalEditorOpen, loadGoalDetail, sessionId])
+  }, [])
 
   const handleGoalAction = useCallback(async (action: 'pause' | 'cancel') => {
     if (!goal || !sessionId) {
@@ -1030,7 +993,6 @@ export function AgentPanel({
         requestId: crypto.randomUUID(), expectedStateVersion: goal.stateVersion, action,
       })
       setGoalSnapshot(snapshot, sessionId)
-      setGoalDetail(null)
       if (action === 'cancel') setGoalMode(false)
     } catch (error) {
       const message = error instanceof Error ? error.message : '目标操作失败，请稍后重试。'
@@ -1053,13 +1015,11 @@ export function AgentPanel({
     try {
       const snapshot = await actOnAgentGoal(sessionId, goal.id, {
         requestId: crypto.randomUUID(), expectedStateVersion: goal.stateVersion, action: 'resume',
-        model: modelPreference.fallback && windowConfiguration.configuration.model
-          ? undefined : buildGoalResumeModel(modelTier, customModelId, selectedReasoningEffort),
       })
       if (viewSession.current !== sessionId || useAgentStore.getState().goal?.id !== goal.id) return
       setGoalSnapshot(snapshot, sessionId)
-      setGoalDetail(null)
       useAgentStore.getState().clearError()
+      return true
     } catch (error) {
       if (viewSession.current !== sessionId || useAgentStore.getState().goal?.id !== goal.id) return
       const message = error instanceof Error ? error.message : '目标继续失败，请稍后重试。'
@@ -1068,7 +1028,7 @@ export function AgentPanel({
     } finally {
       if (viewSession.current === sessionId && useAgentStore.getState().goal?.id === goal.id) setGoalBusy(false)
     }
-  }, [customModelId, goal, goalBusy, modelPreference.fallback, modelTier, selectedReasoningEffort, sessionId, setGoalSnapshot, windowConfiguration.configuration.model])
+  }, [goal, goalBusy, sessionId, setGoalSnapshot])
 
   const handleGoalSubmit = useCallback(async (objective: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string) => {
     if (goal && goal.status !== 'cancelled' && goal.status !== 'completed') {
@@ -1106,7 +1066,6 @@ export function AgentPanel({
         : await createAgentGoalForNovel(novelId, input)
       if (picked) modelPreference.acknowledgePick()
       setGoalSnapshot(snapshot, snapshot.sessionId, 0, true)
-      setGoalDetail(null)
       setGoalMode(false)
       if (!sessionId) {
         // Creation already succeeded; a preference save failure must not replay it.
@@ -1137,51 +1096,17 @@ export function AgentPanel({
       setGoalSnapshot(snapshot, sessionId, 0)
       goalEditorEpoch.current += 1
       setGoalBusy(false)
-      setGoalDetailBusy(false)
-      setGoalDetail(null)
       setGoalEditorOpen(false)
       setGoalEditorInitialObjective(undefined)
     } catch (error) {
       if (viewSession.current !== sessionId || goalEditorEpoch.current !== editorEpoch || useAgentStore.getState().goal?.id !== base.id) return
-      const message = error instanceof Error ? error.message : '目标修改失败，请读取新版后重试。'
-      setGoalError(message)
-      setActionError(message)
-      if (error instanceof AgentApiError && error.status === 409) void loadGoalDetail(goal)
-    } finally {
-      if (viewSession.current === sessionId && goalEditorEpoch.current === editorEpoch) setGoalBusy(false)
-    }
-  }, [goal, loadGoalDetail, sessionId, setGoalSnapshot])
-
-  const handleGoalConfirmCompletion = useCallback(async () => {
-    if (!goal || !sessionId || !goalDetail?.completion.canConfirm || !goalDetail.completion.needsAuthorVerification) return
-    const editorEpoch = goalEditorEpoch.current
-    setGoalBusy(true)
-    setGoalError(undefined)
-    try {
-      const snapshot = await actOnAgentGoal(sessionId, goal.id, {
-        requestId: crypto.randomUUID(),
-        expectedStateVersion: goal.stateVersion,
-        action: 'confirm_completion',
-        completion: { progressHash: goalDetail.completion.progressHash },
-      })
-      if (viewSession.current !== sessionId || goalEditorEpoch.current !== editorEpoch || useAgentStore.getState().goal?.id !== goal.id) return
-      setGoalSnapshot(snapshot, sessionId)
-      goalEditorEpoch.current += 1
-      setGoalBusy(false)
-      setGoalDetailBusy(false)
-      setGoalDetail(null)
-      setGoalEditorOpen(false)
-      setGoalEditorInitialObjective(undefined)
-      setGoalMode(false)
-    } catch (error) {
-      if (viewSession.current !== sessionId || goalEditorEpoch.current !== editorEpoch || useAgentStore.getState().goal?.id !== goal.id) return
-      const message = error instanceof Error ? error.message : '确认目标完成失败，请读取最新详情后重试。'
+      const message = error instanceof Error ? error.message : '目标修改失败，请重新打开目标后重试。'
       setGoalError(message)
       setActionError(message)
     } finally {
       if (viewSession.current === sessionId && goalEditorEpoch.current === editorEpoch) setGoalBusy(false)
     }
-  }, [goal, goalDetail, sessionId, setGoalMode, setGoalSnapshot])
+  }, [goal, sessionId, setGoalSnapshot])
 
   const handleGoalOpen = useCallback((source: 'menu' | 'command' = 'menu') => {
     openGoalEntry(goal, !goalBar.visible, source, openGoalEditor, () => setGoalMode(true))
@@ -1384,6 +1309,12 @@ export function AgentPanel({
       const sendingState = useAgentStore.getState()
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
+      if (!targetRunId && goalView.goal?.status === 'paused' && !selection && !attachments.length
+        && !pinnedSubagentId && !pinnedSkillIds.length && !publicWebQuestion && !taskApprovalTools?.length
+        && isContinuationRequest(prompt)) {
+        if (!await handleGoalResume()) throw new Error('未能继续原目标，已保留输入。')
+        return
+      }
       const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
@@ -1538,7 +1469,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
+    [goalView.goal, handleGoalResume, sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
   )
 
 
@@ -1551,7 +1482,7 @@ export function AgentPanel({
   const retryRunId = runId ?? resumeableRunId
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
   const personalLimit = creditBlock?.toLowerCase() === 'credits_exhausted'
-  const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? handleGoalResume : () => {
+  const retryRun = canContinue ? goalView.runBelongsToGoal && !goalView.terminal ? async () => { await handleGoalResume() } : () => {
     // A persisted window choice survives a reload while the run-bound click ref does not.
     if (continueModelRef.current?.runId !== retryRunId && usesOwnOrFreeModel && !modelPreference.fallback
       && !isCustomModelInterruption(errorCode) && (personalLimit || exhausted || creditBlock?.toLowerCase() === 'credits_reserved')) {
@@ -2116,7 +2047,7 @@ export function AgentPanel({
                 // Expanding execution history must not turn internal goal
                 // continuation context into another author request.
                 if (!shouldRenderAuthorMessage(message)) return null
-                const waitingForLiveReply = message.id === liveInputWaiting
+                const waitingForLiveReply = !activityVisible && message.id === liveInputWaiting
                 const previousModel = modelChanges.get(message.id)
                 const block = blockByAuthorId.get(message.id)
                 const preparing = !message.liveInput && !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
@@ -2156,7 +2087,7 @@ export function AgentPanel({
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
                     <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen}
-                      openingPending={!showResumeThinking && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
+                      openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
                   </div> : null}
                   {waitingForLiveReply ? <div className="agent-reading-column agent-live-input-thinking flex items-start gap-3">
@@ -2220,7 +2151,7 @@ export function AgentPanel({
                 >
                   <Suspense fallback={null}>
                   {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen}
-                    openingPending={!showResumeThinking && !liveInputWaiting && blockRunActive && working && !block?.hasAuthorOutput}
+                    openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && blockRunActive && working && !block?.hasAuthorOutput}
                     onToggle={hasProcess && !blockRunActive && !settling ? () => toggleBlock(message.id) : undefined} /> : null}
                   {authorParts}
                   {receipt ? <AuthorProgressText text={receipt} /> : null}
@@ -2262,7 +2193,7 @@ export function AgentPanel({
               )
             })}
             {showThinkingAfterRun ? <div className="agent-reading-column -mt-1">
-              <AuthorThinking />
+              {resuming ? <span role="status" className="text-sm text-[var(--text-secondary)]">正在接续原任务，核对已保存的进度…</span> : <AuthorThinking />}
             </div> : null}
             {/* 分支副本尚无新对话：底部分隔线提示可从此继续聊，一发新消息就消失 */}
             {branchContinueVisible ? (
@@ -2431,11 +2362,6 @@ export function AgentPanel({
         initialObjective={goalEditorInitialObjective}
         busy={goalBusy}
         error={goalError}
-        detail={goalDetail}
-        detailBusy={goalDetailBusy}
-        onLoadDetail={() => { void loadGoalDetail() }}
-        onConfirmCompletion={() => { void handleGoalConfirmCompletion() }}
-        onRestartEdit={() => { setGoalError(undefined); setActionError(null) }}
         onClose={() => { if (!goalBusy) { goalEditorEpoch.current += 1; setGoalEditorOpen(false); setGoalEditorInitialObjective(undefined); setGoalError(undefined) } }}
         onSave={(objective, base) => { void handleGoalSave(objective, base) }}
       />

@@ -9,7 +9,9 @@ vi.mock('../../api/lib/agent/runtime-cover-accounting.js', () => ({ adoptCoverGo
 vi.mock('../../api/lib/agent/goal-activation.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/agent/goal-activation.js')>(),
   readGoalActivationReceipt: mocks.activation, readActivationSource: mocks.source }))
 vi.mock('../../api/lib/agent/active-runs.js', () => ({ getActiveRun: mocks.active }))
-vi.mock('../../api/lib/agent/goal-evidence.js', () => ({ inspectGoalEvidence: mocks.inspect }))
+vi.mock('../../api/lib/agent/goal-evidence.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/lib/agent/goal-evidence.js')>(), inspectGoalEvidence: mocks.inspect,
+}))
 vi.mock('../../api/lib/agent/goal-execution-control.js', () => ({ readGoalExecutionControl: async () => ({ version: 3, controlPolicy: 'until_completion',
   origin: 'unknown_legacy', limits: { tokens: null, turns: null, activeTimeMs: null } }) }))
 vi.mock('../../api/lib/agent/goal-store.js', async importOriginal => ({ ...await importOriginal<typeof import('../../api/lib/agent/goal-store.js')>(), changeGoal: mocks.change }))

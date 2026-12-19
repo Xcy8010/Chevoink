@@ -24,17 +24,17 @@ export interface GoalRunAdmission {
   sourceEventId: string
 }
 
-/** An admitted placement belongs to the original goal lineage, including after
- * a revised objective clears currentRunId. A later admission cannot replace it. */
+/** Preserve the execution placement within a revision. A saved author edit
+ * gets its own objective after the previous revision has been fenced and settled. */
 export async function readPlacedGoalRun(tx: Prisma.TransactionClient,
-  goal: Pick<AgentGoal, 'id' | 'userId' | 'novelId' | 'sessionId' | 'currentRunId' | 'continuationIndex'>,
+  goal: Pick<AgentGoal, 'id' | 'userId' | 'novelId' | 'sessionId' | 'currentRunId' | 'continuationIndex' | 'currentRevision'>,
   current?: AgentRun | null,
 ) {
   if (!goal.continuationIndex) return null
   const owner = { userId: goal.userId, novelId: goal.novelId, sessionId: goal.sessionId }
   const run = goal.currentRunId
     ? current?.id === goal.currentRunId ? current : await tx.agentRun.findFirst({ where: { id: goal.currentRunId, ...owner } })
-    : (await tx.agentGoalExecution.findFirst({ where: { goalId: goal.id, trigger: { not: 'subagent' },
+    : (await tx.agentGoalExecution.findFirst({ where: { goalId: goal.id, goalRevision: goal.currentRevision, trigger: { not: 'subagent' },
       run: { ...owner, taskRoot: { placementProtocolVersion: 1, executionLocation: { in: ['device', 'cloud'] } } } },
     orderBy: { continuationIndex: 'desc' }, include: { run: true } }))?.run
   if (!run?.taskRootId) return null

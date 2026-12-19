@@ -44,9 +44,10 @@ function useTextReveal(text: string, streaming: boolean, identity: string, anima
     if (started && !animateInitial || !streaming || reduced || hidden || current.current.identity !== identity || !text.startsWith(current.current.text)) {
       if (timer.current !== null) cancelAnimationFrame(timer.current)
       timer.current = null
-      current.current = { text, identity }
+      const restart = animateInitial && streaming && !hidden && !reduced && (started || current.current.identity !== identity)
+      current.current = { text: restart ? '' : text, identity }
       setVisible(current.current)
-      return
+      if (!restart) return
     }
     let lastFrame = performance.now()
     let credit = 0
@@ -83,7 +84,8 @@ function useTextReveal(text: string, streaming: boolean, identity: string, anima
     if (timer.current === null && current.current.text !== text) timer.current = requestAnimationFrame(tick)
   }, [text, identity, streaming, reduced, hidden, animateInitial, pace])
   useEffect(() => () => { if (timer.current !== null) cancelAnimationFrame(timer.current); timer.current = null }, [])
-  const shown = !streaming || reduced || hidden || visible.identity !== identity || !text.startsWith(visible.text) ? text : visible.text
+  const shown = !streaming || reduced || hidden ? text : visible.identity !== identity
+    ? animateInitial ? '' : text : !text.startsWith(visible.text) ? text : visible.text
   return { text: shown, pending: shown !== text, motion: streaming && !reduced && !hidden }
 }
 

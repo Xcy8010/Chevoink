@@ -1,3 +1,4 @@
+import { buildCoverSelectionQuestion } from '../../../shared/contracts/agent-cover-question.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
@@ -1784,6 +1785,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         orderBy:{createdAt:'desc'},select:{content:true}}) : null
     let repeatedProse = false
     const argumentRepairs = new Map<string, number>()
+    let pendingCoverChoice: ToolCallRequest | undefined
     let creativeSaved = false, creativeRead = false
     const creativeDefinitions = (defs: typeof availableDefinitions, active = creative) => !active ? defs : defs
       .filter(d => !creativeSaved && d.function.name === active.name)
@@ -2601,6 +2603,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       const budgetStarted = performance.now()
       if (attachmentPause) messages.push({ role: 'system', content: '本轮仅交付阶段性结果。请结合作者目标，简洁写出已返回附件片段里有文字依据的发现，逐项给出对应片段线索。不可推断未读部分、宣称全文已阅或已完成写入。没有依据的项明确列为待核。服务器会附上读取位置并暂停。' })
+      const selectingCover = Boolean(pendingCoverChoice && !liveInputs.length && !bootstrapCall && !attachmentPause && !forceWrapUpReason)
+      if (selectingCover) {
+        bootstrapCall = pendingCoverChoice
+        pendingCoverChoice = undefined
+      }
       const supplementalAttachments = liveInputs.flatMap(input => input.attachments)
       const replyingToInput = liveInputs.length > 0 && !bootstrapCall
       const briefAuthorReply = replyingToInput && !supplementalAttachments.length
@@ -3626,7 +3633,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           return work()
         } : undefined
         const family = writeFamily(call.name)
-        const outcome = await handleToolCall(call, executionTools, { ...toolContext, resolvedWriteChapterId, writingScope: taskSpec.scope, callId: call.id, messageId, respondTask,
+        const outcome = await handleToolCall(call, executionTools, { ...toolContext, resolvedWriteChapterId,
+          writingScope: selectingCover && call.id === bootstrapCall?.id ? { ...taskSpec.scope, novelDirectionRequired: undefined } : taskSpec.scope, callId: call.id, messageId, respondTask,
           ...(admittedPublicStep ? { platformWebVerification: true as const, webAdmission: publicWebAdmission } : {}),
           legacyBatchRenames: call.name === 'novel_update_meta' ? legacyBatchRenames : undefined }, bus, messageId, runId,
           undefined, coordinatedCommit || bootstrapCall?.id === call.id ? async () => { await bus.persist() } : undefined,
@@ -3768,6 +3776,13 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           && (call.name === 'chapter_read' && display?.kind === 'chapterRef' && display.revision !== undefined
             || call.name === 'plan_read' && display?.kind === 'readSources' && display.items.some(item => item.target?.kind === 'plan'))) {
           readbacks.set(observation, partsToPlainText([outcome.part]))
+        }
+        if (studio && !toolContext.inlineChild && call.name === 'cover_generate' && outcome.part.status === 'success'
+          && outcome.part.display?.kind === 'coverImages' && outcome.part.display.images.length === 2
+          && tools.some(tool => tool.name === 'ask_user')) {
+          pendingCoverChoice = { id: 'pick_' + randomUUID(), name: 'ask_user',
+            arguments: JSON.stringify(buildCoverSelectionQuestion(outcome.part.display.images)) }
+          break
         }
         // Tool proposals in the question's batch were generated before the
         // author's choice. The next model turn must see the actual choice.

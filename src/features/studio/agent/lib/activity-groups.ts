@@ -218,7 +218,8 @@ const activityFamilies = new Map([
 const creationReadLabels = new Set(['核对前文', '查看创作设定', '查看创作资料', '查看作品结构'])
 
 function writeTarget(part: ActivityCall) {
-  if (part.toolName === 'chapter_write' || part.toolName === 'chapter_append') return activityChapterId(part)
+  if (part.toolName === 'chapter_write' || part.toolName === 'chapter_append'
+    || part.toolName === 'chapter_create' && part.display?.kind === 'chapterDiff') return activityChapterId(part)
   if (part.toolName !== 'plan_save') return undefined
   const display = part.display
   if (display?.kind === 'planFile' || display?.kind === 'planDiff') return display.artifactId
@@ -236,11 +237,11 @@ function sectionWriteRelation(previous: ActivityCall | undefined, next: Activity
   if (!previous) return
   const plan = next.toolName === 'plan_save' && previous.toolName === 'plan_save'
   const chapter = (next.toolName === 'chapter_append' || next.toolName === 'chapter_write')
-    && (previous.toolName === 'chapter_write' || previous.toolName === 'chapter_append')
+    && (previous.toolName === 'chapter_write' || previous.toolName === 'chapter_append'
+      || previous.toolName === 'chapter_create' && previous.display?.kind === 'chapterDiff')
   if (!plan && !chapter) return
   const prevBatch = writeBatchId(previous)
   const nextBatch = writeBatchId(next)
-  if (!prevBatch && !nextBatch) return
   if ((previous.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true) return 'different'
   // A preparation carries neither a batch nor a target. Defer attributing it
   // to a file until the actual call arrives.
@@ -248,6 +249,18 @@ function sectionWriteRelation(previous: ActivityCall | undefined, next: Activity
   const previousId = writeTarget(previous)
   const nextId = writeTarget(next)
   const append = plan ? (next.args as { mode?: unknown } | null)?.mode === 'append' : next.toolName === 'chapter_append'
+  if (!prevBatch && !nextBatch) {
+    if (!previousId || previousId !== nextId || previous.status !== 'success') return
+    const a = previous.display, b = next.display
+    if (b?.kind === 'chapterDiff' || b?.kind === 'planDiff') {
+      const end = a?.kind === 'planFile' ? a.content : a?.kind === 'planDiff' || a?.kind === 'chapterDiff' ? a.after : undefined
+      if (end !== b.before || !b.after.startsWith(b.before.trimEnd())
+        || (a?.kind === 'chapterDiff' && b.kind === 'chapterDiff' && a.appliedDirectly !== b.appliedDirectly)) return
+      return 'continued'
+    }
+    if (append && !b) return 'continued'
+    return
+  }
   if (append && prevBatch && prevBatch === nextBatch
     && previousId && (nextId === previousId || !nextId && chapter && next.status === 'running')) return 'continued'
   return 'different'
@@ -272,7 +285,7 @@ function batchWriteDisplay(writes: ActivityCall[]) {
   return display
 }
 
-/** Render an explicitly segmented operation with the ordinary one-call UI.
+/** Render successive segments of one file with the ordinary one-call UI.
  * The store, receipt keys, event order and persisted calls remain authoritative. */
 export function presentWriteBatches(group: ActivityGroup, runActive: boolean): ActivityGroup {
   const anchors = group.writeSegments
@@ -298,13 +311,15 @@ export function presentWriteBatches(group: ActivityGroup, runActive: boolean): A
       const last = writes.at(-1)!
       const unresolved = group.unsettled && writes.includes(group.unsettled) ? group.unsettled : undefined
       const latest = unresolved ?? last
-      const finished = (last.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true
+      const finished = !writeBatchId(last) || (last.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true
       const pending = latest.status === 'running' || latest.status === 'success' && !finished && !group.writeContinuesInNextStep
       const showRunning = pending && runActive && !group.closed && !group.completed
-      const display = showRunning ? undefined : batchWriteDisplay(writes)
+      // Progress belongs to the active segment. The file detail keeps the
+      // cumulative receipt until another segment actually succeeds.
+      const display = batchWriteDisplay(writes)
       call = { ...latest, toolName: call.toolName, callId: call.callId, title: call.title,
         status: showRunning ? 'running' : latest.status, display,
-        partialWrite: Boolean(display && (latest.status !== 'success' || pending && !showRunning)) }
+        partialWrite: Boolean(display && !showRunning && (latest.status !== 'success' || pending)) }
       if (unresolved || showRunning || call.partialWrite) unsettled = call
     }
     callKeys.push(key)
@@ -524,11 +539,13 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       if (group.serial && proposedTitle) group.authoredTitle = proposedTitle
       proposedTitle = undefined
       publicTextSinceAction = false
-      if (writeBatchId(part)) {
+      if (writeBatchId(part) || relation === 'continued') {
         group.writeSegments ??= new Map()
         const writeOwner = batch?.owner ?? previousCall
         if (relation === 'continued' && writeOwner?.group === group) {
-          group.writeSegments.set(identity, group.writeSegments.get(writeOwner.key) ?? writeOwner.key)
+          const firstKey = group.writeSegments.get(writeOwner.key) ?? writeOwner.key
+          group.writeSegments.set(firstKey, firstKey)
+          group.writeSegments.set(identity, firstKey)
           for (const report of stageReports) report.beforeWriteSegment = true
           stageReports = []
         } else group.writeSegments.set(identity, identity)

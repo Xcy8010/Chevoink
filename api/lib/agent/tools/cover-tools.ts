@@ -11,7 +11,7 @@ import { MAX_AGENT_IMAGE_COUNT } from '../../../../shared/contracts/agent-attach
 import { defineTool, type ToolContext } from './types.js'
 import { applyCoverSelection, prepareCoverSelection } from './cover-application.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
-import { coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
+import { coverCandidateCount, coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
 
 const WRITE_PERMISSION = { plan: 'deny', build: 'allow', review: 'deny' } as const
 
@@ -42,7 +42,7 @@ export const coverGenerateTool = defineTool({
   name: 'cover_generate',
   title: '生成封面',
   description:
-    '按提示词生成封面候选图（3:4 竖版书封），生成结果会展示给用户挑选。建议先用 cover_prompt_set 保存提示词再生成。作者要求参考本轮上传图时必须传 referenceImageNumbers，按上传顺序指定图号。提示词逐图说明借鉴部位，例如图1只参考构图、图2只参考字形，未授权的附件不传。最多4张参考图，超过时先请作者选择。单张可能需要几分钟。按作者指定的张数生成；明确要求多款对比时传 count=2，分别设计不同构图。未指定数量默认一张，单张也可确认应用，不因选图或应用失败而重新生图。' + AGENT_COVER_DESIGN,
+    '按提示词生成封面候选图（3:4 竖版书封），生成结果会展示给用户挑选。建议先用 cover_prompt_set 保存提示词再生成。作者要求参考本轮上传图时必须传 referenceImageNumbers，按上传顺序指定图号。提示词逐图说明借鉴部位，例如图1只参考构图、图2只参考字形，未授权的附件不传。最多4张参考图，超过时先请作者选择。单张可能需要几分钟。按作者指定的张数生成；默认一次生成两张候选，分别设计不同构图，由作者选择后应用。仅当作者要求一张时传 count=1，单张也可确认应用，不因选图或应用失败而重新生图。' + AGENT_COVER_DESIGN,
   parameters: z.object({
     prompt: z
       .string()
@@ -50,7 +50,7 @@ export const coverGenerateTool = defineTool({
       .max(2000)
       .describe('封面提示词（中文，含主体/氛围/构图/风格关键词）。平台规定书封必须带作品名：提示词必须要求画面包含书名标题文字，严禁写「无文字/没有文字/no text」类负向约束（服务端也会强制纠正）'),
     referenceImageNumbers: z.array(z.number().int().min(1).max(MAX_AGENT_IMAGE_COUNT)).min(1).max(4).optional().describe('本轮需要参考的图片序号，从1开始，仅数图片。按原顺序填写，最多4张，提示词中的图号按传入顺序从1计。'),
-    count: z.number().int().min(1).max(2).optional().describe('生成张数，默认 1，最多 2'),
+    count: z.number().int().min(1).max(2).optional().describe('生成张数，默认 2，最多 2'),
   }),
   permission: WRITE_PERMISSION,
   readOnly: false,
@@ -80,7 +80,7 @@ export const coverGenerateTool = defineTool({
       prompt: finalPrompt,
       ...(references && { referenceImageUrl: references[0], ...(references.length > 1 && { additionalReferenceImageUrls: references.slice(1) }) }),
       size: FIXED_NOVEL_COVER_SIZE,
-      count: authority?.kind === 'one' ? 1 : args.count ?? 1,
+      count: coverCandidateCount(authority, args.count),
       novelId: ctx.novelId,
     }, { signal: ctx.signal })
 

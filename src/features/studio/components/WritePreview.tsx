@@ -13,14 +13,14 @@ export function WritePreview({ frame, close, position, layout = 'work' }: { fram
   const text = frame.prefix + visible.text
   const scroll = useStreamingAutoFollow<HTMLDivElement>(true, text, frame.key, visible.motion)
   useEffect(() => {
-    if (!frame.saved || visible.pending || from !== null) return
+    if (frame.hold || !frame.saved || visible.pending || from !== null) return
     const node = scroll.nodeRef.current
     if (position && node && frame.chapterId) {
       position.current = { chapterId: frame.chapterId, top: node.scrollTop,
         atBottom: node.scrollHeight - node.clientHeight - node.scrollTop <= 2 }
     }
     close(frame.key)
-  }, [frame.key, frame.saved, frame.chapterId, visible.pending, from, close, position, scroll.nodeRef])
+  }, [frame.key, frame.hold, frame.saved, frame.chapterId, visible.pending, from, close, position, scroll.nodeRef])
   const body = !frame.chapter ? 'px-6 py-5 text-sm leading-8'
     : layout === 'work' ? 'mx-5 my-4 ' + chapterBodyClass
     : layout === 'mobile' ? 'px-4 pt-3 pb-8 studio-editor-content'

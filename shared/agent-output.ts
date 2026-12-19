@@ -32,19 +32,19 @@ export function countReportChineseCharacters(markdown: string): number {
  */
 const PROTOCOL_BLOCK_PATTERNS = [
   /<\s*(?:invoke|tool_call|tool-call|function_call|function-call)\b[^>]*>[\s\S]*?<\s*\/\s*(?:invoke|tool_call|tool-call|function_call|function-call)\s*>/gi,
-  /<\s*\|\s*\|\s*DSML\s*\|\s*\|\s*tool_calls?\b[^>]*>[\s\S]*?<\s*\/\s*\|\s*\|\s*DSML\s*\|\s*\|\s*tool_calls?\s*>/gi,
+  /<\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:tool_)?calls?\b[^>]*>[\s\S]*?<\s*\/\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:tool_)?calls?\s*>/gi,
 ]
 
 const PROTOCOL_TOKEN_PATTERNS = [
   /<\s*\/?\s*(?:invoke|tool_call|tool-call|function_call|function-call|tool_calls|tool-calls|parameter|parameters)\b[^>]*>/gi,
-  /<\s*\/?\s*\|\s*\|\s*DSML\s*\|\s*\|\s*(?:invoke|tool_calls?|parameter|parameters)\b[^>]*>/gi,
+  /<\s*\/?\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:invoke|(?:tool_)?calls?|parameter|parameters)\b[^>]*>/gi,
   /<\|[^>\n]*(?:tool|function|invoke)[^>\n]*\|>/gi,
   /^\s*\[\/?(?:tool[_ -]?calls?|function[_ -]?calls?|invoke)\]\s*$/gim,
 ]
 
 const PROTOCOL_INVOCATION_PATTERNS = [
   /<\s*(?:invoke|tool_call|tool-call|function_call|function-call|parameter|parameters)\b[^>]*>/i,
-  /<\s*\|\s*\|\s*DSML\s*\|\s*\|\s*(?:invoke|tool_calls?|parameter|parameters)\b[^>]*>/i,
+  /<\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:invoke|(?:tool_)?calls?|parameter|parameters)\b[^>]*>/i,
   /<\|[^>\n]*(?:tool|function|invoke)[^>\n]*(?:begin|start|call)[^>\n]*\|>/i,
   /^\s*\[(?:tool[_ -]?calls?|function[_ -]?calls?|invoke)\]\s*$/im,
 ]
@@ -175,6 +175,7 @@ export function containsAgentProtocolArtifact(text: string): boolean {
 }
 
 function containsProtocolSegment(text: string): boolean {
+  if (/<\s*\/?\s*[|｜]\s*[|｜]\s*DSML\b/i.test(text)) return true
   return PROTOCOL_BLOCK_PATTERNS.some((pattern) => {
     pattern.lastIndex = 0
     return pattern.test(text)
@@ -242,6 +243,8 @@ function stripProtocolSegment(text: string): string {
     pattern.lastIndex = 0
     cleaned = cleaned.replace(pattern, '')
   }
+  // A truncated envelope must not leave the raw parameters on screen.
+  cleaned = cleaned.replace(/<\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:(?:tool_)?calls?|invoke|parameters?)\b[\s\S]*$/i, '')
   for (const pattern of PROTOCOL_TOKEN_PATTERNS) {
     pattern.lastIndex = 0
     cleaned = cleaned.replace(pattern, '')

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
-import { projectAgentAuthorMessage, projectAgentAuthorParts, projectAgentAuthorText } from '../../shared/agent-author-view.js'
+import { createAgentAuthorTextStream, projectAgentAuthorMessage, projectAgentAuthorParts, projectAgentAuthorText } from '../../shared/agent-author-view.js'
 import type { AgentMessagePart, AgentUIMessage, AgentStreamEvent } from '../../shared/contracts/index.js'
 import { AgentMessageParts } from '../../src/features/studio/agent/components/AgentMessageParts'
 import { AgentPermissionCard } from '../../src/features/studio/agent/components/AgentPermissionCard'
@@ -252,4 +252,17 @@ it('hides reply transport cards in live preparation, execution and restored resu
     { type: 'text', text: answer }]} streaming={false} runActive={false} summaryExpanded />)
   expect(view.container.textContent).toContain(answer)
   expect(view.container.textContent).not.toMatch(/答复问题|答复已核对/)
+})
+
+it('removes full-width DSML calls and parameters throughout the stream but keeps the report', () => {
+  const report = '已核对这一章。'
+  const wire = report + '\n\n<｜｜DSML｜｜calls>\n<｜｜DSML｜｜invoke name="chapter_edit_range">\n'
+    + '<｜｜DSML｜｜parameter name="edits">不应显示的参数</｜｜DSML｜｜parameter>\n</｜｜DSML｜｜invoke>\n</｜｜DSML｜｜calls>'
+  expect(projectAgentAuthorText(wire).trim()).toBe(report)
+  expect(projectAgentAuthorText(wire.split('</')[0]).trim()).toBe(report)
+  const stream = createAgentAuthorTextStream()
+  const output = Array.from(wire).map(c => stream.push(c)).join('') + stream.finish()
+  expect(output.trim()).toBe(report)
+  expect(projectAgentAuthorText('。')).toBe('')
+  expect(projectAgentAuthorText('正文。')).toBe('正文。')
 })

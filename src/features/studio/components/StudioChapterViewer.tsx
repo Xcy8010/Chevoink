@@ -7,7 +7,7 @@ import type { ChapterDraftState, EditorSelectionState, WorkspaceDocumentView } f
 import LocalFirstTextarea from './LocalFirstTextarea'
 import PlanMarkdownEditor from './PlanMarkdownEditor'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
-import { useStreamingText } from './use-streaming-text'
+import { useStreamingTextState } from './use-streaming-text'
 
 const chapterCountFormatter = new Intl.NumberFormat('zh-CN')
 
@@ -30,6 +30,7 @@ type Props = {
   onCreateChapter?: () => void
   onClose: () => void
   onBlur: () => void
+  covered?: boolean
   writePosition?: WritePosition
   streamingContent?: string
   writeLocked?: boolean
@@ -50,22 +51,22 @@ export default function StudioChapterViewer(props: Props) {
   })
   if (waiting && previous && props.positionScope && previous.positionScope === props.positionScope) {
     // Keep the mounted editor, scroll position and its original commit callback until the new body is ready.
-    return <ViewerContent {...previous} retained={true} pendingChapterTitle={props.pendingChapterTitle} selection={emptySelection}
+    return <ViewerContent {...previous} covered={props.covered} retained={true} pendingChapterTitle={props.pendingChapterTitle} selection={emptySelection}
       onSelectionChange={ignoreSelection} onCreateVolume={undefined} onCreateChapter={undefined} onClose={props.onClose} />
   }
   return <ViewerContent {...props} />
 }
 
-function ViewerContent({ writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
+function ViewerContent({ covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
   const readOnly = retained || writeLocked
   const streaming = receivedContent !== undefined
-  const visibleContent = useStreamingText(receivedContent ?? '', streaming, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`)
+  const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
   const streamingContent = streaming ? visibleContent : undefined
   const streamingScroll = useStreamingAutoFollow<HTMLTextAreaElement>(streaming, streamingContent, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`)
-  useWritePosition(writePosition, workspaceDocument || retained ? undefined : draft?.id, streamingScroll.nodeRef)
+  useWritePosition(writePosition, covered || workspaceDocument || retained ? undefined : draft?.id, streamingScroll.nodeRef)
   const hasDocument = Boolean(workspaceDocument)
   const chapterContent = streamingContent ?? draft?.content ?? ''
-  return <section aria-busy={retained || undefined} className="studio-chapter-viewer flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-default)]">
+  return <section style={covered ? { visibility: 'hidden' } : undefined} aria-busy={retained || undefined} className="studio-chapter-viewer flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-default)]">
     <div className="studio-viewer-toolbar flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
       {workspaceDocument?.editableTitle ? <input value={workspaceDocument.title} disabled={readOnly} onChange={(event) => onWorkspaceDocumentChange?.({ title: event.target.value, content: workspaceDocument.content })} className="min-w-0 flex-1 bg-transparent text-xs font-medium text-[var(--text-primary)] outline-none disabled:opacity-65" aria-label="文档标题" /> : <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]">{workspaceDocument?.title || draft?.title || pendingChapterTitle || '查看器'}</span>

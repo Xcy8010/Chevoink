@@ -1,5 +1,3 @@
-import type { CreditModelTier, ModelReasoningEffort } from '../../../../shared/contracts/credits.js'
-
 export type GoalCommand =
   | { kind: 'ordinary' }
   | { kind: 'enable'; body: string }
@@ -20,14 +18,4 @@ export function parseGoalCommand(text: string, composing = false): GoalCommand {
     if (action) return first[2].trim() ? { kind: 'invalid', message: '请单独使用目标操作，或通过修改目标保存正文。' } : { kind: 'control', action }
   }
   return { kind: 'enable', body }
-}
-
-/** Goal actions use the same effective tier as an ordinary run and never carry a stale BYOK id. */
-export function buildGoalResumeModel(modelTier: CreditModelTier, customModelId: string | null, reasoningEffort: ModelReasoningEffort) {
-  const effectiveTier = modelTier === 'basic' ? 'speed' : modelTier
-  return {
-    modelTier: effectiveTier,
-    ...(effectiveTier === 'custom' && customModelId ? { customModelId } : {}),
-    reasoningEffort,
-  }
 }

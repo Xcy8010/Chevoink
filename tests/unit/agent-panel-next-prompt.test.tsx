@@ -335,7 +335,7 @@ it('shows thinking after a failed plan save only while the Agent is working', as
   expect(useAgentStore.getState().phase).toBe('paused')
 })
 
-it.each([true, false])('shows the original thinking animation until resumed output (same run ID: %s)', async sameRun => {
+it.each([true, false])('hands the resumed thinking animation to a visible tool (same run ID: %s)', async sameRun => {
   const sessionId = sameRun ? 'paused-session-legacy' : 'paused-session-durable'
   const pausedRunId = 'paused-run', runId = sameRun ? pausedRunId : 'continued-run'
   const streams: EventTarget[] = []
@@ -393,8 +393,12 @@ it.each([true, false])('shows the original thinking animation until resumed outp
       : [...state.messages.slice(0, -1), restoredTool, ...state.messages.slice(-1)] })))
     await waitFor(() => expect(document.querySelector('[data-activity-running]')).toBeTruthy())
   }
-  expect(screen.getByText('正在思考')).toBe(thinking)
-  expect(document.querySelector('.agent-activity-step :is(.agent-processing-shimmer, [data-activity-ink], [data-agent-tool-motion])')).toBeNull()
+  if (sameRun) {
+    expect(screen.queryByText('正在思考')).toBeNull()
+    expect(document.querySelector('.agent-activity-step .agent-processing-shimmer')).toBeTruthy()
+  } else {
+    expect(screen.getByText('正在思考')).toBe(thinking)
+  }
   act(() => emit('text.delta', cursor + 4, { messageId: 'new-answer', delta: '本章' }))
   await waitFor(() => expect(screen.queryByText('正在思考')).toBeNull())
   act(() => {
@@ -705,24 +709,24 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
   editor.textContent = prompt
   fireEvent.input(editor)
   fireEvent.click(screen.getByRole('button', { name: '发送到当前任务' }))
-  const thinking = screen.getByText('正在思考')
-  expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
-  expect(document.querySelector('[data-activity-running]')).toBeTruthy()
-  expect(document.querySelector(activeTool)).toBeNull()
-  const localBubble = screen.getByText(prompt, { selector: '[data-agent-author-turn] div' })
-  expect(localBubble.closest('[data-agent-author-turn]')).toBe(thinking.closest('[data-agent-author-turn]'))
-  expect(localBubble.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const expectToolOnly = () => {
+    expect(screen.queryByText('正在思考')).toBeNull()
+    expect(document.querySelector('[data-activity-running]')).toBeTruthy()
+    expect(document.querySelector(activeTool)).toBeTruthy()
+  }
+  expectToolOnly()
+  expect(screen.getByText(prompt, { selector: '[data-agent-author-turn] div' })).toBeTruthy()
   const ts = new Date().toISOString(), seq = useAgentStore.getState().lastSeq
   const emit = (type: string, offset: number, data: object) => streams[0].dispatchEvent(
     new MessageEvent(type, { data: JSON.stringify({ ...data, type, seq: seq + offset, runId, ts }) }))
   act(() => emit('text.final', 1, { messageId: oldAnswer.id, text: '旧稿已经核对完毕。' }))
-  expect(screen.getByText('正在思考')).toBe(thinking)
+  expectToolOnly()
   expect(screen.queryByText('已收到', { exact: true })).toBeNull()
   expect(screen.queryByText('已收到，继续当前任务')).toBeNull()
 
   await act(async () => releaseAdmission())
   await waitFor(() => expect(useAgentStore.getState().messages.some(message => message.id === second?.id)).toBe(true))
-  expect(screen.getByText('正在思考')).toBe(thinking)
+  expectToolOnly()
   expect(screen.queryByText(/^已收到(?:，继续当前任务)?$/u)).toBeNull()
   expect(screen.queryByText('甲设备先发的补充。')).toBeNull()
   await waitFor(() => expect(reads).toBe(readCount + 1))
@@ -739,7 +743,7 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
     emit('message.start', 2, { messageId: 'live-reply-both', role: 'assistant' })
     emit('reasoning.delta', 3, { messageId: 'live-reply-both', delta: '内部思考。', activity: true })
   })
-  expect(screen.getByText('正在思考')).toBe(thinking)
+  expectToolOnly()
   if (prompt === '请继续') {
     const args = { chapterId: 'fixture-chapter', content: '合成续写正文' }
     act(() => emit('tool.call', 4, { messageId: 'live-reply-both', callId: 'continued-write', toolName: 'chapter_append', args }))

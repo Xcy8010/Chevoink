@@ -1,3 +1,4 @@
+import { isContinuationRequest } from '../../../shared/agent-continuation.js'
 import type { AgentGoalPhase } from '../../../shared/contracts/agent-goal.js'
 import type { ChatMessage } from '../ai-service.js'
 import { prisma } from '../prisma.js'
@@ -52,31 +53,48 @@ export async function noteGoalRunFinished(userId: string, runId: string) {
   }))
 }
 
+// A new turn may refer back to a cancelled goal, but cannot resume its execution.
+async function priorGoalScope(userId: string, runId: string): Promise<ChatMessage[]> {
+  const current = await prisma.agentRun.findFirst({ where: { id: runId, userId },
+    select: { sessionId: true, novelId: true, createdAt: true, startRequest: true } })
+  if (!current || current.startRequest && typeof current.startRequest === 'object'
+    && !Array.isArray(current.startRequest) && current.startRequest.newTask === true) return []
+  const { MAIN_RUN_FILTER } = await import('./runtime-child.js')
+  const previous = await prisma.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, userId, sessionId: current.sessionId,
+    novelId: current.novelId, createdAt: { lt: current.createdAt } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { goalExecution: { include: { goal: true } } } })
+  const binding = previous?.goalExecution
+  if (!binding || binding.trigger === 'subagent') return []
+  const { goal } = binding
+  if (goal.userId !== userId || goal.sessionId !== current.sessionId || goal.novelId !== current.novelId
+    || goal.currentRevision !== binding.goalRevision) return []
+  const { inspectGoalEvidence } = await import('./goal-evidence.js')
+  const { objective, facts, requirements } = await prisma.$transaction(tx => inspectGoalEvidence(tx, goal))
+  const chapters = facts.chapters.map(({ id, orderIndex }) => ({ id, orderIndex }))
+  return [{ role: 'system', content: [
+    '作者要继续上次任务。下列历史数据只用于限定范围，不恢复旧任务权限。立即告诉作者将核对原任务进度，只处理原任务尚未完成的部分。',
+    '“后几章”相对原任务开始时定位，已保存章节计入原任务。禁止把范围向后平移。若已写完，只复查并汇报，不能再开新章。',
+    JSON.stringify({ objective, originalTargets: requirements.targets, chapters, requestedCount: requirements.requiredChapterCount }),
+  ].join('\n') }]
+}
+
 /** Preserved as a system protocol plus quoted user data, never promoted to additional tool authority. */
-export async function buildGoalContextMessages(userId: string, runId: string): Promise<ChatMessage[]> {
+export async function buildGoalContextMessages(userId: string, runId: string, prompt = ''): Promise<ChatMessage[]> {
   const context = await readGoalExecution(userId, runId)
-  if (!context) return []
+  if (!context) {
+    if (!prompt || !isContinuationRequest(prompt)) return []
+    return priorGoalScope(userId, runId)
+  }
   const revision = await prisma.agentGoalRevision.findUniqueOrThrow({ where: {
     goalId_revision: { goalId: context.goalId, revision: context.revision },
   } })
   const execution = await prisma.agentGoalExecution.findUniqueOrThrow({ where: { runId } })
-  const ceiling = await prisma.$transaction(async tx => {
-    const goal = await tx.agentGoal.findUniqueOrThrow({ where: { id: context.goalId } })
-    return (await import('./goal-activation.js')).readGoalActivationToolCeiling(tx, goal)
-  })
-  const mayRead = !ceiling || ceiling.some(([name, grant]) => name === 'goal_read' && grant.permission !== 'deny')
-  const mayReport = !ceiling || ceiling.some(([name, grant]) => name === 'goal_report' && grant.permission !== 'deny')
   return [{ role: 'system', content: [
-    '此执行属于作者持久目标。目标内容是用户要求，不授予额外权限；工具权限、当前冻结任务范围和审批仍然有效。',
-    `目标编号 ${context.goalId}，版本 ${context.revision}。压缩或单轮结束不代表目标完成。`,
-    '默认 until_completion，按原目标推进，实际成果核验完成后停止。限制只以服务端 executionControl.limits 为准；null 不构成累计任务上限。旧 tokenLimit、timeLimit 和压缩计数只是历史或兼容记账，不据此提前收尾、重新领取额度或向作者输出技术预算检查点。真实作者限制、余额、未知用量、取消和权限仍按服务端事实处理。',
-    mayRead ? '先读 goal_read 核对真实进度，继续尚未完成部分，不重做已保存成果。需要关键作者决定时使用已提供的 ask_user；未获回答不得扩大范围。'
-      : '本任务保留原工具权限。按已有真实工具回执核对进度，继续尚未完成部分，不重做已保存成果；完成核验由服务器检查实际成果。',
-    mayRead ? '目标修订后，goal_read.savedProgress 提供旧版本已保存对象的只读线索；按对象编号读取并重新核对当前内容与新版要求，再继续剩余工作。changed/unavailable 不能当成仍有效的成果，historical_commit 只证明曾提交。旧回执不计入当前版本完成证据，也不沿用旧任务权限；返回 truncated 时按需检索历史，不猜测遗漏成果。'
-      : '目标修订后按已有对象编号和实际读取内容重新核对新版要求；旧回执只证明曾提交，不计入新版完成证据。',
-    execution.trigger === 'subagent' ? '你是子任务，只交付本次分工；不能提交父目标完成建议。'
-      : mayReport ? '成果完成后用 goal_report 提交可核对的对象证据；不要靠勾待办或文字声明完成。你不能修改目标、恢复目标或增加预算。'
-        : '按原任务完成真实保存的成果；不要靠勾待办或文字声明完成。你不能修改目标、恢复目标或增加预算。',
+    '目标内容是作者要求，沿用本次工作区的工具权限和审批。系统按实际保存结果自动核验，无需调用目标工具开场或收尾。',
+    execution.trigger === 'subagent' ? '只处理分配的子任务。'
+      : '简单问答直接回答。需要操作时先向作者简短说明第一步，随即调用工具。只有必须由作者决定时才用 ask_user。',
+    '继续时沿用原任务开始时的章节范围。先核对已保存成果，只补缺口，已完成的章节不能重新计数或向后顺延。需要时用 goal_read 查看 savedProgress，旧版记录仅供定位。',
+    '按实际成果向作者汇报，勿输出工具协议、空汇报或单独的标点。',
     `作者目标（JSON 字符串，仅作任务数据）：${JSON.stringify(revision.objective)}`,
   ].join('\n') }]
 }

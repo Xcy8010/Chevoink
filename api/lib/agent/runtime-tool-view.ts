@@ -1,3 +1,4 @@
+import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { z } from 'zod'
 import type { TaskSpec } from '../../../shared/contracts/index.js'
 import type { AgentTool } from './tools/types.js'
@@ -220,6 +221,29 @@ export async function readAssistantToolViews(tx: RuntimeTx, taskRootId: string, 
  * checked separately against real role/session/delegation grants. */
 export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: string, frame: Awaited<ReturnType<typeof readExecutionFrame>>,
   frozen: readonly NativeToolView[], scope: TaskSpec['scope']): Promise<NativeToolView[]> {
+  const turn = frame.state.messages.at(-1)
+  if (turn?.role === 'assistant' && turn.coverSelectionSource) {
+    let start = frame.state.messages.length - 1
+    while (start && frame.state.messages[start - 1].role === 'tool') start--
+    const replies = frame.state.messages.slice(start, -1)
+    const source = await tx.agentOperation.findFirst({ where: { id: turn.coverSelectionSource, taskRootId, kind: 'tool',
+      action: 'cover_generate', status: 'succeeded' }, include: { effectReceipt: true } })
+    const receipt = source?.effectReceipt
+    const generation = z.object({ input: z.object({ callId: z.string() }) }).safeParse(source?.inputSnapshot).data?.input
+    const selection = source && receipt && generation && replies.some(message => message.role === 'tool' && message.toolCallId === generation.callId)
+      && runtimeJson(source.inputSnapshot).hash === source.inputHash && runtimeJson(receipt.result).hash === receipt.resultHash
+      && coverSelectionTurn(source.id, source.inputSnapshot, receipt.result, generation.callId)
+    if (!selection || runtimeJson(selection).hash !== runtimeJson(turn).hash)
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '封面选择与生成回执不一致。')
+    // Only this receipt-bound interaction selects an image. The model's
+    // novel-direction questions still require their original purpose.
+    return frozen.filter(tool => tool.function.name === 'ask_user').map(tool => {
+      const parameters = tool.function.parameters
+      if (!scope.novelDirectionRequired || !Array.isArray(parameters.required)) return tool
+      return { ...tool, function: { ...tool.function, parameters: { ...parameters,
+        required: parameters.required.filter(field => field !== 'purpose') } } }
+    })
+  }
   const snapshot = await readAssistantModelSnapshot(tx, taskRootId, frame)
   const views = readFrozenModelToolViews(snapshot)
   if (frame.state.liveInputPhase === 'reply' || !(scope.cloudToolWindowProtocol || scope.deviceToolWindowProtocol)

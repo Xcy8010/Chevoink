@@ -132,13 +132,13 @@ describe('goal supervisor acceptance boundaries', () => {
     expect(mocks.changeGoal).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ status: 'completed' }), 'completed')
   })
 
-  it('parks a qualitative deliverable for one author completion review instead of repeating the round', async () => {
+  it('settles a verified deliverable without manufacturing a new author question', async () => {
     await superviseAgentGoal('user-1', 'session-1', 'goal-1')
 
     expect(mocks.startLoopRun).not.toHaveBeenCalled()
     expect(mocks.changeGoal).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
-      phase: 'awaiting_input', reasonCode: 'GOAL_COMPLETION_REVIEW_REQUIRED',
-    }), 'completion.review_required')
+      status: 'completed', phase: 'idle', reasonCode: null,
+    }), 'completed')
   })
 
   it('does not complete a chapter goal from todo-like progress when the chapter is not committed', async () => {

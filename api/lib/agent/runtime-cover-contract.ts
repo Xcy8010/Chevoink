@@ -58,3 +58,22 @@ export function coverProjection(images: Array<{ id: string; imageUrl: string }>)
   return { output: `已生成 ${images.length} 张封面候选图：${images.map((image, index) => `候选${index + 1}：coverAssetId ${image.id}，候选图 url ${image.imageUrl}`).join('；')}。先用 view_image 核对主视觉、书名和公开署名，缺字或漏署名要如实说明，不得声称核对通过或自行重复付费生成。作者明确委托选图时，可用 cover_apply 应用符合要求的已有候选。需要作者选图时，按以下参数调用 ask_user：${JSON.stringify(buildCoverSelectionQuestion(images))}。仅列出可用候选，保留对应图片 ID 和展示顺序。作者选「暂不应用」时保留候选。`,
     summary: `生成 ${images.length} 张封面候选`, display: { kind: 'coverImages', images: images.map(image => ({ id: image.id, url: image.imageUrl })) } }
 }
+
+const pairInput = z.object({ input: z.object({ coverPair: z.literal(true), callId: z.string(),
+  work: z.object({ count: z.literal(2), assetIds: z.array(z.string()).length(2) }) }) })
+const candidates = z.object({ toolResult: z.object({ display: z.object({ kind: z.literal('coverImages'),
+  images: z.array(z.object({ id: z.string().min(1), url: z.string().min(1) })).min(1).max(2) }) }) })
+
+// A local interaction, authenticated by the generation receipt rather than a
+// model turn. Old operations without the pair marker retain their original frame.
+export function coverSelectionTurn(operationId: string, input: unknown, result: unknown, callId: string) {
+  const source = pairInput.safeParse(input).data?.input
+  const images = candidates.safeParse(result).data?.toolResult.display.images
+  if (!source || source.callId !== callId || !images || new Set(images.map(image => image.id)).size !== images.length
+    || images.some((image, index) => image.id !== source.work.assetIds[index])) return
+  const prompt = buildCoverSelectionQuestion(images)
+  if (images.length === 1) prompt.question = '本次只返回一张候选图，要将它设为作品封面吗？'
+  return { role: 'assistant' as const, content: null, coverSelectionSource: operationId, toolCalls: [
+    { id: 'pick_' + operationId, name: 'ask_user', arguments: JSON.stringify(prompt) },
+  ] }
+}

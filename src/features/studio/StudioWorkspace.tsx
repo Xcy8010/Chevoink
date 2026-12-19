@@ -1531,7 +1531,7 @@ export default function StudioWorkspace() {
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
       const journalReplay = !live.trackLocalRequestTiming && live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
-      if (!journalReplay && live.autoFollow && !bufferedEditor.current()) previewWrite(event)
+      if (!journalReplay && live.autoFollow && !bufferedEditor.current()) previewWrite(event, chaptersStateRef.current)
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
         if (agentRefreshTimerRef.current !== null) {
@@ -4504,8 +4504,13 @@ export default function StudioWorkspace() {
     )
   }
 
+  // Keep the real chapter mounted under the reveal. A slow refetch must
+  // not expose the empty draft between the last ink frame and the editor.
+  const awaitingChapter = workDesktop && preview?.chapterId && preview.chapterId === viewerChapterId
+    && workViewerMode === 'chapter' && !workChapterLoadError && preview.revision !== undefined
+    && (!workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
   const writing = preview && !savedPlanFiles.some(plan => plan.localDraft && selectedTreeItemId === 'plan:' + plan.id)
-    ? <WritePreview key={preview.key} frame={preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
+    ? <WritePreview key={preview.key} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
 
   // Mobile and IDE use the same editing/review contract; only presentation differs.
   function renderEditor(presentation: Pick<ComponentProps<typeof EditorCanvas>, 'variant' | 'onSelectMobileChapter' | 'mobileScope'> = {}) {
@@ -4994,7 +4999,10 @@ export default function StudioWorkspace() {
                   skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
                   contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                 />}
-                viewer={writing ?? (workViewerMode ? <StudioChapterViewer
+                viewer={writing || workViewerMode ? <div className="relative h-full min-h-0">
+                  {writing && <div className="absolute inset-0 z-10">{writing}</div>}
+                  {workViewerMode && <StudioChapterViewer
+                  covered={Boolean(writing)}
                   writePosition={writePosition}
                   positionScope={taskUiScope}
                   chapterRecoveryKey={chapterDraftChoice ? undefined : manuscriptKey}
@@ -5014,7 +5022,8 @@ export default function StudioWorkspace() {
                   onBlur={handleEditorBlurFlush}
                   streamingContent={workViewerStreamingPreview}
                   writeLocked={workViewerStreamingPreview !== undefined}
-                /> : undefined)}
+                />}
+                </div> : undefined}
                 rightOpen={workRightOpen}
                 scopeKey={workPanelReady ? workPanelScope : undefined}
                 inspectorWidth={panelWidths.workInspector}

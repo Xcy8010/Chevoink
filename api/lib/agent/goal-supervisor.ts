@@ -7,7 +7,7 @@ import { stopAgentRun } from './active-runs.js'
 import { actOnAgentGoal, revokeGoalExecutions } from './goal-service.js'
 import { changeGoal, closeGoalActivity, lockOwnedGoal } from './goal-store.js'
 import { databaseNow, runtimeTransaction } from './runtime-common.js'
-import { inspectGoalEvidence, nextGoalProgress } from './goal-evidence.js'
+import { goalDelivered, inspectGoalEvidence, nextGoalProgress } from './goal-evidence.js'
 import { dispatchPlacedGoalContinuation, startLoopRun } from './run-service.js'
 import { reconcileGoalUsage } from './goal-budget.js'
 import { runtimeJson } from './runtime-common.js'
@@ -136,31 +136,29 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
         }
         return null
       }
-      if (inspection.needsScopeDecision) {
-        await changeGoal(tx, goal, { phase: 'awaiting_input', activeSince: null, reasonCode: 'GOAL_SCOPE_DECISION_REQUIRED' }); return null
-      }
-      // The locked domain inspection is authoritative. A model omitting its
-      // optional completion report must not trigger another paid writing round.
-      if (!inspection.requirements.needsAuthorVerification && inspection.blockers.length === 0 && inspection.hasDeliverable) {
+      const current = !placed || placed.root.status === 'completed' && placed.binding.goalRevision === goal.currentRevision
+        && placed.binding.epoch === goal.epoch && placed.run.id === run?.id
+      const completion = current && run?.status === 'completed' && run.taskRootId
+        ? await readDurableGoalCompletionReceipt(tx, run.taskRootId, run.id) : null
+      const settled = run?.status === 'completed' && (!run.taskRootId || completion)
+      if (settled && goalDelivered(inspection, completion)) {
         const receipt = { source: 'domain-evidence', progressHash: inspection.progressHash }
         await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId, revision: goal.currentRevision, criterionId: 'author-objective' } },
           create: { goalId, revision: goal.currentRevision, criterionId: 'author-objective', kind: 'objective',
             description: inspection.objective, status: 'verified', receipt, verifiedAt: now },
           update: { status: 'verified', receipt, verifiedAt: now } })
-        await changeGoal(tx, goal, { status: 'completed', phase: 'idle', activeSince: null, nextEligibleAt: null, finishedAt: now }, 'completed'); return null
+        await changeGoal(tx, goal, { status: 'completed', phase: 'idle', activeSince: null, nextEligibleAt: null, finishedAt: now, reasonCode: null }, 'completed'); return null
       }
-      // Arbitrary qualitative requirements need the author's decision once
-      // their persisted deliverables exist; more model rounds cannot provide
-      // that authorization and would only repeat the finished work.
-      if (inspection.requirements.needsAuthorVerification && inspection.blockers.length === 0 && inspection.hasDeliverable) {
+      if (completion?.needsAnswer) {
         await changeGoal(tx, goal, { phase: 'awaiting_input', activeSince: null, nextEligibleAt: null,
-          reasonCode: 'GOAL_COMPLETION_REVIEW_REQUIRED' }, 'completion.review_required'); return null
+          reasonCode: 'GOAL_QUESTION_PENDING' })
+        return null
       }
-      const completion = placed && placed.run.status === 'completed' && placed.root.status === 'completed'
-        && placed.binding.goalRevision === goal.currentRevision && placed.binding.epoch === goal.epoch
-        && inspection.blockers.length && inspection.blockers.every(item => incompleteGoalDeliverables.has(item.code))
-        ? await readDurableGoalCompletionReceipt(tx, placed.root.id, placed.run.id) : null
-      if (placed && !completion?.canContinue) {
+      if (inspection.needsScopeDecision) {
+        await changeGoal(tx, goal, { phase: 'awaiting_input', activeSince: null, reasonCode: 'GOAL_SCOPE_DECISION_REQUIRED' }); return null
+      }
+      const missing = inspection.blockers.length && inspection.blockers.every(item => incompleteGoalDeliverables.has(item.code))
+      if (placed && !(missing && completion?.canContinue)) {
         if (placed.run.status === 'paused' && placed.root.status === 'paused' && placed.binding.goalRevision === goal.currentRevision) {
           await changeGoal(tx, goal, { status: 'paused', phase: 'idle', activeSince: null, nextEligibleAt: null,
             reasonCode: 'GOAL_RECONCILIATION_REQUIRED' })
@@ -203,8 +201,7 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
       }
     }
     if (placed) {
-      // A revised goal may have no current run. Preserve the prior placed
-      // lineage while a new authorized continuation contract is unavailable.
+      // Never create a parallel root for the same admitted objective.
       if (goal.phase !== 'reconciling' || goal.activeSince || goal.reasonCode !== 'GOAL_RECONCILIATION_REQUIRED') {
         await closeGoalActivity(tx, goal, now)
         await changeGoal(tx, goal, { phase: 'reconciling', activeSince: null, nextEligibleAt: null,

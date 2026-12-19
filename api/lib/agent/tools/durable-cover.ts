@@ -25,7 +25,7 @@ import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } 
 import { coverAttachments, coverGenerateTool } from './cover-tools.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
-import { coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
+import { coverCandidateCount, coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
 import { normalizeToolInput } from './input-validation.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 
@@ -223,12 +223,12 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   if (!capability || tool.name !== 'cover_generate' || capability.lease.userId !== ctx.userId || capability.lease.runId !== ctx.runId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '封面生成缺少原任务能力。')
   const lease = { ...capability.lease }, normalize = (value: unknown) => Object.fromEntries(Object.entries(coverGenerateTool.parameters.parse(normalizeToolInput(tool, value))).filter(([, value]) => value !== undefined))
   const args = normalize(raw)
-  type Admission = { work?: CoverWork; coverConsentSource?: string; coverDenied?: boolean; authorBrief?: string }
+  type Admission = { work?: CoverWork; coverPair?: true; coverBriefHash?: string; authority?: import('../cover-generation-authority.js').CoverGenerationAuthority; coverConsentSource?: string; coverDenied?: boolean; authorBrief?: string }
   const admission: Admission = await withRunLease(lease, async tx => {
     const old = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: capability.operationKey } } })
     if (old) {
       if (runtimeJson(old.inputSnapshot).hash !== old.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
-      const frozen = z.object({ input: z.object({ work: coverWorkSchema.optional(), coverConsentSource: z.string().optional(), coverDenied: z.literal(true).optional() }) })
+      const frozen = z.object({ input: z.object({ work: coverWorkSchema.optional(), coverPair: z.literal(true).optional(), coverBriefHash: z.string().optional(), coverConsentSource: z.string().optional(), coverDenied: z.literal(true).optional() }) })
         .parse(old.inputSnapshot).input
       if (!frozen.work && !frozen.coverDenied) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
       return frozen
@@ -238,7 +238,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
     if (authority.kind === 'denied') return { coverDenied: true as const }
     if (authority.kind === 'one') {
       const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${authority.sourceMessageId}` }, select: { id: true } })
-      return used ? { coverDenied: true as const } : { coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
+      return used ? { coverDenied: true as const } : { authority, coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
     }
     return {}
   })
@@ -246,7 +246,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   if (!work && !admission.coverDenied) {
     const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true, author: { select: { nickname: true } } } })
     if (!novel) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品不存在或无权访问。')
-    const parsed = coverGenerateTool.parameters.parse(args), count = admission.coverConsentSource ? 1 : parsed.count ?? 1
+    const parsed = coverGenerateTool.parameters.parse(args), count = coverCandidateCount(admission.authority, parsed.count)
     const prompt = admission.authorBrief ?? enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
     const urls = await coverAttachments(ctx, parsed.referenceImageNumbers)
     const references = urls?.map((url, i) => ({ number: parsed.referenceImageNumbers![i], url }))
@@ -262,11 +262,14 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
       ...(contentPolicy ? { contentPolicy: true } : {}),
       ...(routes.length > 1 ? { fallbackRoutes: routes.slice(1).map(candidate => candidate.route) } : {}) })
   }
+  const coverBriefHash = admission.authorBrief ? runtimeJson(admission.authorBrief).hash : admission.coverBriefHash
   const prepare = (denied: boolean, tx?: RuntimeTx) => prepareToolCursorOperation(lease, capability.cursor,
     { key: capability.operationKey, action: tool.name, callId: ctx.callId,
       effectDomain: 'metadata', targetId: lease.taskRootId, effectiveArgs: args, normalize, operationInput: runtimeJson({
         novelId: ctx.novelId, callId: ctx.callId, args,
         ...(!denied && work ? { work } : {}),
+        ...(!denied && (admission.work ? admission.coverPair : admission.authority && work?.count === 2) && { coverPair: true }),
+        ...(!denied && coverBriefHash && { coverBriefHash }),
         ...(!denied && admission.coverConsentSource ? { coverConsentSource: admission.coverConsentSource } : {}),
         ...(denied ? { coverDenied: true } : {}),
       }).value }, tx)

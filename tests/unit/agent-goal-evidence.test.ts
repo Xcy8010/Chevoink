@@ -1,5 +1,6 @@
+import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { describe, expect, it } from 'vitest'
-import { inspectGoalEvidence, nextGoalProgress, objectiveRequirements } from '../../api/lib/agent/goal-evidence.js'
+import { goalDelivered, inspectGoalEvidence, nextGoalProgress, objectiveRequirements } from '../../api/lib/agent/goal-evidence.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import type { AgentGoal, Prisma } from '@prisma/client'
 
@@ -41,15 +42,15 @@ describe('goal evidence progress fuse', () => {
 describe('objective evidence boundaries', () => {
   const requirements = (objective: string) => objectiveRequirements(objective, [buildTaskSpec({ novelId: 'novel', runId: 'run', prompt: objective })])
   it('can count a simple chapter objective, but cannot infer arbitrary content requirements from one saved plan', () => {
-    expect(requirements('写三章')).toMatchObject({ chapter: true, requiredChapterCount: 3, needsAuthorVerification: false })
-    expect(requirements('制定包含每个人物关系和100章结构的创作大纲')).toMatchObject({ plan: true, chapter: false, needsAuthorVerification: true })
-    expect(requirements('写三章，每章包含三处伏笔且各有2000字')).toMatchObject({ chapter: true, requiredChapterCount: 3, needsAuthorVerification: true })
+    expect(requirements('写三章')).toMatchObject({ chapter: true, requiredChapterCount: 3 })
+    expect(requirements('制定包含每个人物关系和100章结构的创作大纲')).toMatchObject({ plan: true, chapter: false })
+    expect(requirements('写三章，每章包含三处伏笔且各有2000字')).toMatchObject({ chapter: true, requiredChapterCount: 3 })
   })
   it('does not manufacture mutation requirements from questions about domain objects', () => {
-    expect(requirements('查看当前作品封面')).toMatchObject({ cover: false, needsAuthorVerification: true })
-    expect(requirements('解释一键导入怎么使用')).toMatchObject({ importJob: false, needsAuthorVerification: true })
-    expect(requirements('看看这个计划')).toMatchObject({ plan: false, needsAuthorVerification: true })
-    expect(requirements('把这张图片设为作品封面')).toMatchObject({ cover: true, needsAuthorVerification: false })
+    expect(requirements('查看当前作品封面')).toMatchObject({ cover: false })
+    expect(requirements('解释一键导入怎么使用')).toMatchObject({ importJob: false })
+    expect(requirements('看看这个计划')).toMatchObject({ plan: false })
+    expect(requirements('把这张图片设为作品封面')).toMatchObject({ cover: true })
   })
 
   it('does not count rebuilt compilation IDs as new progress on the same unchanged chapter', async () => {
@@ -99,13 +100,8 @@ describe('objective evidence boundaries', () => {
     expect((await inspectGoalEvidence(optionalTx, goal)).progressHash).toBe(optional.progressHash)
   })
 
-  it.each([
-    ['制定100章大纲', false],
-    ['写一本小说', true],
-    ['制定大纲，然后写三章', true],
-    ['先制定大纲，再写第一章', true],
-    ['只制定大纲，然后写三章', true],
-  ] as const)('uses only the current parent contract and applies the scope rule to %s', async (objective, expectedScopeDecision) => {
+  it.each(['制定100章大纲', '写一本小说', '制定大纲，然后写三章', '先制定大纲，再写第一章', '只制定大纲，然后写三章'])(
+    'does not invent an unanswered question from subagent ambiguity or proposal pacing for %s', async objective => {
     const parentSpec = buildTaskSpec({ novelId: 'novel', runId: 'parent', prompt: '写一本小说' })
     const childSpec = { ...parentSpec, id: 'child-spec', runId: 'child', ambiguity: 'must_ask' as const }
     const executions = [
@@ -123,14 +119,10 @@ describe('objective evidence boundaries', () => {
     } as unknown as Prisma.TransactionClient
     const goal = { id: 'goal', userId: 'user', novelId: 'novel', currentRevision: 1, currentRunId: 'parent' } as AgentGoal
     const inspection = await inspectGoalEvidence(tx, goal)
-    expect(inspection.needsScopeDecision).toBe(expectedScopeDecision)
+    expect(inspection.needsScopeDecision).toBe(false)
     expect(inspection.requirements.plan).toBe(true)
     expect(inspection.hasDeliverable).toBe(true)
-    if (expectedScopeDecision) {
-      expect(inspection.blockers).toContainEqual({ code: 'GOAL_SCOPE_DECISION_REQUIRED', id: goal.id })
-    } else {
-      expect(inspection.blockers).not.toContainEqual(expect.objectContaining({ code: 'GOAL_SCOPE_DECISION_REQUIRED' }))
-    }
+    expect(inspection.blockers).not.toContainEqual(expect.objectContaining({ code: 'GOAL_SCOPE_DECISION_REQUIRED' }))
   })
 
   it('keeps must_ask blocked without a new server-authorized goal revision', async () => {
@@ -154,4 +146,62 @@ describe('objective evidence boundaries', () => {
     expect(stillUnresolved.needsScopeDecision).toBe(true)
     expect(stillUnresolved.blockers).toContainEqual({ code: 'GOAL_SCOPE_DECISION_REQUIRED', id: goal.id })
   })
+})
+
+it('counts direct writes once after a revision, rejects stale or unrelated evidence, and never counts new chapters for a greeting', async () => {
+  let prompt = '继续按照细纲写后五章的正文'
+  const run = { id: 'run', status: 'completed', taskRootId: 'root', taskSpec: buildTaskSpec({ novelId: 'novel', runId: 'run', prompt }) }
+  const chapters = Array.from({ length: 5 }, (_, i) => ({ id: 'c' + i, orderIndex: 6 + i, revision: 2, content: '正文' + i, wordCount: 3 }))
+  const operations = chapters.flatMap((chapter, index) => ['chapter_write', index ? 'chapter_edit_range' : 'quality_analyze'].map((action, i) => {
+    const result = { toolResult: { display: { kind: 'chapterDiff', chapterId: chapter.id, appliedDirectly: true, revision: i + 1,
+      before: i ? '初稿' : '', after: i ? chapter.content : '初稿' } } }
+    return { id: action + chapter.id, action, taskRootId: 'root', originRunId: 'run',
+      effectReceipt: { result, resultHash: runtimeJson(result).hash, runId: i ? 'resumed' : 'run' } }
+  }))
+  const renamed = { renamedChapter: { id: 'c3', content: chapters[3].content, revision: 3 } }
+  chapters[3].revision = 3
+  const rename = { id: 'rename', action: 'chapter_rename', taskRootId: 'root', originRunId: 'run',
+    effectReceipt: { result: renamed, resultHash: runtimeJson(renamed).hash, runId: 'resumed' } }
+  const tx = {
+    agentGoalExecution: { findMany: async () => [{ runId: 'run', trigger: 'author', run }, { runId: 'resumed', trigger: 'author', run: { ...run, id: 'resumed' } }] },
+    agentGoalRevision: { findUniqueOrThrow: async () => ({ objective: prompt }) },
+    storyCompilation: { findMany: async () => [] }, agentArtifact: { findMany: async () => [] },
+    novelImportJob: { findMany: async () => [] }, novel: { findUniqueOrThrow: async () => ({ coverAssetId: null }) },
+    agentGoalEvidence: { findUnique: async () => null }, agentGoalUsage: { count: async () => 0 },
+    agentOperation: { findMany: async ({ where }: { where: {status: unknown} }) => where.status === 'succeeded' ? [...operations, rename] : [] },
+    chapter: { findMany: async () => chapters },
+  } as unknown as Prisma.TransactionClient
+  const goal = { id: 'goal', userId: 'user', novelId: 'novel', currentRevision: 1, currentRunId: 'run' } as AgentGoal
+  const result = await inspectGoalEvidence(tx, goal)
+  expect(result.requirements.requiredChapterCount).toBe(5)
+  expect(result.facts.chapters).toHaveLength(5)
+  expect(result.blockers).toEqual([])
+  chapters[0].revision++
+  operations[3].effectReceipt.resultHash = 'invalid'
+  operations[5].effectReceipt.runId = 'unrelated'
+  const changed = await inspectGoalEvidence(tx, goal)
+  expect(changed.facts.chapters).toHaveLength(2)
+  expect(changed.blockers).toContainEqual({ code: 'CHAPTER_REQUIRED', id: 'goal' })
+  run.taskSpec = buildTaskSpec({ novelId: 'novel', runId: 'run', prompt: '你好' })
+  prompt = '你好'
+  expect(await inspectGoalEvidence(tx, goal)).toMatchObject({ needsScopeDecision: false, replyOnly: true, blockers: [] })
+})
+
+it('accepts only the settled turn for a reply and preserves pending questions even after partial delivery', () => {
+  const info = { needsScopeDecision: false, blockers: [], hasDeliverable: false, replyOnly: true }
+  expect(goalDelivered(info, { needsAnswer: false, hasReply: true })).toBe(true)
+  expect(goalDelivered({ ...info, hasDeliverable: true }, { needsAnswer: false, hasReply: false })).toBe(false)
+  expect(goalDelivered({ ...info, replyOnly: false, hasDeliverable: true }, { needsAnswer: true, hasReply: false })).toBe(false)
+})
+
+it('uses bound delivery targets instead of a reference range or the generic writing protocol description', () => {
+  const prompt = '参考第1至5章的风格，写第6章正文'
+  const spec = buildTaskSpec({ novelId: 'novel', runId: 'run', prompt })
+  const targets = [{ chapterId: null, orderIndex: 6 }]
+  expect(objectiveRequirements(prompt, [{ ...spec, intent: 'write', writingPacing: 'explicit_writing',
+    scope: { ...spec.scope, writing: { version: 1, kind: 'bounded', targets, titleAndBodyOnly: false, repairAuthorized: false } } }]))
+    .toMatchObject({ requiredChapterCount: 1, targets })
+  expect(objectiveRequirements('你好', [{ ...spec, intent: 'write',
+    scope: { ...spec.scope, agentWritingProtocol: 1, writing: undefined }, expectedOutputs: [{ kind: 'text', description: '作用于正文前由主Agent确定意图', required: true }] }]))
+    .toMatchObject({ requiredChapterCount: 0, chapter: false })
 })

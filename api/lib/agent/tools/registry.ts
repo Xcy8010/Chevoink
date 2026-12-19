@@ -274,7 +274,9 @@ export function getAgentToolManifest() {
 export const GOAL_TOOL_NAMES: ReadonlySet<string> = new Set(['goal_read', 'goal_report'])
 
 export function filterGoalToolsForExecution(tools: AgentTool[], goalOwned: boolean): AgentTool[] {
-  return goalOwned ? tools : tools.filter((tool) => !GOAL_TOOL_NAMES.has(tool.name))
+  // Keep the adapter for replay of already admitted calls. New runs finish
+  // through the normal completion receipt, without another model round.
+  return tools.filter(tool => tool.name !== 'goal_report' && (goalOwned || !GOAL_TOOL_NAMES.has(tool.name)))
 }
 
 export function getToolByName(name: string): AgentTool | undefined {

@@ -374,7 +374,7 @@ export async function readAgentGoalDetail(userId: string, sessionId: string, goa
     const blockers = inspection.blockers
     return { goal: await goalSnapshot(tx, goal), completion: { progressHash: inspection.progressHash,
       canConfirm: !terminal(goal) && !goal.pendingRevision && inspection.hasDeliverable && blockers.length === 0,
-      needsAuthorVerification: inspection.requirements.needsAuthorVerification, blockers },
+      needsAuthorVerification: inspection.needsScopeDecision, blockers },
     revisions: revisions.slice(0, 50).map(row => ({ revision: row.revision,
       objective: row.objective, createdAt: row.createdAt.toISOString() })),
     evidence: evidence.slice(0, 50).map(row => ({ criterionId: row.criterionId, description: row.description, kind: row.kind,

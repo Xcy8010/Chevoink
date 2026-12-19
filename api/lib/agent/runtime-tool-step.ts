@@ -326,8 +326,9 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     else if ((CHANGESET_ACTIONS as readonly string[]).includes(call.name)) ctx.durableChangeSet = capability
     else if (goalTool) ctx.durableRead = capability
     else if (['execution_context_read', 'chapter_read', 'plan_read', 'novel_get_context', 'chapter_list_summaries', 'memory_search', 'volume_list', 'structure_outline', ...HISTORY_READ_ACTIONS, ...DOMAIN_READ_ACTIONS].includes(call.name)) ctx.durableRead = capability
-    else if (call.name === 'ask_user') { /* Persistent question step below; no legacy waiter. */ }
-    else if (call.name === 'novel_import') ctx.durableImport = capability
+    else if (call.name === 'ask_user') {
+      if (assistant?.role === 'assistant' && assistant.coverSelectionSource) ctx.writingScope = { ...originalScope, novelDirectionRequired: undefined }
+    } else if (call.name === 'novel_import') ctx.durableImport = capability
     else if (call.name === 'novel_delete') { /* Prepared here, committed after the heartbeat exits. No legacy execute capability. */ }
     else if ((METADATA_ACTIONS as readonly string[]).includes(call.name)) ctx.durableMetadata = capability
     else if (['memory_save', 'memory_event_save', 'memory_relation_save'].includes(call.name)) ctx.durableMemory = capability
@@ -568,8 +569,7 @@ async function executeDurablePersonalization(ctx: ToolContext, tool: AgentTool, 
 
 /** Goal observations/reports are model tools, but they still need the same
  * cursor, frozen-policy and receipt boundary as every durable tool. The read
- * domain is used only for cursor admission; goal_report performs its own
- * goal-fenced write in the operation transaction. */
+ * domain is used only for cursor admission; goal_report observes progress without changing the goal. */
 async function executeDurableGoalTool(ctx: ToolContext, tool: AgentTool, args: Record<string, unknown>) {
   const capability = ctx.durableRead
   if (!capability || capability.lease.userId !== ctx.userId || capability.lease.runId !== ctx.runId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '目标工具缺少原任务能力。')

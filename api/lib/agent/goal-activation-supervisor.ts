@@ -2,7 +2,7 @@ import type { AgentGoal } from '@prisma/client'
 import { getActiveRun } from './active-runs.js'
 import { activationReceiptSchema, readActivationSource, readGoalActivationReceipt } from './goal-activation.js'
 import { changeGoal, goalError, type GoalTx } from './goal-store.js'
-import { inspectGoalEvidence } from './goal-evidence.js'
+import { goalDelivered, inspectGoalEvidence } from './goal-evidence.js'
 import { recoverLegacyRunUsage, recoverRunElapsedMs } from './checkpoint.js'
 import { readExecutionStateInTransaction } from './runtime-state.js'
 import { runtimeJson } from './runtime-common.js'
@@ -40,7 +40,10 @@ export async function readDurableGoalCompletionReceipt(tx: GoalTx, rootId: strin
   const canContinue = Boolean(validProof && candidate?.role === 'assistant' && !candidate.localCompletion
     && proof.success && proof.data.evidence.terminalReason === undefined && proof.data.evidence.limitedWritingDelivery === undefined
     && receipt.runId === runId && receipt.operation.originRunId === runId && frame.originRunId === runId)
-  return { event, frame, canContinue }
+  const needsAnswer = Boolean(proof.success && proof.data.evidence.terminalReason)
+  const hasReply = candidate?.role === 'assistant' && Boolean(candidate.content?.trim()) && !candidate.toolCalls?.length
+    && !needsAnswer
+  return { event, frame, canContinue, hasReply, needsAnswer }
 }
 
 /** Only source receipts may account for ordinary work. No charge, provider call,
@@ -170,21 +173,20 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   // Late receipts settle paused/cancelled goals without reviving their source.
   if (goal.status !== 'active') return true
   if (latest.status === 'completed' && durableState && durableState.frame.state.phase !== 'completed') return true
-  const completed = latest.status === 'completed' && (!latest.taskRootId || await readDurableGoalCompletionReceipt(tx, latest.taskRootId, latest.id))
+  const receipt = latest.status === 'completed' && latest.taskRootId ? await readDurableGoalCompletionReceipt(tx, latest.taskRootId, latest.id) : null
+  const completed = latest.status === 'completed' && (!latest.taskRootId || receipt)
   if (hasAuthorEnded(latest.usage)) {
     await changeGoal(tx, goal, { status: 'cancelled', phase: 'idle', nextEligibleAt: null, activeSince: null, reasonCode: 'AUTHOR_CANCELLED', finishedAt: now }, 'cancelled')
     return true
   }
   const inspection = await inspectGoalEvidence(tx, goal)
-  if (completed && !inspection.needsScopeDecision && inspection.blockers.length === 0 && inspection.hasDeliverable) {
-    if (!inspection.requirements.needsAuthorVerification) {
-      await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId: goal.id, revision: 1, criterionId: 'author-objective' } },
-        create: { goalId: goal.id, revision: 1, criterionId: 'author-objective', kind: 'objective', description: inspection.objective,
-          status: 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now },
-        update: { status: 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now } })
-      await changeGoal(tx, goal, { status: 'completed', phase: 'idle', activeSince: null, nextEligibleAt: null, finishedAt: now, reasonCode: null }, 'completed')
-      return true
-    }
+  if (completed && goalDelivered(inspection, receipt)) {
+    await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId: goal.id, revision: 1, criterionId: 'author-objective' } },
+      create: { goalId: goal.id, revision: 1, criterionId: 'author-objective', kind: 'objective', description: inspection.objective,
+        status: 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now },
+      update: { status: 'verified', receipt: { source: 'domain-evidence', progressHash: inspection.progressHash }, verifiedAt: now } })
+    await changeGoal(tx, goal, { status: 'completed', phase: 'idle', activeSince: null, nextEligibleAt: null, finishedAt: now, reasonCode: null }, 'completed')
+    return true
   }
   const budget = await tx.agentGoalBudget.findUniqueOrThrow({ where: { goalId: goal.id } })
   const limited = Boolean(executionLimitReached(await readGoalExecutionControl(tx, goal.id), { tokens: budget.tokensUsed, activeTimeMs: budget.activeTimeMs }))
@@ -197,8 +199,7 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   }
   const status = limited ? 'budget_limited' : latest.status === 'failed' ? 'blocked' : latest.status === 'paused' ? 'paused' : 'active'
   const reasonCode = limited ? 'GOAL_BUDGET_EXHAUSTED' : latest.status === 'failed' ? 'GOAL_SOURCE_FAILED'
-    : inspection.hasDeliverable && inspection.blockers.length === 0 ? 'GOAL_COMPLETION_REVIEW_REQUIRED'
-      : 'GOAL_ACTIVATION_AUTHOR_INPUT_REQUIRED'
+    : 'GOAL_ACTIVATION_AUTHOR_INPUT_REQUIRED'
   if (goal.status !== status || goal.reasonCode !== reasonCode || goal.phase !== 'awaiting_input') {
     await changeGoal(tx, goal, { status, phase: 'awaiting_input', activeSince: null, nextEligibleAt: null, reasonCode }, 'activation.waiting')
   }

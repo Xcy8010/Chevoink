@@ -25,6 +25,7 @@ const message = z.discriminatedUnion('role', [
     z.object({ type: z.literal('image_url'), image_url: z.object({ url: z.string(), detail: z.enum(['low', 'high', 'auto']).optional() }).strict() }).strict(),
   ]))]), sessionReadingMaterial: z.literal(true).optional(), historySourceId: z.string().max(100).optional() }).strict(),
   z.object({ role: z.literal('assistant'), content: z.string().nullable(), historySourceId: z.string().max(100).optional(), reasoning: z.string().optional(), toolCalls: z.array(toolCall).optional(),
+    coverSelectionSource: id.optional(),
     localCompletion: z.object({ kind: z.enum(['question_timeout', 'question_cancelled', 'question_unanswered', 'novel_setup', 'novel_setup_blocked']), operationId: id }).strict().optional(),
     responsesContinuation: responsesContinuationSchema.optional(),
     nextPrompt: z.string().min(1).max(NEXT_PROMPT_MAX_LENGTH).optional(),
@@ -181,7 +182,7 @@ export async function appendPlacedGoalContinuationFrameInTransaction(tx: Runtime
     return runtimeError('RUNTIME_STATE_CONFLICT', '缺少按原目标继续的完成帧或准入证据。')
   }
   const next = parseSnapshot({ ...current.frame.state, phase: 'idle', messages: [...current.frame.state.messages, {
-    role: 'system', content: '目标监督已核对上一轮的已结算结果，原目标仍有未达成项。只沿用原任务合同推进剩余授权事项，复用已保存的成果与回执。',
+    role: 'system', content: '目标监督已核对上一轮的已结算结果，原目标仍有未达成项。只沿用原任务合同推进剩余授权事项，复用已保存的成果与回执。按原任务开始时的章节范围核对进度，已保存章节计入原数量，不向后顺延。',
   }] })
   const revision = current.frame.revision
   await insertFrame(tx, input, revision + 1, current.frame.snapshotHash, next)

@@ -146,11 +146,13 @@ function authorQuoteRanges(text: string): Array<{ start: number; end: number }> 
 const defaultStudio = typeof window !== 'undefined' || typeof process === 'undefined'
   || process.env.APP_ENV !== 'production' && process.env.NODE_ENV !== 'production'
 export function projectAgentAuthorText(text: string, studio = defaultStudio): string {
+  if (/^[\s。]+$/u.test(text)) return ''
   if (studio && isToolTemplateDraft(text)) return ''
   if (studio) text = stripLeakedToolNarration(text)
   const protocolClean = containsAgentProtocolArtifact(text)
-    && (isOperational(text) || /^\s*<(?:invoke|tool[_-]?call|function[_-]?call|\|\|DSML)/im.test(text))
+    && (isOperational(text) || /<\s*[|｜]\s*[|｜]\s*DSML/i.test(text) || /^\s*<(?:invoke|tool[_-]?call|function[_-]?call|\s*[|｜]\s*[|｜]\s*DSML)/im.test(text))
     ? stripAgentProtocolArtifacts(text) : text
+  if (/^[\s。]+$/u.test(protocolClean)) return ''
   const clean = removeOperationalCode(protocolClean)
   return normalizeAgentCitationLinks(mapAgentVisibleProse(clean, prose => prose
     .split(/(\n\s*\n)/).map(paragraph => {
@@ -191,6 +193,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
   let pending = ''
   let published = 0
   function ordinaryIncrement(): string {
+    if (/^[\s。]+$/u.test(pending)) return ''
     const start = pending.trimStart().replace(/^(?:(?:[-*+] |\d+[.)、] |#{1,6} )\s*)+/, '')
     const introductions = ['现在', '接下来', '正在', '已经', '然后', '我', '我们', '调用', '工具参数', '调用参数', '参数', '编译', '校验', '重新发起', '落库', '协议', '执行', '提交', '读取', '写入', '进入', '拿到', '正文完成', '正文已完成']
     const remainder = start.replace(/^(?:(?:现在|接下来|正在|已经|然后|我(?:将|会|先|需要|已)?|我们(?:将|会|先|需要|已)?)\s*)+/, '')
@@ -230,7 +233,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
         || (complete.match(/「/g)?.length ?? 0) !== (complete.match(/」/g)?.length ?? 0)
         || (complete.match(/『/g)?.length ?? 0) !== (complete.match(/』/g)?.length ?? 0)
         || (complete.match(/‘/g)?.length ?? 0) !== (complete.match(/’/g)?.length ?? 0)
-        || /<(?:invoke|tool_call|function_call|\|\|DSML)/i.test(complete)
+        || /<(?:invoke|tool_call|function_call|\s*[|｜]\s*[|｜]\s*DSML)/i.test(complete)
         || /<[^>]*$/.test(complete)
         || /^(?: {0,3})(?:`{3,}|~{3,})/m.test(complete)) return ''
       pending = pending.slice(end)

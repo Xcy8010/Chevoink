@@ -1532,6 +1532,63 @@ it('updates one reading step as its tools run and starts a new save step after e
   expect(row.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
 })
 
+it.each([
+  ['plan', false], ['plan', true], ['chapter', false], ['chapter', true],
+] as const)('keeps the saved %s detail mounted throughout appends (explicit batch %s)', (kind, explicit) => {
+  const plan = kind === 'plan'
+  const batch = explicit ? { writeBatchId: 'draft' } : {}
+  const body = '文'.repeat(166)
+  const segment = (id: string, start: number, end?: number) => call(id, plan ? 'plan_save' : start ? 'chapter_append' : 'chapter_write', {
+    args: { ...batch, ...(plan ? start ? { planId: 'target', mode: 'append' } : { title: '第一卷细纲' } : { chapterId: 'target' }),
+      ...(explicit && end === 166 && { writeBatchFinal: true }) },
+    status: end === undefined ? 'running' : 'success',
+    display: end === undefined ? undefined : !plan
+      ? { kind: 'chapterDiff', chapterId: 'target', chapterTitle: '第一章', before: body.slice(0, start), after: body.slice(0, end), appliedDirectly: true }
+      : start ? { kind: 'planDiff', artifactId: 'target', title: '第一卷细纲', beforeTitle: '第一卷细纲', before: body.slice(0, start), after: body.slice(0, end) }
+        : { kind: 'planFile', artifactId: 'target', title: '第一卷细纲', content: body.slice(0, end) },
+  })
+  const writes = [segment('a', 0, 66)]
+  const draw = () => <Transcript messages={[message('write', [...writes])]} active="r" />
+  const view = render(draw())
+  const row = view.container.querySelector('.agent-activity-step')!
+  fireEvent.click(row)
+  const detail = view.container.querySelector('.agent-activity-detail')!
+  const target = detail.querySelector('button')
+  for (const [id, before, after] of [['b', 66, 118], ['c', 118, 166]] as const) {
+    const saved = view.container.querySelector('[data-activity-tool]')!.textContent
+    writes.push(segment(id, before))
+    view.rerender(draw())
+    expect(row.querySelector('[data-activity-running]')).toBeTruthy()
+    expect(view.container.querySelector('[data-activity-tool]')!.textContent).toBe(saved)
+    expect(view.container.querySelector('.agent-activity-detail')).toBe(detail)
+    writes[writes.length - 1] = segment(id, before, after)
+    view.rerender(draw())
+    expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+    expect(view.container.querySelector('.agent-activity-detail')).toBe(detail)
+    expect(detail.querySelector('button')).toBe(target)
+    expect(detail.textContent).toContain(after + ' 字')
+  }
+})
+
+it.each(['plan', 'chapter', 'create'] as const)('combines consecutive %s receipts without batch metadata', kind => {
+  const initial = kind === 'plan' ? 'plan_save' : kind === 'create' ? 'chapter_create' : 'chapter_write'
+  const append = kind === 'plan' ? 'plan_save' : 'chapter_append'
+  const args = { ...(kind === 'plan' ? { planId: 'target', mode: 'append' } : { chapterId: 'target' }) }
+  const diff = (before: string, after: string): ActivityCall['display'] => kind === 'plan'
+    ? { kind: 'planDiff', artifactId: 'target', title: '计划', beforeTitle: '计划', before, after }
+    : { kind: 'chapterDiff', chapterId: 'target', chapterTitle: '章节', before, after, appliedDirectly: true }
+  const first = call('one', initial, { args: kind === 'plan' ? {} : args, display: kind === 'plan'
+    ? { kind: 'planFile', artifactId: 'target', title: '计划', content: '第一段' } : diff('', '第一段') })
+  const messages = [message('one', [first, call('two', append, { args, display: diff('第一段', '第一段第二段') }),
+    call('three', append, { args, display: diff('第一段第二段', '第一段第二段第三段') })])]
+  const view = render(<Transcript messages={messages} active="r" />)
+  fireEvent.click(view.container.querySelector('.agent-activity-step')!)
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+  view.rerender(<Transcript messages={messages} />)
+  expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
+  expect(view.container.textContent).not.toContain('未完成')
+})
+
 it.each(['plan', 'chapter'] as const)('shows one file tool for three %s sections both expanded and restored', kind => {
   const initial = kind === 'plan' ? 'plan_save' : 'chapter_write'
   const append = kind === 'plan' ? 'plan_save' : 'chapter_append'
