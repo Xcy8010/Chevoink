@@ -7,7 +7,8 @@ vi.mock('../../api/lib/prisma', () => ({
   prisma: {
     novel: { findFirst: vi.fn(async () => ({ id: 'n' })) },
     agentDataControl: { findUnique: vi.fn(async () => ({ privateStyleEnabled: store.privateEnabled })) },
-    styleProfile: { findUniqueOrThrow: vi.fn(async () => ({ id: 'p', userId: 'u', novelId: 'n' })) },
+    creationFailure: { createMany: vi.fn(async () => ({ count: 1 })) },
+    styleProfile: { findUnique: vi.fn(async () => ({ userId: 'u' })), findUniqueOrThrow: vi.fn(async () => ({ id: 'p', userId: 'u', novelId: 'n' })) },
     styleLearningJob: {
       findUniqueOrThrow: vi.fn(async () => { if (!store.row) throw Error('deleted'); return structuredClone(store.row) }),
       findFirst: vi.fn(async () => store.revoked ? null : structuredClone(store.row)),

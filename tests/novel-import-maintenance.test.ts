@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   db: {
+    creationFailure: { createMany: vi.fn() },
     novelImportJob: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     novelImportSource: { count: vi.fn(), deleteMany: vi.fn() },
     novelImportManifest: { count: vi.fn(), deleteMany: vi.fn() },
@@ -17,6 +18,7 @@ const key = '11111111-1111-4111-8111-111111111111.blob'
 beforeEach(() => {
   vi.resetAllMocks(); vi.stubEnv('NOVEL_IMPORT_ENABLED', 'true')
   vi.stubEnv('NOVEL_IMPORT_MAINTENANCE_ENABLED', undefined)
+  mocks.db.novelImportJob.updateMany.mockResolvedValue({ count: 0 })
   mocks.db.novelImportJob.findMany.mockResolvedValue([])
   mocks.db.novelImportGarbage.findMany.mockResolvedValue([])
   mocks.db.novelImportSource.count.mockResolvedValue(0)
@@ -77,8 +79,13 @@ describe('bounded import maintenance', () => {
     expect(mocks.remove).not.toHaveBeenCalled()
   })
   it('fences expired parsing claims with a version/epoch/live-lease CAS before TTL cleanup', async () => {
-    mocks.db.novelImportJob.findMany.mockResolvedValueOnce([{ id: 'stale', jobVersion: 5, leaseEpoch: 2 }]).mockResolvedValueOnce([])
+    mocks.db.novelImportJob.findMany.mockResolvedValueOnce([{ id: 'stale', userId: 'u', jobVersion: 5, leaseEpoch: 2 }]).mockResolvedValueOnce([])
+    mocks.db.novelImportJob.updateMany.mockResolvedValueOnce({ count: 1 })
     await maintainNovelImports()
+    expect(mocks.db.creationFailure.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ source: 'import', userId: 'u', operationId: 'stale:2' })],
+      skipDuplicates: true,
+    })
     expect(mocks.db.novelImportJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'stale', status: 'parsing', jobVersion: 5, leaseEpoch: 2, expiresAt: { lte: expect.any(Date) }, OR: [{ leaseUntil: null }, { leaseUntil: { lte: expect.any(Date) } }] }),
       data: expect.objectContaining({ status: 'failed', errorCode: 'IMPORT_PARSE_EXPIRED', leaseEpoch: { increment: 1 }, leaseOwner: null }),

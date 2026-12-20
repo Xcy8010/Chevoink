@@ -20,7 +20,7 @@ beforeEach(()=>{vi.clearAllMocks();localStorage.clear();mocks.admin.isSuperAdmin
 afterEach(()=>{cleanup();vi.restoreAllMocks()})
 async function openPreview(){fireEvent.click(await screen.findByRole('button',{name:'发布为稳定版'}));await screen.findByRole('dialog')}
 
-it('imports only a release ID, never client paths or verification claims',async()=>{mount();fireEvent.click(screen.getByRole('button',{name:'登记已准备的版本'}));fireEvent.change(screen.getByRole('textbox',{name:'已准备的版本编号'}),{target:{value:id}});fireEvent.click(screen.getByRole('button',{name:'读取并登记'}));await waitFor(()=>expect(mocks.request).toHaveBeenCalledWith('/api/admin/app-releases/import',expect.objectContaining({body:JSON.stringify({releaseId:id})})))})
+it('imports only a release ID, never client paths or verification claims',async()=>{mount();fireEvent.click(screen.getByRole('button',{name:'登记版本'}));fireEvent.change(screen.getByRole('textbox',{name:'已准备的版本编号'}),{target:{value:id}});fireEvent.click(screen.getByRole('button',{name:'读取并登记'}));await waitFor(()=>expect(mocks.request).toHaveBeenCalledWith('/api/admin/app-releases/import',expect.objectContaining({body:JSON.stringify({releaseId:id})})))})
 it('previews exact source/artifact and public changes, and requires typed version confirmation',async()=>{mount();await openPreview();const dialog=screen.getByRole('dialog');expect(dialog.textContent).toContain(release.sourceSha);expect(dialog.textContent).toContain(release.artifactSha256);expect(dialog.textContent).toContain('新增可见功能');expect(dialog.textContent).toContain(preview.impact);const button=screen.getByRole('button',{name:'确认本次操作'});expect(button.hasAttribute('disabled')).toBe(true);fireEvent.change(screen.getByRole('textbox',{name:'输入版本编号确认'}),{target:{value:id}});expect(button.hasAttribute('disabled')).toBe(false);fireEvent.click(button);await waitFor(()=>expect(mocks.request).toHaveBeenCalledWith('/api/admin/app-releases/execute',expect.objectContaining({body:JSON.stringify({action:'full_release',releaseId:id,expectedRevision:3,previewHash:'c'.repeat(64),operationId})})))})
 it('preserves unknown outcome ID and reconciles receipt without retrying the mutation',async()=>{mocks.request.mockImplementation(async(path:string)=>{if(path.endsWith('/execute'))throw Error('response lost');if(path.endsWith('/preview'))return preview;if(path.includes('/operations/'))return{status:'applied',receipt};return index});mount();await openPreview();fireEvent.change(screen.getByRole('textbox',{name:'输入版本编号确认'}),{target:{value:id}});fireEvent.click(screen.getByRole('button',{name:'确认本次操作'}));await screen.findByRole('button',{name:'核对操作结果'});expect(localStorage.getItem('app-release-pending:super-admin')).toContain(operationId);expect(mocks.success).not.toHaveBeenCalled();expect(mocks.info).toHaveBeenCalledWith(expect.stringContaining('操作结果待核对'));fireEvent.click(screen.getByRole('button',{name:'核对操作结果'}));await screen.findByText('已确认操作完成。');expect(mocks.request.mock.calls.filter(call=>call[0]==='/api/admin/app-releases/execute')).toHaveLength(1);expect(localStorage.getItem('app-release-pending:super-admin')).toBeNull()})
 it('restores an unknown operation on reload instead of starting another release',async()=>{const pending:AppReleaseExecute={action:'full_release',releaseId:id,expectedRevision:3,previewHash:'c'.repeat(64),operationId};localStorage.setItem('app-release-pending:super-admin',JSON.stringify(pending));mount();await screen.findByText('上次操作的结果需要先核对。');expect(screen.getByText(`待核对操作：${operationId}`)).toBeTruthy();expect(mocks.request.mock.calls.some(call=>call[0]==='/api/admin/app-releases/execute')).toBe(false)})
@@ -98,7 +98,7 @@ it('does not execute when the pending operation cannot be persisted',async()=>{
  expect(mocks.request.mock.calls.some(call=>call[0]==='/api/admin/app-releases/execute')).toBe(false)
 })
 it('acknowledges registration and distinguishes confirmed not-applied reconciliation from success',async()=>{
- mount();fireEvent.click(screen.getByRole('button',{name:'登记已准备的版本'}))
+ mount();fireEvent.click(screen.getByRole('button',{name:'登记版本'}))
  fireEvent.change(screen.getByRole('textbox',{name:'已准备的版本编号'}),{target:{value:id}})
  fireEvent.click(screen.getByRole('button',{name:'读取并登记'}))
  await waitFor(()=>expect(mocks.success).toHaveBeenCalledWith('版本登记完成。'))
@@ -125,7 +125,7 @@ it('separates a protected pending candidate from the retained version list and b
  mocks.request.mockResolvedValue({...index,releases:[{...release,lifecycle:'candidate'}]})
  mount()
  expect(await screen.findByText('待分配候选 · 候选版本')).toBeTruthy()
- expect(screen.getByRole('button',{name:'登记已准备的版本'}).hasAttribute('disabled')).toBe(true)
+ expect(screen.getByRole('button',{name:'登记版本'}).hasAttribute('disabled')).toBe(true)
  expect(screen.getByText('暂无匹配版本。')).toBeTruthy()
  expect(mocks.request.mock.calls.some(call=>call[0].endsWith('/execute'))).toBe(false)
 })
