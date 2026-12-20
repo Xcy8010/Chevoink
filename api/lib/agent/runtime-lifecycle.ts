@@ -1,3 +1,4 @@
+import { recordCreationFailure } from '../creation-failure.js'
 import { randomUUID } from 'node:crypto'
 import { databaseNow, lockOwnedRun, lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
@@ -195,8 +196,9 @@ function pauseTask(userId: string, runId: string, attention: undefined, expiredD
 async function pauseTask(userId: string, runId: string, attention?: PauseAttention, expiredDevice = false) {
   const eventId = randomUUID()
   const contentionScope = attention ? await readParentContentionScope(userId, runId, true) : undefined
-  return runtimeTransaction(async tx => {
+  const result=await runtimeTransaction(async tx => {
     const { run, root } = await lockRunRoot(tx, userId, runId)
+    let rejected: {operationId:string;code:string;model:string}|undefined
     let source = attention ? { sourceRevision: attention.expectedRevision, sourceHash: attention.expectedHash } : undefined
     if (expiredDevice) {
       if (root.executionLocation !== 'device' || root.placementProtocolVersion !== 1 || root.status !== 'active' || run.status !== 'running'
@@ -230,6 +232,11 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
       const { frame } = await readExecutionStateInTransaction(tx, root.id)
       if (frame.revision !== attention.expectedRevision || frame.snapshotHash !== attention.expectedHash
         || (attention.reason === 'model_stalled' && frame.state.phase !== 'idle')) return runtimeError('RUNTIME_STATE_CONFLICT', '待处理判定已过期，不能暂停新的执行位置。')
+      const code=attention.reason==='provider_auth_error'?'AI_PROVIDER_AUTH_ERROR':
+        attention.reason==='provider_service_unavailable'?'AI_PROVIDER_UNAVAILABLE':
+        attention.reason==='provider_routes_exhausted'?'AI_PROVIDER_ROUTES_EXHAUSTED':null
+      if(code && !run.customModelId && frame.state.pendingOperationId)
+        rejected={operationId:frame.state.pendingOperationId,code,model:run.modelTier}
     }
     const runs = await tx.agentRun.findMany({ where: { taskRootId: root.id, status: { in: [...liveStatuses] } }, select: { id: true } })
     const runIds = runs.map(row => row.id)
@@ -248,14 +255,18 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
       if (expiry <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '暂停提交前原执行所有权已过期。')
       if (device) await assertDeviceRunSession(tx, device, commitTime)
     }
-    return { stopped: true as const, runIds: [...runIds, ...childRunIds] }
+    return { stopped: true as const, runIds: [...runIds, ...childRunIds], rejected }
   }, { contentionScope, contentionBackoff: Boolean(attention?.lease.parent), deadline: contentionScope?.deadline })
+  if(!result)return null
+  if('rejected' in result && result.rejected)
+    await recordCreationFailure({source:'provider',userId,stage:'创作助手调用模型',...result.rejected})
+  return {stopped:result.stopped,runIds:result.runIds}
 }
 
 /** Startup maintenance for protocol zero only. Admission and this update lock the same run.
  * Never mark a durable owner on another worker as orphaned just because it isn't local. */
 export async function recoverLegacyOrphanRun(userId: string, runId: string): Promise<boolean> {
-  return runtimeTransaction(async tx => {
+  const failed=await runtimeTransaction(async tx => {
     const run = await lockOwnedRun(tx, userId, runId)
     if (run.engine !== 'loop' || run.runtimeProtocolVersion !== 0 || run.taskRootId
       || !(liveStatuses as readonly string[]).includes(run.status)) return false
@@ -269,6 +280,8 @@ export async function recoverLegacyOrphanRun(userId: string, runId: string): Pro
       parts: [{ type: 'text', text: '任务因服务更新中断。已保存内容保留，可点击输入框启动按钮继续原任务。' }] } })
     return true
   })
+  if(failed)await recordCreationFailure({source:'agent',operationId:runId,userId,stage:'创作任务',code:'RUN_INTERRUPTED'})
+  return failed
 }
 
 /** Returns false only if the run migrated while the route was reading it. */

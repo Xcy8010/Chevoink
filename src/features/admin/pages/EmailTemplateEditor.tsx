@@ -88,6 +88,8 @@ export function TemplateLibrary({ items, choose, save, sync, remove, mock, error
   error?: string
   loading: boolean
 }) {
+  const [query, setQuery] = useState('')
+  const filtered = items.filter(t => [t.name,t.subject,t.id].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const [selection, setSelection] = useState(returnMail.id)
   const selected = items.find(entry => entry.id === selection) ?? returnMail
   const [edit, setEdit] = useState<'new' | 'existing' | null>(null)
@@ -172,9 +174,11 @@ export function TemplateLibrary({ items, choose, save, sync, remove, mock, error
       {draft.eventKey && <p>此模板将用于后续「{emailTemplateEvents[draft.eventKey]}」事件通知。</p>}
       <div className="mail-actions"><button className="mail-primary" onClick={() => void persist()}>保存模板</button>
         <button className="mail-secondary" onClick={() => { setEdit(null); select(selected) }}>取消</button></div>
-    </fieldset> : <><div className="mail-template-list">{items.map(t => <button key={t.id} disabled={busy} aria-pressed={t.id === selected.id}
-      onClick={() => select(t)}><Mail size={18}/><span><b>{t.name}</b><small>{t.id ? 'SES · '+t.id : '内置模板'}</small></span><ChevronRight size={16}/></button>)}</div>
-      <p className="text-sm">{selectedGovernance ? '治理通知' : eventKey ? emailTemplateEvents[eventKey]
+    </fieldset> : <><input className="mail-find" type="search" placeholder="搜索名称、主题或模板 ID" aria-label="搜索模板" value={query} onChange={event=>setQuery(event.target.value)}/>
+      <div className="mail-template-list">{!filtered.length&&<p>没有匹配的模板</p>}{filtered.map(t => <button key={t.id} disabled={busy} aria-pressed={t.id === selected.id}
+      onClick={() => select(t)}><Mail size={18}/><span><b>{t.name}</b><small>{t.id ? 'SES · '+t.id : '内置模板'}</small></span><ChevronRight size={16}/></button>)}</div></>}
+      {problem && <p role="alert">{problem}</p>}</section>
+      <section className="mail-library-proof">{!edit&&<><h2 className="font-semibold">{selected.name}</h2><p className="text-sm">{selectedGovernance ? '治理通知' : eventKey ? emailTemplateEvents[eventKey]
         : isMembershipMailTemplateId(selected.id) ? '会员与退款通知' : '活动通知'}
         {custom && (selected.verifiedAt ? ' · 上次审核通过 '+new Date(selected.verifiedAt).toLocaleString('zh-CN') : mock ? ' · 模拟模板' : ' · 尚无 SES 校验记录')}{selected.from && ' · '+selected.from}</p>
       <div className="mail-actions">
@@ -190,8 +194,7 @@ export function TemplateLibrary({ items, choose, save, sync, remove, mock, error
         <button className="mail-secondary" disabled={busy} onClick={() => void confirmDelete()}>确认删除</button>
         <button className="mail-secondary" disabled={busy} onClick={() => setDeleting(false)}>取消删除</button></div>}
     </>}
-    {problem && <p role="alert">{problem}</p>}</section>
-    <section className="mail-library-proof">{variables.length > 0 && <details className="mail-sheet">
+    {variables.length > 0 && <details className="mail-sheet">
       <summary>{edit && !eventKey ? '变量默认值' : '填写变量预览'}</summary><div className="mail-fields">
         {variables.map(key => <label key={key}>{key}<input maxLength={2000} value={Object.prototype.hasOwnProperty.call(values,key) ? values[key] : ''}
           onChange={e => setValues({ ...values, [key]: e.target.value })}/></label>)}

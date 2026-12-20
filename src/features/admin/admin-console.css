@@ -74,62 +74,19 @@
 .admin-login > div { background:var(--surface-default); border-radius:20px; padding:32px; box-shadow:0 16px 54px #11243a1c }
 .admin-login form { border:none; padding:0 }
 
-/* Dashboard */
-.admin-panorama { background:linear-gradient(90deg,#f6eddbd9,#f6eddb90 64%,transparent 90%),#f1e6d4 url('../home/components/river-day.webp') 50% 55% / cover no-repeat; border-radius:18px; padding:clamp(24px,2.6vw,46px); color:#252c31 }
-.admin-overview-heading { display:flex; align-items:center; gap:24px; margin-bottom:clamp(22px,2.1vw,36px) }
-.admin-overview-heading h1 { font-size:clamp(22px,2vw,30px); font-weight:600; letter-spacing:.02em }
-.admin-audit { display:inline-flex; gap:5px; align-items:center; font-size:13px; color:inherit; border-left:1px solid #797d8159; padding-left:20px }
-.admin-audit:hover { text-decoration:underline }
-.admin-queue { display:grid; grid-template-columns:repeat(4,1fr); width:min(83%,960px) }
-.admin-queue-item { padding-inline:clamp(12px,1.9vw,36px); border-left:1px solid #85858566; min-width:0 }
-.admin-queue-item:first-child { padding-left:0; border:0 }
-.admin-queue-item > div { color:inherit; font-size:14px; white-space:nowrap }
-.admin-queue-item p { font-size:clamp(20px,1.65vw,28px); font-weight:550; margin-top:7px }
-.admin-jump { opacity:0; transition:opacity .2s }
-.admin-queue-item:is(:hover,:focus-visible) .admin-jump { opacity:1 }
-.admin-method { color:var(--text-secondary); font-size:13px }
-.admin-method summary { width:fit-content; margin-left:auto }
-.admin-method[open] { padding-bottom:12px }
-.admin-cases { display:flex; align-items:center; gap:24px; padding-bottom:24px; border-bottom:1px solid var(--border-default); margin-bottom:24px }
-.admin-cases h2 { font-size:16px }
-.admin-cases nav { flex:1; gap:12px }
-.admin-cases nav a { padding:12px 16px; border-radius:10px }
-.admin-cases nav span { font-size:14px }
-.admin-cases strong { font-size:19px }
-.admin-home [aria-label="统计粒度"] { border:0; background:var(--surface-muted); padding:3px }
-.admin-home [aria-label="统计粒度"] button { min-height:32px; padding:0 14px }
-.admin-home [aria-label="统计粒度"] [aria-pressed=true] { color:var(--text-primary); background:var(--surface-default); box-shadow:0 1px 4px #13233a14 }
-.admin-home .admin-metric-card[aria-pressed=true] { background:var(--admin-sidebar-bg); box-shadow:none; border-color:var(--chart-1) }
-@media(max-width:1080px) {
-  .admin-queue { width:100% }
-  .admin-cases { display:block }
-  .admin-cases h2 { margin-bottom:12px }
-  .admin-cases nav a { padding:10px }
-  .admin-jump { display:none }
-}
 @media(max-width:900px) {
   .admin-context,.admin-page-search kbd { display:none }
-  .admin-queue { grid-template-columns:repeat(2,1fr); gap:16px 0 }
-  .admin-queue-item:nth-child(odd) { border:0; padding-left:0 }
 }
 @media(max-width:767px) {
   .admin-topbar { min-height:58px; padding:6px 14px }
   .admin-topbar > div:first-child { display:none }
   .admin-page-search { max-width:none; margin-right:auto }
   .admin-tools { gap:8px }
-  .admin-content { padding:16px 14px calc(88px + var(--bottom-bar-inset,0px)) }
+  .admin-content { padding:16px 14px calc(24px + env(safe-area-inset-bottom)) }
   .admin-workspace .admin-page-header h1,.admin-content .admin-orders h1 { font-size:20px }
   .admin-workspace .admin-section-tabs { gap:16px }
   .admin-workspace .admin-pager > div { gap:4px }
   .admin-workspace .admin-pager button { width:32px }
-  .admin-panorama { padding:20px; background-position:50% 55% }
-  .admin-overview-heading { margin-bottom:18px; gap:14px }
-  .admin-audit { padding-left:12px }
-  .admin-queue-item > div { font-size:13px }
-  .admin-queue-item p { margin-top:2px }
-  .admin-home [aria-label="统计粒度"] button { padding-inline:10px }
-  .admin-cases { margin-bottom:18px; padding-bottom:18px }
-  .admin-cases nav { gap:8px }
   .admin-login > div,.admin-confirm > div { padding:20px }
 }
 
@@ -222,13 +179,6 @@
 }
 .admin-portal .admin-editor-body fieldset.admin-form-group legend { padding-left:0 }
 .admin-portal .admin-editor-body { line-height:1.7 }
-.admin-home .admin-cases nav a { border:0; border-left:1px solid var(--border-default); border-radius:0; padding-block:5px }
-.admin-home .admin-metric-card { border:0; border-bottom:2px solid transparent; border-radius:0; padding:10px 12px 14px }
-.admin-home .admin-metric-card[aria-pressed=true] { background:transparent; border-color:var(--chart-1) }
-.admin-home .admin-metric-card:hover { background:var(--surface-muted) }
-.admin-home .admin-metric-card strong { margin-top:4px }
-.admin-home .admin-metric-card span { font-size:14px }
-.admin-home .admin-chart { border:0; padding-inline:0 }
 @media(max-width:1120px) {
   .admin-model-columns { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 130px; gap:6px 16px }
   .admin-model-columns:first-child { display:none }
@@ -253,14 +203,8 @@
   .admin-model-columns > div:nth-child(3) { grid-area:auto }
   .admin-model-columns > div:last-child { grid-area:1/2 }
   .admin-model-columns > :nth-child(even):not(:last-child) { color:var(--text-secondary) }
-  .admin-home .admin-cases nav a { padding:8px 10px; border:0; border-bottom:1px solid var(--border-default) }
-  .admin-home .admin-metric-card { padding:8px }
 }
 
-.dark .admin-panorama {
-  background:linear-gradient(90deg,#091621c9,#09162177 65%,transparent 95%),#111921 url('../home/components/river-night.webp') 50% 55% / cover no-repeat;
-  color:#fff;
-}
 
 .admin-workspace .admin-feedback-tabs { display:flex; gap:20px; width:100%; border-bottom:1px solid var(--border-default) }
 .admin-workspace .admin-feedback-tabs button { padding-inline:0; background:none; border:0; border-radius:0; color:var(--text-secondary) }

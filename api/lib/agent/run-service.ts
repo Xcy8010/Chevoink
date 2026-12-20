@@ -1,3 +1,5 @@
+import { historyFrame } from './stream-sync.js'
+import { recordCreationFailure } from '../creation-failure.js'
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
@@ -892,9 +894,9 @@ export async function startLoopRunLocked(
       // owner forever. Existing durable attempts retain their own recovery path.
       if (initializeGoalDurable) await prisma.$transaction(async tx => {
         await (await import('./goal-fence.js')).assertRunGoalFence(tx, userId, run.id)
-        await tx.agentRun.updateMany({ where: { id: run.id, userId, status: 'queued' },
+        return tx.agentRun.updateMany({ where: { id: run.id, userId, status: 'queued' },
           data: { status: 'failed', finishedAt: new Date(), errorMessage: code } })
-      }).catch(() => console.error('[agent-goal] 初始化状态等待数据库核对', { runId: run.id }))
+      }).then(({count})=>count?recordCreationFailure({source:'agent',operationId:run.id,userId,stage:'启动目标任务',code}):undefined).catch(() => console.error('[agent-goal] 初始化状态等待数据库核对', { runId: run.id }))
     })
   } else void executeAgentRun({
     runId: run.id,
@@ -958,16 +960,17 @@ export async function streamLoopRun(
   runId: string,
   sinceSeq: number,
   res: Response,
+  syncing = false,
 ): Promise<void> {
   const deleted = await runtimeTransaction(tx => import('./runtime-novel-delete-read.js').then(module => module.readVerifiedNovelDeletion(tx, userId, runId)))
-  if (deleted) return streamDurableRun(userId, runId, sinceSeq, res)
+  if (deleted) return streamDurableRun(userId, runId, sinceSeq, res, undefined, syncing)
   const run = await findOwnedLoopRun(userId, runId)
 
   if (run.engine !== 'loop') {
     throw new DataAccessError(400, 'VALIDATION_ERROR', '该任务不是循环引擎运行，请走旧版事件回放。')
   }
 
-  if ((run.runtimeProtocolVersion ?? 0) !== 0) return streamDurableRun(userId, runId, sinceSeq, res, run.sessionId)
+  if ((run.runtimeProtocolVersion ?? 0) !== 0) return streamDurableRun(userId, runId, sinceSeq, res, run.sessionId, syncing)
 
   const serverNotices = await loadServerRunNotices(userId, [runId])
   res.writeHead(200, {
@@ -988,6 +991,19 @@ export async function streamLoopRun(
   }
 
   const bus = getRunEventBus(runId)
+  const history: AgentStreamEvent[] = []
+  const collect = (event: AgentStreamEvent) => {
+    history.push(publicRunEvent(event, serverNotices))
+    if (history.length === 200) {
+      res.write(historyFrame(runId, history, false))
+      history.length = 0
+    }
+  }
+  const finishHistory = () => {
+    res.write(historyFrame(runId, history, true))
+    history.length = 0
+    ;(res as Response & { flush?: () => void }).flush?.()
+  }
 
   if (bus) {
     // live：补发历史 + 实时订阅；终态事件后由客户端关闭，服务端兜底监听断开
@@ -1016,6 +1032,11 @@ export async function streamLoopRun(
 
     unsubscribe = bus.subscribe((event) => {
       const terminal = event.type === 'run.finished' || event.type === 'run.paused' || (event.type === 'error' && !event.recoverable)
+      if (syncing && !subscriptionReady) {
+        collect(event)
+        if (terminal) terminalDuringReplay = true
+        return
+      }
       if (!terminal) {
         writeEvent(event)
         return
@@ -1030,6 +1051,7 @@ export async function streamLoopRun(
       // 慢客户端不能让已完成 run 的订阅永久滞留；正常情况下 write 回调会先触发。
     }, sinceSeq)
     subscriptionReady = true
+    if (syncing) finishHistory()
     if (terminalDuringReplay) finish()
 
     res.on('close', () => {
@@ -1041,8 +1063,10 @@ export async function streamLoopRun(
   // replay：run 已结束（或进程重启），从 DB 重放真实事件
   const events = await loadPersistedEvents(runId, sinceSeq)
   for (const event of events) {
-    writeEvent(event)
+    if (syncing) collect(event)
+    else writeEvent(event)
   }
+  if (syncing) finishHistory()
 
   // 进程重启后的孤儿/已收尾 run：持久化事件里可能永远没有终态事件，
   // 直播中的前端会无限重连并卡在“执行中”。按 DB 终态补发合成终态事件收尾。

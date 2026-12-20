@@ -6,7 +6,7 @@ import { maskPhoneNumber } from './phone.js'
 import { DataAccessError, prisma } from './prisma.js'
 import { refundsReady } from './wechat-pay.js'
 
-type Page = { q?: string; productId?: ProductId; page: number; pageSize: number }
+type Page = { q?: string; productId?: ProductId | ProductId[]; page: number; pageSize: number }
 
 const orderRelations = {
   account: { select: { user: { select: { nickname: true, phone: true, email: true } } } },
@@ -48,14 +48,17 @@ function adminOrderFilter(status: AdminMembershipOrder['status'] | undefined, no
   }
 }
 
-export async function listAdminMembershipOrders(filter: Page & { status?: AdminMembershipOrder['status'] }): Promise<MembershipAdminPage<AdminMembershipOrder>> {
+export async function listAdminMembershipOrders(filter: Page & { status?: AdminMembershipOrder['status'] | AdminMembershipOrder['status'][] }): Promise<MembershipAdminPage<AdminMembershipOrder>> {
   const { q, page, pageSize, productId, status } = filter
   const now = new Date()
   const search: Prisma.MembershipOrderWhereInput = q ? { OR: [
     { id: { contains: q, mode: 'insensitive' } }, { product: { contains: q, mode: 'insensitive' } },
     { payment: { id: q } }, { account: { user: userSearch(q) } },
   ] } : {}
-  const where: Prisma.MembershipOrderWhereInput = { productId, AND: [adminOrderFilter(status, now), search] }
+  const where: Prisma.MembershipOrderWhereInput = {
+    productId: Array.isArray(productId) ? { in: productId } : productId,
+    AND: [Array.isArray(status) ? { OR: status.map(value => adminOrderFilter(value, now)) } : adminOrderFilter(status, now), search],
+  }
   const [rows, total] = await prisma.$transaction([
     prisma.membershipOrder.findMany({ where, include: orderRelations, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * pageSize, take: pageSize }),
@@ -83,10 +86,11 @@ export async function adminMembershipRefund(id: string): Promise<AdminMembership
   return presentRefund(await findMembershipRefund(id), refundsReady())
 }
 
-export async function listAdminMembershipRefunds(filter: Page & { status?: RefundStatus }): Promise<MembershipAdminPage<AdminMembershipRefund>> {
+export async function listAdminMembershipRefunds(filter: Page & { status?: RefundStatus | RefundStatus[] }): Promise<MembershipAdminPage<AdminMembershipRefund>> {
   const { q, page, pageSize, productId, status } = filter
   const where: Prisma.BillingPaymentRefundWhereInput = {
-    status, ...(productId ? { payment: { order: { productId } } } : {}),
+    status: Array.isArray(status) ? { in: status } : status,
+    ...(productId ? { payment: { order: { productId: Array.isArray(productId) ? { in: productId } : productId } } } : {}),
     ...(q ? { OR: [
       { id: { contains: q, mode: 'insensitive' } }, { refundNo: q }, { paymentId: q },
       { payment: { OR: [

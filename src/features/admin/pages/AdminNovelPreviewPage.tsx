@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useMemo } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye } from 'lucide-react'
 
@@ -14,7 +14,8 @@ import { formatDateTime, isNovelTakenDown, NOVEL_STATUS_LABELS } from '../admin-
  */
 export default function AdminNovelPreviewPage() {
   const { novelId = '' } = useParams()
-  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null)
+  const [search, setSearch] = useSearchParams()
+  const selectedChapterId=search.get('chapter')
 
   const detailQuery = useQuery({
     queryKey: ['admin', 'novels', novelId],
@@ -23,7 +24,7 @@ export default function AdminNovelPreviewPage() {
   })
 
   const chapters = detailQuery.data?.chapters ?? []
-  const activeChapterId = selectedChapterId ?? chapters[0]?.id ?? null
+  const activeChapterId = chapters.some(c=>c.id===selectedChapterId) ? selectedChapterId : chapters[0]?.id ?? null
   const activeIndex = chapters.findIndex((chapter) => chapter.id === activeChapterId)
 
   const chapterQuery = useQuery({
@@ -44,8 +45,8 @@ export default function AdminNovelPreviewPage() {
   const takenDown = novel ? isNovelTakenDown(novel) : false
 
   const selectChapter = (chapterId: string) => {
-    setSelectedChapterId(chapterId)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    setSearch({ chapter: chapterId }, { replace: true })
+    document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
 
   return (

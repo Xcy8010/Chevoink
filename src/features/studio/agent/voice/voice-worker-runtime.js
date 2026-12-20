@@ -1,5 +1,5 @@
-import { VOICE_MANIFEST, VOICE_CACHE_NAME, VOICE_MODEL_DOWNLOAD_BYTES } from './voice-manifest';
-import { hasCachedVoicePack, voiceAssetUrl, voicePackFingerprint } from './voice-cache';
+import { VOICE_MANIFEST, VOICE_MODEL_DOWNLOAD_BYTES } from './voice-manifest';
+import { hasCachedVoicePack, openVoiceStorage, voiceResponse, voiceAssetUrl, voicePackFingerprint } from './voice-cache';
 import { resampleVoicePcm } from './voice-pcm';
 
 let recognizer;
@@ -16,7 +16,12 @@ async function cachedFile(cache, file) {
   const response = await cache.match(voiceAssetUrl(file.name));
   if (!response) return undefined;
   const buffer = await response.arrayBuffer();
-  if (await verify(buffer, file)) return buffer;
+  if (await verify(buffer, file)) {
+    if (response.headers.get('X-Voice-Sha256') !== file.sha256 || response.headers.get('Content-Length') !== String(file.bytes)) {
+      await cache.put(voiceAssetUrl(file.name), voiceResponse(file, buffer));
+    }
+    return buffer;
+  }
   await cache.delete(voiceAssetUrl(file.name));
   await cache.delete(markerUrl);
   return undefined;
@@ -27,20 +32,17 @@ async function prepare() {
   const simd = new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]);
   if (!globalThis.WebAssembly || !WebAssembly.validate(simd)) throw new Error('浏览器不支持 WASM SIMD，请更新浏览器或 Android 应用');
   if (await hasCachedVoicePack()) return;
-  if (navigator.storage?.estimate) {
-    let estimate;
-    try { estimate = await navigator.storage.estimate(); } catch { /* Unsupported/private browsing: let cache writes report quota errors. */ }
-    if (estimate?.quota !== undefined && estimate?.usage !== undefined && estimate.quota - estimate.usage < VOICE_MODEL_DOWNLOAD_BYTES * 2) {
-      throw new Error('离线模型至少需要约 505 MB 可用浏览器存储空间，请清理空间后重试');
-    }
-  }
-  const cache = await caches.open(VOICE_CACHE_NAME);
+  const cache = await openVoiceStorage(true);
   let completed = 0;
   const progress = loaded => self.postMessage({ progress: Math.min(0.99, loaded / VOICE_MODEL_DOWNLOAD_BYTES) });
   progress(0);
   for (const file of VOICE_MANIFEST.files) {
     if (!await cachedFile(cache, file)) {
       const url = voiceAssetUrl(file.name);
+      const estimate = await navigator.storage?.estimate?.().catch(() => undefined);
+      if (estimate?.quota !== undefined && estimate.usage !== undefined && estimate.quota - estimate.usage < file.bytes) {
+        throw new Error('设备存储空间不足，请清理空间后继续下载。');
+      }
       const response = await fetch(url, { credentials: 'omit', cache: 'no-store', redirect: 'error' });
       if (!response.ok || !response.body) throw new Error(`语音资源未部署或下载失败 (${response.status}): ${file.name}`);
       const reader = response.body.getReader();
@@ -57,7 +59,7 @@ async function prepare() {
         }
       } finally { await reader.cancel(); }
       if (offset !== file.bytes || !await verify(bytes.buffer, file)) throw new Error(`语音资源 SHA-256 校验失败: ${file.name}`);
-      await cache.put(url, new Response(bytes, { headers: { 'Content-Type': file.type, 'Content-Length': String(file.bytes), 'X-Voice-Sha256': file.sha256 } }));
+      await cache.put(url, voiceResponse(file, bytes));
     }
     completed += file.bytes;
     progress(completed);
@@ -68,11 +70,12 @@ async function prepare() {
 
 async function initialize() {
   if (recognizer) return;
-  const cache = await caches.open(VOICE_CACHE_NAME);
+  const cache = await openVoiceStorage(false);
+  if (!cache) throw new DOMException('语音文件缺失', 'VoicePackIncomplete');
   const buffers = new Map();
   for (const file of VOICE_MANIFEST.files) {
     const buffer = await cachedFile(cache, file);
-    if (!buffer) throw new Error('请先下载完整离线语音模型');
+    if (!buffer) throw new DOMException('本机语音包不完整，请修复。', 'VoicePackIncomplete');
     buffers.set(file.name, buffer);
   }
   // No hidden network fetch: .wasm and .data are supplied directly from verified CacheStorage.
@@ -162,6 +165,15 @@ self.onmessage = async ({ data }) => {
   try {
     let value;
     if (data.operation === 'prepare') await prepare();
+    else if (data.operation === 'verify') {
+      const cache = await openVoiceStorage(false);
+      if (!cache) throw new DOMException('语音文件缺失', 'VoicePackIncomplete');
+      for (const file of VOICE_MANIFEST.files) {
+        if (!await cachedFile(cache, file)) throw new DOMException('本机语音包不完整', 'VoicePackIncomplete');
+      }
+      await cache.put(markerUrl, new Response(voicePackFingerprint));
+      value = true;
+    }
     else if (data.operation === 'transcribe') value = await transcribe(data.samples, data.sampleRate);
     else if (data.operation === 'prepare-native') {
       const pcm = resampleVoicePcm(data.samples, data.sampleRate);

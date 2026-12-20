@@ -7,8 +7,8 @@ export function useStreamingTextState(text: string, streaming: boolean, identity
   return { text: shown, pending }
 }
 
-export function useWritingText(text: string, identity: string) {
-  return useTextReveal(text, true, identity, true, 'writing')
+export function useWritingText(text: string, identity: string, restored = false) {
+  return useTextReveal(text, !restored, identity, true, 'writing')
 }
 
 function useTextReveal(text: string, streaming: boolean, identity: string, animateInitial: boolean, pace: 'default' | 'writing') {
@@ -41,10 +41,11 @@ function useTextReveal(text: string, streaming: boolean, identity: string, anima
     pending.current = { text, identity }
     const started = streaming && !wasStreaming.current
     wasStreaming.current = streaming
-    if (started && !animateInitial || !streaming || reduced || hidden || current.current.identity !== identity || !text.startsWith(current.current.text)) {
+    if ((started && (!animateInitial || !current.current.text)) || !streaming || reduced || hidden || current.current.identity !== identity || !text.startsWith(current.current.text)) {
       if (timer.current !== null) cancelAnimationFrame(timer.current)
       timer.current = null
-      const restart = animateInitial && streaming && !hidden && !reduced && (started || current.current.identity !== identity)
+      const continuing = current.current.identity === identity && current.current.text.length > 0 && text.startsWith(current.current.text)
+      const restart = animateInitial && streaming && !hidden && !reduced && !continuing && (started || current.current.identity !== identity)
       current.current = { text: restart ? '' : text, identity }
       setVisible(current.current)
       if (!restart) return

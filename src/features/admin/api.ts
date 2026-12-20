@@ -115,7 +115,7 @@ export function getAdminDashboard(): Promise<AdminDashboardPayload> {
 }
 
 export function getAdminYunshuOperations(query: import('../../../shared/contracts/admin-yunshu-usage.js').AdminYunshuOperationsQuery, signal?: AbortSignal): Promise<import('../../../shared/contracts/admin-yunshu-usage.js').AdminYunshuOperations> {
-  return requestJson(`/api/admin/yunshu-operations${buildQueryString(query)}`, { signal })
+  return requestJson(`/api/admin/yunshu-operations${buildQueryString({...query,kind:String(query.kind)})}`, { signal })
 }
 
 export function getAdminYunshuModelUsage(period: 'today' | 'week' | 'month' = 'today', signal?: AbortSignal): Promise<import('../../../shared/contracts/admin-yunshu-usage.js').AdminYunshuModelUsage> {

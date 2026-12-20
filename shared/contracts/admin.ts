@@ -185,6 +185,7 @@ export type AdminListPayload<T> = {
 }
 
 export type AdminMePayload = {
+  avatarUrl?: string | null
   id: string
   nickname: string
   email: string | null

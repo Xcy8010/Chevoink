@@ -16,6 +16,7 @@ it('labels a stopped aggregate allowance as base quota rather than current avail
   mocks.credits.mockResolvedValue({ pagination: { page:1,pageSize:20,total:0,hasMore:false }, summary: { publicBetaEnabled: false, publicBetaRevision: 5, globallyPaused: false, users: 1, dailyAllowance: 450, dailyUsed: 450, bonusBalance: 0, exhaustedUsers: 1 }, users: [] })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   render(<QueryClientProvider client={client}><MemoryRouter><AdminCreditsManagementPage /></MemoryRouter></QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: '全局政策' }))
   expect(await screen.findByText('基础总额度')).toBeTruthy()
   expect(screen.queryByText('可用额度')).toBeNull()
 })
@@ -30,7 +31,7 @@ it('retires public beta controls even when an older policy response still report
 it('requires the independent global pause challenge and never resets accounts', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter><AdminCreditsManagementPage /></MemoryRouter></QueryClientProvider>)
-  fireEvent.click(screen.getByRole('button', { name: '全局政策' }))
+  fireEvent.click(await screen.findByRole('button', { name: '全局政策' }))
   fireEvent.click(await screen.findByRole('button', { name: '暂停全部' }))
   await screen.findByAltText('人机验证码')
   expect(mocks.pause).not.toHaveBeenCalled()
@@ -49,7 +50,7 @@ it('requires the independent global pause challenge and never resets accounts', 
 it('names the global danger dialog, contains keyboard focus and returns focus on Escape without mutating', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   render(<QueryClientProvider client={client}><MemoryRouter><AdminCreditsManagementPage /></MemoryRouter></QueryClientProvider>)
-  fireEvent.click(screen.getByRole('button', { name: '全局政策' }))
+  fireEvent.click(await screen.findByRole('button', { name: '全局政策' }))
   const stop = await screen.findByRole('button', { name: '暂停全部' })
   stop.focus(); fireEvent.click(stop)
   const dialog = await screen.findByRole('dialog', { name: /暂停全部模型调用/ })

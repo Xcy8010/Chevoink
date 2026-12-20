@@ -1,10 +1,10 @@
-import { hasCachedVoicePack } from './voice-cache';
+import { inspectVoiceStorage, deleteDesktopVoicePack } from './voice-cache';
 import { VOICE_MODEL_DOWNLOAD_BYTES } from './voice-manifest';
-import { getNativeSpeech, nativeOperation, prepareNativeSpeech, transcribeNativeSpeech } from './native-speech';
+import { checkNativeSpeech, getNativeSpeech, nativeOperation, prepareNativeSpeech, transcribeNativeSpeech } from './native-speech';
 
 export { VOICE_MODEL_DOWNLOAD_BYTES };
 
-type Operation = 'prepare' | 'transcribe' | 'prepare-native';
+type Operation = 'verify' | 'prepare' | 'transcribe' | 'prepare-native';
 type Reply = { value?: unknown; progress?: number; error?: string; name?: string };
 const activeTranscripts = new Set<AbortController>();
 let deleting: Promise<void> | undefined;
@@ -55,17 +55,35 @@ function call<T>(
   });
 }
 
+// Serialize writes across tabs and prevent a late marker from undoing a deletion.
+function withVoiceStorage<T>(task: () => Promise<T>, mode: LockMode = 'exclusive'): Promise<T> {
+  return globalThis.navigator?.locks
+    ? navigator.locks.request('chevoink-voice-storage', { mode }, task) : task()
+}
+
+async function inspectWebVoicePack(signal?: AbortSignal) {
+  // Check metadata alongside inference. Only a repair needs exclusive access.
+  const current = await withVoiceStorage(inspectVoiceStorage, 'shared')
+  signal?.throwIfAborted()
+  if (current === 'incomplete') throw new DOMException('本机语音包不完整', 'VoicePackIncomplete')
+  if (current !== 'verify') return current === 'ready'
+  return withVoiceStorage(async () => {
+    signal?.throwIfAborted()
+    // Another tab may have finished verification or removed the pack while we waited.
+    const state = await inspectVoiceStorage()
+    if (state === 'incomplete') throw new DOMException('本机语音包不完整', 'VoicePackIncomplete')
+    if (state !== 'verify') return state === 'ready'
+    return call<boolean>('verify', {}, signal)
+  })
+}
+
 /** Checks the selected backend's installation metadata without initializing WASM. */
-export async function getVoiceModelStatus(): Promise<boolean> {
-  try {
-    if (deleting) return false;
-    const native = await getNativeSpeech();
-    if (native) {
-      const state = await nativeOperation(native, () => native.status(), undefined, 3000, false);
-      return state.ready && state.sdkReady && !state.checking;
-    }
-    return await hasCachedVoicePack();
-  } catch { return false; }
+export async function getVoiceModelStatus(signal?: AbortSignal): Promise<boolean> {
+  if (deleting) await deleting
+  const native = await getNativeSpeech()
+  signal?.throwIfAborted()
+  if (native) return checkNativeSpeech(native, signal)
+  return inspectWebVoicePack(signal)
 }
 
 /** Explicit same-origin download. Progress reaches 1 only after verified cache commit. */
@@ -74,7 +92,7 @@ export async function prepareVoiceModel(onProgress: (progress: number) => void, 
   if (deleting) await deleting;
   const native = await getNativeSpeech();
   if (native) return prepareNativeSpeech(native, onProgress, signal);
-  await call<void>('prepare', {}, signal, onProgress);
+  await withVoiceStorage(() => call<void>('prepare', {}, signal, onProgress));
 }
 
 /** Actual selected backend's download estimate; UI may use the WASM constant as an upper bound. */
@@ -103,7 +121,7 @@ export async function transcribeAudio(samples: Float32Array, sampleRate: number,
       const pcm = await call<{ pcmBase64: string; sampleRate: number }>('prepare-native', { samples: samples.slice(), sampleRate }, controller.signal);
       return await transcribeNativeSpeech(native, pcm, controller.signal);
     }
-    return await call<string>('transcribe', { samples: samples.slice(), sampleRate }, controller.signal);
+    return await withVoiceStorage(() => call<string>('transcribe', { samples: samples.slice(), sampleRate }, controller.signal), 'shared');
   } finally {
     signal?.removeEventListener('abort', abort);
     activeTranscripts.delete(controller);
@@ -114,13 +132,14 @@ export async function transcribeAudio(samples: Float32Array, sampleRate: number,
 export async function deleteVoiceModel(): Promise<void> {
   if (deleting) return deleting;
   disposeVoiceEngine();
-  deleting = (async () => {
+  deleting = withVoiceStorage(async () => {
     const native = await getNativeSpeech();
     if (native) await nativeOperation(native, () => native.deleteModel());
+    await deleteDesktopVoicePack()
     // A device with the native backend may still have a WASM cache from an older version.
     if (globalThis.caches) {
       for (const name of await caches.keys()) if (name.startsWith('chevoink-voice-')) await caches.delete(name);
     }
-  })();
+  });
   try { await deleting; } finally { deleting = undefined; }
 }

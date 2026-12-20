@@ -876,6 +876,7 @@ async function finalizeLegacyRun(
   nextPrompt?: string,
   terminalNotice?: { kind: LocalTerminalNoticeKind; messageId: string; sessionId: string; text: string; parts: AgentMessagePart[]; signal: AbortSignal; alreadyPublished?: boolean },
   supplement?: NextPromptOffer,
+  terminalCode?: string,
 ) {
   // 事件协议用 succeeded，DB 枚举用 completed
   const dbStatus = status === 'succeeded' ? 'completed' : status
@@ -953,7 +954,7 @@ async function finalizeLegacyRun(
         currentTurn,
         finishedAt: status === 'paused' ? null : new Date(),
       },
-      select: { userId: true, sessionId: true, novelId: true, taskSpec: true },
+      select: { userId: true, sessionId: true, novelId: true, taskSpec: true, modelTier:true, customModelId:true },
     })
   }, terminalNotice?.alreadyPublished ? [] : terminalNotice ? [{ type: 'text.final', messageId: terminalNotice.messageId, text: terminalNotice.text, asReasoning: false,
     ...(afterTools ? { afterTools: true as const } : {}) }]
@@ -979,6 +980,11 @@ async function finalizeLegacyRun(
       return null
     })
   const finalizedRun = committed?.result
+  if (finalizedRun && dbStatus === 'failed') {
+    const { recordCreationFailure } = await import('../creation-failure.js')
+    await recordCreationFailure({source:'agent', operationId:runId, userId:finalizedRun.userId, stage:'创作任务',
+      code:terminalCode??'AGENT_FAILED', model:finalizedRun.modelTier, personalProvider:!!finalizedRun.customModelId})
+  }
 
   if (finalizedRun) await (await import('./goal-runtime.js')).noteGoalRunFinished(finalizedRun.userId, runId).catch(error => {
     if (!(error instanceof DataAccessError && error.code === 'GOAL_EXECUTION_FENCED')) {
@@ -1205,7 +1211,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   let initializationAuthorityBlocked = false
   let pendingSupplement: NextPromptOffer | undefined
   const inputScope = { userId: params.userId, novelId: params.novelId, sessionId: params.sessionId, runId }
+  let terminalCode: string | undefined
   const finalizeRun = (...args: Parameters<typeof finalizeLegacyRun>) => {
+    args[19] = terminalCode
     args[18] = pendingSupplement
     args[8] = checkpointSnapshot()
     const explicitFence = args[14]
@@ -3955,6 +3963,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
     }
   } catch (error) {
+    if (error instanceof DataAccessError) terminalCode = error.code
     if (!legacyOwnerReceipt && proposedLegacyStart) {
       // A start commit response may be unknown. Reconcile only this exact
       // prebuilt event; never call start again or borrow the latest owner.

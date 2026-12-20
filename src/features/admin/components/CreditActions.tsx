@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useAdminPopover } from './use-admin-popover'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Ellipsis } from 'lucide-react'
 import './credit-actions.css'
 
 export function AdminActions({
@@ -21,14 +21,14 @@ export function AdminActions({
     <>
       <button
         type="button"
-        className="credit-actions-trigger"
+        className={label||batch?'credit-actions-trigger':'credit-actions-trigger wb-ellipsis'}
+        aria-label={label??(batch?'批量操作':'操作')}
         ref={anchor}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen((value) => !value)}
       >
-        {label ?? (batch ? '批量操作' : '操作')}
-        <ChevronDown size={14} aria-hidden />
+        {label||batch?<>{label??'批量操作'}<ChevronDown size={14} aria-hidden /></>:<Ellipsis size={19} aria-hidden/>}
       </button>
       {(open || persist) && (
         <div

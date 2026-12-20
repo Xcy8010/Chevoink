@@ -189,7 +189,7 @@ async function resetCreditWindows(
   }
 }
 
-export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number; plan?: PlanId; time?: AdminUserTimeFilters } = {}): Promise<AdminCreditsManagementPayload> {
+export async function getAdminCreditsManagement(search?: string, paging: { page?: number; pageSize?: number; plan?: PlanId | PlanId[]; time?: AdminUserTimeFilters } = {}): Promise<AdminCreditsManagementPayload> {
   if (paging.time) return getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20, paging.plan, paging.time)
   return paging.plan ? getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20, paging.plan)
     : getPagedAdminCreditAccounts(search, paging.page ?? 1, paging.pageSize ?? 20)

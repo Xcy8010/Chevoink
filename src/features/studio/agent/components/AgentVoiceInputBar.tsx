@@ -13,7 +13,9 @@ const roundButton = 'inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 it
 export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_MODEL_DOWNLOAD_BYTES / 1_000_000)} MB` }: AgentVoiceInputBarProps) {
   const { state: status, disabled } = voice
   const busy = ['checking', 'requesting-permission', 'transcribing', 'deleting'].includes(status)
-  const showDownload = status === 'needs-download' || (status === 'error' && !voice.modelReady)
+  const unavailable = voice.packState === 'unavailable'
+  const incomplete = voice.packState === 'incomplete'
+  const showDownload = !unavailable && (status === 'needs-download' || (status === 'error' && !voice.modelReady))
   const seconds = Math.min(60, Math.max(0, Math.floor(voice.elapsed)))
   const time = `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`
   const busyLabel = status === 'transcribing' ? '正在转写' : status === 'requesting-permission' ? '' : status === 'deleting' ? '正在删除语音包' : '正在检查语音包'
@@ -22,7 +24,7 @@ export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_
     <div className="w-full min-w-0 text-[var(--text-primary)]" aria-label="语音输入">
       {showDownload && (
         <p className="mb-2 px-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-          首次使用需下载设备端语音包{modelSizeLabel ? `（约 ${modelSizeLabel}）` : ''}，建议连接 Wi-Fi。音频不离开设备，下载完成后点击麦克风开始录音。
+          {incomplete ? '仅补齐缺失或损坏的语音文件。' : <>首次使用需下载设备端语音包{modelSizeLabel ? `（约 ${modelSizeLabel}）` : ''}，建议连接 Wi-Fi。音频不离开设备，下载完成后点击麦克风开始录音。</>}
         </p>
       )}
       {voice.error && <p role="alert" className="mb-2 break-words px-1 text-xs leading-relaxed text-[var(--text-secondary)]">{voice.error}</p>}
@@ -57,8 +59,10 @@ export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_
           </button>
         ) : busy || status === 'downloading' ? (
           <div className="flex h-11 w-11 shrink-0 items-center justify-center" aria-hidden="true"><LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" /></div>
+        ) : unavailable ? (
+          <button type="button" className="min-h-11 text-sm" onClick={voice.retryCheck}>重新检查</button>
         ) : showDownload ? (
-          <button type="button" className={roundButton} disabled={disabled} aria-label="下载设备端语音包" onClick={() => void voice.download()}><Download size={20} aria-hidden="true" /></button>
+          <button type="button" className={roundButton} disabled={disabled} aria-label={incomplete ? '修复设备端语音包' : '下载设备端语音包'} onClick={() => void voice.download()}><Download size={20} aria-hidden="true" /></button>
         ) : (
           <button type="button" className={roundButton} disabled={disabled} aria-label="开始录音" onClick={() => void voice.start()}><Mic size={20} aria-hidden="true" /></button>
         )}

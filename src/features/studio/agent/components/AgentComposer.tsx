@@ -469,7 +469,7 @@ export function AgentComposer({
       applyVoiceText(text, bookmark.offset, bookmark.preceding)
     },
   })
-  const voiceActive = voice.state !== 'idle' && voice.state !== 'checking'
+  const voiceActive = voice.state === 'checking' ? !!voice.checkingRequested : voice.state !== 'idle'
   const modelSheet = useStudioPresence(mobileModelSheetOpen && !disabled && !voiceActive ? true : null)
   useEffect(() => {
     if (!modelSheet.rendered && openSettingsAfterSheet.current) {

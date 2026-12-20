@@ -1,3 +1,4 @@
+import { recordCreationFailure } from './creation-failure.js'
 import { freezeBasicImportSelection } from './novel-import/model-router.js'
 import { randomUUID } from 'node:crypto'
 import type { Request } from 'express'
@@ -472,7 +473,7 @@ export async function analyzeNovelImport(scope: NovelImportScope, jobId: string,
     // obtain another thirty minutes merely by crashing or losing their lease.
     if (job.status === 'parsing' && (!job.parseDeadlineAt || job.parseDeadlineAt <= new Date())) {
       await tx.novelImportJob.update({ where: { id: jobId }, data: { status: 'failed', errorCode: 'IMPORT_PARSE_TIMEOUT', leaseOwner: null, leaseUntil: null, leaseEpoch: { increment: 1 }, jobVersion: { increment: 1 } } })
-      return null
+      return {expired:job}
     }
     if (job.manifestRevision >= NOVEL_IMPORT_PREVIEW_LIMITS.revisions) fail('IMPORT_PREVIEW_LIMIT', '本任务已保存64个预览版本；请下载原文件后创建新任务。', 429)
     if (job.leaseUntil && job.leaseUntil > new Date()) fail('IMPORT_WRITE_BUSY', '预览保存尚未完成，请稍后重试。', 429)
@@ -485,7 +486,9 @@ export async function analyzeNovelImport(scope: NovelImportScope, jobId: string,
     const updated = await tx.novelImportJob.update({ where: { id: jobId }, data: { status: 'parsing', parseEncoding: encoding ?? job.parseEncoding, parseDeadlineAt: job.status === 'parsing' ? job.parseDeadlineAt : expiry(NOVEL_IMPORT_PARSE_DEADLINE_MS), leaseOwner: randomUUID(), leaseEpoch: { increment: 1 }, leaseUntil: expiry(LEASE_MS), jobVersion: { increment: 1 }, errorCode: null } })
     return { job: updated, source }
   })
-  if (claim) void runParse(scope, claim, claim.job.parseEncoding ?? undefined).catch(() => undefined)
+  if(claim?.expired){
+    await recordCreationFailure({source:'import',operationId:jobId+':'+claim.expired.leaseEpoch,userId:scope.userId,stage:'导入作品',code:'IMPORT_PARSE_TIMEOUT'})
+  }else if (claim) void runParse(scope, claim, claim.job.parseEncoding ?? undefined).catch(() => undefined)
   return getNovelImportStatus(scope, jobId)
 }
 async function runParse(scope: NovelImportScope, claim: { job: NovelImportJob; source: { id: string; storageKey: string; sha256: string; filename: string } }, encoding?: string) {
@@ -512,7 +515,10 @@ async function runParse(scope: NovelImportScope, claim: { job: NovelImportJob; s
     const preview: NovelImportEvidencePreview = { ...body, manifestHash: hashNovelImportPreview(body) }
     await persistPreview(scope, claim.job.id, claim.job, preview, claim.job.leaseOwner ?? undefined, controller.signal)
   } catch (error) {
-    await prisma.novelImportJob.updateMany({ where: { id: claim.job.id, status: 'parsing', leaseEpoch: claim.job.leaseEpoch, leaseOwner: claim.job.leaseOwner }, data: { status: 'failed', errorCode: controller.timedOut ? 'IMPORT_PARSE_TIMEOUT' : error instanceof DataAccessError || error instanceof NovelImportParseError ? error.code : controller.signal.aborted ? 'IMPORT_PARSE_CANCELLED' : 'IMPORT_PARSE_FAILED', leaseOwner: null, leaseUntil: null, jobVersion: { increment: 1 } } })
+    const failed = await prisma.novelImportJob.updateMany({ where: { id: claim.job.id, status: 'parsing', leaseEpoch: claim.job.leaseEpoch, leaseOwner: claim.job.leaseOwner }, data: { status: 'failed', errorCode: controller.timedOut ? 'IMPORT_PARSE_TIMEOUT' : error instanceof DataAccessError || error instanceof NovelImportParseError ? error.code : controller.signal.aborted ? 'IMPORT_PARSE_CANCELLED' : 'IMPORT_PARSE_FAILED', leaseOwner: null, leaseUntil: null, jobVersion: { increment: 1 } } })
+    if(failed.count&&(controller.timedOut||(!controller.signal.aborted&&!(error instanceof NovelImportParseError)&&(!(error instanceof DataAccessError)||error.status>=500)))){
+      await recordCreationFailure({source:'import',operationId:claim.job.id+':'+claim.job.leaseEpoch,userId:scope.userId,stage:'导入作品',code:controller.timedOut?'IMPORT_PARSE_TIMEOUT':'IMPORT_PARSE_FAILED'})
+    }
   } finally { controller.stop() }
 }
 /** Call on startup / bounded scheduler tick. Reclaims expired claims, never approvals. */

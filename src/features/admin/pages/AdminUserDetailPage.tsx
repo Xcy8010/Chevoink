@@ -109,7 +109,8 @@ export default function AdminUserDetailPage() {
 
               <nav aria-label="用户关联管理" className="admin-user-links">
                 <Link to={`/admin/users/${userId}/creation-records`}>创作记录</Link>
-                <Link to={`/admin/credits?search=${encodeURIComponent(userId)}`}>Credits 账户</Link>
+                <Link to={`/admin/credits?search=${encodeURIComponent(userId)}`}>额度与套餐</Link>
+                <Link to={`/admin/orders?ordersQuery=${encodeURIComponent(userId)}&refundsQuery=${encodeURIComponent(userId)}`}>订单与退款</Link>
                 <Link to={`/admin/logs?targetType=user&object=${encodeURIComponent(userId)}`}>操作审计</Link>
               </nav>
               <details className="mt-4"><summary className="min-h-11 cursor-pointer py-3 text-sm">联系方式与账户信息</summary><dl className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
@@ -137,17 +138,17 @@ export default function AdminUserDetailPage() {
               </dl></details>
 
               <h2 className="mb-3 text-sm font-semibold">内容与用量</h2>
-              <div className="admin-detail-metrics grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+              <div className="wb-user-stats">
                 {[
                   { label: '作品', value: detail.stats.novels, to: `/admin/novels?search=${encodeURIComponent(user.nickname)}` },
                   { label: '帖子', value: detail.stats.posts, to: `/admin/posts?search=${encodeURIComponent(user.nickname)}` },
                   { label: '评论', value: detail.stats.comments, to: `/admin/comments?search=${encodeURIComponent(user.nickname)}` },
                   { label: '收藏作品', value: detail.stats.favorites, to: `/admin/users/${userId}/favorites` },
-                  { label: '总 Token', value: formatTokens(detail.stats.totalTokens), to: '/admin/tokens' },
+                  { label: '总 Token', value: formatTokens(detail.stats.totalTokens), to: `/admin/users/${userId}/creation-records` },
                   { label: '联网搜索', value: detail.stats.webSearchCalls },
                   { label: '生图调用', value: detail.stats.imageCalls },
                 ].map((item) => (
-                  <div key={item.label} className="rounded-lg bg-[var(--surface-muted)] p-3">
+                  <div key={item.label} className="py-3">
                     <p className="text-xs text-[var(--text-secondary)]">{item.label}</p>
                     {item.to ? (
                       <Link to={item.to} className="mt-1 block text-xl font-semibold hover:underline">

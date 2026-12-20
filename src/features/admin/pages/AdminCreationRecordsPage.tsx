@@ -1,3 +1,4 @@
+import { CreationMetrics } from '../components/CreationMetrics'
 import { useAdminQueryState } from '../admin-query-state'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -70,6 +71,7 @@ export default function AdminCreationRecordsPage() {
       <div>
         <AdminPageHeader title="创作记录" />
         <AdminSectionTabs tabs={[{id:'tasks',label:'任务记录'},{id:'creators',label:'创作者'},{id:'tools',label:'工具与导入'},{id:'stats',label:'统计'}]} value={tab} onChange={setTab} label="创作运行分区" />
+        {tab==='stats'&&<CreationMetrics/>}
         {tab === 'tools' || tab === 'stats' ? <AdminAnalytics scope="creation" view={tab === 'tools' ? 'tools' : 'stats'} /> : null}
         {tab === 'tasks' ? <AdminRunRecords /> : null}
         {tab === 'creators' ? <>

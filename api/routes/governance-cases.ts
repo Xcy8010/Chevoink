@@ -1,3 +1,4 @@
+import { querySelection } from '../../shared/contracts/admin-filter.js'
 import { Router, type Request, type RequestHandler } from 'express'
 import { z } from 'zod'
 import { updateCaseProgress, supplementCase } from '../lib/governance-case-progress.js'
@@ -245,11 +246,11 @@ adminGovernanceCaseRouter.get(
   route(async (req) => {
     const q = parse(
       z.object({
-        kind: z.enum(['report', 'appeal', 'usage']).optional(),
-        status: nonempty.max(32).optional(),
-        target: nonempty.max(32).optional(),
+        kind: querySelection(['report', 'appeal', 'usage']).optional(),
+        status: z.string().transform(v => v.split(',')).pipe(z.array(nonempty.max(32)).max(64)).optional(),
+        target: z.string().transform(v => v.split(',')).pipe(z.array(nonempty.max(32)).max(64)).optional(),
         overdue: z.literal('true').optional(),
-        category: nonempty.max(32).optional(),
+        category: z.string().transform(v => v.split(',')).pipe(z.array(nonempty.max(32)).max(64)).optional(),
         userId: nonempty.max(128).optional(),
         before: z.string().datetime().optional(),
         after: z.string().datetime().optional(),
@@ -260,11 +261,11 @@ adminGovernanceCaseRouter.get(
     const now = new Date()
     const rows = await prisma.governanceCase.findMany({
       where: {
-        kind: q.kind,
-        status: q.status,
-        targetKind: q.target,
+        kind: Array.isArray(q.kind) ? { in: q.kind } : q.kind,
+        status: q.status ? { in: q.status } : undefined,
+        targetKind: q.target ? { in: q.target } : undefined,
         AND: [
-          ...(q.category ? [casesWithCategory(q.category)] : []),
+          ...(q.category ? [{ OR: q.category.map(key => casesWithCategory(key)) }] : []),
           ...(q.overdue ? [overdueCases(now)] : []),
         ],
         subjectId: q.userId,

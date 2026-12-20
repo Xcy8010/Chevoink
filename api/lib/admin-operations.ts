@@ -53,8 +53,8 @@ function callQuery(query: AdminOperationsHealthQuery) {
   if (query.provider) conditions.push(contains(source.provider, query.provider))
   if (query.runId) conditions.push(Prisma.sql`${source.run} = ${query.runId}`)
   if (query.taskId) conditions.push(Prisma.sql`${source.task} = ${query.taskId}`)
-  if (query.status) conditions.push(Prisma.sql`${source.status} = ${query.status}`)
-  if (query.errorCategory) conditions.push(Prisma.sql`(${source.error}) = ${query.errorCategory}`)
+  if (query.status) conditions.push(Prisma.sql`${source.status} IN (${Prisma.join(query.status.split(','))})`)
+  if (query.errorCategory) conditions.push(Prisma.sql`(${source.error}) IN (${Prisma.join([query.errorCategory].flat())})`)
   return { source, ctx, where: Prisma.sql`${Prisma.join(conditions, ' AND ')}` }
 }
 type RawCall = Omit<AdminOperationCall, 'source' | 'createdAt'> & { createdAt: Date }
@@ -87,7 +87,7 @@ export async function listAdminOperationRuns(query: AdminOperationRunsQuery): Pr
   const conditions = [dated(Prisma.sql`r.created_at`, ctx)]
   if (query.runId) conditions.push(Prisma.sql`r.id = ${query.runId}`)
   if (query.taskId) conditions.push(Prisma.sql`r.task_root_id = ${query.taskId}`)
-  if (query.status) conditions.push(Prisma.sql`r.status::text = ${query.status}`)
+  if (query.status) conditions.push(Prisma.sql`r.status::text IN (${Prisma.join([query.status].flat())})`)
   if (query.user) conditions.push(Prisma.sql`(u.id = ${query.user} OR ${contains(Prisma.sql`u.nickname`, query.user)})`)
   if (query.model) conditions.push(Prisma.sql`(${contains(Prisma.sql`r.model_tier`, query.model)} OR ${contains(Prisma.sql`r.custom_model_id`, query.model)} OR EXISTS (SELECT 1 FROM agent_provider_attempts a WHERE a.run_id = r.id AND ${contains(Prisma.sql`a.model`, query.model)}))`)
   if (query.provider) conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM agent_provider_attempts a WHERE a.run_id = r.id AND ${contains(Prisma.sql`a.provider`, query.provider)})`)

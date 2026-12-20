@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
@@ -14,6 +15,7 @@ type PhoneMethod = 'password' | 'code'
 
 export default function AdminLoginPage() {
   const navigate = useNavigate()
+  const cache=useQueryClient()
   const toast = useToast()
   const [channel, setChannel] = useState<LoginChannel>('email')
   const [phoneMethod, setPhoneMethod] = useState<PhoneMethod>('password')
@@ -120,6 +122,7 @@ export default function AdminLoginPage() {
         captchaId: captchaPayload?.captchaId,
         captchaAnswer: captchaPayload?.captchaAnswer,
       })
+      cache.removeQueries({predicate:q=>q.queryKey[0]==='governance'||String(q.queryKey[0]).startsWith('admin')})
       toast.success('登录成功')
       navigate('/admin', { replace: true })
     } catch (error) {
@@ -146,7 +149,7 @@ export default function AdminLoginPage() {
 
         <form
           onSubmit={handleSubmit}
-          className="space-y-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-default)] p-5"
+          className="space-y-4 border-t border-[var(--border-default)] pt-5"
         >
           {/* 登录通道切换 */}
           <div className="grid grid-cols-2 gap-1 rounded-full bg-[var(--surface-muted)] p-1">

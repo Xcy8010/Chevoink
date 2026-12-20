@@ -20,7 +20,9 @@ beforeEach(() => {
   mocks.operations.mockImplementation(async query => adminYunshuOperationsFixture(query))
   mocks.yunshu.mockResolvedValue({source:'yunshu_admin_logs',scope:'configured_platform_tokens',period:'month',window:{from:'2026-11-01T00:00:00Z',to:'2026-11-04T00:00:00Z'},observedAt:null,state:'unconfigured',coverage:'partial',paginationComplete:false,message:'',lastAttemptAt:null,sources:{configured:0,verified:0,unresolved:0},models:[]})
   mocks.tokens.mockResolvedValue({ summary: { totalTokens: 0, requestTokens: 0, responseTokens: 0, cacheHitTokens: null, cacheMissTokens: null, cacheObservedTokens: 0, users: 0, webSearchCalls: 0, imageCalls: 0 }, models: [], runs: [], runTurns: [], users: [], actions: [], trend: [] })
-  mocks.request.mockImplementation(async (url: string) => url.endsWith('/governance/summary')
+  mocks.request.mockImplementation(async (url: string) => url.includes('/workbench?') ? {counts:{feedback:3,report:2,refund:null,failure:0},items:[],next:null}
+    : url.includes('/operations/calls?') ? {items:[],pagination:{page:1,pageSize:10,total:0,totalPages:1},coverage:[],window:{from:'2026-11-01',to:'2026-11-02'},snapshotAt:'2026-11-01'}
+    : url.endsWith('/governance/summary')
     ? {pending:2,appeals:1,review:5,overdue:0}
     : url.includes('/governance/cases?') ? {items:[],next:null}
     : url.endsWith('/governance/mail-status') ? {items:[{state:'delivered',mode:'mock',count:7}],expiring:3}
@@ -33,34 +35,24 @@ function mount(element: React.ReactNode, entry = '/admin') {
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[entry]}>{element}</MemoryRouter></QueryClientProvider>)
 }
 
-it('puts real attention counts before trends and labels unavailable health without inventing success', async () => {
-  mount(<AdminDashboardPage />)
-  expect(await screen.findByText('3 条')).toBeTruthy()
-  expect(await screen.findByText('2 次')).toBeTruthy()
-  expect((await screen.findByRole('link', { name: '查看成本待核算，1 条' })).getAttribute('href')).toBe('/admin/tokens?tab=cost&period=today')
-  expect(screen.getByText(/缺少额度的扣费和退款记录/)).toBeTruthy()
-  const queues = within(screen.getByRole('navigation', {name:'治理待办'}))
-  expect((await queues.findByRole('link',{name:'待受理举报，2 件'})).getAttribute('href')).toBe('/admin/governance/reports?status=pending')
-  expect(queues.getByRole('link',{name:'待受理申诉，1 件'}).getAttribute('href')).toBe('/admin/governance/appeals?status=pending')
-  expect(queues.getByRole('link',{name:'调查中，5 件'}).getAttribute('href')).toBe('/admin/governance?status=investigating')
-  expect(queues.getByRole('link',{name:'已逾期，0 件'}).getAttribute('href')).toBe('/admin/governance?overdue=true')
-  const attention = screen.getByRole('region', { name: '待办与异常' })
-  expect(within(attention).getByText('有异常')).toBeTruthy()
-  expect(within(attention).getByRole('link', { name: '查看待处理反馈，3 条' }).getAttribute('href')).toBe('/admin/feedback?status=pending')
-  const methodology = within(attention).getByText('异常统计口径').closest('details')
-  expect(methodology?.open).toBe(false)
-  expect(methodology?.textContent).toContain('无样本不代表运行健康')
-  expect(attention.compareDocumentPosition(screen.getByRole('heading', { name: '平台趋势' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+it('keeps four queues usable and distinguishes unavailable from zero without loading trends or provider data',async()=>{
+  mount(<AdminDashboardPage/>)
+  const panel=within(screen.getByRole('region',{name:'工作概览'}))
+  await screen.findByRole('alert')
+  expect(panel.getAllByRole('button').map(el=>el.textContent)).toEqual(['用户反馈3','待审举报2','退款申请—','创作失败0'])
+  expect(mocks.operations).not.toHaveBeenCalled()
+  expect(mocks.tokens).not.toHaveBeenCalled()
+  fireEvent.click(panel.getByRole('button',{name:/创作失败/}))
+  await waitFor(()=>expect(mocks.request.mock.calls.some(([u])=>String(u).includes('category=failure'))).toBe(true))
 })
 
 it.each([
-  ['待受理举报，2 件', {kind:'report',status:'pending'}],
-  ['待受理申诉，1 件', {kind:'appeal',status:'pending'}],
-  ['调查中，5 件', {status:'investigating'}],
-  ['已逾期，0 件', {overdue:'true'}],
-] as const)('opens the matching case list from the dashboard for %s', async (label, filters) => {
-  mount(<Routes><Route path="/admin" element={<AdminDashboardPage/>}/><Route path="/admin/governance/:section?" element={<AdminGovernance/>}/></Routes>)
-  fireEvent.click(await screen.findByRole('link', {name:label}))
+  ['reports?status=pending', {kind:'report',status:'pending'}],
+  ['appeals?status=pending', {kind:'appeal',status:'pending'}],
+  ['?status=investigating', {status:'investigating'}],
+  ['?overdue=true', {overdue:'true'}],
+] as const)('preserves the matching case filter for %s', async (path, filters) => {
+  mount(<Routes><Route path="/admin/governance/:section?" element={<AdminGovernance/>}/></Routes>, '/admin/governance/'+path)
   expect(await screen.findByText('暂无符合条件的案件。')).toBeTruthy()
   const request = mocks.request.mock.calls.map(([url])=>String(url)).find(url=>url.startsWith('/api/admin/governance/cases?'))
   expect(Object.fromEntries(new URL(request!, 'https://synthetic.invalid').searchParams)).toEqual(filters)
@@ -71,15 +63,15 @@ it('keeps one period across usage tabs and fetches balances only after opening c
   await waitFor(() => expect(mocks.tokens).toHaveBeenCalledWith('month'))
   await waitFor(() => expect(mocks.yunshu).toHaveBeenCalledWith('month', expect.any(AbortSignal)))
   expect(mocks.request).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '健康', exact: true }))
-  expect(await screen.findByRole('heading', {name:'云枢健康观测'})).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '调用记录', exact: true }))
+  fireEvent.click(screen.getByText('调用时延与成功率'))
+  expect(await screen.findByRole('heading', {name:'网关调用概况'})).toBeTruthy()
   await waitFor(()=>expect(mocks.operations).toHaveBeenCalledWith(expect.objectContaining({period:'month',view:'health'}),expect.any(AbortSignal)))
-  expect(mocks.request).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '成本与余额' }))
+  fireEvent.click(screen.getByRole('button', { name: '费用与对账' }))
   await waitFor(()=>expect(mocks.operations).toHaveBeenCalledWith(expect.objectContaining({period:'month',view:'cost'}),expect.any(AbortSignal)))
-  expect(mocks.request).not.toHaveBeenCalled()
+  expect(mocks.request).not.toHaveBeenCalledWith('/api/admin/supplier-balances')
   expect(await screen.findByRole('heading',{name:'云枢管理账号余额'})).toBeTruthy()
-  fireEvent.click(screen.getByText('其他来源明细'))
+  fireEvent.click(screen.getByText('供应商余额'))
   await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('/api/admin/supplier-balances'))
   expect(screen.getAllByRole('button', { name: '本月', exact: true })).toHaveLength(1)
   const period = screen.getByRole('group', { name: '统计周期（UTC+8）' })
@@ -105,17 +97,15 @@ it('shows structured audit metadata, hides sensitive fields and sends complete f
 
 it.each([['unconfigured','未配置'],['error','读取失败'],['stale','旧快照']] as const)('does not substitute estimates for %s gateway data', async (state, label) => {
   mocks.operations.mockResolvedValue({ ...adminYunshuOperationsFixture(), state })
-  mount(<AdminDashboardPage />)
-  expect(await screen.findByRole('link', {name:'查看成本待核算，' + label})).toBeTruthy()
-  expect(screen.getByRole('link', {name:'查看服务监测，' + label})).toBeTruthy()
+  mount(<AdminTokenManagementPage/>,'/admin/tokens?tab=cost')
+  expect((await screen.findAllByText(label)).length).toBeGreaterThan(0)
   expect(mocks.request.mock.calls.some(([url]) => String(url).includes('scope=cost'))).toBe(false)
 })
 
 it('reports upstream authentication separately from admin session and local estimates', async () => {
   mocks.operations.mockResolvedValue({ ...adminYunshuOperationsFixture(), state:'error', accessFailure:401, observedAt:null })
-  mount(<AdminDashboardPage />)
-  expect(await screen.findByRole('link', { name:'查看服务监测，认证失败' })).toBeTruthy()
-  expect(screen.getByRole('link', { name:'查看成本待核算，认证失败' })).toBeTruthy()
+  mount(<AdminTokenManagementPage/>,'/admin/tokens?tab=cost')
+  expect(await screen.findByText('网关认证失败')).toBeTruthy()
 })
 
 it('passes an exact gateway ID to the audited governance view and opens an unsent review draft', async () => {
@@ -123,7 +113,7 @@ it('passes an exact gateway ID to the audited governance view and opens an unsen
     observedAt:'2026-11-01T10:00:00Z', state:'partial', paginationComplete:true, message:'部分覆盖', fixedFees:[],
     rows:[{state:'difference',upstreamId:'req-001',userId:'user-a',actionId:'business',chargedMilli:2000,expectedMilli:1000,refundMilli:null}],
   } : url.includes('/cases?') ? {items:[],next:null} : {pending:0,appeals:0,review:0,overdue:0})
-  mount(<Routes><Route path="/admin/governance/:section?" element={<AdminGovernance/>}/></Routes>, '/admin/governance/reconciliation?requestId=req-001')
+  mount(<Routes><Route path="/admin/governance/:section?" element={<AdminGovernance/>}/><Route path="/admin/tokens" element={<AdminTokenManagementPage/>}/></Routes>, '/admin/governance/reconciliation?requestId=req-001')
   fireEvent.click(await screen.findByRole('link',{name:'登记人工核查'}))
   expect(mocks.request).toHaveBeenCalledWith('/api/admin/governance/reconciliation?page=1&requestId=req-001',expect.anything())
   expect(screen.getByDisplayValue('云枢请求 req-001')).toBeTruthy()

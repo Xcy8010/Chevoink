@@ -33,6 +33,7 @@ const eventTypes = {
 export type AgentStreamMessage =
   | { type: 'connected' | 'disconnected' | 'unsupported' }
   | { type: 'events'; events: AgentStreamEvent[] }
+  | { type: 'history'; runId: string; events: AgentStreamEvent[] }
 
 export function isDeltaEvent(event: AgentStreamEvent): boolean {
   return event.type === 'text.delta' || event.type === 'reasoning.delta' || event.type === 'tool.delta'
@@ -47,6 +48,23 @@ export function openAgentEventSource(url: string, announce: (message: AgentStrea
     announce({ type: 'disconnected' })
   }
 
+  let pending: AgentStreamEvent[] = []
+  source.addEventListener('stream.sync', raw => {
+    let page: { runId: string; events: AgentStreamEvent[]; done: boolean }
+    try {
+      page = JSON.parse((raw as MessageEvent<string>).data)
+    } catch {
+      return announce({ type: 'disconnected' })
+    }
+    if (!Array.isArray(page?.events) || typeof page.done !== 'boolean' || typeof page.runId !== 'string') {
+      return announce({ type: 'disconnected' })
+    }
+    pending.push(...page.events)
+    if (!page.done) return
+    const events = pending
+    pending = []
+    announce({ type: 'history', runId: page.runId, events })
+  })
   const receive = (raw: MessageEvent<string>) => {
     if (!raw.data) return
     let event: AgentStreamEvent

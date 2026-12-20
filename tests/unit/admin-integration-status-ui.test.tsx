@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import AdminIntegrationStatus from '../../src/features/admin/components/AdminIntegrationStatus'
@@ -38,7 +38,9 @@ it('labels whole-gateway observations and requires an explicit read without rela
   fireEvent.click(screen.getByRole('checkbox', { name: '云枢范围性能参考' }))
   expect(screen.getByText('全网关参考，可能包含其他应用')).toBeTruthy()
   expect(client.read).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '读取只读快照' }))
+  const source = screen.getByRole('region', { name:'云枢范围性能参考' })
+  expect(screen.getByRole('region',{name:'云枢扣款'})).toBeTruthy()
+  fireEvent.click(within(source).getByRole('button', { name: '读取只读快照' }))
   await waitFor(() => expect(client.read).toHaveBeenCalledWith({ resource: 'gateway_health', window }))
   expect(screen.queryByText('在线健康')).toBeNull()
 })

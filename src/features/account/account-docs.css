@@ -54,6 +54,8 @@
 .help-summary { margin-top: 18px; color: var(--help-muted); font-size: 1.1rem; line-height: 1.7; }
 .help-sections { display: flex; align-items: baseline; gap: 4px 21px; flex-wrap: wrap; border-block: 1px solid var(--help-line); padding: 16px 0; margin-top: 32px; font-size: .9rem; }
 .help-sections p { font-weight: 600; }
+.help-sections:has(> button) { padding-block: 4px; }
+.help-sections:has(> button[aria-expanded="true"]) { padding-bottom: 16px; }
 .help-sections a { color: var(--help-accent); }
 .help-article > section { padding-top: 34px; }
 .help-article section h2 { margin-bottom: 12px; font-size: 1.32rem; font-weight: 600; scroll-margin-top: 6rem; }

@@ -8,7 +8,9 @@ import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import type { AdminCaptchaPayload } from '../../../../shared/contracts/index.js'
 import { adminBindPhone, adminChangeMyPassword, adminLogout, adminSendBindSmsCode, getAdminCaptcha } from '../api'
-import { AdminCard, AdminPageHeader, AdminSectionTabs } from '../AdminLayout'
+import { KeyRound, Smartphone, ChevronRight } from 'lucide-react'
+import AdminInspector from '../components/AdminInspector'
+import { AdminPageHeader } from '../AdminLayout'
 import { useAdminSession } from '../admin-shared'
 
 export default function AdminSettingsPage() {
@@ -16,7 +18,7 @@ export default function AdminSettingsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { admin } = useAdminSession()
-  const [panel, setPanel] = useState<'password' | 'phone'>('password')
+  const [panel, setPanel] = useState<'password' | 'phone' | null>(null)
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -38,8 +40,8 @@ export default function AdminSettingsPage() {
   }, [toast])
 
   useEffect(() => {
-    void refreshCaptcha()
-  }, [refreshCaptcha])
+    if(panel==='phone') void refreshCaptcha()
+  }, [refreshCaptcha,panel])
 
   useEffect(() => {
     if (cooldown <= 0) return
@@ -83,8 +85,7 @@ export default function AdminSettingsPage() {
     mutationFn: () => adminBindPhone({ phone: bindPhone.trim(), code: bindCode.trim() }),
     onSuccess: () => {
       toast.success('手机号绑定成功，可使用手机号登录管理后台')
-      setBindPhone('')
-      setBindCode('')
+      closeEditor()
       void queryClient.invalidateQueries({ queryKey: ['admin', 'me'] })
     },
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '绑定失败'),
@@ -125,17 +126,26 @@ export default function AdminSettingsPage() {
     mutation.mutate()
   }
 
+  function closeEditor() {
+    setPanel(null)
+    setOldPassword('')
+    setNewPassword('')
+    setConfirmPassword('')
+    setBindPhone('')
+    setBindCode('')
+    setCaptchaAnswer('')
+    setCaptcha(null)
+  }
+
   return (
     <div>
       <AdminPageHeader title="管理员安全" />
 
-      <AdminSectionTabs label="安全设置" tabs={[{id:'password',label:'登录密码'},{id:'phone',label:'绑定手机'}]} value={panel} onChange={setPanel} />
-      <div className="max-w-lg">
-      <AdminCard className={panel === 'password' ? '' : 'hidden'}>
-        <p className="mb-4 text-xs text-[var(--text-secondary)]">
-          修改后需重新登录。
-        </p>
-
+      <div className="wb-security">
+        <button onClick={()=>setPanel('password')}><KeyRound size={19}/><strong>登录密码</strong><span>修改密码</span><ChevronRight size={16}/></button>
+        <button onClick={()=>setPanel('phone')}><Smartphone size={19}/><strong>绑定手机</strong><span>{admin?.phone ?? '未绑定'}</span><ChevronRight size={16}/></button>
+      </div>
+      {panel==='password' && <AdminInspector title="修改登录密码" onClose={closeEditor}>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <p className="mb-1.5 text-sm text-[var(--text-secondary)]">当前密码</p>
@@ -170,13 +180,14 @@ export default function AdminSettingsPage() {
             />
           </div>
 
+          <p className="text-sm text-[var(--text-secondary)]">修改后需重新登录。</p>
           <Button type="submit" variant="primary" disabled={mutation.isPending}>
             {mutation.isPending ? '提交中…' : '修改密码'}
           </Button>
         </form>
-      </AdminCard>
+      </AdminInspector>}
 
-      <AdminCard className={panel === 'phone' ? '' : 'hidden'}>
+      {panel==='phone' && <AdminInspector title="绑定手机" onClose={closeEditor}>
         <p className="mb-4 text-xs text-[var(--text-secondary)]">
           当前绑定：{admin?.phone ?? '未绑定'}
         </p>
@@ -253,8 +264,7 @@ export default function AdminSettingsPage() {
             {bindMutation.isPending ? '绑定中…' : '绑定手机号'}
           </Button>
         </div>
-      </AdminCard>
-      </div>
+      </AdminInspector>}
     </div>
   )
 }

@@ -695,7 +695,7 @@ export default function MessagesPage() {
               ) : (
                 <>
                   {isStrangerConversation ? (
-                    <div className="flex justify-center border-t border-[var(--border-subtle)] px-4 pt-2.5">
+                    <div className="flex justify-center px-4 pt-2.5">
                       <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] bg-[var(--surface-muted)] px-3 py-1 text-[11px] text-[var(--text-tertiary)]">
                         <UserRoundPlus className="h-3 w-3" />
                         互相关注前还可以发送

@@ -8,7 +8,7 @@ import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 import { useWritingText } from './use-streaming-text'
 
 export function WritePreview({ frame, close, position, layout = 'work' }: { frame: Preview; position?: WritePosition; layout?: 'work' | 'ide' | 'mobile'; close: (key: string) => void }) {
-  const visible = useWritingText(frame.content, frame.key)
+  const visible = useWritingText(frame.content, frame.key, frame.restored)
   const from = useReplyInkStart(visible.text, visible.motion)
   const text = frame.prefix + visible.text
   const scroll = useStreamingAutoFollow<HTMLDivElement>(true, text, frame.key, visible.motion)

@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
-import {
-  deleteVoiceModel,
-  getVoiceModelStatus,
-  transcribeAudio,
-} from '../voice/speech-engine'
+import { transcribeAudio } from '../voice/speech-engine'
+import { readPack, refreshPack, removePack, subscribePack, type PackState } from '../voice/voice-pack-state'
 import {
   CAPTURE_WORKLET_URL,
-  VOICE_PACK_CHANGED,
   cancelVoicePackDownload,
   downloadVoicePack,
   subscribeVoicePackProgress,
@@ -27,6 +23,9 @@ export type VoiceInputController = {
   elapsed: number
   levels: number[]
   modelReady: boolean
+  checkingRequested?: boolean
+  packState?: PackState
+  retryCheck?: () => void
   disabled: boolean
   start: () => Promise<void>
   stop: () => Promise<void>
@@ -93,8 +92,9 @@ function errorMessage(error: unknown): string {
 
 /** Local PCM capture only. The sole output is a draft callback, never a send action. */
 export function useVoiceInput(options: VoiceInputOptions): VoiceInputController {
-  const modelEventSource = useRef(Symbol('voice-pack-owner'))
-  const [status, setStatus] = useState<VoiceInputStatus>('checking')
+  const pack = useSyncExternalStore(subscribePack, readPack)
+  const requested = useRef(false)
+  const [status, setStatus] = useState<VoiceInputStatus>('idle')
   const desktopStatus = useRef(status)
   desktopStatus.current = status
   useEffect(() => registerDesktopSave(() => voicePackProgress() === null && !['requesting-permission', 'recording', 'transcribing', 'deleting'].includes(desktopStatus.current)), [])
@@ -102,12 +102,11 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
   const packProgress = useSyncExternalStore(subscribeVoicePackProgress, voicePackProgress)
   const [elapsed, setElapsed] = useState(0)
   const [levels, setLevels] = useState(EMPTY_LEVELS)
-  const [modelReady, setModelReady] = useState(false)
+  const modelReady = pack === 'ready'
   const latest = useRef(options)
   const mounted = useRef(false)
   const generation = useRef(0)
-  const phase = useRef<VoiceInputStatus>('checking')
-  const ready = useRef(false)
+  const phase = useRef<VoiceInputStatus>('idle')
   const controller = useRef<AbortController | null>(null)
   const capture = useRef<Capture | null>(null)
   const stopRef = useRef<() => Promise<void>>(async () => undefined)
@@ -127,6 +126,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
   }, [])
 
   const resetInput = useCallback(() => {
+    requested.current = false
     invalidate()
     transition('idle')
     if (mounted.current) {
@@ -145,6 +145,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
 
   const fail = useCallback((cause: unknown) => {
     invalidate()
+    if (cause instanceof DOMException && cause.name === 'VoicePackIncomplete') refreshPack()
     if (mounted.current) {
       const message = errorMessage(cause)
       if (latest.current.onNotice) { latest.current.onNotice(message); setError(null) }
@@ -159,25 +160,6 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
   useLayoutEffect(() => {
     mounted.current = true
     resetInput()
-    transition('checking')
-    // Cache inspection never downloads model assets or requests microphone access.
-    let refreshSequence = 0
-    const refreshModel = (event?: Event) => {
-      if (event instanceof CustomEvent && event.detail === modelEventSource.current) return
-      if (!['idle', 'checking', 'needs-download', 'error'].includes(phase.current)) return
-      const id = generation.current
-      const refresh = ++refreshSequence
-      void getVoiceModelStatus().then((available) => {
-        if (!mounted.current || id !== generation.current || refresh !== refreshSequence) return
-        ready.current = available
-        setModelReady(available)
-        if (phase.current === 'checking' || (available && phase.current === 'needs-download')) transition('idle')
-      }).catch((cause: unknown) => {
-        if (mounted.current && id === generation.current && refresh === refreshSequence) fail(cause)
-      })
-    }
-    refreshModel()
-    window.addEventListener(VOICE_PACK_CHANGED, refreshModel)
     const onHidden = () => { if (document.hidden) resetInput() }
     const onPageHide = () => resetInput()
     document.addEventListener('visibilitychange', onHidden)
@@ -187,12 +169,23 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
       invalidate()
       document.removeEventListener('visibilitychange', onHidden)
       window.removeEventListener('pagehide', onPageHide)
-      window.removeEventListener(VOICE_PACK_CHANGED, refreshModel)
     }
   }, [options.scopeKey, options.disabled, fail, invalidate, resetInput, transition])
 
+  useLayoutEffect(() => {
+    if (pack === 'deleting' && requested.current) {
+      resetInput()
+    } else if (pack === 'ready' && (phase.current === 'needs-download' || phase.current === 'checking' || (requested.current && phase.current === 'error'))) {
+      requested.current = false
+      transition('idle')
+    } else if (requested.current && pack !== 'checking' && phase.current === 'checking') {
+      transition(pack === 'unavailable' ? 'error' : 'needs-download')
+    }
+  }, [pack, resetInput, transition])
+
   const download = useCallback(async () => {
     if (latest.current.disabled || document.hidden || !['checking', 'idle', 'needs-download', 'error'].includes(phase.current)) return
+    if (voicePackProgress() === null && !['missing', 'incomplete'].includes(readPack())) return
     invalidate()
     const id = generation.current
     const scope = latest.current.scopeKey
@@ -201,8 +194,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     try {
       await downloadVoicePack()
       if (!valid(id, scope)) return
-      ready.current = true
-      setModelReady(true)
+      requested.current = false
       transition('idle')
     } catch (cause) {
       if (!valid(id, scope)) return
@@ -216,13 +208,10 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     invalidate()
     const id = generation.current
     const scope = latest.current.scopeKey
-    ready.current = false
-    setModelReady(false)
     setError(null)
     transition('deleting')
     try {
-      await deleteVoiceModel()
-      window.dispatchEvent(new CustomEvent(VOICE_PACK_CHANGED, { detail: modelEventSource.current }))
+      await removePack()
       if (!valid(id, scope)) return
       transition('needs-download')
     } catch (cause) {
@@ -274,7 +263,15 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
   const start = useCallback(async () => {
     if (latest.current.disabled || document.hidden || !['checking', 'idle', 'error', 'needs-download'].includes(phase.current)) return
     if (voicePackProgress() !== null) { await download(); return }
-    if (!ready.current) { setError(null); transition('needs-download'); return }
+    const installed = readPack()
+    if (installed === 'deleting') return
+    if (installed !== 'ready') {
+      requested.current = true
+      setError(null)
+      if (installed === 'unavailable') refreshPack()
+      transition(installed === 'checking' || installed === 'unavailable' ? 'checking' : 'needs-download')
+      return
+    }
     invalidate()
     const id = generation.current
     const scope = latest.current.scopeKey
@@ -350,8 +347,12 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     }
   }, [cancel, download, fail, invalidate, transition, valid])
 
+  const visible = status === 'idle' && (pack === 'checking' || pack === 'deleting') ? pack : status
   return {
-    state: status, status, active: status !== 'idle', error, progress: packProgress ?? (modelReady ? 1 : 0), packProgress,
+    state: visible, status: visible, active: visible !== 'idle', packState: pack,
+    checkingRequested: status === 'checking',
+    retryCheck: () => { resetInput(); refreshPack() },
+    error: error ?? (pack === 'unavailable' ? '暂时无法读取本机语音包，请重新检查。' : null), progress: packProgress ?? (modelReady ? 1 : 0), packProgress,
     elapsed, levels, modelReady, disabled: options.disabled, start, stop, cancel, download,
     cancelDownload: cancelVoicePackDownload, removeModel: deleteModel, deleteModel,
   }

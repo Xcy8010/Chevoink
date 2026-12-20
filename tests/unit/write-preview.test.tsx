@@ -134,3 +134,23 @@ it('masks a new chapter at call time before a saved body can arrive', () => {
     { kind: 'chapterDiff', chapterId: 'ch', chapterTitle: '正文', before: '', after: content, appliedDirectly: true } }))
   expect(hook.result.current.preview).toMatchObject({ key, content, saved: true })
 })
+
+it('opens a recovered draft at its current length and does not reopen a historical save', () => {
+  vi.useFakeTimers()
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const {accept, close} = hook.result.current
+  act(()=>accept(result, [], true))
+  expect(hook.result.current.preview).toBeNull()
+  const draft={kind:'plan',toolName:'plan_save',title:'开场',content} as const
+  act(()=>accept({...base,type:'tool.delta',argsChars:300,draft},[],true))
+  const view=render(<WritePreview frame={hook.result.current.preview!} close={close}/>)
+  expect(view.container.textContent).toContain(content)
+  act(()=>accept({...base,type:'tool.delta',argsChars:305,seq:2,draft:{...draft,content:content+'接着写。'}}))
+  view.rerender(<WritePreview frame={hook.result.current.preview!} close={close}/>)
+  expect(view.container.textContent).toContain(content)
+  act(()=>vi.advanceTimersByTime(500))
+  expect(view.container.textContent).toContain('接着写。')
+  act(()=>accept(result,[],true))
+  expect(hook.result.current.preview).toBeNull()
+})

@@ -1,3 +1,4 @@
+import { filterSelection } from './admin-filter.js'
 import { z } from 'zod'
 import { planOrder } from '../membership.js'
 import { adminUserTimeFilterFields, orderedAdminRegistrationDates } from './admin-user-time-filters.js'
@@ -6,7 +7,7 @@ import { MAX_CREDIT_MILLI, adminCreditReasonFields } from './admin-credit-adjust
 const userId = z.string().trim().min(1).max(64)
 export const adminCreditBatchSelectionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('users'), userIds: z.array(userId).min(1).max(10_000) }).strict(),
-  z.object({ ...adminUserTimeFilterFields, kind: z.literal('filtered'), search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(),
+  z.object({ ...adminUserTimeFilterFields, kind: z.literal('filtered'), search: z.string().trim().max(160).optional(), plan: filterSelection(planOrder).optional(),
     excludedUserIds: z.array(userId).max(10_000) }).strict().refine(orderedAdminRegistrationDates, '注册日期范围无效。'),
 ])
 

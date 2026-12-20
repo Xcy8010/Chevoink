@@ -1,4 +1,5 @@
-import { planOrder } from '../../shared/membership'
+import { previewMail } from './admin-preview-mail'
+import { plans, planOrder } from '../../shared/membership'
 import { useShellStore } from '../../src/store/useShellStore'
 import type { AdminAppRelease, AdminAppReleaseIndex, AppReleaseExecute, AppReleasePreview, AppReleaseReceipt } from '../../shared/contracts/app-release'
 import { adminYunshuOperationsFixture } from './admin-yunshu-operations'
@@ -67,10 +68,11 @@ if(params.get('retention')==='two'){
  releaseIndex.retention={limit:2,pending:0,failed:0}
  if(params.has('candidate'))releaseIndex.releases.push({...release,id:'layout-pending',label:'合成待分配候选',validationState:'verified',lifecycle:'candidate'})
 }
-const feedback={id:'layout-feedback',kind:'bug',status:'pending',excerpt:'公开合成反馈：窄屏布局中需要清晰的操作入口。',imageCount:0,contact:'合成联系说明',source:'studio-mobile',createdAt:now,handledAt:null,user,content:'公开合成反馈正文，仅用于检查详情、工程信息和操作布局。',imageUrls:[],pageUrl:'/studio',clientInfo:{userAgent:'Synthetic browser / layout preview',platform:'Synthetic platform',language:'zh-CN',viewport:{width:390,height:844},online:true,languages:['zh-CN','en'],extra:null},handledByNickname:null,updatedAt:now}
-const suite={id:'layout-suite',name:'公开合成草稿套件',datasetVersion:'layout-fixture-v1',rubricVersion:'layout-rubric-v1',status:'draft',sampleCount:2,reviewCount:0,createdAt:now,updatedAt:now}
+const feedbackAttachment='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="320"><rect width="100%" height="100%" fill="#222"/><g fill="white" font-size="22"><text x="24" y="52">导入预览</text><text x="24" y="116">第一章</text><text x="24" y="176">第十章</text><text x="24" y="236">第二章</text></g></svg>')
+const feedback={id:'layout-feedback',kind:'bug',status:'pending',excerpt:'导入后章节顺序异常',imageCount:1,contact:'合成联系说明',source:'studio-mobile',createdAt:now,handledAt:null,user,content:'导入整卷后，第十章排在第二章前面。请帮忙核实章节顺序。',imageUrls:[feedbackAttachment],pageUrl:'/studio',clientInfo:{userAgent:'Synthetic browser / layout preview',platform:'Synthetic platform',language:'zh-CN',viewport:{width:390,height:844},online:true,languages:['zh-CN','en'],extra:null},handledByNickname:null,updatedAt:now}
+const suite={id:'layout-suite',name:'章节衔接对比',datasetVersion:'layout-fixture-v1',rubricVersion:'layout-rubric-v1',status:'draft',sampleCount:2,reviewCount:0,createdAt:now,updatedAt:now}
 const order = {
-  id: 'DEMO-20261104-001', userId: user.id, nickname: user.nickname, product: '创作会员 · 月付',
+  id: 'DEMO-20261104-001', userId: user.id, nickname: user.nickname, productId: 'pro149', product: '创作会员 · 月付',
   status: 'paid', amountFen: 2900, paymentId: 'DEMO-PAY-001', createdAt: now, paidAt: now, expiresAt: now, refund: null,
 }
 const novel = {
@@ -93,9 +95,27 @@ const writers = ['林知夏','江屿','南风','沈青川','白露','墨池','�
     lastActiveAt: new Date(Date.parse(now) - (i % 4) * 86400000).toISOString(),
     isOnline: i % 4 === 0, novelCount: i % 3 ? i : 0, postCount: i, email: 'writer' + i + '@example.com' }))
 const users = [user, ...writers]
+const staff=params.get('role')==='staff'
+const owner=staff?'reviewer':'super'
+const operator=staff?'林溪':'陈墨'
+const ok=(data:unknown)=>Response.json({success:true,data})
+const previewStart=Date.now()
+const ago=(minutes:number)=>new Date(previewStart-minutes*60000).toISOString()
+const refund={...order,id:'refund-1',orderId:order.id,nickname:'北岸',createdAt:ago(57),status:'requested',reason:'重复购买',approvalEligible:true,quote:{fullFen:2900,proratedFen:2100}}
+const report={id:'report-1',kind:'report',targetKind:'comment',targetId:'layout-comment',category:'fraud',status:'pending',statement:'同一条广告在多个章节重复出现。',createdAt:ago(93),acknowledgeBy:ago(-132),events:[],safetyEvents:[],snapshot:null}
+const failures=[
+ {id:'cover',stage:'生成作品封面',reason:'图像服务超时',name:'云舟',source:'cover',model:'封面生图',createdAt:ago(6)},
+ {id:'chapter',stage:'续写章节',reason:'服务连接中断',name:'木南',source:'agent',model:'标准',createdAt:ago(112)},
+ {id:'import',stage:'导入作品',reason:'解析超时',name:'初夏',source:'import',model:null,createdAt:ago(1520)}
+]
+const reviewKey=(id:string)=>'admin-preview:checked:'+id
+const previewReview=(id:string)=>JSON.parse(localStorage.getItem(reviewKey(id))??'null')
 window.fetch = async (input, init) => {
  const url=new URL(typeof input==='string'?input:input instanceof Request?input.url:input.href,location.origin)
+ const matchesFilter=(key:string,value:string)=>!url.searchParams.get(key)||url.searchParams.get(key)!.split(',').includes(value)
+ const list = <T,>(items:T[])=>({items,pagination:{...pagination,total:items.length}})
  const method=init?.method??'GET'
+ if(url.pathname.startsWith('/api/admin/email/')) return previewMail(url,init)
  const model=models.find(item=>url.pathname.startsWith('/api/admin/models/'+item.id+'/'))
  if(params.get('simulate')==='releases'&&url.pathname.startsWith('/api/admin/app-releases/')){
   const body=JSON.parse(String(init?.body??'{}'))
@@ -126,17 +146,45 @@ window.fetch = async (input, init) => {
  }
  if(url.pathname==='/api/site-content') return Response.json({success:true,data:{serverNow:now,nextBoundaryAt:null,settings,help:{},announcements:[],legal:{terms:null,privacy:null,registrationAvailable:false}}})
  if (!url.pathname.startsWith('/api/admin')) throw Error('Preview blocks all non-admin requests')
+ if(url.pathname==='/api/admin/me/shortcuts'){
+   const key='admin-preview:shortcuts:'+owner
+   const saved=JSON.parse(localStorage.getItem(key)??'null')??{version:0,pages:['/admin?category=failure','/admin/orders?tab=refunds']}
+   if(method==='PUT'){
+     const body=JSON.parse(String(init?.body))
+     if(saved.version!==body.version)return Response.json({success:false,error:{code:'SHORTCUT_CONFLICT',message:'已被另一设备修改'}},{status:409})
+     saved.pages=body.pages;saved.version++;localStorage.setItem(key,JSON.stringify(saved))
+   }
+   return ok(saved)
+ }
+ if(url.pathname==='/api/admin/workbench'){
+   const kind=url.searchParams.get('category'),q=url.searchParams.get('q')??''
+   const items=[
+    ...failures.map(f=>({...f,category:'failure',title:f.stage+' · '+f.reason,reviewed:!!previewReview(f.id)})),
+    ...(feedback.status==='pending'?[{category:'feedback',id:feedback.id,name:'半夏',title:feedback.excerpt,createdAt:ago(31),reviewed:false}]:[]),
+    {category:'refund',id:refund.id,name:refund.nickname,title:'会员退款申请',createdAt:refund.createdAt,reviewed:false},
+    ...(report.status==='pending'?[{category:'report',id:report.id,name:'—',title:'社区评论举报',createdAt:report.createdAt,reviewed:false}]:[])
+   ].filter(i=>params.get('state')!=='empty'&&(i.title+i.name).includes(q))
+   const counts=Object.fromEntries(['feedback','report','refund','failure'].map(k=>[k,params.get('state')===k?null:items.filter(i=>!i.reviewed&&i.category===k).length]))
+   return ok({items:items.filter(i=>counts[i.category]!==null&&(!kind||i.category===kind)&&i.reviewed===(kind==='failure'&&url.searchParams.get('history')==='yes')).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),counts,next:null})
+ }
+ if(url.pathname.startsWith('/api/admin/creation-failures/')){
+   const id=url.pathname.split('/')[4]
+   if(method==='POST'&&!previewReview(id))localStorage.setItem(reviewKey(id),JSON.stringify({reviewedAt:ago(0),reviewer:operator}))
+   return ok({...failures.find(f=>f.id===id),operationId:id,...previewReview(id)})
+ }
+ if(method==='POST'&&url.pathname==='/api/admin/governance/reports/'+report.id){report.status=JSON.parse(String(init?.body)).status;return ok(report)}
  if(method==='POST' && url.pathname==='/api/admin/feedback/'+feedback.id+'/status'){
    feedback.status=JSON.parse(String(init?.body)).status
    return Response.json({success:true,data:{ok:true}})
  }
  if (init?.method && init.method!=='GET') return Response.json({success:false,error:{code:'PREVIEW_READ_ONLY',message:'合成预览仅用于只读审阅。'}},{status:409})
  let data: unknown = empty
- if(url.pathname==='/api/admin/me') data={...user,id:'public-fixture-admin',nickname:'演示管理员',role:'admin',isSuperAdmin:true}
+ if(url.pathname==='/api/admin/me') data={...user,id:owner,nickname:operator,role:'admin',isSuperAdmin:!staff,avatarUrl:staff?null:'/favicon.png'}
  else if(url.pathname==='/api/admin/models') data={models:models.filter(item=>url.searchParams.get('view')==='archived'?item.archivedAt!==null:item.archivedAt===null),trend:[]}
  else if(model&&url.pathname.endsWith('/lifecycle')) data={id:model.id,displayName:model.displayName,revision:model.revision,archivedAt:null,modelKind:model.modelKind,isDefault:model.isDefault,systemRoles:model.id==='model-0'?['speed']:[],impact:{queued:1,running:1,paused:1,historicalCalls:12,assignments:0,queuedRequests:0,goals:0,schedules:0,imports:0},historyAttribution:'tier',candidates:models.filter(item=>item.id!==model.id&&item.modelKind===model.modelKind).map(item=>({id:item.id,displayName:item.displayName,revision:item.revision,modelKind:item.modelKind,eligible:item.enabled,reasons:item.enabled?[]:['服务未启用']})),previewHash:'synthetic-preview-only'}
  else if(url.pathname.startsWith('/api/admin/operations/')) {
-  const context={source:'provider_attempts',coverage:['仅公开合成数据，无真实调用或账务'],snapshotAt:now,window:{from:'2026-10-31T16:00:00.000Z',to:'2026-11-01T16:00:00.000Z',timeZone:'UTC+8',boundary:'created_at'}}
+  const context={source:url.searchParams.get('source')??'provider_attempts',coverage:['仅公开合成数据，无真实调用或账务'],snapshotAt:now,window:{from:'2026-10-31T16:00:00.000Z',to:'2026-11-01T16:00:00.000Z',timeZone:'UTC+8',boundary:'created_at'}}
+  if(url.pathname.endsWith('/calls'))return ok({...context,pagination,items:[{id:'call-1',model:'封面生图',source:'provider_attempts',provider:'图像服务',outcome:'failure',status:'failed',createdAt:ago(6),errorCategory:'known_failure',durationMs:30000,chargedCreditsMilli:null,requestTokens:null,responseTokens:null,cacheHitTokens:null,cacheMissTokens:null,runId:'cover'}].filter(r=>context.source===r.source&&matchesFilter('status',r.status)&&matchesFilter('errorCategory',r.errorCategory))})
   data=url.pathname.endsWith('/health')?{...context,observation:'no_samples',counts:{total:0,success:0,failure:0,pending:0,cancelled:0,unknown:0},lastSampleAt:null,firstTextMs:null,p50Ms:null,p95Ms:null,tokensPerSecond:null}:{...context,...empty}
  }
  else if(url.pathname==='/api/admin/site-content') data=contentRows
@@ -149,12 +197,12 @@ window.fetch = async (input, init) => {
    state:'partial',paginationComplete:true,message:'本地模拟对账',observedAt:now,page:1,hasMore:false,fixedFees:[],
    rows:['requestId','userId','actionId'].some((key,i)=>url.searchParams.get(key)&&url.searchParams.get(key)!==['fixture-request',user.id,'fixture-action'][i])?[]:[
      {state:'difference',upstreamId:'fixture-request',actionId:'fixture-action',userId:user.id,observedAt:now,expectedMilli:1000,chargedMilli:1200,refundMilli:null,reason:'模拟账本差异'}]}
- else if(url.pathname==='/api/admin/governance/cases') data={items:[],next:null}
- else if(url.pathname==='/api/admin/email/settings') data={mode:'mock',batchLimit:100}
- else if(url.pathname.startsWith('/api/admin/email/')) data={items:[],hasNextPage:false}
- else if(url.pathname==='/api/admin/membership-orders') data={items:[order],total:1}
+ else if(url.pathname==='/api/admin/governance/cases') data={items:[report].filter(r=>matchesFilter('kind',r.kind)&&matchesFilter('status',r.status)&&matchesFilter('target',r.targetKind)&&matchesFilter('category',r.category)),next:null}
+ else if(url.pathname==='/api/admin/governance/cases/'+report.id)data=report
+ else if(url.pathname==='/api/admin/membership-orders') { const items=[order].filter(row=>matchesFilter('status',row.status)&&matchesFilter('productId',row.productId)); data={items,total:items.length} }
  else if(url.pathname==='/api/admin/membership-orders/'+order.id) data=order
- else if(url.pathname==='/api/admin/membership-refunds') data={items:[],total:0}
+ else if(url.pathname==='/api/admin/membership-refunds') { const items=[refund].filter(row=>matchesFilter('status',row.status)&&matchesFilter('productId',row.productId)); data={items,total:items.length} }
+ else if(url.pathname==='/api/admin/membership-refunds/'+refund.id)data=refund
  else if(url.pathname==='/api/admin/users') {
    const get=(key:string)=>url.searchParams.get(key)
    const matches = (key:string, value:string) => !get(key) || get(key)!.split(',').includes(value)
@@ -176,23 +224,30 @@ window.fetch = async (input, init) => {
    const row=users.find(item=>item.id===url.pathname.split('/')[4])??user
    data={user:{...row,bio:'在山海之间，记录生活。'},stats:{novels:row.novelCount,posts:row.postCount,comments:0,favorites:0,totalTokens:100,webSearchCalls:0,imageCalls:0},items:[],total:0,novels:[]}
  }
- else if(url.pathname==='/api/admin/novels') data={items:[novel],pagination}
+ else if(url.pathname==='/api/admin/novels') data=list([novel].filter(row=>matchesFilter('status',row.status)))
  else if(url.pathname==='/api/admin/novels/'+novel.id) data={novel,chapters,usage:{totalTokens:12900,requestTokens:9800,responseTokens:3100}}
  else if(url.pathname.startsWith('/api/admin/novels/'+novel.id+'/chapters/')) data={...chapters.find(row=>url.pathname.endsWith('/'+row.id)),content:'清晨，海雾漫上了堤岸。远处传来渡船的汽笛声，邮差停在了灯塔下。'}
  else if(url.pathname==='/api/admin/posts/'+post.id) data={post:{...post,content:post.excerpt},comments:[]}
- else if(url.pathname==='/api/admin/comments') data={items:[{id:'layout-comment',content:'公开合成评论：人物目标清晰，章节衔接需要保留悬念。',targetType:'novel',paragraphIndex:null,targetTitle:'公开合成作品',likeCount:2,replyCount:1,createdAt:now,author:user,targetHref:'/novel/public-fixture-novel'}],pagination}
+ else if(url.pathname==='/api/admin/comments') data=list([{id:'layout-comment',content:'公开合成评论：人物目标清晰，章节衔接需要保留悬念。',targetType:'novel',paragraphIndex:null,targetTitle:'公开合成作品',likeCount:2,replyCount:1,createdAt:now,author:user,targetHref:'/novel/public-fixture-novel'}].filter(row=>matchesFilter('category',row.targetType)))
  else if(url.pathname==='/api/admin/conversations') data={items:[{id:'layout-conversation',type:'direct',title:'公开合成会话',lastMessagePreview:'用于检查窄屏列表与详情切换。',lastMessageAt:now,messageCount:1,members:[user]}],pagination}
  else if(url.pathname==='/api/admin/conversations/layout-conversation/messages') data={messages:[{id:'layout-message',content:'公开合成消息正文，仅用于当前本地布局审查。',type:'text',createdAt:now,sender:user}]}
- else if(url.pathname==='/api/admin/logs') data={items:[{id:'layout-audit',adminId:'public-fixture-admin',adminNickname:'合成管理员',action:'user.set_identity',targetType:'user',targetId:user.id,detail:{role:'user',tester:{enabled:true,expiresAt:null},revision:1},ip:null,createdAt:now}],pagination}
+ else if(url.pathname==='/api/admin/logs') data=list([{id:'layout-audit',adminId:'public-fixture-admin',adminNickname:'合成管理员',action:'user.set_identity',targetType:'user',targetId:user.id,detail:{role:'user',tester:{enabled:true,expiresAt:null},revision:1},ip:null,createdAt:now}].filter(row=>matchesFilter('targetType',row.targetType)))
  else if(url.pathname==='/api/admin/posts') data={items:[post],pagination}
  else if(url.pathname==='/api/admin/feedback') {
-   const visible=feedback.status===(url.searchParams.get('status')||'pending')
+   const visible=matchesFilter('kind',feedback.kind)&&feedback.status===(url.searchParams.get('status')||'pending')
    data={items:visible?[feedback]:[],pagination:{...pagination,total:Number(visible)},counts:{pending:0,accepted:0,ignored:0,[feedback.status]:1}}
  }
  else if(url.pathname==='/api/admin/feedback/'+feedback.id) data={feedback}
  else if(url.pathname==='/api/admin/captcha') data={captchaId:'synthetic-preview',imageBase64:'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDAiIGhlaWdodD0iNTAiPjx0ZXh0IHg9IjMwIiB5PSIzNSIgZm9udC1zaXplPSIyOCI+YWJjZDwvdGV4dD48L3N2Zz4=',expiresInSeconds:120}
  else if(url.pathname==='/api/admin/credits/batches/pending') data=[]
- else if(url.pathname==='/api/admin/credits') data={pagination:{page:1,pageSize:20,total:3,hasMore:false},snapshotAt:now,summaryScope:'global',summary:{globallyPaused:false,publicBetaEnabled:true,publicBetaRevision:1,users:3,dailyAllowance:1350,dailyUsed:584.5,bonusBalance:325.75,exhaustedUsers:0},users:[{user,planLabel:'公测版',dailyAllowance:450,dailyUsed:132.5,dailyRemaining:317.5,bonusBalance:125.75,totalRemaining:443.25,usedPercent:29.4,resetsAt:now,suspended:false},{user:{...user,id:'public-fixture-user-2',nickname:'示例写作者'},planLabel:'公测版',dailyAllowance:450,dailyUsed:450,dailyRemaining:0,bonusBalance:200,totalRemaining:200,usedPercent:100,resetsAt:now,suspended:false},{user:{...user,id:'public-fixture-user-3',nickname:'示例读者'},planLabel:'公测版',dailyAllowance:450,dailyUsed:2,dailyRemaining:448,bonusBalance:0,totalRemaining:448,usedPercent:0.4,resetsAt:now,suspended:true}]}
+ else if(url.pathname==='/api/admin/credits') {
+   const accounts={pagination:{page:1,pageSize:20,total:3,hasMore:false},snapshotAt:now,summaryScope:'global',summary:{globallyPaused:false,publicBetaEnabled:true,publicBetaRevision:1,users:3,dailyAllowance:1350,dailyUsed:584.5,bonusBalance:325.75,exhaustedUsers:0},users:[{user,planLabel:'公测版',dailyAllowance:450,dailyUsed:132.5,dailyRemaining:317.5,bonusBalance:125.75,totalRemaining:443.25,usedPercent:29.4,resetsAt:now,suspended:false},{user:{...user,id:'public-fixture-user-2',nickname:'示例写作者'},planLabel:'公测版',dailyAllowance:450,dailyUsed:450,dailyRemaining:0,bonusBalance:200,totalRemaining:200,usedPercent:100,resetsAt:now,suspended:false},{user:{...user,id:'public-fixture-user-3',nickname:'示例读者'},planLabel:'公测版',dailyAllowance:450,dailyUsed:2,dailyRemaining:448,bonusBalance:0,totalRemaining:448,usedPercent:0.4,resetsAt:now,suspended:true}]}
+   const search=(url.searchParams.get('search')??'').trim().toLowerCase()
+   const ids=['free','pro149','ultra'] as const
+   const selected=accounts.users.map((item,i)=>({...item,planLabel:plans[ids[i]].name}))
+     .filter((row,i)=>matchesFilter('plan',ids[i])&&[row.user.nickname,row.user.id].join(' ').toLowerCase().includes(search))
+   data={...accounts,users:selected,pagination:{...accounts.pagination,total:selected.length}}
+ }
  else if(url.pathname==='/api/admin/analytics') {
   const period=url.searchParams.get('period')??'day', scope=url.searchParams.get('scope')??'dashboard'
   const labels=period==='day'?Array.from({length:19},(_,i)=>`2026-11-04 ${String(i).padStart(2,'0')}:00`):['2026-11-02','2026-11-03','2026-11-04']
@@ -207,7 +262,7 @@ window.fetch = async (input, init) => {
  else if(url.pathname==='/api/admin/yunshu-model-usage') data={source:'yunshu_admin_logs',scope:'configured_platform_tokens',period:url.searchParams.get('period')??'today',window:{from:'2026-11-03T16:00:00.000Z',to:now},observedAt:now,state:'partial',coverage:'partial',paginationComplete:true,message:'仅覆盖已配置的平台令牌。',lastAttemptAt:now,sources:{configured:2,verified:2,unresolved:0},models:[{modelName:'synthetic-model-alpha',group:'platform',requestCount:42,requestTokens:128000,responseTokens:32000,cacheHitTokens:64000,cacheWriteTokens:null,errorCount:1,refundCount:0},{modelName:'synthetic-model-beta',group:null,requestCount:12,requestTokens:null,responseTokens:2400,cacheHitTokens:null,cacheWriteTokens:null,errorCount:0,refundCount:1}]}
  else if(url.pathname==='/api/admin/token-usage') data={period:'today',periodStartedAt:now,summary:{totalTokens:1840000,requestTokens:1420000,responseTokens:420000,cacheHitTokens:800000,cacheMissTokens:620000,cacheObservedTokens:1420000,users:28,webSearchCalls:124,imageCalls:16},users:[],actions:[],models:[],runs:[],runTurns:[],trend:Array.from({length:7},(_,i)=>({date:`2026-10-${25+i}`,requestTokens:[12000,28000,16000,38000,32000,55000,48000][i],responseTokens:[4000,8000,6000,10000,9000,18000,15000][i]}))}
  else if(url.pathname==='/api/admin/creation-records') data={items:[],total:0,page:1,pageSize:20,hasMore:false}
- else if(url.pathname==='/api/admin/craft/sources') data={sources:[{id:'layout-source',name:'公开合成文笔来源',sourceClass:'internal',rightsHolder:'合成权利人',sourceUrl:null,license:'合成内部资料',rightsEvidence:'公开合成授权证据，仅作布局审查。',commercialUse:true,redistribution:false,modification:true,rawStorageAllowed:true,indexAllowed:true,rightsStatus:'pending',expiresAt:null,auditedAt:null,auditNote:null,createdAt:now,updatedAt:now,_count:{documents:2,techniqueCards:3,styleProfiles:1}}]}
+ else if(url.pathname==='/api/admin/craft/sources') data={sources:[{id:'layout-source',name:'叙事节奏与对白',sourceClass:'internal',rightsHolder:'合成权利人',sourceUrl:null,license:'合成内部资料',rightsEvidence:'公开合成授权证据，仅作布局审查。',commercialUse:true,redistribution:false,modification:true,rawStorageAllowed:true,indexAllowed:true,rightsStatus:'approved',expiresAt:null,auditedAt:null,auditNote:null,createdAt:now,updatedAt:now,_count:{documents:2,techniqueCards:3,styleProfiles:1}}]}
  else if(url.pathname==='/api/admin/evals/suites') data={suites:[suite]}
  else if(url.pathname==='/api/admin/agent3/operations') data={research:{queryBudgetViolations:0,builds:0,reuses:0,reuseRate:0,averageSearchesPerBuild:0,averageInputTokensPerBuild:0},prototypes:{completed:0,total:0,completionRate:0},privacy:{analyticsOptOut:0},sharing:{accepted:0}}
  else if(url.pathname==='/api/admin/integrations/status') data={source:'yunshu_read_only',observedAt:now,resources:['model_metadata','usage','gateway_charges','gateway_health'].map(resource=>({resource,state:'blocked',canRead:false,blockingReasons:['未核实只读权限、墨域专属来源及请求标识映射；没有发起外部读取。'],lastAttemptAt:null,lastSuccessAt:null,failureReason:null,snapshot:null,retention:'process_memory'})),mappings:[],system:{applicationName:'启创墨域',releaseVersion:null,releaseVersionSource:'not_available',checkedAt:now,coverage:['仅公开合成预览']},deferred:[]}

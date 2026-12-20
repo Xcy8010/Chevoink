@@ -1,3 +1,4 @@
+import { mergePendingEvents } from '../../../../shared/agent-stream-batch.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { isNativeApp } from '@/lib/native-app'
@@ -28,49 +29,16 @@ function isTerminalEvent(event: AgentStreamEvent): boolean {
   )
 }
 
-/** 合并同一帧内相邻的同源 delta：text/reasoning 拼接文本，tool.delta 取最新进度；跨源保持原顺序 */
-function mergePendingEvents(pending: Array<{ event: AgentStreamEvent }>, runId: string | null, sequence: number): AgentStreamEvent[] {
-  const merged: AgentStreamEvent[] = []
-  for (const { event } of pending) {
-    // A stale delta must not hitchhike on a newer cumulative update.
-    if (event.runId !== runId || !Number.isSafeInteger(event.seq) || event.seq <= sequence) continue
-    sequence = event.seq
-    const last = merged[merged.length - 1]
-    if (event.durableTiming !== undefined || last?.durableTiming !== undefined) {
-      merged.push(event)
-      continue
-    }
-
-    if (
-      last &&
-      (event.type === 'text.delta' || event.type === 'reasoning.delta') &&
-      last.type === event.type &&
-      last.messageId === event.messageId
-    ) {
-      // 用后一条的 seq/ts，保证 store 的 lastSeq 正确推进
-      merged[merged.length - 1] = { ...event, delta: last.delta + event.delta,
-        ...(event.type === 'reasoning.delta' && last.type === 'reasoning.delta' && (event.activity || last.activity) ? { activity: true as const } : {}) }
-      continue
-    }
-
-    if (
-      last &&
-      event.type === 'tool.delta' &&
-      last.type === 'tool.delta' &&
-      last.messageId === event.messageId &&
-      last.callId === event.callId &&
-      (!last.draft || event.draft) &&
-      (!last.toolName || event.toolName === last.toolName)
-    ) {
-      // argsChars 是累计值，只保留最新一条
-      merged[merged.length - 1] = event
-      continue
-    }
-
-    merged.push(event)
-  }
-
-  return merged
+// A restored suffix has already happened. Keep its messages and side effects,
+// but only events after this boundary may start new presentation queues.
+function settleHistory(runId: string, through: number) {
+  const state = useAgentStore.getState()
+  if (state.runId !== runId || !isRunActive(state.phase)) return
+  useAgentStore.setState({
+    motionAfterSeq: Math.max(through, state.lastSeq, state.motionAfterSeq ?? 0),
+    liveToolCallIds: new Set<string>(), liveToolReceiptIds: new Set<string>(),
+    textRevealTargets: {},
+  })
 }
 
 function openStream(url: string, announce: (message: AgentStreamMessage) => void): { close(): void } {
@@ -209,7 +177,7 @@ export function useAgentStream(
   }, [clearRetry, flushPending])
 
   const connect = useCallback(
-    (runId: string, sinceSeq = 0, connectionStopToken?: string, observerIndependent?: true) => {
+    (runId: string, sinceSeq = 0, connectionStopToken?: string, observerIndependent?: true, reattach = false) => {
       disconnect()
       const epoch = generation.current
       const observation = connectionObservation(runId, observerIndependent
@@ -296,11 +264,21 @@ export function useAgentStream(
         }, AGENT_RECONNECT_INTERVAL_MS)
       }
 
-      function open(afterSeq: number) {
-        const source = openStream(buildAgentStreamUrl(runId, afterSeq), message => {
+      function open(afterSeq: number, sync = true) {
+        if (sync && useAgentStore.getState().motionAfterSeq !== null) settleHistory(runId, afterSeq)
+        const source = openStream(buildAgentStreamUrl(runId, afterSeq, sync), message => {
           if (sourceRef.current !== source) return
           if (message.type === 'connected') {
             connected()
+          } else if (message.type === 'history') {
+            if (message.runId !== runId) return
+            const state = useAgentStore.getState()
+            if (state.runId !== runId) return
+            const events = message.events.filter(event => event.runId === runId && Number.isSafeInteger(event.seq) && event.seq > state.lastSeq)
+            settleHistory(runId, events.at(-1)?.seq ?? afterSeq)
+            // Keep the final text delta in the same turn as its tools and receipts.
+            for (const event of events) handleEvent(event, true)
+            flushPending()
           } else if (message.type === 'events') {
             for (const event of message.events) handleEvent(event)
           } else if (message.type === 'disconnected') {
@@ -318,13 +296,13 @@ export function useAgentStream(
           setReconnectAttempt(0)
         }
 
-        function handleEvent(event: AgentStreamEvent) {
+        function handleEvent(event: AgentStreamEvent, historical = false) {
           if (sourceRef.current !== source || event.runId !== runId) return
           if (retryTimer.current !== null) connected()
 
           if (isDeltaEvent(event)) {
             pendingRef.current.push({ event, onEvent: onConnectionEvent })
-            scheduleFlush()
+            if (!historical) scheduleFlush()
             return
           }
 
@@ -405,10 +383,36 @@ export function useAgentStream(
           window.removeEventListener('offline', resumeObservation)
           window.removeEventListener('online', resumeObservation)
         }
+      } else {
+        // Web connections stay open while hidden. On return, replace the
+        // potentially frozen transport from the last fully applied event.
+        let hidden = document.hidden
+        const wake = (event: Event) => {
+          if (document.hidden) { hidden = true; return }
+          if (!hidden && !(event.type === 'pageshow' && (event as PageTransitionEvent).persisted) && !(event.type === 'online' && retrying)) return
+          hidden = false
+          if (epoch !== generation.current || stopping || navigator.onLine === false) return
+          flushPending()
+          const state = useAgentStore.getState()
+          if (epoch !== generation.current || state.runId !== runId || !isRunActive(state.phase)) return
+          clearRetry()
+          sourceRef.current?.close()
+          open(Math.max(sinceSeq, state.lastSeq))
+          scheduleRetry()
+        }
+        document.addEventListener('visibilitychange', wake)
+        window.addEventListener('pageshow', wake)
+        window.addEventListener('online', wake)
+        removeLifecycleListeners.current = () => {
+          document.removeEventListener('visibilitychange', wake)
+          window.removeEventListener('pageshow', wake)
+          window.removeEventListener('online', wake)
+        }
       }
       if (!canConnect()) { suspend(); return }
       if (stopping) { exhausted(); return }
-      open(sinceSeq)
+      const initial = useAgentStore.getState()
+      open(sinceSeq, reattach || !initial.trackLocalRequestTiming || sinceSeq > 0 && !initial.resumeAwaitingOutput)
       scheduleRetry()
     },
     [clearRetry, disconnect, flushPending, scheduleFlush, deliver],

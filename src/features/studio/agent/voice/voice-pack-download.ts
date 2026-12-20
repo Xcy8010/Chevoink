@@ -34,15 +34,18 @@ export function downloadVoicePack(): Promise<void> {
   if (download) return download.promise
   const controller = new AbortController()
   const { signal } = controller
+  let installed = false
+  // Storage persistence is best effort. Denied permission must not block local inference.
+  void navigator.storage?.persist?.().catch(() => false)
   const promise = warmCaptureWorklet(signal).then(() => {
     signal.throwIfAborted()
     return prepareVoiceModel(value => {
       if (!signal.aborted && Number.isFinite(value)) publishProgress(Math.max(0, Math.min(0.999, value)))
     }, signal)
-  }).then(() => { signal.throwIfAborted() }).finally(() => {
+  }).then(() => { signal.throwIfAborted(); installed = true }).finally(() => {
     download = undefined
     publishProgress(null)
-    window.dispatchEvent(new Event(VOICE_PACK_CHANGED))
+    window.dispatchEvent(new CustomEvent(VOICE_PACK_CHANGED, { detail: installed ? 'installed' : 'interrupted' }))
   })
   download = { controller, promise }
   publishProgress(0)

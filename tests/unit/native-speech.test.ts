@@ -11,6 +11,45 @@ vi.mock('@capacitor/core', () => ({
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.resetModules() })
 
 describe('Android speech bridge', () => {
+  it.each(['checking', 'busy'])('waits for %s after a WebView reload', async key => {
+    const { getNativeSpeech, checkNativeSpeech } = await import('../../src/features/studio/agent/voice/native-speech')
+    const native = await getNativeSpeech()
+    const remove = vi.fn()
+    bridge.listen.mockResolvedValueOnce({ remove })
+    bridge.status.mockResolvedValueOnce({ ready: false, [key]: true, sdkReady: true })
+      .mockResolvedValueOnce({ ready: true, sdkReady: true })
+    const result = checkNativeSpeech(native!)
+    await vi.waitFor(() => expect(bridge.listen).toHaveBeenCalledWith('modelStatusChanged', expect.any(Function)))
+    bridge.listen.mock.calls[0][1]()
+    await expect(result).resolves.toBe(true)
+    expect(remove).toHaveBeenCalledOnce()
+    expect(bridge.download).not.toHaveBeenCalled()
+  })
+
+  it('uses polling on older shells and does not cancel an active native operation', async () => {
+    const { getNativeSpeech, checkNativeSpeech } = await import('../../src/features/studio/agent/voice/native-speech')
+    const native = await getNativeSpeech()
+    bridge.listen.mockRejectedValueOnce(new Error('not supported'))
+    bridge.status.mockResolvedValueOnce({ ready: false, checking: true })
+      .mockResolvedValueOnce({ ready: true, sdkReady: true })
+    await expect(checkNativeSpeech(native!)).resolves.toBe(true)
+    expect(bridge.cancel).not.toHaveBeenCalled()
+  })
+
+  it('waits through slow local verification beyond 30 seconds', async () => {
+    const { getNativeSpeech, checkNativeSpeech } = await import('../../src/features/studio/agent/voice/native-speech')
+    const native = await getNativeSpeech()
+    vi.useFakeTimers()
+    bridge.listen.mockResolvedValueOnce({ remove: vi.fn() })
+    bridge.status.mockResolvedValue({ ready: false, checking: true })
+    const result = checkNativeSpeech(native!)
+    await vi.advanceTimersByTimeAsync(45_000)
+    bridge.status.mockResolvedValue({ ready: true, sdkReady: true })
+    await vi.advanceTimersByTimeAsync(2100)
+    await expect(result).resolves.toBe(true)
+    expect(bridge.cancel).not.toHaveBeenCalled()
+  })
+
   it('resolves a non-thenable facade without invoking native then', async () => {
     const { getNativeSpeech } = await import('../../src/features/studio/agent/voice/native-speech')
     const native = await getNativeSpeech()

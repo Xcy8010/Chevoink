@@ -1,3 +1,5 @@
+import { selectionValues } from '../../../../shared/contracts/admin-filter'
+import AdminFilters from '../components/AdminFilters'
 import { PlanFilter } from '../components/PlanFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
@@ -22,7 +24,7 @@ import { useAdminSession } from '../admin-shared'
 import type { AdminMembershipPlanVersion } from '../../../../shared/contracts/admin-membership-plan'
 import { useToast } from '@/components/ui/toast-context'
 import { formatAdminCredits as formatCreditAmount } from '../admin-credit-format'
-import { AdminCard, AdminPageHeader, AdminPanelState, AdminSectionTabs } from '../AdminLayout'
+import { AdminCard, AdminPageHeader, AdminPanelState } from '../AdminLayout'
 import AdminDangerActionDialog, { type AdminDangerPayload } from '../components/AdminDangerActionDialog'
 import {
   getAdminCreditsManagement,
@@ -38,11 +40,6 @@ type PendingAction =
   | { kind: 'pause-all'; paused: boolean }
   | null
 
-function Ring({ value }: { value: number }) {
-  const percent = Math.min(100, Math.max(0, value))
-  return <div className="relative h-10 w-10 rounded-full" style={{ background: `conic-gradient(var(--text-primary) ${percent}%, var(--border-subtle) 0)` }}><span className="absolute inset-[4px] flex items-center justify-center rounded-full bg-[var(--surface-default)] text-[9px] font-medium tabular-nums">{Math.round(percent)}%</span></div>
-}
-
 export default function AdminCreditsManagementPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
@@ -51,7 +48,7 @@ export default function AdminCreditsManagementPage() {
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const time = useAdminUserTimeQuery()
-  const [showTime, setShowTime] = useState(() => Object.values(time.draft).some(Boolean))
+  const [bulk,setBulk]=useState(false)
   const { activeWithinDays, registeredSince, registeredBefore } = time.applied.data ?? {}
   const [tab, setTab] = useAdminQueryState('tab', 'accounts')
   const [page, setPage] = useAdminNumberQuery('page', 1)
@@ -131,7 +128,7 @@ export default function AdminCreditsManagementPage() {
 
   function openBatch(draft: CreditBatchDraft, recipient?: { id: string; nickname: string }) {
     const targets: AdminCreditBatchSelection = recipient ? { kind: 'users', userIds: [recipient.id] } :
-      selection.allFiltered ? { kind: 'filtered', search: search || undefined, plan: (plan || undefined) as PlanId | undefined,
+      selection.allFiltered ? { kind: 'filtered', search: search || undefined, plan: plan ? selectionValues(plan) as PlanId | PlanId[] : undefined,
         ...time.applied.data, excludedUserIds: [...selection.ids] } : { kind: 'users', userIds: [...selection.ids] }
     setBatchResult(null)
     setBatch({ selection: targets, draft, formal: data?.summary.formalMembershipEnabled === true, recipientName: recipient?.nickname })
@@ -146,55 +143,55 @@ export default function AdminCreditsManagementPage() {
   }
 
   return <div>
-    <AdminPageHeader title="Credits 权益" />
-    <AdminSectionTabs tabs={[{ id: 'accounts', label: '用户账户' }, { id: 'policy', label: '全局政策' }]} value={tab} onChange={setTab} label="Credits 分区" />
-    {tab === 'policy' ? <AdminAnalytics scope="credits" /> : null}
+    <AdminPageHeader title="额度管理" />
+    {tab==='policy'&&<button className="wb-back" onClick={()=>setTab('accounts')}>← 返回额度与套餐</button>}
+
     {tab !== 'policy' ? <AdminCard className="mb-3 min-w-0">
-      <form className="grid gap-2" onSubmit={event => {
+      <form className="wb-query" onSubmit={event => {
         event.preventDefault()
         if (!time.apply()) return
         setPage(1)
         setSearch(keyword.trim())
         clearSelection()
       }}>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <TextInput className="min-w-0 flex-[1_1_15rem] sm:max-w-sm" type="search" aria-label="搜索用户"
-            placeholder="用户 ID / 昵称 / 手机号 / 邮箱" value={keyword} onChange={event => setKeyword(event.target.value)} />
+        <TextInput type="search" aria-label="搜索用户" placeholder="用户 ID、昵称或邮箱" value={keyword} onChange={event=>setKeyword(event.target.value)}/>
+        <Button type="submit" disabled={!time.draftValid}>搜索</Button>
+        <AdminFilters active={!!plan||Object.values(time.draft).some(Boolean)} initial={!time.applied.success}>
           <PlanFilter value={plan} onChange={id => { setPlan(id); setPage(1); clearSelection() }} />
-          <Button type="submit" disabled={!time.draftValid}>搜索</Button>
-          <Button type="button" aria-controls="time-fields" aria-expanded={showTime} onClick={() => setShowTime(!showTime)}>
-            时间筛选{Object.values(time.draft).some(Boolean) ? ' · 已设置' : ''}
-          </Button>
-          <Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); time.clear(); clearSelection() }}>清空</Button>
-        </div>
-        <div id="time-fields" hidden={!showTime}><AdminUserTimeFields value={time.draft} onChange={time.setDraft} /></div>
+          <AdminUserTimeFields value={time.draft} onChange={time.setDraft}/>
         {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
+          <Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); time.clear(); clearSelection() }}>清空</Button>
+        </AdminFilters>
       </form>
     </AdminCard> : null}
     <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
       {data ? <div className="space-y-4">
-        <AdminCard className="!py-3">
+        {tab==='policy'&&<details className="wb-trends" open><summary>全局额度摘要</summary>
           <dl aria-label="全局额度摘要" className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
             {[[data.summary.publicBetaEnabled ? '公测用户' : '账户数', data.summary.users], [data.summary.publicBetaEnabled ? '每日总额度' : '基础总额度', data.summary.dailyAllowance], [data.summary.publicBetaEnabled ? '今日已用' : '已用额度', data.summary.dailyUsed], ['奖励余额', data.summary.bonusBalance], ['已耗尽用户', data.summary.exhaustedUsers]].map(([label, value]) => <div key={label}>
               <dt className="text-xs text-[var(--text-secondary)]">{label}</dt><dd className="mt-1 text-base font-semibold tabular-nums">{formatCreditAmount(Number(value))}</dd>
             </div>)}
           </dl>
-        </AdminCard>
+        </details>}
         {tab === 'policy' ? <AdminCard>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h2 className="text-sm font-semibold">全局状态</h2><p className="mt-1 text-xs text-[var(--text-secondary)]">{data.summary.globallyPaused ? '全局暂停已生效，新用户会自动继承；可在用户账户分区单独恢复指定用户。' : '当前正常开放，额度规则实时生效。'}</p></div><div className="flex gap-2">{!data.summary.formalMembershipEnabled&&<Button onClick={() => setPending({ kind: 'reset-all' })}><RefreshCcw className="h-4 w-4" />重置全体</Button>}<Button variant={data.summary.globallyPaused ? 'primary' : 'secondary'} onClick={() => setPending({ kind: 'pause-all', paused: !data.summary.globallyPaused })}>{data.summary.globallyPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}{data.summary.globallyPaused ? '恢复全部' : '暂停全部'}</Button></div></div>
         </AdminCard> : null}
+        {tab==='policy'&&<details className="wb-trends"><summary>额度使用趋势</summary><AdminAnalytics scope="credits"/></details>}
         {tab !== 'policy' ? <AdminCard>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <h2 className="mr-auto text-sm font-semibold">用户额度</h2>
+          <div className="wb-list-tools"><span>共 {data.pagination.total} 位用户</span>
+            <button onClick={()=>{clearSelection();setBulk(!bulk)}}>{bulk?'退出批量':'批量管理'}</button>
+            {!bulk&&<button onClick={()=>setTab('policy')}>全局政策</button>}
+          </div>
+          {bulk&&<div className="wb-bulk-select">
             <label className="flex min-h-11 items-center gap-2 text-sm">
               <input type="checkbox" checked={allSelected} onChange={event => changeSelection(visibleIds, event.target.checked)} aria-label="选择当前页用户" />
               当前页
             </label>
-            <Button size="sm" disabled={data.pagination.total === 0 || selection.allFiltered}
-              onClick={() => setSelection({ allFiltered: true, ids: new Set() })}>选择全部筛选结果（{data.pagination.total} 位）</Button>
-            {selectedCount > 0 || selection.allFiltered ? <Button size="sm" onClick={clearSelection}>清除选择</Button> : null}
-          </div>
-          {selectedCount > 0 ? <div className="mb-3 flex flex-wrap items-center gap-2">
+            <button aria-label={`选择全部筛选结果（${data.pagination.total} 位）`} disabled={data.pagination.total === 0 || selection.allFiltered}
+              onClick={() => setSelection({ allFiltered: true, ids: new Set() })}>全选 {data.pagination.total} 位</button>
+            {selectedCount > 0 || selection.allFiltered ? <button onClick={clearSelection}>清除选择</button> : null}
+          </div>}
+          {selectedCount > 0 ? <div className="wb-bulk-bar">
             <span className="text-xs text-[var(--text-secondary)]">已选 {selectedCount} 位{selection.allFiltered ? '（全部筛选结果）' : ''}</span>
             <CreditActions batch subject={'已选 ' + selectedCount + ' 位用户'}>
             <Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'regular' })}><RefreshCcw className="h-3.5 w-3.5" />{data.summary.formalMembershipEnabled ? '批量重置并保留周期' : '批量重置'}</Button>
@@ -210,8 +207,19 @@ export default function AdminCreditsManagementPage() {
             <Button size="sm" disabled={resumeBatch.isPending} onClick={() => resumeBatch.mutate(pendingBatch.id)}>继续处理</Button>
           </div>)}
           {batchResult ? <p role="status" className="mb-3 text-sm">已处理 {batchResult.processed} 位。完成 {batchResult.applied} 位，跳过 {batchResult.skipped} 位，共 {batchResult.targetCount} 位。</p> : null}
-          {data.users.length === 0 ? <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{search ? '未找到匹配的用户' : '暂无用户'}</p> : <div className="overflow-x-auto"><table className="admin-credit-table w-full text-left text-sm"><thead className="hidden text-xs text-[var(--text-secondary)] md:table-header-group"><tr><th className="pb-2">选择</th><th>用户</th><th>套餐</th><th>状态</th><th>使用率</th><th>{data.summary.publicBetaEnabled ? '今日已用' : '已用额度'}</th><th>奖励余额</th><th>当前可用</th><th /></tr></thead><tbody className="divide-y divide-[var(--border-default)]">{visibleUsers.map((item) => <tr key={item.user.id} className="mb-3 grid grid-cols-2 gap-3 rounded-xl border border-[var(--border-default)] p-3 md:mb-0 md:table-row md:rounded-none md:border-0 md:p-0"><td className="py-2.5"><input type="checkbox" checked={isSelected(item.user.id)} onChange={event => changeSelection([item.user.id], event.target.checked)} aria-label={`选择 ${item.user.nickname}`} /></td><td><Link className="font-medium hover:underline" to={`/admin/users/${item.user.id}`}>{item.user.nickname}</Link></td><td><span className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs">{item.planLabel}</span></td><td><span className={item.suspended ? 'text-rose-600' : 'text-emerald-600'}>{item.suspended ? '已暂停' : '正常'}</span></td><td>{(data.summary.publicBetaEnabled||data.summary.formalMembershipEnabled) ? <Ring value={item.usedPercent} /> : '—'}</td><td className="tabular-nums"><span className="block text-xs text-[var(--text-secondary)] md:hidden">已用 / 额度</span>{formatCreditAmount(item.dailyUsed)} / {formatCreditAmount(item.dailyAllowance)}</td><td className="tabular-nums"><span className="block text-xs text-[var(--text-secondary)] md:hidden">奖励余额</span>{formatCreditAmount(item.bonusBalance)}</td><td className="tabular-nums"><span className="block text-xs text-[var(--text-secondary)] md:hidden">当前可用</span>{formatCreditAmount(item.totalRemaining)}</td><td className="col-span-2 text-right"><CreditActions subject={item.user.nickname}>{admin?.isSuperAdmin && item.planAdjustment ? <Button size="sm" onClick={() => setChangingPlan({ user: item.user, current: item.planAdjustment!, resetsAt: item.resetsAt })}>调整套餐</Button> : null}<Button size="sm" onClick={() => setAdjusting({ user: item.user, bonusBalance: item.bonusBalance })}>调整 Credits</Button><Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'regular' }, item.user)}>{data.summary.formalMembershipEnabled ? '重置并保留周期' : '重置'}</Button>{data.summary.formalMembershipEnabled ? <Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'restart' }, item.user)}>立即开启新周期</Button> : null}<Button size="sm" onClick={() => openBatch({ kind: 'grant' }, item.user)}>发放额度重置卡</Button><Button size="sm" onClick={() => setPending({ kind: 'pause-user', userId: item.user.id, name: item.user.nickname, paused: !item.suspended })}>{item.suspended ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{item.suspended ? '恢复' : '暂停'}</Button></CreditActions></td></tr>)}</tbody></table></div>}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm"><p>筛选结果 {data.pagination.total} 位 · 每页 {pageSize} 位 · 第 {currentPage} / {pageCount} 页</p><div className="flex gap-2"><Button disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</Button><Button disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</Button></div></div>
+          {data.users.length === 0 ? <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{search ? '未找到匹配的用户' : '暂无用户'}</p> : <div className="wb-credits" data-bulk={bulk}>
+            <div aria-hidden="true"><span/><span>用户 / 套餐</span><span>已用 / 额度</span><span>奖励余额</span><span>当前可用</span><span/></div>
+            {visibleUsers.map(item=><article key={item.user.id}>{bulk&&<input type="checkbox" checked={isSelected(item.user.id)} onChange={event => changeSelection([item.user.id], event.target.checked)} aria-label={`选择 ${item.user.nickname}`} />}
+              <div><Link className="font-medium hover:underline" to={`/admin/users/${item.user.id}`}>{item.user.nickname}</Link>
+                <small>{item.planLabel} · {item.suspended ? '已暂停' : '正常'}</small>
+              </div>
+              <div><small>{data.summary.publicBetaEnabled?'今日已用':'已用额度'}</small>{formatCreditAmount(item.dailyUsed)} / {formatCreditAmount(item.dailyAllowance)}
+                {(data.summary.publicBetaEnabled||data.summary.formalMembershipEnabled)&&<progress aria-label="使用率" max={100} value={item.usedPercent}/>}</div>
+              <div><small>奖励余额</small>{formatCreditAmount(item.bonusBalance)}</div>
+              <div><small>当前可用</small>{formatCreditAmount(item.totalRemaining)}</div>
+              <div><CreditActions subject={item.user.nickname}>{admin?.isSuperAdmin && item.planAdjustment ? <Button size="sm" onClick={() => setChangingPlan({ user: item.user, current: item.planAdjustment!, resetsAt: item.resetsAt })}>调整套餐</Button> : null}<Button size="sm" onClick={() => setAdjusting({ user: item.user, bonusBalance: item.bonusBalance })}>调整 Credits</Button><Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'regular' }, item.user)}>{data.summary.formalMembershipEnabled ? '重置并保留周期' : '重置'}</Button>{data.summary.formalMembershipEnabled ? <Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'restart' }, item.user)}>立即开启新周期</Button> : null}<Button size="sm" onClick={() => openBatch({ kind: 'grant' }, item.user)}>发放额度重置卡</Button><Button size="sm" onClick={() => setPending({ kind: 'pause-user', userId: item.user.id, name: item.user.nickname, paused: !item.suspended })}>{item.suspended ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{item.suspended ? '恢复' : '暂停'}</Button></CreditActions></div>
+            </article>)}</div>}
+          {pageCount>1&&<div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm"><p>筛选结果 {data.pagination.total} 位 · 每页 {pageSize} 位 · 第 {currentPage} / {pageCount} 页</p><div className="flex gap-2"><Button disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</Button><Button disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</Button></div></div>}
         </AdminCard> : null}
       </div> : null}
     </AdminPanelState>

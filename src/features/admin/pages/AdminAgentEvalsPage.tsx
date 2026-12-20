@@ -24,7 +24,6 @@ import {
   addAdminAgentEvalSample,
   createAdminAgentEvalSuite,
   getAdminAgentEvalResults,
-  getAdminAgent3OperationsMetrics,
   getNextAdminBlindReview,
   listAdminAgentEvalSuites,
   submitAdminBlindReview,
@@ -93,7 +92,6 @@ export default function AdminAgentEvalsPage() {
   const [reviewNonce, setReviewNonce] = useState(0)
 
   const suitesQuery = useQuery({ queryKey: ['admin', 'evals', 'suites'], queryFn: listAdminAgentEvalSuites })
-  const operationsQuery = useQuery({ queryKey: ['admin', 'agent3', 'operations'], queryFn: getAdminAgent3OperationsMetrics, enabled: Boolean(tab === 'results' && admin?.isSuperAdmin) })
   const suites = suitesQuery.data?.suites ?? EMPTY_SUITES
   const selectedSuite = suites.find((suite) => suite.id === selectedSuiteId) ?? suites[0]
 
@@ -147,32 +145,23 @@ export default function AdminAgentEvalsPage() {
   return (
     <div className="space-y-5">
       <AdminPageHeader
-        title="创作盲评"
+        title="写作对比评测"
         description="评审期间隐藏候选来源。"
       />
 
-      <AdminSectionTabs tabs={[{id:'suites',label:'评测套件'},{id:'create',label:'创建与样本'},{id:'review',label:'盲评'},{id:'results',label:'结果与门禁'}].filter(item => admin?.isSuperAdmin || !['create','results'].includes(item.id))} value={tab} onChange={setTab} label="创作盲评分区" />
+      <AdminSectionTabs tabs={[{id:'suites',label:'评测项目'},{id:'create',label:'新建与管理'},{id:'review',label:'匿名评分'},{id:'results',label:'结果'}].filter(item => (admin?.isSuperAdmin || !['create','results'].includes(item.id)) && (item.id!=='review'||suites.some(item=>item.status==='active')))} value={tab} onChange={setTab} label="创作盲评分区" />
       {admin?.isSuperAdmin ? <div hidden={tab !== 'create'}><SuiteCreator /></div> : null}
 
-      {tab === 'results' && admin?.isSuperAdmin && operationsQuery.data ? <AdminCard>
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-sm font-semibold">Agent 3.5 近 30 天运行门禁</h2><p className="mt-1 text-xs text-[var(--text-secondary)]">只汇总匿名计数、耗时和预算，不读取小说正文。</p></div><StatusPill tone={operationsQuery.data.research.queryBudgetViolations > 0 ? 'danger' : 'neutral'}>{operationsQuery.data.research.queryBudgetViolations === 0 ? '已记录 0 次预算越界' : '存在预算越界'}</StatusPill></div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Metric label="研究构建 / 复用" value={`${operationsQuery.data.research.builds} / ${operationsQuery.data.research.reuses}`} detail={`复用率 ${Math.round(operationsQuery.data.research.reuseRate * 100)}%`} />
-          <Metric label="单档案搜索" value={operationsQuery.data.research.averageSearchesPerBuild.toFixed(1)} detail={`平均 ${Math.round(operationsQuery.data.research.averageInputTokensPerBuild)} input tokens`} />
-          <Metric label="前三章试制" value={`${operationsQuery.data.prototypes.completed}/${operationsQuery.data.prototypes.total}`} detail={`完成率 ${Math.round(operationsQuery.data.prototypes.completionRate * 100)}%`} />
-          <Metric label="隐私与邀请" value={`${operationsQuery.data.privacy.analyticsOptOut} 项目退出`} detail={`${operationsQuery.data.sharing.accepted} 次邀请已接受`} />
-        </div>
-      </AdminCard> : null}
 
-      {tab === 'suites' ? <AdminCard><h2 className="mb-3 text-sm font-semibold">套件列表</h2><AdminPanelState state={suitesQuery.isPending ? 'loading' : suitesQuery.isError ? 'error' : !suites.length ? 'empty' : 'ready'}><ul className="divide-y divide-[var(--border-default)]">{suites.map(suite => <li key={suite.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="font-semibold">{suite.name}</p><p className="mt-1 text-sm text-[var(--text-secondary)]">{STATUS_LABELS[suite.status]} · {suite.sampleCount} 个样本 · {suite.reviewCount} 份评审</p><p className="mt-1 text-xs text-[var(--text-secondary)]">数据集 {suite.datasetVersion} · 量表 {suite.rubricVersion}</p></div><Button onClick={() => { setSelectedSuiteId(suite.id); setTab(suite.status === 'active' ? 'review' : suite.status === 'draft' && admin?.isSuperAdmin ? 'create' : admin?.isSuperAdmin ? 'results' : 'review') }}>查看套件</Button></li>)}</ul></AdminPanelState></AdminCard> : null}
+      {tab === 'suites' ? <AdminCard><AdminPanelState state={suitesQuery.isPending ? 'loading' : suitesQuery.isError ? 'error' : !suites.some(suite=>admin?.isSuperAdmin||suite.status==='active') ? 'empty' : 'ready'}><ul className="divide-y divide-[var(--border-default)]">{suites.filter(suite=>admin?.isSuperAdmin||suite.status==='active').map(suite => <li key={suite.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="font-semibold">{suite.name}</p><p className="mt-1 text-sm text-[var(--text-secondary)]">{STATUS_LABELS[suite.status]} · {suite.sampleCount} 个样本 · {suite.reviewCount} 份评审</p></div><Button onClick={() => { setSelectedSuiteId(suite.id); setTab(suite.status === 'active' ? 'review' : suite.status === 'draft' && admin?.isSuperAdmin ? 'create' : admin?.isSuperAdmin ? 'results' : 'review') }}>{suite.status==='active'?'去评分':suite.status==='draft'?'查看样本':'查看结果'}</Button></li>)}</ul></AdminPanelState></AdminCard> : null}
       {tab !== 'suites' ? <AdminCard>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold">评测套件</h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">激活后样本冻结；仅超级管理员可揭盲查看汇总。</p>
+            <h2 className="text-sm font-semibold">评测项目</h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">启用后样本锁定。仅超级管理员可查看候选来源。</p>
           </div>
           <select
-            aria-label="评测套件"
+            aria-label="评测项目"
             value={selectedSuite?.id ?? ''}
             onChange={(event) => setSelectedSuiteId(event.target.value)}
             className={`${inputClass} w-full md:w-72`}
@@ -203,7 +192,7 @@ export default function AdminAgentEvalsPage() {
 
       {admin?.isSuperAdmin && selectedSuite?.status === 'draft' ? <div hidden={tab !== 'create'}><SampleCreator key={selectedSuite.id} suiteId={selectedSuite.id} /></div> : null}
 
-      {tab === 'review' && selectedSuite && selectedSuite.status !== 'active' ? <AdminCard><p className="text-sm text-[var(--text-secondary)]">当前套件{selectedSuite.status === 'draft' ? '尚未开始' : '已结束'}，暂不开放盲评。汇总仅超级管理员可查看。</p></AdminCard> : null}
+      {tab === 'review' && selectedSuite && selectedSuite.status !== 'active' ? <AdminCard><p className="text-sm text-[var(--text-secondary)]">当前项目{selectedSuite.status === 'draft' ? '尚未开始' : '已结束'}，暂不开放盲评。汇总仅超级管理员可查看。</p></AdminCard> : null}
       {tab === 'review' && selectedSuite?.status === 'active' ? (
         <AdminCard>
           <AdminPanelState state={assignmentQuery.isLoading ? 'loading' : assignmentQuery.isError ? 'error' : !assignment ? 'empty' : 'ready'}>
@@ -297,7 +286,7 @@ export default function AdminAgentEvalsPage() {
                 </label>
                 <div className="mt-4 flex justify-end"><Button type="submit" variant="primary" disabled={submitMutation.isPending}>{submitMutation.isPending ? '提交中…' : '提交并进入下一份'}</Button></div>
               </form>
-            ) : selectedSuite.reviewCount > 0 ? <p className="py-12 text-center text-sm text-[var(--text-secondary)]">当前套件已没有待你评审的样本。</p> : null}
+            ) : selectedSuite.reviewCount > 0 ? <p className="py-12 text-center text-sm text-[var(--text-secondary)]">当前项目已没有待你评审的样本。</p> : null}
           </AdminPanelState>
         </AdminCard>
       ) : null}
@@ -307,9 +296,6 @@ export default function AdminAgentEvalsPage() {
   )
 }
 
-function Metric({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/40 p-3"><p className="text-xs text-[var(--text-secondary)]">{label}</p><p className="mt-1 text-xl font-semibold tabular-nums">{value}</p><p className="mt-1 text-[11px] text-[var(--text-tertiary)]">{detail}</p></div>
-}
 
 function SuiteCreator() {
   const toast = useToast()
@@ -319,20 +305,20 @@ function SuiteCreator() {
     mutationFn: () => createAdminAgentEvalSuite(form),
     onSuccess: async () => {
       setForm((current) => ({ ...current, name: '' }))
-      toast.success('评测套件已创建。')
+      toast.success('评测项目已创建。')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'evals'] })
     },
-    onError: (error) => toast.error(errorMessage(error, '套件创建失败。')),
+    onError: (error) => toast.error(errorMessage(error, '项目创建失败。')),
   })
   return (
     <AdminCard>
-      <h2 className="mb-3 text-sm font-semibold">新建评测套件</h2>
+      <h2 className="mb-3 text-sm font-semibold">新建评测项目</h2>
       <div className="grid gap-3 md:grid-cols-3">
-        <TextInput placeholder="套件名称" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+        <TextInput placeholder="项目名称" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
         <TextInput placeholder="数据集版本" value={form.datasetVersion} onChange={(event) => setForm({ ...form, datasetVersion: event.target.value })} />
         <TextInput placeholder="量表版本" value={form.rubricVersion} onChange={(event) => setForm({ ...form, rubricVersion: event.target.value })} />
       </div>
-      <Button className="mt-3" variant="primary" disabled={!form.name.trim() || mutation.isPending} onClick={() => mutation.mutate()}>创建草稿套件</Button>
+      <Button className="mt-3" variant="primary" disabled={!form.name.trim() || mutation.isPending} onClick={() => mutation.mutate()}>创建草稿项目</Button>
     </AdminCard>
   )
 }
@@ -352,7 +338,7 @@ function SampleCreator({ suiteId }: { suiteId: string }) {
     onSuccess: async () => {
       setForm((current) => ({ ...current, code: '', title: '', evaluationBrief: '', sourceReference: '', consentReceiptId: '' }))
       setContents({ agent2: '', agent3: '', human: '' })
-      toast.success('匿名样本已加入草稿套件。')
+      toast.success('匿名样本已加入草稿项目。')
       await queryClient.invalidateQueries({ queryKey: ['admin', 'evals'] })
     },
     onError: (error) => toast.error(errorMessage(error, '样本添加失败。')),
@@ -387,7 +373,7 @@ function SampleCreator({ suiteId }: { suiteId: string }) {
             </label>
           ))}
         </div>
-        <Button type="submit" variant="primary" disabled={mutation.isPending}>{mutation.isPending ? '保存中…' : '加入草稿套件'}</Button>
+        <Button type="submit" variant="primary" disabled={mutation.isPending}>{mutation.isPending ? '保存中…' : '加入草稿项目'}</Button>
       </form>
     </AdminCard>
   )

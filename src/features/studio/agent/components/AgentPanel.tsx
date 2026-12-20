@@ -1193,13 +1193,16 @@ export function AgentPanel({
     // 避免冲掉进行中的任务状态（后端 run 独立运行，事件支持 sinceSeq 续传）
     const live = useAgentStore.getState()
     if (!retrying && live.runId && isRunActive(live.phase) && live.activeSessionId === sessionId) {
-      connect(live.runId, live.lastSeq)
+      connect(live.runId, live.lastSeq, undefined, undefined, true)
       return
     }
 
     // Work / IDE 只是同一任务的两种视图。消息已经属于当前会话时直接复用
     // Zustand 中的完整内容，避免重新拉取、闪现 loading，亦避免旧响应覆盖直播收尾。
     if (live.loadedSessionId === sessionId && !retrying) {
+      if (live.phase === 'succeeded' && Object.keys(live.textRevealTargets).length) {
+        useAgentStore.setState({ textRevealTargets: {} })
+      }
       return
     }
 
@@ -1221,7 +1224,8 @@ export function AgentPanel({
     }
 
     const cachedHistory = readSessionMessagesCache(sessionId)
-    const cached = retrying ? null : cachedHistory
+    // A running session's cached tail is a departure point, not current progress.
+    const cached = retrying || live.runningSessionIds.has(sessionId) ? null : cachedHistory
     const cachedRunCount = new Set(cachedHistory?.map(message => message.runId) ?? []).size
     const historyRunLimit = Math.min(200, Math.max(INITIAL_HISTORY_RUN_LIMIT, cachedRunCount))
     setHistoryReadIssue(current => current?.sessionId === sessionId && current.partial ? current : null)

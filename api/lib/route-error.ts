@@ -19,5 +19,16 @@ export function routeErrorResponse(requestId: string, error: unknown) {
 
 export function sendRouteError(res: Response, requestId: string, error: unknown): void {
   const { status, body } = routeErrorResponse(requestId, error)
+  const req=res.req
+  if(req&&status>=500&&req.method!=='GET'&&/^\/api\/(?:novels|agent|ai|changesets)(?:\/|$)/.test(req.originalUrl)){
+    const path=req.originalUrl.split('?')[0]
+    const code=error instanceof DataAccessError?error.code:'INTERNAL_SERVER_ERROR'
+    void Promise.all([import('./creation-failure.js'),import('./auth-session.js')]).then(([{recordCreationFailure,studioStage},{getSessionUserId}])=>{
+      const stage=studioStage(path)
+      const userId=getSessionUserId(req)
+      if(!stage||!userId)return
+      return recordCreationFailure({source:'workspace',operationId:requestId,stage,userId,code})
+    }).catch(()=>console.error('[creation-failure] 未能读取操作归属'))
+  }
   res.status(status).json(body)
 }

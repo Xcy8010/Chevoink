@@ -1,4 +1,4 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import Button from '@/components/ui/Button'
@@ -28,6 +28,7 @@ export function UserRestrictionPanel({user, onClose, onSaved}: {user:{id:string;
 }
 export function GovernanceRestrictionsView({ userId = '', sourceId, initialReason = '', onSaved }: GovernanceSubject) {
   const clauseOptions = useId()
+  const [creating,setCreating]=useState(false)
   const [target,setTarget] = useState(userId)
   const [scopes,setScopes] = useState<RestrictionScope[]>([])
   const [reason,setReason] = useState(initialReason), [clause,setClause] = useState('')
@@ -35,7 +36,7 @@ export function GovernanceRestrictionsView({ userId = '', sourceId, initialReaso
   const [duration,setDuration] = useState('7'), [custom,setCustom] = useState('')
   const [edit,setEdit] = useState<{ row:Row; action:'extend'|'revoke' }|null>(null)
   const [confirm,setConfirm] = useState(false), [cursor,setCursor] = useState('')
-  const [filter,setFilter] = useState<RestrictionScope|''>('')
+  const [filter,setFilter] = useState('')
   const previous = useRef<{draft:string; operationId:string; expiresAt:string|null}|null>(null)
   const client = useQueryClient(), toast = useToast()
   const query = useQuery({ queryKey:['admin','governance','restrictions',target,filter,cursor], queryFn:() => {
@@ -61,10 +62,11 @@ export function GovernanceRestrictionsView({ userId = '', sourceId, initialReaso
     const draft = JSON.stringify([target.trim(), scopes, reason, clause, duration, custom, sourceId])
     if (previous.current?.draft !== draft) previous.current = {draft, operationId:crypto.randomUUID(), expiresAt}
     return requestJson(path,{method:'POST',body:JSON.stringify({userId:target.trim(), scopes, reason, clause, expiresAt:previous.current.expiresAt, operationId:previous.current.operationId, sourceId, confirmPlatform:confirm})})
-  }, onSuccess:() => { previous.current=null;setConfirm(false);setEdit(null);setReason('');setReasonChoice('custom');setScopes([]);onSaved?.();toast.success('处置已记录');void client.invalidateQueries({queryKey:['admin','governance']}) },
+  }, onSuccess:() => { previous.current=null;setCreating(false);setConfirm(false);setEdit(null);setReason('');setReasonChoice('custom');setScopes([]);onSaved?.();toast.success('处置已记录');void client.invalidateQueries({queryKey:['admin','governance']}) },
     onError:(error:Error) => {setConfirm(false);toast.error(error.message)} })
   return <div className="space-y-4">
-    <AdminCard><form className="grid gap-4 text-sm sm:grid-cols-2" onSubmit={e => {
+    {!userId&&!edit&&<div className="wb-list-tools"><span>账户限制记录</span><button aria-expanded={creating} onClick={()=>setCreating(!creating)}>{creating?'收起':'新增限制'}</button></div>}
+    {(creating||edit||userId)&&<AdminCard><form className="grid gap-4 text-sm sm:grid-cols-2" onSubmit={e => {
       e.preventDefault()
       if (legacyIssue || (!edit && scopes.includes('platform')) || (edit?.row.scope === 'platform' && edit.action === 'extend')) setConfirm(true)
       else mutation.mutate()
@@ -91,8 +93,8 @@ export function GovernanceRestrictionsView({ userId = '', sourceId, initialReaso
       <div className="flex flex-wrap gap-2 sm:col-span-2">{initialReason && <Button size="sm" onClick={()=>setReason(initialReason)}>引用案件理由</Button>}
         <Button variant="primary" type="submit" disabled={mutation.isPending || query.isFetching || query.isError || (!edit && !legacyIssue && !scopes.length)}>{edit?.action==='revoke'?'撤销此项限制':edit?'延长期限':'执行限制'}</Button>
         {edit && <Button onClick={()=>{setEdit(null);setReason(initialReason)}}>取消编辑</Button>}</div>
-    </form></AdminCard>
-    <AdminCard><div className="text-sm">筛选范围<AdminChoiceFilter label="筛选范围" value={filter} options={restrictionScopes.map(s => [s, restrictionLabels[s]])} onChange={choice => {setFilter(choice as typeof filter);setCursor('')}}  /></div>
+    </form></AdminCard>}
+    <AdminCard><div className="text-sm"><AdminMultiFilter label="筛选范围" value={filter} options={restrictionScopes.map(s => [s, restrictionLabels[s]])} onChange={choice => {setFilter(choice);setCursor('')}}  /></div>
       <AdminPanelState state={query.isPending?'loading':query.isError?'error':!query.data?.items.length?'empty':'ready'}>
         {query.data?.items.map(row=>{ const active=!row.revokedAt && (!row.expiresAt || Date.parse(row.expiresAt)>Date.now())
           return <article className="space-y-2 border-b border-[var(--border-subtle)] py-4 text-sm" key={row.id}>

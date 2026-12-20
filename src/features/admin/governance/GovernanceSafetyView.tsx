@@ -1,4 +1,4 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
@@ -27,7 +27,7 @@ export function GovernanceSafetyView({userId=''}:GovernanceSubject) {
   const mutation=useMutation({mutationFn:()=>requestJson<{level:string;mode:string}>(path+'/'+event!.id+'/review',{method:'POST',body:JSON.stringify({decision,evasion,reason,category,evidenceRef:evidence})}),
     onSuccess:r=>{setEvent(null);toast.success(r.mode==='observe'?'复核已保存，策略处于观察模式':'复核已保存');void client.invalidateQueries({queryKey:['admin','governance']})},onError:(e:Error)=>toast.error(e.message)})
   return <div className="space-y-4"><AdminCard>
-    <div className="grid gap-3 text-sm sm:grid-cols-2"><label>用户 ID<input className={fieldClass} value={target} onChange={e=>{setTarget(e.target.value);setCursor('')}}/></label><div>复核状态<AdminChoiceFilter label="复核状态" value={status} options={Object.entries(labels)} onChange={choice => {setStatus(choice);setCursor('')}}  /></div></div>
+    <div className="grid gap-3 text-sm sm:grid-cols-2"><label>用户 ID<input className={fieldClass} value={target} onChange={e=>{setTarget(e.target.value);setCursor('')}}/></label><div>复核状态<AdminMultiFilter label="复核状态" value={status} options={Object.entries(labels)} onChange={choice => {setStatus(choice);setCursor('')}}  /></div></div>
     {query.data && <p className="my-3 text-sm">{query.data.policy.mode==='observe'?'观察模式':'自动处置已启用'} · 滚动 {query.data.policy.windowDays} 天 · 一级限制 {query.data.policy.banDays} 天</p>}
     {query.data?.canConfigure && <SafetyPolicyControl key={query.data.policy.updatedAt} policy={query.data.policy}/>}
     <AdminPanelState state={query.isPending?'loading':query.isError?'error':!query.data?.items.length?'empty':'ready'}>{query.data?.items.map(item=><article key={item.id} className="space-y-2 border-b border-[var(--border-subtle)] py-3 text-sm">

@@ -100,16 +100,52 @@ async function record() {
 }
 
 describe('useVoiceInput local PCM lifecycle', () => {
-  it('opens first-use download immediately while metadata is still pending', async () => {
+  it('only offers a first download after confirming that no files exist', async () => {
     const pending = deferred<boolean>()
     vi.mocked(engine.getVoiceModelStatus).mockReturnValue(pending.promise)
     const hook = renderHook(() => useVoiceInput({ scopeKey: 'task', disabled: false, onTranscript: vi.fn() }))
     expect(hook.result.current.state).toBe('checking')
     await act(async () => hook.result.current.start())
-    expect(hook.result.current.state).toBe('needs-download')
+    expect(hook.result.current.state).toBe('checking')
+    expect(hook.result.current.checkingRequested).toBe(true)
     await act(async () => pending.resolve(false))
     expect(hook.result.current.state).toBe('needs-download')
     expect(permission).not.toHaveBeenCalled()
+  })
+
+  it('shares a cold check, ignores a stale response and never records after a delayed check', async () => {
+    const stale = deferred<boolean>()
+    const status = vi.mocked(engine.getVoiceModelStatus).mockClear().mockReturnValueOnce(stale.promise)
+    const create = () => renderHook(() => useVoiceInput({ scopeKey: 'task', disabled: false, onTranscript: vi.fn() }))
+    const composer = create()
+    const settings = create()
+    expect(status).toHaveBeenCalledTimes(1)
+    await act(async () => composer.result.current.start())
+    await act(async () => { window.dispatchEvent(new Event('pageshow')) })
+    await act(async () => stale.resolve(false))
+    expect(composer.result.current.state).toBe('idle')
+    expect(settings.result.current.modelReady).toBe(true)
+    expect(permission).not.toHaveBeenCalled()
+    await act(async () => settings.result.current.removeModel())
+    expect(composer.result.current.packState).toBe('missing')
+  })
+
+  it('retries a failed storage read without downloading', async () => {
+    vi.mocked(engine.getVoiceModelStatus).mockRejectedValueOnce(new Error('locked'))
+    const hook = renderHook(() => useVoiceInput({ scopeKey: 'task', disabled: false, onTranscript: vi.fn() }))
+    await waitFor(() => expect(hook.result.current.packState).toBe('unavailable'))
+    await act(async () => hook.result.current.retryCheck?.())
+    expect(hook.result.current.modelReady).toBe(true)
+    expect(engine.prepareVoiceModel).not.toHaveBeenCalled()
+  })
+
+  it('offers repair if inference discovers damaged bytes', async () => {
+    const hook = await record()
+    const error = new DOMException('bad hash', 'VoicePackIncomplete')
+    vi.mocked(engine.transcribeAudio).mockRejectedValueOnce(error)
+    vi.mocked(engine.getVoiceModelStatus).mockRejectedValueOnce(error)
+    await act(async () => hook.result.current.stop())
+    expect(hook.result.current.packState).toBe('incomplete')
   })
 
   it('reports silence via toast without leaving an error bar or changing draft', async () => {

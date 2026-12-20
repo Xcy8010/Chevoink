@@ -1,4 +1,5 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { selectionValues } from '../../../../shared/contracts/admin-filter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import AdminUserTimeFields from '../components/AdminUserTimeFields'
 import {
   ADMIN_USER_TIME_ERROR, EMPTY_ADMIN_USER_TIME_DRAFT, adminUserTimeDraft, parseAdminUserTimeDraft,
@@ -10,7 +11,8 @@ import { useId, useState, type FormEvent } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { requestJson } from '@/app/api-client'
-import { Mail, Layers, History, ChevronRight, ChevronDown, ArrowLeft } from 'lucide-react'
+import AdminInspector from '../components/AdminInspector'
+import { Mail, Layers, History, ChevronDown, ArrowLeft } from 'lucide-react'
 import { type EmailLibraryEntry } from '../../../../shared/contracts/email-library'
 import { TemplateLibrary, MailProof } from './EmailTemplateEditor'
 import { AdminLoading } from '../AdminLoading'
@@ -22,7 +24,7 @@ import {
   ADMIN_EMAIL_BATCH_LIMIT, type AdminEmailBatch, type AdminEmailBatchDetail, type AdminEmailCandidate,
   type AdminEmailExclusion, type AdminEmailInfo, type AdminEmailMode, type AdminEmailPreviewCandidates, type AdminEmailRecipientState, type AdminEmailSelection,
 } from '../../../../shared/contracts/admin-email'
-import { AdminCard, AdminPageHeader } from '../AdminLayout'
+import { AdminCard } from '../AdminLayout'
 import { formatDateTime, useAdminSession } from '../admin-shared'
 
 const endpoint = '/api/admin/email'
@@ -150,7 +152,7 @@ export default function AdminEmailPage() {
   const { admin } = useAdminSession()
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
-  const [view,setView] = useState<'content'|'audience'|'review'|'library'|'history'>(()=>params.get('batch')?'review':params.get('tab')==='library'?'library':'content')
+  const [view,setView] = useState<'content'|'audience'|'review'|'library'|'history'>(()=>params.get('batch')?'review':params.get('tab')==='library'?'library':params.get('tab')==='history'?'history':'content')
   const [templateId,setTemplateId] = useState(returnMail.id)
   const [reward,setReward] = useState(defaultReturn)
   const [variables,setVariables] = useState<Record<string,string>>({})
@@ -174,9 +176,21 @@ export default function AdminEmailPage() {
   const batchId = params.get('batch')
   const adminScope = ['admin', 'directed-email', admin?.id] as const
 
+  function navigateTab(tab: 'content'|'library'|'history') {
+    setView(tab)
+    setParams(previous=>{
+      const next=new URLSearchParams(previous)
+      next.delete('batch')
+      if(tab==='content')next.delete('tab')
+      else next.set('tab',tab)
+      return next
+    },{replace:true})
+  }
+
   function setBatchId(id: string | null) {
     setParams(previous => {
       const next = new URLSearchParams(previous)
+      next.delete('tab')
       if (id) next.set('batch', id)
       else next.delete('batch')
       return next
@@ -196,7 +210,7 @@ export default function AdminEmailPage() {
   const templates = [returnMail, invitation, ...savedTemplates.filter(entry => !entry.eventKey)]
   const activeTemplate = templates.find(t => t.id === templateId) ?? returnMail
   type Segment = {id:string;name:string;filters:Filters}
-  const segments=useQuery({queryKey:[...adminScope,'segments'],enabled:ready,retry:false,queryFn:()=>requestJson<{items:Segment[]}>(endpoint+'/segments')})
+  const segments=useQuery({queryKey:[...adminScope,'segments'],enabled:ready&&view==='audience'&&(mode==='filter'||mode==='sample'),retry:false,queryFn:()=>requestJson<{items:Segment[]}>(endpoint+'/segments')})
   const saveSegment=useMutation({mutationFn:()=>requestJson(endpoint+'/segments',post({name:segmentName.trim(),filters})),onSuccess:()=>{setSegmentName('');void segments.refetch()}})
   const campaign = activeTemplate.id === returnMail.id ? {
     maxCredits:Number(reward.credits),deadline:reward.kind==='relative'?{mode:'relative' as const,days:Number(reward.days)}:{mode:'fixed' as const,at:Number.isFinite(resolvedDate(reward,new Date()).getTime())?resolvedDate(reward,new Date()).toISOString():''},workspacePath:reward.path,
@@ -215,10 +229,10 @@ export default function AdminEmailPage() {
       for (const [key, value] of Object.entries(manualTime)) if (value !== undefined) params.set(key, String(value))
       return requestJson<CandidatePage>(`${endpoint}/candidates?${params}`)
     },
-    enabled: ready && mode === 'manual',
+    enabled: ready && view==='audience' && mode === 'manual',
   })
   const history = useQuery({
-    queryKey: listKey, queryFn: () => requestJson<{ items: AdminEmailBatch[] }>(`${endpoint}/batches`), enabled: ready,
+    queryKey: listKey, queryFn: () => requestJson<{ items: AdminEmailBatch[] }>(`${endpoint}/batches`), enabled: ready && view==='history',
   })
   const batch = useQuery({
     queryKey: batchKey(batchId),
@@ -322,17 +336,16 @@ export default function AdminEmailPage() {
     clearPreview();setBatchId(null);setSelected({});setVariables(item.defaults ?? {});setTemplateId(item.id);setView('content')
   }
   return <div className="admin-email">
-    <header className="mail-page-head"><div><AdminPageHeader title="定向邮件"/></div><span className="mail-mode">{deliveryMode==='mock'?'模拟 SES': deliveryMode==='tencent'?'腾讯云 SES':'读取配置'}</span></header>
     {settings.isError && <p role="alert">{errorMessage(settings.error)}</p>}
     {admin && !admin.isSuperAdmin && <p>定向邮件仅限超级管理员。</p>}
     {settings.isPending && admin?.isSuperAdmin && <AdminLoading layout={view === 'history' ? 'list' : 'mail'} label="正在读取邮件配置…"/>}
     {(ready || (admin?.isSuperAdmin && settings.isError)) && <>
       <nav className="mail-tabs" aria-label="邮件管理">
-        <button disabled={!ready} aria-current={!['library','history'].includes(view)?'page':undefined} onClick={()=>setView('content')}><Mail size={16}/>编写邮件</button>
-        <button aria-current={view==='library'?'page':undefined} onClick={()=>setView('library')}><Layers size={16}/>模板库</button>
-        <button disabled={!ready} aria-current={view==='history'?'page':undefined} onClick={()=>setView('history')}><History size={16}/>发送记录</button>
+        <button disabled={!ready} aria-current={!['library','history'].includes(view)&&(view!=='review'||isPreview)?'page':undefined} onClick={()=>navigateTab('content')}><Mail size={16}/>编写邮件</button>
+        <button aria-current={view==='library'?'page':undefined} onClick={()=>navigateTab('library')}><Layers size={16}/>模板库</button>
+        <button disabled={!ready} aria-current={view==='history'||(view==='review'&&!isPreview)?'page':undefined} onClick={()=>navigateTab('history')}><History size={16}/>发送记录</button>
+        <span className="mail-mode">{deliveryMode==='mock'?'模拟发送':deliveryMode==='tencent'?'腾讯云 SES':'配置不可用'}</span>
       </nav>
-      {ready && !['library','history'].includes(view) && <nav className="mail-steps" aria-label="编写步骤">{(['content','audience','review'] as const).map((item,index)=><span key={item}><button aria-label={'步骤 '+(index+1)+' · '+['设置内容','选择收件人','核对发送'][index]} disabled={item==='review'?!batchId:item==='audience'&&view==='content'} aria-current={view===item?'step':undefined} onClick={()=>setView(item)}>{['设置内容','选择收件人','核对发送'][index]}</button>{index<2 && <ChevronRight size={14}/>}</span>)}</nav>}
       {view==='library' && <TemplateLibrary items={[returnMail, invitation, ...savedTemplates, ...governanceLibrary, ...(verificationTemplate ? [verificationTemplate] : [])]}
         choose={chooseTemplate} mock={deliveryMode === 'mock'} loading={library.isLoading} error={library.isError ? errorMessage(library.error) : undefined}
         save={async (item, previousId) => {
@@ -353,11 +366,12 @@ export default function AdminEmailPage() {
           await library.refetch()
           if (id === templateId) { setTemplateId(returnMail.id); setVariables({}); clearPreview() }
         }}/>}
-      {ready && view==='content' && <CampaignSettings templates={templates} selected={activeTemplate} choose={id=>chooseTemplate(templates.find(t=>t.id===id)!)} fields={reward} update={v=>{clearPreview();setReward(v)}} values={variables} change={v=>{clearPreview();setVariables(v)}} next={()=>{
+      {ready && (view==='content'||view==='audience') && <CampaignSettings audience={mode==='manual'?(selectedCount?'已选 '+selectedCount+' 人':'尚未选择收件人'):mode==='sample'?'抽样 '+sampleSize+' 人':mode==='emails'?'自定义邮箱':'按条件筛选'} templates={templates} selected={activeTemplate} choose={id=>chooseTemplate(templates.find(t=>t.id===id)!)} fields={reward} update={v=>{clearPreview();setReward(v)}} values={variables} change={v=>{clearPreview();setVariables(v)}} next={()=>{
         if(campaign && (!/^studio(?:\/novel\/[a-z\d_-]+)?$/i.test(reward.path) || (reward.kind==='fixed' && !(resolvedDate(reward,new Date()).getTime()>Date.now())))){setProblem('请核对创作入口和未来的截止时间。');return}
         setProblem('');setView('audience')
       }}/>}
-      {view==='audience' && <section className="mail-sheet mail-recipients"><header className="mail-heading"><h2>收件人</h2><small>{activeTemplate.name}</small></header>
+      {view==='audience' && <AdminInspector title="选择收件人" wide onClose={()=>{if(!busy)setView('content')}}>
+        <section className="mail-recipients">
         <form onSubmit={generatePreview}>
           <fieldset className="space-y-3" disabled={busy}>
             <label className="block text-sm">选择方式
@@ -378,12 +392,13 @@ export default function AdminEmailPage() {
                 </label>
                 <Button type="button" disabled={!manualTimeValid} onClick={searchCandidates}>搜索</Button>
               </div>
+              <details className="mail-time"><summary>按时间筛选</summary>
               <div onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); searchCandidates() } }}>
                 <AdminUserTimeFields value={manualTimeDraft} onChange={setManualTimeDraft} fieldClass={field} />
               </div>
               {!manualTimeValid ? <p role="alert">{ADMIN_USER_TIME_ERROR}</p> : null}
               {Object.values(manualTimeDraft).some(Boolean) || Object.keys(manualTime).length > 0
-                ? <Button type="button" size="sm" onClick={() => { setManualTimeDraft(EMPTY_ADMIN_USER_TIME_DRAFT); setManualTime({}); setPage(1) }}>清空时间条件</Button> : null}
+                ? <Button type="button" size="sm" onClick={() => { setManualTimeDraft(EMPTY_ADMIN_USER_TIME_DRAFT); setManualTime({}); setPage(1) }}>清空时间条件</Button> : null}</details>
               <p className="text-sm">已选 {selectedCount} / {ADMIN_EMAIL_BATCH_LIMIT}</p>
               {!!selectedCount && <ul className="flex flex-wrap gap-1" aria-label="已选账号">
                 {Object.values(selected).map(candidate => <li key={candidate.id}>
@@ -402,11 +417,11 @@ export default function AdminEmailPage() {
                     <span className="break-all">{candidate.nickname} · {candidate.maskedEmail ?? '无绑定邮箱'}{candidate.exclusion ? ` · ${exclusions[candidate.exclusion]}` : ''}</span>
                   </label>)}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                {(page>1 || candidates.data.hasNextPage) && <div className="flex flex-wrap items-center gap-2">
                   <Button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</Button>
                   <span className="text-sm">第 {page} 页</span>
                   <Button type="button" disabled={!candidates.data.hasNextPage} onClick={() => setPage(page + 1)}>下一页</Button>
-                </div>
+                </div>}
               </>}
             </> : <div className="grid gap-3 sm:grid-cols-2">
               <div className="mail-tags sm:col-span-2"><small>分群标签</small>{[
@@ -415,12 +430,12 @@ export default function AdminEmailPage() {
                 {name:'近期活跃',filters:{activeWithinDays:7}}, ...(segments.data?.items ?? []),
               ].map((tag,index)=><button type="button" key={index} className="mail-chip" onClick={()=>updateFilter(tag.filters)}>{tag.name}</button>)}</div>
               <div className="grid gap-1 text-sm">订阅套餐
-                <PlanFilter value={filters.plan ?? ''} onChange={value => updateFilter({ plan: (value || undefined) as Filters['plan'] })}/>
+                <PlanFilter value={String(filters.plan ?? '')} onChange={value => updateFilter({ plan: (value ? selectionValues(value) : undefined) as Filters['plan'] })}/>
               </div>
               <div className="text-sm">账号角色
-                <AdminChoiceFilter label="账号角色" value={filters.role ?? ''} options={[['user','普通用户'],['author','作者'],['admin','管理员']]} onChange={choice => updateFilter({ role: (choice || undefined) as Filters['role'] })} /></div>
+                <AdminMultiFilter label="账号角色" value={String(filters.role ?? '')} options={[['user','普通用户'],['author','作者'],['admin','管理员']]} onChange={choice => updateFilter({ role: (choice ? selectionValues(choice) : undefined) as Filters['role'] })} /></div>
               <div className="text-sm">测试员资格
-                <AdminChoiceFilter label="测试员资格" value={filters.tester ?? ''} options={[['effective','有效测试员'],['other','其他账号']]} onChange={choice => updateFilter({ tester: (choice || undefined) as Filters['tester'] })} /></div>
+                <AdminMultiFilter label="测试员资格" value={String(filters.tester ?? '')} options={[['effective','有效测试员'],['other','其他账号']]} onChange={choice => updateFilter({ tester: (choice ? selectionValues(choice) : undefined) as Filters['tester'] })} /></div>
               <div className="sm:col-span-2">
                 <AdminUserTimeFields value={audienceTime} onChange={updateAudienceTime} fieldClass={field} />
                 {!audienceTimeValid ? <p role="alert">{ADMIN_USER_TIME_ERROR}</p> : null}
@@ -444,15 +459,17 @@ export default function AdminEmailPage() {
                 </label>
               </>}
             </div>}
-            <div className="mail-actions"><button className="mail-secondary" type="button" onClick={()=>setView('content')}><ArrowLeft size={15}/>返回内容</button><Button type="submit" variant="primary" disabled={mode === 'manual' && !selectedCount}>
+            <div className="mail-actions mail-final"><button className="mail-secondary" type="button" onClick={()=>setView('content')}>返回编辑</button><Button type="submit" variant="primary" disabled={mode === 'manual' && !selectedCount}>
               {preview.isPending ? '正在生成…' : '生成发送预览'}
             </Button></div>
           </fieldset>
         </form>
         {preview.isError && <p className="mt-3 text-sm" role="alert">{errorMessage(preview.error)}</p>}
-      </section>}
+        {problem && <p role="alert">{problem}</p>}
+      </section></AdminInspector>}
       {view==='review' && batchId && <AdminCard className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
+          <button className="mail-secondary" disabled={busy} onClick={()=>isPreview?setView('audience'):navigateTab('history')}><ArrowLeft size={16}/>{isPreview?'调整收件人':'返回记录'}</button>
           <h2 className="font-semibold">{isPreview ? '发送预览' : '投递回执'}</h2>
           {snapshot && !isPreview && <Button type="button" disabled={batch.isFetching} onClick={() => void batch.refetch()}>刷新回执</Button>}
         </div>
@@ -480,7 +497,7 @@ export default function AdminEmailPage() {
         {(confirm.isError || cancel.isError) && <p role="alert">{errorMessage(confirm.error ?? cancel.error)}</p>}
       </AdminCard>}
       {view==='history' && <AdminCard>
-        <h2 className="mb-3 font-semibold">最近批次</h2>
+
         {history.isPending && <p role="status">正在读取批次…</p>}
         {history.isError && <p role="alert">{errorMessage(history.error)}</p>}
         {history.data && !history.data.items.length && <p>暂无已确认批次。</p>}
@@ -491,7 +508,7 @@ export default function AdminEmailPage() {
           </li>)}
         </ul>
       </AdminCard>}
-      {problem && <p role="alert">{problem}</p>}
+      {problem&&view!=='audience' && <p role="alert">{problem}</p>}
     </>}
   </div>
 }

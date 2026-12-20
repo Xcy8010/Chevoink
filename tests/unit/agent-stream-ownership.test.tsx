@@ -181,7 +181,7 @@ it('reconnects every ten seconds to the same event cursor and delivers a replaye
   expect(Source.opened).toHaveLength(1)
   act(() => vi.advanceTimersByTime(1))
   expect(hook.result.current.reconnectAttempt).toBe(1)
-  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=2$/)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=2&sync=1$/)
   // A handshake that never reports either success or failure gets a fresh attempt.
   act(() => vi.advanceTimersByTime(10_000))
   expect(hook.result.current.reconnectAttempt).toBe(2)
@@ -216,7 +216,7 @@ it.each(['web', 'android'])('resumes on attempt four and starts a second outage 
   for (let attempt = 1; attempt <= 4; attempt++) {
     act(() => vi.advanceTimersByTime(10_000))
     expect(hook.result.current.reconnectAttempt).toBe(attempt)
-    expect(Source.opened[attempt].url).toMatch(/\/run-a\/stream\?since=1$/)
+    expect(Source.opened[attempt].url).toMatch(/\/run-a\/stream\?since=1&sync=1$/)
   }
 
   const recovered = Source.opened[4]
@@ -232,7 +232,7 @@ it.each(['web', 'android'])('resumes on attempt four and starts a second outage 
   expect(hook.result.current.reconnectAttempt).toBe(1)
   act(() => vi.advanceTimersByTime(10_000))
   expect(hook.result.current.reconnectAttempt).toBe(1)
-  expect(Source.opened[5].url).toMatch(/\/run-a\/stream\?since=2$/)
+  expect(Source.opened[5].url).toMatch(/\/run-a\/stream\?since=2&sync=1$/)
   act(() => {
     Source.opened[5].send(resultEvent(2))
     Source.opened[5].send(resultEvent(3))
@@ -287,7 +287,7 @@ it('detects a stalled first handshake and can restore the connection on the firs
   const hook = renderHook(() => useAgentStream(undefined, reconcile))
   act(() => { hook.result.current.connect('run-a', 8); vi.advanceTimersByTime(10_000) })
   expect(Source.opened.map(source => source.url)).toHaveLength(2)
-  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=8$/)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=8&sync=1$/)
   expect(reconcile).toHaveBeenCalledExactlyOnceWith('run-a')
   expect(hook.result.current.reconnectingRunId).toBe('run-a')
   act(() => { Source.opened[1].send(resultEvent(9)); vi.advanceTimersByTime(20_000) })
@@ -499,7 +499,8 @@ it('flushes a scheduled visible frame when hidden, then keeps background deltas 
   expect(vi.getTimerCount()).toBe(1)
   act(() => { hidden = false; document.dispatchEvent(new Event('visibilitychange')) })
   expect(received).toHaveBeenCalledTimes(3)
-  expect(vi.getTimerCount()).toBe(0)
+  expect(Source.opened.at(-1)?.url).toContain('since=3&sync=1')
+  expect(source.close).toHaveBeenCalledOnce()
   expect(useAgentStore.getState().messages[0].parts).toEqual([{ type: 'text', text: '第1段。\n\n第2段。\n\n第3段。\n\n' }])
   hook.unmount()
   act(() => document.dispatchEvent(new Event('visibilitychange')))
@@ -672,4 +673,46 @@ it('keeps an earlier tool draft when the final progress delta in a frame carries
   expect(received.mock.calls.map(([event]) => event.seq)).toEqual([1, 3])
   expect(useAgentStore.getState().liveToolDrafts.save).toEqual(draft)
   expect(useAgentStore.getState().messages[0].parts).toMatchObject([{ progressChars: 36 }])
+})
+
+function syncPage(source: Source, events:AgentStreamEvent[], done=true) {
+  source.listeners.get('stream.sync')?.(new MessageEvent('stream.sync',{data:JSON.stringify({runId:'run-a',events,done})}))
+}
+
+it.each([
+  ['device route return', false, 8],
+  ['cloud route return', true, 8],
+  ['cloud cold launch', true, 0],
+  ['device reload while active', false, 0],
+] as const)('presents the full saved suffix on %s and animates only the new tail', (_scenario, cloud, cursor)=>{
+  useAgentStore.setState({lastSeq:cursor,motionAfterSeq:0,trackLocalRequestTiming:!!cursor,
+    textRevealTargets:{prior:'old'},liveToolCallIds:new Set(['old']),liveToolReceiptIds:new Set(['old'])})
+  const hook=renderHook(()=>useAgentStream())
+  act(()=>hook.result.current.connect('run-a',cursor,undefined,cloud?true:undefined))
+  const source=Source.opened[0]
+  expect(source.url).toContain('sync=1')
+  act(()=>syncPage(source,[resultEvent(9)],false))
+  expect(useAgentStore.getState().lastSeq).toBe(cursor)
+  act(()=>syncPage(source,[resultEvent(10,'other-run'),{...resultEvent(11),callId:'second'}]))
+  expect(useAgentStore.getState().lastSeq).toBe(11)
+  expect(useAgentStore.getState().textRevealTargets).toEqual({})
+  expect(useAgentStore.getState().liveToolCallIds.size).toBe(0)
+  expect(useAgentStore.getState().liveToolReceiptIds.size).toBe(0)
+  act(()=>source.send({...resultEvent(12),callId:'new'}))
+  expect([...useAgentStore.getState().liveToolCallIds]).toEqual(['new'])
+})
+
+it('restarts a partial sync from the last applied cursor and ignores the discarded source',()=>{
+  vi.useFakeTimers()
+  useAgentStore.setState({lastSeq:4,motionAfterSeq:0})
+  const hook=renderHook(()=>useAgentStream())
+  act(()=>hook.result.current.connect('run-a',4,undefined,true))
+  const first=Source.opened[0]
+  act(()=>{syncPage(first,[resultEvent(5)],false);first.onerror?.();vi.advanceTimersByTime(10000)})
+  expect(Source.opened[1].url).toContain('since=4')
+  act(()=>syncPage(first,[resultEvent(40)]))
+  expect(useAgentStore.getState().lastSeq).toBe(4)
+  act(()=>syncPage(Source.opened[1],[resultEvent(5),{type:'run.paused',runId:'run-a',seq:6,ts:'',reason:'needs_input'}]))
+  expect(useAgentStore.getState().phase).toBe('paused')
+  expect(Source.opened[1].close).toHaveBeenCalledOnce()
 })

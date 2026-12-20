@@ -1,3 +1,5 @@
+import GovernanceReconciliation from '../GovernanceReconciliation'
+import { useSearchParams } from 'react-router-dom'
 import { useAdminQueryState } from '../admin-query-state'
 import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
@@ -14,9 +16,9 @@ import AdminYunshuOperations from '../components/AdminYunshuOperations'
 import TrendLineChart from '../components/TrendLineChart'
 import AdminYunshuModelUsage from '../components/AdminYunshuModelUsage'
 
-function LocalRecords({ children }: { children: ReactNode }) {
+function LocalRecords({ title, children }: { title:string; children: ReactNode }) {
   const [open,setOpen] = useState(false)
-  return <details className="mt-6" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-3 text-sm text-[var(--text-secondary)]">其他来源明细</summary>{open ? children : null}</details>
+  return <details className="mt-6" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-3 text-sm">{title}</summary>{open ? children : null}</details>
 }
 
 function formatCacheRate(hit: number | null, miss: number | null) {
@@ -36,12 +38,17 @@ function formatDateTime(value: string) {
 export default function AdminTokenManagementPage() {
   const [periodValue, setPeriod] = useAdminQueryState('period', 'today')
   const period = periodValue === 'week' || periodValue === 'month' ? periodValue : 'today'
-  const [tab, setTab] = useAdminQueryState('tab', 'usage')
+  const [params,setParams]=useSearchParams()
+  const [opened,reconcile]=useState(params.get('reconcile')==='1')
+  const raw=params.get('tab')
+  const tab=raw==='health'?'calls':raw??'usage'
+  const setTab=(value:string)=>{const next=new URLSearchParams(params);next.set('tab',value);next.delete('reconcile');setParams(next)}
   const query = useQuery({ queryKey: ['admin', 'token-usage', period], queryFn: () => getAdminTokenManagement(period), enabled: tab === 'usage' })
   const data = query.data
   return (
     <div>
-      <AdminPageHeader title="用量与运行" extra={
+      <AdminSectionTabs tabs={[{id:'usage',label:'用量'},{id:'calls',label:'调用记录'},{id:'cost',label:'费用与对账'}]} value={tab} onChange={setTab} label="用量与费用分区" />
+      <AdminPageHeader title="用量与费用" extra={
         <div role="group" aria-label="统计周期（UTC+8）" className="flex shrink-0 rounded-lg border border-[var(--border-strong)] p-1">
           {([['today', '本日'], ['week', '本周'], ['month', '本月']] as const).map(([value, label]) =>
             <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}
@@ -49,13 +56,16 @@ export default function AdminTokenManagementPage() {
           )}
         </div>
       } />
-      <AdminSectionTabs tabs={[{id:'usage',label:'用量'},{id:'calls',label:'调用记录'},{id:'health',label:'健康'},{id:'cost',label:'成本与余额'}]} value={tab} onChange={setTab} label="用量与运行分区" />
-      <p className="mb-4 text-xs text-[var(--text-secondary)]">统计时间为北京时间。</p>
-      {tab === 'calls' || tab === 'health' || tab === 'cost' ? <>
-        <AdminYunshuOperations key={`${tab}:${period}`} period={period} view={tab === 'calls' ? 'records' : tab} />
-        <LocalRecords key={tab}>{tab === 'calls' ? <AdminCallRecords /> : tab === 'health' ? <AdminLocalHealth /> : <SupplierBalances />}</LocalRecords>
-      </> : null}
-      {tab === 'usage' ? <AdminYunshuModelUsage period={period} /> : null}
+      {tab==='calls'&&<>
+        <AdminCallRecords/>
+        <LocalRecords title="调用时延与成功率"><AdminLocalHealth/><AdminYunshuOperations period={period} view="health"/></LocalRecords>
+        <LocalRecords title="网关调用记录"><AdminYunshuOperations period={period} view="records"/></LocalRecords>
+      </>}
+      {tab==='cost'&&<>
+        <details className="wb-trends" open={params.get('reconcile')==='1'} onToggle={event=>reconcile(event.currentTarget.open)}><summary>费用差异核对</summary>{opened&&<GovernanceReconciliation/>}</details>
+        <AdminYunshuOperations period={period} view="cost"/>
+        <LocalRecords title="供应商余额"><SupplierBalances/></LocalRecords>
+      </>}
       {tab === 'usage' ? <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
         {data ? (
           <div className="space-y-4">
@@ -117,6 +127,7 @@ export default function AdminTokenManagementPage() {
           </div>
         ) : null}
       </AdminPanelState> : null}
+      {tab==='usage' && <AdminYunshuModelUsage period={period}/>}
     </div>
   )
 }

@@ -1,8 +1,8 @@
 import { useAdminQueryState } from '../admin-query-state'
 import { useAdminNumberQuery } from './admin-page-query'
+import AdminInspector from '../components/AdminInspector'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
 import TextInput from '../components/AdminTextInput'
@@ -74,11 +74,12 @@ export default function AdminMessagesPage() {
 
   return (
     <div>
-      <AdminPageHeader title="消息审核" description="仅限经授权的违规调查，访问将留痕。" />
+      <AdminPageHeader title="消息核查" description="仅限经授权的违规调查，访问将留痕。" />
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
+      <div className="wb-inbox">
+        <p className="mb-5 text-sm text-[var(--text-secondary)]">打开会话会留下查阅记录。</p>
         {/* 会话列表 */}
-        <AdminCard className={cn(selectedId && 'hidden lg:block')}>
+        <AdminCard>
           <form
             className="mb-3 flex gap-2"
             onSubmit={(event) => {
@@ -98,14 +99,14 @@ export default function AdminMessagesPage() {
           >
             {data ? (
               <>
-                <ul className="divide-y divide-[var(--border-default)] md:max-h-[56vh] md:overflow-y-auto md:pr-1">
+                <ul className="divide-y divide-[var(--border-default)]">
                   {data.items.map((conversation) => (
                     <li key={conversation.id}>
                       <button
                         type="button"
                         onClick={() => setSelectedId(conversation.id)}
                         className={cn(
-                          'block w-full rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-[var(--surface-muted)]',
+                          'wb-message w-full px-2 py-4 text-left transition-colors hover:bg-[var(--surface-muted)]',
                           selectedId === conversation.id && 'bg-[var(--surface-muted)]',
                         )}
                       >
@@ -113,9 +114,6 @@ export default function AdminMessagesPage() {
                           <p className="truncate text-sm font-medium">{conversationTitle(conversation)}</p>
                           <StatusPill>{CONVERSATION_TYPE_LABELS[conversation.type] ?? conversation.type}</StatusPill>
                         </div>
-                        <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">
-                          {conversation.lastMessagePreview ?? '暂无消息'}
-                        </p>
                         <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">
                           {conversation.messageCount} 条消息 · {formatDateTime(conversation.lastMessageAt)}
                         </p>
@@ -136,36 +134,12 @@ export default function AdminMessagesPage() {
         </AdminCard>
 
         {/* 聊天记录 */}
-        <AdminCard className={cn(!selectedId && 'hidden lg:block')}>
-          {selectedId === null ? (
-            <div className="py-16 text-center text-sm text-[var(--text-secondary)]">选择左侧会话查看完整聊天记录</div>
-          ) : (
-            <>
-              <div className="mb-3 flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-3">
-                <div className="flex min-w-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(null)}
-                    className="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] lg:hidden"
-                  >
-                    <ArrowLeft size={13} />
-                    返回
-                  </button>
-                  <p className="truncate text-sm font-semibold">
-                    {selected ? conversationTitle(selected) : '聊天记录'}
-                  </p>
-                  {selected ? (
-                    <span className="shrink-0 text-xs text-[var(--text-secondary)]">
-                      {selected.members.length} 人 · {selected.messageCount} 条消息
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-
+        {selectedId&&<AdminInspector title={selected?conversationTitle(selected):'消息核查'} wide onClose={()=>setSelectedId(null)}>
+          <p className="mb-4 text-sm text-[var(--text-secondary)]">{selected?.messageCount??0} 条消息</p>
               <AdminPanelState
                 state={messagesQuery.isLoading ? 'loading' : messagesQuery.isError ? 'error' : messages.length === 0 ? 'empty' : 'ready'}
               >
-                <ul className="divide-y divide-[var(--border-default)] md:max-h-[62vh] md:overflow-y-auto md:pr-1">
+                <ul className="divide-y divide-[var(--border-default)] pr-1">
                   {messages.map((message) => (
                     <li key={message.id} className="flex items-start gap-2.5 py-2.5">
                       <Avatar nickname={message.sender.nickname} avatarUrl={message.sender.avatarUrl} />
@@ -191,9 +165,7 @@ export default function AdminMessagesPage() {
                   ))}
                 </ul>
               </AdminPanelState>
-            </>
-          )}
-        </AdminCard>
+        </AdminInspector>}
       </div>
     </div>
   )

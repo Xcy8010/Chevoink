@@ -1,3 +1,5 @@
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
+import { matchesSelection } from '../../../../shared/contracts/admin-filter'
 import { AdminActions } from '../components/CreditActions'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
@@ -78,7 +80,11 @@ export default function AdminNovelDetailPage() {
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '章节删除失败'),
   })
 
+  const [chapterSearch,findChapter]=useState('')
+  const [publication,setPublication]=useState('')
   const detail = query.data
+  const chapters=detail?.chapters.filter(chapter=>matchesSelection(publication,chapter.status)&&
+    (chapter.title.toLowerCase().includes(chapterSearch.trim().toLowerCase())||String(chapter.orderIndex)===chapterSearch.trim()))??[]
   const novel = detail?.novel
   const takenDown = novel ? isNovelTakenDown(novel) : false
   const confirmTitle = novel ? (novel.displayTitle ?? novel.title) : ''
@@ -195,16 +201,18 @@ export default function AdminNovelDetailPage() {
 
             <AdminCard>
               <h2 className="mb-3 text-sm font-semibold">章节列表（{detail.chapters.length}）</h2>
-              {detail.chapters.length === 0 ? (
-                <p className="py-6 text-center text-sm text-[var(--text-secondary)]">暂无章节</p>
+              {!!detail.chapters.length && <div className="wb-chapter-tools">
+                <input type="search" placeholder="章名或序号" aria-label="查找章节" value={chapterSearch} onChange={e=>findChapter(e.target.value)}/>
+                <AdminMultiFilter label="章节状态" options={[['published','已发布'],['draft','草稿']]} value={publication} onChange={setPublication} />
+              </div>}
+              {chapters.length === 0 ? (
+                <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{detail.chapters.length?'未找到匹配的章节':'暂无章节'}</p>
               ) : (
                 <ul className="divide-y divide-[var(--border-default)] md:max-h-[52vh] md:overflow-y-auto md:pr-1">
-                  {detail.chapters.map((chapter) => (
+                  {chapters.map((chapter) => (
                     <li key={chapter.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                       <div className="min-w-0">
-                        <p className="truncate">
-                          {chapter.orderIndex}. {chapter.title}
-                        </p>
+                        <Link className="hover:underline" to={`/admin/novels/${novel.id}/preview?chapter=${encodeURIComponent(chapter.id)}`}>{chapter.orderIndex}. {chapter.title}</Link>
                         <p className="text-xs text-[var(--text-secondary)]">
                           {chapter.wordCount.toLocaleString('zh-CN')} 字 · {chapter.status === 'published' ? '已发布' : '草稿'} · 更新于{' '}
                           {formatDateTime(chapter.updatedAt)}

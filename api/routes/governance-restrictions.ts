@@ -1,3 +1,4 @@
+import { querySelection } from '../../shared/contracts/admin-filter.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { changeRestrictionSchema, issueRestrictionsSchema, restrictionScopes, safetyReviewSchema } from '../../shared/contracts/governance-restrictions.js'
@@ -29,13 +30,13 @@ router.post('/safety-events/policy', async (req, res) => {
     res.json(buildSuccess(requestId, policy))
   } catch (error) { sendRouteError(res, requestId, error) }
 })
-const filters = z.object({ userId: z.string().max(64).optional(), scope: z.enum(restrictionScopes).optional(),
-  status: z.enum(['pending','confirmed','dismissed']).optional(), cursor: z.string().max(64).optional() })
+const filters = z.object({ userId: z.string().max(64).optional(), scope: querySelection(restrictionScopes).optional(),
+  status: querySelection(['pending','confirmed','dismissed']).optional(), cursor: z.string().max(64).optional() })
 router.get('/restrictions', async (req, res) => {
   const requestId = createRequestId()
   try {
     const { userId, scope, cursor } = parseBody(filters, req.query, '筛选条件无效。')
-    const items = await prisma.accountRestriction.findMany({ where: { userId, scope }, take: 51,
+    const items = await prisma.accountRestriction.findMany({ where: { userId, scope: Array.isArray(scope) ? { in: scope } : scope }, take: 51,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
     const legacyOnly = Boolean(userId && !await governanceAvailableFor(userId))
     res.json(buildSuccess(requestId, { items: items.slice(0, 50), legacyOnly, nextCursor: items.length > 50 ? items[49].id : null }))
@@ -65,7 +66,7 @@ router.get('/safety-events', async (req, res) => {
   const requestId = createRequestId()
   try {
     const { userId, status, cursor } = parseBody(filters, req.query, '筛选条件无效。')
-    const items = await prisma.agentSafetyEvent.findMany({ where: { userId, status }, take: 51,
+    const items = await prisma.agentSafetyEvent.findMany({ where: { userId, status: Array.isArray(status) ? { in: status } : status }, take: 51,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
     const policy = await prisma.agentSafetyPolicy.findUniqueOrThrow({ where: { id: 'active' } })
     res.json(buildSuccess(requestId, { items: items.slice(0,50), policy, canConfigure:res.locals.governanceSuper===true, nextCursor: items.length > 50 ? items[49].id : null }))

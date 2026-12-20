@@ -74,6 +74,7 @@ it('keeps multiple checks, combines filters, resets paging and clears the select
   render(<QueryClientProvider client={client}><ToastContext.Provider value={toast}>
     <MemoryRouter initialEntries={['/admin/users?page=3&search=river']}><AdminUsersPage /></MemoryRouter>
   </ToastContext.Provider></QueryClientProvider>)
+  fireEvent.click(screen.getByRole('button',{name:'筛选'}))
   const plans = screen.getByRole('button', { name: '套餐筛选' })
   fireEvent.click(plans)
   const free = screen.getByText('Free')

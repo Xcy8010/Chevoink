@@ -1,9 +1,9 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
-import { AdminCommunityTabs, AdminRowActions } from './AdminPageControls'
+import { AdminRowActions } from './AdminPageControls'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -13,7 +13,7 @@ import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import type { AdminCommentRow } from '../../../../shared/contracts/index.js'
 import { deleteAdminComment, listAdminComments } from '../api'
-import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState, StatusPill } from '../AdminLayout'
+import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState } from '../AdminLayout'
 import { formatDateTime } from '../admin-shared'
 
 const TARGET_TYPE_LABELS: Record<string, string> = {
@@ -66,36 +66,27 @@ export default function AdminCommentsPage() {
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '删除失败'),
   })
 
+  function filterBy(text:string) {
+    setKeyword(text.trim())
+    setSearch(text.trim())
+    setPage(1)
+  }
+
   const data = query.data
 
   return (
     <div>
       <AdminPageHeader title="社区管理" />
 
-      <AdminCommunityTabs />
 
-      <AdminCard className="mb-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <form
-            className="flex w-full max-w-sm gap-2"
-            onSubmit={(event) => {
-              event.preventDefault()
-              setSearch(keyword.trim())
-              setPage(1)
-            }}
-          >
-            <TextInput value={keyword} placeholder="内容 / 作者昵称" onChange={(event) => setKeyword(event.target.value)} />
-            <Button type="submit" variant="primary">
-              搜索
-            </Button>
-          </form>
-
-          <AdminChoiceFilter label="类型" value={category} options={[['novel','作品评论（含章节/段落评论）'],['post','帖子评论']]} onChange={choice => {
-              setCategory(choice)
-              setPage(1)
-            }} />
-        </div>
-      </AdminCard>
+      <div className="wb-community-tools">
+        <form onSubmit={event=>{event.preventDefault();filterBy(keyword)}}>
+          <TextInput type="search" aria-label="搜索评论" value={keyword} placeholder="内容 / 作者昵称" onChange={event=>setKeyword(event.target.value)} />
+          <Button type="submit" variant="primary">搜索</Button>
+          {search && <Button variant="ghost" type="button" onClick={()=>filterBy('')}>清除</Button>}
+        </form>
+        <AdminMultiFilter label="类型" value={category} options={[['novel','作品评论（含章节/段落评论）'],['post','帖子评论']]} onChange={choice=>{setCategory(choice);setPage(1)}}/>
+      </div>
 
       <AdminCard>
         <AdminPanelState
@@ -103,43 +94,20 @@ export default function AdminCommentsPage() {
         >
           {data ? (
             <>
-              <ul className="divide-y divide-[var(--border-default)]">
-                {data.items.map((comment) => (
-                  <li key={comment.id} className="flex items-start justify-between gap-3 py-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="break-words text-sm leading-relaxed">{comment.content}</p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-secondary)]">
-                        <StatusPill>{commentTypeLabel(comment)}</StatusPill>
-                        <span>{comment.author.nickname}</span>
-                        <span>·</span>
-                        <span>{formatDateTime(comment.createdAt)}</span>
-                        <span>·</span>
-                        <span>
-                          {comment.likeCount} 赞 · {comment.replyCount} 回复
-                        </span>
-                      </div>
-                      {comment.targetTitle ? (
-                        <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">目标：{comment.targetTitle}</p>
-                      ) : null}
+              <div className="wb-community">
+                <div aria-hidden="true"><span>评论</span><span>作者</span><span>互动</span><span>发布时间</span><span/></div>
+                {data.items.map((item) => (
+                  <article key={item.id}>
+                    <div><strong>{item.content}</strong>
+                      <small>{commentTypeLabel(item)} {item.targetHref?<SiteAnchor href={item.targetHref} target={newTabTarget()} rel="noreferrer">{item.targetTitle || '查看原文'} ↗</SiteAnchor>:item.targetTitle}</small>
                     </div>
-                    <div className="flex shrink-0 gap-1.5">
-                      {comment.targetHref ? (
-                        <SiteAnchor
-                          href={comment.targetHref}
-                          target={newTabTarget()}
-                          rel="noreferrer"
-                          className="inline-flex h-9 items-center rounded-[var(--radius-pill)] border border-[var(--border-strong)] px-3 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
-                        >
-                          查看
-                        </SiteAnchor>
-                      ) : null}
-                      <AdminRowActions><Button size="sm" variant="ghost" onClick={() => setPendingDelete(comment)}>
-                        删除
-                      </Button></AdminRowActions>
-                    </div>
-                  </li>
+                    <button type="button" title="按昵称搜索" onClick={()=>filterBy(item.author.nickname)}>{item.author.nickname}</button>
+                    <span>{item.likeCount} 赞 · {item.replyCount} 回复</span>
+                    <time>{formatDateTime(item.createdAt)}</time>
+                    <div><AdminRowActions><Button size="sm" variant="ghost" onClick={()=>setPendingDelete(item)}>删除</Button></AdminRowActions></div>
+                  </article>
                 ))}
-              </ul>
+              </div>
               <AdminPager
                 pagination={data.pagination}
                 page={page}

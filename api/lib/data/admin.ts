@@ -357,6 +357,7 @@ export async function bindAdminPhoneData(
 
 
 export async function getAdminUserBySessionData(userId: string): Promise<{
+  avatarUrl: string | null
   id: string
   nickname: string
   email: string | null
@@ -366,7 +367,7 @@ export async function getAdminUserBySessionData(userId: string): Promise<{
 } | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, nickname: true, email: true, phone: true, role: true, bannedAt: true, isSuperAdmin: true },
+    select: { id: true, nickname: true, email: true, phone: true, avatarUrl: true, role: true, bannedAt: true, isSuperAdmin: true },
   })
 
   if (!user || user.role !== 'admin' || user.bannedAt !== null) {
@@ -379,6 +380,7 @@ export async function getAdminUserBySessionData(userId: string): Promise<{
     email: user.email,
     phone: user.phone,
     role: user.role,
+    avatarUrl: user.avatarUrl,
     isSuperAdmin: user.isSuperAdmin,
   }
 }
@@ -1325,14 +1327,14 @@ export async function getAdminDashboardData(): Promise<AdminDashboardPayload> {
 
 export async function listAdminNovelsData(input: {
   search?: string
-  status?: string
+  status?: string | string[]
   page: number
   pageSize: number
 }): Promise<{ items: AdminNovelRow[]; pagination: Pagination }> {
   const where: Prisma.NovelWhereInput = {}
 
   if (input.status) {
-    where.status = input.status as Prisma.NovelWhereInput['status']
+    where.status = (Array.isArray(input.status) ? { in: input.status } : input.status) as Prisma.NovelWhereInput['status']
   }
   if (input.search?.trim()) {
     const keyword = input.search.trim()
@@ -1535,14 +1537,16 @@ export async function listAdminPostsData(input: {
 
 export async function listAdminCommentsData(input: {
   /** 评论分类：novel=作品评论（含章节评论/段落评论），post=帖子评论 */
-  category?: string
+  category?: string | string[]
   search?: string
   page: number
   pageSize: number
 }): Promise<{ items: AdminCommentRow[]; pagination: Pagination }> {
   const where: Prisma.CommentWhereInput = {}
 
-  if (input.category === 'novel') {
+  if (Array.isArray(input.category)) {
+    where.targetType = { in: input.category.flatMap(key => key === 'novel' ? ['novel', 'chapter'] as const : ['post'] as const) }
+  } else if (input.category === 'novel') {
     where.targetType = { in: ['novel', 'chapter'] }
   } else if (input.category === 'post') {
     where.targetType = 'post'
@@ -1728,7 +1732,10 @@ export async function listAdminAuditLogsData(input: {
 }): Promise<{ items: AdminAuditLogRow[]; pagination: Pagination }> {
   const conditions: Prisma.Sql[] = []
   if(input.action?.trim()) conditions.push(Prisma.sql`l.action=${input.action.trim()}`)
-  if(input.targetType?.trim()) conditions.push(Prisma.sql`l.target_type=${input.targetType.trim()}`)
+  if (input.targetType?.trim()) {
+    const targets = input.targetType.trim().split(',')
+    conditions.push(targets.length > 1 ? Prisma.sql`l.target_type IN (${Prisma.join(targets)})` : Prisma.sql`l.target_type=${targets[0]}`)
+  }
   if(input.operator?.trim()) { const pattern=`%${input.operator.trim()}%`;conditions.push(Prisma.sql`(l.admin_id ILIKE ${pattern} OR u.nickname ILIKE ${pattern})`) }
   if(input.objectId?.trim()) conditions.push(Prisma.sql`l.target_id ILIKE ${`%${input.objectId.trim()}%`}`)
   if(input.from) conditions.push(Prisma.sql`l.created_at>=${input.from.toISOString()}::timestamp`)

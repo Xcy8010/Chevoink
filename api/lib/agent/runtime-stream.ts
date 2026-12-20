@@ -1,3 +1,5 @@
+import { historyFrame } from './stream-sync.js'
+import type { AgentStreamEvent } from '../../../shared/contracts/index.js'
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
 import { publicAgentProgressEvent } from '../../../shared/agent-progress.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
@@ -20,7 +22,7 @@ function publishForReaders(userId: string, runId: string) {
 }
 
 /** DB-backed live/replay; no process-local bus or synthetic failure fallback. */
-export async function streamDurableRun(userId: string, runId: string, sinceSeq: number, res: Response, sessionId?: string): Promise<void> {
+export async function streamDurableRun(userId: string, runId: string, sinceSeq: number, res: Response, sessionId?: string, syncing = false): Promise<void> {
   // Ordinary callers supply the session after authenticating the run. Confirm
   // its cursor without waiting behind the projection lock just to open SSE.
   if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) return runtimeError('RUNTIME_INPUT_INVALID', '事件游标无效。')
@@ -64,6 +66,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
   try {
     let page = verifiedPage ?? await readPage()
     while (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+      const restored: AgentStreamEvent[] = []
       if (page.length === 0 && cursor > 0) {
         const previous = (await loadDurableEvents(userId, runId, cursor - 1, 1))[0]
         if (previous?.seq === cursor && (previous.type === 'run.paused' && !await isDurablePauseResumed(userId, runId, previous.seq) || previous.type === 'run.finished'
@@ -81,9 +84,23 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
         if (timing && (timing.activeSince || timing.status === 'finished' || timing.status === 'waiting')) clockObserved = true
         const visible = publicAgentProgressEvent(publicReviewExecution(boundary || activation ? { ...event, durableTiming: timing ?? null } : event))
         if (boundary || activation) sentTiming = true
-        if (!await write(`id: ${visible.seq}\nevent: ${visible.type}\ndata: ${JSON.stringify(visible, omitAgentCreditAmounts)}\n\n`)) return
+        if (syncing) restored.push(visible)
+        else if (!await write(`id: ${visible.seq}\nevent: ${visible.type}\ndata: ${JSON.stringify(visible, omitAgentCreditAmounts)}\n\n`)) return
         cursor = event.seq
-        if (event.type === 'run.paused' || event.type === 'run.finished' || (event.type === 'error' && !event.recoverable)) return
+        if (event.type === 'run.paused' || event.type === 'run.finished' || (event.type === 'error' && !event.recoverable)) {
+          if (syncing) await write(historyFrame(runId, restored, true))
+          return
+        }
+      }
+      if (syncing) {
+        const done = page.length < 200
+        if (!await write(historyFrame(runId, restored, done))) return
+        if (!done) {
+          // Drain already projected pages first. No re-projection or idle poll per page.
+          page = await loadDurableEvents(userId, runId, cursor)
+          continue
+        }
+        syncing = false
       }
       if (Date.now() - lastPing >= 20000) { if (!await write(': ping\n\n')) return; lastPing = Date.now() }
       if (!page.length) await delay(1000, undefined, { signal: controller.signal })

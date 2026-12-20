@@ -326,3 +326,15 @@ it('does not replay retained same-run tool history on Continue while animating n
   expect(fresh?.getAttribute('data-agent-tool-phase')).toBe('success')
   expect(useAgentStore.getState().liveToolCallIds).toEqual(new Set(['new-read']))
 })
+
+it('keeps the restored text visible when a fresh delta starts streaming in the same message', () => {
+  vi.useFakeTimers()
+  const prefix = '已经恢复的正文。'.repeat(150)
+  const hook = renderHook(({text, live})=>useStreamingTextState(text, live, 'same', true),
+    {initialProps:{text:prefix,live:false}})
+  expect(hook.result.current.text).toBe(prefix)
+  hook.rerender({text:prefix+'现在继续写入。',live:true})
+  expect(hook.result.current.text).toBe(prefix)
+  act(()=>vi.advanceTimersByTime(500))
+  expect(hook.result.current.text).toBe(prefix+'现在继续写入。')
+})

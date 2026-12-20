@@ -1,3 +1,6 @@
+import { querySelection } from '../../shared/contracts/admin-filter.js'
+import { queueQuery, saveShortcuts } from '../../shared/contracts/admin-workbench.js'
+import { preferences, updatePreferences, workbench, failureDetail, reviewFailure } from '../lib/admin-workbench.js'
 import { planOrder } from '../../shared/membership.js'
 import { readGovernanceReconciliation } from '../lib/governance-reconciliation.js'
 import { requireAppReleaseCapability } from '../lib/app-releases.js'
@@ -397,6 +400,27 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
   }
 })
 
+router.get('/me/shortcuts', async (req,res)=>{
+  const id=createRequestId()
+  try {res.json(buildSuccess(id,await preferences(await requireAdmin(req))))} catch(error){sendRouteError(res,id,error)}
+})
+router.put('/me/shortcuts', async (req,res)=>{
+  const id=createRequestId()
+  try {res.json(buildSuccess(id,await updatePreferences(await requireAdmin(req),parseBody(saveShortcuts,req.body,'快捷访问设置无效。'))))} catch(error){sendRouteError(res,id,error)}
+})
+router.get('/workbench', async (req,res)=>{
+  const id=createRequestId()
+  try {await requireAdmin(req); res.json(buildSuccess(id,await workbench(parseBody(queueQuery,req.query,'待办筛选无效。'))))} catch(error){sendRouteError(res,id,error)}
+})
+router.get('/creation-failures/:id', async (req,res)=>{
+  const id=createRequestId()
+  try {await requireAdmin(req);res.json(buildSuccess(id,await failureDetail(req.params.id)))} catch(error){sendRouteError(res,id,error)}
+})
+router.post('/creation-failures/:id/review', async (req,res)=>{
+  const id=createRequestId()
+  try {const admin=await requireAdmin(req);res.json(buildSuccess(id,await reviewFailure(req.params.id,admin.id)))} catch(error){sendRouteError(res,id,error)}
+})
+
 router.post('/logout', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
@@ -790,7 +814,7 @@ router.get('/novels', async (req: Request, res: Response): Promise<void> => {
     await requireAdmin(req)
     const payload = await listAdminNovelsData({
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      status: parseBody(querySelection(['draft','published','completed','archived']).optional(), req.query.status || undefined, '作品状态无效。'),
       page: parsePositiveInt(req.query.page, 1),
       pageSize: parsePositiveInt(req.query.pageSize, 20),
     })
@@ -1004,7 +1028,7 @@ router.get('/comments', async (req: Request, res: Response): Promise<void> => {
   try {
     await requireAdmin(req)
     const payload = await listAdminCommentsData({
-      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      category: parseBody(querySelection(['novel','post']).optional(), req.query.category || undefined, '评论类型无效。'),
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
       page: parsePositiveInt(req.query.page, 1),
       pageSize: parsePositiveInt(req.query.pageSize, 20),
@@ -1112,7 +1136,7 @@ router.get('/yunshu-operations', async (req: Request, res: Response): Promise<vo
   res.once('close', close)
   try {
     await requireAdmin(req)
-    const query = parseBody(z.object({ period: z.enum(['today', 'week', 'month']).default('today'), page: z.coerce.number().int().min(1).max(1_000_000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), kind: z.enum(['all', 'consume', 'error', 'refund']).default('all'), view: z.enum(['records', 'health', 'cost']).default('records') }).strict(), req.query, '云枢记录查询条件无效。')
+    const query = parseBody(z.object({ period: z.enum(['today', 'week', 'month']).default('today'), page: z.coerce.number().int().min(1).max(1_000_000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), kind: z.union([z.literal('all'),querySelection(['consume','error','refund'])]).default('all'), view: z.enum(['records', 'health', 'cost']).default('records') }).strict(), req.query, '云枢记录查询条件无效。')
     const result = await getAdminYunshuOperations(query, controller.signal)
     if (!controller.signal.aborted) res.status(200).json(buildSuccess(requestId, result))
   } catch (error) {
@@ -1152,7 +1176,7 @@ router.get('/credits', async (req: Request, res: Response): Promise<void> => {
   try {
     await requireAdmin(req)
     const { search, page, pageSize, plan, ...time } = parseBody(adminUserTimeFilterQuery.safeExtend({
-      search: z.string().trim().max(160).optional(), plan: z.enum(planOrder).optional(),
+      search: z.string().trim().max(160).optional(), plan: querySelection(planOrder).optional(),
       page: z.coerce.number().int().min(1).max(1000000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20),
     }), req.query, '分页或搜索条件不正确。')
     res.status(200).json(buildSuccess(requestId, await getAdminCreditsManagement(search, {
@@ -1786,7 +1810,7 @@ router.get('/logs', async (req: Request, res: Response): Promise<void> => {
 
   try {
     await requireAdmin(req)
-    const query = parseBody(z.object({action:z.string().trim().max(64).optional(),targetType:z.string().trim().max(64).optional(),operator:z.string().trim().max(100).optional(),objectId:z.string().trim().max(128).optional(),
+    const query = parseBody(z.object({action:z.string().trim().max(64).optional(),targetType:z.string().trim().refine(v=>v.split(',').length<=64 && v.split(',').every(key=>key.length<=64)).optional(),operator:z.string().trim().max(100).optional(),objectId:z.string().trim().max(128).optional(),
       from:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const date=new Date(`${value}T00:00:00Z`);return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value},'日期无效。').optional(),to:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const date=new Date(`${value}T00:00:00Z`);return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value},'日期无效。').optional(),page:z.coerce.number().int().min(1).max(1000000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(20)}).refine(value=>!value.from||!value.to||value.from<=value.to,'开始日期不能晚于结束日期。'),req.query,'审计筛选条件不正确。')
     const from=query.from?new Date(`${query.from}T00:00:00+08:00`):undefined
     const to=query.to?new Date(`${query.to}T23:59:59.999+08:00`):undefined

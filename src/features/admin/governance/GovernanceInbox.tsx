@@ -1,6 +1,6 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { requestJson } from '@/app/api-client'
 import { caseStatuses, formatReportReasons, reportReasons, usageCategories, type CaseRow, type CaseDetails, type CaseStatus } from '../../../../shared/contracts/governance-cases'
@@ -37,7 +37,7 @@ function CaseDetail({ id, onClose }: { id: string; onClose: () => void }) {
       refetchOnWindowFocus: false,
     })
   const [next, setNext] = useState<CaseStatus>('investigating'),
-    [reason, setReason] = useState(''),
+    [reason, setReason] = useState(()=>client.getQueryData<string>(['governance','draft',id])??''),
     [related, setRelated] = useState(''),
     [events, setEvents] = useState<string[]>([]),
     [expires, setExpires] = useState(''),
@@ -56,6 +56,8 @@ function CaseDetail({ id, onClose }: { id: string; onClose: () => void }) {
       }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['governance'] })
+      void client.invalidateQueries({queryKey:['admin','workbench']})
+      client.removeQueries({queryKey:['governance','draft',id]})
       setReason('')
     },
   })
@@ -101,6 +103,7 @@ function CaseDetail({ id, onClose }: { id: string; onClose: () => void }) {
                 item={c}
                 onSaved={() => {
                   void client.invalidateQueries({ queryKey: ['governance'] })
+      void client.invalidateQueries({queryKey:['admin','workbench']})
                 }}
               />
             )}
@@ -121,6 +124,7 @@ function CaseDetail({ id, onClose }: { id: string; onClose: () => void }) {
                   '/admin/governance/restrictions?' +
                   new URLSearchParams({ userId: c.subjectId, sourceId: c.id }).toString()
                 }
+                onClick={()=>client.setQueryData(['governance','draft',id],reason)}
                 state={{ reason: [caseReason(c), c.statement].filter(Boolean).join(' · ') }}
               >
                 查看或处理账号限制
@@ -244,12 +248,15 @@ function CaseDetail({ id, onClose }: { id: string; onClose: () => void }) {
     </section>
   )
 }
-export function GovernanceInbox({ kind }: { kind?: 'report' | 'appeal' | 'usage' }) {
+export function GovernanceInbox({ kind: routeKind }: { kind?: 'report' | 'appeal' | 'usage' }) {
   const [params, setParams] = useSearchParams()
   const client = useQueryClient()
+  const location=useLocation(),navigate=useNavigate()
   const selected = params.get('case') ?? ''
   const filters = new URLSearchParams()
-  if (kind) filters.set('kind', kind)
+  const selectedKinds = params.get('kind') === 'all' ? '' : params.get('kind') ?? routeKind ?? ''
+  const kind = selectedKinds.includes(',') ? undefined : selectedKinds
+  if (selectedKinds) filters.set('kind', selectedKinds)
   for (const key of ['status', 'target', 'category', 'userId', 'after', 'cursor', 'overdue']) {
     const value = params.get(key)
     if (!value) continue
@@ -263,11 +270,12 @@ export function GovernanceInbox({ kind }: { kind?: 'report' | 'appeal' | 'usage'
   })
   const change = (key: string, value: string) => {
     const next = new URLSearchParams(params)
+    if(key==='case'&&!value&&location.state?.openedCase){navigate(-1);return}
     if (key !== 'case') next.delete('case')
     if (key !== 'cursor' && key !== 'case') next.delete('cursor')
     if (value) next.set(key, value)
     else next.delete(key)
-    setParams(next, { replace: key !== 'case' })
+    setParams(next, { replace: key !== 'case'||!value, state:key==='case'&&value?{openedCase:true}:null })
   }
   useEffect(() => {
     if (selected && window.matchMedia?.('(max-width: 1023px)').matches) {
@@ -278,38 +286,40 @@ export function GovernanceInbox({ kind }: { kind?: 'report' | 'appeal' | 'usage'
     : kind === 'appeal' ? ['restriction','legacy','warning'] : kind === 'usage' ? ['observe','review','urgent'] : Object.keys(labels)
   const statuses: (keyof typeof caseStatuses)[] = kind === 'appeal' ? ['pending','investigating','maintained','adjusted','lifted','corrected']
     : kind ? ['pending','investigating','upheld','dismissed','linked'] : Object.keys(caseStatuses) as (keyof typeof caseStatuses)[]
-  const hasFilters = ['status','target','category','userId','after','overdue'].some(key => params.has(key))
+  const hasFilters = !!selectedKinds || ['status','target','category','userId','after','overdue'].some(key => params.has(key))
   return <section aria-label="案件队列" className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <nav aria-label="案件类型" className="flex flex-wrap gap-1">
-        {([['', '全部案件',''],['reports','举报投诉','report'],['appeals','申诉','appeal'],['usage','异常使用','usage']] as const).map(([path,label,key]) =>
-          <Link key={label} aria-current={(kind ?? '') === key ? 'page' : undefined} to={'/admin/governance' + (path ? '/' + path : '')}
-            className={'rounded-full px-3 py-2 text-sm ' + ((kind ?? '') === key ? 'bg-[var(--surface-muted)] font-semibold' : 'text-[var(--text-secondary)]')}>{label}</Link>)}
-      </nav>
-      {kind === 'usage' && <ManualUsageCase onCreated={() => void client.invalidateQueries({ queryKey: ['governance'] })}/>}
-    </div>
     <div className="flex flex-wrap items-end gap-3">
-      <div className="min-w-36 text-xs text-[var(--text-secondary)]">案件状态<AdminChoiceFilter label="案件状态" value={params.get('status') ?? ''} options={statuses.map(s => [s, caseStatuses[s]])} onChange={choice => change('status', choice)}  /></div>
+      <AdminMultiFilter label="案件类型" value={selectedKinds} options={[['report','举报投诉'],['appeal','申诉'],['usage','异常使用']]} onChange={choice => {
+        // Keep the route mounted so the second checkbox stays available.
+        const next=new URLSearchParams()
+        if (choice || routeKind) next.set('kind', choice || 'all')
+        for (const key of ['userId','overdue','after']) if (params.has(key)) next.set(key,params.get(key)!)
+        const common = params.get('status')?.split(',').filter(item => item === 'pending' || item === 'investigating')
+        if (common?.length) next.set('status', common.join(','))
+        setParams(next, {replace:true})
+      }} />
+      <AdminMultiFilter label="案件状态" value={params.get('status') ?? ''} options={statuses.map(s => [s, caseStatuses[s]])} onChange={choice => change('status', choice)} />
+      {kind === 'usage' && <ManualUsageCase onCreated={() => void client.invalidateQueries({ queryKey: ['governance'] })}/>}
       <label className="flex min-h-10 items-center gap-2"><input type="checkbox" checked={params.get('overdue') === 'true'} onChange={e => change('overdue', e.target.checked ? 'true' : '')}/>仅看逾期</label>
       <details className="min-w-48"><summary className="cursor-pointer py-2">更多筛选</summary>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <div>对象<AdminChoiceFilter label="对象" value={params.get('target') ?? ''} options={targets.map(v => [v, labels[v]])} onChange={choice => change('target',choice)}  /></div>
-          {kind !== 'appeal' && <div>案件理由<AdminChoiceFilter label="案件理由" value={params.get('category') ?? ''} options={Object.entries(kind === 'usage' ? usageCategories : kind === 'report' ? reportReasons : {...reportReasons,...usageCategories})} onChange={choice => change('category',choice)}  /></div>}
+          <div>对象<AdminMultiFilter label="对象" value={params.get('target') ?? ''} options={targets.map(v => [v, labels[v]])} onChange={choice => change('target',choice)}  /></div>
+          {kind !== 'appeal' && <div>案件理由<AdminMultiFilter label="案件理由" value={params.get('category') ?? ''} options={Object.entries(kind === 'usage' ? usageCategories : kind === 'report' ? reportReasons : {...reportReasons,...usageCategories})} onChange={choice => change('category',choice)}  /></div>}
           <label>被调查账号<input className={control} value={params.get('userId') ?? ''} onChange={e => change('userId', e.target.value)}/></label>
           <label>提交日期起<input type="date" className={control} value={params.get('after') ?? ''} onChange={e => change('after',e.target.value)}/></label>
         </div></details>
-      {hasFilters && <button type="button" className="py-2 text-sm underline" onClick={() => setParams({})}>清除筛选</button>}
+      {hasFilters && <button type="button" className="py-2 text-sm underline" onClick={() => setParams(routeKind ? {kind:'all'} : {})}>清除筛选</button>}
     </div>
     <div className={selected ? 'grid items-start gap-4 lg:grid-cols-[minmax(15rem,0.8fr)_minmax(0,1.2fr)]' : ''}>
-      <section aria-label="案件列表" className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-default)]">
+      <section aria-label="案件列表" className={selected?"hidden lg:block":"min-w-0"}>
         {q.isPending ? <AdminLoading label="正在读取案件…"/> : q.isError ? <p role="alert" className="p-5">{errorText(q.error)} <button className="underline" onClick={() => void q.refetch()}>重试</button></p> : !q.data.items.length ? <p className="p-6 text-[var(--text-secondary)]">暂无符合条件的案件。</p> :
           q.data.items.map(c => <button key={c.id} aria-pressed={selected === c.id} onClick={() => change('case',c.id)} className={'flex w-full items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-3.5 text-left last:border-0 hover:bg-[var(--surface-muted)] ' + (selected === c.id ? 'bg-[var(--surface-muted)]' : '')}>
             <span className="min-w-0"><strong className="block break-words">{caseReason(c)}</strong>
-              <span className="mt-1 block truncate text-xs text-[var(--text-secondary)]">{kindLabels[c.kind]} · {labels[c.targetKind]} · {c.id}</span></span>
-            <span className="shrink-0 text-right"><span className="block">{caseStatuses[c.status]}</span><time className="text-xs text-[var(--text-secondary)]">{new Date(c.createdAt).toLocaleDateString('zh-CN')}</time></span>
+              <span className="mt-1 block truncate text-xs text-[var(--text-secondary)]">{kindLabels[c.kind]} · {labels[c.targetKind]}</span></span>
+            <span className="shrink-0 text-right"><span className="block">{caseStatuses[c.status]}</span><time className="text-xs text-[var(--text-secondary)]">{c.status==='pending'?'受理截止 ':''}{new Date(c.status==='pending'?c.acknowledgeBy:c.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time></span>
           </button>)}
       </section>
-      {selected && <CaseDetail key={selected} id={selected} onClose={() => change('case','')}/>}
+      {selected && <CaseDetail key={selected} id={selected} onClose={() => location.state?.fromWorkbench?navigate(-1):change('case','')}/>}
     </div>
     <div className="flex gap-2">{params.has('cursor') && <button className={action} onClick={() => change('cursor','')}>返回首页</button>}
       {q.data?.next && <button className={action} onClick={() => change('cursor',q.data.next!)}>下一页</button>}</div>

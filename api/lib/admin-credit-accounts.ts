@@ -16,13 +16,14 @@ export function adminCreditEffectiveTerm(now: Date) {
   return { timestamp, activeTerm, pendingTerm, activePlan }
 }
 
-export function adminCreditAccountFilters(search: string | undefined, plan: PlanId | undefined, time: AdminUserTimeFilters, now: Date) {
+export function adminCreditAccountFilters(search: string | undefined, plan: PlanId | PlanId[] | undefined, time: AdminUserTimeFilters, now: Date) {
   const keyword = search?.trim()
   const pattern = `%${keyword ?? ''}%`
   const { registeredStart, registeredEnd, activeSince } = adminUserTimeBounds(time, now)
   return [
     ...(keyword ? [Prisma.sql`(id ILIKE ${pattern} OR nickname ILIKE ${pattern} OR email ILIKE ${pattern} OR phone ILIKE ${pattern})`] : []),
-    ...(plan ? [Prisma.sql`membership_plan = ${plan}::"MembershipPlan"`] : []),
+    ...(Array.isArray(plan) ? [Prisma.sql`membership_plan IN (${Prisma.join(plan.map(id => Prisma.sql`${id}::"MembershipPlan"`))})`]
+      : plan ? [Prisma.sql`membership_plan = ${plan}::"MembershipPlan"`] : []),
     ...(registeredStart ? [Prisma.sql`created_at >= ${registeredStart.toISOString()}::timestamp`] : []),
     ...(registeredEnd ? [Prisma.sql`created_at < ${registeredEnd.toISOString()}::timestamp`] : []),
     ...(activeSince ? [Prisma.sql`last_active_at >= ${activeSince.toISOString()}::timestamp`] : []),
@@ -34,7 +35,7 @@ type Totals = { users: bigint; dailyAllowance: bigint; dailyUsed: bigint; bonusB
 
 /** Bounded, read-only projection of the same daily-window policy used on admission.
  * Viewing an account never resets it or creates every user's account. */
-export async function getPagedAdminCreditAccounts(search: string | undefined, page: number, pageSize: number, plan?: PlanId, time: AdminUserTimeFilters = {}): Promise<AdminCreditsManagementPayload> {
+export async function getPagedAdminCreditAccounts(search: string | undefined, page: number, pageSize: number, plan?: PlanId | PlanId[], time: AdminUserTimeFilters = {}): Promise<AdminCreditsManagementPayload> {
   return creditTransaction(async tx => {
     const setting = await lockCreditPolicy(tx)
     const now = new Date()

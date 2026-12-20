@@ -1,4 +1,7 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import AdminInspector from '../components/AdminInspector'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useQuery } from '@tanstack/react-query'
 import TextInput from '../components/AdminTextInput'
 import { listAdminAuditLogs } from '../api'
@@ -26,15 +29,31 @@ export default function AdminLogsPage() {
   const query = useQuery({ queryKey: ['admin', 'logs', targetType, action, operator, object, from, to, page, pageSize], queryFn: () => listAdminAuditLogs({ targetType: targetType || undefined, action: action || undefined, operator: operator || undefined, objectId: object || undefined, from: from || undefined, to: to || undefined, page, pageSize }) })
   const data = query.data
   const rows = data?.items ?? []
+  const [inspect,setInspect]=useState('')
+  const current=rows.find(row=>row.id===inspect)
   return <div>
     <AdminPageHeader title="操作审计" />
     <AdminCard className="mb-4"><div className="flex flex-wrap items-end gap-3">
-      <div className="text-sm">对象类型<AdminChoiceFilter label="对象类型" value={targetType} options={Object.entries(TARGET_TYPE_LABELS)} onChange={choice => { setTargetType(choice); setPage(1) }}  /></div>
-      <label className="text-sm">操作代码<TextInput aria-label="动作代码" value={action} onChange={event => { setAction(event.target.value); setPage(1) }} placeholder="完整动作代码" /></label>
+      <div className="text-sm"><AdminMultiFilter label="对象类型" value={targetType} options={Object.entries(TARGET_TYPE_LABELS)} onChange={choice => { setTargetType(choice); setPage(1) }}  /></div>
+      <label className="text-sm"><TextInput aria-label="动作代码" value={action} onChange={event => { setAction(event.target.value); setPage(1) }} placeholder="完整动作代码" /></label>
       <details className="w-full"><summary className="min-h-11 cursor-pointer py-3 text-sm">更多筛选</summary><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><label className="text-sm">操作者<TextInput value={operator} onChange={event => { setOperator(event.target.value); setPage(1) }} placeholder="管理员昵称 / ID" /></label><label className="text-sm">对象 ID<TextInput value={object} onChange={event => { setObject(event.target.value); setPage(1) }} placeholder="对象 ID" /></label><label className="text-sm">开始日期<TextInput type="date" value={from} onChange={event => { setFrom(event.target.value); setPage(1) }} /></label><label className="text-sm">结束日期<TextInput type="date" value={to} onChange={event => { setTo(event.target.value); setPage(1) }} /></label></div><p className="mt-3 text-xs text-[var(--text-secondary)]">日期按北京时间筛选。</p></details>
     </div></AdminCard>
     <AdminCard><AdminPanelState state={query.isPending ? 'loading' : query.isError ? 'error' : rows.length === 0 ? 'empty' : 'ready'}>
-      <div className="space-y-3">{rows.map(log => <article key={log.id} className="rounded-xl border border-[var(--border-default)] p-4"><div className="flex flex-wrap items-start justify-between gap-2"><h2 className="text-sm font-semibold">{describeAdminAction(log.action)}</h2><time className="text-sm text-[var(--text-secondary)]" dateTime={log.createdAt}>{formatDateTime(log.createdAt)}</time></div><dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3"><div><dt className="text-xs text-[var(--text-secondary)]">操作者</dt><dd className="break-all">{log.adminNickname ?? log.adminId}</dd></div><div><dt className="text-xs text-[var(--text-secondary)]">对象</dt><dd className="break-all">{TARGET_TYPE_LABELS[log.targetType ?? ''] ?? log.targetType ?? '—'} · {log.targetId ?? '—'}</dd></div><div><dt className="text-xs text-[var(--text-secondary)]">动作代码</dt><dd className="break-all">{log.action}</dd></div></dl><details className="mt-3"><summary className="min-h-11 cursor-pointer py-3 text-sm">查看审计详情</summary><div className="space-y-3 text-sm"><p>来源 IP：{log.ip ?? '—'}</p><Detail value={log.detail} /></div></details></article>)}</div>
+      <div>{rows.map(log=><button key={log.id} type="button" className="wb-audit-row" onClick={()=>setInspect(log.id)}>
+        <strong>{describeAdminAction(log.action)}</strong><span>{log.adminNickname ?? log.adminId}</span>
+        <span>{TARGET_TYPE_LABELS[log.targetType??'']??log.targetType??'—'}</span>
+        <time dateTime={log.createdAt}>{formatDateTime(log.createdAt)}</time>
+        <ChevronRight size={16}/><span className="sr-only">查看审计详情</span>
+      </button>)}</div>
+      {current&&<AdminInspector title="审计详情" onClose={()=>setInspect('')}>
+        <dl><dt>操作</dt><dd>{describeAdminAction(current.action)}</dd>
+          <dt>操作者</dt><dd>{current.adminNickname??current.adminId}</dd>
+          <dt>时间</dt><dd>{formatDateTime(current.createdAt)}</dd>
+          <dt>对象编号</dt><dd>{current.targetId??'—'}</dd>
+          <dt>动作代码</dt><dd>{current.action}</dd><dt>来源 IP</dt><dd>{current.ip??'—'}</dd>
+        </dl>
+        <Detail value={current.detail}/>
+      </AdminInspector>}
     </AdminPanelState>{data ? <AdminPager pagination={data.pagination} page={page} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1) }} /> : null}</AdminCard>
   </div>
 }

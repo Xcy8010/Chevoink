@@ -4230,3 +4230,24 @@ model YunshuRequestLink {
   @@index([requestId])
   @@map("yunshu_request_links")
 }
+
+model AdminShortcuts {
+  adminId String @id @db.VarChar(64)
+  pages String[]
+  version Int @default(1)
+}
+
+model CreationFailure {
+  id String @id @default(cuid()) @db.VarChar(64)
+  source String
+  operationId String
+  userId String
+  stage String
+  reason String
+  model String?
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  reviewerId String?
+  @@unique([source, operationId])
+  @@index([reviewedAt, createdAt, id])
+}

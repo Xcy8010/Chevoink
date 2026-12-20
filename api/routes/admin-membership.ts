@@ -1,3 +1,4 @@
+import { querySelection } from '../../shared/contracts/admin-filter.js'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { packOrder, planOrder } from '../../shared/membership.js'
@@ -16,10 +17,10 @@ const router = Router()
 const listQuery = z.strictObject({
   q: z.string().trim().max(120).optional(), page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
-  productId: z.enum([...planOrder.filter(plan => plan !== 'free'), ...packOrder]).optional(),
+  productId: querySelection([...planOrder.filter(plan => plan !== 'free'), ...packOrder]).optional(),
 })
-const ordersQuery = listQuery.extend({ status: z.enum(adminMembershipOrderStatuses).optional() })
-const refundsQuery = listQuery.extend({ status: z.enum(refundStatuses).optional() })
+const ordersQuery = listQuery.extend({ status: querySelection(adminMembershipOrderStatuses).optional() })
+const refundsQuery = listQuery.extend({ status: querySelection(refundStatuses).optional() })
 const orderId = z.string().regex(/^Q[A-Z0-9]{19}$/)
 const refundId = z.uuid()
 const danger = z.strictObject({

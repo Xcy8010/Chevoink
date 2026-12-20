@@ -54,10 +54,13 @@ describe('voice main-thread contract', () => {
   });
   afterEach(() => { disposeVoiceEngine(); vi.unstubAllGlobals(); vi.useRealTimers(); });
   it('checks metadata without queueing behind an in-flight transcription', async () => {
+    const request = vi.fn((_key, _options, task) => task());
+    vi.stubGlobal('navigator', { locks: { request } });
     const transcription = transcribeAudio(new Float32Array([0.25]), 16000);
     await Promise.resolve();
     const worker = WorkerMock.instances[0];
     expect(await getVoiceModelStatus()).toBe(false);
+    expect(request.mock.calls.map(call => call[1].mode)).toEqual(['shared', 'shared']);
     expect(WorkerMock.instances).toHaveLength(1);
     expect(worker.terminate).not.toHaveBeenCalled();
     worker.reply('你好');
@@ -82,7 +85,7 @@ describe('voice main-thread contract', () => {
     vi.mocked(caches.open).mockResolvedValue({ match: async (url: string) => files.get(url)?.clone() } as Cache);
     expect(await getVoiceModelStatus()).toBe(true);
     files.delete(voiceAssetUrl(VOICE_MANIFEST.files.at(-1)!.name));
-    expect(await getVoiceModelStatus()).toBe(false);
+    await expect(getVoiceModelStatus()).rejects.toMatchObject({ name: 'VoicePackIncomplete' });
     expect(WorkerMock.instances).toHaveLength(0);
   });
   it('does not detach caller buffer', async () => {

@@ -1,3 +1,4 @@
+import AdminFilters from '../components/AdminFilters'
 import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { planOrder, plans } from '../../../../shared/membership'
 import { MembershipTag } from '../components/PlanFilter'
@@ -21,7 +22,7 @@ import {
   listAdminUsers,
   resetAdminUserPassword,
 } from '../api'
-import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState, StatusPill } from '../AdminLayout'
+import { AdminCard, AdminConfirmDialog, AdminPager, AdminPanelState, StatusPill } from '../AdminLayout'
 import { formatDateTime, useAdminSession } from '../admin-shared'
 
 export default function AdminUsersPage() {
@@ -32,7 +33,6 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const time = useAdminUserTimeQuery()
-  const [showTime, setShowTime] = useState(() => Object.values(time.draft).some(Boolean))
   useEffect(() => setKeyword(search), [search])
   const [role, setRole] = useAdminQueryState('role', '')
   const [plan,setPlan]=useAdminQueryState('plan','')
@@ -93,44 +93,22 @@ export default function AdminUsersPage() {
 
   return (
     <div>
-      <AdminPageHeader title="用户管理" />
+      <h1 className="sr-only">用户管理</h1>
 
       {pendingBan && <UserRestrictionPanel key={pendingBan.id} user={pendingBan} onClose={() => setPendingBan(null)} onSaved={invalidate} />}
       <AdminCard>
-        <div className="admin-filters admin-user-filters">
-          <form
-            className="grid w-full gap-2"
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (!time.apply()) return
-              setSearch(keyword.trim())
-              setPage(1)
-            }}
-          >
-            <div className="admin-user-search">
-              <TextInput aria-label="搜索用户" value={keyword} placeholder="昵称 / 手机号 / 邮箱"
-                onChange={(event) => setKeyword(event.target.value)} />
-              <Button type="submit" variant="primary" disabled={!time.draftValid}>搜索</Button>
-              <Button type="button" aria-expanded={showTime} aria-controls="user-times" onClick={() => setShowTime(!showTime)}>
-                时间筛选{Object.values(time.draft).some(Boolean) ? ' · 已设置' : ''}
-              </Button>
-            </div>
-            <div className="admin-time-fields" id="user-times" hidden={!showTime}>
-              <AdminUserTimeFields value={time.draft} onChange={time.setDraft} />
-            </div>
-            {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
-            {Object.values(time.draft).some(Boolean) || Object.keys(time.applied.data ?? {}).length > 0
-              ? <Button type="button" size="sm" className="justify-self-start" onClick={() => { time.clear(); setPage(1) }}>清空时间条件</Button> : null}
-          </form>
-
-          <div className="admin-user-selects">
+        <form className="wb-query" onSubmit={event=>{event.preventDefault();if(time.apply()){setSearch(keyword.trim());setPage(1)}}}>
+          <TextInput aria-label="搜索用户" type="search" value={keyword} placeholder="昵称、手机号或邮箱" onChange={event=>setKeyword(event.target.value)}/>
+          <Button type="submit" disabled={!time.draftValid}>搜索</Button>
+          <AdminFilters active={!!(plan||role||status||Object.values(time.draft).some(Boolean))} initial={!time.applied.success}>
             <AdminMultiFilter label="套餐" value={plan} options={planOrder.map(id => [id, plans[id].name])}
               onChange={value => { setPlan(value); setPage(1) }} />
             <AdminMultiFilter label="角色" value={role} options={[['user', '用户'], ['admin', '管理员']]}
               onChange={value => { setRole(value); setPage(1) }} />
             <AdminMultiFilter label="状态" value={status} options={[['false', '正常'], ['true', '已封禁'], ['online', '在线']]}
               onChange={value => { setStatus(value); setPage(1) }} />
-          </div>
+            <AdminUserTimeFields value={time.draft} onChange={time.setDraft}/>
+            {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
           {(search || keyword || role || status || plan || Object.values(time.draft).some(Boolean) || !time.applied.success) &&
             <Button type="button" variant="ghost" onClick={() => {
               setSearch('')
@@ -141,96 +119,39 @@ export default function AdminUsersPage() {
               time.clear()
               setPage(1)
             }}>重置筛选</Button>}
-        </div>
+          </AdminFilters>
+        </form>
 
         <AdminPanelState
           state={query.isLoading ? 'loading' : query.isError ? 'error' : data && data.items.length === 0 ? 'empty' : 'ready'}
         >
           {data ? (
             <>
-              {/* 手机端：卡片式列表，避免宽表格横向裁切 */}
-              <ul className="space-y-2 xl:hidden" aria-label="用户列表">
-                {data.items.map((user) => (
-                  <li key={user.id} className="rounded-lg border border-[var(--border-default)] p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <Link to={`/admin/users/${user.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="min-w-0 truncate text-sm font-medium hover:underline">
+              <div className="wb-directory">
+                <div className="wb-directory-head" aria-hidden="true">
+                  <span>用户</span><span>角色</span><span>状态</span><span>作品 / 帖子</span><span>最近活跃</span><span/>
+                </div>
+                <ul aria-label="用户列表">
+                  {data.items.map(user=><li key={user.id}>
+                    <div className="wb-name">
+                      <Link to={`/admin/users/${user.id}`} state={{adminReturnTo:location.pathname+location.search}}>
                         {user.nickname}<MembershipTag membership={user.membership}/>
                       </Link>
-                      {user.bannedAt ? (
-                        <StatusPill tone="danger">已封禁</StatusPill>
-                      ) : user.isOnline ? (
-                        <StatusPill tone="success">在线</StatusPill>
-                      ) : (
-                        <StatusPill>正常</StatusPill>
-                      )}
+                      <small>{user.email??'未绑定邮箱'}</small>
                     </div>
-                    <p className="mt-1 break-all text-xs text-[var(--text-secondary)]">{user.email ?? '未绑定邮箱'}</p>
-                    <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">
-                      最近活跃 {formatDateTime(user.lastActiveAt)}
-                    </p>
-                    <p className="mt-0.5 text-xs text-[var(--text-tertiary)]">
-                      作品 / 帖子 {user.novelCount} / {user.postCount} · 注册 {formatDateTime(user.createdAt)}
-                    </p>
-                    <div className="mt-1 flex flex-wrap items-center gap-2">
-                      <span className="text-sm text-[var(--text-secondary)]">{user.isSuperAdmin?'超级管理员':user.role === 'admin' ? '管理员' : '用户'}</span>{user.tester?.effective||user.isSuperAdmin?<StatusPill tone="success">测试员</StatusPill>:user.tester?.enabled?<StatusPill>测试已过期</StatusPill>:null}
-                      <div className="ml-auto"><AdminActions subject={user.nickname}>{renderUserActions(user)}</AdminActions></div>
+                    <div className="wb-meta"><span className="text-sm text-[var(--text-secondary)]">{user.isSuperAdmin?'超级管理员':user.role === 'admin' ? '管理员' : '用户'}</span>{user.tester?.effective||user.isSuperAdmin?<StatusPill tone="success">测试员</StatusPill>:user.tester?.enabled?<StatusPill>测试已过期</StatusPill>:null}</div>
+                    <div className="wb-state">{user.bannedAt?<StatusPill tone="danger">已封禁</StatusPill>:user.isOnline?<StatusPill tone="success">在线</StatusPill>:<StatusPill>正常</StatusPill>}</div>
+                    <div className="wb-totals">
+                      <Link to={'/admin/novels?search='+encodeURIComponent(user.nickname)}>{user.novelCount} 部作品</Link>
+                      <Link to={'/admin/posts?search='+encodeURIComponent(user.nickname)}>{user.postCount} 条帖子</Link>
                     </div>
-                  </li>
-                ))}
-              </ul>
-
-              <div className="hidden overflow-x-auto xl:block">
-                <table className="admin-users-table w-full min-w-[960px] text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-[var(--text-secondary)]">
-                      <th className="pb-2 font-normal">用户</th>
-
-                      <th className="pb-2 font-normal">角色</th>
-                      <th className="pb-2 font-normal">状态</th>
-                      <th className="pb-2 font-normal">作品 / 帖子</th>
-                      <th className="pb-2 font-normal">注册时间</th>
-                      <th className="pb-2 font-normal">最近活跃</th>
-                      <th className="pb-2 font-normal">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.items.map((user) => (
-                      <tr key={user.id} className="border-t border-[var(--border-default)]">
-                        <td className="py-2.5">
-                          <Link to={`/admin/users/${user.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="font-medium hover:underline">
-                            {user.nickname}<MembershipTag membership={user.membership}/>
-                          </Link>
-                          <div className="mt-0.5 max-w-64 truncate text-xs text-[var(--text-secondary)]" title={user.email ?? undefined}>
-                            {user.email ?? '未绑定邮箱'}
-                          </div>
-                        </td>
-
-                        <td className="py-2.5">
-                          <span className="text-sm text-[var(--text-secondary)]">{user.isSuperAdmin?'超级管理员':user.role === 'admin' ? '管理员' : '用户'}</span>{user.tester?.effective||user.isSuperAdmin?<StatusPill tone="success">测试员</StatusPill>:user.tester?.enabled?<StatusPill>测试已过期</StatusPill>:null}
-                        </td>
-                        <td className="py-2.5">
-                          {user.bannedAt ? (
-                            <StatusPill tone="danger">已封禁</StatusPill>
-                          ) : user.isOnline ? (
-                            <StatusPill tone="success">在线</StatusPill>
-                          ) : (
-                            <StatusPill>正常</StatusPill>
-                          )}
-                        </td>
-                        <td className="py-2.5 text-[var(--text-secondary)]">
-                          {user.novelCount} / {user.postCount}
-                        </td>
-                        <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(user.createdAt)}</td>
-                        <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(user.lastActiveAt)}</td>
-                        <td className="py-2.5">
-                          <AdminActions subject={user.nickname}>
-                            {renderUserActions(user)}
-                          </AdminActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    <div className="wb-when">{formatDateTime(user.lastActiveAt)}<small>注册于 {formatDateTime(user.createdAt)}</small></div>
+                    <div className="wb-more"><AdminActions subject={user.nickname}>
+                      <Link to={'/admin/credits?search='+encodeURIComponent(user.id)}>查看额度</Link>
+                      {renderUserActions(user)}
+                    </AdminActions></div>
+                  </li>)}
+                </ul>
               </div>
               <AdminPager
                 pagination={data.pagination}

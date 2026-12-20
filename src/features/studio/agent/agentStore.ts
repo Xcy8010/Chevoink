@@ -1933,7 +1933,7 @@ export function isRunActive(phase: AgentRunPhase): boolean {
 export function restoreActiveRunHistory(messages: AgentUIMessage[], runId: string, sessionId: string, todoSnapshot?: AgentTodoSnapshot | null, runGoalId?: string | null, activeRunLastSeq?: number, activeRunHistoryThroughSeq?: number) {
   const store = useAgentStore.getState()
   store.restoreMessages(messages, sessionId, todoSnapshot)
-  store.resumeRun(runId, sessionId, runGoalId, activeRunLastSeq === undefined ? undefined : { historyThrough: activeRunHistoryThroughSeq ?? activeRunLastSeq, journalThrough: activeRunHistoryThroughSeq })
+  store.resumeRun(runId, sessionId, runGoalId, activeRunLastSeq === undefined ? undefined : { historyThrough: Math.max(activeRunHistoryThroughSeq ?? 0, activeRunLastSeq), journalThrough: activeRunHistoryThroughSeq })
 }
 
 /** A failed older HTTP read cannot discard a newer run or a same-session journal. */

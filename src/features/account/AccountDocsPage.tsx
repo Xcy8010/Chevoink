@@ -4,7 +4,7 @@ import { usePublicSiteContent } from '@/features/site-content/public-api'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPublicCreditPolicy } from './credits-api'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, Search } from 'lucide-react'
 import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
 import { useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 
@@ -21,6 +21,23 @@ import type { PublicAppReleaseActivation, PublicAppReleaseChangelog } from '../.
 
 type PageSection = DocEntry['sections'][number] & { release?: PublicAppReleaseActivation; earlyUpdates?: true }
 type PageDoc = Omit<DocEntry, 'sections'> & { sections: PageSection[] }
+
+function PageContents({ docKey, sidebar, children }: { docKey: string; sidebar?: boolean; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false)
+  const collapsible = docKey === 'changelog'
+  return (
+    <nav aria-label="本页目录" className={sidebar ? 'sticky top-20 py-1 text-xs' : 'help-sections'}>
+      {collapsible ? (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(open => !open)}
+          className="flex min-h-11 w-full items-center justify-between gap-2 font-semibold">
+          本页目录
+          <ChevronDown aria-hidden="true" className={cn('h-4 w-4 motion-safe:transition-transform', expanded && 'rotate-180')} />
+        </button>
+      ) : <p className="font-medium">本页目录</p>}
+      {(!collapsible || expanded) && children}
+    </nav>
+  )
+}
 
 function changelogSection(release: PublicAppReleaseActivation): PageSection {
   const test = release.action === 'assign_test'
@@ -160,8 +177,8 @@ export default function AccountDocsPage() {
           </div>
         </aside>
         <article className="min-w-0 flex-1 px-5 py-9 sm:px-8 lg:px-12 lg:py-11">
-          <div className="mx-auto flex max-w-[1020px] gap-10">
-            <div className="min-w-0 flex-1">
+          <div className="mx-auto grid max-w-[1020px] grid-cols-1 xl:grid-cols-[minmax(0,1fr)_176px] xl:gap-x-10">
+            <div className="min-w-0">
               <ChoiceMenu label="选择文档" value={activeDoc.key} onChange={selectDoc}
                 options={docs.map(doc => ({ value: doc.key, label: doc.group + ' · ' + doc.title }))}
                 className="w-full [&>button]:w-full md:hidden" />
@@ -172,6 +189,26 @@ export default function AccountDocsPage() {
               {activeDoc.sections.length === 0 && <p role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
                 {policy.isLoading ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}
               </p>}
+            </div>
+            <div className={cn('xl:col-start-2 xl:row-start-1 xl:row-span-2',
+              activeDoc.key === 'changelog' ? 'mt-5 border-y border-[var(--border-subtle)] xl:mt-0 xl:border-0' : 'hidden xl:block')}>
+              <PageContents key={activeDoc.key} docKey={activeDoc.key} sidebar>
+                <ul className="mt-3 space-y-2.5 border-l border-[#e4e4e1] dark:border-[var(--border-subtle)]">
+                  {activeDoc.sections.map((section) => (
+                    <li key={section.id}>
+                      <button
+                        type="button"
+                        onClick={() => jumpTo(section.id)}
+                        className="-ml-px block border-l border-transparent pl-3 text-left text-xs leading-5 text-[var(--text-tertiary)] transition-colors hover:border-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      >
+                        {section.heading}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </PageContents>
+            </div>
+            <div className="min-w-0">
               {activeDoc.sections.map((section) => (
                 <section key={section.id} className="mt-10">
                   {section.earlyUpdates && <p className="mb-2 text-xs font-medium text-[var(--text-tertiary)]">早期更新</p>}
@@ -193,24 +230,6 @@ export default function AccountDocsPage() {
                 </section>
               ))}
             </div>
-            <nav className="hidden w-[176px] shrink-0 xl:block">
-              <div className="sticky top-20 py-1">
-                <p className="text-xs font-medium">本页目录</p>
-                <ul className="mt-3 space-y-2.5 border-l border-[#e4e4e1] dark:border-[var(--border-subtle)]">
-                  {activeDoc.sections.map((section) => (
-                    <li key={section.id}>
-                      <button
-                        type="button"
-                        onClick={() => jumpTo(section.id)}
-                        className="-ml-px block border-l border-transparent pl-3 text-left text-xs leading-5 text-[var(--text-tertiary)] transition-colors hover:border-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-                      >
-                        {section.heading}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </nav>
           </div>
         </article>
       </div>
@@ -268,10 +287,10 @@ function WebDocs({ docs, active, sectionId, selectDoc, loadingPolicy, changelogN
         <article key={active.key} className="help-article">
           <header><p className="help-group">{active.group}</p><h1>{active.title}</h1><p className="help-summary">{active.summary}</p></header>
           {changelogNotice}
-          {active.sections.length ? <nav aria-label="本页目录" className="help-sections">
-            <p>本页目录</p>{active.sections.map(section => <Link key={section.id} to={docHref(active.key, section.id)}
+          {active.sections.length ? <PageContents docKey={active.key}>
+            {active.sections.map(section => <Link key={section.id} to={docHref(active.key, section.id)}
               aria-current={sectionId === section.id ? 'location' : undefined}>{section.heading}</Link>)}
-          </nav> : <p role="status">{loadingPolicy ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}</p>}
+          </PageContents> : <p role="status">{loadingPolicy ? '正在读取当前套餐政策…' : '暂时无法读取当前套餐政策。'}</p>}
           {active.sections.map(section => <section key={section.id}>
             {section.earlyUpdates && <p className="mb-2 text-xs font-medium text-[var(--text-tertiary)]">早期更新</p>}
             <h2 id={`doc-${section.id}`} tabIndex={-1}>{section.heading}</h2>

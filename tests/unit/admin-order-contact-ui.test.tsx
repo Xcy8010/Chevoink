@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -45,7 +46,7 @@ it('shows and copies the complete phone and order number only after opening the 
     return true
   } })
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={query}><AdminOrdersPage /></QueryClientProvider>)
+  render(<QueryClientProvider client={query}><MemoryRouter><AdminOrdersPage /></MemoryRouter></QueryClientProvider>)
   const row = await screen.findByRole('button', { name: /合成订单用户/ })
   expect(screen.queryByText(phone)).toBeNull()
   fireEvent.click(row)

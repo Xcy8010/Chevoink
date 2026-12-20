@@ -32,11 +32,11 @@ export type AdminYunshuCall = {
 }
 export type AdminYunshuAuxState = 'not_requested' | 'unconfigured' | 'ready' | 'stale' | 'error'
 export type AdminYunshuOperations = Omit<AdminYunshuModelUsage, 'models'> & {
-  records: { items: AdminYunshuCall[]; page: number; pageSize: number; total: number; totalPages: number; hasMore: boolean; totalObserved: number; kind: AdminYunshuRecordKind }
+  records: { items: AdminYunshuCall[]; page: number; pageSize: number; total: number; totalPages: number; hasMore: boolean; totalObserved: number; kind: AdminYunshuRecordKind | Exclude<AdminYunshuRecordKind, 'all'>[] }
   health: { streamIssues?: Partial<Record<StreamIssue,number>>; observation: 'no_samples' | 'attention' | 'observed'; consumeCount: number; errorCount: number; refundCount: number; streamSuccessCount: number; streamErrorCount: number; unknownOutcomeCount: number; durationSamples: number; p50Ms: number | null; p95Ms: number | null; lastSampleAt: string | null }
   modelHealth?: Array<Pick<AdminYunshuCall, 'modelName' | 'group'> & AdminYunshuOperations['health']>
   cost: { deductionQuota: string | null; refundQuota: string | null; netQuota: string | null; unknownDeductionCount: number; unknownRefundCount: number;
     display: { state: AdminYunshuAuxState; observedAt: string | null; message: string; quotaPerUnit: number | null; type: 'USD' | 'CNY' | 'CUSTOM' | 'TOKENS' | null; rate: number | null; symbol: string | null; deduction: string | null; refund: string | null; net: string | null } }
   balance: { scope: 'management_account'; state: AdminYunshuAuxState; observedAt: string | null; message: string; remainingQuota: string | null; usedQuota: string | null; displayRemaining: string | null; displayUsed: string | null }
 }
-export type AdminYunshuOperationsQuery = { period: AdminYunshuUsagePeriod; page: number; pageSize: number; kind: AdminYunshuRecordKind; view: 'records' | 'health' | 'cost' }
+export type AdminYunshuOperationsQuery = { period: AdminYunshuUsagePeriod; page: number; pageSize: number; kind: AdminYunshuRecordKind | Exclude<AdminYunshuRecordKind, 'all'>[]; view: 'records' | 'health' | 'cost' }

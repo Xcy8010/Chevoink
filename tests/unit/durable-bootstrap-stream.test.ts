@@ -86,3 +86,17 @@ describe('same-run bootstrap stream resume', () => {
     expect(response.writableEnded).toBe(true)
   })
 })
+
+it('delivers a multi-page cloud catch-up before the live tail without republishing each historical page', async()=>{
+  const history:AgentStreamEvent[]=Array.from({length:201},(_,i)=>({type:'text.delta',runId:'run',seq:i+1,messageId:'m',delta:'字',ts:''}))
+  history.push({...paused,seq:202})
+  vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
+  vi.mocked(loadDurableEvents).mockImplementation(async(_user,_run,cursor)=>history.slice(cursor,cursor+200))
+  const response = new StreamResponse()
+  await streamDurableRun('owner','run',0,response as unknown as Response,'session',true)
+  const frames=response.chunks.map(chunk=>JSON.parse(chunk.split('data: ')[1]))
+  expect(frames.map(f=>f.done)).toEqual([false,true])
+  expect(frames.flatMap(f=>f.events).map(e=>e.seq)).toEqual([200,201,202])
+  expect(frames[0].events[0].delta).toBe('字'.repeat(200))
+  expect(publishDurableEvents).toHaveBeenCalledTimes(1)
+})

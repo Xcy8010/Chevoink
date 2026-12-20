@@ -221,11 +221,14 @@ it('adds a template, previews its subject and body variables, and composes to ty
   fireEvent.click(await screen.findByRole('button',{name:'使用此模板'}))
   fireEvent.change(await screen.findByLabelText('reader'),{target:{value:'作者甲'}})
   fireEvent.change(screen.getByLabelText('credits'),{target:{value:'120'}})
-  expect(screen.getByTitle('邮件正文预览').getAttribute('srcdoc')).toContain('120 Credits')
+  expect(screen.queryByTitle('邮件正文预览')).toBeNull()
   expect(screen.getByText('致 作者甲')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'预览正文'}))
+  expect(screen.getByTitle('邮件正文预览').getAttribute('srcdoc')).toContain('120 Credits')
+  fireEvent.click(screen.getByRole('button',{name:'关闭'}))
   fireEvent.click(screen.getByText('选择收件人',{selector:'button[type=submit]'}))
   fireEvent.change(screen.getByLabelText('选择方式'),{target:{value:'emails'}})
-  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Creator@example.test，creator@example.test'}})
+  fireEvent.change(screen.getByPlaceholderText('每行一个邮箱，也可用逗号分隔'),{target:{value:'Creator@example.test，creator@example.test'}})
   fireEvent.click(screen.getByRole('button',{name:'生成发送预览'}))
   await waitFor(()=>expect(mocks.request.mock.calls.some(([path, init])=>path===endpoint+'/previews' &&
     JSON.stringify(JSON.parse(init.body).selection)===JSON.stringify({mode:'emails',emails:['creator@example.test']}) &&

@@ -1,4 +1,5 @@
-import { AdminChoiceFilter } from './AdminMultiFilter'
+import { selectionValues } from '../../../../shared/contracts/admin-filter'
+import { AdminMultiFilter } from './AdminMultiFilter'
 import { yunshuRefresh } from '../yunshu-refresh'
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
@@ -24,7 +25,7 @@ function IssueCounts({ health }: { health: Payload['health'] }) {
   </dl>
 }
 
-const titles = { records: '云枢调用记录', health: '云枢健康观测', cost: '云枢成本与余额' }
+const titles = { records: '云枢调用记录', health: '网关调用概况', cost: '云枢成本与余额' }
 const states = { unconfigured:'未配置', ready:'已更新', partial:'部分覆盖', stale:'旧快照', error:'读取失败' }
 const kinds = { all:'全部记录', consume:'消费日志', error:'错误日志', refund:'退款日志' }
 const auxLabels: Record<AdminYunshuAuxState,string> = { not_requested:'未读取',unconfigured:'未配置',ready:'已更新',stale:'旧快照',error:'读取失败' }
@@ -60,14 +61,14 @@ export default function AdminYunshuOperations({ period, view }: Pick<AdminYunshu
   return <section aria-label={titles[view]} className="mb-5 space-y-4">
     <AdminCard><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">{titles[view]}</h2><p className="mt-1 text-xs text-[var(--text-secondary)]">云枢管理日志 · 已配置的平台令牌 · 部分覆盖 · UTC+8</p></div><Button size="sm" disabled={query.isFetching} onClick={()=>void query.refetch()}><RefreshCw size={15} className={query.isFetching?'animate-spin':''}/>{query.isFetching?'更新中…':'刷新云枢数据'}</Button></div>
       {query.isPending ? <p role="status" className="py-8 text-center text-sm">正在读取云枢数据…</p> : <>
-        <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]"><StatusPill tone={state==='error'?'danger':state==='stale'?'warning':'neutral'}>{state?states[state]:'读取失败'}</StatusPill><span>更新时间：{time(data?.observedAt??null)}</span>{data?<><span>来源 {data.sources.verified} / {data.sources.configured}</span>{data.sources.unresolved>0?<span>{data.sources.unresolved} 项未核实</span>:null}{!data.paginationComplete&&state!=='unconfigured'?<span>上游分页未完成</span>:null}</>:null}</div>
+        <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]"><StatusPill tone={state==='error'?'danger':state==='stale'?'warning':'neutral'}>{data?.accessFailure===401?'网关认证失败':state?states[state]:'读取失败'}</StatusPill><span>更新时间：{time(data?.observedAt??null)}</span>{data?<><span>来源 {data.sources.verified} / {data.sources.configured}</span>{data.sources.unresolved>0?<span>{data.sources.unresolved} 项未核实</span>:null}{!data.paginationComplete&&state!=='unconfigured'?<span>上游分页未完成</span>:null}</>:null}</div>
         {state==='error'||state==='stale'?<p role="alert" className="mt-4 text-sm text-[var(--color-error)]">{failure || '云枢数据暂不可用。'}{state==='stale'?' 以下保留上次成功快照。':''}</p>:null}
         {state==='unconfigured'?<p role="status" className="mt-4 text-sm">尚未配置云枢管理读取凭据。</p>:null}
         {state==='partial'&&data?.message?<p className="mt-3 text-xs text-[var(--text-secondary)]">{data.message}</p>:null}
         {data?.observedAt?<details className="mt-2 text-xs text-[var(--text-secondary)]"><summary className="min-h-11 cursor-pointer py-3">统计期间</summary>{time(data.window.from)} — {time(data.window.to)}</details>:null}
       </>}
     </AdminCard>
-    {view==='records'?<AdminCard><div className="mb-4 flex flex-wrap items-center gap-3 text-sm">记录类型<AdminChoiceFilter label="云枢记录类型" value={kind} resetTo="all" options={Object.entries(kinds).filter(([key]) => key !== 'all')} onChange={choice => {setKind(choice as typeof kind);setPage(1)}}  /></div>
+    {view==='records'?<AdminCard><div className="mb-4 flex flex-wrap items-center gap-3 text-sm">记录类型<AdminMultiFilter label="云枢记录类型" value={String(kind)} resetTo="all" options={Object.entries(kinds).filter(([key]) => key !== 'all')} onChange={choice => {setKind(selectionValues(choice) as typeof kind);setPage(1)}}  /></div>
       {data?.observedAt&&data.records.items.length ? <>
         <ul className="space-y-3 md:hidden">{data.records.items.map(row=><li key={row.id} className="rounded-xl border border-[var(--border-default)] p-3"><div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{row.modelName}</strong><StatusPill tone={row.kind==='error'?'danger':'neutral'}>{kinds[row.kind]}</StatusPill></div><p className="mt-2 text-xs text-[var(--text-secondary)]">{time(row.createdAt)} · {row.group??'未返回分组'}</p><dl className="mt-3 grid grid-cols-2 gap-3 text-sm">{[['输入 / 输出',`${count(row.requestTokens)} / ${count(row.responseTokens)}`],['耗时',row.durationMs===null?'—':`${count(row.durationMs)} ms`],['网关额度',row.quota===null?'—':decimal(row.quota)],['流式结果',outcome(row)]].map(([label,value])=><div key={label}><dt className="text-xs text-[var(--text-secondary)]">{label}</dt><dd className="break-all">{value}</dd></div>)}</dl>{row.requestId?<p className="mt-3 break-all text-xs"><RequestLink id={row.requestId}/></p>:null}</li>)}</ul>
         <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[920px] text-left text-sm"><caption className="sr-only">云枢调用明细</caption><thead><tr>{['时间 / 请求','模型 / 分组','类型','输入 / 输出','耗时','网关额度','流式结果'].map(title=><th key={title}>{title}</th>)}</tr></thead><tbody>{data.records.items.map(row=><tr key={row.id}><td><p>{time(row.createdAt)}</p><p className="max-w-52 break-all text-xs text-[var(--text-tertiary)]">{row.requestId ? <RequestLink id={row.requestId}/> : '请求编号未返回'}</p></td><td><p className="break-all">{row.modelName}</p><p className="text-xs text-[var(--text-tertiary)]">{row.group??'未返回分组'}</p></td><td>{kinds[row.kind]}</td><td>{count(row.requestTokens)} / {count(row.responseTokens)}</td><td>{row.durationMs===null?'—':`${count(row.durationMs)} ms`}</td><td>{row.quota===null?'—':decimal(row.quota)}</td><td>{outcome(row)}</td></tr>)}</tbody></table></div>

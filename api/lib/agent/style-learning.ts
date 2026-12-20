@@ -1,3 +1,4 @@
+import {recordCreationFailure} from '../creation-failure.js'
 import { tokenPriceSchema, tokenPriceConfiguration } from '../billing/token-price.js'
 import type { Prisma, StyleLearningJob } from '@prisma/client'
 import { isDeepStrictEqual } from 'node:util'
@@ -177,7 +178,8 @@ export async function processStyleChunk(initial: StyleLearningJob) {
       job = await prisma.styleLearningJob.findUniqueOrThrow({ where: { id: job.id } })
     } catch (error) {
       const message = !providerStarted && error instanceof DataAccessError ? error.message : '当前段未完成：请检查模型配置、额度或连接。供应商可能已计费，系统不会自动重发；已完成分段保留。'
-      await prisma.styleLearningJob.updateMany({ where: { id: job.id, status: 'processing', claimToken: job.claimToken }, data: { status: providerStarted ? 'interrupted' : 'paused', error: message, leaseUntil: null, revision: { increment: 1 } } })
+      const failed=await prisma.styleLearningJob.updateMany({ where: { id: job.id, status: 'processing', claimToken: job.claimToken }, data: { status: providerStarted ? 'interrupted' : 'paused', error: message, leaseUntil: null, revision: { increment: 1 } } })
+      if(failed.count&&providerStarted)await noteInterrupted(job,error instanceof DataAccessError?error.code:'STYLE_FAILED')
       return
     }
   }
@@ -189,8 +191,14 @@ export async function processStyleChunk(initial: StyleLearningJob) {
     const processed = job.processed + 1
     await prisma.styleLearningJob.updateMany({ where: { id: job.id, status: 'analyzing', revision: job.revision }, data: { reports: json(reports), processed, rules: json(mergeStyleRules(reports)), response: null, status: processed === chunks.length ? 'ready' : job.pauseRequested ? 'paused' : 'queued', revision: { increment: 1 } } })
   } catch {
-    await prisma.styleLearningJob.updateMany({ where: { id: job.id, status: 'analyzing', revision: job.revision }, data: { status: 'interrupted', error: '模型分析格式或原文依据未通过校验，未启用。当前段响应已保存；重试可能再次计费。', revision: { increment: 1 } } })
+    const failed=await prisma.styleLearningJob.updateMany({ where: { id: job.id, status: 'analyzing', revision: job.revision }, data: { status: 'interrupted', error: '模型分析格式或原文依据未通过校验，未启用。当前段响应已保存；重试可能再次计费。', revision: { increment: 1 } } })
+    if(failed.count)await noteInterrupted(job,'STYLE_RESPONSE_INVALID')
   }
+}
+async function noteInterrupted(job:{id:string;revision:number;profileId:string;selection:unknown},code:string){
+ const profile=await prisma.styleProfile.findUnique({where:{id:job.profileId},select:{userId:true}})
+ const selection=styleModelSelectionSchema.safeParse(job.selection)
+ if(profile?.userId)await recordCreationFailure({source:'style',operationId:job.id+':'+job.revision,userId:profile.userId,stage:'样章学习',code,personalProvider:!!selection.data?.customModelId})
 }
 export async function getLearnedStyleDigest(userId: string, novelId: string) {
   if (!isAgent2FeatureEnabled('craftLibrary', userId)) return ''

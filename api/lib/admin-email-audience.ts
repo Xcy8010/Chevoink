@@ -20,10 +20,13 @@ export function emailCandidateWhere(selection: AdminEmailSelection, now: Date): 
   const { role, inactiveForDays, tester } = selection.filters
   const inactiveCutoff = inactiveForDays ? new Date(now.getTime() - inactiveForDays * day) : undefined
   const eligibility = effectiveTesterWhere(now)
-  const conditions: Prisma.UserWhereInput[] = tester === 'effective' ? [eligibility] : tester === 'other' ? [{ NOT: eligibility }] : []
-  if (selection.filters.plan) conditions.push(membershipUserWhere(selection.filters.plan, now))
+  const qualification = Array.isArray(tester) ? tester.length === 1 ? tester[0] : undefined : tester
+  const conditions: Prisma.UserWhereInput[] = qualification === 'effective' ? [eligibility] : qualification === 'other' ? [{ NOT: eligibility }] : []
+  const plan = selection.filters.plan
+  if (Array.isArray(plan)) conditions.push({ OR: plan.map(id => membershipUserWhere(id, now)) })
+  else if (plan) conditions.push(membershipUserWhere(plan, now))
   return {
-    role,
+    role: Array.isArray(role) ? { in: role } : role,
     ...adminUserTimeWhere(selection.filters, now),
     OR: inactiveCutoff ? [
       { lastActiveAt: { lte: inactiveCutoff } },

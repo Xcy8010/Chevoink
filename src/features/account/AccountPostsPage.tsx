@@ -12,10 +12,13 @@ import { useShellStore } from '@/store/useShellStore'
 import AccountLayout from './AccountLayout'
 import type { AgentSkillListItem, NovelCard, NovelSkillsPayload, Pagination, Post } from '../../../shared/contracts'
 
-const AUDIT_LABELS: Record<string, { label: string; className: string }> = {
-  pending: { label: '审核中', className: 'bg-amber-500/10 text-amber-700 dark:text-amber-400' },
+// The community feed publishes posts immediately, including those awaiting post-publication review.
+const publishedPost = { label: '已发布', className: 'bg-emerald-600/10 text-emerald-700 dark:text-emerald-400' }
+const postLabels = {
+  pending: publishedPost,
+  approved: publishedPost,
   rejected: { label: '未通过', className: 'bg-red-500/10 text-[var(--color-error)]' },
-}
+} satisfies Record<Post['auditStatus'], { label: string; className: string }>
 
 const NOVEL_STATUS_LABELS: Record<string, { label: string; className: string }> = {
   draft: { label: '草稿', className: 'bg-[#f1f1ef] text-[var(--text-secondary)] dark:bg-[var(--surface-muted)]' },
@@ -162,7 +165,7 @@ export default function AccountPostsPage() {
             ) : (
               <ul className="mt-6 space-y-4">
                 {posts.map((post) => {
-                  const audit = AUDIT_LABELS[post.auditStatus]
+                  const status = postLabels[post.auditStatus]
                   return (
                     <li key={post.id}>
                       <Link
@@ -172,7 +175,7 @@ export default function AccountPostsPage() {
                         <p className="line-clamp-4 text-sm leading-6 whitespace-pre-wrap">{post.content}</p>
                         {post.imageUrls.length > 0 ? <p className="mt-2 text-xs text-[var(--text-tertiary)]">含 {post.imageUrls.length} 张配图</p> : null}
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-tertiary)]">
-                          {audit ? <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${audit.className}`}>{audit.label}</span> : null}
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${status.className}`}>{status.label}</span>
                           {post.topic ? <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px]">{post.topic.name}</span> : null}
                           <span>{formatDateTime(post.createdAt)}</span>
                           <span className="inline-flex items-center gap-1"><Heart className="h-3.5 w-3.5" />{post.likeCount}</span>

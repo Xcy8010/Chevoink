@@ -72,7 +72,6 @@ html.dark .admin-workspace .admin-loading-card {
 .admin-workspace { font-size: 14px; line-height: 1.6; }
 .admin-workspace .admin-nav-link { display: flex; align-items: center; min-height: 44px; gap: 10px; padding: 8px 12px; border-radius: 8px; color: var(--text-secondary); font-size: 14px; }
 .admin-workspace .admin-nav-link:hover { background: var(--surface-muted); color: var(--text-primary); }
-.admin-workspace .admin-nav-group { display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: space-between; padding: 6px 12px; font-size: 12px; color: var(--text-tertiary); }
 .admin-workspace .admin-menu-item { display: flex; width: 100%; min-height: 44px; align-items: center; padding: 8px 12px; border-radius: 6px; text-align: left; }
 .admin-workspace .admin-menu-item:hover { background: var(--surface-muted); }
 .admin-workspace :is(button,a):focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; }
@@ -193,9 +192,7 @@ html.dark .admin-workspace { --chart-1: #9ba6ff; --chart-2: #68c9b5; --chart-3: 
 }
 .admin-brand img { border-radius:9px }
 .admin-workspace .admin-sidebar nav { padding:12px }
-.admin-nav-items { display:grid; gap:3px }
 .admin-links-group { margin-top:10px }
-.admin-workspace .admin-nav-group { font-size:13px; font-weight:550; color:var(--text-secondary) }
 .admin-workspace .admin-nav-link { min-height:40px; border-radius:10px; color:var(--text-primary) }
 .admin-topbar,.admin-tools { display:flex; align-items:center; gap:12px; min-width:0 }
 .admin-topbar {
@@ -224,19 +221,16 @@ html.dark .admin-workspace { --chart-1: #9ba6ff; --chart-2: #68c9b5; --chart-3: 
   .admin-workspace [aria-label="手机后台导航"] [aria-current=page] svg { stroke-width:2.5 }
   .admin-tools { gap:8px }
   .admin-tools summary > svg { display:none }
-  .admin-content { padding:18px 14px calc(84px + var(--bottom-bar-inset,0px)) }
+  .admin-content { padding:18px 14px calc(24px + env(safe-area-inset-bottom)) }
   .admin-content .admin-orders h1 { font-size:21px }
-  .admin-workspace .admin-nav-items { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px }
   .admin-workspace .admin-nav-link { padding:10px; background:var(--app-bg); gap:7px; min-height:44px }
   .admin-workspace .admin-nav-link.active { background:var(--surface-contrast) }
-  .admin-workspace .admin-nav-group { padding-inline:0; min-height:34px }
   .admin-workspace .admin-page-header { margin-bottom:14px }
   .admin-related { margin-bottom:14px }
 }
 @media(prefers-reduced-motion:no-preference) {
   .admin-workspace :where(button,a,summary), .admin-portal button { transition:color .14s, background-color .14s, border-color .14s }
-  .admin-nav-group svg { transition:transform .16s ease }
-  .admin-content > :not(dialog), .admin-nav-items, .admin-tools details[open] > div,
+  .admin-content > :not(dialog), .admin-tools details[open] > div,
   .admin-page-search [role=region], .admin-workspace [aria-label="全部管理页面"] { animation:admin-reveal .16s ease-out }
   .admin-portal[role=dialog] > div, .admin-portal [role=dialog] { animation:admin-dialog-in .18s ease-out }
   @keyframes admin-reveal { from { opacity:.3 } }

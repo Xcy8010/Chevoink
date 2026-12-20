@@ -1,3 +1,4 @@
+import { recordCreationFailure } from '../creation-failure.js'
 import { createHash } from 'node:crypto'
 import { findProfileMentions, graphKinds, type ProfileKind } from './chapter-profile-mentions.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -1126,7 +1127,7 @@ export async function startMemoryGraphJob(userId: string, novelId: string, force
   memoryGraphJobs.set(job.id, job)
   void runMemoryGraphJob(job.id, userId, novelId, force)
     .then(() => { const state = memoryGraphJobs.get(job.id); if (state) { state.status = 'completed'; state.doneChunks = state.totalChunks } })
-    .catch((error) => { const state = memoryGraphJobs.get(job.id); if (state) { state.status = 'failed'; state.error = error instanceof Error ? error.message.slice(0, 1000) : String(error) } })
+    .catch((error) => { const state = memoryGraphJobs.get(job.id); if (state) { state.status = 'failed'; void recordCreationFailure({source:'graph',operationId:job.id,userId,stage:'刷新记忆图谱',code:error instanceof DataAccessError?error.code:'MEMORY_GRAPH_FAILED'}); state.error = error instanceof Error ? error.message.slice(0, 1000) : String(error) } })
   return { jobId: job.id, status: job.status }
 }
 

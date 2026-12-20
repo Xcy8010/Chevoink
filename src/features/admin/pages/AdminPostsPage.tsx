@@ -1,6 +1,6 @@
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
-import { AdminCommunityTabs, AdminRowActions } from './AdminPageControls'
+import { AdminRowActions } from './AdminPageControls'
 import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -44,29 +44,27 @@ export default function AdminPostsPage() {
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '删除失败'),
   })
 
+  function filterBy(text:string) {
+    setKeyword(text.trim())
+    setSearch(text.trim())
+    setPage(1)
+  }
+
   const data = query.data
 
   return (
     <div>
       <AdminPageHeader title="社区管理" />
 
-      <AdminCommunityTabs />
 
-      <AdminCard className="mb-4">
-        <form
-          className="flex w-full max-w-sm gap-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            setSearch(keyword.trim())
-            setPage(1)
-          }}
-        >
-          <TextInput value={keyword} placeholder="内容 / 作者昵称" onChange={(event) => setKeyword(event.target.value)} />
-          <Button type="submit" variant="primary">
-            搜索
-          </Button>
+      <div className="wb-community-tools">
+        <form onSubmit={event=>{event.preventDefault();filterBy(keyword)}}>
+          <TextInput type="search" aria-label="搜索帖子" value={keyword} placeholder="内容 / 作者昵称" onChange={event=>setKeyword(event.target.value)} />
+          <Button type="submit" variant="primary">搜索</Button>
+          {search && <Button variant="ghost" type="button" onClick={()=>filterBy('')}>清除</Button>}
         </form>
-      </AdminCard>
+
+      </div>
 
       <AdminCard>
         <AdminPanelState
@@ -74,28 +72,21 @@ export default function AdminPostsPage() {
         >
           {data ? (
             <>
-              <ul className="divide-y divide-[var(--border-default)]">
-                {data.items.map((post) => (
-                  <li key={post.id} className="flex items-start justify-between gap-3 py-3">
-                    <Link to={`/admin/posts/${post.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="min-w-0 flex-1 transition-opacity hover:opacity-75">
-                      <p className="break-words text-sm leading-relaxed">{post.excerpt}</p>
-                      <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-                        {post.author.nickname}
-                        {post.topicTitle ? <span className="mx-1.5">·</span> : null}
-                        {post.topicTitle ? `#${post.topicTitle}` : null}
-                        <span className="mx-1.5">·</span>
-                        {post.imageCount > 0 ? `${post.imageCount} 图 · ` : ''}
-                        {post.likeCount} 赞 · {post.commentCount} 评论
-                        <span className="mx-1.5">·</span>
-                        {formatDateTime(post.createdAt)}
-                      </p>
+              <div className="wb-community">
+                <div aria-hidden="true"><span>帖子</span><span>作者</span><span>互动</span><span>发布时间</span><span/></div>
+                {data.items.map((item) => (
+                  <article key={item.id}>
+                    <Link to={`/admin/posts/${item.id}`} state={{ adminReturnTo: location.pathname + location.search }}>
+                      <strong>{item.excerpt}</strong>
+                      <small>{item.topicTitle && '#'+item.topicTitle+' '}{item.imageCount>0 && item.imageCount+' 图'}</small>
                     </Link>
-                    <AdminRowActions><Button size="sm" variant="ghost" className="shrink-0" onClick={() => setPendingDelete(post)}>
-                      删除
-                    </Button></AdminRowActions>
-                  </li>
+                    <button type="button" title="按昵称搜索" onClick={()=>filterBy(item.author.nickname)}>{item.author.nickname}</button>
+                    <span>{item.likeCount} 赞 · {item.commentCount} 评论</span>
+                    <time>{formatDateTime(item.createdAt)}</time>
+                    <div><AdminRowActions><Button size="sm" variant="ghost" onClick={()=>setPendingDelete(item)}>删除</Button></AdminRowActions></div>
+                  </article>
                 ))}
-              </ul>
+              </div>
               <AdminPager
                 pagination={data.pagination}
                 page={page}

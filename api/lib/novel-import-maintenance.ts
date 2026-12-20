@@ -1,3 +1,4 @@
+import { recordCreationFailure } from './creation-failure.js'
 import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
 import { novelImportTransaction } from './novel-import-service.js'
@@ -29,11 +30,14 @@ export async function maintainNovelImports(options: { jobIds?: readonly string[]
     OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
     commit: { is: null }, backup: { is: null },
   }
-  const stale = await prisma.novelImportJob.findMany({ where: abandonedParsers, select: { id: true, jobVersion: true, leaseEpoch: true }, orderBy: { createdAt: 'asc' }, take: JOB_BATCH })
-  for (const job of stale) await prisma.novelImportJob.updateMany({
+  const stale = await prisma.novelImportJob.findMany({ where: abandonedParsers, select: { id: true, userId:true, jobVersion: true, leaseEpoch: true }, orderBy: { createdAt: 'asc' }, take: JOB_BATCH })
+  for (const job of stale) {
+    const failed=await prisma.novelImportJob.updateMany({
     where: { ...abandonedParsers, id: job.id, jobVersion: job.jobVersion, leaseEpoch: job.leaseEpoch },
     data: { status: 'failed', errorCode: 'IMPORT_PARSE_EXPIRED', leaseOwner: null, leaseUntil: null, leaseEpoch: { increment: 1 }, jobVersion: { increment: 1 } },
-  })
+    })
+    if(failed.count)await recordCreationFailure({source:'import',operationId:job.id+':'+job.leaseEpoch,userId:job.userId,stage:'导入作品',code:'IMPORT_PARSE_TIMEOUT'})
+  }
   const eligible: Prisma.NovelImportJobWhereInput = {
     ...(options.jobIds ? { id: { in: [...options.jobIds] } } : {}),
     createdAt: { lte: new Date(now.getTime() - RETENTION_MS) }, expiresAt: { lte: now },

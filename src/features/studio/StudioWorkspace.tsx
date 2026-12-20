@@ -1530,8 +1530,8 @@ export default function StudioWorkspace() {
       if (!isWorkspaceStreamOwnerCurrent({ origin: chapterStreamOwner, current: chapterStreamOwnerRef.current,
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
-      const journalReplay = !live.trackLocalRequestTiming && live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
-      if (!journalReplay && live.autoFollow && !bufferedEditor.current()) previewWrite(event, chaptersStateRef.current)
+      const journalReplay = live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
+      if (live.autoFollow && !bufferedEditor.current()) previewWrite(event, chaptersStateRef.current, journalReplay)
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
         if (agentRefreshTimerRef.current !== null) {
@@ -2025,7 +2025,9 @@ export default function StudioWorkspace() {
     })),
   ], [catalogDocument?.content, catalogDocument?.title, catalogPreview.content, catalogPreview.title, chapters, savedPlanFiles])
 
-  const activeLiveToolDraft = useMemo(() => Object.values(liveToolDrafts).at(-1) ?? null, [liveToolDrafts])
+  const activeDraftEntry = useMemo(() => Object.entries(liveToolDrafts).at(-1), [liveToolDrafts])
+  const activeLiveToolDraft = activeDraftEntry?.[1] ?? null
+  const restoredDraft = useAgentStore(state => Boolean(activeDraftEntry && !state.liveToolCallIds.has(activeDraftEntry[0])))
   const livePlanTarget = activeLiveToolDraft?.kind === 'plan' && activeLiveToolDraft.targetId && activeLiveToolDraft.content
     ? savedPlanFiles.find((plan) => plan.id === activeLiveToolDraft.targetId || plan.backendArtifactId === activeLiveToolDraft.targetId) ?? null
     : null
@@ -5021,6 +5023,7 @@ export default function StudioWorkspace() {
                   onClose={() => setWorkViewer(null)}
                   onBlur={handleEditorBlurFlush}
                   streamingContent={workViewerStreamingPreview}
+                  restoredDraft={restoredDraft}
                   writeLocked={workViewerStreamingPreview !== undefined}
                 />}
                 </div> : undefined}

@@ -4,13 +4,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import AdminLayout, { AdminConfirmDialog } from '../../src/features/admin/AdminLayout'
-import { adminPages, searchAdminPages } from '../../src/features/admin/admin-navigation'
+import { adminNavigation, adminPages, searchAdminPages } from '../../src/features/admin/admin-navigation'
 import { useAdminQueryState } from '../../src/features/admin/admin-query-state'
 vi.mock('../../src/features/admin/admin-shared', async original => ({ ...await original<object>(), useAdminSession: () => ({ admin: { id: 'fixture-admin', nickname: '演示管理员', isSuperAdmin: true }, denied: false, isLoading: false }) }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ error: vi.fn() }) }))
 vi.mock('@/app/api-client', async original => ({
   ...await original<object>(),
-  requestJson: async () => ({ viewerId: 'fixture-admin', items: [], serverNow: '2026-11-14T00:00:00.000Z', nextBoundaryAt: null }),
+  requestJson: async () => ({ pages:[], version:0, viewerId: 'fixture-admin', items: [], serverNow: '2026-11-14T00:00:00.000Z', nextBoundaryAt: null }),
 }))
 afterEach(cleanup)
 
@@ -19,23 +19,23 @@ function renderLayout(initialEntries = ['/admin'], title = '示例') {
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={initialEntries}><AdminLayout><h1>{title}</h1></AdminLayout></MemoryRouter></QueryClientProvider>)
 }
 it('maps management routes and searches only page/action definitions', () => {
-  expect(adminPages).toHaveLength(21)
-  expect(searchAdminPages('退款').map(page => page.to)).toEqual(['/admin/orders'])
+  expect(adminNavigation.flatMap(g=>g.items)).toHaveLength(13)
+  expect(searchAdminPages('邮件',false).some(page=>page.to==='/admin/email')).toBe(false)
+  expect(searchAdminPages('退款').map(page => page.to)).toEqual(['/admin/orders','/admin/orders?tab=refunds'])
   expect(new Set(adminPages.map(page => page.to)).size).toBe(adminPages.length)
   expect(adminPages.some(page => page.to === '/admin/testers')).toBe(false)
   expect(searchAdminPages('测试员').map(page => page.to)).toContain('/admin/users')
   expect(searchAdminPages('投递').map(page => page.to)).toContain('/admin/email')
-  expect(searchAdminPages('协议').map(page => page.to)).toEqual(['/admin/content', '/admin/models'])
+  expect(searchAdminPages('协议').map(page => page.to)).toEqual(['/admin/models', '/admin/content'])
   expect(searchAdminPages('用户正文')).toEqual([])
 })
 it('offers direct mobile models, grouped page search, and collapsible business groups', () => {
   renderLayout(['/admin/users'], '用户结果')
-  expect(screen.getByRole('button', { name: '通知中心' })).toBeTruthy()
-  expect(screen.getByRole('navigation', { name: '手机后台导航' }).textContent).toContain('模型')
-  expect(screen.getByRole('button', { name: '用户与权益' }).getAttribute('aria-expanded')).toBe('true')
+  expect(screen.queryByRole('button', { name: '通知中心' })).toBeNull()
+  expect(screen.getByRole('button', { name: '用户与服务' }).getAttribute('aria-expanded')).toBe('true')
   fireEvent.change(screen.getByRole('textbox', { name: '搜索后台页面及操作' }), { target: { value: '协议' } })
-  expect(screen.getByRole('region', { name: '页面搜索结果' }).textContent).toBe('公告与帮助政策模型中心')
-  fireEvent.click(screen.getByRole('button', { name: '全部' }))
+  expect(screen.getByRole('region', { name: '页面搜索结果' }).textContent).toContain('模型配置公告与帮助政策')
+  fireEvent.click(screen.getByRole('button', { name: '打开导航' }))
   const dialog = screen.getByRole('dialog', { name: '全部管理页面' })
   expect(dialog).toBeTruthy()
   fireEvent.keyDown(document, { key: 'Escape' })
@@ -45,19 +45,20 @@ it('opens the shared governance workspace from the desktop and mobile menus on a
   renderLayout(['/admin/governance/appeals'])
   const desktop = within(screen.getByRole('navigation', { name: '后台业务导航' }))
   expect(desktop.getByRole('button', { name: '内容与社区' }).getAttribute('aria-expanded')).toBe('true')
-  fireEvent.click(screen.getByRole('button', { name: '全部' }))
+  expect(desktop.getByRole('link', {name:'举报与申诉'}).getAttribute('aria-current')).toBe('page')
+  fireEvent.click(screen.getByRole('button', { name: '打开导航' }))
   const mobile = within(screen.getByRole('dialog', { name: '全部管理页面' }))
-  for (const nav of [desktop, mobile]) {
-    const link = nav.getByRole('link', { name: '治理工作台' })
+  for (const nav of [mobile]) {
+    const link = nav.getByRole('link', { name: '举报与申诉' })
     expect(link.getAttribute('href')).toBe('/admin/governance')
     expect(link.getAttribute('aria-current')).toBe('page')
   }
 })
-it('keeps the combined model entry active on usage deep links', () => {
+it('separates model settings from usage on usage deep links', () => {
   renderLayout(['/admin/tokens'])
   const sidebar = within(screen.getByRole('navigation', { name: '后台业务导航' }))
-  expect(sidebar.getByRole('link', { name: '模型与用量' }).getAttribute('aria-current')).toBe('page')
-  const tabs = within(screen.getByRole('navigation', { name: '模型与用量' }))
+  expect(sidebar.getByRole('link', { name: '用量与费用' }).getAttribute('aria-current')).toBe('page')
+  const tabs = sidebar
   expect(tabs.getByRole('link', { name: '模型配置' }).getAttribute('href')).toBe('/admin/models')
 })
 function QueryProbe() {
@@ -98,7 +99,7 @@ it('closes the mobile navigation and releases its focus trap at the desktop brea
   const desktop = { matches: false, addEventListener: (_type: string, callback: () => void) => { resize = callback }, removeEventListener: vi.fn() }
   vi.stubGlobal('matchMedia', () => desktop)
   renderLayout()
-  fireEvent.click(screen.getByRole('button', { name: '全部' }))
+  fireEvent.click(screen.getByRole('button', { name: '打开导航' }))
   expect(screen.getByRole('dialog')).toBeTruthy()
   desktop.matches = true
   fireEvent(window, new Event('resize'))

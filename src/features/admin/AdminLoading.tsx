@@ -44,7 +44,8 @@ export function AdminLoading({ layout = 'rows', title = false, label = '加载�
     <div aria-hidden="true" className="space-y-4">
       {title && <Skeleton className="h-7 w-32"/>}
       {layout === 'mail' ? <><Tabs/><MailColumns/></> : layout === 'profile' ? <Profile/> : <>
-        {(layout === 'dashboard' || layout === 'governance') && <Metrics/>}
+        {layout==='dashboard'&&<Skeleton className="h-36 w-full rounded-2xl md:h-56"/>}
+        {layout==='governance'&&<Metrics/>}
         {layout === 'governance' && <><Tabs/><Skeleton className="h-8 w-40"/></>}
         <div className={layout === 'rows' ? undefined : 'admin-loading-card'}><Rows/></div>
       </>}
@@ -61,13 +62,11 @@ export function AdminRouteLoading({ shell = false, collapsed = false }: { shell?
   else if (/^\/admin\/?$/.test(pathname)) layout = 'dashboard'
   if (!shell) return <AdminLoading layout={layout} title/>
   return <div className="admin-workspace flex h-[100dvh] overflow-hidden bg-[var(--app-bg)]" data-admin-loading-shell="">
-    {!collapsed && <div aria-hidden="true" className="admin-sidebar hidden w-[248px] shrink-0 space-y-7 border-r border-[var(--border-default)] p-5 md:block">
+    {!collapsed && <div aria-hidden="true" className="admin-sidebar hidden w-[230px] shrink-0 space-y-7 border-r border-[var(--border-default)] p-5 md:block">
       <Skeleton className="mb-8 h-9 w-28"/>{[0,1,2,3,4,5].map(i => <Skeleton key={i} className="h-4 w-2/3"/>)}</div>}
     <div className="min-w-0 flex-1 overflow-hidden">
       <div aria-hidden="true" className="flex min-h-16 items-center justify-between border-b border-[var(--border-default)] bg-[var(--surface-default)] px-4 md:px-8"><Skeleton className="h-4 w-24"/><Skeleton className="h-8 w-28"/></div>
       <div className="mx-auto w-full max-w-[1680px] px-4 pt-6 md:px-8 md:pt-8"><AdminLoading layout={layout} title label="正在校验管理员身份…"/></div>
-      <div aria-hidden="true" className="fixed inset-x-0 bottom-0 grid h-16 grid-cols-5 place-items-center border-t border-[var(--border-default)] bg-[var(--surface-default)] md:hidden">
-        {[0,1,2,3,4].map(i => <Skeleton key={i} className="h-6 w-6"/>)}</div>
     </div>
   </div>
 }

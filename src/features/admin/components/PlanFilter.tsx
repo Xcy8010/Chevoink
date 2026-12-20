@@ -1,4 +1,4 @@
-import { AdminChoiceFilter } from './AdminMultiFilter'
+import { AdminMultiFilter } from './AdminMultiFilter'
 import { planOrder, plans } from '../../../../shared/membership'
 import type { AdminMembershipTag } from '../../../../shared/contracts/admin'
 
@@ -25,6 +25,6 @@ export function MembershipTag({
 
 export function PlanFilter({ value, onChange }: { value: string; onChange: (plan: string) => void }) {
   return (
-    <AdminChoiceFilter label="套餐" value={value} options={planOrder.map(id => [id, plans[id].name])} onChange={choice => onChange(choice)} />
+    <AdminMultiFilter label="套餐" value={value} options={planOrder.map(id => [id, plans[id].name])} onChange={choice => onChange(choice)} />
   )
 }

@@ -7,6 +7,7 @@ export type Preview = {
   content: string
   prefix: string
   saved: boolean
+  restored?: boolean
   planId?: string
   hold?: boolean
   chapter?: boolean
@@ -60,9 +61,11 @@ function writeFrame(event: AgentStreamEvent, chapters?: readonly ChapterHint[]):
 export function useWritePreview(owner: object, enabled: boolean) {
   const [value, setValue] = useState<(Preview & { owner: object }) | null>(null)
   const dismissed = useRef<string>()
-  const accept = useCallback((event: AgentStreamEvent, chapters?: readonly ChapterHint[]) => {
+  const accept = useCallback((event: AgentStreamEvent, chapters?: readonly ChapterHint[], history = false) => {
     if ('subagentCallId' in event && event.subagentCallId) return
-    const frame = writeFrame(event, chapters)
+    // Replay receipts may finish a preview left open in the background. Only
+    // an outstanding draft can create a viewer, already at its current length.
+    const frame = history && event.type !== 'tool.delta' ? undefined : writeFrame(event, chapters)
     if (frame && frame.key !== dismissed.current) {
       setValue(old => {
         if (old?.owner === owner && old.key === frame.key && event.type === 'tool.call') return old
@@ -73,7 +76,7 @@ export function useWritePreview(owner: object, enabled: boolean) {
           && frame.prefix === (old.prefix + old.content).trimEnd()) {
           return { ...old, saved: frame.saved, revision: frame.revision, title: frame.title, content: (frame.prefix + frame.content).slice(old.prefix.length) }
         }
-        return { ...frame, owner }
+        return { ...frame, owner, ...(history ? {restored:true} : {}) }
       })
       return
     }

@@ -11,37 +11,17 @@ type FilterProps = {
   onChange: (value: string) => void
 }
 
-export function AdminChoiceFilter(props: FilterProps & { resetTo?: string }) {
-  return <AdminMultiFilter {...props} single />
-}
-
-export function AdminMultiFilter({ label, options, value, onChange, single = false, resetTo = '' }: FilterProps & {
-  single?: boolean
-  resetTo?: string
-}) {
+export function AdminMultiFilter({ label, options, value, onChange, resetTo = '' }: FilterProps & { resetTo?: string }) {
   const { open, setOpen, anchor, panel, id } = useAdminPopover(true)
-  const selected = new Set(single ? [value] : value ? value.split(',') : [])
+  const selected = new Set(value && value !== resetTo ? value.split(',') : [])
   const names = options.filter(([key]) => selected.has(key)).map(([, name]) => name)
-  const active = single ? value !== resetTo : selected.size > 0
-  if (single && value && value !== resetTo && !names.length) names.push(value)
+  const active = selected.size > 0
   const title = names.length ? label + ' · ' + names.join('、') : '全部' + label
-  function choose(value: string) {
-    onChange(value)
-    if (single) {
-      setOpen(false)
-      anchor.current?.focus({ preventScroll: true })
-    }
-  }
-
   function toggle(key: string) {
-    if (single) {
-      choose(key === value ? resetTo : key)
-      return
-    }
     const next = new Set(selected)
     if (next.has(key)) next.delete(key)
     else next.add(key)
-    onChange(options.map(([id]) => id).filter(id => next.has(id)).join(','))
+    onChange(options.map(([id]) => id).filter(id => next.has(id)).join(',') || resetTo)
   }
 
   return (
@@ -57,7 +37,7 @@ export function AdminMultiFilter({ label, options, value, onChange, single = fal
       {open && <div ref={panel} id={id} className="credit-actions-panel admin-filter-panel" role="group" aria-label={label}>
         <div className="admin-filter-heading">
           <span>{label}</span>
-          <button type="button" disabled={!active} onClick={() => choose(resetTo)}>{resetTo && resetTo !== 'all' ? '重置' : '清空'}</button>
+          <button type="button" disabled={!active} onClick={() => onChange(resetTo)}>清空</button>
         </div>
         {options.map(([key, name]) => (
           <label key={key} onMouseDown={event => {

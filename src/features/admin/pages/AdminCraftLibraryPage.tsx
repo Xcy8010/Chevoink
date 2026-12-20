@@ -3,7 +3,7 @@ import { newTabTarget } from '@/lib/web-client'
 import { useAdminQueryState } from '../admin-query-state'
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpenCheck, FileInput, ShieldCheck, Trash2 } from 'lucide-react'
+import { FileInput } from 'lucide-react'
 
 import { ApiClientError } from '@/app/api-client'
 import Button from '@/components/ui/Button'
@@ -58,7 +58,7 @@ function statusTone(status: AdminCorpusSourceRow['rightsStatus']): 'neutral' | '
 }
 
 export default function AdminCraftLibraryPage() {
-  const [status, setStatus] = useAdminQueryState('status', 'pending')
+  const [status, setStatus] = useAdminQueryState('status', 'all')
   const { admin } = useAdminSession()
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -124,7 +124,8 @@ export default function AdminCraftLibraryPage() {
   })
 
   const allSources = query.data?.sources ?? []
-  const sources = allSources.filter(source => status === 'all' || source.rightsStatus === status)
+  const expired=(source:AdminCorpusSourceRow)=>source.rightsStatus==='expired'||(source.rightsStatus!=='revoked'&&!!source.expiresAt&&Date.parse(source.expiresAt)<=Date.now())
+  const sources = allSources.filter(source => status === 'all' || (expired(source)?'expired':source.rightsStatus) === status)
   const state = query.isLoading ? 'loading' : query.isError ? 'error' : sources.length === 0 ? 'empty' : 'ready'
 
   function submitSource(event: FormEvent) {
@@ -134,7 +135,7 @@ export default function AdminCraftLibraryPage() {
 
   return <div>
     <AdminPageHeader
-      title="合法文笔库"
+      title="素材与授权"
       description="语料须经授权和独立审批。仅提供写作技法和统计信息，不展示原文。"
       extra={
         <div className="flex items-center gap-2">
@@ -143,14 +144,8 @@ export default function AdminCraftLibraryPage() {
       }
     />
 
-    <AdminSectionTabs tabs={[{id:'pending',label:'待审批'},{id:'approved',label:'已批准'},{id:'rejected',label:'已拒绝'},{id:'revoked',label:'已撤权'},{id:'expired',label:'已过期'},{id:'all',label:'全部'}]} value={status} onChange={setStatus} label="来源审核状态" />
-    <details className="mb-4"><summary className="min-h-11 cursor-pointer py-3 text-sm">授权、导入与撤权规则</summary><AdminCard>
-      <div className="grid gap-3 text-sm md:grid-cols-3">
-        <div className="flex gap-3"><ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" /><div><p className="font-medium">权利先行</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">商业使用、原文存储、索引许可分别记录；缺少任一必要授权即硬阻断。</p></div></div>
-        <div className="flex gap-3"><BookOpenCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-500" /><div><p className="font-medium">只学技法</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">运行时只提供结构化技法和统计特征，不提供可逆引用，也不克隆在世作者。</p></div></div>
-        <div className="flex gap-3"><Trash2 className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" /><div><p className="font-medium">可撤回删除</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">撤权会停用来源、清理原文和派生数据，并保留不可逆哈希回执。</p></div></div>
-      </div>
-    </AdminCard></details>
+    <AdminSectionTabs tabs={[{id:'all',label:'全部'},{id:'pending',label:'待审批'},{id:'approved',label:'已批准'},{id:'rejected',label:'已拒绝'},{id:'revoked',label:'已撤权'},{id:'expired',label:'已过期'}]} value={status} onChange={setStatus} label="来源审核状态" />
+
 
     {createOpen && admin?.isSuperAdmin ? <AdminCard className="mb-4">
       <form onSubmit={submitSource} className="space-y-4">
@@ -177,23 +172,24 @@ export default function AdminCraftLibraryPage() {
     <AdminPanelState state={state}>
       <div className="space-y-3">
         {sources.map((source) => {
-          const canImport = source.rightsStatus === 'approved' && source.commercialUse && source.rawStorageAllowed && source.indexAllowed
+          const managed = source.sourceClass!=='author_private'&&!expired(source)&&source.rightsStatus!=='revoked'
+          const canImport = managed && source.rightsStatus === 'approved' && source.commercialUse && source.rawStorageAllowed && source.indexAllowed
           return <AdminCard key={source.id}>
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="font-medium">{source.name}</h2><StatusPill tone={statusTone(source.rightsStatus)}>{STATUS_LABELS[source.rightsStatus]}</StatusPill><StatusPill>{SOURCE_CLASS_LABELS[source.sourceClass]}</StatusPill></div><p className="mt-1 text-xs text-[var(--text-secondary)]">{source.rightsHolder} · {source.license}</p></div>
-              <div className="text-right text-xs text-[var(--text-secondary)]"><p>{source._count.documents} 文档 · {source._count.techniqueCards} 技法卡 · {source._count.styleProfiles} 画像</p><p className="mt-1">审批：{formatDateTime(source.auditedAt)}</p></div>
+              <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="font-medium">{source.name}</h2><StatusPill tone={statusTone(expired(source)?'expired':source.rightsStatus)}>{STATUS_LABELS[expired(source)?'expired':source.rightsStatus]}</StatusPill><StatusPill>{SOURCE_CLASS_LABELS[source.sourceClass]}</StatusPill></div><p className="mt-1 text-xs text-[var(--text-secondary)]">{source.rightsHolder} · {source.license}</p></div>
+              <div className="text-right text-xs text-[var(--text-secondary)]"><p>{source._count.documents} 文档 · {source._count.techniqueCards} 条技法</p><p className="mt-1">{source.expiresAt?'到期 '+formatDateTime(source.expiresAt):'长期有效'}</p></div>
             </div>
-            <details className="mt-3"><summary className="min-h-11 cursor-pointer py-3 text-sm">授权链与审核详情</summary>
+            <details className="mt-3"><summary className="min-h-11 cursor-pointer py-3 text-sm">使用范围与审批记录</summary>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
-              <span>商业使用 {source.commercialUse ? '✓' : '×'}</span><span>原文存储 {source.rawStorageAllowed ? '✓' : '×'}</span><span>生产索引 {source.indexAllowed ? '✓' : '×'}</span><span>再分发 {source.redistribution ? '✓' : '×'}</span><span>改编 {source.modification ? '✓' : '×'}</span>
+              <span>审批时间 {formatDateTime(source.auditedAt)}</span><span>商业使用 {source.commercialUse ? '✓' : '×'}</span><span>原文存储 {source.rawStorageAllowed ? '✓' : '×'}</span><span>生产索引 {source.indexAllowed ? '✓' : '×'}</span><span>再分发 {source.redistribution ? '✓' : '×'}</span><span>改编 {source.modification ? '✓' : '×'}</span>
             </div>
             <p className="mt-3 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">权利证据：{source.rightsEvidence}</p>
             {source.auditNote ? <p className="mt-3 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">审计说明：{source.auditNote}</p> : null}
             {source.sourceUrl ? <a href={source.sourceUrl} target={newTabTarget()} rel="noreferrer" className="mt-2 inline-block text-xs underline underline-offset-4">查看权利证据</a> : null}
             </details>
-            {admin?.isSuperAdmin && source.id !== 'builtin.agent3.craft.v1' ? <AdminActions label="来源操作" subject={source.name}>
-              {source.rightsStatus !== 'revoked' ? <><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'approved' }); setAuditNote('') }}>批准</Button><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'rejected' }); setAuditNote('') }}>拒绝</Button></> : null}
-              {canImport ? <Button size="sm" onClick={() => setImportSourceId(source.id)}><FileInput className="h-4 w-4" />受控导入文档</Button> : null}
+            {admin?.isSuperAdmin && managed && source.id !== 'builtin.agent3.craft.v1' ? <AdminActions label="来源操作" subject={source.name}>
+              {source.rightsStatus==='pending' ? <><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'approved' }); setAuditNote('') }}>批准</Button><Button size="sm" onClick={() => { setReview({ sourceId: source.id, decision: 'rejected' }); setAuditNote('') }}>拒绝</Button></> : null}
+              {canImport ? <Button size="sm" onClick={() => setImportSourceId(source.id)}><FileInput className="h-4 w-4" />导入文档</Button> : null}
               {source.rightsStatus !== 'revoked' ? <Button size="sm" className="text-[var(--color-error)]" onClick={() => { setRevokeSourceId(source.id); setRevokeReason('') }}>撤权并清理</Button> : null}
             </AdminActions> : null}
             {review?.sourceId === source.id ? <div className="mt-3 rounded-lg border border-[var(--border-default)] p-3"><p className="text-sm font-medium">{review.decision === 'approved' ? '批准来源' : '拒绝来源'}</p><textarea autoFocus rows={3} className={`${textareaClass} mt-2`} placeholder="填写可审计的审批依据" value={auditNote} onChange={(event) => setAuditNote(event.target.value)} /><div className="mt-2 flex gap-2"><Button size="sm" variant="primary" disabled={!auditNote.trim() || reviewMutation.isPending} onClick={() => reviewMutation.mutate()}>确认</Button><Button size="sm" onClick={() => setReview(null)}>取消</Button></div></div> : null}

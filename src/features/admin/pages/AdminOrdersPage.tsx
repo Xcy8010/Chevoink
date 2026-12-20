@@ -1,4 +1,7 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import AdminFilters from '../components/AdminFilters'
+import { useAdminQueryState } from '../admin-query-state'
+import { useLocation,useNavigate } from 'react-router-dom'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronRight, Copy, RefreshCw, Search } from 'lucide-react'
@@ -69,7 +72,7 @@ function Details({selection,choose,owner,canDecide}:{selection:Selection;choose:
       return postDecision<Row>(url+'/'+(approve?'approve':operation), {...data,...proof})
     },
     onSuccess:data=>{client.setQueryData(key,data);setAction(undefined);setVerifying(false);setReason('')},
-    onSettled:()=>{void client.invalidateQueries({queryKey:['admin-orders',owner]});refreshBills(client)},
+    onSettled:()=>{void client.invalidateQueries({queryKey:['admin-orders',owner]});void client.invalidateQueries({queryKey:['admin','workbench']});refreshBills(client)},
   })
   const busy = mutation.isPending
   const refund = row && isRefund(row) ? row : null
@@ -86,9 +89,9 @@ function Details({selection,choose,owner,canDecide}:{selection:Selection;choose:
     onClose={()=>{setVerifying(false);setAction(undefined);setReason('')}}
     onConfirm={proof=>mutation.mutateAsync({operation:action,proof})} />
   if (action) return <BillDialog title={'确认'+title[action]+'？'} close={close}>
-    <Fields values={{购买账号:row.nickname,墨域订单号:order?.id??refund?.orderId,商品:row.product,实付金额:order?'—':amount(row.amountFen)}} />
+    <Fields values={{购买账号:row.nickname,墨域订单号:order?.id??refund?.orderId,商品:row.product,实付金额:order?'—':amount(row.amountFen),可退上限:quote?amount(quote.fullFen):null}} />
     {chosen!=null && <><div className="order-choice">原路退回 <strong>{amount(chosen)}</strong></div>
-      <p className="order-note">提交后请等待微信确认。退款成功后将终止本笔订单的相应权益，请核对金额。</p></>}
+      <p className="order-note">提交后等待支付渠道确认。退款成功后将终止本笔订单的相应权益。</p></>}
     {action==='retry' && <p className="order-note">仅当微信确认原退款单不存在时，才会沿用原单号和金额提交。商户退款单号 {refund?.refundNo}</p>}
     {action==='reject' && <RefundReasons reject onChange={setReason}/>}
     {error}
@@ -132,13 +135,25 @@ function Details({selection,choose,owner,canDecide}:{selection:Selection;choose:
 
 export default function AdminOrdersPage() {
   const {admin} = useAdminSession()
-  const [refunds,setRefunds] = useState(false)
-  const [selection,choose] = useState<Selection>()
-  const [page,setPage] = useState(1)
-  const [draft,setDraft] = useState('')
-  const [search,setSearch] = useState('')
-  const [status,setStatus] = useState('')
-  const [product,setProduct] = useState('')
+  const [tab,setTab]=useAdminQueryState('tab','orders')
+  const refunds=tab==='refunds'
+  const location=useLocation(),navigate=useNavigate()
+  const [refund,setRefund]=useAdminQueryState('refund','')
+  const [order,setOrder]=useAdminQueryState('order','')
+  const selection=refund?{refunds:true,id:refund}:order?{refunds:false,id:order}:undefined
+  const choose=(value?:Selection)=>{
+    if(!value&&location.state?.fromWorkbench){navigate(-1);return}
+    setRefund(value?.refunds?value.id:'');setOrder(value&&!value.refunds?value.id:'')
+  }
+  const [position,move]=useAdminQueryState(tab+'Page','1')
+  const page=Math.max(1,Number.parseInt(position)||1)
+  const setPage=(n:number)=>move(String(n))
+  const [search,setSearch]=useAdminQueryState(tab+'Query','')
+  const [drafts,setDrafts]=useState<Record<string,string>>({})
+  const draft=drafts[tab]??search
+  const setDraft=(value:string)=>setDrafts(old=>({...old,[tab]:value}))
+  const [status,setStatus]=useAdminQueryState(tab+'Status','')
+  const [product,setProduct]=useAdminQueryState(tab+'Product','')
   const query = new URLSearchParams({page:String(page),pageSize:'20'})
   if(search) query.set('q',search)
   if(status) query.set('status',status)
@@ -149,16 +164,16 @@ export default function AdminOrdersPage() {
   function clear() { setPage(1);setDraft('');setSearch('');setStatus('');setProduct('') }
   const total = list.data?.total ?? 0
   return <main className="commerce admin-orders">
-    <h1>订单管理</h1>
-    <nav>{['全部订单','退款申请'].map((label,i)=><button key={label} aria-pressed={refunds===!!i} onClick={()=>{clear();setRefunds(!!i)}}>{label}</button>)}
+    <h1 className="sr-only">订单与退款</h1>
+    <nav>{['全部订单','退款申请'].map((label,i)=><button key={label} aria-pressed={refunds===!!i} onClick={()=>{setTab(i?'refunds':'orders')}}>{label}</button>)}
       <button aria-label="刷新列表" disabled={list.isFetching} onClick={()=>void list.refetch()}><RefreshCw size={17}/></button></nav>
-    <form onSubmit={e=>{e.preventDefault();setSearch(draft.trim());setPage(1)}}>
+    <form className="wb-query" onSubmit={e=>{e.preventDefault();setSearch(draft.trim());setPage(1)}}>
       <AdminTextInput wrapperAs="label" className="admin-order-search" leading={<Search size={17} aria-hidden="true" />} type="search"
         aria-label="搜索订单" placeholder="订单号、交易号或用户昵称" value={draft} maxLength={64} onChange={e=>setDraft(e.target.value)} />
-      <button>搜索</button>
-      <AdminChoiceFilter label="状态" value={status} options={Object.entries(refunds ? refundLabels : orderLabels)} onChange={choice => {setStatus(choice);setPage(1)}} />
-      <AdminChoiceFilter label="商品" value={product} options={Object.entries({ ...plans, ...packs }).filter(([id]) => id !== 'free').map(([id, item]) => [id, item.name])} onChange={choice => {setProduct(choice);setPage(1)}} />
-      <button type="button" onClick={clear}>重置</button>
+      <button>搜索</button><AdminFilters active={!!status||!!product}>
+      <AdminMultiFilter label="状态" value={status} options={Object.entries(refunds ? refundLabels : orderLabels)} onChange={choice => {setStatus(choice);setPage(1)}} />
+      <AdminMultiFilter label="商品" value={product} options={Object.entries({ ...plans, ...packs }).filter(([id]) => id !== 'free').map(([id, item]) => [id, item.name])} onChange={choice => {setProduct(choice);setPage(1)}} />
+      <button type="button" onClick={clear}>重置</button></AdminFilters>
     </form>
     <div className="admin-order-row admin-order-heading"><span>商品 / 墨域订单号</span><span>用户 / {refunds?'申请':'下单'}时间</span><span>订单金额</span><span>状态</span></div>
     {list.isError?<p role="alert">记录读取失败，请刷新列表。</p>:!list.data?<p>正在读取…</p>:!list.data.items.length?<p>没有符合条件的记录</p>:
@@ -169,8 +184,8 @@ export default function AdminOrdersPage() {
           {row.status==='requested' && <small>{Date.now()-Date.parse(row.createdAt)>=86400000?'已超 24 小时':
             '剩余 '+Math.ceil((Date.parse(row.createdAt)+86400000-Date.now())/3600000)+' 小时'}</small>}
         </span><ChevronRight size={16}/></button>)}
-    <div className="admin-order-pages"><span>共 {total} 条</span><button disabled={page<=1} onClick={()=>setPage(page-1)}>上一页</button>{page}
-      <button disabled={page*20>=total} onClick={()=>setPage(page+1)}>下一页</button></div>
+    {(page>1||total>20)&&<div className="admin-order-pages"><span>共 {total} 条</span><button disabled={page<=1} onClick={()=>setPage(page-1)}>上一页</button>{page}
+      <button disabled={page*20>=total} onClick={()=>setPage(page+1)}>下一页</button></div>}
     {selection && admin && <Details key={admin.id+selection.id} selection={selection} choose={choose} owner={admin.id} canDecide={!!admin.isSuperAdmin}/>}
   </main>
 }

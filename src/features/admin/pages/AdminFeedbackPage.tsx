@@ -1,4 +1,7 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { ChevronRight } from 'lucide-react'
+import AdminFilters from '../components/AdminFilters'
+import { useLocation,useNavigate } from 'react-router-dom'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { newTabTarget } from '@/lib/web-client'
 import { useAdminDialog } from '../admin-dialog'
 import { useAdminQueryState } from '../admin-query-state'
@@ -52,12 +55,23 @@ export default function AdminFeedbackPage() {
   const queryClient = useQueryClient()
   const [statusValue, setStatus] = useAdminQueryState('status', 'pending')
   const status: FeedbackStatus = statusValue === 'accepted' || statusValue === 'ignored' ? statusValue : 'pending'
-  const [kind, setKind] = useState<'' | FeedbackKind>('')
+  const [type,setKind]=useAdminQueryState('kind','')
+  const kind=type==='bug'||type==='suggestion'?type:''
+  const [attachments,showAttachments]=useState('')
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [pageSize, setPageSize] = useAdminNumberQuery('pageSize', 10)
-  const [detailId, setDetailId] = useState<string | null>(null)
+  const location=useLocation()
+  const detailId=new URLSearchParams(location.search).get('item')||null
+  const navigate=useNavigate()
+  function setDetailId(id:string|null){
+    showAttachments('')
+    if(!id&&(location.state?.fromWorkbench||location.state?.feedbackDetail)){navigate(-1);return}
+    const params=new URLSearchParams(location.search)
+    if(id)params.set('item',id);else params.delete('item')
+    navigate({search:params.toString()},{replace:!id,state:{feedbackDetail:!!id}})
+  }
   const dialogRef = useAdminDialog(detailId !== null, () => setDetailId(null))
 
   const query = useQuery({
@@ -83,7 +97,8 @@ export default function AdminFeedbackPage() {
     onSuccess: (_result, input) => {
       toast.success(input.next === 'accepted' ? '已标记为采纳' : input.next === 'ignored' ? '已忽略该反馈' : '已撤销，回到待处理')
       void queryClient.invalidateQueries({ queryKey: ['admin', 'feedback'] })
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'attention', 'feedback'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin','workbench'] })
+      if(location.state?.fromWorkbench)navigate(-1)
     },
     onError: (error) => toast.error(error instanceof ApiClientError ? error.message : '操作失败'),
   })
@@ -137,7 +152,7 @@ export default function AdminFeedbackPage() {
           </div>
 
           <form
-            className="flex w-full max-w-sm gap-2"
+            className="wb-query"
             onSubmit={(event) => {
               event.preventDefault()
               setSearch(keyword.trim())
@@ -148,12 +163,10 @@ export default function AdminFeedbackPage() {
             <Button type="submit" variant="primary">
               搜索
             </Button>
-          </form>
-
-          <AdminChoiceFilter label="类别" value={kind} options={[['bug','问题反馈'],['suggestion','建议']]} onChange={choice => {
-              setKind(choice as '' | FeedbackKind)
+            <AdminFilters active={!!type}><AdminMultiFilter label="类别" value={type} options={[['bug','问题反馈'],['suggestion','建议']]} onChange={choice => {
+              setKind(choice)
               setPage(1)
-            }} />
+            }} /></AdminFilters></form>
         </div>
       </AdminCard>
 
@@ -165,29 +178,14 @@ export default function AdminFeedbackPage() {
             <>
               <ul className="divide-y divide-[var(--border-default)] md:max-h-[60vh] md:overflow-y-auto md:pr-1">
                 {data.items.map((row) => (
-                  <li key={row.id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-start sm:justify-between">
-                    <button type="button" onClick={() => setDetailId(row.id)} className="min-w-0 flex-1 text-left">
-                      <p className="break-words text-sm leading-relaxed">{row.excerpt}</p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-secondary)]">
-                        <StatusPill tone={row.kind === 'bug' ? 'warning' : 'neutral'}>{KIND_LABELS[row.kind]}</StatusPill>
-                        <span>{row.user.nickname}</span>
-                        <span>·</span>
-                        <span>{formatDateTime(row.createdAt)}</span>
-                        <span>·</span>
-                        <span>{sourceLabel(row.source)}</span>
-                        {row.imageCount > 0 ? (
-                          <>
-                            <span>·</span>
-                            <span>{row.imageCount} 张图</span>
-                          </>
-                        ) : null}
+                  <li key={row.id}>
+                    <button type="button" className="wb-feedback" onClick={()=>setDetailId(row.id)}>
+                      <div><strong>{row.excerpt}</strong>
+                        <small><StatusPill tone={row.kind==='bug'?'warning':'neutral'}>{KIND_LABELS[row.kind]}</StatusPill>
+                        <span>{row.user.nickname}</span>{row.imageCount>0&&<span>{row.imageCount} 张图</span>}<time>{formatDateTime(row.createdAt)}</time></small>
                       </div>
+                      <ChevronRight size={16}/><span className="sr-only">详情</span>
                     </button>
-                    <div className="flex shrink-0 items-center justify-end gap-1.5">
-                      <Button size="sm" variant="ghost" onClick={() => setDetailId(row.id)}>
-                        详情
-                      </Button>
-                    </div>
                   </li>
                 ))}
               </ul>
@@ -248,13 +246,14 @@ export default function AdminFeedbackPage() {
                   </dl>
 
                   <details className="mt-4 rounded-lg border border-[var(--border-default)] p-3 text-xs">
-                    <summary className="cursor-pointer font-medium">工程详情（客户端与提交页面）</summary>
+                    <summary className="cursor-pointer font-medium">设备与提交页面</summary>
                     <dl className="mt-3 grid gap-3 sm:grid-cols-2"><div><dt className="text-[var(--text-secondary)]">用户 ID</dt><dd className="break-all">{detail.user.id}</dd></div><div><dt className="text-[var(--text-secondary)]">提交页面</dt><dd className="break-all">{detail.pageUrl??'—'}</dd></div>
                       {Object.entries(detail.clientInfo).map(([key,value])=><div key={key}><dt className="text-[var(--text-secondary)]">{CLIENT_FIELD_LABELS[key]??key}</dt><dd className="mt-1 min-w-0 break-words"><ClientInfoValue value={value}/></dd></div>)}
                     </dl>
                   </details>
 
-                  {detail.imageUrls.length > 0 ? (
+                  {detail.imageUrls.length > 0 && attachments!==detail.id && <Button variant="ghost" onClick={()=>showAttachments(detail.id)}>查看附件（{detail.imageUrls.length}）</Button>}
+                  {detail.imageUrls.length > 0 && attachments===detail.id ? (
                     <div className="mt-4 grid grid-cols-3 gap-2">
                       {detail.imageUrls.map((url) => (
                         <a key={url} href={url} target={newTabTarget()} rel="noreferrer">

@@ -1,3 +1,4 @@
+import { recordCreationFailure } from './creation-failure.js'
 import { recordYunshuResponse } from './yunshu-request-link.js'
 import { recordRefusalLead } from './governance-observation.js'
 import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
@@ -160,6 +161,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
             { billingStatus: 'provider_rejected', usageSource: 'fixed_unit', requestTokens: 0, responseTokens: 0 } })
           if (work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: imageDispatched ? 'unknown' : 'rejected', deliveredImages: 0 })
         })
+        if (!imageDispatched && !signal?.aborted) await recordCreationFailure({source:'cover',operationId:operation.id,userId,stage:'生成作品封面',code:'COVER_REFERENCE_FAILED'})
         if (goal) await syncGoalLegacyUsage(work.attempts[index])
         await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
         throw error
@@ -187,6 +189,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
         await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: { billingStatus: unknown ? 'pending_usage' : 'provider_rejected', usageSource: unknown ? 'unknown' : 'fixed_unit', requestTokens: unknown ? null : 0, responseTokens: unknown ? null : 0 } })
         if (terminal && work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: unknown ? 'unknown' : empty ? 'empty' : 'rejected', deliveredImages: 0 })
       })
+      if (terminal && !unknown && !signal?.aborted) await recordCreationFailure({source:'cover',operationId:operation.id,userId,stage:'生成作品封面',code:failure.code})
       if (goal) await syncGoalLegacyUsage(work.attempts[index])
       await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
       if (failure.code === 'COVER_CONTENT_REFUSED') {

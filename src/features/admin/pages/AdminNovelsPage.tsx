@@ -1,7 +1,8 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
-import { AdminRowActions } from './AdminPageControls'
+import AdminFilters from '../components/AdminFilters'
+import { AdminActions } from '../components/CreditActions'
 import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -74,7 +75,7 @@ export default function AdminNovelsPage() {
       <AdminCard className="mb-4">
         <div className="flex flex-wrap items-center gap-3">
           <form
-            className="flex w-full max-w-sm gap-2"
+            className="wb-query"
             onSubmit={(event) => {
               event.preventDefault()
               setSearch(keyword.trim())
@@ -89,12 +90,10 @@ export default function AdminNovelsPage() {
             <Button type="submit" variant="primary">
               搜索
             </Button>
-          </form>
-
-          <AdminChoiceFilter label="状态" value={status} options={[['draft','草稿'],['published','连载中'],['completed','已完结'],['archived','已归档']]} onChange={choice => {
+            <AdminFilters active={!!status}><AdminMultiFilter label="状态" value={status} options={[['draft','草稿'],['published','连载中'],['completed','已完结'],['archived','已归档']]} onChange={choice => {
               setStatus(choice)
               setPage(1)
-            }} />
+            }} /></AdminFilters></form>
         </div>
       </AdminCard>
 
@@ -104,61 +103,27 @@ export default function AdminNovelsPage() {
         >
           {data ? (
             <>
-              <ul className="space-y-3 md:hidden">{data.items.map(novel => <li key={novel.id} className="rounded-xl border border-[var(--border-default)] p-4"><div className="flex items-start justify-between gap-3"><Link to={`/admin/novels/${novel.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="min-w-0 break-words font-semibold">{novel.displayTitle ?? novel.title}</Link><StatusPill tone={isNovelTakenDown(novel) ? 'danger' : 'neutral'}>{isNovelTakenDown(novel) ? '已下架' : NOVEL_STATUS_LABELS[novel.status] ?? novel.status}</StatusPill></div><p className="mt-2 text-sm text-[var(--text-secondary)]">{novel.author.nickname} · {novel.categoryName ?? '未分类'}</p><p className="mt-1 text-sm text-[var(--text-secondary)]">{novel.wordCount.toLocaleString('zh-CN')} 字 · {novel.chapterCount} 章</p><p className="mt-1 text-xs text-[var(--text-secondary)]">更新 {formatDateTime(novel.updatedAt)}</p><div className="mt-3 flex items-center justify-between gap-2"><Link to={`/admin/novels/${novel.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="inline-flex min-h-11 items-center text-sm underline">查看详情</Link><AdminRowActions>{isNovelTakenDown(novel) ? <Button size="sm" disabled={restoreMutation.isPending} onClick={() => restoreMutation.mutate(novel.id)}>恢复上架</Button> : <Button size="sm" onClick={() => setPendingTakeDown(novel)}>下架</Button>}</AdminRowActions></div></li>)}</ul>
-              <div className="hidden overflow-x-auto md:block">
-                <table className="w-full min-w-[760px] text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-[var(--text-secondary)]">
-                      <th className="pb-2 font-normal">作品</th>
-                      <th className="pb-2 font-normal">作者</th>
-                      <th className="pb-2 font-normal">状态</th>
-                      <th className="pb-2 font-normal">分类</th>
-                      <th className="pb-2 font-normal">字数 / 章节</th>
-                      <th className="pb-2 font-normal">更新时间</th>
-                      <th className="pb-2 font-normal">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.items.map((novel) => {
-                      const takenDown = isNovelTakenDown(novel)
-                      return (
-                        <tr key={novel.id} className="border-t border-[var(--border-default)]">
-                          <td className="py-2.5">
-                            <Link to={`/admin/novels/${novel.id}`} state={{ adminReturnTo: location.pathname + location.search }} className="font-medium hover:underline">
-                              {novel.displayTitle ?? novel.title}
-                            </Link>
-                          </td>
-                          <td className="py-2.5 text-[var(--text-secondary)]">{novel.author.nickname}</td>
-                          <td className="py-2.5">
-                            {takenDown ? (
-                              <StatusPill tone="danger">已下架</StatusPill>
-                            ) : (
-                              <StatusPill tone={novel.status === 'published' || novel.status === 'completed' ? 'success' : 'neutral'}>
-                                {NOVEL_STATUS_LABELS[novel.status] ?? novel.status}
-                              </StatusPill>
-                            )}
-                          </td>
-                          <td className="py-2.5 text-[var(--text-secondary)]">{novel.categoryName ?? '—'}</td>
-                          <td className="py-2.5 text-[var(--text-secondary)]">
-                            {novel.wordCount.toLocaleString('zh-CN')} / {novel.chapterCount}
-                          </td>
-                          <td className="py-2.5 text-[var(--text-secondary)]">{formatDateTime(novel.updatedAt)}</td>
-                          <td className="py-2.5"><AdminRowActions>
-                            {takenDown ? (
-                              <Button size="sm" onClick={() => restoreMutation.mutate(novel.id)} disabled={restoreMutation.isPending}>
-                                恢复上架
-                              </Button>
-                            ) : (
-                              <Button size="sm" variant="ghost" onClick={() => setPendingTakeDown(novel)}>
-                                下架
-                              </Button>
-                            )}
-                          </AdminRowActions></td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
+              <div className="wb-directory wb-novels">
+                <div className="wb-directory-head" aria-hidden="true"><span>作品</span><span>作者</span><span>状态</span><span>创作进度</span><span>最后更新</span><span/></div>
+                <ul aria-label="作品列表">
+                  {data.items.map(novel=>{
+                    const takenDown=isNovelTakenDown(novel)
+                    return <li key={novel.id}>
+                      <div className="wb-name">
+                        <Link to={`/admin/novels/${novel.id}`} state={{adminReturnTo:location.pathname+location.search}}>{novel.displayTitle??novel.title}</Link>
+                        <small>{novel.categoryName??'未分类'}</small>
+                      </div>
+                      <button type="button" className="wb-meta text-left" onClick={()=>{setKeyword(novel.author.nickname);setSearch(novel.author.nickname);setPage(1)}}>{novel.author.nickname}</button>
+                      <div className="wb-state"><StatusPill tone={takenDown?'danger':'neutral'}>{takenDown?'已下架':NOVEL_STATUS_LABELS[novel.status]??novel.status}</StatusPill></div>
+                      <div className="wb-totals">{novel.wordCount.toLocaleString('zh-CN')} 字<small>{novel.chapterCount} 章</small></div>
+                      <time className="wb-when">{formatDateTime(novel.updatedAt)}</time>
+                      <div className="wb-more"><AdminActions subject={novel.displayTitle??novel.title}>
+                        <Link to={`/admin/novels/${novel.id}/preview`}>预览作品</Link>
+                        {takenDown?<Button size="sm" disabled={restoreMutation.isPending} onClick={()=>restoreMutation.mutate(novel.id)}>恢复上架</Button>:<Button size="sm" onClick={()=>setPendingTakeDown(novel)}>下架</Button>}
+                      </AdminActions></div>
+                    </li>
+                  })}
+                </ul>
               </div>
               <AdminPager
                 pagination={data.pagination}

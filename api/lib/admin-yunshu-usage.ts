@@ -483,7 +483,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     for (const row of rows) {
       if (row.kind === 'consume' && row.requestId) consumptionCounts.set(row.requestId, (consumptionCounts.get(row.requestId) ?? 0) + 1)
     }
-    const filtered = rows.filter(row => (query.kind === 'all' || row.kind === query.kind) && (!requestIds || (row.requestId && requestIds.has(row.requestId))))
+    const filtered = rows.filter(row => (query.kind === 'all' || [query.kind].flat().includes(row.kind)) && (!requestIds || (row.requestId && requestIds.has(row.requestId))))
     const totalPages = Math.max(1, Math.ceil(filtered.length / query.pageSize))
     const page = Math.min(query.page, totalPages)
     const consume = rows.filter(row => row.kind === 'consume'), refunds = rows.filter(row => row.kind === 'refund')

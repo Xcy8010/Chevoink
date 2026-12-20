@@ -33,6 +33,7 @@ type Props = {
   covered?: boolean
   writePosition?: WritePosition
   streamingContent?: string
+  restoredDraft?: boolean
   writeLocked?: boolean
 }
 
@@ -57,10 +58,10 @@ export default function StudioChapterViewer(props: Props) {
   return <ViewerContent {...props} />
 }
 
-function ViewerContent({ covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
+function ViewerContent({ covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
   const readOnly = retained || writeLocked
   const streaming = receivedContent !== undefined
-  const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
+  const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming && !restoredDraft, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
   const streamingContent = streaming ? visibleContent : undefined
   const streamingScroll = useStreamingAutoFollow<HTMLTextAreaElement>(streaming, streamingContent, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`)
   useWritePosition(writePosition, covered || workspaceDocument || retained ? undefined : draft?.id, streamingScroll.nodeRef)

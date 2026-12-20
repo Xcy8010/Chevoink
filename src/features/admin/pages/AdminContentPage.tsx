@@ -1,4 +1,6 @@
-import { AdminChoiceFilter } from '../components/AdminMultiFilter'
+import { matchesSelection } from '../../../../shared/contracts/admin-filter'
+import AdminFilters from '../components/AdminFilters'
+import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { AdminActions } from '../components/CreditActions'
 import { useToast } from '@/components/ui/toast-context'
 import { defaultSiteSettings, effectiveSiteSettings } from '@/features/site-content/defaults'
@@ -89,6 +91,7 @@ export default function AdminContentPage({settingsOnly=false}:{settingsOnly?:boo
   const publicQuery=useQuery({queryKey:['site-content','public'],queryFn:()=>requestJson<PublicSiteContent>('/api/site-content'),enabled:settingsOnly})
   const [editorOpen,setEditorOpen]=useState(false)
   const [filter,setFilter]=useState('all')
+  const [stage,setStage]=useState('all')
   const [search,setSearch]=useState('')
   const [selected,setSelected]=useState<ContentRow|null>(null)
   const [draft,setDraft]=useState<ContentDraft>(initial(settingsOnly?'settings':'announcement'))
@@ -127,26 +130,32 @@ export default function AdminContentPage({settingsOnly=false}:{settingsOnly?:boo
   const settingsRow=rows.find(row=>row.kind==='settings'&&row.key==='main')
   const publicSettings=effectiveSiteSettings(publicQuery.data?.settings)
   const title=(row:ContentRow)=>'title' in row.payload?row.payload.title:row.payload.name
-  const visible=rows.filter(row=>(filter==='all'||row.kind===filter)&&(row.key+' '+title(row)).toLowerCase().includes(search.toLowerCase()))
+  const visible=rows.filter(row=>matchesSelection(stage,row.deletedAt?'deleted':row.status)&&matchesSelection(filter,row.kind)&&(row.key+' '+title(row)).toLowerCase().includes(search.toLowerCase()))
   return <>
     <AdminPageHeader title={settingsOnly?'站点设置':'公告与帮助政策'} extra={settingsOnly?<Button variant="primary" disabled={busy||query.isLoading||query.isError||publicQuery.isLoading&&!settingsRow} onClick={()=>choose(settingsRow??null,'settings')}>编辑站点资料</Button>:undefined}/>
-    {!settingsOnly?<div className="admin-toolbar admin-content-toolbar">
-      <><input aria-label="搜索内容" placeholder="搜索标题或编号" className={inputClass} value={search} onChange={event=>setSearch(event.target.value)}/><AdminChoiceFilter label="内容类型" value={filter} resetTo="all" options={(['announcement','help','terms','privacy'] as const).map(kind => [kind, labels[kind]])} onChange={choice => setFilter(choice)} /></>
+    {!settingsOnly?<div className="wb-query">
+      <><input aria-label="搜索内容" placeholder="搜索标题或编号" className={inputClass} value={search} onChange={event=>setSearch(event.target.value)}/><AdminFilters active={filter!=='all'||stage!=='all'}><AdminMultiFilter label="内容类型" value={filter} resetTo="all" options={(['announcement','help','terms','privacy'] as const).map(kind => [kind, labels[kind]])} onChange={choice => setFilter(choice)} /><AdminMultiFilter label="发布状态" resetTo="all" value={stage} options={[...Object.entries(statuses),['deleted','已删除']]} onChange={setStage}/></AdminFilters></>
       <div className="md:ml-auto"><AdminActions label="新建" subject="选择内容类型">{(['announcement','help','terms','privacy'] as const).map(kind=><Button key={kind} disabled={busy} onClick={()=>choose(null,kind)}>新建{labels[kind]}</Button>)}</AdminActions></div>
     </div>:null}
-    {query.isLoading?<p role="status" className="py-12 text-center">加载中…</p>:query.isError?<p role="alert" className="py-8">内容读取失败。<button onClick={()=>void query.refetch()}>重试</button></p>:settingsOnly?<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,1fr)]">
+    {query.isLoading?<p role="status" className="py-12 text-center">加载中…</p>:query.isError?<p role="alert" className="py-8">内容读取失败。<button onClick={()=>void query.refetch()}>重试</button></p>:settingsOnly?<div className="wb-site-profile">
       <AdminCard><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">当前公开资料</h2><StatusPill tone={publicQuery.data?.settings?'success':'neutral'}>{publicQuery.data?.settings?'已发布':'默认资料'}</StatusPill></div>
         {publicQuery.isLoading?<p role="status">正在读取公开资料…</p>:publicQuery.isError?<p role="alert">公开资料读取失败。<Button onClick={()=>void publicQuery.refetch()}>重试</Button></p>:<>
           <div className="mb-4 flex items-center gap-3">{publicSettings.logoUrl?<img src={publicSettings.logoUrl} alt="当前站点 Logo" className="h-12 w-12 rounded-lg object-contain"/>:null}<h3 className="text-xl font-semibold">{publicSettings.name}</h3></div>
           <dl className="admin-site-fields"><dt>关于站点</dt><dd>{publicSettings.about||'未设置'}</dd><dt>页脚</dt><dd>{publicSettings.footer||'未设置'}</dd><dt>帮助入口</dt><dd>{publicSettings.docsLabel}</dd><dt>联系入口</dt><dd>{publicSettings.contact.label||'未设置'}{publicSettings.contact.url?<span className="mt-1 block break-all text-xs text-[var(--text-secondary)]">{publicSettings.contact.url}</span>:null}</dd><dt>联系方式</dt><dd>{publicSettings.contact.details||'未设置'}</dd><dt>站点导航</dt><dd><div className="flex flex-wrap gap-2">{publicSettings.navigation.length?publicSettings.navigation.map((item,index)=><span key={index} className="rounded-md border border-[var(--border-default)] px-2 py-1">{item.label}</span>):'未设置'}</div></dd></dl>
         </>}
       </AdminCard>
-      <AdminCard><h2 className="font-semibold">管理草稿</h2><p className="mt-3 text-lg font-medium">{settingsRow?title(settingsRow):publicSettings.name}</p><p className="mt-2 text-sm text-[var(--text-secondary)]">{settingsRow?settingsRow.deletedAt?'草稿已删除，可在编辑中恢复。':'已保存修订 '+settingsRow.revision:'尚未建立管理记录。'}</p><p className="mt-3 text-sm text-[var(--text-secondary)]">{settingsRow?.published?'最近发布：'+new Date(settingsRow.published.publishedAt).toLocaleString():'尚未发布管理草稿。'}</p><p className="mt-3 text-sm text-[var(--text-secondary)]">保存草稿后仍需手动发布，公开资料才会更新。</p><div className="mt-5 flex flex-wrap gap-2">{settingsRow?<Button disabled={busy} onClick={()=>{choose(settingsRow);setPreview(true)}}>预览已保存草稿</Button>:null}</div></AdminCard>
+      <AdminCard>
+        <h2 className="font-semibold">管理草稿</h2>
+        {settingsRow?<div className="wb-draft">
+          <div><strong>{title(settingsRow)}</strong><span>{settingsRow.deletedAt?'已删除，可在编辑中恢复':'修订 '+settingsRow.revision}</span></div>
+          <Button disabled={busy} onClick={()=>{choose(settingsRow);setPreview(true)}}>预览已保存草稿</Button>
+        </div>:<p className="my-3 text-sm text-[var(--text-secondary)]">暂无草稿</p>}
+      </AdminCard>
     </div>:<AdminCard>
       <h2 className="mb-2 font-semibold">内容列表 <span className="ml-2 text-xs font-normal text-[var(--text-secondary)]">{visible.length} 项</span></h2>
       {visible.length?visible.map(row=><article key={row.id} className="admin-list-row">
-        <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-medium">{title(row)||'未命名'}</h3><StatusPill tone={row.deletedAt?'danger':row.status==='active'?'success':'neutral'}>{row.deletedAt?'已删除（可恢复）':statuses[row.status]}</StatusPill></div><div className="admin-list-meta"><span>{labels[row.kind]}</span><span>编号：{row.key}</span><span>内容版本：{row.published?.contentVersion ?? '尚未发布'}</span>{row.kind==='announcement'?<span>{{home:'首页',studio:'创作中心',both:'首页和创作中心'}[row.payload.scope]}</span>:null}</div></div>
-        <Button size="sm" onClick={()=>choose(row)} disabled={busy} aria-label={'编辑'+labels[row.kind]+'：'+title(row)}>编辑{labels[row.kind]}</Button>
+        <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-medium">{title(row)||'未命名'}</h3><StatusPill tone={row.deletedAt?'danger':row.status==='active'?'success':'neutral'}>{row.deletedAt?'已删除（可恢复）':statuses[row.status]}</StatusPill></div><div className="admin-list-meta"><span>{labels[row.kind]}</span><span>{row.published?'已发布 v'+row.published.contentVersion:'尚未发布'}</span>{row.kind==='announcement'?<span>{{home:'首页',studio:'创作中心',both:'首页和创作中心'}[row.payload.scope]}</span>:null}</div></div>
+        <div className="flex shrink-0 flex-wrap gap-2"><Button size="sm" onClick={()=>{choose(row);setPreview(true)}} disabled={busy}>预览</Button><Button size="sm" onClick={()=>choose(row)} disabled={busy} aria-label={'编辑'+labels[row.kind]+'：'+title(row)}>编辑{labels[row.kind]}</Button></div>
       </article>):<p className="py-12 text-center text-[var(--text-secondary)]">{rows.length?'没有匹配内容':'暂无内容，请先新建。'}</p>}
     </AdminCard>}
     {editorOpen?<div className="admin-portal fixed inset-0 z-[150] flex items-center justify-center bg-black/35 p-3" hidden={Boolean(confirm)} style={confirm?{display:"none"}:undefined}><div ref={editorDialog} role="dialog" aria-modal="true" aria-labelledby="content-editor-title" tabIndex={-1} className="admin-editor-dialog">

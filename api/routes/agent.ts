@@ -1016,7 +1016,7 @@ router.get('/runs/:runId/stream', async (req: Request, res: Response): Promise<v
       10,
     )
 
-    await streamLoopRun(userId, req.params.runId, Number.isFinite(sinceSeq) ? sinceSeq : 0, res)
+    await streamLoopRun(userId, req.params.runId, Number.isFinite(sinceSeq) ? sinceSeq : 0, res, req.query.sync === '1')
   } catch (error) {
     const requestId = createRequestId()
     sendRouteError(res, requestId, error)
