@@ -52,6 +52,10 @@ final class SpeechModelStore {
     File tokensFile() { return new File(directory, "tokens.txt"); }
     File vadFile() { return new File(directory, "silero_vad.onnx"); }
 
+    boolean hasAnyFile() {
+        return modelFile().isFile() || tokensFile().isFile() || vadFile().isFile();
+    }
+
     boolean verified(Cancellation cancellation) throws IOException {
         return valid(modelFile(), MODEL_BYTES, MODEL_SHA, cancellation)
                 && valid(tokensFile(), TOKENS_BYTES, TOKENS_SHA, cancellation)
@@ -71,7 +75,7 @@ final class SpeechModelStore {
             if (valid[i]) existing += sizes[i];
         }
         long remaining = TOTAL_BYTES - existing;
-        if (directory.getUsableSpace() < remaining + 32L * 1024 * 1024) {
+        if (remaining > 0 && directory.getUsableSpace() < remaining + 32L * 1024 * 1024) {
             throw new IOException("Insufficient free storage for the offline model (about 240 MB plus 32 MB reserve).");
         }
         progress.update((double) existing / TOTAL_BYTES);

@@ -21,9 +21,11 @@ public class SpeechModelStoreTest {
     }
     @Test public void missingAndPartialModelNeverReady() throws Exception {
         SpeechModelStore store = new SpeechModelStore(temporary.getRoot());
+        assertFalse(store.hasAnyFile());
         assertFalse(store.verified(new SpeechModelStore.Cancellation()));
         assertTrue(store.modelFile().getParentFile().mkdirs());
         Files.write(store.modelFile().toPath(), new byte[]{1, 2, 3});
+        assertTrue(new SpeechModelStore(temporary.getRoot()).hasAnyFile());
         assertFalse(store.verified(new SpeechModelStore.Cancellation()));
     }
     @Test(expected = CancellationException.class) public void cancelledValidationStops() throws Exception {

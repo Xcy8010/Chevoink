@@ -32,6 +32,8 @@ public class ChevoinkSpeechPlugin extends Plugin {
     private volatile boolean sdkReady;
     private volatile boolean ready;
     private volatile boolean checking = true;
+    private volatile boolean checkFailed;
+    private volatile boolean incomplete;
     private volatile boolean destroyed;
     private volatile boolean deleting;
     private Operation active;
@@ -52,17 +54,27 @@ public class ChevoinkSpeechPlugin extends Plugin {
 
     @Override public void load() {
         store = new SpeechModelStore(getContext().getNoBackupFilesDir());
-        worker.execute(() -> {
-            try {
-                System.loadLibrary("sherpa-onnx-jni");
-                sdkReady = true;
-                ready = store.verified(startup);
-            } catch (IOException | RuntimeException | LinkageError e) {
-                ready = false;
-            } finally {
-                checking = false;
-            }
-        });
+        worker.execute(this::checkInstallation);
+    }
+
+    private void checkInstallation() {
+        try {
+            if (!sdkReady) System.loadLibrary("sherpa-onnx-jni");
+            sdkReady = true;
+            ready = store.verified(startup);
+            incomplete = !ready && store.hasAnyFile();
+            checkFailed = false;
+        } catch (IOException | RuntimeException | LinkageError e) {
+            ready = false;
+            checkFailed = true;
+        } finally {
+            checking = false;
+            notifyStatusChanged();
+        }
+    }
+
+    private void notifyStatusChanged() {
+        if (!destroyed) notifyListeners("modelStatusChanged", new JSObject());
     }
 
     static boolean trustedOrigin(String value) {
@@ -85,9 +97,20 @@ public class ChevoinkSpeechPlugin extends Plugin {
 
     @PluginMethod public void status(PluginCall call) {
         trusted(call, () -> {
+            if (call.getBoolean("retry", false) && checkFailed && !checking && !deleting) {
+                checking = true;
+                worker.execute(this::checkInstallation);
+            }
+            // Read busy before ready. A concurrent finish cannot pair stale ready=false
+            // with busy=false after installation has already completed.
+            boolean busy;
+            synchronized (lock) { busy = active != null || deleting; }
+            boolean pending = checking || deleting;
             JSObject result = new JSObject();
-            result.put("ready", sdkReady && ready && !deleting);
-            result.put("checking", checking);
+            result.put("ready", !pending && sdkReady && ready);
+            result.put("checking", pending);
+            result.put("checkFailed", !pending && checkFailed);
+            result.put("incomplete", !pending && incomplete);
             result.put("sdkReady", sdkReady);
             result.put("modelId", SpeechModelStore.MODEL_ID);
             result.put("downloadBytes", SpeechModelStore.TOTAL_BYTES);
@@ -95,7 +118,7 @@ public class ChevoinkSpeechPlugin extends Plugin {
             result.put("sampleRate", SpeechPcm.SAMPLE_RATE);
             result.put("maxSeconds", 60);
             result.put("maxSegmentSeconds", 20);
-            synchronized (lock) { result.put("busy", active != null || deleting); }
+            result.put("busy", busy);
             call.resolve(result);
         });
     }
@@ -118,6 +141,8 @@ public class ChevoinkSpeechPlugin extends Plugin {
                         });
                     }
                     operation.cancellation.check();
+                    incomplete = false;
+                    checkFailed = false;
                     ready = true;
                     JSObject event = new JSObject();
                     event.put("progress", 1.0);
@@ -127,8 +152,12 @@ public class ChevoinkSpeechPlugin extends Plugin {
                     finish(operation);
                     operation.resolve(result);
                 } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError e) {
+                    incomplete = !ready && store.hasAnyFile();
                     fail(operation, e, "DOWNLOAD_FAILED");
-                } finally { finish(operation); }
+                } finally {
+                    finish(operation);
+                    notifyStatusChanged();
+                }
             });
         });
     }
@@ -211,6 +240,8 @@ public class ChevoinkSpeechPlugin extends Plugin {
                 try {
                     releaseRecognizer();
                     store.delete();
+                    incomplete = false;
+                    checkFailed = false;
                     ready = false;
                     deleting = false;
                     JSObject result = new JSObject();
@@ -218,8 +249,9 @@ public class ChevoinkSpeechPlugin extends Plugin {
                     call.resolve(result);
                 } catch (IOException | RuntimeException | LinkageError e) {
                     ready = false;
+                    checkFailed = true;
                     call.reject("Could not remove the offline model; retry deletion.", "DELETE_FAILED");
-                } finally { deleting = false; }
+                } finally { deleting = false; notifyStatusChanged(); }
             });
         });
     }
