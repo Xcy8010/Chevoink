@@ -130,6 +130,9 @@ fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
 reviewed.set(resetCardsMigrationName, resetCardsMigrationChecksum)
 fullHistoryPlans.add(resetCardsMigrationName)
+const workbench = '20261220000100_admin_workbench'
+reviewed.set(workbench, 'd24127df0ee2c5d8f6a28edea59194f07a60d738f965062399c5e77b9ac31bb8')
+fullHistoryPlans.add(workbench)
 fullHistoryPlans.add(nextPromptMigrationName)
 fullHistoryPlans.add(emailTemplateSettingsMigrationName)
 fullHistoryPlans.add(membershipPlan)
@@ -158,6 +161,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
   const resetCardsTarget = `${resetCardsMigrationName}/migration.sql`
+  const workbenchTarget = `${workbench}/migration.sql`
+  if (digest(previous.replaceAll('\r\n', '\n')) === resetCardsCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === '0891e60e1c44654e90586dc97a9d1cbef3fbc548394d3283aa5e8709ea2c9e1f'
+    && !oldFiles.some(([name]) => name === workbenchTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== workbenchTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === workbenchTarget)?.[1] === reviewed.get(workbench)) return workbench
   if (digest(previous.replaceAll('\r\n', '\n')) === resetCardsBaselineSchema
     && digest(next.replaceAll('\r\n', '\n')) === resetCardsCandidateSchema
     && !oldFiles.some(([name]) => name === resetCardsTarget)
@@ -1599,6 +1608,24 @@ async function main() {
           throw Error('Email template settings do not match the reviewed migration')
         }
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, columns, indexes }
+      }
+      if (plan === workbench) {
+        const [catalog] = await tx.$queryRawUnsafe(`SELECT
+          to_regclass('"AdminShortcuts"') IS NOT NULL AS shortcuts,
+          to_regclass('"CreationFailure"') IS NOT NULL AS failures,
+          (SELECT count(*)::int FROM information_schema.columns WHERE table_schema=current_schema()
+            AND table_name IN ('AdminShortcuts','CreationFailure')) AS columns,
+          (SELECT count(*)::int FROM pg_index i JOIN pg_class c ON i.indexrelid=c.oid
+            WHERE i.indrelid IN (to_regclass('"AdminShortcuts"'),to_regclass('"CreationFailure"'))
+            AND i.indisvalid AND i.indisready AND (i.indisprimary
+              OR (c.relname='CreationFailure_source_operationId_key' AND i.indisunique)
+              OR c.relname='CreationFailure_reviewedAt_createdAt_id_idx')) AS indexes`)
+        const applied = phase === 'after'
+        if (catalog.shortcuts !== applied || catalog.failures !== applied ||
+            catalog.columns !== (applied ? 13 : 0) || catalog.indexes !== (applied ? 4 : 0)) {
+          throw Error('Admin workbench catalog does not match the reviewed migration')
+        }
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, catalog }
       }
       if (plan === resetCardsMigrationName) {
         const [catalog] = await tx.$queryRawUnsafe(`SELECT

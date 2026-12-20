@@ -159,7 +159,22 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const resetCardsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const workbenchSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const resetCardsSchema = () => workbenchSchema().split('\nmodel AdminShortcuts {')[0]
+  it('allows only the reviewed workbench addition and preserves prior migration checksums', () => {
+    const f = fixture()
+    const name = '20261220000100_admin_workbench'
+    const sql = `prisma/migrations/${name}/migration.sql`
+    writeFileSync(path.join(f.baseline, 'prisma/schema.prisma'), resetCardsSchema())
+    writeFileSync(path.join(f.candidate, 'prisma/schema.prisma'), workbenchSchema())
+    const target = path.join(f.candidate, sql)
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, readFileSync(sql))
+    expect(releaseMigrationPlan(f.candidate, f.baseline)).toBe(name)
+    expect(readFileSync('deploy/deploy-production.sh', 'utf8')).toContain('admin workbench migration requires API-only deployment')
+    writeFileSync(target, 'SELECT 1;')
+    expect(() => releaseMigrationPlan(f.candidate, f.baseline)).toThrow()
+  })
   const agentDeviceSchema = () => resetCardsSchema()
     .replace(/^ {2}(?:creditResetCards|agentCreditResetCardsEnabled)\b[^\n]*\n/gm, '')
     .replace(/^model CreditResetCard \{\n[\s\S]*?^\}\n\n/gm, '')
