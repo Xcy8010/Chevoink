@@ -1,3 +1,4 @@
+import { batchFilename, parseAttachmentBatch } from './attachment-batch.js'
 import { parseDocx } from './parsers/docx.js'
 import { parsePdf } from './parsers/pdf.js'
 import { parseText } from './parsers/text.js'
@@ -63,14 +64,19 @@ export async function parseNovelImportFile(buffer: Buffer, filename: string, opt
       if (chapter.content.length > 100_000) result.warnings.push({ code: 'IMPORT_CHAPTER_TOO_LARGE', message: '单章正文超过 10 万字符，请在预览中拆章；原文未截断。', source: chapter.source, blocking: true })
     }
     const exportedNonBody = extension === 'zip' && ((result.plans ?? []).some(plan => plan.content.trim())
+      || result.memories?.some(memory => memory.content.trim())
       || result.sourceChars > 0 && Object.keys(result.metadata).length > 0)
     if ((!member || !imageExtension.test(source)) && !result.volumes.some((volume) => volume.chapters.some((chapter) => chapter.content.trim())) && !exportedNonBody) {
-      result.warnings.push({ code: 'IMPORT_NO_BODY', message: '未取得非空正文，不能导入或覆盖作品。', source, blocking: true })
+      result.warnings.push({ code: 'IMPORT_NO_BODY', message: '未找到可导入的正文、计划、记忆卡或作品信息。', source, blocking: true })
     }
     checkStructure(result)
     context.check()
     return result
   }
   if (!filename || filename.length > 2048 || hasUnsafeControls(filename)) throw new NovelImportParseError('FILE_TYPE_MISMATCH', '文件名无效。')
+  if (filename === batchFilename) {
+    limit(buffer.length <= NOVEL_IMPORT_LIMITS.fileBytes, '附件合计超过 50 MiB，请分批导入。')
+    return parseAttachmentBatch(buffer, context, parse)
+  }
   return parse(buffer, filename)
 }

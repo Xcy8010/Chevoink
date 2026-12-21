@@ -1,5 +1,6 @@
 import { env } from '../config/env.js'
 import { DataAccessError, prisma } from './prisma.js'
+import { isProviderQuotaError, providerQuotaError } from './provider-quota-error.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { getToolModelRuntime, type ToolModelRuntime } from './tool-model-config.js'
 import { assignedTaskModel } from './agent/model-assignment-context.js'
@@ -144,7 +145,7 @@ async function requestOnce(image: { buffer: Buffer; mime: string }, question: st
   let decoded: unknown
   try { decoded = JSON.parse(body) } catch {
     if (response.ok) throw new DataAccessError(502, 'VISION_ERROR', '视觉服务返回了无效响应。')
-    decoded = {}
+    decoded = body
   }
   const payload = decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded as Record<string, unknown> : {}
   const usage = payload.usage && typeof payload.usage === 'object' && !Array.isArray(payload.usage) ? payload.usage as Record<string, unknown> : {}
@@ -152,6 +153,9 @@ async function requestOnce(image: { buffer: Buffer; mime: string }, question: st
   promptTokens = tokenCount(usage.prompt_tokens)
   completionTokens = tokenCount(usage.completion_tokens)
 
+  if (isProviderQuotaError(payload.error ?? (!response.ok ? decoded : undefined))) {
+    throw providerQuotaError(selected?.tier === 'custom')
+  }
   if (response.status === 429 || response.status >= 500) {
     throw new VisionRetryableError(`视觉服务返回 ${response.status}`)
   }

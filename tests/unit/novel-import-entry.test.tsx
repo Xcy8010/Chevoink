@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { importNovelTitle } from '../../src/features/studio/lib/import-file'
 import StudioCommandBar from '../../src/features/studio/components/StudioCommandBar'
 import StudioSettingsDialog from '../../src/features/studio/components/StudioSettingsDialog'
 import StudioToolbar from '../../src/features/studio/components/StudioToolbar'
@@ -41,7 +42,9 @@ it.each(['work', 'ide'] as const)('places import immediately above export in the
   const upload = screen.getByRole('button', { name: '一键导入' })
   expect(upload.nextElementSibling).toBe(screen.getByRole('button', { name: '一键导出' }))
   fireEvent.click(upload)
-  expect(onImport).toHaveBeenCalledOnce()
+  expect(onImport).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '在当前作品内导入' }))
+  expect(onImport).toHaveBeenCalledExactlyOnceWith('current')
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '作品' }))
 })
 
@@ -107,7 +110,9 @@ it('toolbar import is optional, above export, and returns focus to a persistent 
   const upload = screen.getByRole('button', { name: '一键导入' })
   expect(upload.nextElementSibling).toBe(screen.getByRole('button', { name: '一键导出' }))
   fireEvent.click(upload)
-  expect(onImport).toHaveBeenCalledOnce()
+  expect(onImport).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '在当前作品内导入' }))
+  expect(onImport).toHaveBeenCalledExactlyOnceWith('current')
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '更多操作' }))
 })
 
@@ -145,7 +150,61 @@ it('opens the shared new work flow before the volume entry', () => {
   render(<MemoryRouter><StudioCommandBar {...commandProps} onCreateNovel={create} onCreateVolume={vi.fn()} /></MemoryRouter>)
   fireEvent.click(screen.getByRole('button', { name: '作品' }))
   const button = screen.getByRole('button', { name: '新建作品' })
-  expect(button.nextElementSibling?.textContent).toBe('新建卷')
+  expect(button.nextElementSibling).toBe(screen.getByRole('button',{name:'新建卷'}))
+  expect(button.nextElementSibling?.textContent).toContain('Ctrl+Alt+V')
   fireEvent.click(button)
   expect(create).toHaveBeenCalledOnce()
+})
+
+it.each([['在当前作品内导入', 'current'], ['创建新作品并导入', 'new']])('opens the import destination choice before %s', (label, destination) => {
+  const choose = vi.fn()
+  render(<MemoryRouter><StudioCommandBar {...commandProps} onImport={choose} /></MemoryRouter>)
+  fireEvent.click(screen.getByRole('button', { name: '作品' }))
+  fireEvent.click(screen.getByRole('button', { name: '一键导入' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const trigger = screen.getByRole('button', { name: '一键导入' })
+  const choices = screen.getByRole('group', { name: '导入位置' })
+  expect(trigger.nextElementSibling).toBe(screen.getByRole('button', { name: '一键导出' }))
+  expect(choices.closest('.studio-novel-actions')).toBeNull()
+  expect(choices.parentElement?.parentElement).toBe(trigger.closest('.studio-floating-menu'))
+  expect(choices.querySelectorAll('button')).toHaveLength(2)
+  expect(choose).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: label }))
+  expect(choose).toHaveBeenCalledExactlyOnceWith(destination)
+})
+
+it('switches from chapter settings to the import submenu and returns focus one level at a time', () => {
+  render(<MemoryRouter><StudioCommandBar {...commandProps} /></MemoryRouter>)
+  fireEvent.click(screen.getByRole('button', { name: '作品' }))
+  const chapter = screen.getByRole('button', { name: '章节设置' })
+  const trigger = screen.getByRole('button', { name: '一键导入' })
+  fireEvent.click(chapter)
+  fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+  expect(chapter.getAttribute('aria-expanded')).toBe('false')
+  const current = screen.getByRole('button', { name: '在当前作品内导入' })
+  expect(document.activeElement).toBe(current)
+  fireEvent.keyDown(current, { key: 'ArrowDown' })
+  const create = screen.getByRole('button', { name: '创建新作品并导入' })
+  expect(document.activeElement).toBe(create)
+  fireEvent.keyDown(create, { key: 'ArrowLeft' })
+  expect(document.activeElement).toBe(trigger)
+  expect(screen.queryByRole('group', { name: '导入位置' })).toBeNull()
+})
+
+it('cancels without choosing a file or creating a work', () => {
+  const choose = vi.fn()
+  render(<MemoryRouter><StudioCommandBar {...commandProps} onImport={choose} /></MemoryRouter>)
+  fireEvent.click(screen.getByRole('button', { name: '作品' }))
+  const trigger = screen.getByRole('button', { name: '一键导入' })
+  fireEvent.click(trigger)
+  fireEvent.click(trigger)
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByRole('group', { name: '导入位置' })).toBeNull()
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it('names the new work from the selected manuscript or export archive', () => {
+  expect(importNovelTitle('长街夜雨-一键导出.zip')).toBe('长街夜雨')
+  expect(importNovelTitle('长街夜雨.v2.MD')).toBe('长街夜雨.v2')
+  expect(importNovelTitle('长'.repeat(100) + '.doc')).toHaveLength(80)
 })

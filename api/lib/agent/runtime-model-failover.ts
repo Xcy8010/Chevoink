@@ -82,8 +82,12 @@ export function rejectedRouteCanFailOver(status: number, usage: ProviderUsage | 
   return [408, 500, 502, 503, 504].includes(status) && explicitlyZero
 }
 
+export function isTransientModelRejection(result: { httpStatus: number; code?: string }) {
+  return !result.code && ([408, 425, 429].includes(result.httpStatus) || result.httpStatus >= 500 && result.httpStatus < 600)
+}
+
 export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operation: AgentOperation,
-  purpose: 'route' | 'quota_retry' | 'author_retry' = 'route') {
+  purpose: 'route' | 'quota_retry' | 'author_retry' | 'transient' = 'route') {
   const model = state.configuration.model
   if (operation.kind !== 'provider' || operation.status !== 'failed'
     || operation.id !== state.frame.state.pendingOperationId || operation.taskRootId !== state.root.id
@@ -95,7 +99,10 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
   const failure = rejectedReceipt.safeParse(attempt.result)
   if (!failure.success) return null
   const { code, httpStatus } = failure.data.result
-  if (purpose === 'author_retry') {
+  if (purpose === 'transient') {
+    if (!attempt.completedAt || !isTransientModelRejection(failure.data.result)
+      || !canSeparateFailedUsage(attempt.usageReceipt, failure.data.result)) return null
+  } else if (purpose === 'author_retry') {
     if (!attempt.completedAt || httpStatus < 400 || httpStatus > 599
       || !canSeparateFailedUsage(attempt.usageReceipt, failure.data.result)) return null
   } else if (purpose === 'quota_retry' ? code !== 'AI_PROVIDER_QUOTA_EXCEEDED'
@@ -164,6 +171,7 @@ export async function isRecordedModelRetry(tx: RuntimeTx, taskRootId: string, op
   const failure = await readProviderFailureReceipt(tx, taskRootId, operationId, before)
   if (!failure) return false
   if (await hasAuthorRetry(tx, taskRootId, operationId, failure, before)) return true
+  if (await hasSeparateModelRetry(tx, taskRootId, operationId, failure, before)) return true
   const confirmation = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `model-route-rejection:${failure.id}` } })
   return confirmation?.taskRootId === taskRootId && confirmation.operationId === operationId && confirmation.runId === failure.runId
     && confirmation.type === 'model.route.rejection_confirmed' && confirmation.sequence < before
@@ -179,6 +187,17 @@ export function canSeparateFailedUsage(usage: ProviderUsage | null, result: { ht
   return isExplicitlyZeroProviderUsage(usage) || (result.cleanQuotaRefusal === true && result.httpStatus === 402
     && result.code === 'AI_PROVIDER_QUOTA_EXCEEDED' && usage.source === 'unknown'
     && usage.promptTokens === null && usage.completionTokens === null && usage.cacheHitTokens === null && usage.cacheMissTokens === null)
+}
+
+// A separate attempt permits progress, never a zero-use settlement or a release of funds.
+export async function hasSeparateModelRetry(tx: RuntimeTx, taskRootId: string, operationId: string,
+  failure: NonNullable<Awaited<ReturnType<typeof readProviderFailureReceipt>>>, before?: bigint) {
+  if (!isTransientModelRejection(failure.rejection)) return false
+  const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `model-separate-retry:${failure.id}` } })
+  return event?.taskRootId === taskRootId && event.operationId === operationId && event.runId === failure.runId
+    && event.type === 'model.transient.separated' && (before === undefined || event.sequence < before)
+    && runtimeJson(event.payload).hash === runtimeJson({ attemptId: failure.id, resultHash: failure.resultHash }).hash
+    && Boolean(await readProviderFailureReceipt(tx, taskRootId, operationId, event.sequence, failure.resultHash!))
 }
 
 export async function hasAuthorRetry(tx: RuntimeTx, taskRootId: string, operationId: string,
@@ -293,10 +312,11 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
     routeRevision: modelRouteRevision(route), tokenPrice: price } } }
 }
 
-export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseToken, state: Execution, operation: AgentOperation) {
+export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseToken, state: Execution, operation: AgentOperation,
+  recovering?: RejectedRoute) {
   const model = state.configuration.model
   if (model.tier !== 'lite' || lease.parent) return null
-  const rejected = await readRejectedRoute(tx, state, operation)
+  const rejected = recovering ?? await readRejectedRoute(tx, state, operation)
   if (!rejected) return null
   const { attempt, httpStatus } = rejected
   const config = await frozenLiteConfig(tx, model)
@@ -318,11 +338,17 @@ export async function advanceRejectedModelRoute(tx: RuntimeTx, lease: RunLeaseTo
   if (sameRun) tried.add(currentId)
   // An author retry begins a new sweep of confirmed rejections only. It
   // starts with a different configured route when one exists.
+  const unavailable = new Set(prior.flatMap(item => {
+    const data = z.object({ from: z.string(), httpStatus: z.number() }).safeParse(item.payload)
+    return data.success && !isTransientModelRejection(data.data) ? [data.data.from] : []
+  }))
   const next = routes.find(item => item.id !== currentId && !tried.has(item.id))
+    ?? (recovering ? routes.slice(routes.indexOf(current) + 1).concat(routes.slice(0, routes.indexOf(current)))
+      .find(route => !unavailable.has(route.id)) : undefined)
     ?? (sameRun || tried.has(currentId) ? undefined : current)
   // The same authenticated, zero-use rejection that permits the next route
   // also ends this attempt's temporary hold; its receipt is kept unchanged.
-  await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
+  if (!recovering) await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
   if (!next) return { exhaustedRoutes: frame, httpStatus }
 
   const { weightedRoute: _oldWeighted, ...previous } = model

@@ -1,3 +1,7 @@
+import { sidebarGesture } from '../sidebar-gesture'
+import { studioInert } from './use-studio-presence'
+import { shortcutChord, useShortcuts, canDispatch } from '../studio-shortcuts'
+import ImportDestinationMenu, { type ImportDestination } from './ImportDestinationMenu'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -61,7 +65,7 @@ type Props = {
   onOpenNovelMeta?: () => void
   onExportNovel?: () => void
   /** 入口始终展示；服务端开关关闭时由导入弹窗给出未开放提示，不在菜单层隐藏 */
-  onImportNovel: () => void
+  onImportNovel: (destination: ImportDestination) => void
   onPublishNovel?: () => void
   onToggleNovelCompletion?: () => void
 }
@@ -79,8 +83,7 @@ type DangerAction =
 type TaskCard = { task: SidebarTask; x: number; y: number }
 
 const COLLAPSE_AT = MIN_WIDTH
-/** 折叠态悬停peek的横向宽度上限：悬浮预览不需要展开态那么宽 */
-const PEEK_MAX_WIDTH = 288
+const PEEK_DWELL_MS = 160
 const VISIBLE_PROJECT_TASKS = 5
 const VISIBLE_RECENT_TASKS = 10
 const workspaceSessionsKey = ['agent', 'sessions', 'workspace-navigation'] as const
@@ -148,7 +151,9 @@ export default function StudioWorkspaceSidebar(props: Props) {
   useEffect(() => {
     if (!dragRef.current) onWidthChangeRef.current?.(width)
   }, [width])
-  const [peek, setPeek] = useState(false)
+  const [peekState, setPeekState] = useState<'idle' | 'open' | 'dismissed'>('idle')
+  const peek = peekState === 'open'
+  const searchShortcut = useShortcuts().key('search')
   const [searchOpen, setSearchOpen] = useState(false)
   const [timeline, setTimeline] = useState(false)
   const [searchText, setSearchText] = useState('')
@@ -166,15 +171,31 @@ export default function StudioWorkspaceSidebar(props: Props) {
   const [taskCard, setTaskCard] = useState<TaskCard | null>(null)
   const taskCardTimerRef = useRef<number | null>(null)
   const [busy, setBusy] = useState(false)
-  const peekCloseTimerRef = useRef<number | null>(null)
+  const peekTimer = useRef<number | null>(null)
+  const cancelPeekTimer = useCallback(() => {
+    if (peekTimer.current !== null) window.clearTimeout(peekTimer.current)
+    peekTimer.current = null
+  }, [])
+  useLayoutEffect(() => cancelPeekTimer, [props.open, cancelPeekTimer])
   const resizeRootRef = useRef<HTMLElement>(null)
   const [foldingSidebar, setFoldingSidebar] = useState(false)
-  useEffect(() => {
+  // Mark a fold in the same commit as the width change. A layout effect
+  // is too late when the split pane measures its bounds during a drag.
+  const visible = props.open || peek
+  const floating = !props.open && !foldingSidebar
+  const [lastOpen, setLastOpen] = useState(props.open)
+  if (lastOpen !== props.open) {
+    setLastOpen(props.open)
+    setPeekState('idle')
     setFoldingSidebar(true)
-    const timer = setTimeout(() => setFoldingSidebar(false), 220)
+  }
+  useEffect(() => {
+    if (!foldingSidebar) return
+    // Fallback if the transition is interrupted or motion is reduced.
+    const timer = setTimeout(() => setFoldingSidebar(false), 340)
     return () => clearTimeout(timer)
-  }, [props.open])
-  const dragRef = useRef<{ x: number; width: number; raw: number; pointer: number; open: boolean } | null>(null)
+  }, [props.open, foldingSidebar])
+  const dragRef = useRef<{ x: number; width: number; pointer: number; open: boolean; expand: ReturnType<typeof sidebarGesture> } | null>(null)
   useEffect(() => {
     const cancel = () => {
       const gesture = dragRef.current
@@ -182,9 +203,14 @@ export default function StudioWorkspaceSidebar(props: Props) {
       if (gesture && resizeRootRef.current?.hasPointerCapture(gesture.pointer)) resizeRootRef.current.releasePointerCapture(gesture.pointer)
       if (gesture) delete document.documentElement.dataset.studioResizing
     }
-    window.addEventListener('blur', cancel)
-    return () => { window.removeEventListener('blur', cancel); cancel() }
-  }, [])
+    const blur = () => {
+      cancel()
+      cancelPeekTimer()
+      setPeekState('idle')
+    }
+    window.addEventListener('blur', blur)
+    return () => { window.removeEventListener('blur', blur); cancel() }
+  }, [cancelPeekTimer])
   // 作品列表滚动位置记忆：折叠/展开或切换作品重挂载后恢复，不再回到顶部
   const listScrollTopRef = useRef(0)
   const restoreListScroll = useCallback((element: HTMLDivElement | null) => {
@@ -281,7 +307,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
   }, [])
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen(true) }
+      if (searchShortcut && shortcutChord(event) === searchShortcut && canDispatch(event)) { event.preventDefault(); setSearchOpen(true) }
       if (event.key === 'Escape') {
         if (contextPanelRef.current?.contains(document.activeElement)) contextTriggerRef.current?.focus()
         setSearchOpen(false)
@@ -290,9 +316,8 @@ export default function StudioWorkspaceSidebar(props: Props) {
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [])
+  }, [searchShortcut])
   useEffect(() => () => {
-    if (peekCloseTimerRef.current !== null) window.clearTimeout(peekCloseTimerRef.current)
     if (taskCardTimerRef.current !== null) window.clearTimeout(taskCardTimerRef.current)
   }, [])
 
@@ -461,22 +486,25 @@ export default function StudioWorkspaceSidebar(props: Props) {
   function beginResize(event: React.PointerEvent) {
     if (event.button !== 0) return
     event.preventDefault()
+    if(dragRef.current) return
+    setFoldingSidebar(false)
     resizeRootRef.current?.setPointerCapture(event.pointerId)
-    const initial = props.open ? width : MIN_WIDTH
-    dragRef.current = { x: event.clientX, width: initial, raw: initial, pointer: event.pointerId, open: props.open }
+    const initial = props.open ? resizeRootRef.current?.getBoundingClientRect().width || width : MIN_WIDTH
+    dragRef.current = { x: event.clientX, width: initial, expand:sidebarGesture(COLLAPSE_AT,props.open), pointer: event.pointerId, open: props.open }
     document.documentElement.dataset.studioResizing = 'true'
-    setPeek(false)
+    cancelPeekTimer()
+    setPeekState('idle')
   }
   function resize(event: React.PointerEvent) {
     if (!dragRef.current || dragRef.current.pointer !== event.pointerId) return
     const raw = dragRef.current.width + event.clientX - dragRef.current.x
-    dragRef.current.raw = raw
-    const open = raw >= COLLAPSE_AT + (dragRef.current.open ? -24 : 24)
-    if (open !== dragRef.current.open) {
-      dragRef.current.open = open
+    const state = dragRef.current
+    const open = state.expand(raw)
+    if (open !== state.open) {
+      state.open = open
       props.onOpenChange(open)
     }
-    if (open) setWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, raw)))
+    if (open && raw > MIN_WIDTH) setWidth(Math.min(MAX_WIDTH, raw))
   }
   function finishResize() {
     const state = dragRef.current; dragRef.current = null
@@ -488,17 +516,20 @@ export default function StudioWorkspaceSidebar(props: Props) {
     }
   }
 
-  function showPeek() {
-    if (dragRef.current) return
-    if (peekCloseTimerRef.current !== null) window.clearTimeout(peekCloseTimerRef.current)
-    peekCloseTimerRef.current = null
-    setPeek(true)
+  function schedulePeek(event: React.PointerEvent) {
+    if (event.pointerType === 'touch' || event.buttons || dragRef.current || peek || document.documentElement.dataset.studioResizing) return
+    cancelPeekTimer()
+    peekTimer.current = window.setTimeout(() => {
+      peekTimer.current = null
+      if (!dragRef.current && !document.documentElement.dataset.studioResizing) setPeekState('open')
+    }, PEEK_DWELL_MS)
   }
   function schedulePeekClose() {
-    if (peekCloseTimerRef.current !== null) window.clearTimeout(peekCloseTimerRef.current)
-    peekCloseTimerRef.current = window.setTimeout(() => {
-      setPeek(false)
-      peekCloseTimerRef.current = null
+    cancelPeekTimer()
+    if (!peek || dragRef.current) return
+    peekTimer.current = window.setTimeout(() => {
+      peekTimer.current = null
+      setPeekState('dismissed')
     }, 180)
   }
 
@@ -615,7 +646,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
 
   function body() {
     return <div className="studio-sidebar-surface relative flex h-full min-h-0 flex-col bg-[var(--app-bg)]">
-      <StudioSidebarHeader key={props.open || peek ? 'visible' : 'hidden'}
+      <StudioSidebarHeader
         actions={<button type="button" className="studio-task-view-toggle" aria-label="任务视图" aria-pressed={timeline}
           title={timeline ? '按作品查看' : '按时间查看任务'} onClick={() => {
             listScrollTopRef.current = 0
@@ -755,7 +786,6 @@ export default function StudioWorkspaceSidebar(props: Props) {
     </div>
   }
 
-  const peekWidth = Math.min(width, PEEK_MAX_WIDTH)
 
   // 右键菜单与「更多」卡片共用同一套条目样式，避免两处菜单视觉漂移
   const menuItem = 'flex h-9 w-full items-center gap-2 rounded-[8px] px-2 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)] disabled:opacity-40'
@@ -781,8 +811,29 @@ export default function StudioWorkspaceSidebar(props: Props) {
   const foundNovels = novels.filter((item) => !needle || novelTitle(item).toLocaleLowerCase().includes(needle))
 
   return <>
-    <aside data-sidebar-folding={foldingSidebar} ref={resizeRootRef} onPointerMove={resize} onPointerUp={finishResize} onPointerCancel={finishResize} onLostPointerCapture={finishResize} className={cn('studio-resizable-panel relative z-30 h-full min-h-0 shrink-0 overflow-visible border-r bg-[var(--app-bg)] transition-[width,border-color] duration-200 ease-[cubic-bezier(.22,1,.36,1)]', props.open ? 'border-[var(--border-subtle)]' : 'border-transparent')} style={{ width: props.open ? width : 0 }} data-workspace-sidebar={props.open ? 'open' : 'collapsed'}>{props.open ? body() : null}<div role="separator" aria-label="调整左侧栏宽度" aria-orientation="vertical" aria-valuenow={props.open ? width : 0} aria-valuemin={0} aria-valuemax={MAX_WIDTH} tabIndex={0} onPointerDown={beginResize} onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); if (!props.open) { if (event.key === 'ArrowRight') props.onOpenChange(true) } else if (width <= MIN_WIDTH && event.key === 'ArrowLeft') props.onOpenChange(false); else setWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width + (event.key === 'ArrowRight' ? 24 : -24)))) } }} className="absolute inset-y-0 -right-1 z-[60] w-2 cursor-col-resize touch-none hover:bg-[var(--border-strong)] focus-visible:bg-[var(--border-strong)]" /></aside>
-    {!props.open ? <div className="studio-sidebar-peek absolute bottom-0 left-0 top-0 z-50 overflow-visible transition-[width] duration-200 ease-[cubic-bezier(.22,1,.36,1)]" style={{ width: peek ? peekWidth : 12 }} onMouseEnter={showPeek} onMouseLeave={schedulePeekClose}><div aria-hidden="true" onPointerDown={beginResize} className="absolute inset-y-0 left-0 z-[60] w-2 cursor-col-resize touch-none" /><aside className={cn('h-full border-r border-[var(--border-subtle)] bg-[var(--app-bg)] shadow-[12px_0_34px_rgba(15,23,42,.14)] transition-[opacity,transform] duration-180 ease-out', peek ? 'translate-x-0 opacity-100' : 'pointer-events-none -translate-x-3 opacity-0')} style={{ width: peekWidth }}>{body()}</aside></div> : null}
+    <aside data-sidebar-folding={foldingSidebar} data-sidebar-peek={peek || undefined}
+      onPointerEnter={cancelPeekTimer} onPointerLeave={schedulePeekClose} onTransitionEnd={event => {
+      if (event.target === event.currentTarget && event.propertyName === 'width') setFoldingSidebar(false)
+    }} ref={resizeRootRef} onPointerMove={resize} onPointerUp={finishResize} onPointerCancel={finishResize} onLostPointerCapture={finishResize} className={cn('studio-resizable-panel relative z-30 h-full min-h-0 shrink-0 overflow-visible border-r bg-[var(--app-bg)]', props.open ? 'border-[var(--border-subtle)]' : 'border-transparent')} style={{ width: props.open ? width : 0 }} data-workspace-sidebar={props.open ? 'open' : 'collapsed'}>
+      {/* One fixed-width surface slides with the moving edge. Keeping it mounted
+          prevents text reflow, lost scroll position and a second tree at rest. */}
+      {/* Keep the hover bridge and card outside the flex sizing path. */}
+      <div className={cn('absolute inset-0', foldingSidebar && 'overflow-clip', floating && 'studio-sidebar-float', peekState === 'dismissed' && 'studio-sidebar-dismissed')}
+        style={floating ? { width: width + 10 } : undefined}
+        aria-hidden={!visible} {...studioInert(!visible)}>
+        <div className="absolute inset-y-0 right-0" style={{ width }}>
+          {body()}
+        </div>
+      </div>
+      {!props.open && <div aria-hidden="true" className="absolute bottom-0 left-0 top-0 z-50 w-3 cursor-col-resize touch-none" onPointerDown={beginResize} />}
+      {/* Leave the path to the title-bar toggle and the full resize handle
+          independent of the narrow hover target. */}
+      {floating && <div aria-hidden="true" data-sidebar-peek-trigger=""
+        className="absolute left-0 bottom-3 z-[61] w-2 cursor-col-resize touch-none"
+        style={{ top: 'var(--work-chat-header-height, 3.25rem)' }}
+        onPointerEnter={schedulePeek} onPointerLeave={cancelPeekTimer}
+        onPointerDown={beginResize} onPointerCancel={cancelPeekTimer} />}
+      <div role="separator" aria-label="调整左侧栏宽度" aria-orientation="vertical" aria-valuenow={props.open ? width : 0} aria-valuemin={0} aria-valuemax={MAX_WIDTH} tabIndex={0} onPointerDown={beginResize} onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); if (!props.open) { if (event.key === 'ArrowRight') props.onOpenChange(true) } else if (width <= MIN_WIDTH && event.key === 'ArrowLeft') props.onOpenChange(false); else setWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width + (event.key === 'ArrowRight' ? 24 : -24)))) } }} className="absolute inset-y-0 -right-2 z-[60] w-4 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 hover:after:bg-[var(--border-strong)] focus-visible:after:bg-[var(--border-strong)]" /></aside>
 
     <StudioPresence kind="dialog">{searchOpen ? <div className="fixed inset-0 z-[180] flex items-start justify-center bg-black/25 px-4 pt-[10vh] backdrop-blur-[2px]" onMouseDown={() => setSearchOpen(false)}><section data-studio-motion-panel role="dialog" aria-modal="true" aria-label="搜索作品、任务与聊天记录" onMouseDown={(event) => event.stopPropagation()} className="w-full max-w-2xl overflow-hidden rounded-[18px] border border-[var(--border-subtle)] studio-popover-glass shadow-[0_28px_90px_rgba(15,23,42,.24)]"><div className="flex h-14 items-center gap-3 border-b border-[var(--border-subtle)] px-4"><Search className="h-4 w-4 text-[var(--text-tertiary)]" /><input autoFocus value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="搜索作品、任务或聊天记录" className="min-w-0 flex-1 bg-transparent text-sm outline-none" /><kbd className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-tertiary)]">Esc</kbd></div><div className="max-h-[62vh] overflow-y-auto p-2"><p className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-[.12em] text-[var(--text-tertiary)]">作品</p>{foundNovels.map((item) => <button key={item.id} type="button" onClick={() => { props.onSelectNovel(item.id); setSearchOpen(false) }} className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs hover:bg-[var(--surface-muted)]"><BookOpenText className="h-4 w-4 text-[var(--text-tertiary)]" /><span className="flex-1 truncate">{novelTitle(item)}</span><span className="text-[10px] text-[var(--text-tertiary)]">作品</span></button>)}<p className="mt-2 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-[.12em] text-[var(--text-tertiary)]">任务与聊天记录</p>{foundSessions.map((session) => <button key={session.id} type="button" onClick={() => { props.onSelectTask(session.id, session.novelId); setSearchOpen(false) }} className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs hover:bg-[var(--surface-muted)]"><Clock3 className="h-4 w-4 text-[var(--text-tertiary)]" /><span className="min-w-0 flex-1 truncate">{session.title}</span><span className="max-w-36 truncate text-[10px] text-[var(--text-tertiary)]">{session.novelTitle ?? '任务'}</span></button>)}{needle && !foundNovels.length && !foundSessions.length ? <p className="px-3 py-10 text-center text-xs text-[var(--text-tertiary)]">没有找到相关作品、任务或聊天记录</p> : null}</div></section></div> : null}</StudioPresence>
 
@@ -812,7 +863,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
         }}><Copy aria-hidden="true" className="h-3.5 w-3.5" />{COPY_TASK_ID_LABEL}</button>
         <button type="button" disabled={busy || context.temporary} onClick={() => { const target = { kind: 'forkTask' as const, id: context.id, title: context.title }; setContext(null); setDanger(target) }} className={menuItem} title={context.temporary ? '新对话还没有可复制的上下文' : '复制成同名分支任务'}><GitBranch className="h-3.5 w-3.5" />创建分支</button>
       </> : null}
-      {context.kind === 'novel' && context.id === props.currentNovelId ? <><div className={menuDivider} />{props.onOpenNovelMeta ? <button type="button" onClick={() => { setContext(null); props.onOpenNovelMeta?.() }} className={menuItem}><BookOpen className="h-3.5 w-3.5" aria-hidden="true" />作品设置</button> : null}{props.onPublishNovel ? <button type="button" onClick={() => { setContext(null); props.onPublishNovel?.() }} className={menuItem}><Upload className="h-3.5 w-3.5" />{publishLabel}</button> : null}{props.onToggleNovelCompletion && props.currentNovelStatus ? <button type="button" onClick={() => { setContext(null); props.onToggleNovelCompletion?.() }} className={menuItem}>{novelCompleted ? <RotateCcw className="h-3.5 w-3.5" /> : <Flag className="h-3.5 w-3.5" />}{novelCompleted ? '继续连载' : '完结作品'}</button> : null}<button type="button" onClick={() => { contextTriggerRef.current?.focus(); setContext(null); props.onImportNovel() }} className={cn(menuItem, 'min-h-11')}><Upload className="h-3.5 w-3.5" />一键导入</button>{props.onExportNovel ? <button type="button" onClick={() => { setContext(null); props.onExportNovel?.() }} className={menuItem}><FolderDown className="h-3.5 w-3.5" />一键导出</button> : null}</> : null}
+      {context.kind === 'novel' && context.id === props.currentNovelId ? <><div className={menuDivider} />{props.onOpenNovelMeta ? <button type="button" onClick={() => { setContext(null); props.onOpenNovelMeta?.() }} className={menuItem}><BookOpen className="h-3.5 w-3.5" aria-hidden="true" />作品设置</button> : null}{props.onPublishNovel ? <button type="button" onClick={() => { setContext(null); props.onPublishNovel?.() }} className={menuItem}><Upload className="h-3.5 w-3.5" />{publishLabel}</button> : null}{props.onToggleNovelCompletion && props.currentNovelStatus ? <button type="button" onClick={() => { setContext(null); props.onToggleNovelCompletion?.() }} className={menuItem}>{novelCompleted ? <RotateCcw className="h-3.5 w-3.5" /> : <Flag className="h-3.5 w-3.5" />}{novelCompleted ? '继续连载' : '完结作品'}</button> : null}<ImportDestinationMenu key={context.id} className={menuItem} onChoose={destination => { contextTriggerRef.current?.focus(); setContext(null); props.onImportNovel(destination) }} />{props.onExportNovel ? <button type="button" onClick={() => { setContext(null); props.onExportNovel?.() }} className={menuItem}><FolderDown className="h-3.5 w-3.5" />一键导出</button> : null}</> : null}
       <div className={menuDivider} />
       <button type="button" disabled={busy || ('temporary' in context && context.temporary)} onClick={() => requestArchive(context)} className={cn(menuItem, 'text-amber-700')}><Archive className="h-3.5 w-3.5" />归档</button>
       {context.kind === 'novel'

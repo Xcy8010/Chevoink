@@ -5,13 +5,17 @@ const store = vi.hoisted(() => ({ row: null as StyleLearningJob | null, privateE
 vi.mock('../../api/lib/prisma', () => ({
   DataAccessError: class extends Error { constructor(public status: number, public code: string, message: string) { super(message) } },
   prisma: {
+    $transaction<T>(work: (tx: unknown) => Promise<T>) { return work(this) },
+    $queryRaw: vi.fn(async () => [{ id:'n' }]),
     novel: { findFirst: vi.fn(async () => ({ id: 'n' })) },
     agentDataControl: { findUnique: vi.fn(async () => ({ privateStyleEnabled: store.privateEnabled })) },
     creationFailure: { createMany: vi.fn(async () => ({ count: 1 })) },
-    styleProfile: { findUnique: vi.fn(async () => ({ userId: 'u' })), findUniqueOrThrow: vi.fn(async () => ({ id: 'p', userId: 'u', novelId: 'n' })) },
+    styleProfile: { findUnique: vi.fn(async () => ({ userId: 'u', novelId: 'n' })), findUniqueOrThrow: vi.fn(async () => ({ id: 'p', userId: 'u', novelId: 'n' })),
+      findFirst: vi.fn(async () => null), deleteMany: vi.fn(async () => ({count:0})) },
     styleLearningJob: {
       findUniqueOrThrow: vi.fn(async () => { if (!store.row) throw Error('deleted'); return structuredClone(store.row) }),
-      findFirst: vi.fn(async () => store.revoked ? null : structuredClone(store.row)),
+      findFirst: vi.fn(async ({ where }) => store.revoked || (where.enabled && !store.row?.enabled) ? null : structuredClone(store.row)),
+      update: vi.fn(async ({ data }) => Object.assign(store.row!, data)),
       updateMany: vi.fn(async ({ where, data }) => {
         const row = store.row
         if (!row || Object.entries(where).some(([key, value]) => key === 'leaseUntil' ? row.leaseUntil?.getTime() !== (value as Date)?.getTime() : row[key as keyof StyleLearningJob] !== value)) return { count: 0 }
@@ -43,11 +47,11 @@ describe('Style learning durable chunk transitions', () => {
     expect(store.row).toMatchObject({ status: 'queued', processed: 1, enabled: false })
     expect(JSON.stringify(store.row)).not.toContain('secret-never-stored')
   })
-  it('saves progress before next paid chunk, never automatically enables', async () => {
+  it('saves each segment and only activates the first usable style after completion', async () => {
     await processStyleChunk(snapshot())
-    expect(store.row?.processed).toBe(1)
+    expect(store.row).toMatchObject({ processed: 1, enabled: false })
     await processStyleChunk(snapshot())
-    expect(store.row).toMatchObject({ status: 'ready', processed: 2, enabled: false })
+    expect(store.row).toMatchObject({ status: 'ready', processed: 2, enabled: true })
     expect(generateTextCompletion).toHaveBeenCalledTimes(2)
   })
   it('pause during provider call saves the current chunk and then pauses', async () => {

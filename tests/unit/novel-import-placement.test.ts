@@ -10,6 +10,33 @@ const plan = (volumes: Parameters<typeof buildNovelImportPlacement>[0], chapters
 }
 
 describe('import volume placement', () => {
+  it('appends a named chapter to its own volume without matching or removing a namesake', () => {
+    const volumes = [volume('a', '第一卷', 1), volume('b', '第二卷', 2)]
+    const rows = [chapter('first', 'a', '夜雨', 1), chapter('second', 'b', '归来', 2)]
+    const result = buildNovelImportPlacement(volumes, rows, [source('第一卷', '夜雨')], () => 'added', 'append')
+    expect(result.archivedChapterIds).toEqual([])
+    expect(result.chapters).toMatchObject([{ volumeId: 'a', title: '夜雨', orderInVolume: 2, orderIndex: 2 }])
+    expect(result.reorderedAfter).toEqual([{ id: 'second', volumeId: 'b', orderIndex: 3, orderInVolume: 1 }])
+  })
+
+  it('does not retire an existing empty volume when appending to the next volume', () => {
+    const volumes = [{ ...volume('a', '第一卷', 1), summary: null }, volume('b', '第二卷', 2)]
+    const result = buildNovelImportPlacement(volumes, [chapter('old', 'b', '归来', 1)], [source('第二卷', '归来')], () => 'added', 'append')
+    expect(result.retiredVolumes).toEqual([])
+    expect(result.movedVolumes).toEqual([])
+    expect(result.chapters[0]).toMatchObject({ volumeId: 'b', orderInVolume: 2 })
+  })
+
+  it('matches a selected exported namesake by local position, never by global position', () => {
+    const volumes = [volume('a', '第一卷', 1), volume('b', '第二卷', 2)]
+    const rows = [chapter('first', 'a', '入城', 1), chapter('earlier', 'b', '夜雨', 2, 1), chapter('later', 'b', '夜雨', 3, 2)]
+    const sourceChapter = (n: string) => ({ title: '夜雨', content: '原文', source: { memberPath: '书.zip!/书/正文/第二卷/第' + n + '章 夜雨.txt' } })
+    const input = [{ title: '第二卷', chapters: [sourceChapter('0002')] }]
+    expect(plan(volumes, rows, input).archivedChapterIds).toEqual(['later'])
+    expect(plan(volumes, rows.slice(0, 2), input).archivedChapterIds).toEqual([])
+    expect(plan(volumes, rows, [{ title: '第二卷', chapters: [sourceChapter('0001'), sourceChapter('0002')] }]).archivedChapterIds).toEqual(['earlier', 'later'])
+  })
+
   it('stores plain titles while numbered namesakes preserve both source identities on reimport', () => {
     const originals = [chapter('a', 'v1', '火墙', 1, 1), chapter('b', 'v1', '火墙', 2, 2)]
     const result = plan([volume('v1', '第一卷', 1)], originals, [source('第一卷', '第1章《火墙》', '第2章《火墙》')])
@@ -116,4 +143,15 @@ describe('import volume placement', () => {
     const result = plan([volume('v1', '第一卷', 1)], [chapter('a', 'v1', '甲', 9, 4)], [])
     expect(result).toMatchObject({ chapters: [], reorderedBefore: [], reorderedAfter: [], lastChapterTitle: '甲' })
   })
+})
+
+it('appends two files to the same volume once, retaining different text under the same title', () => {
+  let id = 0
+  const result = buildNovelImportPlacement([volume('v', '第一卷', 1)],
+    [{ ...chapter('old', 'v', '旧章', 1), content: '原文旧章' }], [
+      source('正文卷', '旧章', '夜雨'),
+      { title: '第一卷', chapters: [{ title: '夜雨', content: '原文夜雨' }, { title: '夜雨', content: '另一份正文' }] },
+    ], () => 'new-' + ++id, 'append')
+  expect(result.archivedChapterIds).toEqual([])
+  expect(result.chapters.map(c => [c.volumeId, c.content, c.orderInVolume])).toEqual([['v', '原文夜雨', 2], ['v', '另一份正文', 3]])
 })

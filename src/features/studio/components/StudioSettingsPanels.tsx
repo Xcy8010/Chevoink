@@ -1,3 +1,4 @@
+import StudioShortcutSettings from './StudioShortcutSettings'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { openSitePage } from '@/lib/site-tab'
@@ -439,6 +440,7 @@ export default function StudioSettingsPanels(props: Props) {
     {props.section === 'appearance' ? <AppearancePanel /> : null}
     {props.section === 'models' ? <div className="studio-settings-card py-5"><CustomModelSettingsContent active /></div> : null}
     {props.section === 'model-assignments' ? <ModelAssignmentsSettings novelId={props.novelId} novelTitle={currentNovel?.displayTitle?.trim() || currentNovel?.title?.trim() || '未命名作品'} /> : null}
+    {props.section === 'shortcuts' && <StudioShortcutSettings />}
     {props.section === 'language-packs' ? <div className="studio-settings-card py-5"><VoicePackSettings /></div> : null}
     {props.section === 'writing' ? <WritingPanel {...props} /> : null}
     {props.section === 'operations' ? <AgentOperationsCenter embedded open onClose={props.onClose} novelId={props.novelId} sessionId={props.sessionId} chapterId={props.chapterId} runIds={props.runIds ?? []} onSelectSession={props.onSelectSession} onTaskForked={props.onTaskForked} onTaskArchived={props.onTaskArchived} /> : null}

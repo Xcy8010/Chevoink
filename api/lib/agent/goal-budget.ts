@@ -1,3 +1,4 @@
+import { hasBlockingGoalUsage } from './goal-usage-pending.js'
 import { prisma } from '../prisma.js'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
@@ -33,7 +34,7 @@ export async function reserveGoalUsageInTransaction(tx: Prisma.TransactionClient
       // A reservation grants dispatch only once. Caller must replay an existing result, never spend it twice.
       return goalError('GOAL_RECONCILIATION_REQUIRED', '原请求已登记，不能重复派发。')
     }
-    if (await tx.agentGoalUsage.count({ where: { goalId: context.goalId, status: 'unknown' } })) {
+    if (await hasBlockingGoalUsage(tx, context.goalId, false)) {
       return goalError('GOAL_RECONCILIATION_REQUIRED', '尚有模型用量待核实，已保留目标。')
     }
     const budget = await tx.agentGoalBudget.findUniqueOrThrow({ where: { goalId: context.goalId } })

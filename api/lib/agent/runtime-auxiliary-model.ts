@@ -74,11 +74,13 @@ export async function prepareAuxiliaryModelOperation(token: RunLeaseToken, input
   parentOperationId: string; step: AuxiliaryModelStep; key: string; action: string; request: Prisma.InputJsonValue; price: DurableTokenPrice
 }) {
   const lease = { ...token }, captured = { ...input, request: runtimeJson(input.request).value, price: { ...input.price } }
-  if (!stepSchema.safeParse(captured.step).success || captured.key !== `aux:${captured.parentOperationId}:${captured.step}`
+  const retry = captured.key !== `aux:${captured.parentOperationId}:${captured.step}`
+  if (!stepSchema.safeParse(captured.step).success || retry && !['creative_critique', 'chapter_review_batch'].includes(captured.step)
     || captured.action !== captured.step) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '独立模型必须使用原工具的固定步骤身份和冻结价目。')
   if (!isolatedRequest.safeParse(captured.request).success) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '独立复核只能接收隔离的文本输入，不携带主对话工具历史或执行工具权限。')
   return withRunLease(lease, async tx => {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    if (retry) await (await import('./skill-review-recovery.js')).assertReviewRetry(tx, lease, captured)
     const contract = steps[captured.step]
     const parent = await tx.agentOperation.findFirst({ where: { id: captured.parentOperationId, taskRootId: lease.taskRootId, kind: { in: ['tool', 'internal'] }, status: 'prepared' } })
     if (!parent) return runtimeError('RUNTIME_STATE_CONFLICT', '独立模型不属于当前待执行工具。')
@@ -159,6 +161,7 @@ export async function prepareAuxiliaryModelOperation(token: RunLeaseToken, input
       const input = z.object({ input: z.object({ novelId: z.string(), work: batchReviewAdmissionSchema }) }).parse(parent.inputSnapshot).input
       const frozen = input.work
       const args = batchReviewArgsSchema.parse(original.args)
+      if (retry && args.reviewType !== 'custom') return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '该步骤不属于技能审查。')
       const request = z.object({ endpoint: z.string(), body: z.record(z.string(), z.unknown()) }).parse(captured.request)
       if (frozen.kind !== 'review' || !frozen.route || !frozen.price || args.reviewType !== frozen.review.reviewType
         || runtimeJson(captured.price).hash !== runtimeJson(frozen.price).hash

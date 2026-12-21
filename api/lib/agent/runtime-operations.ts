@@ -122,7 +122,7 @@ export async function commitOperationEffect(token: RunLeaseToken, operationId: s
   // the operation snapshot, current tool policy, owner, and lease.
   const operation = await prisma.agentOperation.findFirst({ where: { id: operationId, taskRootId: token.taskRootId }, select: { action: true } })
   const manuscript = operation && [...STRUCTURE_MUTATIONS, 'task_scope_bind', 'chapter_create', 'chapter_rename', 'chapter_write', 'chapter_append', 'chapter_edit_range',
-    'novel_create', 'novel_publish', 'novel_archive', 'research_dossier_build', 'creative_critique', 'creative_revision_draft', 'story_compiler_prepare', 'scene_task_build', 'chapter_bridge_get', 'chapter_bridge_commit', 'quality_analyze', 'continuity_validate', 'chapter_review_batch', 'changeset_apply', 'changeset_rollback'].includes(operation.action)
+    'novel_create', 'novel_publish', 'novel_archive', 'style_learn', 'style_profile_extract', 'research_dossier_build', 'creative_critique', 'creative_revision_draft', 'story_compiler_prepare', 'scene_task_build', 'chapter_bridge_get', 'chapter_bridge_commit', 'quality_analyze', 'continuity_validate', 'chapter_review_batch', 'changeset_apply', 'changeset_rollback'].includes(operation.action)
   let queryTimeout: Prisma.PrismaClientKnownRequestError | undefined
   const effect = async (tx: RuntimeTx) => {
     queryTimeout = undefined
@@ -380,6 +380,14 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
       : undefined
     if (!operation.parentOperationId && operation.action === 'workspaceAgent') {
       await (await import('./runtime-model-recovery.js')).assertModelRecoveryDispatch(tx, token, operation.operationKey)
+    }
+    if (operation.parentOperationId && ['creative_critique', 'chapter_review_batch'].includes(operation.action)
+      && operation.operationKey !== `aux:${operation.parentOperationId}:${operation.action}`) {
+      const input = (operation.inputSnapshot as Prisma.JsonObject).input as Prisma.JsonObject
+      await (await import('./skill-review-recovery.js')).assertReviewRetry(tx, token, {
+        key: operation.operationKey, parentOperationId: operation.parentOperationId, step: operation.action,
+        request: input.request, price: input.billing,
+      })
     }
     const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: { status: 'dispatched', dispatchedAt, ...reservation } })
     await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'dispatched' } })

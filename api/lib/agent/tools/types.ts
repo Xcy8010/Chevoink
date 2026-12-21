@@ -25,6 +25,10 @@ export type ToolContext = {
   sequentialWritingEnabled?: boolean
   /** Server-resolved input allowance after reserving the model's output and safety margin. */
   attachmentInputBudgetTokens?: number
+  /** Original user files frozen at admission; never trust a model URL or a copied transcript. */
+  writingSkillSource?: string
+  styleFiles?: { name:string; url:string }[]
+  styleStudy?: import('../style-agent.js').PreparedStyleStudy
   /** Authenticated cover intent computed by the server before entering the tool. */
   coverGenerationAuthority?: import('../cover-generation-authority.js').CoverGenerationAuthority
   /** Exact public question supplied separately by the authenticated author. */
@@ -135,7 +139,7 @@ export type ToolContext = {
   modelAssignments?: import('../../../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments
   applyModelAssignments?: (value: import('../../../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments) => void
   /** Durable admission's frozen model identity for auxiliary adapters. */
-  modelSelection?: { tokenPrice?: import('../../billing/token-price.js').TokenPrice; modelConfigId?: string; modelConfigRevision?: number; physicalRouteId?: string; weightedRoute?: import('../../../../shared/contracts/model-weighted-routes.js').WeightedRouteSelection; tier: CreditModelTier; customModelId: string | null; reasoningEffort: ModelReasoningEffort;
+  modelSelection?: { customModelRevision?: number; tokenPrice?: import('../../billing/token-price.js').TokenPrice; modelConfigId?: string; modelConfigRevision?: number; physicalRouteId?: string; weightedRoute?: import('../../../../shared/contracts/model-weighted-routes.js').WeightedRouteSelection; tier: CreditModelTier; customModelId: string | null; reasoningEffort: ModelReasoningEffort;
     provider: string; modelName: string | null; routeRevision: string }
   /** 工具内部可发进度事件（进入统一事件总线） */
   emit: (event: AgentStreamEventBody) => void

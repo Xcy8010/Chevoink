@@ -46,6 +46,7 @@ export const styleStatsSchema = z.object({
 })
 export type StyleStats = z.infer<typeof styleStatsSchema>
 
+export const AUTHOR_SAMPLE_MIN_CHARS = 500
 export const STYLE_SAMPLE_UPLOAD_MAX_BYTES = 512 * 1024
 export const STYLE_SAMPLE_UPLOAD_MAX_CHARS = 120_000
 
@@ -60,12 +61,19 @@ export const styleSampleUploadSchema = z.object({
 })
 
 export const styleSampleRequestSchema = z.object({
+  useDefaultName: z.literal(true).optional(),
   title: z.string().trim().min(1).max(160),
-  chapterIds: z.array(z.string().min(1)).max(12).default([]),
+  chapterIds: z.array(z.string().min(1)).max(512).default([]),
   uploadedFile: styleSampleUploadSchema.optional(),
+  requestId: z.string().uuid().optional(),
+  edit: z.object({
+    profileId: z.string().min(1).max(64),
+    keep: z.array(z.number().int().nonnegative()).max(512),
+    jobs: z.array(z.object({ id:z.string().min(1), revision:z.number().int().nonnegative() })),
+  }).optional(),
   consent: z.literal(true),
 }).superRefine((value, refinement) => {
-  if (value.chapterIds.length === 0 && !value.uploadedFile) {
+  if (value.chapterIds.length === 0 && !value.uploadedFile && !value.edit?.keep.length) {
     refinement.addIssue({ code: 'custom', path: ['chapterIds'], message: '请至少选择一个章节或上传一个样章文件' })
   }
 })

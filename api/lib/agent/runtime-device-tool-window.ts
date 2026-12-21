@@ -19,7 +19,7 @@ const namedToolLimit = 2400
 // stable order. This is a view of the effective catalog, never a new grant.
 const chapterTools = ['chapter_read', 'chapter_write', 'chapter_review_batch', 'chapter_create', 'chapter_append',
   'plan_read', 'skill_load', 'memory_search', 'memory_save', 'chapter_edit_range', 'continuity_validate',
-  'quality_analyze', 'novel_get_context']
+  'quality_analyze', 'creative_critique', 'novel_get_context']
 type RuntimeExecution = Awaited<ReturnType<typeof readExecutionStateInTransaction>>
 type ProjectedToolAuth = { name: string; permission: string; alwaysConfirm: boolean }
 type RequestedTools = { current: string[]; recent: string[] }
@@ -66,6 +66,7 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
   // working set in catalog order. Never introduce a grant through this hint.
   const seen = new Set(requested?.recent)
   const cover = seen.has('cover_apply') && (seen.has('ask_user') || seen.has('view_image'))
+  if (!cover && task.intent === 'review' && sizes.has('creative_critique')) seen.add('creative_critique')
   if (cover) seen.add('novel_get_context')
   // A batch needs to be discoverable *before* the model chooses a single
   // review. Only offer a definition already present in this effective scope.

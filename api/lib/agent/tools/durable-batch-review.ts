@@ -1,3 +1,4 @@
+import { callSkillReview, lastReviewOperation } from '../skill-review-recovery.js'
 import { z } from 'zod'
 import { env } from '../../../config/env.js'
 import { resolveDurableTokenPrice } from '../../billing/resolve-token-price.js'
@@ -236,12 +237,15 @@ async function executeDurableBatchReview(ctx: ToolContext, args: BatchReviewArgs
       if (frozen.review.content) {
         if (!frozen.route || !frozen.price) return runtimeError('RUNTIME_RECEIPT_INVALID', '批量审阅原模型或价格记录缺失。')
         const readAttempt = () => withRunLease(lease, async tx => {
-          const provider = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: {
+          const provider = frozen.review.reviewType === 'custom'
+            ? await lastReviewOperation(tx, lease, prepared.operation.id, step)
+            : await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: {
             taskRootId: lease.taskRootId, operationKey: `aux:${prepared.operation.id}:${step}` } } })
           return provider && await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: {
             operationId: provider.id, attemptKey: '1' } }, include: { usageReceipt: true } })
         })
-        const response = await callDurableAuxiliary({ lease, parentOperationId: prepared.operation.id, step, route: frozen.route,
+        const dispatch = frozen.review.reviewType === 'custom' ? callSkillReview : callDurableAuxiliary
+        const response = await dispatch({ lease, parentOperationId: prepared.operation.id, step, route: frozen.route,
           price: frozen.price, system: frozen.review.system, content: frozen.review.content, temperature: 0.15, signal: ctx.signal,
           assertCurrent: tx => assertCurrentToolPolicy(tx, lease, prepared.operation) }).catch(async error => {
           ctx.signal.throwIfAborted()

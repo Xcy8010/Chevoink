@@ -4,6 +4,7 @@ import { withGoalExecutionContext, type GoalExecutionContext } from '../../api/l
 const mocks = vi.hoisted(() => {
   const tx = {
     agentGoalUsage: {
+      findMany: vi.fn(),
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       count: vi.fn(),
@@ -115,6 +116,7 @@ function configureReserve({ previous = null, unknownCount = 0, currentBudget = b
   mocks.assertGoalFence.mockResolvedValue(undefined)
   mocks.tx.agentGoalUsage.findUnique.mockResolvedValue(previous)
   mocks.tx.agentGoalUsage.count.mockResolvedValue(unknownCount)
+  mocks.tx.agentGoalUsage.findMany.mockResolvedValue([{ status: 'unknown', sourceKey: 'legacy:pending' }])
   mocks.tx.agentGoalBudget.findUniqueOrThrow.mockResolvedValue(currentBudget)
   mocks.tx.agentGoal.findUniqueOrThrow.mockResolvedValue(currentGoal)
   mocks.databaseNow.mockResolvedValue(new Date('2026-09-27T00:00:00.000Z'))

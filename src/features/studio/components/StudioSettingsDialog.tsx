@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { Archive, ArrowLeft, ExternalLink, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, IdCard, ReceiptText, Search, Settings, Sparkles, Workflow, type LucideProps } from 'lucide-react'
+import { Archive, Keyboard, ArrowLeft, ExternalLink, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, IdCard, ReceiptText, Search, Settings, Sparkles, Workflow, type LucideProps } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
@@ -19,6 +19,7 @@ export type StudioSettingsSection =
   | 'writing'
   | 'operations'
   | 'archives'
+  | 'shortcuts'
   | 'language-packs'
 
 export type StudioSettingsProps = {
@@ -70,6 +71,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       { id: 'appearance', label: '外观', keywords: '主题 浅色 深色 正文 排版 字体 字号 行距 宽度 动画', icon: Eye },
       { id: 'models', label: '模型', keywords: '自定义模型 密钥 API Key DeepSeek GLM 推理', icon: Cpu },
       { id: 'model-assignments', label: '模型分工', keywords: '模型 分工 推理 全局 作品 检查 写作 子Agent', icon: Workflow },
+      { id: 'shortcuts', label: '键盘快捷键', keywords: '按键 热键 快捷方式 发送消息', icon: Keyboard },
       { id: 'language-packs', label: '语言包', keywords: '语音 本机 下载 删除 语言包', icon: AudioLines },
     ],
   },

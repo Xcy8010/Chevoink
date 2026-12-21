@@ -1,3 +1,4 @@
+import { styleLearnTool } from './tools/style-learn.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import { DataAccessError } from '../prisma.js'
 import { liveAttachmentCall } from './runtime-live-attachments.js'
@@ -97,7 +98,7 @@ import { subAgentRunTool, subAgentDelegateTool } from './tools/subagent-tools.js
 import { taskSpawnTool, taskWaitTool, taskSendTool } from './tools/task-orchestration-tools.js'
 import { CHILD_ACTIONS } from './runtime-child.js'
 import { executeDurableChildTool } from './runtime-child-tools.js'
-import { skillCatalogTool, skillLoadTool, skillRunExplainTool, skillSharedInvitesTool, skillCreateDraftTool, skillTestTool,
+import { skillCatalogTool, skillLoadTool, skillRunExplainTool, skillSharedInvitesTool, skillInstallWritingTool, skillCreateDraftTool, skillTestTool,
   skillEnableTool, skillInstallSharedTool, skillRollbackTool, skillPublishTool, creativeCritiqueTool, creativeRevisionDraftTool } from './tools/skill-tools.js'
 
 const HISTORY_READ_ACTIONS = ['account_credits', 'account_credit_history', 'account_novels', 'task_context_list', 'task_context_read', 'session_history_search', 'session_message_read',
@@ -114,13 +115,13 @@ const adapters: ReadonlyMap<string, AgentTool> = new Map<string, AgentTool>([
   checkedAdapter(creativeCritiqueTool), checkedAdapter(creativeRevisionDraftTool), checkedAdapter(chapterReviewBatchTool),
   checkedAdapter(bulkReplacePreviewTool), checkedAdapter(entityRenamePreviewTool), checkedAdapter(changeSetApplyTool), checkedAdapter(changeSetRollbackTool),
   checkedAdapter(skillCatalogTool), checkedAdapter(skillLoadTool), checkedAdapter(skillRunExplainTool), checkedAdapter(skillSharedInvitesTool),
-  checkedAdapter(skillCreateDraftTool), checkedAdapter(skillTestTool), checkedAdapter(skillEnableTool), checkedAdapter(skillInstallSharedTool), checkedAdapter(skillRollbackTool), checkedAdapter(skillPublishTool),
+  checkedAdapter(skillInstallWritingTool), checkedAdapter(skillCreateDraftTool), checkedAdapter(skillTestTool), checkedAdapter(skillEnableTool), checkedAdapter(skillInstallSharedTool), checkedAdapter(skillRollbackTool), checkedAdapter(skillPublishTool),
   checkedAdapter(subAgentRunTool), checkedAdapter(subAgentDelegateTool), checkedAdapter(taskSpawnTool), checkedAdapter(taskWaitTool), checkedAdapter(taskSendTool),
   checkedAdapter(configureAgentTool), checkedAdapter(modelListTool), checkedAdapter(modelAssignmentTool),
   checkedAdapter(researchReportReadTool), checkedAdapter(researchReportSaveTool), checkedAdapter(planExitTool),
   checkedAdapter(platformNovelSearchTool), checkedAdapter(platformNovelReadTool),
   checkedAdapter(qualityFindingFeedbackTool), checkedAdapter(characterVoiceSaveTool), checkedAdapter(experienceAnchorSaveTool),
-  checkedAdapter(styleProfileExtractTool), checkedAdapter(firstThreePrototypeBuildTool),
+  checkedAdapter(styleProfileExtractTool), checkedAdapter(styleLearnTool), checkedAdapter(firstThreePrototypeBuildTool),
   checkedAdapter(researchDossierBuildTool),
   checkedAdapter(novelExportTool),
   checkedAdapter(coverApplyTool), checkedAdapter(coverGenerateTool),
@@ -249,7 +250,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       tool = checkedAdapter(webReadNavigationTool)
     }
     let published = definition
-    if (!historicalWriter && await needsNativeToolProjection(current.configuration.tools, originalScope, call.name)) {
+    if (!historicalWriter && (call.name === 'novel_import' && current.configuration.initialImportUrl || await needsNativeToolProjection(current.configuration.tools, originalScope, call.name))) {
       const source = (await verifiedAssistantToolViews(tx, lease.taskRootId, frame, current.configuration.tools, originalScope)).find(item => item.function.name === call.name)
       if (!source) return { reject: { cursor, callId: call.id } }
       published = source
@@ -287,6 +288,10 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       return { reject: { cursor, callId: call.id, tool } }
     }
     const args = Object.fromEntries(Object.entries(validated.data as Record<string, unknown>).filter(([, value]) => value !== undefined))
+    if (call.name === 'novel_import' && current.configuration.initialImportUrl
+      && (args.action !== 'prepare' || args.attachmentUrl !== current.configuration.initialImportUrl)) {
+      return { reject: { cursor, callId: call.id, tool } }
+    }
     if (frozenArgs && runtimeJson(args).hash !== runtimeJson(frozenArgs).hash) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原冻结文学参数不能被新归一化改写。')
     const originalChapterId = originalScope.selection?.chapterId ?? (originalScope.chapterIds?.length === 1 ? originalScope.chapterIds[0] : null)
     const ctx: ToolContext = { userId: lease.userId, runId: lease.runId, novelId: root.novelId, sessionId: root.sessionId,
@@ -301,9 +306,13 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       sequentialWritingEnabled: sequentialWritingEnabled(originalSpec),
       clientTimeZone: originalSpec.scope.clientTimeZone,
       toolAuthority: new Map(effective.toolAuthority.map(item => [item.name, item])), signal, emit: () => {},
-      modelSelection: { ...(current.configuration.model.tokenPrice ? { tokenPrice: current.configuration.model.tokenPrice } : {}), ...(current.configuration.model.modelConfigId ? { modelConfigId: current.configuration.model.modelConfigId, modelConfigRevision: current.configuration.model.modelConfigRevision } : {}), ...(current.configuration.model.physicalRouteId ? { physicalRouteId: current.configuration.model.physicalRouteId } : {}), ...(current.configuration.model.weightedRoute ? { weightedRoute: current.configuration.model.weightedRoute } : {}), tier: current.configuration.model.tier as CreditModelTier,
+      modelSelection: { ...(call.name === 'style_learn' && current.configuration.model.customModelRevision != null
+        ? { customModelRevision: current.configuration.model.customModelRevision } : {}),
+        ...(current.configuration.model.tokenPrice ? { tokenPrice: current.configuration.model.tokenPrice } : {}), ...(current.configuration.model.modelConfigId ? { modelConfigId: current.configuration.model.modelConfigId, modelConfigRevision: current.configuration.model.modelConfigRevision } : {}), ...(current.configuration.model.physicalRouteId ? { physicalRouteId: current.configuration.model.physicalRouteId } : {}), ...(current.configuration.model.weightedRoute ? { weightedRoute: current.configuration.model.weightedRoute } : {}), tier: current.configuration.model.tier as CreditModelTier,
         customModelId: current.configuration.model.customModelId, reasoningEffort: current.configuration.model.reasoningEffort as ModelReasoningEffort,
         provider: current.configuration.model.provider, modelName: current.configuration.model.modelName, routeRevision: current.configuration.model.routeRevision } }
+    if (!lease.parent && call.name === 'skill_install_writing') ctx.writingSkillSource = current.configuration.writingSkillSource
+    if (!lease.parent && call.name === 'style_learn') ctx.styleFiles = current.configuration.styleFiles
     if (deviceChapter) ctx.deviceChapter = deviceChapter
     ctx.modelAssignments = current.configuration.modelAssignments
     if (historicalWriter || originalScope.volumeCreateIntent || ['ask_user', 'quality_analyze', 'continuity_validate', 'memory_search'].includes(call.name)) ctx.writingScope = originalScope

@@ -5,6 +5,24 @@ import { weightedRoutesInputSchema } from '../../shared/contracts/model-weighted
 import { imageModelForDisplay, publicModelPrice, publicImagePrice } from '../../api/lib/billing/public-model-price.js'
 
 const m = vi.hoisted(() => ({ runtime: vi.fn() }))
+it.each([
+  [429, { error: { code: 'credit_balance_exhausted', type: 'insufficient_quota' } }],
+  [429, { error: { code: 'credit_balance_exhausted' } }],
+  [402, { code: 'insufficient_balance' }],
+  [403, { error: { type: 'insufficient_quota' } }],
+  [429, { error: { code: 'quota_exceeded' } }],
+  [402, 'Insufficient Balance'],
+] as const)('classifies explicit cover provider quota refusals %s %j', (status, body) => {
+  expect(() => parseCoverImageResponse(status, typeof body === 'string' ? body : JSON.stringify(body)))
+    .toThrow(expect.objectContaining({ code: 'AI_PROVIDER_QUOTA_EXCEEDED', status: 502, providerStatus: status }))
+})
+
+it('does not classify ordinary throttling or image metadata as quota exhaustion', () => {
+  expect(() => parseCoverImageResponse(429, '{"error":{"type":"rate_limit_exceeded"}}'))
+    .toThrow(expect.objectContaining({ code: 'AI_PROVIDER_ERROR' }))
+  expect(parseCoverImageResponse(200, '{"data":[{"url":"https://example.org/image","revised_prompt":"insufficient_quota"}]}'))
+    .toEqual(['https://example.org/image'])
+})
 vi.mock('../../api/lib/tool-model-config.js', async original => ({ ...await original<object>(), getToolModelRuntime: m.runtime }))
 vi.mock('../../api/lib/secret-box.js', () => ({ decryptSecret: (value: string) => 'decrypted-' + value }))
 const primary = { provider: 'private-primary', modelName: 'private-model', baseUrl: 'https://primary.invalid/image', apiKey: 'private-key' }

@@ -130,13 +130,14 @@ it.each(['speed', 'lite', 'custom'] as const)('moves only a failed %s text turn 
   expect(await hasTurnContinuation(tx, 'root', op.id, a.id)).toBe(false)
 })
 
-it('does not reset recovery time or slots when the repair instruction is appended', async () => {
+it('keeps recovery history stable without expiring the original stream during a long outage', async () => {
   const { withinStreamWindow } = await import('../../api/lib/agent/runtime-stream-recovery.js')
   const { recoveryHistory, resumeGuidance } = await import('../../api/lib/agent/runtime-interrupted-turn.js')
   const messages = [{ role: 'user', content: '继续' }]
   expect(recoveryHistory(messages)).toBe(recoveryHistory([...messages, { role: 'system', content: resumeGuidance }]))
   expect(recoveryHistory(messages)).not.toBe(recoveryHistory([...messages, { role: 'user', content: resumeGuidance }]))
-  expect(withinStreamWindow(1, 45000, 4)).toBe(true)
-  expect(withinStreamWindow(1, 45001, 4)).toBe(false)
-  expect(withinStreamWindow(1, 2, 5)).toBe(false)
+  expect(withinStreamWindow(1, 45000)).toBe(true)
+  expect(withinStreamWindow(1, 45001)).toBe(true)
+  expect(withinStreamWindow(1, 3600000)).toBe(true)
+  expect(withinStreamWindow(2, 1)).toBe(false)
 })

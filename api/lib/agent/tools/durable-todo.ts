@@ -27,28 +27,37 @@ export async function executeDurableTaskArtifact(ctx: ToolContext, tool: AgentTo
   const prepared = await prepareToolCursorOperation(lease, cursor, { key: capability.operationKey, action: tool.name, callId: ctx.callId,
     effectDomain: 'task', targetId: lease.taskRootId, effectiveArgs: args, normalize,
     operationInput: runtimeJson({ callId: ctx.callId, taskRootId: lease.taskRootId, args }).value })
-  const receipt = await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
-    ctx.signal.throwIfAborted()
-    const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
-    if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '任务资料不属于原任务。')
-    const result = await tool.execute({ ...ctx, durableTask: undefined, transaction: tx }, args)
-    if (result.outcome === 'failed') return runtimeError('DIRECTIVE_WRITE_REJECTED', result.output)
-    ctx.signal.throwIfAborted()
-    return runtimeJson({ toolResult: { ...result, summary: result.summary ?? tool.title } }).value
-  }).catch(async error => {
+  const execute = async () => {
+    const styleStudy = tool.name === 'style_learn' ? await (await import('../style-agent.js')).prepareAgentStudy(ctx, args) : undefined
+    return commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
+      ctx.signal.throwIfAborted()
+      const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
+      if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '任务资料不属于原任务。')
+      const result = await tool.execute({ ...ctx, styleStudy, durableTask: undefined, transaction: tx }, args)
+      if (result.outcome === 'failed') return runtimeError('DIRECTIVE_WRITE_REJECTED', result.output)
+      ctx.signal.throwIfAborted()
+      return runtimeJson({ toolResult: { ...result, summary: result.summary ?? tool.title } }).value
+    })
+  }
+  const receipt = await execute().catch(async error => {
+    if (tool.name === 'style_learn' && error instanceof DataAccessError &&
+      /^(STYLE_|PRIVATE_STYLE_|ATTACHMENT_|IMPORT_ATTACHMENT_|MODEL_UNAVAILABLE|FILE_EXTRACT_ERROR|FORBIDDEN|VALIDATION_ERROR)/.test(error.code)) {
+      return recordToolFailure(lease, {operationId:prepared.operation.id, inputHash:prepared.operation.inputHash,
+        code:error.code, output:error.message, summary:'未开始学习文笔'})
+    }
     if (!(error instanceof DataAccessError) || !['DIRECTIVE_WRITE_REJECTED', 'DIRECTIVE_NOT_FOUND', 'DIRECTIVE_CHANGED',
       'RESEARCH_REPORT_NOT_AUTHORIZED', 'RESEARCH_RUN_NOT_ACTIVE', 'RESEARCH_REPORT_INVALID', 'RESEARCH_REPORT_CONFLICT',
       'RESEARCH_TARGET_EVIDENCE_REQUIRED', 'RESEARCH_SOURCE_NOT_FOUND', 'RESEARCH_CITATION_INVALID', 'RESEARCH_REPORT_SECTION_INVALID', 'RESEARCH_REPORT_TOO_LARGE',
       'NOVEL_NOT_FOUND', 'QUALITY_FINDING_NOT_FOUND', 'VOICE_SAMPLE_COUNT_REQUIRED', 'VOICE_SAMPLE_DUPLICATED', 'VOICE_SAMPLE_EVIDENCE_REQUIRED', 'VOICE_SAMPLE_EVIDENCE_INVALID',
-      'ANCHOR_REVISION_REQUIRED', 'ANCHOR_EVIDENCE_INVALID', 'PRIVATE_STYLE_DISABLED', 'STYLE_SAMPLE_CHAPTER_NOT_FOUND', 'STYLE_SAMPLE_TOO_SHORT', 'STYLE_SAMPLE_TOO_LARGE',
+      'ANCHOR_REVISION_REQUIRED', 'ANCHOR_EVIDENCE_INVALID', 'PRIVATE_STYLE_DISABLED', 'STYLE_SAMPLE_CHAPTER_NOT_FOUND', 'STYLE_SAMPLE_TOO_SHORT', 'STYLE_SAMPLE_TOO_LARGE', 'STYLE_NAME_TAKEN',
       'STORY_CHARTER_REQUIRED', 'RESEARCH_DOSSIER_REQUIRED', 'PROTOTYPE_DIRECTION_INVALID',
       'SKILL_RUN_SCOPE_MISMATCH', 'SKILL_FROZEN_VERSION_UNAVAILABLE', 'SKILL_NOT_FOUND', 'SKILL_VERSION_NOT_FOUND',
-      'SKILL_MANIFEST_INVALID', 'SKILL_AUDIT_REQUIRED', 'SKILL_TEST_REQUIRED', 'SKILL_SHARE_INVITE_NOT_FOUND',
+      'SKILL_NOT_ACCEPTED', 'SKILL_TEST_FAILED', 'SKILL_MANIFEST_INVALID', 'SKILL_AUDIT_REQUIRED', 'SKILL_TEST_REQUIRED', 'SKILL_SHARE_INVITE_NOT_FOUND',
       'SKILL_SHARE_INVITE_EXPIRED', 'SKILL_SHARE_VERSION_UNAVAILABLE'].includes(error.code)) throw error
     const recovery = error.code === 'SKILL_NOT_FOUND' || error.code === 'SKILL_VERSION_NOT_FOUND' ? toolFailureRecovery(error.code) : undefined
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
       code: error.code, output: recovery ? `${error.message} ${recovery.guidance}` : error.message,
-      summary: recovery?.label ?? (tool.name === 'research_report_save' ? '研究报告未保存'
+      summary: recovery?.label ?? (tool.name === 'skill_install_writing' ? '技能未安装' : tool.name === 'research_report_save' ? '研究报告未保存'
         : tool.name.startsWith('directive_') ? '指令未保存' : '任务资料未保存') })
   })
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })

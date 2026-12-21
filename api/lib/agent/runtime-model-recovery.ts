@@ -1,91 +1,117 @@
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
+import { retryDelay, reportPersistentWait, waitForAgent, type AgentWait } from './runtime-wait.js'
 import type { AgentExecutionOutbox, AgentOperation } from '@prisma/client'
 import { z } from 'zod'
 import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { databaseNow, runtimeError, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
-import { canSeparateFailedUsage, hasAuthorRetry, confirmRejectedModelRoute, PRE_DISPATCH_FAILURE, readProviderFailureReceipt,
+import { advanceRejectedModelRoute, canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, isTransientModelRejection, confirmRejectedModelRoute, PRE_DISPATCH_FAILURE, readProviderFailureReceipt,
   readRejectedRoute, readRetryableUnsentModel, readUnsentModelReceipt } from './runtime-model-failover.js'
 import { recoveryHistory } from './runtime-interrupted-turn.js'
 import { appendModelRetryFrameInTransaction, readExecutionStateInTransaction } from './runtime-state.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 
 type Execution = Awaited<ReturnType<typeof readExecutionStateInTransaction>>
-// Absolute offsets include time spent persisting and dispatching prior attempts.
-const retryOffsets = [2000, 6000, 14000, 26000, 41000]
-const windowMs = 45_000
 const recoveryEvidence = z.object({ attemptId: z.string(), started: z.number().int().safe(),
   historyHash: z.string().length(64), epoch: z.string() })
+const retryableUnsent = z.enum([PRE_DISPATCH_FAILURE, 'RUNTIME_CONTENTION_TIMEOUT', 'RUNTIME_UNSENT_SAVE_CONFLICT'])
 const recoveryEvent = z.union([
   recoveryEvidence.extend({ httpStatus: z.number().int() }).strict(),
-  recoveryEvidence.extend({ code: z.literal(PRE_DISPATCH_FAILURE) }).strict(),
+  recoveryEvidence.extend({ code: retryableUnsent }).strict(),
 ])
-type Failure = { httpStatus: number } | { code: typeof PRE_DISPATCH_FAILURE }
+type Failure = { httpStatus: number } | { code: z.infer<typeof retryableUnsent> }
 type Recovery = {
   frame: Execution['frame']; failure: Failure; started: number; waitMs: number; historyHash: string; attemptId: string
-  configurationHash: string; operationId: string; awaitingUsage: boolean; checkAgain: boolean
+  configurationHash: string; operationId: string; awaitingUsage: boolean; reason: AgentWait | null; count: number; notBefore: number
+  scheduledEpoch?: string
 }
 type RecoveryDecision = Pick<Recovery, 'frame' | 'failure'> & { recovery?: Recovery }
 
-// Confirmed HTTP failures and provably unsent requests share the same clock
-// and slots. Only the original owner may automatically recover an unsent request.
+// Scheduling never releases a reservation or renews a task budget.
 export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, state: Execution,
-  operation: AgentOperation, retryAfterMs: number): Promise<RecoveryDecision | null> {
+  operation: AgentOperation, retryAfterMs: number | null): Promise<RecoveryDecision | null> {
   const { frame, configuration } = state
   // Legacy frames without a bound price retain the original error and
   // reconciliation path. Only an explicit retry can recover their operation price.
-  if (lease.parent || !configuration.model.tokenPrice || frame.state.phase !== 'awaiting_operation' || frame.state.pendingOperationId !== operation.id) return null
+  if (!configuration.model.tokenPrice || frame.state.phase !== 'awaiting_operation' || frame.state.pendingOperationId !== operation.id) return null
   let failure: Failure
   let attemptId: string
   let awaitingUsage = false
   if (operation.status === 'cancelled') {
     const unsent = await readRetryableUnsentModel(tx, state, operation)
-    if (unsent?.code !== PRE_DISPATCH_FAILURE) return null
-    failure = { code: unsent.code }
+    const cause = retryableUnsent.safeParse(unsent?.code)
+    if (!unsent || !cause.success) return null
+    failure = { code: cause.data }
     attemptId = unsent.attempt.id
     if (unsent.attempt.runId !== lease.runId || unsent.attempt.ownerEpoch !== lease.epoch) {
       return { frame, failure }
     }
   } else {
-    // Lite retains its existing route sweep for dispatched HTTP rejections.
-    if (operation.status !== 'failed' || configuration.model.tier === 'lite') return null
+    if (operation.status !== 'failed') return null
     const rejected = await readProviderFailureReceipt(tx, lease.taskRootId, operation.id)
-    if (!rejected || rejected.runId !== lease.runId || rejected.rejection.code
-      || ![408, 429, 500, 502, 503, 504].includes(rejected.rejection.httpStatus)) return null
-    // Only a provider-specified short cooldown fits this automatic window.
-    // Without Retry-After the ordinary rate-limit cooldown exceeds 45s.
-    if (rejected.rejection.httpStatus === 429 && !(retryAfterMs > 0 && retryAfterMs <= windowMs)) return null
+    if (!rejected || rejected.runId !== lease.runId || !isTransientModelRejection(rejected.rejection)) return null
+    if (retryAfterMs !== null && (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0)) return null
     const { usageReceipt: usage } = rejected
     failure = { httpStatus: rejected.rejection.httpStatus }
     attemptId = rejected.id
     awaitingUsage = !isExplicitlyZeroProviderUsage(usage)
-    // A late zero receipt can also settle other explicit 5xx rejections.
-    // Recheck under the lease below. No receipt alone ever permits a resend.
-    if (awaitingUsage && (failure.httpStatus < 500 || usage && (usage.source === 'reported'
-      || usage.promptTokens || usage.completionTokens || usage.cacheHitTokens || usage.cacheMissTokens))) return null
+    // Null on a terminal HTTP rejection differs from a partial response or malformed usage.
+    if (!canSeparateFailedUsage(usage, rejected.rejection)) return null
   }
   const historyHash = recoveryHistory(frame.state.messages)
-  const previous = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: lease.taskRootId, runId: lease.runId,
-    type: { in: ['model.transient.retried', 'model.stream_retry'] }, payload: { path: ['historyHash'], equals: historyHash } },
-    orderBy: { sequence: 'asc' }, take: retryOffsets.length, select: { payload: true } })
-  const exhausted = { frame, failure }
-  if (previous.length >= retryOffsets.length) return exhausted
+  const where = { taskRootId: lease.taskRootId, runId: lease.runId, type: { in: ['model.transient.retried', 'model.stream_retry'] },
+    payload: { path: ['historyHash'], equals: historyHash } }
+  const previous = await tx.agentExecutionOutbox.findMany({ where, orderBy: { sequence: 'asc' }, take: 6, select: { payload: true } })
   const now = (await databaseNow(tx)).getTime()
   const started = previous.length ? z.object({ started: z.number().int().safe() }).parse(previous[0].payload).started : now
-  const waitMs = Math.max(1000, started + retryOffsets[previous.length] - now, retryAfterMs)
-  if (!Number.isSafeInteger(started) || started > now || now + waitMs > started + windowMs) return exhausted
-  return { ...exhausted, recovery: { ...exhausted, started, waitMs, historyHash, attemptId,
-    configurationHash: state.head.configurationHash, operationId: operation.id, awaitingUsage,
-    checkAgain: awaitingUsage && now + waitMs + 4000 <= started + windowMs } }
+  if (started > now) return null
+  const count = previous.length < 6 ? previous.length : await tx.agentExecutionOutbox.count({ where })
+  const key = 'model-wait:' + attemptId
+  const limited = 'httpStatus' in failure && failure.httpStatus === 429
+  let scheduledEpoch: string | undefined
+  let notBefore = now + (retryAfterMs ?? 0)
+  let ready = now + retryDelay(count, retryAfterMs ?? (limited ? 6000 : 0))
+  if (limited && !retryAfterMs) ready = Math.max(ready, now + 6000)
+  if (retryAfterMs === null) {
+    const saved = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: key } })
+    const data = z.object({ ready: z.number().int().safe(), notBefore: z.number().int().safe(),
+      epoch: z.string().regex(/^\d+$/), historyHash: z.literal(historyHash), configurationHash: z.literal(state.head.configurationHash),
+    }).safeParse(saved?.payload)
+    if (!data.success || saved?.operationId !== operation.id || saved.runId !== lease.runId
+      || saved.taskRootId !== lease.taskRootId || saved.type !== 'model.wait.scheduled') return null
+    ;({ ready, notBefore } = data.data)
+    scheduledEpoch = data.data.epoch
+  }
+  if (!Number.isSafeInteger(ready)) return null
+  const reason = limited ? 'model' : null
+  return { frame, failure, recovery: { frame, failure, started, waitMs: Math.max(0, ready - now), historyHash, attemptId,
+    configurationHash: state.head.configurationHash, operationId: operation.id, awaitingUsage, count, reason, notBefore, scheduledEpoch } }
+}
+
+export async function scheduleModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, decision: RecoveryDecision) {
+  const plan = decision.recovery
+  if (!plan) return decision
+  const now = (await databaseNow(tx)).getTime()
+  const eventKey = 'model-wait:' + plan.attemptId
+  await tx.agentExecutionOutbox.upsert({ where: { eventKey }, update: {}, create: {
+    id: randomUUID(), eventKey, taskRootId: lease.taskRootId, runId: lease.runId, operationId: plan.operationId,
+    type: 'model.wait.scheduled', payload: { historyHash: plan.historyHash, ready: now + plan.waitMs, notBefore: plan.notBefore,
+      configurationHash: plan.configurationHash, epoch: String(lease.epoch) },
+  } })
+  return decision
 }
 
 // Hold neither a database transaction nor a lock while waiting. Re-read the
 // original receipt under the current owner fence before clearing the cursor.
 export async function recoverTransientModel(lease: RunLeaseToken, signal: AbortSignal, plan: Recovery) {
-  for (const ms of plan.checkAgain ? [plan.waitMs, 4000] : [plan.waitMs]) {
-    signal.throwIfAborted()
-    await delay(ms, undefined, { signal }).catch(error => { signal.throwIfAborted(); throw error })
+  if (plan.count === 9) await reportPersistentWait(lease, 'AGENT_RECOVERY_DELAYED')
+  const steered = await waitForAgent(lease, signal, plan.waitMs, plan.reason)
+  // New input bypasses our backoff, never an explicit provider cooldown.
+  if (steered) {
+    const remaining = await withRunLease(lease, async tx => plan.notBefore - (await databaseNow(tx)).getTime())
+    if (remaining > 0) await waitForAgent(lease, signal, remaining, plan.reason, false)
+  }
+  for (;;) {
     signal.throwIfAborted()
     if (plan.awaitingUsage) await (await import('./goal-budget.js')).syncGoalDurableUsage(plan.attemptId)
     signal.throwIfAborted()
@@ -93,25 +119,37 @@ export async function recoverTransientModel(lease: RunLeaseToken, signal: AbortS
       const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
       const { frame } = state
       if (frame.revision !== plan.frame.revision || frame.snapshotHash !== plan.frame.snapshotHash
-        || state.head.configurationHash !== plan.configurationHash || frame.state.pendingOperationId !== plan.operationId
-        || (await databaseNow(tx)).getTime() > plan.started + windowMs) return null
+        || state.head.configurationHash !== plan.configurationHash || frame.state.pendingOperationId !== plan.operationId) return null
       const operation = await tx.agentOperation.findUniqueOrThrow({ where: { id: plan.operationId } })
       const { failure } = plan
-      const rejected = 'httpStatus' in failure ? await readRejectedRoute(tx, state, operation) : null
-      if ('httpStatus' in failure && !rejected) return 'pending'
+      const rejected = 'httpStatus' in failure ? await readRejectedRoute(tx, state, operation, 'transient') : null
+      if ('httpStatus' in failure && !rejected) return null
       const unsent = 'code' in failure ? await readRetryableUnsentModel(tx, state, operation) : null
       if ('code' in failure && unsent?.code !== failure.code || 'httpStatus' in failure && rejected?.httpStatus !== failure.httpStatus) return null
       const attempt = rejected?.attempt ?? unsent?.attempt
-      if (!attempt || attempt.id !== plan.attemptId || attempt.runId !== lease.runId || attempt.ownerEpoch !== lease.epoch) return null
+      if (!attempt || attempt.id !== plan.attemptId || attempt.runId !== lease.runId) return null
+      if (attempt.ownerEpoch !== lease.epoch && !(rejected && attempt.ownerEpoch < lease.epoch
+        && String(attempt.ownerEpoch) === plan.scheduledEpoch && !lease.parent)) return null
       if (rejected) {
-        if (!isExplicitlyZeroProviderUsage(rejected.attempt.usageReceipt)) return null
+        if (!rejected.attempt.usageReceipt && !plan.awaitingUsage) return null
         const goalUsage = await tx.agentGoalUsage.findUnique({ where: { sourceKey: `durable:${attempt.id}` } })
-        if (goalUsage && (goalUsage.runId !== lease.runId || goalUsage.status !== 'rejected'
+        const separateGoalUsage = !rejected.attempt.usageReceipt && goalUsage?.status === 'unknown'
+        if (goalUsage && (goalUsage.runId !== lease.runId || (goalUsage.status !== 'rejected' && !separateGoalUsage)
           || goalUsage.inputTokens || goalUsage.outputTokens || goalUsage.creditsMicros)) return 'pending'
       }
       signal.throwIfAborted()
-      if (rejected) await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
-      const refreshed = await appendModelRetryFrameInTransaction(tx, lease, frame)
+      if (rejected && !rejected.attempt.usageReceipt) {
+        const budget = await tx.agentTaskBudget.findUniqueOrThrow({ where: { taskRootId: lease.taskRootId }, select: { policy: true } })
+        if (!z.object({ version: z.literal(3) }).safeParse(budget.policy).success) return null
+        const { attempt } = rejected
+        await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), type: 'model.transient.separated',
+          taskRootId: lease.taskRootId, runId: lease.runId, operationId: operation.id,
+          eventKey: `model-separate-retry:${attempt.id}`, payload: { attemptId: attempt.id, resultHash: attempt.resultHash! } } })
+      } else if (rejected) await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
+      // Give each line a retry before asking the original, frozen route pool.
+      const route = rejected && state.configuration.model.tier === 'lite' && plan.count % 2 === 1
+        ? await advanceRejectedModelRoute(tx, lease, state, operation, rejected) : null
+      const refreshed = route?.refreshed ?? await appendModelRetryFrameInTransaction(tx, lease, frame)
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), type: 'model.transient.retried',
         taskRootId: lease.taskRootId, runId: lease.runId, operationId: operation.id,
         eventKey: `model-transient-retry:${lease.taskRootId}:exec:${frame.state.nextOperationSequence}`, payload: { attemptId: attempt.id, ...failure,
@@ -120,8 +158,8 @@ export async function recoverTransientModel(lease: RunLeaseToken, signal: AbortS
       return refreshed
     })
     if (result !== 'pending') return result
+    await waitForAgent(lease, signal, 5000, null, false)
   }
-  return null
 }
 
 export async function readModelRecoverySource(tx: RuntimeTx, lease: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, operationKey: string) {
@@ -150,6 +188,21 @@ export async function carryModelRecoveryReceipts(tx: RuntimeTx, taskRootId: stri
 // A device can disconnect between returning "progress" and presenting its
 // next model effect. The dispatch transaction, not the wake-up timer, is the
 // last authority to spend. Recheck the whole rejection chain for corrections.
+async function bindRecoveryOwner(tx: RuntimeTx, lease: RunLeaseToken, source: AgentExecutionOutbox, epoch: string) {
+  if (epoch === String(lease.epoch)) return
+  if (lease.parent || !/^\d+$/.test(epoch) || BigInt(epoch) >= lease.epoch || source.runId !== lease.runId
+    || source.taskRootId !== lease.taskRootId || !source.operationId) {
+    return runtimeError('MODEL_AUTO_RETRY_EXPIRED', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
+  }
+  // markProviderDispatched already locks the run and checks the *new*
+  // attempt owner. Adopt only this checked recovery source in that transaction.
+  const eventKey = 'recovery-owner:' + source.id + ':' + lease.epoch
+  await tx.agentExecutionOutbox.upsert({ where: { eventKey }, update: {}, create: {
+    id: randomUUID(), eventKey, type: 'model.recovery.adopted', operationId: source.operationId,
+    taskRootId: lease.taskRootId, runId: lease.runId, payload: { source: source.id, previous: epoch, epoch: String(lease.epoch) },
+  } })
+}
+
 export async function assertModelRecoveryDispatch(tx: RuntimeTx, lease: RunLeaseToken, operationKey: string) {
   // A second pause can create a new run before the replacement dispatches.
   // Follow the root until a real main-model dispatch consumes that authorization.
@@ -158,13 +211,14 @@ export async function assertModelRecoveryDispatch(tx: RuntimeTx, lease: RunLease
     const data = stream.payload as { started: number; epoch: string; attemptId: string; usageHash: string | null }
     const now = (await databaseNow(tx)).getTime()
     if (stream.type !== 'model.stream_retry' || stream.taskRootId !== lease.taskRootId || !Number.isSafeInteger(data.started)
-      || data.epoch !== String(lease.epoch) || now < data.started || now >= data.started + windowMs)
+      || now < data.started)
       return runtimeError('MODEL_AUTO_RETRY_EXPIRED', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
     const source = await tx.agentProviderAttempt.findUnique({ where: { id: data.attemptId }, include: { usageReceipt: true } })
     if (!source || source.operationId !== stream.operationId || source.status !== 'unknown'
       || (source.usageReceipt?.observationHash ?? null) !== data.usageHash
       || (source.usageReceipt && source.usageReceipt.settlementStatus !== 'pending'))
       return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
+    await bindRecoveryOwner(tx, lease, stream, data.epoch)
   }
   const manual = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId,
     type: 'model.author_retried' }, orderBy: { sequence: 'desc' } })
@@ -190,9 +244,10 @@ export async function assertModelRecoveryDispatch(tx: RuntimeTx, lease: RunLease
   const plan = recoveryEvent.parse(source.payload)
   await assertModelRecoveryReceipts(tx, source, lease.taskRootId)
   const now = (await databaseNow(tx)).getTime()
-  if (plan.epoch !== String(lease.epoch) || now < plan.started || now > plan.started + windowMs) {
+  if (now < plan.started) {
     return runtimeError('MODEL_AUTO_RETRY_EXPIRED', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
   }
+  await bindRecoveryOwner(tx, lease, source, plan.epoch)
 }
 
 async function assertModelRecoveryReceipts(tx: RuntimeTx, source: AgentExecutionOutbox, taskRootId: string) {
@@ -202,7 +257,7 @@ async function assertModelRecoveryReceipts(tx: RuntimeTx, source: AgentExecution
   const plan = recoveryEvent.parse(source.payload)
   const chain = await tx.agentExecutionOutbox.findMany({ where: { taskRootId, runId: source.runId,
     type: source.type, payload: { path: ['historyHash'], equals: plan.historyHash } }, orderBy: { sequence: 'asc' } })
-  if (chain.at(-1)?.id !== source.id || chain.length > retryOffsets.length) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型重试顺序不一致。')
+  if (chain.at(-1)?.id !== source.id) return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型重试顺序不一致。')
   let hasHttp = false
   for (const item of chain) {
     const link = recoveryEvent.parse(item.payload)
@@ -217,7 +272,8 @@ async function assertModelRecoveryReceipts(tx: RuntimeTx, source: AgentExecution
       const failure = await readProviderFailureReceipt(tx, taskRootId, item.operationId, item.sequence)
       if (failure && failure.id === link.attemptId && failure.runId === source.runId
         && !failure.rejection.code && failure.rejection.httpStatus === link.httpStatus
-        && isExplicitlyZeroProviderUsage(failure.usageReceipt)) continue
+        && (isExplicitlyZeroProviderUsage(failure.usageReceipt) || (!failure.usageReceipt
+          && await hasSeparateModelRetry(tx, taskRootId, item.operationId, failure, item.sequence)))) continue
     }
     return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
   }

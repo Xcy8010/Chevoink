@@ -1,3 +1,4 @@
+import { onlyLibraryWork } from '../../../shared/style-study-intent.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { CREATIVE_FREEDOM_LABELS } from '../../../shared/contracts/agent-window-configuration.js'
 import { DataAccessError } from '../prisma.js'
@@ -300,6 +301,7 @@ export function buildTaskSpec(input: {
   const effects = writingRequest?.evidence.operations.filter(operation => operation.polarity === 'affirmative'
     && (operation.accepted || operation.reason === 'unclosed_source_quote')) ?? []
   const manuscriptRequested = effects.some(operation => operation.kind === 'write' || operation.kind === 'revise')
+    && (Boolean(input.selection) || !onlyLibraryWork(input.prompt))
   const structureRequested = effects.some(operation => operation.kind === 'structure')
   const artifactRequested = effects.some(operation => operation.kind === 'artifact')
   const outlineRequested = writingRequest && effects.some(operation => operation.kind === 'artifact'

@@ -2,6 +2,17 @@
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
 import { projectDurableModelHistory, trackModelHistoryReceipt } from '../../api/lib/agent/runtime-model-history.js'
+it('removes an echoed time only from the outbound assistant copy, preserving source and user text', () => {
+  const marker = '[服务端历史发言时间：2026-12-19T22:14:28.374Z（UTC）]\n'
+  const messages: ChatMessage[] = [{ role: 'user', content: marker + '时间' }, { role: 'assistant', content: marker + '我先看一下。' }]
+  for (const archive of [true, false]) {
+    const sent = projectDurableModelHistory(messages, archive)
+    expect(sent[0]).toBe(messages[0])
+    expect(sent[1].content).toBe('我先看一下。')
+    expect(messages[1].content).toBe(marker + '我先看一下。')
+  }
+})
+
 import { fitDraftOutputTokens } from '../../api/lib/agent/context-budget.js'
 import { argumentRepairGuidance, argumentRepairTools, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
 import { COLLABORATION_MARKER, projectModelCollaborationFacts, withDraftDeliveryGuidance } from '../../api/lib/agent/writing-collaboration.js'

@@ -1,3 +1,4 @@
+import { hasBlockingGoalUsage, pendingGoalOperations } from './goal-usage-pending.js'
 import { z } from 'zod'
 import type { AgentGoal, Prisma } from '@prisma/client'
 import { countReportChineseCharacters } from '../../../shared/agent-output.js'
@@ -120,9 +121,9 @@ export async function inspectGoalEvidence(tx: GoalEvidenceTx, goal: AgentGoal) {
   const coverReceipt = await tx.agentGoalEvidence.findUnique({ where: { goalId_revision_criterionId: {
     goalId: goal.id, revision: goal.currentRevision, criterionId: 'cover-applied',
   } } })
-  const unresolved = await tx.agentOperation.findMany({ where: { taskRootId: { in: roots }, action: { notIn: ['goal_read', 'goal_report'] }, status: { in: ['prepared', 'dispatched', 'unknown'] } },
-    select: { id: true, action: true, status: true }, orderBy: { id: 'asc' } })
-  const unknownUsage = await tx.agentGoalUsage.count({ where: { goalId: goal.id, status: { in: ['reserved', 'unknown'] } } })
+  const unresolved = await pendingGoalOperations(tx, await tx.agentOperation.findMany({ where: { taskRootId: { in: roots }, action: { notIn: ['goal_read', 'goal_report'] }, status: { in: ['prepared', 'dispatched', 'unknown'] } },
+    select: { id: true, taskRootId: true, action: true, status: true }, orderBy: { id: 'asc' } }))
+  const unknownUsage = await hasBlockingGoalUsage(tx, goal.id)
   const activeChildren = executions.filter(row => row.trigger === 'subagent' && ['queued', 'running', 'awaiting_approval'].includes(row.run.status))
   const parentExecutions = executions.filter(row => row.trigger !== 'subagent')
   const parentExecution = (goal.currentRunId ? parentExecutions.find(row => row.runId === goal.currentRunId) : undefined)

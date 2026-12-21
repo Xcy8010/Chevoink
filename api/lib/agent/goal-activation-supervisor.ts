@@ -1,3 +1,4 @@
+import { hasBlockingGoalUsage, pendingGoalOperations } from './goal-usage-pending.js'
 import type { AgentGoal } from '@prisma/client'
 import { getActiveRun } from './active-runs.js'
 import { activationReceiptSchema, readActivationSource, readGoalActivationReceipt } from './goal-activation.js'
@@ -100,7 +101,8 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
       return true
     }
   }
-  const unresolved = allRoots.length ? await tx.agentOperation.findMany({ where: { taskRootId: { in: allRoots }, status: { in: ['prepared', 'dispatched', 'unknown'] } } }) : []
+  const open = allRoots.length ? await tx.agentOperation.findMany({ where: { taskRootId: { in: allRoots }, status: { in: ['prepared', 'dispatched', 'unknown'] } } }) : []
+  const unresolved = await pendingGoalOperations(tx, open)
   if (unresolved.length) {
     if (goal.status !== 'active' || !resume || latest.status !== 'paused' || !latest.taskRootId || unresolved.length !== 1) return true
     const pending = unresolved[0]
@@ -120,7 +122,9 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
   }
   const logs = await tx.aiUsageLog.findMany({ where: { userId: goal.userId, agentRunId: { in: allIds } } })
   const attempts = await tx.agentProviderAttempt.findMany({ where: { runId: { in: allIds } }, include: { usageReceipt: true } })
-  if (attempts.some(attempt => ['prepared', 'dispatched', 'unknown'].includes(attempt.status))) return true
+  const continued = new Set(open.filter(op => !unresolved.includes(op)).map(op => op.id))
+  if (attempts.some(attempt => ['prepared', 'dispatched'].includes(attempt.status)
+    || attempt.status === 'unknown' && !continued.has(attempt.operationId))) return true
   const keys = attempts.map(attempt => ({ key: `durable:${attempt.id}`, runId: attempt.runId }))
   // Monotone seed. syncGoal*Usage uses the existing real settlement receipts on
   // the next supervisor poll; missing/unknown measurements stay unresolved.
@@ -139,7 +143,7 @@ export async function reconcileGoalActivation(tx: GoalTx, goal: AgentGoal, now: 
       seeded = true
     }
   }
-  if (seeded || await tx.agentGoalUsage.count({ where: { goalId: goal.id, status: { in: ['unknown', 'reserved'] } } })) return true
+  if (seeded || await hasBlockingGoalUsage(tx, goal.id)) return true
   if (runs.some(run => !run.taskRootId && !recoverLegacyRunUsage(run.currentTurn, logs.filter(log => log.agentRunId === run.id && log.providerType === 'text' && log.turn !== null)))) return true
   let activeTimeMs = 0n
   const durableState = source.run.taskRootId ? await readExecutionStateInTransaction(tx, source.run.taskRootId) : null

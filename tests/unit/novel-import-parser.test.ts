@@ -130,6 +130,30 @@ describe('Markdown AST boundaries', () => {
     expect(chapters(result)[1].content).toBe('尾巴')
   })
 
+  it('uses the chapter layer below each Markdown volume, preserving scene titles', async () => {
+    const result = await text('# 书名\n\n## **第一卷 起**\n\n### 开篇\n正文\n#### 第一节 对话\n场景\n### 结局\n最后\n## 第二卷\n### 归来\n尾声正文', 'book.md')
+    expect(result.volumes.map(v => [v.title, v.chapters.map(c => c.title)])).toEqual([['第一卷 起', ['开篇', '结局']], ['第二卷', ['归来']]])
+    expect(chapters(result)[0].content).toBe('正文\n#### 第一节 对话\n场景\n')
+  })
+
+  it('reads consecutive Markdown lines and ignores quoted or fenced chapter names', async () => {
+    const result = await text('第一卷\n第一章 开篇\n正文\n**第二章 续篇**\n正文2\n\n> 第三章 引用\n\n~~~\n第四章 示例\n~~~', 'book.md')
+    expect(chapters(result).map(c => c.title)).toEqual(['第一章 开篇', '第二章 续篇'])
+    expect(chapters(result)[1].content).toContain('第四章 示例')
+  })
+
+  it('keeps native TXT and Markdown together in a mixed volume', async () => {
+    const result = await parse(zipFiles({ '书/正文/第一卷/第0002章 归乡.md': '# 第二章 归乡\n回家', '书/正文/第一卷/第0001章 夜雨.txt': '夜雨\n\n下雨' }), 'book.zip')
+    expect(result.volumes.map(v => v.title)).toEqual(['第一卷'])
+    expect(chapters(result).map(c => c.content)).toEqual(['下雨', '回家'])
+  })
+
+  it('sorts a single volume by Chinese numeral and preserves full-width punctuation', async () => {
+    const result = await parse(zipFiles(Object.fromEntries(['十一', '三', '二', '一', '十'].map(n => ['第一卷/第' + n + '章：雨.txt', '内容' + n]))), 'book.zip')
+    expect(result.volumes.map(v => v.title)).toEqual(['第一卷'])
+    expect(chapters(result).map(c => c.content)).toEqual(['内容一', '内容二', '内容三', '内容十', '内容十一'])
+  })
+
   it('uses explicit chapter depth and keeps generic subheadings within their chapter', async () => {
     const result = await text('# 书名\n## 开篇\n正文\n### 场景一\n对白\n## 结局\n最后', 'book.md')
     expect(chapters(result).map((chapter) => chapter.title)).toEqual(['开篇', '结局'])

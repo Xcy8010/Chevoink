@@ -50,8 +50,20 @@ function safePath(name: string) {
   unsafe(parts.length <= 32 && parts.every((part) => part !== '' && part !== '.' && part !== '..' && !/[ .]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)), 'ZIP 含路径穿越、保留名称或异常层级。', name)
   // Also validate compatibility-normalized characters (e.g. fullwidth separators/dots).
   const normalized = path.normalize('NFKC')
-  unsafe(!/[\\:]/.test(normalized) && !hasUnsafeControls(normalized) && normalized.split('/').length === parts.length && normalized.split('/').every((part) => part !== '.' && part !== '..' && part !== '' && !/[ .]$/.test(part)), 'ZIP 含歧义 Unicode 路径。', name)
+  // A Chinese colon inside a chapter title is ordinary punctuation. Still
+  // reject drive names and separators after compatibility normalization.
+  unsafe(!/\\/.test(normalized) && !/(?:^|\/)[a-z]:/i.test(normalized) && !hasUnsafeControls(normalized) && normalized.split('/').length === parts.length && normalized.split('/').every((part) => part !== '.' && part !== '..' && part !== '' && !/[ .]$/.test(part)), 'ZIP 含歧义 Unicode 路径。', name)
   return normalized.toLowerCase()
+}
+
+function decodeEntryName(bytes: Buffer, utf8: boolean) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  catch {
+    if (utf8) throw new NovelImportParseError('IMPORT_ARCHIVE_UNSAFE', 'ZIP 文件名编码无效。')
+    // Older Chinese Windows ZIP writers omit the UTF-8 flag.
+    const name = iconv.decode(bytes, 'gb18030')
+    return /\p{Script=Han}/u.test(name) && iconv.encode(name, 'gb18030').equals(bytes) ? name : iconv.decode(bytes, 'cp437')
+  }
 }
 
 /** Validates the entire central/local directory before any decompression. Never writes files. */
@@ -95,9 +107,7 @@ export function scanArchive(buffer: Buffer, context: ParseContext): ArchiveEntry
     const unixType = (attrs >>> 16) & 0xf000
     unsafe([0, 0x4000, 0x8000].includes(unixType) && (attrs & 0x400) === 0, 'ZIP 含链接、设备或重解析成员。')
     const rawName = buffer.subarray(cursor + 46, cursor + 46 + nameSize)
-    let name: string
-    try { name = flags & 0x800 ? new TextDecoder('utf-8', { fatal: true }).decode(rawName) : iconv.decode(rawName, 'cp437') }
-    catch { throw new NovelImportParseError('IMPORT_ARCHIVE_UNSAFE', 'ZIP 文件名编码无效。') }
+    let name = decodeEntryName(rawName, Boolean(flags & 0x800))
     const unicode = extras(buffer, cursor + 46 + nameSize, extraSize, rawName)
     if (unicode !== undefined) {
       unsafe(!(flags & 0x800) || unicode === name, 'ZIP 文件名字段不一致。')

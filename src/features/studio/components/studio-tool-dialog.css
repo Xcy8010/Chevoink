@@ -1,5 +1,4 @@
-html[data-desktop-frame="studio"] .studio-tool-overlay,
-html:not([data-desktop-frame]) body:has(.studio-web-caption[data-surface-open]) .studio-tool-overlay {
+html[data-desktop-frame="studio"] .studio-tool-overlay {
   inset-block-start: var(--studio-viewport-top);
 }
 

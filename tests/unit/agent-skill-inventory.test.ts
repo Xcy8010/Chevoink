@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { builtinWritingGuides } from '../../src/features/studio/components/builtin-writing-guides'
 import type { Prisma } from '@prisma/client'
 import { skillCatalog, SKILL_ROUTER_VERSION } from '../../api/lib/agent/skills/index.js'
 import { buildCustomSkillArtifacts } from '../../api/lib/agent/skills/custom.js'
@@ -56,6 +57,11 @@ describe('durable frozen skill inventory compatibility', () => {
     mocks.saved.mockResolvedValueOnce(configuration(true, [{ id: installation.skillId, version: 'missing' }]))
     await expect(resolveRuntimeSkillContext('user', 'novel', 'run')).rejects.toMatchObject({ code: 'SKILL_FROZEN_VERSION_UNAVAILABLE' })
   })
+  it('continues a task without a missing author version and never substitutes the newer version', async () => {
+    mocks.saved.mockResolvedValueOnce(configuration(true, [{ id: installation.skillId, version:'missing' }, { id:skillCatalog[0].id, version:skillCatalog[0].version }]))
+    const result = await resolveRuntimeSkillContext('user','novel','run',undefined,'skipUnavailableCustom')
+    expect(result.catalog).toEqual([skillCatalog[0]])
+  })
   it('uses only the supplied transaction to read a durable snapshot', async () => {
     const tx = { agentSkillRun: { findFirst: vi.fn(async () => null) },
       agentRun: { findFirst: vi.fn(async () => ({ runtimeProtocolVersion: 1, taskRootId: 'root', status: 'running' })) },
@@ -87,4 +93,8 @@ describe('durable frozen skill inventory compatibility', () => {
     expect(selected).toEqual(before)
     expect(mocks.saved).not.toHaveBeenCalled()
   })
+})
+
+it('gives every available built-in writing skill its own guide', () => {
+  expect(Object.keys(builtinWritingGuides).sort()).toEqual(skillCatalog.map(skill => skill.id).sort())
 })

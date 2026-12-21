@@ -19,6 +19,19 @@ function useFixture(scope: string | undefined) {
   return { state, hydratedScope, setRightOpen, setViewer, setSelectedTreeItemId, setSelectedChapterId }
 }
 
+it('keeps an open library across tasks and books without copying chapter selection or switching accounts', () => {
+  const a = 'reader:book-a:task-one'
+  writeWorkPanelUi(a, { rightOpen:true, inspectorTab:'skills', viewer:null, selectedChapterId:'a' })
+  const hook = renderHook(({scope}: {scope?:string}) => useFixture(scope), {initialProps:{scope:a}})
+  hook.rerender({scope:'reader:book-a:task-two'})
+  expect(hook.result.current.state).toMatchObject({rightOpen:true, inspectorTab:'skills', selectedChapterId:null})
+  hook.rerender({scope:undefined})
+  hook.rerender({scope:'reader:book-b:task-one'})
+  expect(hook.result.current.state).toMatchObject({rightOpen:true, inspectorTab:'skills', selectedChapterId:null})
+  hook.rerender({scope:'someone:book-c:task-one'})
+  expect(hook.result.current.state).toMatchObject({rightOpen:false, inspectorTab:'work'})
+})
+
 it('keeps same-novel task panels independent and restores them after remount', () => {
   const a = 'user:novel:a', b = 'user:novel:b'
   writeWorkPanelUi(b, { rightOpen: true, viewer: 'chapter', inspectorTab: 'changes', selectedChapterId: 'chapter-b' })

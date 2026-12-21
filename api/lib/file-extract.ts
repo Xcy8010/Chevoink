@@ -52,13 +52,7 @@ async function extractDocx(buffer: Buffer): Promise<string> {
   }
 }
 
-/** 按扩展名分发提取；offset 支持截断后续读 */
-export async function extractFileText(
-  buffer: Buffer,
-  filename: string,
-  offset = 0,
-  maxChars = FILE_EXTRACT_MAX_CHARS,
-): Promise<FileExtractResult> {
+export async function extractDocumentText(buffer: Buffer, filename: string) {
   const extension = (path.extname(filename).slice(1) || '').toLowerCase()
 
   let full: string
@@ -88,7 +82,17 @@ export async function extractFileText(
   if (extension === 'pdf' || extension === 'docx') {
     if (full.includes('\uFFFD')) notice = '提取文字含替换字符（�），请核对原件或文字层后再引用。'
   }
-  const normalized = full.replace(/\r\n?/g, '\n').trim()
+  return { normalized:full.replace(/\r\n?/g, '\n').trim(), notice, pdfPages }
+}
+
+/** 按扩展名分发提取；offset 支持截断后续读 */
+export async function extractFileText(
+  buffer: Buffer,
+  filename: string,
+  offset = 0,
+  maxChars = FILE_EXTRACT_MAX_CHARS,
+): Promise<FileExtractResult> {
+  const { normalized, notice, pdfPages } = await extractDocumentText(buffer, filename)
   const totalChars = normalized.length
 
   const start = Math.min(Math.max(offset, 0), totalChars)

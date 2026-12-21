@@ -23,6 +23,7 @@ import { encryptSecret } from '../../api/lib/secret-box.js'
 import { getAgentDefinition } from '../../api/lib/agent/agents.js'
 import * as context from '../../api/lib/agent/context.js'
 import * as flags from '../../api/lib/agent2-feature-flags.js'
+import * as modelRecovery from '../../api/lib/agent/runtime-model-recovery.js'
 import * as executor from '../../api/lib/agent/runtime-executor.js'
 import * as prices from '../../api/lib/billing/resolve-token-price.js'
 import * as storyMemory from '../../api/lib/agent/story-memory.js'
@@ -587,7 +588,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     })
   }), 35_000)
 
-  it('parks the same device task on a confirmed 429 without dispatching or completing a replacement', () => fixture(async f => {
+  it('keeps a device task waiting across a long 429 cooldown until interrupted', () => fixture(async f => {
     await ready(f)
     vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
     const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
@@ -596,32 +597,37 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       deviceName: 'original rate-limit test', expiresAt: new Date(Date.now() + 3600_000) } })
     const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '你好' }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
     const providerFetch = vi.fn(async () => new Response('{"error":{"message":"Synthetic retry later"}}', {
-      status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+      status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' },
     }))
     vi.stubGlobal('fetch', providerFetch)
     const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
     await runService.activatePersistedDeviceRun(lease)
-    const signal = new AbortController().signal
-    let error: unknown
-    for (let step = 0; step < 8 && !error; step += 1) {
-      const cursor = await readDeviceEffectCursor(lease)
-      const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
-      try {
-        await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal, undefined,
+    const controller = new AbortController()
+    const task = (async () => {
+      for (let step = 0; step < 8; step++) {
+        const cursor = await readDeviceEffectCursor(lease)
+        const work = cursor.turn.modelToolWork ? await readDeviceModelToolWork(lease, cursor) : null
+        await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), controller.signal, undefined,
           work ? chooseDeviceToolWindow(work) : undefined)
-      } catch (caught) {
-        error = caught
       }
+    })()
+    try {
+      await vi.waitFor(async () => {
+        expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId, type: 'agent.wait' } }))
+          .toMatchObject({ payload: { reason: 'model' } })
+      }, { timeout: 8000 })
+    } finally {
+      controller.abort(new Error('device interrupted'))
+      await expect(task).rejects.toThrow('device interrupted')
     }
-    expect(error).toBeInstanceOf(Error)
     const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId } })
     expect(original).toMatchObject({ status: 'failed', result: { outcome: 'failed', result: { httpStatus: 429 } } })
     const cursor = await readDeviceEffectCursor(lease)
     expect(nextDeviceEffect(cursor.turn)).toEqual({ kind: 'reconcile', operationId: original.operationId })
-    expect(await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('stopped')
+    expect(await prisma.agentExecutionOutbox.count({ where: { runId, type: 'run.paused' } })).toBe(0)
     expect(await prisma.agentProviderAttempt.findMany({ where: { runId } })).toEqual([original])
     expect(providerFetch).toHaveBeenCalledOnce()
-    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: 'paused', taskRootId: lease.taskRootId })
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: 'running', taskRootId: lease.taskRootId })
   }), 30_000)
 
   it('records an offline scheduled occurrence once and preserves the next due time while its device task is still queued', () => fixture(async f => {
@@ -763,6 +769,8 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
           { status, headers: { 'Retry-After': '60' } }))
         .mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"新请求已处理。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\ndata: [DONE]\n\n'))
       vi.stubGlobal('fetch', fetcher)
+      // Simulate the stopped run losing its retry window. A normal 503 now keeps waiting.
+      if (status === 503) vi.spyOn(modelRecovery, 'recoverTransientModel').mockResolvedValueOnce(null)
       const first = await start('原请求')
       await realBootstrap.dispatchFreshDurableRun(f.userId, first.runId)
       const old = await prisma.agentRun.findUniqueOrThrow({ where: { id: first.runId } })
@@ -800,6 +808,8 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 35, completion_tokens: 10 } }) + '\n\ndata: [DONE]\n\n'))
+    // Model a saved interruption after rejection, before the cloud worker retries.
+    if (scenario === 'manual') vi.spyOn(modelRecovery, 'recoverTransientModel').mockResolvedValueOnce(null)
     if (scenario === 'automatic' || scenario === 'manual') fetcher.mockResolvedValueOnce(Response.json({
       error: { message: 'synthetic outage after tool completion' },
       ...(scenario === 'automatic' ? { usage: { prompt_tokens: 0, completion_tokens: 0 } } : {}),

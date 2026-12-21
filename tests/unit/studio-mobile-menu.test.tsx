@@ -236,3 +236,19 @@ describe('mobile book folders and categorized existing actions', () => {
     expect(screen.queryByText('另一个账号的结果')).toBeNull()
   })
 })
+
+it('expands both import destinations in the selected book action sheet', ({ onTestFinished }) => {
+  const restore = mockNativeDialog()
+  onTestFinished(() => { cleanup(); restore() })
+  const selectAction = vi.fn()
+  render(<StudioMobileMenu {...defaults} currentNovel={one} novels={[one, two]} loading={false} busy={false} view="assistant"
+    actions={[{ key: 'import', label: '一键导入', icon: BookOpen, action: vi.fn() }]}
+    onClose={vi.fn()} onSelectNovel={vi.fn()} onSelectNovelAction={selectAction} onCreateNovel={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: '作品操作：第二本作品' }))
+  const trigger = screen.getByText('一键导入')
+  fireEvent.click(trigger)
+  expect(selectAction).not.toHaveBeenCalled()
+  expect(screen.getByText('创建新作品并导入').closest('dialog')).toBe(trigger.closest('dialog'))
+  fireEvent.click(screen.getByText('在当前作品内导入'))
+  expect(selectAction).toHaveBeenCalledExactlyOnceWith('two', 'import', 'current')
+})

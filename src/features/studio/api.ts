@@ -1,3 +1,4 @@
+import { PROVIDER_QUOTA_EXCEEDED_MESSAGE } from '../../../shared/agent-interruption'
 import type { PlanLinkFields, PlanMetadataPatch } from '../../../shared/contracts/novel-plans'
 import { buildApiUrl } from '@/app/api-base'
 import { ApiClientError, notifyAccountRequirement } from '@/app/api-client'
@@ -82,9 +83,15 @@ function normalizeFetchError(error: unknown): string {
   return '请求失败，请稍后再试。'
 }
 
-function normalizeResponseError(status: number, message?: string): string {
+function normalizeResponseError(path: string, status: number, message?: string, code?: string): string {
   if (status === 401) {
     return '登录状态已失效，请重新登录后再试。'
+  }
+
+  if (code === 'AI_PROVIDER_QUOTA_EXCEEDED') {
+    return path === '/api/ai/cover-prompt' || path === '/api/ai/cover-image'
+      ? '生图模型供应商额度耗尽，请等待管理员恢复后重试'
+      : PROVIDER_QUOTA_EXCEEDED_MESSAGE
   }
 
   if (status >= 500) {
@@ -126,8 +133,8 @@ export async function requestData<T>(path: string, options?: RequestDataOptions)
     if (!response.ok) {
       const failure = result && typeof result === 'object' && 'error' in result ? result.error : undefined
       notifyAccountRequirement(response.status, failure?.code)
-      const message = normalizeResponseError(response.status,
-        failure?.message || (response.status === 403 ? undefined : rawText || undefined))
+      const message = normalizeResponseError(path, response.status,
+        failure?.message || (response.status === 403 ? undefined : rawText || undefined), failure?.code)
       throw new ApiClientError(message, response.status, failure?.fieldErrors, failure?.code)
     }
 
@@ -341,6 +348,12 @@ export function declineSkillShareInviteApi(inviteId: string): Promise<SkillShare
   return requestData<SkillSharePayload>(`/api/agent/skill-share-invites/${inviteId}/decline`, { method: 'POST' })
 }
 
+export function installWritingSkillApi(novelId: string, payload: { name: string; instructions: string; filename?: string }) {
+  return requestData<NovelSkillsPayload>(`/api/agent/novels/${novelId}/skills/install`, {
+    method: 'POST', body: JSON.stringify(payload),
+  })
+}
+
 export function createNovelSkill(novelId: string, payload: CreateNovelSkillRequest): Promise<NovelSkillsPayload> {
   return requestData<NovelSkillsPayload>(`/api/agent/novels/${novelId}/skills`, {
     method: 'POST', body: JSON.stringify(payload),
@@ -362,7 +375,7 @@ export async function getNovelSkillDetailApi(novelId: string, skillId: string, v
 export function createNovelSkillVersion(
   novelId: string,
   skillId: string,
-  payload: CreateNovelSkillVersionRequest,
+  payload: CreateNovelSkillVersionRequest & { enable?: boolean },
 ): Promise<NovelSkillsPayload> {
   return requestData<NovelSkillsPayload>(`/api/agent/novels/${novelId}/skills/${encodeURIComponent(skillId)}/versions`, {
     method: 'POST', body: JSON.stringify(payload),

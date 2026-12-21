@@ -1,3 +1,6 @@
+import { requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
+import { currentImportFiles } from '../../../shared/novel-import-intent.js'
+import { hasBlockingGoalUsage } from './goal-usage-pending.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { connectionPauseId } from './goal-connection-pause.js'
 import type { AgentGoal, Prisma } from '@prisma/client'
@@ -82,8 +85,10 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
       placementEligible = await releases.hasAgentDeviceRuntimeCapability(userId, tx) || await releases.hasAgentCloudObserverLifetimeCapability(userId, tx)
       if (placementEligible) agentReviewReadback = (await releases.readWritingWorkflowCapabilities(userId, tx)).agentReviewReadback
     }
+    const directImport = process.env.NOVEL_IMPORT_ENABLED === 'true' && currentImportFiles(body.objective, body.options.attachments).length > 0
+    const directStudy = studyFiles(body.objective, body.options.attachments).length > 0
     const nativeAdmission = authorSource?.authenticatedHttp
-      && (placementEligible || (await import('./fresh-durable-rollout.js')).isFreshDurableAdmissionEnabled(userId))
+      && (directImport || directStudy || requestsWritingSkill(body.objective) || placementEligible || (await import('./fresh-durable-rollout.js')).isFreshDurableAdmissionEnabled(userId))
       ? { ...(placementEligible ? { version: 3, placementProtocolVersion: 1, ...(agentReviewReadback ? { agentReviewReadback: 1 } : {}) } : { version: 2 }),
         origin: 'http', continuityReportProtocol: 5, writingCoordinationProtocol: 2,
         envelope: { operation: 'create', target, body } } : undefined
@@ -248,7 +253,7 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
         if (body.model || body.budgetChange && Object.keys(body.budgetChange).length) return goalError('GOAL_ACTIVATION_SCOPE_IMMUTABLE', '继续原任务不能替换模型、权限或增加预算。')
         const source = await tx.agentRun.findFirst({ where: { id: goal.currentRunId ?? activation.receipt.sourceRunId, userId, sessionId, novelId: goal.novelId } })
         if (!source || ['queued', 'running', 'awaiting_approval'].includes(source.status)) return goalError('GOAL_RECONCILIATION_REQUIRED', '原任务尚未收尾，请稍后继续。')
-        if (await tx.agentGoalUsage.count({ where: { goalId, status: { in: ['reserved', 'unknown'] } } })) return goalError('GOAL_RECONCILIATION_REQUIRED', '原任务用量仍待核对，请稍后继续。')
+        if (await hasBlockingGoalUsage(tx, goalId)) return goalError('GOAL_RECONCILIATION_REQUIRED', '原任务用量仍待核对，请稍后继续。')
         const snapshot = (await changeGoal(tx, goal, { status: 'active', phase: 'reconciling', activeSince: null, nextEligibleAt: null,
           epoch: { increment: 1 }, reasonCode: 'GOAL_ACTIVATION_PENDING' }, 'activation.resume_requested')).snapshot
         const resumeReceipt = { epoch: String(goal.epoch + 1n), sourceRunId: source.id, requestId: body.requestId,
@@ -259,7 +264,7 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
           update: { status: 'verified', verifiedAt: now, receipt: resumeReceipt } })
         return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds: [] }
       }
-      if (await tx.agentGoalUsage.count({ where: { goalId, status: { in: ['reserved', 'unknown'] } } })) {
+      if (await hasBlockingGoalUsage(tx, goalId)) {
         return goalError('GOAL_RECONCILIATION_REQUIRED', '尚有执行结果待核对，请稍后继续。')
       }
       const budget = await tx.agentGoalBudget.findUniqueOrThrow({ where: { goalId } })

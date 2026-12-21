@@ -55,6 +55,17 @@ export async function parseConfiguredNovelImportDocument(buffer: Buffer, filenam
   if (options.deadlineAt !== undefined && (!Number.isFinite(options.deadlineAt) || options.deadlineAt <= Date.now()))
     throw new NovelImportParseError('IMPORT_DEADLINE_EXCEEDED', '解析任务已到达持久截止时间。')
   if (/\.(?:txt|md)$/i.test(filename)) return parseNovelImportDocument(buffer, filename, options)
+  // DOCX and ZIP only need the native converter for specific members (including OCR).
+  if (/\.(?:zip|docx)$/i.test(filename) && process.env.NOVEL_IMPORT_NATIVE_ENABLED === 'true') {
+    const parse = createNovelImportPipeline({ native: { enabled: true, worker: {
+      async run(input) {
+        const current = configuration()
+        if (!current) throw new DocumentWorkerError('IMPORT_WORKER_UNAVAILABLE')
+        return withReadyWorker(current, input.signal, () => current.worker.run(input))
+      },
+    } } })
+    return parse(buffer, filename, options)
+  }
   const current = configuration()
   if (!current) return parseNovelImportDocument(buffer, filename, options)
   return withReadyWorker(current, options.signal, () => current.parse(buffer, filename, options))

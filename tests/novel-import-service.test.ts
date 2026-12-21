@@ -13,6 +13,11 @@ const fixture = vi.hoisted(() => {
     if (key === 'OR') return (value as Row[]).some(clause => matches(row, clause))
     if (key === 'AND') return (value as Row[]).every(clause => matches(row, clause))
     if (key === 'evidence') return ((row.evidence ?? []) as Row[]).some(e => matches(e, (value as Row).some as Row))
+    if (key === 'document') {
+      const chapters = ((row.document as Row)?.metadata as Row)?.chapters as Row[] | undefined
+      const target = ((value as Row).metadata as Row).array_contains as Row[]
+      return !!chapters?.some(c => c.id === target[0].id)
+    }
     if (key === 'profile') return matches(state.styleProfile.find(p => p.id === row.profileId) ?? {}, value as Row)
     if (key === 'session') return matches(state.agentSession.find(s => s.id === row.sessionId) ?? {}, value as Row)
     if (key === 'patches') return ((row.patches ?? []) as Row[]).some(p => matches(p, (value as Row).some as Row))
@@ -85,6 +90,7 @@ vi.mock('../api/lib/novel-import-storage.js', async () => {
 import { DataAccessError } from '../api/lib/prisma.js'
 import { encryptSecret } from '../api/lib/secret-box.js'
 import { Prisma } from '@prisma/client'
+import { commitDirectImport } from '../api/lib/novel-import-service.js'
 import { analyzeNovelImport, assertNovelImportHuman, assertNovelImportRestoreBaseline, attachNovelImportSource, authenticateNovelImportHuman, cancelNovelImport, commitNovelImport, confirmNovelImport, confirmNovelImportIntent, confirmNovelImportSelectionIntent, editNovelImportPreview, getNovelImportPreview, getNovelImportRestorePreview, getNovelImportStatus, hashNovelImportPreview, listNovelImports, novelImportCapabilities, novelImportTransaction, preflightNovelImport, prepareNovelImport, previewNovelImportRestore, restoreNovelImport, selectNovelImportContent, uploadNovelImportSource, type NovelImportHuman } from '../api/lib/novel-import-service.js'
 import { novelImportCommitSchema, novelImportSourceSchema } from '../shared/contracts/novel-import.js'
 import importRouter from '../api/routes/novel-imports.js'
@@ -92,19 +98,78 @@ import { drainNovelImportEffects } from '../api/lib/novel-import-effects.js'
 
 const scope = { userId: 'user-a', novelId: 'novel-a' }
 const human = () => authenticateNovelImportHuman({ params: { novelId: scope.novelId }, headers: { 'x-test-user': scope.userId } } as unknown as Request)
-async function prepared() {
-  const intent = await preflightNovelImport(scope)
-  if (intent.overwriteRequired) {
+async function prepared(direct = false) {
+  const intent = await preflightNovelImport(scope, undefined, direct)
+  if (!direct && intent.overwriteRequired) {
     await confirmNovelImportIntent(human(), intent.intentId, 1, intent.targetHash)
     await confirmNovelImportIntent(human(), intent.intentId, 2, intent.targetHash)
   }
   const job = await prepareNovelImport(scope, intent.intentId)
   await uploadNovelImportSource(scope, job.jobId, 'original.txt', (async function* () { yield Buffer.from('第一章 起点\n原文不改写') })())
   await analyzeNovelImport(scope, job.jobId)
-  await vi.waitFor(() => expect(fixture.state.novelImportJob[0].status).toBe('ready'))
+  await vi.waitFor(() => expect(direct ? ['ready', 'needs_review'] : ['ready']).toContain(fixture.state.novelImportJob[0].status))
   const preview = await getNovelImportPreview(scope, job.jobId)
   return { job: await getNovelImportStatus(scope, job.jobId), preview, intent }
 }
+it('direct imports append even a same-name chapter and consume one approval atomically', async () => {
+  existingBook()
+  const { job, preview } = await prepared(true)
+  expect(fixture.state.novelImportApproval).toHaveLength(0)
+  expect(fixture.state.novelImportIntent[0].confirmationStep).toBe(0)
+  const input = { sourceHash: preview.sourceHash, manifestHash: preview.manifestHash,
+    manifestRevision: preview.manifestRevision, targetHash: job.targetHash }
+  const receipt = await commitDirectImport(human(), job.jobId, input)
+  expect(await commitDirectImport(human(), job.jobId, input)).toEqual(receipt)
+  expect(fixture.state.novelImportApproval).toHaveLength(1)
+  expect(fixture.state.novelImportApproval[0].consumedAt).toBeTruthy()
+  expect(fixture.state.novelImportCommit).toHaveLength(1)
+  expect(fixture.state.novelImportBackup).toHaveLength(1)
+  expect(fixture.state.chapter.filter(c => !c.archivedAt).map(c => c.content)).toEqual(['旧稿正文', '原文不改写'])
+  expect(fixture.state.novel[0].title).toBe('原书')
+})
+
+async function appendSource() {
+  const { job, preview } = await prepared(true)
+  return commitDirectImport(human(), job.jobId, { sourceHash: preview.sourceHash, manifestHash: preview.manifestHash,
+    manifestRevision: preview.manifestRevision, targetHash: job.targetHash })
+}
+
+it('appends a standalone chapter to the last volume with overwrite disabled and preserves existing sources', async () => {
+  existingBook('已发布的原稿', true)
+  vi.stubEnv('NOVEL_IMPORT_OVERWRITE_ENABLED', 'false')
+  fixture.state.volume.push({ ...fixture.state.volume[0], id: 'last', title: '第二卷', orderIndex: 2 })
+  const original = { ...fixture.state.chapter[0] }
+  const receipt = await appendSource()
+  expect(receipt.chapterCount).toBe(1)
+  expect(fixture.state.chapter[0]).toEqual(original)
+  expect(fixture.state.chapter[1]).toMatchObject({ volumeId: 'last', orderIndex: 2, orderInVolume: 1, status: 'draft' })
+  expect(fixture.db.projectMemoryEntry.updateMany).not.toHaveBeenCalled()
+  expect(fixture.state.novel[0]).toMatchObject({ title: '原书', summary: '简介', tagNames: ['原标签'] })
+})
+
+it('reserves old titles, aliases and earlier names from the same file when appending cards', async () => {
+  existingBook()
+  fixture.state.projectMemoryEntry.push({ novelId: scope.novelId, title: '阿舟', aliases: ['林舟'], content: '旧卡' })
+  fixture.parse.mockResolvedValueOnce({ volumes: [], metadata: {}, warnings: [], sourceChars: 8, parserVersion: 'fixture-1',
+    memories: ['新卡一', '新卡二'].map(content => ({ memoryType: 'characterCard', title: '林舟', content })) })
+  expect(await appendSource()).toMatchObject({ chapterCount: 0, memoryCount: 2 })
+  expect(fixture.saveMemory.mock.calls.map(call => call[0].title)).toEqual(['林舟（导入）', '林舟（导入2）'])
+  expect(fixture.state.chapter).toHaveLength(1)
+  expect(fixture.state.projectMemoryEntry[0].content).toBe('旧卡')
+})
+
+it.each(['', '简介'])('imports only a blurb and tags without overwriting the existing blurb "%s"', async summary => {
+  existingBook()
+  fixture.state.novel[0].summary = summary
+  fixture.parse.mockResolvedValueOnce({ volumes: [], metadata: { summary: '新简介', title: '来源书名', tags: ['原标签', '新标签'] },
+    warnings: [], sourceChars: 8, parserVersion: 'fixture-1' })
+  const receipt = await appendSource()
+  expect(receipt).toMatchObject({ chapterCount: 0, memoryCount: summary ? 1 : 0, summaryImported: !summary, summarySavedAsCard: !!summary })
+  expect(fixture.state.novel[0]).toMatchObject({ title: '原书', summary: summary || '新简介', tagNames: ['原标签', '新标签'] })
+  if (summary) expect(fixture.saveMemory.mock.calls[0][0]).toMatchObject({ title: '导入简介', content: '新简介' })
+  expect(fixture.state.chapter).toHaveLength(1)
+})
+
 async function approved() {
   const result = await prepared()
   const approval = await confirmNovelImport(human(), result.job.jobId, { manifestRevision: result.preview.manifestRevision, manifestHash: result.preview.manifestHash, targetHash: result.job.targetHash })
@@ -530,9 +595,13 @@ describe('staged import authorization and durability (DB mocked; not concurrency
     )
     fixture.state.memoryExtractionJob.push({ id: 'extract', novelId: scope.novelId, chapterId: 'old-chapter', status: 'processing' })
     fixture.state.chapterBridge.push({ id: 'bridge', novelId: scope.novelId, committedAt: new Date(), sourceRevision: 7 })
-    fixture.state.styleProfile.push({ id: 'style', novelId: scope.novelId, confirmed: true })
+    fixture.state.styleProfile.push({ id: 'style', novelId: scope.novelId, confirmed: true, document: { metadata: { chapters: [{id:'old-chapter'}] } } },
+      { id: 'upload', novelId: scope.novelId, confirmed: true, document: { metadata: { chapters: [] } } })
     fixture.state.styleLearningJob.push({ id: 'learning', profileId: 'style', status: 'running', claimToken: 'stale-token', revision: 3 })
+    fixture.state.styleLearningJob.push({ id: 'unrelated', profileId: 'upload', status: 'running', revision: 5 })
     const result = await committedForRestore()
+    expect(fixture.state.styleProfile[1].confirmed).toBe(true)
+    expect(fixture.state.styleLearningJob[1]).toMatchObject({ status: 'running', revision: 5 })
     expect(fixture.state.projectMemoryEntry[0]).toMatchObject({ status: 'invalid', reviewStatus: 'pending', content: '自动事实', version: 3 })
     expect(fixture.state.projectMemoryEntry[1]).toMatchObject({ status: 'invalid', reviewStatus: 'pending', content: '人工写的关联记忆' })
     expect(fixture.state.projectMemoryEntry[2]).toMatchObject({ status: 'confirmed', version: 1 })

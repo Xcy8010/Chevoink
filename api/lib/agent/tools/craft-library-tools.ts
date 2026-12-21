@@ -4,7 +4,6 @@ import { craftSearchQuerySchema } from '../../../../shared/contracts/index.js'
 import {
   checkStyleLeakage,
   extractAuthorStyleProfile,
-  getAuthorStyleProfile,
   readRetrievalTrace,
   searchCraftLibrary,
 } from '../craft-library.js'
@@ -65,18 +64,16 @@ export const styleProfileExtractTool = defineTool({
 
 export const styleProfileGetTool = defineTool({
   name: 'style_profile_get',
-  title: '读取作者 Style DNA',
-  description: '在写完整章节、检查文风漂移或作者询问当前风格画像时读取当前作品已确认的 Style DNA。只返回统计画像和 hash，不返回私有样章原文。局部事实修改不需要调用。',
+  title: '查看本作品文笔',
+  description: '查询本作品当前启用的文笔规则。不会返回原文，不会启用其他文笔。',
   parameters: z.object({}),
   permission: ALLOW_ALL,
   readOnly: true,
   async execute(ctx) {
-    const profile = await getAuthorStyleProfile(ctx.userId, ctx.novelId, true, ctx.transaction)
-    if (!profile) return { output: '当前作品尚无已确认的作者 Style DNA。不要凭空推断作者文风。', summary: '未找到 Style DNA' }
-    return {
-      output: `Style DNA profileId=${profile.id}，样本 ${profile.sampleCount} 章/${profile.sampleChars} 字符，统计画像：${JSON.stringify(profile.stats)}。这些是柔性风格参照，不是逐句模板。`,
-      summary: `读取 Style DNA「${profile.name}」`,
-    }
+    const { getLearnedStyleDigest } = await import('../style-learning.js')
+    const style = await getLearnedStyleDigest(ctx.userId, ctx.novelId, ctx.transaction)
+    return style ? { output: style, summary: '已查看本作品文笔' }
+      : { output: '本作品尚未使用文笔。已保存的文章不会自动生效。', summary: '本作品未使用文笔' }
   },
 })
 

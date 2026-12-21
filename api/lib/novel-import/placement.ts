@@ -3,10 +3,28 @@ import { DataAccessError } from '../prisma.js'
 import { normalizeImportTitle } from './content-routing.js'
 import { chapterTitleOrdinal, plainChapterTitle } from '../../../shared/structure/chapter-title.js'
 
+type SourceChapter = NovelImportPreview['volumes'][number]['chapters'][number]
+
+function exportPosition(chapter: SourceChapter) {
+  if (chapter.sourceTitle === null) return undefined
+  // The site exporter numbers chapters within their volume, including repeated titles.
+  const match = /\/正文\/[^/]+\/第(\d+)章\s+[^/]+\.txt$/i.exec(chapter.source?.memberPath ?? '')
+  return match ? Number(match[1]) : undefined
+}
+
+function sourceIdentity(chapter: SourceChapter) {
+  return JSON.stringify([exportPosition(chapter), normalizeImportTitle(chapter.sourceTitle ?? chapter.title)])
+}
+
 /** Match original source identity first; a namesake plain title needs its ordinal. */
 function matchingChapters(old: ExistingChapter[], chapter: NovelImportPreview['volumes'][number]['chapters'][number]) {
   if (chapter.sourceTitle === null) return []
   const original = chapter.sourceTitle ?? chapter.title
+  const slot = exportPosition(chapter)
+  if (slot !== undefined) {
+    const normalized = normalizeImportTitle(plainChapterTitle(original))
+    return old.filter(item => item.orderInVolume === slot && normalizeImportTitle(plainChapterTitle(item.title)) === normalized)
+  }
   const exact = old.filter(item => normalizeImportTitle(item.title) === normalizeImportTitle(original))
   if (exact.length) return exact
   const plain = old.filter(item => normalizeImportTitle(item.title) === normalizeImportTitle(plainChapterTitle(original)))
@@ -18,7 +36,7 @@ function matchingChapters(old: ExistingChapter[], chapter: NovelImportPreview['v
 }
 
 type ExistingVolume = { id: string; title: string; orderIndex: number; revision?: number; summary?: string | null }
-type ExistingChapter = { id: string; title: string; volumeId: string; orderIndex: number; orderInVolume: number }
+type ExistingChapter = { content?: string; id: string; title: string; volumeId: string; orderIndex: number; orderInVolume: number }
 export function normalizeNovelImportTitles(volumes: NovelImportPreview['volumes']): NovelImportPreview['volumes'] {
   return volumes.map(volume => ({ ...volume, chapters: volume.chapters.map(chapter => {
     const title = plainChapterTitle(chapter.title) || chapter.title
@@ -43,13 +61,13 @@ function volumeLabel(title: string) {
 }
 
 /** Resolve once before mutations. Matches never cross the chosen volume boundary. */
-export function buildNovelImportPlacement(existingVolumes: ExistingVolume[], existingChapters: ExistingChapter[], input: NovelImportPreview['volumes'], newId: () => string) {
+export function buildNovelImportPlacement(existingVolumes: ExistingVolume[], existingChapters: ExistingChapter[], input: NovelImportPreview['volumes'], newId: () => string, mode: 'merge' | 'append' = 'merge') {
   const originals = [...existingVolumes].sort(byOrder)
   // Explicit reimport repair: retain both identities for restoration, but retire
   // the empty default shell left before one matching populated imported volume.
   const retiredVolumes: ExistingVolume[] = []
   const movedVolumes: Array<{ id: string; beforeOrderIndex: number; orderIndex: number }> = []
-  if (originals.length === 2 && input.length === 1 && input[0].chapters.length > 0 && originals[0].title === '第一卷' && originals[0].orderIndex === 1 && originals[0].summary === null && !existingChapters.some(chapter => chapter.volumeId === originals[0].id) && existingChapters.some(chapter => chapter.volumeId === originals[1].id) && normalizeImportTitle(originals[1].title) === normalizeImportTitle(input[0].title) && normalizeImportTitle(originals[0].title) !== normalizeImportTitle(input[0].title)) {
+  if (mode === 'merge' && originals.length === 2 && input.length === 1 && input[0].chapters.length > 0 && originals[0].title === '第一卷' && originals[0].orderIndex === 1 && originals[0].summary === null && !existingChapters.some(chapter => chapter.volumeId === originals[0].id) && existingChapters.some(chapter => chapter.volumeId === originals[1].id) && normalizeImportTitle(originals[1].title) === normalizeImportTitle(input[0].title) && normalizeImportTitle(originals[0].title) !== normalizeImportTitle(input[0].title)) {
     retiredVolumes.push(originals.shift()!)
     movedVolumes.push({ id: originals[0].id, beforeOrderIndex: originals[0].orderIndex, orderIndex: 1 })
   }
@@ -64,6 +82,7 @@ export function buildNovelImportPlacement(existingVolumes: ExistingVolume[], exi
   for (const volume of input) {
     const label = volumeLabel(volume.title)
     let candidates = originals.filter(existing => volumeLabel(existing.title).name === label.name)
+    if (mode === 'append' && label.name === '正文卷' && originals.length) candidates = originals.slice(-1)
     if (!candidates.length && label.ordinal !== undefined) candidates = originals.filter(existing => {
       const other = volumeLabel(existing.title)
       return existing.orderIndex === label.ordinal && (label.tail ? other.tail === label.tail || other.ordinal === label.ordinal && !other.tail : other.ordinal === label.ordinal)
@@ -79,21 +98,33 @@ export function buildNovelImportPlacement(existingVolumes: ExistingVolume[], exi
       candidates = [placeholder]
       renamedVolumes.push({ id: placeholder.id, beforeTitle: placeholder.title, title: volume.title })
     }
+    if (candidates.length === 1 && candidates[0] === placeholder && originals.length === 1 &&
+      !existingChapters.length && placeholder.title === '第一卷' && placeholder.summary === null &&
+      label.ordinal === 1 && label.tail) {
+      renamedVolumes.push({ id: placeholder.id, beforeTitle: placeholder.title, title: volume.title })
+    }
     if (candidates.length > 1) ambiguous()
-    const destination = candidates[0] ?? { id: newId(), title: volume.title, orderIndex: ++volumeOrder }
-    if (claimed.has(destination.id)) ambiguous()
+    const sameNew = mode === 'append' ? newVolumes.find(item => item.title === volume.title) : undefined
+    const destination = candidates[0] ?? sameNew ?? { id: newId(), title: volume.title, orderIndex: ++volumeOrder }
+    if (mode !== 'append' && claimed.has(destination.id)) ambiguous()
     claimed.add(destination.id)
-    if (!candidates.length) { newVolumes.push(destination); layout.set(destination.id, []) }
+    if (!candidates.length && !sameNew) { newVolumes.push(destination); layout.set(destination.id, []) }
     const old = layout.get(destination.id)!
     const replacements = new Map<string, ExistingChapter[]>(), additions: ExistingChapter[] = []
+    const existing = new Set(mode === 'append' ? old.map(c => JSON.stringify([c.title, c.content])) : [])
     const sourceCounts = new Map<string, number>()
-    for (const chapter of volume.chapters) { const key = normalizeImportTitle(chapter.sourceTitle ?? chapter.title); sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1) }
+    for (const chapter of volume.chapters) { const key = sourceIdentity(chapter); sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1) }
     let lastMatchedPosition = -1
     for (const chapter of volume.chapters) {
-      const key = normalizeImportTitle(chapter.sourceTitle ?? chapter.title), matches = matchingChapters(old, chapter)
+      const key = sourceIdentity(chapter), matches = mode === 'append' ? [] : matchingChapters(old, chapter)
       if (matches.length > 1 || matches.length && sourceCounts.get(key)! > 1) ambiguous()
       const title = plainChapterTitle(chapter.title)
       if (!title) throw new DataAccessError(400, 'IMPORT_TITLE_INVALID', '章节标题不能为空，请在预览中补全章名。')
+      if (mode === 'append') {
+        const signature = JSON.stringify([title, chapter.content])
+        if (existing.has(signature)) continue
+        existing.add(signature)
+      }
       const row = { id: newId(), title, content: chapter.content, volumeId: destination.id, orderIndex: 0, orderInVolume: 0 }
       imported.push(row)
       if (matches.length) {

@@ -23,7 +23,7 @@ import { plainChapterTitle } from '../../../shared/structure/chapter-title'
 
 import { useDialogFocusTrap } from './components/use-dialog-focus-trap'
 import './components/studio-tool-dialog.css'
-import { AppStateRefreshNotice } from '@/components/ui/AppState'
+import './components/studio-modal.css'
 import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import StudioOpenError from '@/features/studio/components/StudioOpenError'
@@ -51,7 +51,8 @@ import CoverPanel from './components/CoverPanel'
 import ExportDialog from './components/ExportDialog'
 import StudioPaneSkeleton from './components/StudioPaneSkeleton'
 import { useImportCapabilities } from './components/use-import-capabilities'
-import { readImportHandoff, readImportJobId, clearImportHandoff, type ImportAgentAttachment } from './lib/import-handoff'
+import { importDirectly } from './import-api'
+import { liveImportHandoff, readImportHandoff, readImportJobId, clearImportHandoff, type ImportAgentAttachment } from './lib/import-handoff'
 import type { NovelImportModelSelection } from '../../../shared/contracts/novel-import.js'
 import { buildReviewDiff, resolveReviewHunk } from './components/diff'
 import MetaPanel from './components/MetaPanel'
@@ -71,6 +72,9 @@ import { useStudioMobileSwipe } from './components/use-studio-mobile-swipe'
 import './components/studio-mobile-motion.css'
 import { resolveStreamingChapterText } from './components/use-streaming-text'
 import StudioMobileMenu from './components/StudioMobileMenu'
+import type { ImportDestination } from './components/ImportDestinationMenu'
+import { importReceiptMessage } from '../../../shared/novel-import-labels.js'
+import { formats, importNovelTitle, validateImportFile } from './lib/import-file'
 import CreateNovelDialog from './components/CreateNovelDialog'
 import { AgentConversationRail } from './components/AgentTaskSidebar'
 import StudioSettingsDialog, { type StudioSettingsSection } from './components/StudioSettingsDialog'
@@ -157,7 +161,7 @@ export default function StudioWorkspace() {
   const activeNovelId = novelId ?? DEFAULT_NOVEL_ID
   const workspaceOwnerRef = useRef({ novelId: activeNovelId, epoch: 0 })
   if (workspaceOwnerRef.current.novelId !== activeNovelId) workspaceOwnerRef.current = { novelId: activeNovelId, epoch: workspaceOwnerRef.current.epoch + 1 }
-  const [pendingMobileNovelAction, setPendingMobileNovelAction] = useState<{ novelId: string; epoch: number; key: string; switched?: true } | null>(null)
+  const [pendingMobileNovelAction, setPendingMobileNovelAction] = useState<{ novelId: string; epoch: number; key: string } | null>(null)
   const [volumeSettings, setVolumeSettings] = useState<{ novelId: string; volumeId: string; epoch: number } | null>(null)
   useEffect(() => () => { workspaceOwnerRef.current = { ...workspaceOwnerRef.current, epoch: workspaceOwnerRef.current.epoch + 1 } }, [])
   const phoneRequired = useShellStore(state => studioPhoneRequired(state.sessionUser))
@@ -216,7 +220,7 @@ export default function StudioWorkspace() {
   const [chapters, setChapters] = useState<StudioPayload['chapters']>([])
   const [volumes, setVolumes] = useState<StudioPayload['volumes']>([])
   const importCapabilities = useImportCapabilities(activeNovelId, taskUiUserId)
-  const [importRequest, setImportRequest] = useState<{ novelId: string; userId: string; attachment?: ImportAgentAttachment; jobId?: string; view?: 'history'; autoFile?: File } | null>(null)
+  const [importRequest, setImportRequest] = useState<{ novelId: string; userId: string; attachment?: ImportAgentAttachment; jobId?: string; view?: 'history'; autoFile?: File; direct?: boolean; selection?: NovelImportModelSelection } | null>(null)
   const [importModel, setImportModel] = useState<{ novelId: string; selection: NovelImportModelSelection | null } | null>(null)
   const handleImportModelSelection = useCallback((ownerNovelId: string, selection: NovelImportModelSelection | null) => {
     setImportModel({ novelId: ownerNovelId, selection })
@@ -226,16 +230,15 @@ export default function StudioWorkspace() {
   const openImportHistory = () => {
     if (importHistoryAvailable && taskUiUserId) setImportRequest({ novelId: activeNovelId, userId: taskUiUserId, view: 'history' })
   }
-  // 入口始终开放：先选文件再进导入弹窗自动管线；服务端开关关闭时由导入弹窗给出未开放提示
   const importPicker = useRef<HTMLInputElement>(null)
-  const openNovelImport = (presentation?: 'panel') => {
-    if (!taskUiUserId) return
-    if (presentation !== 'panel' && importPicker.current) {
-      importPicker.current.value = ''
-      importPicker.current.click()
-      return
-    }
-    setImportRequest({ novelId: activeNovelId, userId: taskUiUserId })
+  const pickerTarget = useRef<{ novelId: string; userId: string; owner: typeof workspaceOwnerRef.current; destination: ImportDestination; selection?: NovelImportModelSelection } | null>(null)
+  const openNovelImport = (destination: ImportDestination = 'current') => pickImportFile(activeNovelId, destination)
+  function pickImportFile(novelId: string, destination: ImportDestination) {
+    if (!taskUiUserId || createNovelMutation.isPending || !importPicker.current) return
+    pickerTarget.current = { novelId, userId: taskUiUserId, owner: workspaceOwnerRef.current, destination,
+      selection: importModel?.novelId === activeNovelId ? importModel.selection ?? undefined : undefined }
+    importPicker.current.value = ''
+    importPicker.current.click()
   }
   useEffect(() => {
     if (!importHistoryAvailable || !taskUiUserId) return
@@ -578,48 +581,53 @@ export default function StudioWorkspace() {
   }), [activeNovelId, queryClient, refreshWorkspaceNavigation])
 
   const createNovelMutation = useMutation({
-    mutationFn: (requestedTitle: string) =>
+    mutationFn: (request: string | { importTitle: string }) =>
       createNovelWorkspace({
-        title: requestedTitle.trim() || BOOTSTRAP_NOVEL_TITLE,
+        title: (typeof request === 'string' ? request : request.importTitle).trim() || BOOTSTRAP_NOVEL_TITLE,
         summary: BOOTSTRAP_NOVEL_SUMMARY,
         tags: [],
         visibility: 'private',
         status: 'draft',
       }),
-    onMutate: () => {
-      resetWorkspaceDraftState()
+    onMutate: request => {
+      if (typeof request === 'string') resetWorkspaceDraftState()
     },
-    onSuccess: (novel) => {
-      setCreateNovelDialogOpen(false)
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(STUDIO_LAST_NOVEL_STORAGE_KEY, novel.id)
-      }
-      queryClient.setQueryData<Novel[]>(['studio', 'my-novels'], (current) => {
-        const nextNovels = Array.isArray(current) ? current.filter((item) => item.id !== novel.id) : []
-        return [novel, ...nextNovels]
-      })
-      queryClient.setQueryData<UserMePayload>(['community', 'me'], (current) => {
-        if (!current) {
-          return current
-        }
-
-        const currentAuthoredNovels = Array.isArray(current.authoredNovels) ? current.authoredNovels : []
-        return {
-          ...current,
-          authoredNovels: [novel, ...currentAuthoredNovels.filter((item) => item.id !== novel.id)],
-        }
-      })
-      void queryClient.invalidateQueries({ queryKey: ['community', 'me'] })
-      void queryClient.invalidateQueries({ queryKey: ['studio', 'my-novels'] })
+    onSuccess: (novel, request) => {
+      if (typeof request !== 'string') return
+      registerCreatedNovel(novel)
       navigate(`/studio/novel/${novel.id}`)
     },
-    onError: (error: Error) => {
-      // 失败必须把「正在打开作品...」收掉，否则 loading 文案会永远挂着
+    onError: (error: Error, request) => {
+      if (typeof request !== 'string') return // handled by the workspace transition
       setChapterSaveState('error')
       setChapterSaveMessage(error.message || '新建作品失败，请稍后重试。')
       toast.error(error.message || '新建作品失败，请稍后重试。')
     },
   })
+
+  function registerCreatedNovel(novel: Novel) {
+    setCreateNovelDialogOpen(false)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(STUDIO_LAST_NOVEL_STORAGE_KEY, novel.id)
+    }
+    queryClient.setQueryData<Novel[]>(['studio', 'my-novels'], (current) => {
+      const nextNovels = Array.isArray(current) ? current.filter((item) => item.id !== novel.id) : []
+      return [novel, ...nextNovels]
+    })
+    queryClient.setQueryData<UserMePayload>(['community', 'me'], (current) => {
+      if (!current) {
+        return current
+      }
+
+      const currentAuthoredNovels = Array.isArray(current.authoredNovels) ? current.authoredNovels : []
+      return {
+        ...current,
+        authoredNovels: [novel, ...currentAuthoredNovels.filter((item) => item.id !== novel.id)],
+      }
+    })
+    void queryClient.invalidateQueries({ queryKey: ['community', 'me'] })
+    void queryClient.invalidateQueries({ queryKey: ['studio', 'my-novels'] })
+  }
 
   /** 当前已应用（用户可见）的任务窗口 id：后台补载工件返回时据此判断用户是否已切走 */
   const appliedAgentTaskWindowIdRef = useRef<string | null>(null)
@@ -1531,6 +1539,17 @@ export default function StudioWorkspace() {
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
       const journalReplay = live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
+      if (!journalReplay && taskUiUserId && event.type === 'tool.call' && event.importWaiting && live.runId === event.runId) {
+        const attachment = liveImportHandoff(activeNovelId, event, live.messages)
+        if (attachment) {
+          const model = live.messages.find(m => m.role === 'user' && m.runId === event.runId)?.requestModel
+          const selection: NovelImportModelSelection | undefined = !model ? undefined : model.modelTier === 'custom'
+            ? model.customModelId ? { kind: 'custom', customModelId: model.customModelId } : undefined
+            : model.modelTier === 'basic' ? { kind: 'basic' } : { kind: 'builtin', modelTier: model.modelTier }
+          setImportRequest(current => current?.novelId === activeNovelId && current.userId === taskUiUserId
+            ? current : { novelId: activeNovelId, userId: taskUiUserId, attachment, direct: true, selection })
+        }
+      }
       if (live.autoFollow && !bufferedEditor.current()) previewWrite(event, chaptersStateRef.current, journalReplay)
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
@@ -1556,6 +1575,14 @@ export default function StudioWorkspace() {
       }
       if (event.type === 'run.finished' || (event.type === 'context.compaction' && event.state === 'completed')) {
         void refreshMemoryAfterWrite(queryClient, ['studio', 'memory-context', taskUiUserId, activeNovelId, live.activeSessionId])
+      }
+      if (event.type === 'tool.result' && event.ok) {
+        if (event.toolName === 'style_learn' || event.toolName === 'style_profile_extract') {
+          void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId, 'style-learning'] })
+        }
+        if (event.toolName.startsWith('skill_') && !['skill_load', 'skill_catalog', 'skill_run_explain', 'skill_shared_invites'].includes(event.toolName)) {
+          void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId, 'skills'] })
+        }
       }
       if (event.type === 'tool.result' && event.ok && event.toolName.startsWith('memory_')) {
         void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId, 'memory-graph'] })
@@ -2228,14 +2255,15 @@ export default function StudioWorkspace() {
     void switchWorkspaceNovel(novelId)
   }
 
-  function handleSelectMobileNovelAction(novelId: string, key: string) {
+  function handleSelectMobileNovelAction(novelId: string, key: string, destination?: ImportDestination) {
+    if (key === 'import' && destination) return pickImportFile(novelId, destination)
     if (novelId === activeNovelId) {
       void switchWorkspaceNovel(novelId)
       setPendingMobileNovelAction({ novelId, epoch: workspaceOwnerRef.current.epoch, key })
       return
     }
     void switchWorkspaceNovel(novelId, undefined, target => {
-      setPendingMobileNovelAction({ novelId: target, epoch: workspaceOwnerRef.current.epoch + 1, key, switched: true })
+      setPendingMobileNovelAction({ novelId: target, epoch: workspaceOwnerRef.current.epoch + 1, key })
     })
   }
 
@@ -2865,7 +2893,7 @@ export default function StudioWorkspace() {
     selectedChapterIdStateRef, promptConfirmPendingChapterReview, setChapterSaveState, setChapterSaveMessage, setChapters, setSelectedTreeItemId, setSelectedChapterId, setChapterDraft, setChapterDirty, setChapterLastSavedAt, setCurrentNovel, syncStudioPayload,
   })
 
-  const novelTransitionOwner = useMemo(() => ({ novelId: activeNovelId, scope: taskUiScope }), [activeNovelId, taskUiScope])
+  const novelTransitionOwner = useMemo(() => ({ novelId: activeNovelId, scope: taskUiScope, userId: taskUiUserId }), [activeNovelId, taskUiScope, taskUiUserId])
   const switchWorkspaceNovel = useWorkspaceNovelTransition({
     owner: novelTransitionOwner, novelId: activeNovelId,
     save: async () => {
@@ -4372,6 +4400,7 @@ export default function StudioWorkspace() {
       <AgentPanel
           onCoverModelSelection={handleCoverModelSelection}
           onImportModelSelection={handleImportModelSelection}
+          directImport={activeImport?.direct ? activeImport.attachment : undefined}
           voiceScopeKey={taskUiScope}
           mobileScrollbar={!desktopLayout}
           layoutIdentity={desktopLayout ? workspacePerspective : 'mobile'}
@@ -4647,7 +4676,6 @@ export default function StudioWorkspace() {
         data-visual-viewport={platformCapabilities.visualViewport ? 'supported' : 'fallback'}
       >
         <SiteAnnouncements scope="studio" ready={workPanelReady && !switchingWork && !agentSessionsResolving && !studioSettingsOpen} />
-        {studioQuery.isRefetchError ? <AppStateRefreshNotice retry={studioQuery.refetch} busy={studioQuery.isFetching} /> : null}
         {!desktopLayout && <div
           ref={mobileSwipe.root}
           data-studio-content-focus tabIndex={-1}
@@ -4662,9 +4690,7 @@ export default function StudioWorkspace() {
           >
           {arrivedMobileNovelAction && <MobileNovelActionHandoff key={arrivedMobileNovelAction.key} run={() => {
             setPendingMobileNovelAction(null)
-            // A file chooser needs a fresh tap after waiting for another work to load.
-            if (arrivedMobileNovelAction.key === 'import' && pendingMobileNovelAction?.switched) openNovelImport('panel')
-            else arrivedMobileNovelAction.action()
+            arrivedMobileNovelAction.action()
           }} />}
           {mobileView !== 'cover' && <StudioMobileHeader
             view={mobileView}
@@ -4759,7 +4785,7 @@ export default function StudioWorkspace() {
 
             {mobileView === 'skills' ? (
               <div className="min-h-0 flex-1 overflow-hidden border-t border-[var(--border-subtle)]">
-                <SkillsPanel novelId={currentNovel.id} chapters={chapters} />
+                <SkillsPanel novelId={currentNovel.id} key={currentNovel.id} chapters={chapters} model={coverWriter?.scope === coverScope ? coverWriter.selection : undefined} />
               </div>
             ) : null}
 
@@ -4856,6 +4882,8 @@ export default function StudioWorkspace() {
 
         {desktopLayout && <div className="studio-desktop-shell hidden min-h-0 flex-1 flex-col lg:flex">
           <StudioCommandBar
+            onSettings={() => openStudioSettings()}
+            onChat={agentRunState.active ? undefined : handleCreateAgentTaskWindow}
             key={activeNovelId}
             switchingWork={switchingWork}
             surfaceOpen={Boolean(studioSurface || workspaceDialog || visibleDeleteNovel)}
@@ -4945,6 +4973,8 @@ export default function StudioWorkspace() {
             <div key={workspacePerspective} data-studio-perspective={workspacePerspective} className="studio-perspective-enter h-full min-h-0">
             {featureFlags.dualWorkspace && workspacePerspective === 'work' ? (
               <WorkPerspective
+                sidebarOpen={workspaceSidebarOpen}
+                onSidebarChange={setWorkspaceSidebarOpen}
                 conversationRail={<AgentConversationRail conversations={agentConversationRailItems} onSelectConversation={(messageId) => window.dispatchEvent(new CustomEvent('chevoink:agent-conversation-navigate', { detail: { messageId } }))} />}
                 conversation={<div ref={attachDesktopConversation} className="work-agent-frame h-full min-h-0 w-full pb-2" />}
                 onConversationLayout={setWorkConversation}
@@ -4998,7 +5028,7 @@ export default function StudioWorkspace() {
                   activeTaskTitle={activeAgentTaskWindow?.title ?? null}
                   taskCount={agentTaskSidebarItems.length}
                   memoryGraph={!phoneRequired && featureFlags.memory2 ? <MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} /> : null}
-                  skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
+                  skillsPanel={<SkillsPanel novelId={currentNovel.id} key={currentNovel.id} chapters={chapters} model={coverWriter?.scope === coverScope ? coverWriter.selection : undefined} />}
                   contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                 />}
                 viewer={writing || workViewerMode ? <div className="relative h-full min-h-0">
@@ -5096,7 +5126,7 @@ export default function StudioWorkspace() {
                     projectNotes={projectNotes}
                     activeTaskTitle={activeAgentTaskWindow?.title ?? null}
                     taskCount={agentTaskSidebarItems.length}
-                    skillsPanel={<SkillsPanel novelId={currentNovel.id} chapters={chapters} />}
+                    skillsPanel={<SkillsPanel novelId={currentNovel.id} key={currentNovel.id} chapters={chapters} model={coverWriter?.scope === coverScope ? coverWriter.selection : undefined} />}
                     contextPanel={!phoneRequired && <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} onOpenDetail={openContextDetails} />}
                   />}
                 </div>
@@ -5300,35 +5330,51 @@ export default function StudioWorkspace() {
         chapters={chapters}
         onClose={closeStudioSurface}
       />
-      {/* 一键导入：先选文件，选中后带着文件打开导入弹窗自动跑完整管线 */}
-      <input ref={importPicker} type="file" aria-label="选择一键导入文件" accept=".zip,.txt,.md,.pdf,.doc,.docx" className="sr-only" onChange={event => {
+      <input ref={importPicker} type="file" aria-label="选择一键导入文件" accept={formats.map(format => `.${format}`).join(',')} hidden onChange={event => {
         const picked = event.target.files?.[0]
         event.target.value = ''
-        if (picked && taskUiUserId) setImportRequest({ novelId: activeNovelId, userId: taskUiUserId, autoFile: picked })
+        const target = pickerTarget.current
+        pickerTarget.current = null
+        if (!picked || !target || target.userId !== taskUiUserId || target.owner !== workspaceOwnerRef.current) return
+        const start = (novelId: string) => setImportRequest({ novelId, userId: target.userId, selection: target.selection, autoFile: picked })
+        if (target.destination === 'new') {
+          const caps = importCapabilities.data
+          if (!caps?.enabled) return toast.error('一键导入暂不可用。')
+          const problem = validateImportFile(picked, caps)
+          if (problem) return toast.error(problem)
+          let created: Novel
+          void switchWorkspaceNovel(async () => {
+            created = await createNovelMutation.mutateAsync({ importTitle: importNovelTitle(picked.name) })
+            return created.id
+          }, undefined, novelId => {
+            registerCreatedNovel(created)
+            start(novelId)
+          })
+        } else if (target.novelId === activeNovelId) start(activeNovelId)
+        else void switchWorkspaceNovel(target.novelId, undefined, start)
       }} />
-      {activeImport ? (
+      {activeImport && !switchingWork ? (
           <ImportDialog
             open
             novelId={activeNovelId}
             novelTitle={novelForm?.title ?? currentNovel.title}
             currentMetadata={{ title: currentNovel.title, summary: currentNovel.summary, tags: currentNovel.tags }}
-            modelSelection={importModel?.novelId === activeNovelId && importModel.selection ? importModel.selection : { kind: 'basic' }}
+            modelSelection={activeImport.selection ?? (importModel?.novelId === activeNovelId && importModel.selection ? importModel.selection : { kind: 'basic' })}
+            direct={activeImport.direct || activeImport.autoFile ? importDirectly : undefined}
             agentAttachment={activeImport.attachment}
             autoFile={activeImport.autoFile ?? null}
             initialJobId={activeImport.jobId}
             initialView={activeImport.view}
             beforeImport={async () => {
-              if (importCapabilities.data?.aiEnabled && (importModel?.novelId !== activeNovelId || !importModel.selection)) throw new Error('请先在当前作品打开 Agent 输入框并确认模型选择。')
+              if (!activeImport.selection && importCapabilities.data?.aiEnabled && (importModel?.novelId !== activeNovelId || !importModel.selection)) throw new Error('当前模型尚未加载完成。')
               if (chapterSaveState === 'saving' || novelSaveState === 'saving') throw new Error('当前修改正在保存，请稍后重试。')
               if (chapterDirty) {
                 await persistChapter('manual')
-                // Persistence may return without saving for pending review/validation/in-flight writes.
-                // Ask for a second explicit attempt after React receives the authoritative saved state.
-                throw new Error('已尝试保存当前章节，请确认保存成功后重新打开导入。未保存的内容不会被覆盖。')
+                if (chapterDirtyRef.current) throw new Error('当前章节尚未保存。')
               }
               if (novelDirty) {
                 await saveNovelMutation.mutateAsync({ reason: 'manual' })
-                throw new Error('作品设置已保存，请重新打开导入以核对最新内容。')
+                if (currentNovelStateRef.current?.id !== activeNovelId) return false
               }
               return true
             }}
@@ -5336,6 +5382,9 @@ export default function StudioWorkspace() {
             onImported={async (receipt) => {
               await refreshWorkspaceAfterAgentWrite()
               if (currentNovelStateRef.current?.id !== receipt.novelId) return
+              if (receipt.planCount) refreshPlanLinks()
+              if (activeImport.direct || activeImport.autoFile) toast.success(importReceiptMessage(receipt))
+              if (chapterDirtyRef.current) return
               if (receipt.firstChapterId) {
                 setSelectedChapterId(receipt.firstChapterId)
                 setSelectedTreeItemId(`chapter:${receipt.firstChapterId}`)

@@ -121,7 +121,7 @@ describe('一键导入自动管线', () => {
     previewClient.report.mockResolvedValueOnce(unresolved).mockResolvedValue(resolved)
     previewClient.review.mockResolvedValue({ ...summary, partialImport: true })
     render(<ImportDialog {...props} />)
-    await screen.findByText(/已停止自动提交/)
+    await screen.findByText(/有部分文件无法读取/)
     expect(previewClient.review).toHaveBeenCalledWith('a', 'job-a', expect.objectContaining({
       expectedManifestRevision: 1, manifestHash: hash, reportHash,
       decisions: [expect.objectContaining({ itemId: 'i1', action: 'exclude' })],
@@ -160,11 +160,50 @@ describe('一键导入自动管线', () => {
     expect(client.commit).not.toHaveBeenCalled()
   })
 
+  it('opens a bound Agent attachment directly in the same preview without committing', async () => {
+    const { client, props } = dialogProps()
+    const attachment = { url: '/api/uploads/agent-attachments/user/book.md', runId: 'run', callId: 'call' }
+    render(<ImportDialog {...props} autoFile={null} agentAttachment={attachment} />)
+    await screen.findByText('选择要导入的内容')
+    expect(client.preflight).toHaveBeenCalledWith('a', { runId: 'run', callId: 'call' })
+    expect(client.attachment).toHaveBeenCalledWith('a', 'job-a', attachment)
+    expect(client.upload).not.toHaveBeenCalled()
+    expect(client.commit).not.toHaveBeenCalled()
+  })
+
+  it('resumes an existing preview without uploading or parsing twice', async () => {
+    const { client, props } = dialogProps()
+    vi.mocked(client.create).mockResolvedValue(status)
+    render(<ImportDialog {...props} />)
+    await screen.findByText('选择要导入的内容')
+    expect(client.upload).not.toHaveBeenCalled()
+    expect(client.analyze).not.toHaveBeenCalled()
+    expect(client.commit).not.toHaveBeenCalled()
+  })
+
+  it('starts a new intent only when replacing a failed source', async () => {
+    const { client, props } = dialogProps()
+    vi.mocked(client.analyze).mockResolvedValueOnce({ ...status, status: 'failed', errorCode: 'IMPORT_PARSE_TIMEOUT' })
+    vi.mocked(client.preflight).mockResolvedValueOnce(emptyCheck).mockResolvedValueOnce({ ...emptyCheck, intentId: 'new' })
+    render(<ImportDialog {...props} />)
+    await screen.findByRole('button', { name: '更换文件' })
+    const replacement = new File(['# 第一章\n新正文'], '新文件.md')
+    fireEvent.change(screen.getByLabelText('选择导入文件'), { target: { files: [replacement] } })
+    await armedClick('上传并检查文件')
+    await screen.findByText('选择要导入的内容')
+    expect(client.create).toHaveBeenLastCalledWith('a', 'new', { kind: 'basic' }, true)
+    expect(client.upload).toHaveBeenLastCalledWith('a', 'job-a', replacement)
+    expect(client.commit).not.toHaveBeenCalled()
+  })
+
   it('解析失败仅重试原 job', async () => {
     const { client, props } = dialogProps()
     vi.mocked(client.analyze).mockResolvedValue({ ...status, status: 'failed', errorCode: 'IMPORT_PARSE_FAILED' })
     render(<ImportDialog {...props} />)
-    await armedClick('重试确定性解析')
+    await screen.findByRole('button', { name: '重试' })
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(screen.queryByText('拖入文件或点击选择')).toBeNull()
+    await armedClick('重试')
     await screen.findByText('来源完整性报告')
     expect(client.retry).toHaveBeenCalledWith('a', 'job-a', undefined)
     expect(client.create).toHaveBeenCalledTimes(1)
@@ -279,4 +318,26 @@ describe('一键导入自动管线', () => {
     expect(previewClient.summary).not.toHaveBeenCalled()
     expect(client.commit).not.toHaveBeenCalled()
   })
+})
+
+it.each(['file', 'agent'])('direct %s starts once with the composer model and never opens a selection screen', async source => {
+  const direct = vi.fn().mockResolvedValue(receipt)
+  const modelSelection = { kind: 'custom', customModelId: 'my-model' } as const
+  const { props, client, previewClient } = dialogProps({ direct, modelSelection, ...(source === 'agent' ? {
+    autoFile: null, agentAttachment: { runId: 'run', callId: 'call', url: '/api/uploads/agent-attachments/book.md' },
+  } : {}) })
+  vi.mocked(client.preflight).mockResolvedValue(overwriteCheck)
+  const caps = await client.capabilities('a')
+  vi.mocked(client.capabilities).mockResolvedValue({ ...caps, overwriteEnabled: false })
+  render(<ImportDialog {...props} />)
+  await waitFor(() => expect(props.onClose).toHaveBeenCalledOnce())
+  expect(client.preflight).toHaveBeenCalledWith('a', source === 'agent' ? { runId: 'run', callId: 'call' } : undefined, true)
+  expect(direct).toHaveBeenCalledOnce()
+  expect(direct).toHaveBeenCalledWith('a', status)
+  expect(props.onImported).toHaveBeenCalledWith(receipt)
+  expect(client.create).toHaveBeenCalledWith('a', expect.any(String), modelSelection, source === 'file')
+  expect(source === 'agent' ? client.attachment : client.upload).toHaveBeenCalledOnce()
+  expect(previewClient.summary).not.toHaveBeenCalled()
+  expect(client.confirm).not.toHaveBeenCalled()
+  expect(client.commit).not.toHaveBeenCalled()
 })

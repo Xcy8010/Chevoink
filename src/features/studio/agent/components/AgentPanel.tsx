@@ -119,7 +119,7 @@ import type { ActivityChapters } from './AuthorActivityParts'
 import { AuthorRequestBubble } from './AuthorRequestBubble'
 import { ModelChangeNotice } from './ModelChangeNotice'
 import { useProcessingHint } from '../useProcessingHint'
-import { AuthorThinking } from './AuthorThinking'
+import { AgentWaitNotice, AuthorThinking } from './AuthorThinking'
 import { AgentProcessRegion } from './AgentProcessRegion'
 import { useMessageBlockExpansion } from './use-message-block-expansion'
 import { AgentPermissionCard } from './AgentPermissionCard'
@@ -212,6 +212,7 @@ type AgentPanelProps = {
   /** 打开技能区：输入框「+」菜单里发现需要新建/导入/启用技能时直达。 */
   onOpenSkills?: () => void
   onCoverModelSelection?: (selection: AgentModelSelection | undefined) => void
+  directImport?: { runId: string; callId?: string }
   onImportModelSelection?: (novelId: string, selection: NovelImportModelSelection | null) => void
 }
 
@@ -276,7 +277,7 @@ export function AgentPanel({
   onOpenStudioSettings,
   onOpenSkills,
   onCoverModelSelection,
-  onImportModelSelection,
+  onImportModelSelection, directImport,
   referenceOptions = [],
 }: AgentPanelProps) {
   const queryClient = useQueryClient()
@@ -301,7 +302,12 @@ export function AgentPanel({
   const outgoing = useOutgoingMessages(state => state.items)
   const requestClocks = useOutgoingMessages(state => state.requestClocks)
   const sendScope = voiceScopeKey ?? `${novelId}:${sessionId ?? 'new'}`
-  const messages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
+  const projectedMessages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
+  const messages = useMemo(() => !directImport ? projectedMessages : projectedMessages.map(message =>
+    message.runId !== directImport.runId || message.role !== 'assistant' ? message : {
+      ...message, parts: message.parts.map(part => part.type === 'tool-call' && part.callId === directImport.callId && part.importWaiting
+        ? { ...part, title: '正在导入', importWaiting: undefined } : part),
+    }), [projectedMessages, directImport])
   const currentTurn = useAgentStore(state => state.currentTurn)
   const displayedMessages = usePreparationHandoff(messages, isRunActive(phase) ? runId : null, currentTurn)
   const lastUserRequest = [...messages].reverse().find(message => message.role === 'user' && !message.liveInput)
@@ -476,7 +482,7 @@ export function AgentPanel({
     if (event.type === 'tool.result' && (event.toolName === 'agent_configure' || event.toolName === 'model_assign')) preferenceRefresh.current()
     onStreamEvent?.(event)
   }, [onStreamEvent, refreshConversation, sessionId])
-  const { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus } = useAgentStream(handleStreamEvent, reconcileActiveStreamError)
+  const { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus, wait } = useAgentStream(handleStreamEvent, reconcileActiveStreamError)
   disconnectObservedRun.current = disconnect
   const { connect: connectGoal, disconnect: disconnectGoal } = useAgentGoalStream(goalSnapshotHandler, refreshConversation)
   const goalCapabilitiesQuery = useQuery({
@@ -888,12 +894,13 @@ export function AgentPanel({
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   // The painted activity owns the loading indication, including gaps between calls.
-  const activityVisible = Boolean(currentActivity || continuingActivity || presentation.motion.groupId)
+  const waitReason = working && wait?.runId === runId ? wait.reason : null
+  const activityVisible = Boolean(waitReason || currentActivity || continuingActivity || presentation.motion.groupId)
   const resuming = showResumeThinking && goalView.ownedRun || working && lastUserRequest?.runId === runId
     && lastUserRequest.parts.some(part => part.type === 'text' && isContinuationRequest(part.text)) && !lastBlock?.hasAuthorOutput
   const showThinkingAfterRun = !activityVisible && !liveInputWaiting && (showResumeThinking || resuming || silentReply
     || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
-  const toolMotion = showThinkingAfterRun || (!activityVisible && liveInputWaiting) || stoppingCurrentRun || observingInterrupted
+  const toolMotion = waitReason || showThinkingAfterRun || (!activityVisible && liveInputWaiting) || stoppingCurrentRun || observingInterrupted
     ? { ...presentation.motion, suspended: true as const } : presentation.motion
   const creditSummaryQuery = useModelCreditSummary(active ? 20_000 : 60_000)
   const { exhausted, reportExhausted } = useAgentCreditLimit(creditSummaryQuery.data, creditSummaryQuery.dataUpdatedAt)
@@ -962,16 +969,13 @@ export function AgentPanel({
       ? { modelTier, ...(modelTier === 'custom' && customModelId ? { customModelId } : {}), reasoningEffort: selectedReasoningEffort }
       : undefined)
   }, [onCoverModelSelection, coverModelReady, modelTier, customModelId, selectedReasoningEffort])
-  const importAssignment = modelPreference.importAssignment
   useEffect(() => {
-    const selected = !modelSelectionExplicit ? importAssignment : undefined
-    const importTier = selected?.modelTier ?? modelTier
-    const importCustomId = selected?.customModelId ?? customModelId
-    const effort = selected?.reasoningEffort ?? (modelSelectionExplicit ? selectedReasoningEffort : undefined)
-    onImportModelSelection?.(novelId, importTier === 'custom'
-      ? importCustomId ? { kind: 'custom', customModelId: importCustomId, ...(effort ? { reasoningEffort: effort } : {}) } : null
-      : (selected || modelSelectionExplicit) && importTier !== 'basic' ? { kind: 'builtin', modelTier: importTier, reasoningEffort: effort } : { kind: 'basic' })
-  }, [novelId, modelTier, customModelId, modelSelectionExplicit, selectedReasoningEffort, importAssignment, onImportModelSelection])
+    // Import follows the active composer. The server chooses a supported
+    // lightweight effort without changing the user's writing preference.
+    onImportModelSelection?.(novelId, modelTier === 'custom'
+      ? customModelId ? { kind: 'custom', customModelId } : null
+      : modelTier === 'basic' ? { kind: 'basic' } : { kind: 'builtin', modelTier })
+  }, [novelId, modelTier, customModelId, onImportModelSelection])
 
   const openGoalEditor = useCallback((initialObjective?: string) => {
     goalEditorEpoch.current += 1
@@ -2090,7 +2094,7 @@ export function AgentPanel({
                     <button type="button" onClick={() => useOutgoingMessages.getState().remove(message.id)} className="shrink-0 underline">移除这条本地消息</button>
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
-                    <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen}
+                    <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen} waiting={Boolean(waitReason)}
                       openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
                   </div> : null}
@@ -2154,7 +2158,7 @@ export function AgentPanel({
                   className={cn('agent-reading-column group/reply min-w-0', message.id !== lastAssistantId && !messageRunActive && 'agent-msg-cv')}
                 >
                   <Suspense fallback={null}>
-                  {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen}
+                  {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen} waiting={Boolean(waitReason)}
                     openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && blockRunActive && working && !block?.hasAuthorOutput}
                     onToggle={hasProcess && !blockRunActive && !settling ? () => toggleBlock(message.id) : undefined} /> : null}
                   {authorParts}
@@ -2196,7 +2200,9 @@ export function AgentPanel({
                 </AgentProcessRegion>
               )
             })}
-            {showThinkingAfterRun ? <div className="agent-reading-column -mt-1">
+            {waitReason ? <div className="agent-reading-column -mt-1">
+              <AgentWaitNotice reason={waitReason} />
+            </div> : showThinkingAfterRun ? <div className="agent-reading-column -mt-1">
               {resuming ? <span role="status" className="text-sm text-[var(--text-secondary)]">正在接续原任务，核对已保存的进度…</span> : <AuthorThinking />}
             </div> : null}
             {/* 分支副本尚无新对话：底部分隔线提示可从此继续聊，一发新消息就消失 */}

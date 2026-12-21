@@ -154,14 +154,16 @@ export async function executeImageOperation(userId: string, input: GenerateCover
         await recordYunshuResponse(response, userId, { kind: 'usage', id: work.attempts[index] })
         saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () {})())
       } catch (error) {
+        const referenceCode = error instanceof DataAccessError && error.code === 'AI_PROVIDER_QUOTA_EXCEEDED'
+          ? error.code : 'COVER_REFERENCE_FAILED'
         await creditTransaction(async tx => {
           await lock(tx, userId, operationId)
-          await tx.imageOperation.update({ where: { id: operation.id }, data: { state: imageDispatched ? 'unknown' : 'failed', errorCode: imageDispatched ? 'IMAGE_RESULT_UNKNOWN' : 'COVER_REFERENCE_FAILED' } })
+          await tx.imageOperation.update({ where: { id: operation.id }, data: { state: imageDispatched ? 'unknown' : 'failed', errorCode: imageDispatched ? 'IMAGE_RESULT_UNKNOWN' : referenceCode } })
           await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: imageDispatched ? { billingStatus: 'pending_usage', usageSource: 'unknown' } :
             { billingStatus: 'provider_rejected', usageSource: 'fixed_unit', requestTokens: 0, responseTokens: 0 } })
           if (work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: imageDispatched ? 'unknown' : 'rejected', deliveredImages: 0 })
         })
-        if (!imageDispatched && !signal?.aborted) await recordCreationFailure({source:'cover',operationId:operation.id,userId,stage:'生成作品封面',code:'COVER_REFERENCE_FAILED'})
+        if (!imageDispatched && !signal?.aborted) await recordCreationFailure({source:'cover',operationId:operation.id,userId,stage:'生成作品封面',code:referenceCode})
         if (goal) await syncGoalLegacyUsage(work.attempts[index])
         await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
         throw error

@@ -1,3 +1,4 @@
+import { importErrorMessage, importStatusLabel } from '../../../../shared/novel-import-labels.js'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { defineTool } from './types.js'
 import type { ToolContext } from './types.js'
@@ -11,7 +12,7 @@ export { novelImportArguments } from './import-arguments.js'
 export const novelImportTool = defineTool({
   name: 'novel_import',
   title: '一键导入',
-  description: '把本轮用户上传的原文件导入当前作品：prepare 使用附件真实 URL 打开人类导入面板；普通对话交付导入入口后等待作者操作，持久任务保存等待位置；已有章节必须先两次独立覆盖确认，再核对具体预览。status 查询任务；commit 只接受 jobId，并仅消费服务端已有、未过期且绑定原文/预览/目标的真实人类批准，不能用 confirmed、通用工具允许或模型参数批准。等待期间不轮询模型、不调用其他写工具绕过确认。仅真实成功回执代表导入完成，不自动发布、不调用付费识别。',
+  description: '把本轮用户上传的原文件导入当前作品：用户要求导入 TXT、Markdown、DOC、DOCX、PDF 或 ZIP 时直接用 prepare 和原附件 URL 发起导入，系统会自动识别并导入，等实际回执后报告结果，不要逐章复制或改写。status 查询任务；commit 只接受 jobId，并仅消费服务端已有、未过期且绑定原文/预览/目标的真实人类批准，不能用 confirmed、通用工具允许或模型参数批准。等待期间不轮询模型、不调用其他写工具绕过确认。仅真实成功回执代表导入完成，不自动发布。',
   parameters: novelImportArguments,
   permission: { plan: 'deny', build: 'allow', review: 'deny' },
   readOnly: false,
@@ -27,8 +28,9 @@ export const novelImportTool = defineTool({
     if (args.action === 'status') {
       const job = await getNovelImportStatus({ userId: ctx.userId, novelId: ctx.novelId }, args.jobId)
       const url = `/studio/novel/${encodeURIComponent(ctx.novelId)}?importJobId=${encodeURIComponent(job.jobId)}`
+      const status = job.errorCode ? importErrorMessage(job.errorCode) : importStatusLabel(job.status)
       const text = `导入任务状态：${job.status}${job.errorCode ? `；问题代码：${job.errorCode}` : ''}。${job.status === 'succeeded' && job.receipt ? '导入已提交，可查看报告。' : '尚未确认提交完成，不得声称章节已导入。'}`
-      return { output: `${text}\n[查看导入任务](${url})`, summary: '查看导入进度', display: { kind: 'markdown', markdown: `${text}\n\n[查看导入任务](${url})` } }
+      return { output: `${text}\n[查看导入任务](${url})`, summary: '查看导入进度', display: { kind: 'markdown', markdown: `${status}\n\n[查看导入任务](${url})` } }
     }
     if (args.action === 'prepare') {
       await assertOriginalImportAttachment(ctx, args.attachmentUrl)

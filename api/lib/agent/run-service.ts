@@ -1,3 +1,5 @@
+import { requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
+import { currentImportFiles } from '../../../shared/novel-import-intent.js'
 import { historyFrame } from './stream-sync.js'
 import { recordCreationFailure } from '../creation-failure.js'
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
@@ -213,7 +215,14 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     }
   }
   const session = await prisma.agentSession.findFirstOrThrow({ where: { id: run.sessionId, userId } })
+  const styleFiles = input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
+    ? studyFiles(input.prompt, input.attachments) : []
+  const skillAttachment = input.attachments?.find(file => file.kind === 'file')
+  const writingSkillSource = skillAttachment?.name ?? (/联网|网上|搜索|查找|外部|下载|https?:|GitHub|导入/iu.test(input.prompt) ? '外部写作模板' : undefined)
   const scoped = getToolsForAgent(agent, input.mode, resolveAgent2FeatureFlags(userId), { goalOwned: Boolean(goalBinding) })
+    .filter(tool => tool.name !== 'skill_install_writing' || (!goalBinding || goalBinding.trigger === 'author')
+      && !session.spawnedFromSessionId && requestsWritingSkill(input.prompt))
+    .filter(tool => tool.name !== 'style_learn' || styleFiles.length > 0)
     .filter(tool => !session.spawnedFromSessionId || !ORCHESTRATION_TOOL_NAMES.has(tool.name))
 
   const activationCeiling = goalBinding ? await prisma.$transaction(async tx => {
@@ -237,8 +246,11 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   // Freeze the same task ceiling as the ordinary loop before applying the
   // session/goal ceilings. Existing saved configurations return above intact.
   const contextRead = executionContextReadForTask(spec.scope, Boolean(deviceLease))
+  const importFiles = input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
+    ? currentImportFiles(input.prompt, input.attachments) : []
+  const initialImportUrl = importFiles[0]
   const sessionTools = applySessionToolPolicy(restrictToolsToTask([...scoped, contextRead], spec, input.mode), input.mode, session.toolPolicy,
-    session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace')
+    session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace', initialImportUrl)
   const [{ applyPersonalizationToolRules, hasPersonalizationSessionOverride }, { readPersonalizationRules }] = await Promise.all([
     import('./personalization-tool-policy.js'), import('./personalization.js'),
   ])
@@ -249,6 +261,18 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     && readHumanAdmission(run.startRequest)?.request.predictNextPrompt && allowsNextPrompt(input.prompt)
   const predictNextPrompt = nextPromptOnCompletion && !spec.scope.writing?.titleAndBodyOnly && allowsModelNextPrompt(input.prompt)
   const toolDefinitions = toOpenAITools(tools, spec.scope, predictNextPrompt ? { novelSetup: hasNovelDirectionDelivery(spec) } : undefined)
+  if (initialImportUrl) {
+    const prepare = toolDefinitions.find(tool => tool.function.name === 'novel_import')
+    if (prepare) {
+      prepare.function.description = importFiles.length > 1
+        ? '一次导入本轮全部附件。使用首个附件地址代表已绑定的整批文件，只调用一次 prepare。'
+        : '导入当前附件原件。使用 prepare，等系统返回导入结果。'
+      prepare.function.parameters = {
+        type: 'object', additionalProperties: false, required: ['action', 'attachmentUrl'],
+        properties: { action: { type: 'string', enum: ['prepare'] }, attachmentUrl: { type: 'string', enum: [initialImportUrl] } },
+      }
+    }
+  }
   const toolAuthority = [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant }))
   const textOnly = isTextOnlyModel(runtime)
   const modelWork = !textOnly && (deviceLease || spec.scope.cloudToolWindowProtocol)
@@ -274,6 +298,10 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   try {
     return await initializeExecutionState(lease, { ...(run.modelConfigId && run.modelConfigRevision ? { admittedModel: { modelConfigId: run.modelConfigId, modelConfigRevision: run.modelConfigRevision } } : {}), configuration: { version: 1, mode: input.mode, agentType: agent.type,
       creativeFreedom: spec.creativeFreedom, qualityMode: spec.qualityMode,
+      ...(writingSkillSource && tools.some(tool => tool.name === 'skill_install_writing') ? { writingSkillSource } : {}),
+      ...(styleFiles.length && tools.some(tool => tool.name === 'style_learn') ? { styleFiles } : {}),
+      ...(initialImportUrl ? { initialImportUrl } : {}),
+      ...(importFiles.length > 1 ? { importFiles } : {}),
       ...(nextPromptOnCompletion ? { nextPromptOnCompletion: true as const } : {}),
       ...(nextPromptMarker ? { nextPromptMarker } : {}),
       ...(input.modelAssignments ? { modelAssignments: input.modelAssignments } : {}),
@@ -782,7 +810,11 @@ export async function startLoopRunLocked(
       }
       // Every fresh request keeps its original effect interpretation, including
       // chat and plans. Async bootstrap must not classify it as a legacy write.
-      if (freshGoal || !options.goal && (placement || options.humanOrigin === 'http' && isFreshDurableAdmissionEnabled(userId))) {
+      // The live import handoff requires a persisted, run-bound tool call.
+      const directImport = process.env.NOVEL_IMPORT_ENABLED === 'true' && input.mode === 'build'
+        && currentImportFiles(input.prompt, input.attachments).length > 0
+      const directStudy = input.mode === 'build' && studyFiles(input.prompt, input.attachments).length > 0
+      if (freshGoal || !options.goal && (placement || options.humanOrigin === 'http' && (directImport || directStudy || input.mode === 'build' && requestsWritingSkill(input.prompt) || isFreshDurableAdmissionEnabled(userId)))) {
         const { getAgentToolManifest } = await import('./tools/registry.js')
         frozen = freezeTaskCapabilities(frozen, input, getAgentToolManifest().map(tool => tool.name))
         const { getAgentDefinition, getToolsForAgent, applySessionToolPolicy } = await import('./agents.js')

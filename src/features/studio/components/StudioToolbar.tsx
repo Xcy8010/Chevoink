@@ -1,3 +1,4 @@
+import ImportDestinationMenu, { type ImportDestination } from './ImportDestinationMenu'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useEffect, useRef, useState } from 'react'
 import { BookOpen, BookOpenText, FileText, FolderDown, ImagePlus, MoreHorizontal, Save, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react'
@@ -30,7 +31,7 @@ type StudioToolbarProps = {
   onPublishNovel: () => void
   onDeleteNovel: () => void
   onExport: () => void
-  onImport?: () => void
+  onImport?: (destination: ImportDestination) => void
   onImportHistory?: () => void
   onSelectNovel: (novelId: string) => void
   onCreateNovel: () => void
@@ -213,7 +214,11 @@ export default function StudioToolbar({
                       查看作品页
                     </Link>
                   ) : null}
-                  {onImport ? <button type="button" className={`${moreItemClass} min-h-11`} onClick={() => { moreRef.current?.querySelector<HTMLElement>('button')?.focus(); setMoreOpen(false); onImport() }}><Upload className="h-4 w-4 text-[var(--text-secondary)]" />一键导入</button> : null}
+                  {onImport ? <ImportDestinationMenu key={currentNovelId} className={moreItemClass} onChoose={destination => {
+                    moreRef.current?.querySelector<HTMLElement>('button')?.focus()
+                    setMoreOpen(false)
+                    onImport(destination)
+                  }} /> : null}
                   <button
                     type="button"
                     className={moreItemClass}

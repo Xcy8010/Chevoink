@@ -130,12 +130,13 @@ export async function callDurableAuxiliary(input: {
   lease: RunLeaseToken; parentOperationId: string; step: AuxiliaryModelStep;
   route: z.infer<typeof auxiliaryRouteSchema>; price: DurableTokenPrice;
   system: string; content: string; temperature: number; signal: AbortSignal;
+  reviewRetry?: { key: string; request?: { endpoint: string; body: Record<string, unknown> } }
   assertCurrent: (tx: RuntimeTx) => Promise<void>;
 }): Promise<ChatCompletionResult> {
   input = { ...input, lease: { ...input.lease }, route: { ...input.route }, price: structuredClone(input.price) }
   const lease = { ...input.lease }, { step, system, content, temperature } = input
   input.signal.throwIfAborted()
-  const key = `aux:${input.parentOperationId}:${step}`
+  const key = input.reviewRetry?.key ?? `aux:${input.parentOperationId}:${step}`
   const receiptKey = `${lease.taskRootId}:${key}`
   const retainReceipt = !lease.parent && (step === 'continuity_critic' || step === 'quality_critic')
   const existing = await withRunLease(lease, async tx => {
@@ -154,7 +155,7 @@ export async function callDurableAuxiliary(input: {
     if (!replay.replay) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原请求尚无完整结果。')
     return replay.replay
   }
-  const preparedRequest = existing ? z.object({ input: z.object({ request: z.object({ endpoint: z.string(), body: z.record(z.string(), z.unknown()) }) }) }).parse(existing.inputSnapshot).input.request : undefined
+  const preparedRequest = existing ? z.object({ input: z.object({ request: z.object({ endpoint: z.string(), body: z.record(z.string(), z.unknown()) }) }) }).parse(existing.inputSnapshot).input.request : input.reviewRetry?.request
   await withManuscriptRunLease(lease, input.assertCurrent, step.startsWith('continuity_') || step.startsWith('quality_') ? { timeoutMs: 20_000 } : undefined)
   const routeTier = (input.route.tier ?? 'speed') as CreditModelTier
   const routeCustomModelId = input.route.customModelId ?? null

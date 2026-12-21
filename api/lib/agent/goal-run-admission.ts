@@ -1,3 +1,4 @@
+import { hasBlockingGoalUsage, isSeparateGoalRateLimit, pendingGoalOperations } from './goal-usage-pending.js'
 import { randomUUID } from 'node:crypto'
 import { startAgentLoopRunSchema, taskSpecSchema } from '../../../shared/contracts/index.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
@@ -80,7 +81,7 @@ export async function admitGoalRun(tx: Prisma.TransactionClient, userId: string,
   if (executionLimitReached(await readGoalExecutionControl(tx, goal.id), { tokens: budget.tokensUsed + budget.tokensReserved, activeTimeMs: budget.activeTimeMs + elapsed })) {
     return goalError('GOAL_BUDGET_EXHAUSTED', '目标已达到预算上限。')
   }
-  if (await tx.agentGoalUsage.count({ where: { goalId: goal.id, status: 'unknown' } })) return goalError('GOAL_RECONCILIATION_REQUIRED', '模型用量尚待核实。')
+  if (await hasBlockingGoalUsage(tx, goal.id, false)) return goalError('GOAL_RECONCILIATION_REQUIRED', '模型用量尚待核实。')
   const previous = admission.trigger === 'subagent' ? null : await tx.agentGoalExecution.findFirst({
     where: { goalId: goal.id, goalRevision: goal.currentRevision, trigger: { not: 'subagent' } }, orderBy: { continuationIndex: 'desc' }, include: { run: true },
   })
@@ -115,8 +116,11 @@ export async function queueSettledPlacedGoalContinuation(tx: Prisma.TransactionC
   if (run.status !== 'completed' || root.status !== 'completed' || !hasIndependentObservation(root)
     || hasAuthorEnded(run.usage) || root.authorizationMode !== 'legacy') return null
   if (await tx.agentRunLease.count({ where: { run: { taskRootId: root.id }, enabled: true } })
-    || await tx.agentOperation.count({ where: { taskRootId: root.id, status: { in: ['prepared', 'dispatched', 'unknown'] } } })
-    || await tx.agentGoalUsage.count({ where: { goalId: goal.id, status: { in: ['reserved', 'unknown'] } } })
+    || (await pendingGoalOperations(tx, await tx.agentOperation.findMany({
+      where: { taskRootId: root.id, status: { in: ['prepared', 'dispatched', 'unknown'] } },
+      select: { id: true, taskRootId: true, action: true, status: true },
+    }))).length
+    || await hasBlockingGoalUsage(tx, goal.id)
     || await tx.agentQueuedRequest.count({ where: { sessionId: goal.sessionId, status: { in: ['pending', 'held'] } } })
     || await hasPendingRunInputs(tx, { userId: goal.userId, sessionId: goal.sessionId, novelId: goal.novelId, runId: run.id })) return null
   const latest = await tx.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, sessionId: goal.sessionId },
@@ -125,14 +129,26 @@ export async function queueSettledPlacedGoalContinuation(tx: Prisma.TransactionC
   if (!completion.canContinue || completion.event.taskRootId !== root.id || completion.event.runId !== run.id) return null
 
   const attempts = await tx.agentProviderAttempt.findMany({ where: { operation: { taskRootId: root.id } },
-    select: { id: true, runId: true, status: true, result: true, resultHash: true } })
-  if (attempts.some(attempt => !['succeeded', 'failed', 'cancelled'].includes(attempt.status)
+    select: { id: true, runId: true, operationId: true, status: true, result: true, resultHash: true } })
+  if (attempts.some(attempt => !['succeeded', 'failed', 'cancelled', 'unknown'].includes(attempt.status)
     || !attempt.result || runtimeJson(attempt.result).hash !== attempt.resultHash)) return null
+  let separateAttempts = 0
+  const continued = new Set<string>()
   if (attempts.length) {
-    const settled = await tx.agentGoalUsage.findMany({ where: { goalId: goal.id, status: { in: ['known', 'rejected'] } },
-      select: { sourceKey: true, runId: true } })
-    const settledSources = new Map(settled.map(row => [row.sourceKey, row.runId]))
-    if (attempts.some(attempt => settledSources.get('durable:' + attempt.id) !== attempt.runId)) return null
+    // hasBlockingGoalUsage verified any remaining unknown rows against the exact retry receipts.
+    const usage = await tx.agentGoalUsage.findMany({ where: { goalId: goal.id, status: { in: ['known', 'rejected', 'unknown'] } },
+      select: { sourceKey: true, runId: true, status: true } })
+    const sources = new Map(usage.map(row => [row.sourceKey, row]))
+    for (const attempt of attempts) {
+      const source = sources.get('durable:' + attempt.id)
+      if (source?.runId !== attempt.runId) return null
+      if (attempt.status === 'unknown') {
+        if (source.status !== 'unknown') return null
+        continued.add(attempt.operationId)
+      }
+      if (attempt.status === 'failed' && (source.status === 'unknown'
+        || source.status === 'rejected' && await isSeparateGoalRateLimit(tx, root.id, attempt))) separateAttempts++
+    }
   }
 
   const state = await import('./runtime-state.js')
@@ -144,7 +160,9 @@ export async function queueSettledPlacedGoalContinuation(tx: Prisma.TransactionC
   if (!spec.success || !request.success || spec.data.id !== root.id || spec.data.scope.novelId !== root.novelId
     || current.frame.revision !== completion.frame.revision || current.frame.snapshotHash !== completion.frame.snapshotHash
     || current.frame.state.checkpointIndex !== budget.budget.checkpointCount
-    || budget.unresolvedAttempts > 0n || model.tier !== run.modelTier || model.customModelId !== run.customModelId
+    || budget.unresolvedAttempts !== BigInt(separateAttempts + continued.size) || separateAttempts !== budget.pendingAuthorRetries
+    || continued.size && (continued.size !== budget.continuedOperations.length || budget.continuedOperations.some(id => !continued.has(id)))
+    || model.tier !== run.modelTier || model.customModelId !== run.customModelId
     || model.reasoningEffort !== run.reasoningEffort || (model.modelConfigId ?? null) !== run.modelConfigId
     || (model.modelConfigRevision ?? null) !== run.modelConfigRevision
     || run.modelPriceSnapshot !== null && runtimeJson(run.modelPriceSnapshot).hash !== runtimeJson(model.tokenPrice ?? null).hash) return null

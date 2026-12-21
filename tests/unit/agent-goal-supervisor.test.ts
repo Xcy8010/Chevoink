@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => {
     user: { findFirst: vi.fn() },
     agentRun: { findUnique: vi.fn() },
     agentGoalBudget: { findUniqueOrThrow: vi.fn() },
-    agentGoalUsage: { count: vi.fn() },
+    agentGoalUsage: { count: vi.fn(), findMany: vi.fn() },
     agentGoalEvidence: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), upsert: vi.fn() },
     agentQueuedRequest: { count: vi.fn() },
     agentGoalRevision: { findUniqueOrThrow: vi.fn() },
@@ -158,6 +158,7 @@ describe('goal supervisor acceptance boundaries', () => {
   it('holds a revision transition while its earlier execution usage is unresolved', async () => {
     configure(goal({ pendingRevision: 2, resumeStatus: 'active' }))
     mocks.tx.agentGoalUsage.count.mockResolvedValue(1)
+    mocks.tx.agentGoalUsage.findMany.mockResolvedValue([{ status: 'reserved' }])
 
     await superviseAgentGoal('user-1', 'session-1', 'goal-1')
 

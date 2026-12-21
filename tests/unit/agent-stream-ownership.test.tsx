@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { connectionObservation } from '../../src/features/studio/agent/connection-owner'
 import { useAgentStream } from '../../src/features/studio/agent/useAgentStream'
 import { AgentConnectionNotice } from '../../src/features/studio/agent/components/AgentConnectionNotice'
+import { AgentWaitNotice } from '../../src/features/studio/agent/components/AuthorThinking'
 import * as agentApi from '../../src/features/studio/agent/agentApi'
 import { restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 import { claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ChapterStreamOwner, type ReviewStreamCursor } from '../../src/features/studio/components/chapter-stream-handoff'
@@ -34,6 +35,40 @@ beforeEach(() => {
   useAgentStore.setState({ runId: 'run-a', activeSessionId: 'session-a', phase: 'running', lastSeq: 0, messages: [], planFolderWriteReceipts: new Set() })
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
+
+it('restores only the current wait snapshot without changing the cursor, and clears it at handoff', () => {
+  const hook = renderHook(() => useAgentStream())
+  const notify = (source: Source, reason: unknown, runId = 'run-a') => act(() => {
+    source.listeners.get('agent_wait')?.(new MessageEvent('agent_wait', { data: JSON.stringify({ runId, reason }) }))
+  })
+  act(() => hook.result.current.connect('run-a'))
+  const source = Source.opened[0]
+  notify(source, 'model')
+  expect(hook.result.current.wait?.reason).toBe('model')
+  notify(source, 'server', 'other')
+  notify(source, 'invalid')
+  expect(hook.result.current.wait?.reason).toBe('model')
+  expect(useAgentStore.getState().lastSeq).toBe(0)
+  expect(useAgentStore.getState().messages).toHaveLength(0)
+  notify(source, null)
+  expect(hook.result.current.wait).toBeNull()
+  notify(source, 'model')
+  act(() => hook.result.current.connect('run-a'))
+  notify(source, 'server')
+  expect(hook.result.current.wait).toBeNull()
+  notify(Source.opened[1], 'server')
+  expect(hook.result.current.wait?.reason).toBe('server')
+  act(() => hook.result.current.disconnect())
+  expect(hook.result.current.wait).toBeNull()
+})
+
+it.each(['model', 'server'] as const)('shows one accessible waiting status for %s', reason => {
+  const view = render(<AgentWaitNotice reason={reason} />)
+  const status = view.getByRole('status')
+  expect(status.querySelectorAll('.agent-processing-shimmer')).toHaveLength(1)
+  expect(status.textContent).not.toContain('正在思考')
+  expect(status.textContent).toContain('排队')
+})
 
 function savedPlanHistory(runId: string, orders: number[]): AgentUIMessage[] {
   return [{ id: `${runId}-message`, runId, role: 'assistant', createdAt: '2026-11-27T02:05:00Z', parts: orders.map(order => ({

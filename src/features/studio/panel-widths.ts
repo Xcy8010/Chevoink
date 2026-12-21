@@ -1,3 +1,4 @@
+import { sidebarGesture } from './sidebar-gesture'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 
 /**
@@ -23,6 +24,7 @@ export type ResizablePanel = keyof StudioPanelWidths
 
 type PanelResizeOptions = {
   onCollapse?: (panel: ResizablePanel) => void
+  onTreeOpenChange?: (value:boolean)=>void
   /** 按当前布局实时计算该面板最多能占多少宽度，必须为中间工作区保留可用空间。 */
   getMaximum?: (panel: ResizablePanel, widths: StudioPanelWidths) => number
 }
@@ -184,7 +186,12 @@ export function useStudioPanelWidths(options: PanelResizeOptions = {}) {
           ? renderedLinkedWidth
           : panelWidthsRef.current[linkedPanel]
         : null
-      handle.setPointerCapture(event.pointerId)
+      // The tree handle unmounts on collapse. Capture on the persistent grid.
+      const tree = panel === 'tree' && layout && optionsRef.current.onTreeOpenChange
+      const capture = tree ? layout! : handle
+      const expandTree = sidebarGesture(limits.min)
+      let treeOpen = true
+      capture.setPointerCapture(event.pointerId)
       document.documentElement.dataset.studioResizing = 'true'
       let rawWidth = startWidth
       let finished = false
@@ -192,11 +199,13 @@ export function useStudioPanelWidths(options: PanelResizeOptions = {}) {
       const finish = (collapse: boolean) => {
         if (finished) return
         finished = true
-        handle.removeEventListener('pointermove', handleMove)
-        handle.removeEventListener('pointerup', handleUp)
-        handle.removeEventListener('pointercancel', handleUp)
-        if (handle.hasPointerCapture(event.pointerId)) {
-          handle.releasePointerCapture(event.pointerId)
+        capture.removeEventListener('pointermove', handleMove)
+        capture.removeEventListener('pointerup', handleUp)
+        capture.removeEventListener('pointercancel', handleUp)
+        capture.removeEventListener('lostpointercapture',handleUp)
+        window.removeEventListener('blur',handleUp)
+        if (capture.hasPointerCapture(event.pointerId)) {
+          capture.releasePointerCapture(event.pointerId)
         }
         delete document.documentElement.dataset.studioResizing
         if (collapse) {
@@ -207,10 +216,19 @@ export function useStudioPanelWidths(options: PanelResizeOptions = {}) {
       }
 
       const handleMove = (moveEvent: PointerEvent) => {
+        if(moveEvent.pointerId!==event.pointerId) return
         const delta = moveEvent.clientX - startX
         const growsRight = panel === 'tree' || panel === 'workTask'
         rawWidth = growsRight ? startWidth + delta : startWidth - delta
-        if (rawWidth <= Math.round(limits.min * 0.62)) {
+        if (tree) {
+          rawWidth += 46
+          const open = expandTree(rawWidth)
+          if(open!==treeOpen) {
+            treeOpen=open
+            tree(open)
+          }
+          if(!open) return
+        } else if (rawWidth <= Math.round(limits.min * 0.62)) {
           finish(true)
           return
         }
@@ -261,9 +279,11 @@ export function useStudioPanelWidths(options: PanelResizeOptions = {}) {
         finish(false)
       }
 
-      handle.addEventListener('pointermove', handleMove)
-      handle.addEventListener('pointerup', handleUp)
-      handle.addEventListener('pointercancel', handleUp)
+      capture.addEventListener('pointermove', handleMove)
+      capture.addEventListener('pointerup', handleUp)
+      capture.addEventListener('pointercancel', handleUp)
+      capture.addEventListener('lostpointercapture',handleUp)
+      window.addEventListener('blur',handleUp)
     },
     [],
   )

@@ -1,3 +1,4 @@
+import { sceneDraft, sceneSchema } from './agent/local-chapter-draft.js'
 import { withCoverRequest } from './governance-cover-requests.js'
 import { hasCoverScene } from '../../shared/cover-scene.js'
 import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_EDIT_PROMPT, COVER_PROMPT_DESIGN, COVER_REFERENCE_DESCRIPTION, COVER_REFERENCE_GUIDANCE, coverByline, coverImageBrief, coverImagePrompt, withCoverByline } from './cover-design.js'
@@ -29,7 +30,7 @@ import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasonin
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
-import { PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../shared/agent-interruption.js'
+import { PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_EXCEEDED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../shared/agent-interruption.js'
 import type { ToolHistoryReceipt } from './agent/runtime-model-history.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
 import { STALE_PERSONALIZATION_REQUEST } from './agent/runtime-personalization.js'
@@ -404,7 +405,11 @@ async function readAuxiliaryResponse(response: Response, usageId: string, inputE
   }
 }
 
+// A synthetic message for an unreadable gateway response is not evidence
+// of a completed refusal. This marker cannot be supplied by a JSON provider.
+const unreadableRejection = Symbol('unreadableRejection')
 type JsonProviderPayload = {
+  [unreadableRejection]?: true
   /** Server-only measurement; JSON gateways cannot supply this field. */
   localOutputEstimate?: number
   /** 供应商报告的思考 token（completion_tokens_details.reasoning_tokens）；仅用于观测。 */
@@ -444,15 +449,16 @@ async function parseJsonResponse(response: Response, idleMs?: number): Promise<J
     }
   }
 
-  if (!text) {
-    return {}
-  }
+  if (!text) return response.ok ? {} : { [unreadableRejection]: true }
 
   try {
-    return JSON.parse(text) as JsonProviderPayload
+    const payload = JSON.parse(text) as JsonProviderPayload
+    if (!response.ok && (!payload || typeof payload !== 'object' || Array.isArray(payload) || !Object.keys(payload).length))
+      return { [unreadableRejection]: true }
+    return payload
   } catch {
     if (!response.ok && isProviderQuotaError(text)) return { error: { message: text.trim() } }
-    if (!response.ok) return { error: { message: [408, 504].includes(response.status)
+    if (!response.ok) return { [unreadableRejection]: true, error: { message: [408, 504].includes(response.status)
       ? `模型网关超时（HTTP ${response.status}），未取得完整结果。`
       : `模型网关返回 HTTP ${response.status}，未取得有效响应。` } }
     throw new DataAccessError(502, 'AI_PROVIDER_INVALID_RESPONSE', '模型返回了无法解析的内容。')
@@ -832,6 +838,7 @@ export type ChatWithToolsParams = {
   freePromotion?: ModelPromotion | null
   /** Internal protocol correction only; never grants additional tool authority. */
   toolChoice?: 'required'
+  localDialogueDraft?: true
   /** Internal callers freeze this value with their durable request. */
   maxOutputTokens?: number
   /** Internal server capability. Never populated from model/user JSON. */
@@ -1120,7 +1127,16 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     reasoningEffort: replyEffort,
   }))
 
-  if (!frozenRequest && !useResponses && params.tools.length > 0) {
+  // Loopback chat servers can emit unbounded free text before a required tool.
+  // Constrain this single, already selected operation to its argument schema.
+  const draftTool = params.localDialogueDraft && !frozenRequest && !useResponses && !params.durableExecution
+    && params.toolChoice === 'required' && params.tools.length === 1 && params.tools[0].function.name === 'chapter_create'
+    && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(params.providerBaseUrl ?? '')
+    ? params.tools[0].function : null
+  const proseDraft = draftTool && 'content' in ((draftTool.parameters as {properties?: object}).properties ?? {})
+  if (draftTool) {
+    body.response_format = { type:'json_schema', json_schema:{name:draftTool.name,strict:true,schema:proseDraft ? sceneSchema : draftTool.parameters} }
+  } else if (!frozenRequest && !useResponses && params.tools.length > 0) {
     body.tools = params.tools
     Object.assign(body, buildProviderToolChoice({
       provider: params.provider ?? env.aiTextProvider,
@@ -1271,11 +1287,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     const reportedPrompt = observedUsage?.prompt_tokens
     const reportedCompletion = observedUsage?.completion_tokens
-    const durableMain = durable && tier !== 'lite' && params.usageLog.action === 'workspaceAgent'
+    const durableMain = durable && params.usageLog.action === 'workspaceAgent'
     // Check the original counters before normalizing dialects or clamping
     // cache counts. A contradictory zero must never become retry evidence.
     const raw = payload.usage
-    const conflictingZero = durableMain && reportedPrompt === 0 && reportedCompletion === 0 && raw
+    const conflictingZero = (durableMain || durable && auxiliaryReview) && reportedPrompt === 0 && reportedCompletion === 0 && raw
       && [raw.total_tokens, raw.prompt_tokens, raw.completion_tokens, raw.input_tokens, raw.output_tokens,
         raw.prompt_cache_hit_tokens, raw.prompt_cache_miss_tokens, raw.prompt_tokens_details?.cached_tokens,
         raw.input_tokens_details?.cached_tokens].some(value => value != null && value !== 0)
@@ -1287,7 +1303,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       throw new DataAccessError(502, 'AI_USAGE_INVALID', '供应商返回了无效用量，不能据此结算。')
     }
     const cache = extractCacheTokens(observedUsage ?? {})
-    const cleanRejection = !response.redirected && !Object.keys(payload).some(field => ['output', 'choices', 'content'].includes(field))
+    const cleanRejection = !payload[unreadableRejection] && !response.redirected && !Object.keys(payload).some(field => ['output', 'choices', 'content'].includes(field))
     await durable?.rejected(response.status, { quotaExceeded: quotaRejected,
       ...(quotaRejected && response.status === 402 && cleanRejection && payload.usage == null ? { cleanQuotaRefusal: true } : {}),
       ...((reportedPrompt != null || reportedCompletion != null || quotaRejected || payload.usage != null || !cleanRejection) ? { usage: {
@@ -1320,10 +1336,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     const modelAccessDenied = !durable && tier === 'lite' && Boolean(params.physicalRouteId)
       && response.status === 403
     const workspaceUnavailable = response.status === 503 && ['workspaceAgent', 'agentLoopTurn'].includes(params.usageLog.action)
-    // A completed HTTP 408 with explicit zero usage is a rejection. A
-    // transport timeout has no such evidence and never enters this branch.
-    const timedOutBeforeUse = durableMain && response.status === 408 && reportedPrompt === 0 && reportedCompletion === 0
-    if (cleanRejection && (timedOutBeforeUse
+    // An explicit gateway rejection is distinct from an ambiguous transport failure.
+    const retryableGateway = durable && (durableMain || auxiliaryReview)
+      && ([408, 425].includes(response.status) || response.status >= 500 && response.status < 600)
+      && (payload.usage == null || reportedPrompt === 0 && reportedCompletion === 0)
+    if (cleanRejection && (retryableGateway
       || routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied))
       && (durable || await hasKnownZeroProviderRejection(prepared?.id, params.usageLog.userId, response.status))) {
       throw new ModelRouteRejected(response.status, response.headers.get('retry-after'),
@@ -1502,7 +1519,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     if (typeof delta.content === 'string' && delta.content) {
       content += delta.content
       const visibleDelta = nextPromptStream ? nextPromptStream.push(delta.content) : delta.content
-      if (visibleDelta) {
+      if (visibleDelta && !draftTool) {
         addPreview(visibleDelta)
         params.onChunk?.({ type: 'text-delta', delta: visibleDelta })
       }
@@ -1651,6 +1668,16 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }))
     .filter((call) => call.name)
 
+  if (draftTool && !providerRefused && !truncated && finishReason === 'stop' && !toolCalls.length) {
+    try {
+      const value = JSON.parse(content)
+      const draft = proseDraft ? sceneDraft(value) : value?.turns && typeof value.turns === 'object' ? value : undefined
+      if (typeof draft?.title === 'string' && draft.title.trim()) {
+        toolCalls.push({id:randomUUID(),name:draftTool.name,arguments:JSON.stringify(draft)})
+        content = ''
+      }
+    } catch { /* A plain response is not a chapter write. */ }
+  }
   if (toolCalls.length > 0 && !truncated) {
     finishReason = 'tool_calls'
   }
@@ -1664,6 +1691,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
   if (usage.totalTokens <= 0) usage.totalTokens = usage.promptTokens + usage.completionTokens
 
+  // Estimate usage above, but never display partial tool arguments as prose.
+  if (draftTool && !providerRefused) content = ''
   const delivery = providerRefused ? { content: AGENT_PROVIDER_REFUSAL_MESSAGE } : params.nextPromptMarker
     ? splitNextPrompt(content, params.nextPromptMarker, finishReason === 'stop' && toolCalls.length === 0,
       isNovelSetupPredictionTurn(finishReason, toolCalls))
@@ -2017,7 +2046,12 @@ export function parseCoverImageResponse(httpStatus: number, body: string, conten
       || decoded.error?.inner_error?.code === 'ResponsibleAIPolicyViolation')) {
     throw new ImageProviderFailure(httpStatus, 422, 'COVER_CONTENT_REFUSED', COVER_PROVIDER_REFUSAL_MESSAGE)
   }
-  if (httpStatus < 200 || httpStatus >= 300) throw new ImageProviderFailure(httpStatus, 502, [408, 504].includes(httpStatus) ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_ERROR',
+  const nonOk = httpStatus < 200 || httpStatus >= 300
+  if ((nonOk || !Array.isArray(decoded.data) || !decoded.data.length)
+    && isProviderQuotaError(decoded.error ?? (nonOk ? payload ?? body : undefined))) {
+    throw new ImageProviderFailure(httpStatus, 502, 'AI_PROVIDER_QUOTA_EXCEEDED', PROVIDER_QUOTA_EXCEEDED_MESSAGE)
+  }
+  if (nonOk) throw new ImageProviderFailure(httpStatus, 502, [408, 504].includes(httpStatus) ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_ERROR',
     '图片模型服务暂时不可用。')
   const images: unknown[] = Array.isArray(decoded.data) ? decoded.data : []
   const imageUrls = images.map(item => {
@@ -2403,7 +2437,7 @@ async function generateAccountCover(userId: string, input: CoverInput, options: 
     }
     if (!charged || amountMilli === 0) throw error
     const outcome = error instanceof DataAccessError && error.code === 'AI_PROVIDER_EMPTY_RESPONSE' ? 'empty'
-      : !dispatched || error instanceof DataAccessError && ['AI_PROVIDER_ERROR', 'COVER_CONTENT_REFUSED'].includes(error.code) ? 'rejected' : 'unknown'
+      : !dispatched || error instanceof DataAccessError && ['AI_PROVIDER_ERROR', 'AI_PROVIDER_QUOTA_EXCEEDED', 'COVER_CONTENT_REFUSED'].includes(error.code) ? 'rejected' : 'unknown'
     await withoutGoalEffects(() => recordImageRefundIntent(userId, chargeKey, { outcome, deliveredImages: 0 }))
     // The obligation is durable before attempting the wallet update. The
     // existing bounded server reconciler retries any failed immediate attempt.

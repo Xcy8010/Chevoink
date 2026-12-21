@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../api/lib/agent/runtime-event-projection.js', () => ({ publishDurableEvents: vi.fn(async () => []), loadDurableEvents: vi.fn(), isDurablePauseResumed: vi.fn() }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: { agentRun: { findFirst: vi.fn(async () => null) }, agentRunEvent: { findUnique: vi.fn(async () => ({ id: 'cursor' })) } } }))
 import { streamDurableRun } from '../../api/lib/agent/runtime-stream.js'
+import { readAgentWait } from '../../api/lib/agent/runtime-wait.js'
+vi.mock('../../api/lib/agent/runtime-wait.js', () => ({ readAgentWait: vi.fn(async () => null) }))
 import { loadDurableEvents, isDurablePauseResumed, publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
 import type { AgentStreamEvent } from '../../shared/contracts/index.js'
 
@@ -23,6 +25,30 @@ const resumed: AgentStreamEvent = { type: 'run.started', agent: { type: 'orchest
 afterEach(() => vi.clearAllMocks())
 
 describe('same-run bootstrap stream resume', () => {
+  it('does not restore a stale queue after lease takeover',async()=>{
+    const {readAgentWait:read}=await vi.importActual<typeof import('../../api/lib/agent/runtime-wait.js')>('../../api/lib/agent/runtime-wait.js')
+    const lease={epoch:2n,enabled:true,expiresAt:new Date(Date.now()+30000)}
+    const db={agentExecutionOutbox:{findFirst:async()=>({payload:{reason:'server',epoch:'2'}})},agentRunLease:{findUnique:async()=>lease}}
+    const wait=()=>read(db as unknown as Parameters<typeof read>[0],'run')
+    expect(await wait()).toBe('server')
+    lease.epoch++
+    expect(await wait()).toBeNull()
+  })
+  it('restores a wait, suppresses duplicates and clears it without advancing the message cursor', async () => {
+    const response = new StreamResponse()
+    vi.mocked(readAgentWait).mockResolvedValueOnce('server').mockResolvedValueOnce('server')
+      .mockResolvedValueOnce('model').mockResolvedValueOnce(null)
+    vi.mocked(loadDurableEvents).mockImplementation(async (_user, _run, cursor) => {
+      const seq = cursor + 1
+      return seq === 5 ? [{ ...paused, seq }] : [{ ...resumed, seq, authorContinue: undefined }]
+    })
+    vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
+    await streamDurableRun('owner', 'run', 0, response as unknown as Response)
+    expect(response.chunks.filter(chunk => chunk.includes('event: agent_wait'))).toEqual(
+      ['server', 'model', null].map(reason => 'event: agent_wait\ndata: ' + JSON.stringify({ runId: 'run', reason }) + '\n\n'))
+    expect(response.chunks.join('')).toContain('id: 5\nevent: run.paused')
+  })
+
   it('opens the authorized observation while projection is waiting, then delivers its original tail', async () => {
     let releaseProjection!: () => void
     vi.mocked(publishDurableEvents).mockImplementationOnce(() => new Promise(resolve => {

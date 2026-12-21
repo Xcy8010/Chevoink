@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { argumentRepairGuidance, argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
 import { promisesFurtherAction } from './completion-guard.js'
+import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
 import { durableChatResultSchema } from './runtime-common.js'
 import { formatDurableToolObservation, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withManuscriptRunLease, type RunLeaseToken } from './runtime-lease.js'
@@ -94,8 +95,19 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
       }
     }
     const todos = await readDurableTodoItems(tx, lease.taskRootId, frame.revision)
-    const reason = result.finishReason === 'length' ? 'truncated' : !result.content.trim() ? 'empty_response'
-      : promisesFurtherAction(result.content) ? 'promised_action' : todos.some(item => item.status === 'pending' || item.status === 'in_progress') ? 'unfinished_todos' : null
+    const prose = stripAssistantHistoryTime(result.content).trim()
+    // Only rescue a short preamble. Replaying a streamed draft (or an unverified
+    // save claim) duplicates visible text. The delivery gate still requires a receipt.
+    const spec = taskSpecSchema.parse(current.originalSpec)
+    const missingFirstWrite = !lease.parent && current.configuration.mode === 'build'
+      && spec.scope.authorEffects?.manuscript && spec.writingPacing !== 'conversation_only'
+      && prose.length <= 240 && !/[？?]$/u.test(prose) && !/已(?:经)?(?:成功)?(?:保存|写入|提交)/u.test(prose)
+      && current.configuration.toolAuthority.some(grant =>
+        grant.permission !== 'deny' && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(grant.name))
+      && !await tx.agentOperation.findFirst({ where: { taskRootId: lease.taskRootId, id: { not: operation.id },
+        kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: 'succeeded' }, select: { id: true } })
+    const reason = result.finishReason === 'length' ? 'truncated' : !prose ? 'empty_response'
+      : missingFirstWrite || promisesFurtherAction(prose) ? 'promised_action' : todos.some(item => item.status === 'pending' || item.status === 'in_progress') ? 'unfinished_todos' : null
     if (!reason) return null
     return appendContinuation(tx, lease, frame, reason)
   }, { timeoutMs: 20_000 })

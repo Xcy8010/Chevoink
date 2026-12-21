@@ -85,7 +85,7 @@ export function getToolsForAgent(
       ;['memory_review_list', 'memory_relation_save', 'memory_event_save'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.skill2) {
-      ;['skill_catalog', 'skill_load', 'skill_run_explain', 'skill_shared_invites', 'skill_create_draft', 'skill_test', 'skill_enable', 'skill_install_shared', 'skill_rollback', 'skill_publish', 'creative_critique', 'creative_revision_draft'].forEach((name) => disabled.add(name))
+      ;['skill_catalog', 'skill_load', 'skill_run_explain', 'skill_shared_invites', 'skill_install_writing', 'skill_create_draft', 'skill_test', 'skill_enable', 'skill_install_shared', 'skill_rollback', 'skill_publish', 'creative_critique', 'creative_revision_draft'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.storyCompiler) {
       ;['story_charter_get', 'story_charter_save', 'reader_promise_save', 'reader_promise_update', 'story_compiler_prepare', 'scene_task_build', 'chapter_bridge_get', 'continuity_validate', 'chapter_bridge_commit'].forEach((name) => disabled.add(name))
@@ -94,7 +94,7 @@ export function getToolsForAgent(
       ;['quality_analyze', 'quality_report_get', 'quality_findings_select', 'quality_revision_apply', 'quality_finding_feedback', 'character_voice_get', 'character_voice_save', 'experience_anchor_get', 'experience_anchor_save'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.craftLibrary) {
-      ;['craft_search', 'style_profile_get', 'style_profile_extract', 'retrieval_trace_read', 'style_leakage_check'].forEach((name) => disabled.add(name))
+      ;['craft_search', 'style_profile_get', 'style_profile_extract', 'style_learn', 'retrieval_trace_read', 'style_leakage_check'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.researchDossier) {
       ;['research_dossier_get', 'research_dossier_build', 'first_three_prototype_get', 'first_three_prototype_build'].forEach((name) => disabled.add(name))
@@ -134,13 +134,17 @@ export function applySessionToolPolicy(
   mode: AgentExecutionMode,
   rawPolicy: unknown,
   sandboxMode: AgentSandboxMode = 'workspace',
+  initialImportUrl?: string,
 ): AgentTool[] {
   const policy = rawPolicy && typeof rawPolicy === 'object' ? { ...DEFAULT_POLICY, ...(rawPolicy as Partial<AgentSessionToolPolicy>) } : DEFAULT_POLICY
   return tools.flatMap((tool) => {
     if (sandboxMode === 'read_only' && !tool.readOnly && tool.name !== 'agent_configure' && tool.name !== 'model_assign') return []
     const key = governedPolicyKey(tool)
     if (!key) return [tool]
-    const level = policy[key]
+    // An explicitly requested, attachment-bound prepare can only start the append workflow.
+    const level = initialImportUrl && tool.name === 'novel_import'
+      && !(rawPolicy && typeof rawPolicy === 'object' && 'destructive' in rawPolicy)
+      ? policy.contentWrite : policy[key]
     if (level === 'deny') return []
     if (level === 'allow') return [tool]
     const permission: Record<AgentExecutionMode, AgentWorkspaceToolPermission> = { ...tool.permission, [mode]: 'ask' }

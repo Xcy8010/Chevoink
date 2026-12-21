@@ -1,109 +1,162 @@
-import { studioInert } from './use-studio-presence'
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { FileText, Fingerprint, LoaderCircle, Upload, X } from 'lucide-react'
+import StyleMergePicker from './StyleMergePicker'
+import { LibraryTip } from './LibraryTip'
+import type { MergeSource, StartStyleMerge, StyleLearningWorkspace, StyleModelSelection } from '../../../../shared/contracts/style-learning'
+import { nextStyleName, styleNameKey } from '../../../../shared/style-name'
+import { useRef, useState } from 'react'
+import { X } from 'lucide-react'
+import type { StudioPayload, StyleSampleRequest, StyleSampleView } from '../../../../shared/contracts'
+import { AUTHOR_SAMPLE_MIN_CHARS, STYLE_SAMPLE_UPLOAD_MAX_BYTES, STYLE_SAMPLE_UPLOAD_MAX_CHARS } from '../../../../shared/contracts'
+import { LibraryFile } from './LibraryDialog'
 
-import type { AuthorStyleProfileView, StudioPayload, StyleSampleRequest } from '../../../../shared/contracts/index.js'
-import { STYLE_SAMPLE_UPLOAD_MAX_BYTES, STYLE_SAMPLE_UPLOAD_MAX_CHARS } from '../../../../shared/contracts/index.js'
-
-type UploadedSample = NonNullable<StyleSampleRequest['uploadedFile']>
-
-export default function StyleDnaDialog({ chapters, profile, busy, phase, onClose, onSubmit, error }: {
-  chapters: StudioPayload['chapters']
-  profile: AuthorStyleProfileView | null
-  busy: boolean
-  phase: 'open' | 'closing'
-  error?: string
-  onClose: () => void
-  onSubmit: (input: StyleSampleRequest) => void
+export default function StyleDnaDialog({ workTitle, names, merge, chapters, busy, sample, jobs, shared, onSubmit, onCancel }: {
+  workTitle: string; names: string[]
+  merge?: {novelId:string;workspace:StyleLearningWorkspace;model?:StyleModelSelection;start:(input:StartStyleMerge)=>void}
+  chapters: StudioPayload['chapters']; busy: boolean
+  sample?: StyleSampleView; shared?: boolean; jobs: {id:string;revision:number}[]
+  onSubmit: (input: StyleSampleRequest) => void; onCancel: () => void
 }) {
-  const inputRef = useRef<HTMLInputElement | null>(null)
-  const dialogRef = useRef<HTMLDialogElement | null>(null)
-  const [title, setTitle] = useState(profile?.name ?? '我的写作样章')
-  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([])
-  const [uploadedFile, setUploadedFile] = useState<UploadedSample | undefined>()
-  const [consent, setConsent] = useState(false)
-  const [fileError, setFileError] = useState('')
-  useEffect(() => {
-    const node = dialogRef.current
-    const previous = document.activeElement as HTMLElement | null
-    const overflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    node?.showModal()
-    return () => { node?.close(); document.body.style.overflow = overflow; previous?.focus({ preventScroll: true }) }
-  }, [])
-
-  if (typeof document === 'undefined') return null
-
-  const chooseFile = async (file: File | undefined) => {
-    if (!file) return
-    setFileError('')
-    if (!/\.(?:txt|md|markdown)$/i.test(file.name)) {
-      setFileError('仅支持 TXT、MD 或 Markdown 文本文件。')
+  const [source, setSource] = useState<'upload' | 'work' | 'merge'>('upload')
+  const [sources,setSources]=useState<MergeSource[]>([])
+  const merging=source==='merge' && !!merge
+  const [name, setName] = useState<string>()
+  const [selection, setSelection] = useState<string[]>()
+  const [keep, setKeep] = useState(() => sample?.files.map((_, i) => i) ?? [])
+  const [upload, setUpload] = useState<StyleSampleRequest['uploadedFile']>()
+  const [error, setError] = useState('')
+  const [reading, setReading] = useState(false)
+  const [originalJobs] = useState(() => jobs.map(({ id, revision }) => ({ id, revision })))
+  const retained = new Set(keep.map(i => sample?.files[i]?.chapterId))
+  const available = chapters.filter(chapter => !retained.has(chapter.id))
+  const chosen = source === 'work' ? available.filter(c => !selection || selection.includes(c.id)) : []
+  const ids = chosen.map(c => c.id)
+  const file = source === 'upload' ? upload : undefined
+  const title = sample?.name ?? name ?? nextStyleName(workTitle, names)
+  const duplicate = !sample && names.some(value => styleNameKey(title) === styleNameKey(value))
+  const [consentScope, setConsent] = useState('')
+  const request = useRef<{key:string; id:string} | null>(null)
+  const scope = JSON.stringify(merging ? [sources,merge.model] : [sample?.id, keep, ids, file?.name])
+  const consent = consentScope === scope
+  const submit = () => {
+    const key = JSON.stringify([scope, title, file])
+    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
+    if (merging) {
+      if (merge.model) merge.start({title:title.trim(), ...(name==null ? {useDefaultName:true as const}:{}),
+        model:merge.model, requestId:request.current.id, sources, consent:true})
       return
     }
-    if (file.size > STYLE_SAMPLE_UPLOAD_MAX_BYTES) {
-      setFileError('文件不能超过 512 KB。')
-      return
-    }
-    let content: string
-    try { content = (await file.text()).trim() } catch { setFileError('文件读取失败，请重新选择文件。'); return }
-    if (content.length < 200) {
-      setFileError('样章文件至少需要 200 个有效字符。')
-      return
-    }
-    if (content.length > STYLE_SAMPLE_UPLOAD_MAX_CHARS) {
-      setFileError('样章文件有效文本不能超过 12 万字符。')
-      return
-    }
-    setUploadedFile({ name: file.name, size: file.size, content })
+    onSubmit({ title:title.trim(), ...(!sample && name == null ? { useDefaultName:true as const } : {}), chapterIds:ids, uploadedFile:file, consent:true, requestId:request.current.id,
+      edit:sample ? {profileId:sample.id,keep,jobs:originalJobs} : undefined })
   }
-
-  const valid = Boolean(title.trim() && (selectedChapterIds.length > 0 || uploadedFile) && consent && !fileError)
-  return createPortal(
-    <dialog ref={dialogRef} data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')} data-native-back-dismiss onCancel={event => { event.preventDefault(); if (!busy) onClose() }} className="studio-workspace m-auto h-[94dvh] max-h-[94dvh] w-[min(760px,96vw)] overflow-hidden rounded-2xl border-0 bg-transparent p-0 text-[var(--text-primary)] backdrop:bg-black/45 md:h-auto" aria-label="添加写作样章">
-      <section className="flex h-full w-full flex-col bg-[var(--surface-default)] md:h-auto md:max-h-[86vh] md:w-[min(760px,calc(100vw-48px))] md:rounded-[14px] md:border md:border-[var(--border-default)]">
-        <header className="flex shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3 md:px-5">
-          <Fingerprint className="h-4 w-4 text-[var(--text-secondary)]" />
-          <div><h2 className="text-sm font-semibold text-[var(--text-primary)]">添加写作样章</h2><p className="mt-0.5 text-[10px] text-[var(--text-tertiary)]">保存后可查看原文，再选择模型开始学习；保存本身不调用模型。</p></div>
-          <button type="button" onClick={onClose} className="ml-auto flex h-9 w-9 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]" aria-label="关闭"><X className="h-4 w-4" /></button>
-        </header>
-        <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-5">
-          {error ? <p role="alert" className="text-sm text-[var(--color-error)]">{error}</p> : null}
-          {profile ? <div className="grid grid-cols-2 gap-x-6 gap-y-2 border-b border-[var(--border-subtle)] pb-4 text-[10px] text-[var(--text-secondary)] sm:grid-cols-4">
-            <span>对白 {Math.round(profile.stats.dialogueRatio * 100)}%</span><span>句中位 {profile.stats.medianSentenceChars} 字</span><span>段中位 {profile.stats.medianParagraphChars} 字</span><span>修辞 {Math.round(profile.stats.imageryDensity * 100)}%</span>
-          </div> : null}
-          <label className="mt-4 block text-xs text-[var(--text-secondary)]">画像名称<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} className="mt-1 h-10 w-full border-b border-[var(--border-strong)] bg-transparent px-0 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--text-primary)]" /></label>
-          <div className="mt-5 grid gap-5 md:grid-cols-2">
-            <section>
-              <h3 className="text-xs font-medium text-[var(--text-primary)]">从当前作品选择</h3>
-              <p className="mt-1 text-[10px] text-[var(--text-tertiary)]">最多 12 章，可与上传样章同时使用。</p>
-              <div className="scrollbar-none mt-3 max-h-60 overflow-y-auto overscroll-contain border-y border-[var(--border-subtle)] py-1">
-                {chapters.length === 0 ? <p className="py-6 text-center text-[10px] text-[var(--text-tertiary)]">当前作品还没有可选章节。</p> : chapters.map((chapter) => {
-                  const checked = selectedChapterIds.includes(chapter.id)
-                  return <label key={chapter.id} className="flex cursor-pointer items-center gap-2 px-1 py-2 text-[11px] hover:bg-[var(--surface-muted)]">
-                    <input type="checkbox" checked={checked} disabled={!checked && selectedChapterIds.length >= 12} onChange={() => setSelectedChapterIds((ids) => checked ? ids.filter((id) => id !== chapter.id) : [...ids, chapter.id])} />
-                    <span className="min-w-0 truncate">第 {chapter.orderIndex} 章 · {chapter.title}</span>
-                  </label>
-                })}
-              </div>
-            </section>
-            <section className="md:border-l md:border-[var(--border-subtle)] md:pl-5">
-              <h3 className="text-xs font-medium text-[var(--text-primary)]">上传自有样章</h3>
-              <p className="mt-1 text-[10px] leading-5 text-[var(--text-tertiary)]">TXT、MD、Markdown；单文件最大 512 KB，最多读取 12 万字符。</p>
-              <input ref={inputRef} type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" className="hidden" onChange={(event) => void chooseFile(event.target.files?.[0])} />
-              {uploadedFile ? <div className="mt-3 flex items-center gap-2 border-y border-[var(--border-subtle)] py-3 text-xs"><FileText className="h-4 w-4 text-[var(--text-tertiary)]" /><span className="min-w-0 flex-1 truncate">{uploadedFile.name}</span><span className="text-[10px] text-[var(--text-tertiary)]">{Math.ceil(uploadedFile.size / 1024)} KB</span><button type="button" onClick={() => setUploadedFile(undefined)} aria-label="移除文件"><X className="h-3.5 w-3.5" /></button></div> : <button type="button" onClick={() => inputRef.current?.click()} className="mt-3 inline-flex h-9 items-center gap-2 border border-[var(--border-strong)] px-3 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"><Upload className="h-3.5 w-3.5" />选择文件</button>}
-              {fileError ? <p className="mt-2 text-[10px] text-[var(--color-error)]">{fileError}</p> : null}
-            </section>
-          </div>
-          <label className="mt-5 flex items-start gap-2 border-t border-[var(--border-subtle)] pt-4 text-[10px] leading-5 text-[var(--text-secondary)]"><input className="mt-1" type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span>我确认所选章节和上传文件由我拥有，并同意仅在当前作品内生成 Style DNA；不会进入公共文笔库或跨作者召回。</span></label>
+  const changed = file || ids.length || (sample && keep.length !== sample.files.length)
+  const valid = title.trim() && (merging ? sources.length>=2 && merge.model && !merge.workspace.jobs.some(j=>['queued','processing','analyzing'].includes(j.status)) : (file || ids.length || keep.length) && changed)
+  const selectSource = (value: typeof source) => {
+    if (value === source) return
+    setSource(value)
+    setConsent('')
+    setError('')
+  }
+  const choose = async (source: File) => {
+    setError('')
+    setConsent('')
+    setUpload(undefined)
+    setReading(true)
+    try {
+      if (!/\.(txt|markdown|md)$/i.test(source.name)) throw new Error('请选择 TXT 或 Markdown 文章。')
+      if (source.size > STYLE_SAMPLE_UPLOAD_MAX_BYTES) throw new Error('请选择 512 KB 以内的文章。')
+      const content = (await source.text()).trim()
+      if (content.length > STYLE_SAMPLE_UPLOAD_MAX_CHARS) throw new Error('请选择 12 万字以内的文章。')
+      if (content.normalize('NFKC').replace(/\s+/g,'').length < (keep.length ? 200 : AUTHOR_SAMPLE_MIN_CHARS)) {
+        throw new Error(keep.length ? '添加的文章至少需要 200 字。' : '学习文笔至少需要 '+AUTHOR_SAMPLE_MIN_CHARS+' 字，请换一篇更长的文章。')
+      }
+      if (content.includes('\uFFFD')) throw new Error('请将文章另存为 UTF-8 文本。')
+      setUpload({ name: source.name, size: source.size, content })
+    } catch (cause) { setError(cause instanceof Error ? cause.message : '文件读取失败') }
+    finally { setReading(false) }
+  }
+  const locked = busy || reading
+  return <div className="space-y-4">
+    {!!sample && !!keep.length && <div className="scrollbar-none max-h-32 overflow-auto overscroll-contain">
+      {keep.map(index => {
+        const item = sample.files[index]
+        return <div key={index} className="flex min-h-11 items-center gap-3 border-b border-[var(--border-subtle)]">
+          <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
+          <span className="text-xs text-[var(--text-secondary)]">{item.chars.toLocaleString()} 字</span>
+          <button type="button" disabled={busy} title="移出文笔库" aria-label={'移除原文 ' + item.name} className="studio-library-icon" onClick={() => {
+            setKeep(current => current.filter(i => i !== index)); setConsent('')
+          }}><X size={16}/></button>
         </div>
-        <footer className="flex shrink-0 justify-end gap-3 border-t border-[var(--border-subtle)] px-4 py-3 md:px-5">
-          <button type="button" onClick={onClose} className="h-9 px-3 text-xs text-[var(--text-secondary)]">取消</button>
-          <button type="button" disabled={!valid || busy} onClick={() => onSubmit({ title: title.trim(), chapterIds: selectedChapterIds, uploadedFile, consent: true })} className="inline-flex h-9 items-center bg-[var(--surface-contrast)] px-4 text-xs text-[var(--text-contrast)] disabled:opacity-40">{busy ? <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}保存样章</button>
-        </footer>
-      </section>
-    </dialog>,
-    document.body,
-  )
+      })}
+    </div>}
+    <div className="studio-style-nav studio-source-choice" role="group" aria-label="原文来源">
+      <button type="button" disabled={locked} aria-pressed={source === 'upload'} onClick={() => selectSource('upload')}>上传文章或书籍</button>
+      <button type="button" disabled={locked} aria-pressed={source === 'work'} onClick={() => selectSource('work')}>从当前作品选章</button>
+      {!sample && merge && <button type="button" disabled={locked} aria-pressed={source==='merge'} onClick={()=>selectSource('merge')}>整合文笔</button>}
+    </div>
+    {merging ? <StyleMergePicker novelId={merge.novelId} workspace={merge.workspace}
+      selected={sources} disabled={locked} choose={value=>{ setConsent(''); setSources(value) }}/> : source === 'upload' ? <div>
+      <div className="flex items-center gap-1">
+        <LibraryFile label="选择文件或拖到这里" filename={file?.name} disabled={locked} onSelect={choose}/>
+        {file && <button disabled={locked} type="button" className="studio-library-icon" aria-label="移除新文章"
+          onClick={() => { setUpload(undefined); setConsent(''); setError('') }}><X size={16}/></button>}
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm">{error}</p>}
+    </div> : !available.length ? <p className="py-10 text-center text-sm text-[var(--text-secondary)]">
+      {chapters.length ? '当前作品的章节已全部添加' : '当前作品还没有章节'}
+    </p> : <div>
+      <div className="flex items-center justify-between pb-1 text-[13px] text-[var(--text-secondary)]">
+        <span>已选 {ids.length} / {available.length} 章</span>
+        <button type="button" disabled={busy} className="min-h-8 px-1 hover:text-[var(--text-primary)]" onClick={() => {
+          setConsent('')
+          setSelection(ids.length === available.length ? [] : undefined)
+        }}>{ids.length === available.length ? '取消全选' : '全选'}</button>
+      </div>
+      <div className="scrollbar-none max-h-[min(30dvh,15rem)] overflow-auto overscroll-contain">
+        {available.map(chapter => <label key={chapter.id} className="flex min-h-10 items-center gap-3">
+          <input type="checkbox" checked={ids.includes(chapter.id)} disabled={busy} onChange={event => {
+            setConsent('')
+            setSelection(event.target.checked ? [...ids, chapter.id] : ids.filter(id => id !== chapter.id))
+          }}/><span className="truncate">第 {chapter.orderIndex} 章 · {chapter.title}</span>
+        </label>)}
+      </div>
+    </div>}
+    {!sample && <label className="block space-y-2"><span className="text-sm">文笔名称</span>
+      <input placeholder="文笔名称" aria-invalid={duplicate} value={title} maxLength={160} disabled={locked}
+        onChange={event => setName(event.target.value)}/>
+      {duplicate && <span role="alert" className="block text-xs">已有同名文笔，请换个名称</span>}
+    </label>}
+    {merging && (!merge.model || merge.workspace.jobs.some(j=>['queued','processing','analyzing'].includes(j.status))) &&
+      <p className="text-[13px]" role="status">{merge.model?'请等待当前学习或整合完成':'请先在输入框选择模型'}</p>}
+    {originalJobs.length > 0 && <p className="text-xs text-[var(--text-secondary)]">
+      修改后需重新学习{shared && '，并会撤回公开版本'}
+    </p>}
+    <div className="studio-library-footer studio-study-footer">
+      {merging ? <div className="studio-study-consent">
+        <label><input type="checkbox" disabled={locked} checked={consent} onChange={e=>setConsent(e.target.checked?scope:'')}/>
+          <span>同意使用当前模型整合文笔</span></label>
+        <LibraryTip label="文笔整合与计费说明" maxHeight={300}>
+          <div className="space-y-2">
+            <p>只把所选写作规则发给输入框里选中的模型，原文和引文不会随之发送。</p>
+            <p>遇到冲突，由你选择保留哪种写法。新文笔仅自己可见，原有文笔不变。公开来源被撤回后，整合文笔将停用。</p>
+            <p>内置模型按用量消耗创作额度。自定义模型由你配置的服务商计费，不扣平台额度。</p>
+          </div>
+        </LibraryTip>
+      </div> : <div className="studio-study-consent">
+        <label>
+          <input type="checkbox" checked={consent} disabled={locked} onChange={event => setConsent(event.target.checked ? scope : '')}/>
+          <span>同意用我创作的原文学习文笔</span>
+        </label>
+        <LibraryTip label="原文使用说明" maxHeight={300}>
+          <div className="space-y-2">
+            <p><strong>保存原文</strong><br/>请选择自己创作的文章或章节。保存时，原文只存入当前作品的文笔库，不会发送给模型，也不消耗创作额度。</p>
+            <p><strong>开始学习</strong><br/>点击「开始学习」后，输入框里选中的模型才会阅读原文，提炼对白、叙事节奏等写作规则。</p>
+            <p>在其他作品中使用文笔或公开文笔时，只分享写作规则，不会分享原文。</p>
+          </div>
+        </LibraryTip>
+      </div>}
+      <button className="studio-library-plain" disabled={busy} onClick={onCancel}>取消</button>
+      <button className="studio-library-primary" disabled={!valid || duplicate || !consent || locked || !!error} onClick={submit}>
+        {merging ? busy?'正在开始…':'开始整合' : busy ? '保存中…' : sample ? '保存修改' : '保存'}
+      </button>
+    </div>
+  </div>
 }

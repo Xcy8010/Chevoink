@@ -34,6 +34,20 @@ function stream(text: string) {
 }
 const invoke = () => chatWithTools({ messages: [], tools: [], providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
 
+it.each(['stop','length'] as const)('keeps local dialogue arguments out of chat and requires complete output (%s)', async reason=>{
+  const content = JSON.stringify({title:'归途',turns:[{lines:['走吗？','等一下。'],beat:'风停了。'}]})
+  stream('data: '+JSON.stringify({choices:[{delta:{content},finish_reason:reason}]})+'\n\ndata: [DONE]\n\n')
+  const onChunk = vi.fn()
+  const result = await chatWithTools({messages:[{role:'user',content:'写下一章'}],tools:[{type:'function',function:{
+    name:'chapter_create',description:'写章节',parameters:{type:'object',properties:{turns:{type:'array'}}}
+  }}],providerBaseUrl:'http://127.0.0.1:18161/v1',providerApiKey:'test',model:'qwen',toolChoice:'required',localDialogueDraft:true,
+  usageLog:{userId:'test',action:'test'},onChunk})
+  expect(onChunk).not.toHaveBeenCalledWith(expect.objectContaining({type:'text-delta'}))
+  expect(result.toolCalls).toHaveLength(reason==='stop'?1:0)
+  expect(result.content).toBe('')
+  if (reason==='stop') expect(result.toolCalls[0]).toMatchObject({name:'chapter_create',arguments:content})
+})
+
 it('reports a real HTTP 503 distinctly for a legacy main model turn', async () => {
   const fetcher = vi.fn(async () => Response.json({ error: { message: 'synthetic provider rejection' } }, { status: 503 }))
   vi.stubGlobal('fetch', fetcher)

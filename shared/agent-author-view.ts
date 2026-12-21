@@ -145,7 +145,13 @@ function authorQuoteRanges(text: string): Array<{ start: number; end: number }> 
 
 const defaultStudio = typeof window !== 'undefined' || typeof process === 'undefined'
   || process.env.APP_ENV !== 'production' && process.env.NODE_ENV !== 'production'
+/** Only a server-formatted prefix on assistant prose. Never apply to user input or tool arguments. */
+export function stripAssistantHistoryTime(text: string): string {
+  return text.replace(/^(?:\s*\[服务端历史发言时间[：:]\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z(?:\s*[（(]UTC[）)])?| GMT(?:[+-]\d{2}:\d{2})?)\s*\]\s*)+/u, '')
+}
+
 export function projectAgentAuthorText(text: string, studio = defaultStudio): string {
+  text = stripAssistantHistoryTime(text)
   if (/^[\s。]+$/u.test(text)) return ''
   if (studio && isToolTemplateDraft(text)) return ''
   if (studio) text = stripLeakedToolNarration(text)
@@ -198,6 +204,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
     const introductions = ['现在', '接下来', '正在', '已经', '然后', '我', '我们', '调用', '工具参数', '调用参数', '参数', '编译', '校验', '重新发起', '落库', '协议', '执行', '提交', '读取', '写入', '进入', '拿到', '正文完成', '正文已完成']
     const remainder = start.replace(/^(?:(?:现在|接下来|正在|已经|然后|我(?:将|会|先|需要|已)?|我们(?:将|会|先|需要|已)?)\s*)+/, '')
     const lower = start.toLowerCase()
+    if ('[服务端历史发言时间'.startsWith(start) || start.startsWith('[服务端历史发言时间')) return ''
     if (studio && toolTemplateOpening.startsWith(lower) || studio && lower.startsWith(toolTemplateOpening) && !pending.includes('\n')) return ''
     if (!remainder || introductions.some(prefix => prefix.startsWith(remainder)) || isOperational(pending)
       || studio && (toolNarrationStarts.some(prefix => prefix.startsWith(lower)) || isToolNarrationLine(start))
@@ -218,6 +225,13 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
   return {
     push(delta: string): string {
       pending += activityText ? activityText.push(delta) : delta
+      if (!published && pending.trimStart().startsWith('[服务端历史发言时间')) {
+        const prose = stripAssistantHistoryTime(pending)
+        // Keep the full prefix until the first non-space token so that a line
+        // break delivered in the next chunk cannot block normal streaming.
+        if (!prose) return ''
+        pending = prose
+      }
       if (studio && isToolTemplateDraft(pending)) return ''
       const boundary = [...pending.matchAll(/\n[\t ]*\n/g)].at(-1)
       if (!boundary) return ordinaryIncrement()

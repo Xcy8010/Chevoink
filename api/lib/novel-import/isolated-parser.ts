@@ -118,7 +118,7 @@ export function createIsolatedNovelImportParser(config: IsolatedNovelImportParse
             if (!settled) worker.postMessage({ type: 'native-result', id: message.id, value })
           }, error => {
             if (!settled) worker.postMessage({ type: 'native-result', id: message.id, error: {
-              code: error instanceof DocumentWorkerError ? error.code : 'IMPORT_PARSE_FAILED', message: '原生文档解析失败，请查看来源或重试。',
+              code: error instanceof DocumentWorkerError || error instanceof NovelImportParseError ? error.code : 'IMPORT_PARSE_FAILED', message: '原生文档解析失败，请查看来源或重试。',
             } })
           }).catch(() => finish(new NovelImportParseError('IMPORT_PARSE_FAILED', '原生解析进程通信失败。')))
             .finally(() => { converters.delete(task) })

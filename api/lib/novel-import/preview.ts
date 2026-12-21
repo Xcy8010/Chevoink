@@ -21,7 +21,7 @@ export const previewContentHash = (preview: NovelImportPreview) => canonicalPrev
     : preview.volumes)
 export const chapterSource = (source: NovelImportPreview['volumes'][number]['chapters'][number]['source']) => (source.memberPath ?? source.filename ?? '').replace(/#char=\d+-\d+$/, '')
 const withinSource = (child: string, parent: string) => child === parent || child.startsWith(`${parent}#`) || child.startsWith(`${parent}&`) || child.startsWith(`${parent}!/`)
-const COVERAGE_SUMMARIES = new Set(['IMPORT_NATIVE_COVERAGE', 'IMPORT_NATIVE_INCOMPLETE_CONTENT'])
+const COVERAGE_SUMMARIES = new Set(['IMPORT_PDF_COVERAGE', 'IMPORT_NATIVE_COVERAGE', 'IMPORT_NATIVE_INCOMPLETE_CONTENT'])
 
 function evidence(preview: NovelImportEvidencePreview) {
   if (!preview.report || !preview.reportHash || preview.reportHash !== reportHash(preview.report) || preview.report.sourceHash !== preview.sourceHash || preview.report.parserVersion !== preview.parserVersion) reject('IMPORT_REPORT_UNAVAILABLE', '来源报告缺失或校验失败，请重新解析。')

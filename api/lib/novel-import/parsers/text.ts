@@ -10,7 +10,7 @@ const SPECIAL = /^(?:序章|序言|前言|楔子|引子|尾声|终章|后记|番
 
 export function headingKind(title: string): 'volume' | 'chapter' | undefined {
   if (title.length > 120) return undefined
-  if (VOLUME.test(title)) return 'volume'
+  if (VOLUME.test(title) || /^卷[零〇一二两三四五六七八九十百千０-９\d]+(?:[ ·：:、—-]+[^。！？!?；;]+)?$/u.test(title)) return 'volume'
   if (CHAPTER.test(title) || SPECIAL.test(title) || /^(?:chapter|prologue|epilogue)(?:\s+[\divxlcdm]+)?(?:\s*[:.—-]\s*[^.!?]+)?$/i.test(title)) return 'chapter'
   return undefined
 }
@@ -62,7 +62,7 @@ export function decodeText(buffer: Buffer, source: string, encoding?: string): {
 
 export type Heading = { start: number; end: number; title: string; kind: 'volume' | 'chapter' | 'book' }
 
-function textHeadings(text: string): Heading[] {
+export function textHeadings(text: string): Heading[] {
   const headings: Heading[] = []
   for (const match of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     const title = match[0].trim()
@@ -75,30 +75,62 @@ function textHeadings(text: string): Heading[] {
   return headings
 }
 
-function markdownHeadings(text: string): Heading[] {
-  // Root children only: nested quotes/lists, HTML, fenced/indented code and TOCs stay literal.
-  const root = fromMarkdown(text)
-  const nodes = root.children.filter((node) => node.type === 'heading')
-  const book = nodes[0]?.depth === 1 && nodes.some((node) => node.depth === 2) && !headingKind(nodes[0].children.map((child) => 'value' in child ? child.value : '').join('')) ? nodes[0] : undefined
-  const chapterDepth = Math.min(...nodes.filter((node) => node !== book).map((node) => node.depth))
-  const headings: Heading[] = []
-  for (const node of root.children) {
-    const start = node.position?.start.offset
-    let end = node.position?.end.offset
-    if (start === undefined || end === undefined) continue
-    if (text[end] === '\n') end++
-    if (node.type === 'heading') {
-      // Keep inline Markdown as title rather than dropping link/image/emphasis text.
-      const raw = text.slice(start, node.position!.end.offset).replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(/[ \t]+#+[ \t]*$/, '').replace(/\n[ \t]*[=-]+[ \t]*$/, '').trim()
-      const kind = node === book ? 'book' : headingKind(raw) ?? (node.depth === chapterDepth ? 'chapter' : undefined)
-      if (kind) headings.push({ start, end, title: raw, kind })
-    } else if (node.type === 'paragraph') {
-      const raw = text.slice(start, node.position!.end.offset)
-      const kind = !raw.includes('\n') ? headingKind(raw.trim()) : undefined
-      if (kind) headings.push({ start, end, title: raw.trim(), kind })
-    }
+type OutlineLine = Omit<Heading, 'kind'> & { depth?: number }
+
+// Use the same hierarchy for Markdown and Word. Lower headings within a
+// chapter are part of the prose, even when the chapter has no number.
+export function outlineHeadings(lines: OutlineLine[]): Heading[] {
+  const entries = lines.map(line => ({ ...line, kind: headingKind(line.title) }))
+  const first = entries[0]
+  // A card's nested headings describe its fields, not chapters of a book.
+  const standalone = first?.depth === 1 && /^(?:(?:作品|小说|内容)?简介$|(?:人物卡|角色卡|创作记忆(?:卡)?|记忆卡|世界观设定|人物设定)(?:片)?(?:[：: ·—-]|$))/.test(first.title)
+    && !entries.slice(1).some(e => e.depth === 1 || e.kind)
+  if (standalone) return [{ start: first.start, end: first.end, title: first.title, kind: 'chapter' }]
+  const book = first?.depth === 1 && !first.kind && entries.some(e => e.depth && e.depth > 1)
+    && !entries.slice(1).some(e => e.depth === 1) ? first : undefined
+  const volumes = entries.filter(e => e.kind === 'volume' && e.depth)
+  const level = volumes.length ? volumes.reduce((max, e) => Math.max(max, e.depth!), 0) : book ? 1 : 0
+  const candidates = entries.filter(e => e.depth && e.depth > level && e !== book && e.kind !== 'volume')
+  const chapterDepth = candidates.reduce((min, e) => Math.min(min, e.depth!), Infinity)
+  const result: Heading[] = []
+  for (const entry of entries) {
+    const { title, start, end } = entry
+    if (entry.depth && entry.depth > chapterDepth && entry.kind !== 'volume') continue
+    const kind = entry === book ? 'book' : entry.kind ?? (entry.depth === chapterDepth ? 'chapter' : undefined)
+    if (kind) result.push({ title, start, end, kind })
   }
-  return headings
+  return result
+}
+
+export function markdownHeadings(text: string): Heading[] {
+  const lines: OutlineLine[] = []
+  for (const node of fromMarkdown(text).children) {
+    // Never scan examples, blockquotes, lists, HTML or linked tables of contents.
+    if (node.type !== 'heading' && node.type !== 'paragraph') continue
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start === undefined || end === undefined) continue
+    const raw = text.slice(start, end)
+    const heading = node.type === 'heading'
+    if (!heading) {
+      // A soft break inside one Markdown paragraph is common in pasted manuscripts.
+      // Only direct text children can contribute these extra source lines.
+      if (!node.children.every(child => child.type === 'text' || child.type === 'strong' || child.type === 'break')) continue
+      let position = start
+      for (const line of raw.split('\n')) {
+        const title = line.trim().replace(/^(\*\*|__)(.+)\1$/, '$2').trim()
+        const next = position + line.length
+        if (headingKind(title)) lines.push({ start: position, end: text[next] === '\n' ? next + 1 : next, title })
+        position = next + 1
+      }
+      continue
+    }
+    const label = raw.replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(/[ \t]+#+[ \t]*$/, '').replace(/\n[ \t]*[=-]+[ \t]*$/, '')
+    const title = label.trim().replace(/^(\*\*|__)(.+)\1$/, '$2').trim()
+    if (!title || title.length > 128 || title.includes('\n')) continue
+    lines.push({ start, end: text[end] === '\n' ? end + 1 : end, title, depth: node.depth })
+  }
+  return outlineHeadings(lines)
 }
 
 export function splitText(text: string, source: string, markdown = false, explicitHeadings?: Heading[]): ParsedNovelImport {
@@ -117,7 +149,7 @@ export function splitText(text: string, source: string, markdown = false, explic
   let hasChapter = false
   const flush = (end: number) => {
     const content = text.slice(bodyStart, end)
-    if (content.length || hasChapter) {
+    if (hasChapter || content.trim().length) {
       if (!result.volumes.includes(volume)) result.volumes.push(volume)
       volume.chapters.push({ title, content, source: `${source}#char=${offset}-${end}` })
       checkStructure(result)

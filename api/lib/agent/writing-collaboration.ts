@@ -15,7 +15,7 @@ const forwardWriting = '多章续写以推进到作者指定的最后一章为�
 export const WRITING_COLLABORATION_GUIDANCE = `${SEQUENTIAL_WRITING_GUIDANCE}
 ${forwardWriting}
 按实际子任务发现并加载 Skill：目录元数据不等于已使用，写作、连续性审阅和表达质量各有职责；进入新子任务时读取相应 phase 的说明，并用于当前产出，不机械加载全部技能。按原请求与具体风险决定检查；作者明确要求的检查按要求完成，局部修改只核对实际受影响的要求。
-完整新章或大幅修订保存后，在交付前分别判断两类复查是否有价值。衔接复查用 continuity_validate 核对前文事实、因果、时间线和人物知道什么；人类感复查用 quality_analyze 核对人物声口、情绪铺垫、叙述节奏和表达的自然度。两项都需要时先对同一版已保存正文取得只读报告（readOnly=true），集中判断后再统一局部修改。本次连写两章及以上时，优先用已获准的 chapter_review_batch 检查成组的已保存章节。不同检查各自给结论，每章的已有有效结果直接复用。作者指定的审阅 Skill 随批次提交；作者指定审阅子 Agent 时，按批次给同一个子 Agent 准确的章节 ID、顺序和审阅范围，请逐章给出证据。
+完整新章或大幅修订保存后，在交付前分别判断两类复查是否有价值。衔接复查用 continuity_validate 核对前文事实、因果、时间线和人物知道什么；人类感复查用 quality_analyze 核对人物声口、情绪铺垫、叙述节奏和表达的自然度。两项都需要时先对同一版已保存正文取得只读报告（readOnly=true），集中判断后再统一局部修改。本次连写两章及以上时，优先用已获准的 chapter_review_batch 检查成组的已保存章节。不同检查各自给结论，每章的已有有效结果直接复用。作者指定或命中自检场景的审阅 Skill 用 creative_critique 单独检查，多章按 custom 随批次提交；加载技能不等于完成审查，技能报告不能替代衔接和人类感报告；作者指定审阅子 Agent 时，按批次给同一个子 Agent 准确的章节 ID、顺序和审阅范围，请逐章给出证据。
 首轮复查后已修改并保存的章节，下一步用 chapter_read 查看改动处和受影响的前文，不再调批量或单章复查。具体问题仍存在或修改引入了矛盾时，定位、修正并回读相关位置。核对完成就继续下一章或交付。作者要求独立终检或正式提交需要的检查仍按要求执行。首轮报告记录所检正文；局部回读只能说明实际核对的位置。可选的风格意见留在报告里。部分检查失败时保留可用结果，其他正文与章节继续，未知请求先核对原回执。`
 
 const LEGACY_WRITING_COLLABORATION_GUIDANCE = `创作协作：完整理解原作者目标；多章用原待办逐章保留正文、连续性、人类感和意见处置的完成状态，不把保存或一种检查当作全部完成。需要新章时先用 chapter_create 建立仅标题的空章，再把真实 chapterId 交给 chapter_write；已有章节、准备和正文复用，不重复创建或覆盖已完成稿。
@@ -62,7 +62,7 @@ export function projectModelCollaborationFacts(messages: ChatMessage[]): ChatMes
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const hash = (content: string) => createHash('sha256').update(content).digest('hex')
 const chapterEvidence = new Set(['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_read',
-  'continuity_validate', 'quality_analyze', 'chapter_review_batch'])
+  'continuity_validate', 'quality_analyze', 'chapter_review_batch', 'creative_critique'])
 
 /** Task-owned observations only. This does not schedule checks, certify goals,
  * create semantic progress, or decide whether any tool is permitted. */
@@ -81,13 +81,40 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
   const chapterReads = new Map<string, { revision: number; range?: { start: number; end: number } }>()
   const revised = new Map<string, number>()
   const batchReviews = new Map<string, Map<string, { version: number; status: string }>>()
-  const observe = (name: unknown, result: unknown, args: unknown) => {
+  // Retain the frozen skill identity and reviewed range across context compaction.
+  // A skill report never certifies a continuity or quality requirement.
+  const skillReviews = new Map<string, Map<string, { revision: number; status: string; skillIds: string[]; skillVersions: unknown[]; range?: number[] }>>()
+  const pinned = new Map<string, string>()
+  function noteSkills(id: string, revision: number, status: string, source: Record<string, unknown>, range?: number[]) {
+    if (!Array.isArray(source.skillIds) || !source.skillIds.length || !source.skillIds.every(v => typeof v === 'string')) return
+    const skillIds = source.skillIds
+    const skillVersions = Array.isArray(source.skillVersions) ? source.skillVersions : skillIds.map(key => pinned.get(key) ?? null)
+    const records = skillReviews.get(id) ?? new Map()
+    records.set(JSON.stringify([skillIds, skillVersions, range]), { revision, status, skillIds, skillVersions, range })
+    skillReviews.set(id, records)
+    touched.add(id)
+    acted.add(id)
+  }
+  const observe = (name: unknown, result: unknown, args: unknown, frozenReview?: unknown) => {
     const display = object(object(result).display), input = object(args)
+    if (name === 'creative_critique') {
+      const meta = object(object(frozenReview).metadata)
+      if (meta.phase === 'critique' && meta.chapterId === input.chapterId && typeof meta.chapterId === 'string'
+        && typeof meta.revision === 'number' && typeof meta.start === 'number' && typeof meta.end === 'number') {
+        noteSkills(meta.chapterId, meta.revision, 'complete', meta, [meta.start, meta.end])
+      }
+      return
+    }
     if (name === 'chapter_review_batch' && display.kind === 'reviewBatch'
       && typeof display.reviewType === 'string' && Array.isArray(display.chapters)) {
       for (const value of display.chapters) {
         const row = object(value)
         if (typeof row.chapterId !== 'string' || typeof row.revision !== 'number' || typeof row.status !== 'string') continue
+        if (display.reviewType === 'custom' && Array.isArray(input.skillIds) && input.skillIds.length) {
+          noteSkills(row.chapterId, row.revision, row.status, input)
+          if (row.status === 'complete') reviewed.add(row.chapterId)
+          continue
+        }
         const reviews = batchReviews.get(row.chapterId) ?? new Map()
         reviews.set(display.reviewType, { version: row.revision, status: row.status })
         batchReviews.set(row.chapterId, reviews)
@@ -130,6 +157,7 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
   if (run?.taskRootId) {
     if (!await db.agentExecutionState.findUnique({ where: { taskRootId: run.taskRootId }, select: { taskRootId: true } })) return ''
     const state = await (await import('./runtime-state.js')).readExecutionStateInTransaction(db, run.taskRootId)
+    for (const skill of state.configuration?.pinnedSkillVersions ?? []) pinned.set(skill.id, skill.version)
     const evidence = await (await import('./runtime-evidence.js')).collectDurableToolEvidence(db, run.taskRootId, state.frame.revision)
     // The evidence list was verified in this transaction. Read its details by
     // page in the same snapshot, retaining original effect order for "last read".
@@ -145,7 +173,8 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
         const operation = byId.get(effect.operationId)
         if (!operation?.effectReceipt || operation.effectReceipt.resultHash !== effect.resultHash)
           throw new DataAccessError(409, 'RUNTIME_RECEIPT_INVALID', '章节操作与执行记录不一致。')
-        observe(effect.action, object(operation.effectReceipt.result).toolResult, object(object(operation.inputSnapshot).input).args)
+        const input = object(object(operation.inputSnapshot).input)
+        observe(effect.action, object(operation.effectReceipt.result).toolResult, input.args, object(input.work).review)
       }
     }
   } else {
@@ -193,6 +222,7 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
     const qualityState = !quality ? '未调用' : quality.chapterRevision !== chapter.revision ? '已过期'
       : !qualityReportCheckedCurrentContent(quality, chapter.revision, chapter.content) ? '当前正文尚无完整独立报告' : '正文版本报告已取得，仍需核对上下文与意见'
     const batch = batchReviews.get(chapter.id)
+    const skillChecks = skillReviews.get(chapter.id)
     const read = chapterReads.get(chapter.id)
     const referenceOnly = !acted.has(chapter.id) && !batch && !artifact && !quality
     const revisedAfterCheck = changedAfterReview.get(chapter.id) === chapter.revision
@@ -212,6 +242,8 @@ export async function readWritingCollaborationDigest(db: Prisma.TransactionClien
       ...(revisedAfterCheck ? { afterReview: read?.revision === chapter.revision
         ? '改后已有回读，按已读范围判断，能推进就续写' : '改后用 chapter_read 查看改动处，勿例行再调复查' } : {}),
       ...(batch ? { batchReviewReceipts: Object.fromEntries(batch) } : {}),
+      ...(skillChecks ? { skillReviewReceipts: [...skillChecks.values()].map(check =>
+        check.revision === chapter.revision ? check : { ...check, status: 'stale' }) } : {}),
       ...(reviewWorkflow && read ? { lastRead: read } : {}),
       ...(reviewWorkflow && revised.get(chapter.id) === chapter.revision && read?.revision !== chapter.revision
         ? { readback: '本次修改已保存，尚未回读这个版本的改动处' } : {}) })

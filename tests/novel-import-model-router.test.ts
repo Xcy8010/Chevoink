@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { resolve } = vi.hoisted(() => ({ resolve: vi.fn() }))
+const { resolve, findConfig } = vi.hoisted(() => ({ resolve: vi.fn(), findConfig: vi.fn() }))
+vi.mock('../api/lib/prisma.js', async original => ({
+  ...await original<typeof import('../api/lib/prisma.js')>(),
+  prisma: { aiModelConfig: { findFirst: findConfig } },
+}))
 vi.mock('../api/lib/credits.js', () => ({ getModelTierRuntime: resolve }))
 import { assertImportStructureBudget, resolveImportModelRoute } from '../api/lib/novel-import/model-router.js'
 
@@ -8,25 +12,40 @@ const runtime = { tier: 'custom', provider: 'compatible', modelName: 'author-sel
   baseUrl: 'https://example.com/v1', apiKey: 'private-test-key', reasoningEffort: 'low',
   reasoningEfforts: ['low', 'high'], visionEnabled: false, contextWindowTokens: 128000, multiplierBps: 0 }
 
-beforeEach(() => { resolve.mockReset(); resolve.mockResolvedValue(runtime) })
+beforeEach(() => { resolve.mockReset().mockResolvedValue(runtime); findConfig.mockReset().mockResolvedValue(null) })
 
 describe('import model routing', () => {
-  it('uses a new assigned built-in tier and exact native effort without reverting to basic', async () => {
+  it('keeps the assigned built-in tier and uses low effort even if the composer uses high', async () => {
     resolve.mockResolvedValueOnce({ ...runtime, tier: 'ultimate', reasoningEffort: 'high', multiplierBps: 25000 })
     const result = await resolveImportModelRoute('owner', { kind: 'builtin', modelTier: 'ultimate', reasoningEffort: 'high' })
-    expect(resolve).toHaveBeenCalledExactlyOnceWith('ultimate', 'owner', undefined, 'high')
-    expect(result.route).toMatchObject({ kind: 'builtin', reasoningEffort: 'high', customModelId: null })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('ultimate', 'owner', undefined)
+    expect(result.runtime).toMatchObject({ tier: 'ultimate', reasoningEffort: 'low' })
+    expect(result.route).toMatchObject({ kind: 'builtin', reasoningEffort: 'low', customModelId: null })
   })
   it('uses the exact composer BYOK selection and returns no credentials in its display route', async () => {
     const result = await resolveImportModelRoute('owner', { kind: 'custom', customModelId: 'selected-not-recent' })
-    expect(resolve).toHaveBeenCalledExactlyOnceWith('custom', 'owner', 'selected-not-recent', 'low')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('custom', 'owner', 'selected-not-recent')
+    expect(result.runtime.reasoningEffort).toBe('low')
     expect(result.route.customModelId).toBe('selected-not-recent')
     expect(JSON.stringify(result.route)).not.toContain('private-test-key')
     expect(JSON.stringify(result.route)).not.toContain('example.com')
   })
   it('uses basic low for a built-in selection', async () => {
-    await resolveImportModelRoute('owner', { kind: 'basic' })
-    expect(resolve).toHaveBeenCalledExactlyOnceWith('basic', 'owner', undefined, 'low')
+    const result = await resolveImportModelRoute('owner', { kind: 'basic' })
+    expect(findConfig).toHaveBeenCalledWith({ where: { ownerUserId: null, tier: 'basic' } })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('basic', 'owner', undefined)
+    expect(result.route.reasoningEffort).toBe('low')
+  })
+  it('disables reasoning on a model that offers none instead of low', async () => {
+    resolve.mockResolvedValueOnce({ ...runtime, reasoningEffort: 'high', reasoningEfforts: ['high', 'none'], thinkingEnabled: true })
+    const result = await resolveImportModelRoute('owner', { kind: 'custom', customModelId: 'composer' })
+    expect(result.runtime).toMatchObject({ reasoningEffort: 'none', thinkingEnabled: false })
+    expect(result.route).toMatchObject({ customModelId: 'composer', reasoningEffort: 'none' })
+  })
+  it('does not contact a provider when a basic model has been archived', async () => {
+    findConfig.mockResolvedValueOnce({ archivedAt: new Date() })
+    await expect(resolveImportModelRoute('owner', { kind: 'basic' })).rejects.toMatchObject({ code: 'IMPORT_MODEL_CHANGED' })
+    expect(resolve).not.toHaveBeenCalled()
   })
   it('does not fall back from an unavailable custom model', async () => {
     resolve.mockRejectedValueOnce(new Error('disabled'))

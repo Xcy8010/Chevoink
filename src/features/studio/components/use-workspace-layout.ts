@@ -55,6 +55,7 @@ export function useWorkspaceLayout(activeNovelId: string) {
     return viewportWidth - centerReserve - inspectorWidth
   }, [ideAgentOpen, ideTreeOpen, workRightOpen, workViewer, workspacePerspective, workspaceSidebarOpen, workspaceSidebarWidth, conversationMinWidth])
   const { panelWidths, beginPanelResize } = useStudioPanelWidths({
+    onTreeOpenChange: setIdeTreeOpen,
     onCollapse: (panel) => {
       if (panel === 'tree') setIdeTreeOpen(false)
       if (panel === 'agent') setIdeAgentOpen(false)

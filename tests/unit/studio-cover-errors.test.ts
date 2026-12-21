@@ -5,6 +5,23 @@ import { requestData } from '../../src/features/studio/api'
 afterEach(() => vi.unstubAllGlobals())
 
 it.each([
+  ['/api/ai/cover-prompt', '生图模型供应商额度耗尽，请等待管理员恢复后重试'],
+  ['/api/ai/cover-image', '生图模型供应商额度耗尽，请等待管理员恢复后重试'],
+  ['/api/agent/tasks', '所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。'],
+])('shows the correct quota notice for %s without upstream details', async (path, message) => {
+  const code = 'AI_PROVIDER_QUOTA_EXCEEDED'
+  vi.stubGlobal('fetch', async () => Response.json({ success: false, error: { code, message: 'private upstream details' } }, { status: 502 }))
+  await expect(requestData(path)).rejects.toMatchObject({
+    status: 502, code, message,
+  })
+})
+
+it('keeps unrelated upstream errors private', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ success: false, error: { code: 'AI_PROVIDER_ERROR', message: 'secret' } }, { status: 502 }))
+  await expect(requestData('/api/ai/cover-image')).rejects.toMatchObject({ message: '服务暂时不可用，请稍后再试。' })
+})
+
+it.each([
   [401, 'AUTH_INVALID_SESSION', '登录状态已失效，请重新登录后再试。'],
   [403, 'MODEL_PLAN_REQUIRED', '当前套餐无法使用此模型。'],
   [403, 'AUTH_PHONE_VERIFICATION_REQUIRED', '验证手机号后即可使用小墨的创作功能。'],

@@ -1,3 +1,4 @@
+import ImportDestinationMenu, { type ImportDestination } from './ImportDestinationMenu'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderOpen, History, MessageSquareText, MoreHorizontal, Pin, Plus, type LucideIcon } from 'lucide-react'
@@ -21,7 +22,7 @@ type Props = {
   recentSessions: AgentSession[]
   onClose: () => void
   onSelectNovel: (id: string) => void
-  onSelectNovelAction: (id: string, action: string) => void
+  onSelectNovelAction: (id: string, action: string, destination?: ImportDestination) => void
   onSelectSession: (session: AgentSession) => void
   onSessionChange: (change: MobileConversationChange) => void
   onCreateNovel: () => void
@@ -251,7 +252,14 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
   const books = knownBooks.filter(novel => novel.status !== 'archived')
   const archivedNovelIds = new Set(knownBooks.filter(novel => novel.status === 'archived').map(novel => novel.id))
   const toggleBook = (id: string) => setExpandedBooks(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next })
-  const actionRow = ({ key, label, icon: Icon, action, danger, disabled }: Action, dismiss?: (afterClose: () => void) => void, active = view === key) => <button key={key} type="button" disabled={disabled} aria-current={active ? 'page' : undefined} onClick={() => { const run = () => { onClose(); action() }; if (dismiss) dismiss(run); else run() }} className={cn('flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none disabled:opacity-45', active && 'bg-[var(--surface-muted)] font-medium', danger ? 'text-[var(--color-error)]' : 'text-[var(--text-primary)]', 'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)]')}><Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /><span className="min-w-0 break-words">{label}</span></button>
+  const actionRow = ({ key, label, icon: Icon, action, danger, disabled }: Action, dismiss?: (afterClose: () => void) => void, active = view === key, novelId = currentNovel.id) =>
+    key === 'import' ? <ImportDestinationMenu key={key} disabled={disabled}
+      className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:opacity-45"
+      onChoose={destination => {
+        onSelectNovelAction(novelId, key, destination)
+        if (dismiss) dismiss(onClose)
+        else onClose()
+      }} /> : <button key={key} type="button" disabled={disabled} aria-current={active ? 'page' : undefined} onClick={() => { const run = () => { onClose(); action() }; if (dismiss) dismiss(run); else run() }} className={cn('flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none disabled:opacity-45', active && 'bg-[var(--surface-muted)] font-medium', danger ? 'text-[var(--color-error)]' : 'text-[var(--text-primary)]', 'hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)]')}><Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /><span className="min-w-0 break-words">{label}</span></button>
   const renderGroup = (group: typeof novelGroups[number] | typeof studioGroup, dismiss?: (afterClose: () => void) => void, novel?: Novel) => <Section key={group.title} title={group.title} initialOpen={'open' in group && group.open}>
     {actions.filter(action => (group.keys as readonly string[]).includes(action.key)).map(action => {
       if (!novel) return actionRow(action, dismiss)
@@ -261,7 +269,7 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
         label: current ? action.label : novelActionLabel(action, novel),
         disabled: current && action.disabled,
         action: () => onSelectNovelAction(novel.id, action.key),
-      }, dismiss, current && view === action.key)
+      }, dismiss, current && view === action.key, novel.id)
     })}
   </Section>
   const selectNovel = (id: string) => { onClose(); onSelectNovel(id) }

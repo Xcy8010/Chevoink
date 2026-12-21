@@ -1,3 +1,6 @@
+import { AUTHOR_SAMPLE_MIN_CHARS } from '../../../shared/contracts/craft-library-contracts.js'
+import { runtimeTransaction } from './runtime-common.js'
+import { lockNovel, styleTitle } from './style-access.js'
 import { createHash } from 'node:crypto'
 
 import type { Prisma } from '@prisma/client'
@@ -13,10 +16,11 @@ import type {
 } from '../../../shared/contracts/index.js'
 import { DataAccessError, prisma } from '../prisma.js'
 
+import { activeChapterScope } from '../data/internal.js'
+
 const HASH_VECTOR_SIZE = 128
 const MAX_SEARCH_CANDIDATES = 120
 const MAX_LEAKAGE_PASSAGES = 160
-const AUTHOR_SAMPLE_MIN_CHARS = 500
 const PASSAGE_MAX_CHARS = 1_600
 const PUBLIC_LICENSE_WHITELIST = {
   public_domain: new Set(['CC0-1.0', 'PDM-1.0', 'Public Domain', '公共领域']),
@@ -132,49 +136,62 @@ async function assertOwnedNovel(userId: string, novelId: string, db: Prisma.Tran
   if (!novel) throw new DataAccessError(404, 'NOVEL_NOT_FOUND', '作品不存在或无权访问。')
 }
 
-export async function extractAuthorStyleProfile(input: {
+type StyleSampleInput = {
+  profileId?: string
+  replacesId?: string
   userId: string
   novelId: string
   title: string
   chapterIds: string[]
   uploadedFile?: { name: string; size: number; content: string }
-}, transaction?: Prisma.TransactionClient): Promise<{ profileId: string; sourceId: string; documentId: string; stats: StyleStats }> {
-  const db = transaction ?? prisma
-  await assertOwnedNovel(input.userId, input.novelId, db)
-  const dataControl = await db.agentDataControl.findUnique({ where: { userId_novelId: { userId: input.userId, novelId: input.novelId } }, select: { privateStyleEnabled: true } })
-  if (dataControl?.privateStyleEnabled === false) throw new DataAccessError(409, 'PRIVATE_STYLE_DISABLED', '当前作品已关闭 Style DNA 使用，请先在技能区的数据设置中开启。')
+  uploadedParts?: import('./style-learning-analysis.js').StyleChunk[]
+}
+
+export async function prepareStyleSamples(input: StyleSampleInput, db: Prisma.TransactionClient = prisma) {
   const uniqueIds = [...new Set(input.chapterIds)]
   const chapters = await db.chapter.findMany({
-    where: { id: { in: uniqueIds }, novelId: input.novelId, authorId: input.userId },
+    where: { id: { in: uniqueIds }, ...activeChapterScope(input.novelId), authorId: input.userId },
     orderBy: { orderIndex: 'asc' },
     select: { id: true, title: true, content: true, revision: true },
   })
   if (chapters.length !== uniqueIds.length) throw new DataAccessError(404, 'STYLE_SAMPLE_CHAPTER_NOT_FOUND', '至少一个样章不存在或不属于当前作品。')
-  const uploadedSample = input.uploadedFile?.content.trim() ?? ''
+  const uploaded = input.uploadedParts ?? (input.uploadedFile ? [{name: input.uploadedFile.name, content: input.uploadedFile.content.trim()}] : [])
+  if (uploaded.length + chapters.length > 512) throw new DataAccessError(400, 'STYLE_SAMPLE_COUNT', '请分成多个文笔库保存。')
   const samples = [
     ...chapters.map((chapter) => chapter.content.trim()).filter(Boolean),
-    ...(uploadedSample ? [uploadedSample] : []),
+    ...uploaded.map(part => part.content),
   ]
   const totalChars = samples.reduce((sum, sample) => sum + normalizeText(sample).length, 0)
   if (totalChars < AUTHOR_SAMPLE_MIN_CHARS) {
     throw new DataAccessError(400, 'STYLE_SAMPLE_TOO_SHORT', `作者样章至少需要 ${AUTHOR_SAMPLE_MIN_CHARS} 个有效字符。`)
   }
-  const stats = extractStyleStats(samples)
   if (samples.reduce((sum, sample) => sum + sample.length, 0) > 120_000) {
     throw new DataAccessError(400, 'STYLE_SAMPLE_TOO_LARGE', '一次保存的样章合计不能超过 12 万字符。')
   }
+  return { chapters, uploaded, samples }
+}
+
+export async function extractAuthorStyleProfile(input: StyleSampleInput, transaction?: Prisma.TransactionClient): Promise<{ title:string; profileId: string; sourceId: string; documentId: string; stats: StyleStats }> {
+  const db = transaction ?? prisma
+  await assertOwnedNovel(input.userId, input.novelId, db)
+  const dataControl = await db.agentDataControl.findUnique({ where: { userId_novelId: { userId: input.userId, novelId: input.novelId } }, select: { privateStyleEnabled: true } })
+  if (dataControl?.privateStyleEnabled === false) throw new DataAccessError(409, 'PRIVATE_STYLE_DISABLED', '请先在技能的更多设置中开启文笔库。')
+  const { chapters, uploaded, samples } = await prepareStyleSamples(input, db)
+  const stats = extractStyleStats(samples)
   const contentHash = sha256([
     ...chapters.map((chapter) => `${chapter.id}:${chapter.revision}:${sha256(chapter.content)}`),
-    ...(input.uploadedFile ? [`upload:${input.uploadedFile.name}:${input.uploadedFile.size}:${sha256(uploadedSample)}`] : []),
+    ...uploaded.map(part => `upload:${part.name}:${'focus' in part && part.focus ? part.focus + ':' : ''}${sha256(part.content)}`),
   ].join('|'))
   const passages = splitPassages(samples)
   const save = async (tx: Prisma.TransactionClient) => {
+    await lockNovel(tx, input.userId, input.novelId)
+    const title = await styleTitle(tx, input.userId, input.novelId, input.title, input.replacesId)
     const source = await tx.corpusSource.create({
       data: {
         userId: input.userId,
         novelId: input.novelId,
         scope: 'novel',
-        name: input.title,
+        name: title,
         sourceClass: 'author_private',
         rightsHolder: input.userId,
         license: 'Author-Owned-Private',
@@ -194,7 +211,7 @@ export async function extractAuthorStyleProfile(input: {
         userId: input.userId,
         novelId: input.novelId,
         sourceId: source.id,
-        title: input.title,
+        title,
         authorName: input.userId,
         contentHash,
         rawStorageAllowed: true,
@@ -203,9 +220,9 @@ export async function extractAuthorStyleProfile(input: {
         metadata: {
           privateSamples: [
             ...chapters.filter(chapter => chapter.content.trim()).map(chapter => ({ name: chapter.title, content: chapter.content.trim() })),
-            ...(input.uploadedFile ? [{ name: input.uploadedFile.name, content: uploadedSample }] : []),
+            ...uploaded,
           ],
-          chapters: chapters.map((chapter) => ({ id: chapter.id, revision: chapter.revision, title: chapter.title })),
+          chapters: chapters.filter(chapter => chapter.content.trim()).map((chapter) => ({ id: chapter.id, revision: chapter.revision, title: chapter.title })),
           uploadedFile: input.uploadedFile ? { name: input.uploadedFile.name, size: input.uploadedFile.size } : null,
         },
         passages: {
@@ -226,12 +243,13 @@ export async function extractAuthorStyleProfile(input: {
     })
     const profile = await tx.styleProfile.create({
       data: {
+        id: input.profileId,
         userId: input.userId,
         novelId: input.novelId,
         sourceId: source.id,
         documentId: document.id,
         kind: 'author',
-        name: input.title,
+        name: title,
         stats: stats as unknown as Prisma.InputJsonObject,
         sampleCount: stats.sampleCount,
         sampleChars: stats.sampleChars,
@@ -241,8 +259,8 @@ export async function extractAuthorStyleProfile(input: {
     })
     return { source, document, profile }
   }
-  const result = transaction ? await save(transaction) : await prisma.$transaction(save)
-  return { profileId: result.profile.id, sourceId: result.source.id, documentId: result.document.id, stats }
+  const result = transaction ? await save(transaction) : await runtimeTransaction(save)
+  return { title: result.profile.name, profileId: result.profile.id, sourceId: result.source.id, documentId: result.document.id, stats }
 }
 
 export async function getAuthorStyleProfile(userId: string, novelId: string, respectDataControl = false, db: Prisma.TransactionClient = prisma) {
@@ -659,14 +677,14 @@ export async function listCorpusSources() {
   })
 }
 
-export async function revokeCorpusSource(input: { actorUserId: string; sourceId: string; novelId?: string; admin: boolean; reason: string }) {
-  const source = await prisma.corpusSource.findUnique({ where: { id: input.sourceId } })
+export async function revokeCorpusSource(input: { actorUserId: string; sourceId: string; novelId?: string; admin: boolean; reason: string }, transaction?: Prisma.TransactionClient) {
+  const source = await (transaction ?? prisma).corpusSource.findUnique({ where: { id: input.sourceId } })
   if (!source) throw new DataAccessError(404, 'CORPUS_SOURCE_NOT_FOUND', '语料来源不存在。')
   if (!input.admin && (source.userId !== input.actorUserId || source.sourceClass !== 'author_private' || source.novelId !== input.novelId)) {
     throw new DataAccessError(403, 'CORPUS_SOURCE_FORBIDDEN', '无权撤回该语料来源。')
   }
   if (source.id === 'builtin.agent3.craft.v1') throw new DataAccessError(409, 'BUILTIN_SOURCE_LOCKED', '内置技法卡不能通过撤回接口删除。')
-  return prisma.$transaction(async (tx) => {
+  const revoke = async (tx: Prisma.TransactionClient) => {
     const [documents, passages, cards, profiles] = await Promise.all([
       tx.corpusDocument.count({ where: { sourceId: source.id } }),
       tx.corpusPassage.count({ where: { document: { sourceId: source.id } } }),
@@ -691,5 +709,6 @@ export async function revokeCorpusSource(input: { actorUserId: string; sourceId:
         receiptHash,
       },
     })
-  })
+  }
+  return transaction ? revoke(transaction) : prisma.$transaction(revoke)
 }

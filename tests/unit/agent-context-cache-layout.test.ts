@@ -733,7 +733,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     input.taskSpec.scope.authorEffects = { version: 1, requestHash: 'a'.repeat(64), manuscript: false, structure: false }
     const { messages } = await assembleContext(input)
     expect(messages[1]).toEqual({ role: 'user', content: `[服务端历史发言时间：2026-11-01 10:00:00 GMT+08:00]\n${question}` })
-    expect(messages[2]).toEqual({ role: 'assistant', content: `[服务端历史发言时间：2026-11-01 10:01:00 GMT+08:00]\n${answer}` })
+    expect(messages[2]).toEqual({ role: 'assistant', content: answer })
     expect(String(messages[0].content)).toContain('指代先对应最近相关会话中的候选')
     expect(messages.at(-1)?.content).toBe(input.prompt)
     expect(readWritingContinuityReference).not.toHaveBeenCalled()

@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const m = vi.hoisted(() => ({ db: {
   $transaction: vi.fn(), $queryRaw: vi.fn(),
   novel: { findFirst: vi.fn() }, agentDataControl: { findUnique: vi.fn() },
-  chapter: { count: vi.fn() }, styleProfile: { findFirst: vi.fn() },
-  styleLearningJob: { findFirst: vi.fn(), findUnique: vi.fn(), count: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
+  chapter: { count: vi.fn() }, styleProfile: { findFirst: vi.fn(), findUnique: vi.fn() },
+  styleLearningJob: { findUniqueOrThrow:vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), count: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
 } }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: m.db, DataAccessError: class extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
@@ -13,7 +13,8 @@ vi.mock('../../api/lib/agent2-feature-flags.js', () => ({ requireAgent2Feature: 
 vi.mock('../../api/lib/ai-service.js', () => ({ generateTextCompletion: vi.fn() }))
 vi.mock('../../api/lib/credits.js', () => ({ getModelTierRuntime: vi.fn(async () => ({ apiKey: 'fixture', modelName: 'fixture', baseUrl: 'https://fixture.invalid',
   tier: 'standard', reasoningEffort: 'high', reasoningEfforts: ['high'], multiplierBps: 18000, visionEnabled: false, contextWindowTokens: 128000 })) }))
-import { changeStyleLearning, startStyleLearning } from '../../api/lib/agent/style-learning.js'
+import type { StyleLearningJob } from '@prisma/client'
+import { changeStyleLearning, startStyleLearning, processStyleChunk } from '../../api/lib/agent/style-learning.js'
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -46,4 +47,23 @@ describe('retained style-learning source cannot be reauthorized', () => {
     expect(m.db.chapter.count).toHaveBeenCalledWith({ where: expect.objectContaining({ novelId: 'n', authorId: 'u', archivedAt: null, volume: expect.objectContaining({ archivedAt: null }), OR: [{ id: 'c', revision: 3 }] }) })
     expect(m.db.styleLearningJob.create).not.toHaveBeenCalled()
   })
+})
+
+it('does not adopt a replacement claim after a stalled worker wakes up',async()=>{
+  const job={id:'stale',status:'queued',revision:1} as StyleLearningJob
+  m.db.styleLearningJob.updateMany.mockResolvedValue({count:1})
+  m.db.styleLearningJob.findUniqueOrThrow.mockResolvedValue({...job,status:'processing',claimToken:'new-worker'})
+  await processStyleChunk(job)
+  expect(m.db.styleLearningJob.updateMany).toHaveBeenCalledTimes(1)
+})
+it('leaves a valid paid response available when the result store is down',async()=>{
+  m.db.styleProfile.findUnique.mockResolvedValue({ userId: 'u', novelId: 'n' })
+  const job={id:'saved',status:'analyzing',revision:4,processed:0,chunks:[{content:'原文'}],
+    reports:[],response:JSON.stringify({rules:[{dimension:'对白',rule:'短问短答',evidence:'原文'}]})} as unknown as StyleLearningJob
+  m.db.styleLearningJob.updateMany.mockRejectedValueOnce(new Error('write unavailable'))
+  await expect(processStyleChunk(job)).rejects.toThrow('write unavailable')
+  expect(m.db.styleLearningJob.updateMany).toHaveBeenCalledTimes(1)
+  m.db.styleLearningJob.updateMany.mockResolvedValue({count:1})
+  await processStyleChunk(job)
+  expect(m.db.styleLearningJob.updateMany.mock.lastCall?.[0].data.status).toBe('ready')
 })

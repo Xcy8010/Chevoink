@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { runtimeJsonHash } from '../../api/lib/agent/runtime-common.js'
-import { planModelRecovery, recoverTransientModel } from '../../api/lib/agent/runtime-model-recovery.js'
+import { retryDelay, serverUnderPressure, wakeAgentWait, waitForAgent } from '../../api/lib/agent/runtime-wait.js'
+import { scheduleModelRecovery, assertModelRecoveryDispatch, planModelRecovery, recoverTransientModel } from '../../api/lib/agent/runtime-model-recovery.js'
+import { hasBlockingGoalUsage, isSeparateGoalRateLimit } from '../../api/lib/agent/goal-usage-pending.js'
 
 const mocks = vi.hoisted(() => ({
   delay: vi.fn(), state: vi.fn(), lease: vi.fn(), append: vi.fn(), sync: vi.fn(),
@@ -35,14 +37,21 @@ function scenario(httpStatus: number, code?: string) {
     inputSnapshot: {}, inputHash: runtimeJsonHash({}) } as Args[3]
   const result = { outcome: 'failed', result: { httpStatus, ...(code ? { code } : {}) } }
   const resultHash = runtimeJsonHash(result)
-  const attempt = { id: 'a', runId: 'run', ownerEpoch: 3n, status: 'failed', dispatchedAt: new Date(),
+  const attempt = { id: 'a', runId: 'run', ownerEpoch: 3n, status: 'failed', dispatchedAt: new Date(), completedAt: new Date(),
     provider: 'test', model: 'same', result, resultHash, requestSnapshot: {}, requestHash: runtimeJsonHash({}),
     usageReceipt: { ...zero } as typeof zero | null }
   const receipt = { type: 'provider.result.recorded', taskRootId: 'root', operationId: 'op', runId: 'run',
     payload: { attemptId: 'a', status: 'failed', resultHash } }
   const outbox = { findFirst: vi.fn().mockResolvedValue(receipt), findUnique: vi.fn().mockResolvedValue(receipt),
-    findMany: vi.fn().mockResolvedValue([]), upsert: vi.fn(), create: vi.fn() }
-  const tx = { $queryRaw: async () => [{ now: new Date(now) }], agentExecutionOutbox: outbox,
+    findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(37), upsert: vi.fn(), create: vi.fn() }
+  const queued = vi.fn().mockResolvedValue(null)
+  const waits: (string | null)[] = []
+  const dbOutbox = { ...outbox, create: ({ data }: { data: { type: string; payload: { reason: string | null } } }) =>
+    data.type === 'agent.wait' ? waits.push(data.payload.reason) : outbox.create({ data }),
+    findFirst: (arg: { where: { type: string } }) => arg.where.type === 'agent.wait'
+      ? { payload: { reason: waits.at(-1) } } : outbox.findFirst(arg) }
+  const tx = { agentQueuedRequest: { findFirst: queued }, $queryRaw: async () => [{ now: new Date(now) }], agentExecutionOutbox: dbOutbox,
+    agentTaskBudget: { findUniqueOrThrow: async () => ({ policy: { version: 3 } }) },
     agentProviderAttempt: { findFirst: async () => attempt, findUnique: async () => attempt },
     agentOperation: { findUniqueOrThrow: async () => operation }, agentGoalUsage: { findUnique: async () => null },
   } as unknown as Args[0]
@@ -50,7 +59,7 @@ function scenario(httpStatus: number, code?: string) {
   mocks.lease.mockImplementation((_lease, work) => work(tx))
   mocks.append.mockResolvedValue({ revision: 3 })
   const plan = (retryAfter = 0) => planModelRecovery(tx, lease, state, operation, retryAfter)
-  return { state, operation, attempt, outbox, plan }
+  return { state, operation, attempt, outbox, plan, tx, waits, queued }
 }
 
 it.each([[408, 0, 2000], [429, 3500, 3500], [503, 0, 2000]])('silently schedules a confirmed zero-use HTTP %i only once on the same task', async (status, retryAfter, expected) => {
@@ -66,14 +75,12 @@ it.each([[408, 0, 2000], [429, 3500, 3500], [503, 0, 2000]])('silently schedules
   }) })
 })
 
-it.each([408, 429])('excludes HTTP %i with quota, unknown status, missing usage, positive usage or corrected evidence', async status => {
+it.each([408, 429, 500, 502, 503, 504])('excludes HTTP %i with quota, unknown status, positive usage or corrected evidence', async status => {
   expect(await scenario(status, 'AI_PROVIDER_QUOTA_EXCEEDED').plan(3000)).toBeNull()
   const { operation, attempt, plan, outbox } = scenario(status)
   operation.status = 'unknown'
   expect(await plan(3000)).toBeNull()
   operation.status = 'failed'
-  attempt.usageReceipt = null
-  expect(await plan(3000)).toBeNull()
   attempt.usageReceipt = { ...zero, source: 'estimated' }
   expect(await plan(3000)).toBeNull()
   attempt.usageReceipt = { ...zero }
@@ -84,26 +91,136 @@ it.each([408, 429])('excludes HTTP %i with quota, unknown status, missing usage,
   expect(outbox.create).not.toHaveBeenCalled()
 })
 
-it('respects provider cooldowns and the original shared time and count limits', async () => {
-  const { plan, outbox } = scenario(429)
-  for (const wait of [0, -1, Number.NaN, 46_000]) expect(await plan(wait)).toBeNull()
-  const row = { payload: { started: now - 44_000, epoch: '3', historyHash: 'a'.repeat(64), attemptId: 'earlier', httpStatus: 502 } }
-  outbox.findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce(Array(5).fill(row))
-  expect((await plan(2000))?.recovery).toBeUndefined()
-  expect((await plan(2000))?.recovery).toBeUndefined()
+it('retains provider cooldowns after the fifth failure and beyond the former time limit', async () => {
+  const { plan, outbox, tx, operation, state } = scenario(429)
+  for (const wait of [-1, Number.NaN]) expect(await plan(wait)).toBeNull()
+  expect((await plan(0))?.recovery?.waitMs).toBe(6000)
+  const row = { payload: { started: now - 99000, epoch: '3', historyHash: 'a'.repeat(64), attemptId: 'earlier', httpStatus: 502 } }
+  outbox.findMany.mockResolvedValue(Array(6).fill(row))
+  const decision = (await plan(120000))!
+  expect(decision.recovery?.waitMs).toBe(120000)
+  expect(decision.recovery?.count).toBe(37)
+  await scheduleModelRecovery(tx, lease, decision)
+  outbox.findUnique.mockResolvedValueOnce(outbox.upsert.mock.calls[0][0].create)
+  expect((await planModelRecovery(tx, lease, state, operation, null))?.recovery?.waitMs).toBe(120000)
+  expect(retryDelay(55, 0, 0.5)).toBe(45000)
   expect(mocks.delay).not.toHaveBeenCalled()
 })
 
-it.each([500, 502, 503, 504])('checks a delayed HTTP %i usage receipt without replaying an unresolved rejection', async status => {
+it('interrupts later waits for new input without spinning on an already observed request', async () => {
+  const { queued } = scenario(500)
+  const seen = new Set<string>()
+  const wait = () => waitForAgent(lease, new AbortController().signal, 3000, null, true, seen)
+  queued.mockResolvedValue({ id: 'first' })
+  expect(await wait()).toBe(true)
+  expect(await wait()).toBe(false)
+  queued.mockResolvedValue({ id: 'next' })
+  expect(await wait()).toBe(true)
+  expect(mocks.delay).toHaveBeenCalledTimes(2)
+})
+
+it('wakes only the targeted run, even across workers or before timer registration', async () => {
+  const { queued, waits } = scenario(500)
+  mocks.delay.mockImplementationOnce(async () => { wakeAgentWait('other') }).mockImplementationOnce(async () => { wakeAgentWait('run') })
+  expect(await waitForAgent(lease, new AbortController().signal, 30000, 'model')).toBe(true)
+  expect(mocks.delay).toHaveBeenCalledTimes(2)
+  queued.mockResolvedValue({ id: 'pending' })
+  expect(await waitForAgent(lease, new AbortController().signal, 30000, 'server')).toBe(true)
+  expect(mocks.delay).toHaveBeenCalledTimes(2)
+  expect(waits).toEqual(['model', null, 'server', null])
+  expect(serverUnderPressure(16 * 1024 ** 2)).toBe(true)
+  expect(serverUnderPressure(0)).toBe(true)
+})
+
+it.each([520, 522, 524, 529, 599, 425, 408, 429, 500, 502, 503, 504])('separates a completed HTTP %i refusal from pending accounting', async status => {
+  const { plan, attempt, outbox } = scenario(status)
+  attempt.usageReceipt = null
+  const decision = await plan()
+  expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toEqual({ revision: 3 })
+  expect(outbox.upsert).not.toHaveBeenCalled()
+  expect(attempt.usageReceipt).toBeNull()
+  expect(outbox.create.mock.calls.map(([event]) => event.data.type)).toEqual(['model.transient.separated', 'model.transient.retried'])
+  expect(outbox.create.mock.invocationCallOrder[0]).toBeLessThan(mocks.append.mock.invocationCallOrder[0])
+})
+
+it('checks the same missing-usage retry at dispatch and stops on late positive usage', async () => {
+  const { plan, attempt, outbox, tx } = scenario(500)
+  attempt.usageReceipt = null
+  const decision = await plan()
+  await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)
+  const [separate, retry] = outbox.create.mock.calls.map(([{ data }], i) => ({ ...data, sequence: BigInt(i + 2) }))
+  outbox.findUnique.mockImplementation(({ where }) => [separate, retry].find(row => row.eventKey === where.eventKey))
+  outbox.findMany.mockResolvedValue([retry])
+  const dispatch = (owner = lease) => {
+    outbox.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    return assertModelRecoveryDispatch(tx, owner, 'exec:3')
+  }
+  await expect(dispatch()).resolves.toBeUndefined()
+  await expect(dispatch({ ...lease, epoch: 4n })).resolves.toBeUndefined()
+  expect(outbox.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    create: expect.objectContaining({ type: 'model.recovery.adopted', runId: lease.runId }),
+  }))
+  await expect(dispatch({ ...lease, epoch: 2n })).rejects.toMatchObject({ code: 'MODEL_AUTO_RETRY_EXPIRED' })
+  attempt.usageReceipt = { ...zero, promptTokens: 1 }
+  await expect(dispatch()).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+})
+
+it.each([500, 502, 503, 504])('checks corrected HTTP %i usage before continuing', async status => {
   const { plan, attempt, outbox } = scenario(status)
   attempt.usageReceipt = null
   const decision = await plan()
   expect(decision?.recovery?.awaitingUsage).toBe(true)
+  attempt.usageReceipt = { ...zero, promptTokens: 1 }
   expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toBeNull()
   expect(outbox.create).not.toHaveBeenCalled()
   mocks.delay.mockImplementationOnce(async () => { attempt.usageReceipt = { ...zero } })
   expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toEqual({ revision: 3 })
   expect(outbox.create).toHaveBeenCalledOnce()
+})
+
+it('counts a rejected goal 429 for the next round only with this attempt’s separate retry receipt', async () => {
+  const { attempt, outbox, plan, tx } = scenario(429)
+  attempt.usageReceipt = null
+  Object.assign(tx.agentGoalUsage, { findUnique: async () => ({
+    runId: 'run', status: 'rejected', inputTokens: 0n, outputTokens: 0n, creditsMicros: 0n,
+  }) })
+  const decision = await plan()
+  expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toEqual({ revision: 3 })
+  const ref = { id: 'a', runId: 'run', operationId: 'op' }
+  outbox.findUnique.mockResolvedValue({ ...outbox.create.mock.calls[0][0].data, sequence: 2n })
+  expect(await isSeparateGoalRateLimit(tx, 'root', ref)).toBe(true)
+  expect(await isSeparateGoalRateLimit(tx, 'root', { ...ref, runId: 'other' })).toBe(false)
+  attempt.usageReceipt = { ...zero, promptTokens: 2 }
+  expect(await isSeparateGoalRateLimit(tx, 'root', ref)).toBe(false)
+})
+
+it('keeps unknown goal usage reserved and only separates it for a verified retry of this failure', async () => {
+  const { attempt, outbox, plan, tx } = scenario(500)
+  attempt.usageReceipt = null
+  const goalRow = { sourceKey: 'durable:a', runId: 'run', status: 'unknown', inputTokens: 0n, outputTokens: 0n, creditsMicros: 0n }
+  Object.assign(tx.agentGoalUsage, { count: async () => 1, findMany: async () => [goalRow], findUnique: async () => goalRow })
+  const decision = await plan()
+  expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toEqual({ revision: 3 })
+  const separated = outbox.create.mock.calls[0][0].data
+  Object.assign(tx.agentProviderAttempt, { findUnique: async () => ({ operationId: 'op', operation: { taskRootId: 'root' } }) })
+  outbox.findUnique.mockResolvedValue({ ...separated, sequence: 2n })
+  expect(await hasBlockingGoalUsage(tx, 'goal')).toBe(false)
+  expect(goalRow.status).toBe('unknown')
+  outbox.findUnique.mockResolvedValue({ ...separated, sequence: 2n, runId: 'another' })
+  expect(await hasBlockingGoalUsage(tx, 'goal')).toBe(true)
+  outbox.findUnique.mockResolvedValue({ ...separated, sequence: 2n })
+  attempt.usageReceipt = { ...zero, promptTokens: 3 }
+  expect(await hasBlockingGoalUsage(tx, 'goal')).toBe(true)
+})
+
+it('does not separate usage for a legacy budget, missing cooldown on re-entry, or unknown attempt', async () => {
+  const { attempt, plan, tx, state, operation } = scenario(500)
+  attempt.usageReceipt = null
+  expect(await planModelRecovery(tx, lease, state, operation, null)).toBeNull()
+  Object.assign(tx.agentTaskBudget, { findUniqueOrThrow: async () => ({ policy: { version: 2 } }) })
+  const decision = await plan()
+  expect(await recoverTransientModel(lease, new AbortController().signal, decision!.recovery!)).toBeNull()
+  expect(mocks.append).not.toHaveBeenCalled()
 })
 
 it('honors cancellation during the wait without issuing a retry or a visible event', async () => {

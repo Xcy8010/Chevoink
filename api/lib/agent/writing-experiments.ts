@@ -43,7 +43,7 @@ export async function ensureWritingExperiment(input: {
       featureVersions: { research: 'dossier.v1', prototype: 'first-three.v1', quality: 'humanity-critic.v2-auto' },
       exposure: input.exposure as Prisma.InputJsonValue,
       outcomes: {} as Prisma.InputJsonValue,
-      consentSnapshot: { productAnalyticsEnabled: true, rawTextStored: false, anonymized: true },
+      consentSnapshot: { productAnalyticsEnabled: true, rawTextStored: false, anonymized: false },
     },
   })
 }

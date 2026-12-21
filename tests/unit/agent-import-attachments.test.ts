@@ -90,3 +90,16 @@ describe('chat import-only attachment channel', () => {
       .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
 })
+
+it('keeps explicit approvals and read-only restrictions for bound imports', async () => {
+  const { applySessionToolPolicy } = await import('../../api/lib/agent/agents.js')
+  const { novelImportTool } = await import('../../api/lib/agent/tools/import-tools.js')
+  const permission = (policy: object, url?: string) =>
+    applySessionToolPolicy([novelImportTool], 'build', policy, 'workspace', url)[0]?.permission.build
+  expect(permission({})).toBe('ask')
+  expect(permission({}, 'a.md')).toBe('allow')
+  expect(permission({ destructive: 'ask' }, 'a.md')).toBe('ask')
+  expect(permission({ destructive: 'deny' }, 'a.md')).toBeUndefined()
+  expect(permission({ contentWrite: 'deny' }, 'a.md')).toBeUndefined()
+  expect(applySessionToolPolicy([novelImportTool], 'build', {}, 'read_only', 'a.md')).toEqual([])
+})

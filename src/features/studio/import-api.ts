@@ -5,10 +5,15 @@ const root = (novelId: string) => `/api/novels/${encodeURIComponent(novelId)}/im
 const jobPath = (novelId: string, jobId: string) => `${root(novelId)}/${encodeURIComponent(jobId)}`
 const json = (method: string, body?: unknown) => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
 
+export const importDirectly = (novelId: string, job: NovelImportJobStatus) =>
+  requestData<NovelImportReceipt>(`${jobPath(novelId, job.jobId)}/direct`, {
+    ...json('POST', { targetHash: job.targetHash, sourceHash: job.sourceHash, manifestHash: job.manifestHash }), timeoutMs: 150_000,
+  })
+
 export const novelImportApi = {
   capabilities: (novelId: string) => requestData<NovelImportCapabilities>(`${root(novelId)}/capabilities`),
   list: (novelId: string) => requestData<NovelImportJobStatus[]>(root(novelId)),
-  preflight: (novelId: string, origin?: { runId: string; callId: string }) => requestData<NovelImportPreflight>(`${root(novelId)}/preflight`, json('POST', origin ? { origin } : undefined)),
+  preflight: (novelId: string, origin?: { runId: string; callId: string }, appendOnly = false) => requestData<NovelImportPreflight>(`${root(novelId)}/preflight`, json('POST', appendOnly ? { origin, appendOnly } : origin ? { origin } : undefined)),
   confirmSelectionIntent: (novelId: string, intent: NovelImportPreflight) => requestData<NovelImportPreflight>(`${root(novelId)}/intents/${encodeURIComponent(intent.intentId)}/confirm-selection`, json('POST', { targetHash: intent.targetHash, confirmed: true })),
   confirmIntent: (novelId: string, intent: NovelImportPreflight, step: 1 | 2) => requestData<NovelImportPreflight>(`${root(novelId)}/intents/${encodeURIComponent(intent.intentId)}/confirm`, json('POST', { step, targetHash: intent.targetHash })),
   create: (novelId: string, intentId: string, modelSelection: NovelImportModelSelection, replaceUnfinished = false) => requestData<NovelImportJobStatus>(root(novelId), json('POST', { intentId, modelSelection, ...(replaceUnfinished ? { replaceUnfinished: true } : {}) })),

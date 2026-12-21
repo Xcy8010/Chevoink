@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { WorkInspectorTab } from './WorkInspector'
 
 export type WorkPanelUiState = {
@@ -46,16 +46,20 @@ type Setters = {
 /** Restore before paint; never persist the previous task's values into a new scope. */
 export function useWorkPanelState(scope: string | undefined, state: WorkPanelUiState, setters: Setters) {
   const [hydratedScope, setHydratedScope] = useState<string>()
+  const openSkillsOwner = useRef<string | null>(null)
   const { rightOpen, viewer, inspectorTab, selectedTreeItemId, selectedChapterId } = state
   const { setRightOpen, setViewer, setInspectorTab, setSelectedTreeItemId, setSelectedChapterId } = setters
   useLayoutEffect(() => {
     if (!scope) { setHydratedScope(undefined); return }
     const restored = readWorkPanelUi(scope)
+    // Keep a visible library open during task navigation. Only the panel
+    // follows the author; chapter, draft and usage selections remain scoped.
+    const keepSkills = openSkillsOwner.current === scope.split(':', 1)[0] && !restored?.viewer
     const treeItemId = restored?.selectedTreeItemId ?? null
     const chapterId = treeItemId?.startsWith('chapter:') ? treeItemId.slice('chapter:'.length) : restored?.selectedChapterId ?? null
-    setRightOpen(restored?.rightOpen ?? false)
+    setRightOpen(keepSkills || (restored?.rightOpen ?? false))
     setViewer(restored?.viewer ?? null)
-    setInspectorTab(restored?.inspectorTab ?? 'work')
+    setInspectorTab(keepSkills ? 'skills' : restored?.inspectorTab ?? 'work')
     setSelectedTreeItemId(treeItemId)
     setSelectedChapterId(chapterId)
     setHydratedScope(scope)
@@ -64,6 +68,7 @@ export function useWorkPanelState(scope: string | undefined, state: WorkPanelUiS
     // The first commit after a scope change still contains the outgoing values.
     // This also excludes StrictMode's repeated mount effects until restoration commits.
     if (!scope || hydratedScope !== scope) return
+    openSkillsOwner.current = rightOpen && inspectorTab === 'skills' ? scope.split(':', 1)[0] : null
     writeWorkPanelUi(scope, { rightOpen, viewer, inspectorTab, selectedTreeItemId, selectedChapterId })
   }, [scope, hydratedScope, rightOpen, viewer, inspectorTab, selectedTreeItemId, selectedChapterId])
   return hydratedScope

@@ -88,6 +88,7 @@ export function useAgentStream(
   const sourceRef = useRef<ReturnType<typeof openStream> | null>(null)
   const retryTimer = useRef<number | null>(null)
   const [reconnectingRunId, setReconnectingRunId] = useState<string | null>(null)
+  const [wait, setWait] = useState<Extract<AgentStreamMessage, { type: 'agent_wait' }> | null>(null)
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
   const [reconnectStatus, setReconnectStatus] = useState<AgentReconnectStatus>('retrying')
   const stopControl = useRef<AbortController | null>(null)
@@ -172,6 +173,7 @@ export function useAgentStream(
     sourceRef.current?.close()
     sourceRef.current = null
     setReconnectingRunId(null)
+    setWait(null)
     setReconnectAttempt(0)
     setReconnectStatus('retrying')
   }, [clearRetry, flushPending])
@@ -270,6 +272,10 @@ export function useAgentStream(
           if (sourceRef.current !== source) return
           if (message.type === 'connected') {
             connected()
+          } else if (message.type === 'agent_wait') {
+            if (message.runId !== runId || useAgentStore.getState().runId !== runId) return
+            flushPending()
+            if (sourceRef.current === source) setWait(message.reason ? message : null)
           } else if (message.type === 'history') {
             if (message.runId !== runId) return
             const state = useAgentStore.getState()
@@ -318,6 +324,7 @@ export function useAgentStream(
 
         function interrupted() {
           if (sourceRef.current !== source) return
+          setWait(null)
           const { phase, runId: currentRunId } = useAgentStore.getState()
           if (!isRunActive(phase) || currentRunId !== runId) {
             disconnect()
@@ -428,5 +435,5 @@ export function useAgentStream(
     return () => document.removeEventListener('visibilitychange', flushPending)
   }, [flushPending])
 
-  return { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus }
+  return { connect, disconnect, reconnectingRunId, reconnectAttempt, reconnectStatus, wait }
 }

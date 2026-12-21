@@ -544,7 +544,52 @@ export function buildSkillManifestDigest(skills: AgentSkill[], freedom: Creative
   return `${freedomGuidance(freedom)}\n本轮 Skill Router 候选：\n${listed}`
 }
 
+type ReviewTask = { prompt: string; mode: AgentExecutionMode; intent: TaskIntent; manuscript: boolean }
+
+// An author skill can be loaded as a routing fallback. Loading a resource
+// alone is never a reason to spend another model call on a review.
+export function matchingReviewSkills(task: ReviewTask, catalog: readonly AgentSkill[], pinned: readonly string[] = []) {
+  const { prompt, mode, intent, manuscript } = task
+  const review = intent === 'review' || mode === 'review' || /审查|审稿|检查|复查|审阅|校对/.test(prompt)
+  const clauses = prompt.split(/[，。；\n,;]/u)
+  const negative = /(?:不要|不用|无需|跳过|禁止|不必|别|不想|不)(?:再|进行|做|用技能)?(?:调用|使用|用|按|审查|检查|审阅|审稿|复查|校对|启用)/u
+  const declined = clauses.filter(line => negative.test(line))
+  const affirmative = clauses.filter(line => !negative.test(line)).join('，')
+  if (mode === 'plan' || intent === 'plan' || (!review && !manuscript)
+    || (isMechanicalOnly(prompt) && !/审查|审稿|复查|审阅/.test(affirmative))
+    || declined.some(line => !catalog.some(skill => line.includes(skill.name) || line.includes(skill.id)))) return []
+  const requested: AgentSkill[] = []
+  const automatic: AgentSkill[] = []
+  for (const skill of catalog) {
+    if (!isAuthorSkill(skill) || blockedByNegative(skill, prompt)
+      || declined.some(line => line.includes(skill.name) || line.includes(skill.id))) continue
+    const resource = resolveSkillResource(skill, 'critique')
+    if (!resource || resource.phase === 'plan' || resource.phase === 'research') continue
+    const named = pinned.includes(skill.id) || affirmative.includes(skill.name) || affirmative.includes(skill.id)
+    const check = resource.phase === 'critique' || /^(?:#{1,4}\s*)?(?:审查要点|审查清单|自检|检查清单|写后检查|写后审查|Review checklist|Self.check)(?:[：:]|\s|$)/im.test(resource.resource)
+    if (named && (review || check)) requested.push(skill)
+    else if (check && (skill.triggers.some(t => t.pattern.test(affirmative))
+      || manuscript && skill.triggerLabels?.some(label => /^(?:每章写完后?|写完每章后?|每章保存后?|每次写完一章后?)$/.test(label)))) automatic.push(skill)
+  }
+  return [...requested, ...automatic]
+}
+
+function reviewGuide(options: SkillDigestOptions): string | null {
+  if (!options.reviewTask || !options.availableSkills) return null
+  const matches = matchingReviewSkills(options.reviewTask, options.availableSkills, options.pinnedSkillIds)
+  if (!matches.length) return null
+  const skills = matches.map(s => JSON.stringify({ id:s.id, name:s.name, when:s.triggerLabels?.slice(0, 6) })).join('\n')
+  return [
+    '本轮可用的技能审查（按作者要求和实际场景筛选，每次传 1–3 个匹配的 skillIds）：',
+    skills,
+    '作者点名审查时直接检查指定正文。写作时仅在完成新章或大幅修订、已保存且符合技能场景后审查。单章调用 creative_critique，传 chapterId、skillIds 和当前 creativeFreedom。只对指定范围审查，已有同版本同范围同技能报告则复用。',
+    options.chapterReviewWorkflowEnabled && '多章优先使用已获准的 chapter_review_batch，传 reviewType="custom"、chapterIds 和 skillIds。',
+    '只使用已授权的工具。窗口缺少定义时用 execution_context_read 请求。以成功返回的当前版本报告为准，skill_load 不算审查。未要求修改时只报告发现。',
+  ].filter(Boolean).join('\n')
+}
+
 export type SkillDigestOptions = {
+  reviewTask?: ReviewTask
   chapterReviewWorkflowEnabled?: boolean
   /** 当前作品已启用的全部技能；传入后会向模型公开“本轮未加载”的技能清单。 */
   availableSkills?: readonly AgentSkill[]
@@ -586,9 +631,11 @@ ${lines.join('\n')}
 
 export function buildSkillExecutionDigest(decision: SkillRouteDecision, freedom: CreativeFreedom, options: SkillDigestOptions = {}): string {
   const unloadedGuide = buildUnloadedSkillGuide(decision, options)
+  const review = reviewGuide(options)
   if (decision.selected.length === 0) {
     return [
       '本轮没有自动加载创作 Skill；目录仅供按需发现，不增加正文、检查或提交义务，不得为了展示能力强行套用写作模板。',
+      review,
       unloadedGuide,
     ].filter((block): block is string => Boolean(block)).join('\n\n')
   }
@@ -613,7 +660,7 @@ export function buildSkillExecutionDigest(decision: SkillRouteDecision, freedom:
 ${loaded}
 共同边界：不得覆盖作者硬约束、故事事实、权限与版本校验；发生冲突时作者要求与有来源的故事证据优先。${sharedBoundary}`
 
-  return [head, unloadedGuide].filter((block): block is string => Boolean(block)).join('\n\n')
+  return [head, review, unloadedGuide].filter((block): block is string => Boolean(block)).join('\n\n')
 }
 
 export function loadSkill(skillId: string, phase: SkillPhase, freedom: CreativeFreedom, catalog: readonly AgentSkill[] = skillCatalog, reviewWorkflow?: boolean): string | null {

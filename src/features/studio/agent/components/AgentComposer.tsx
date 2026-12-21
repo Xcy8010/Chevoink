@@ -1,3 +1,4 @@
+import { useShortcuts } from '../../studio-shortcuts'
 import { useComposerHeight } from '../../use-composer-height'
 import { requestStudioPhoneVerification } from '@/features/account/studio-phone-access'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
@@ -951,7 +952,7 @@ export function AgentComposer({
       setComposerContent('', references.slice(0, -1))
       return
     }
-    if (event.key === 'Enter' && event.shiftKey) {
+    if (event.key === 'Enter' && (event.shiftKey || (modEnter && !event.ctrlKey && !event.metaKey))) {
       event.preventDefault()
       insertPlainText(event.currentTarget, '\n')
       syncComposerFromDom()
@@ -964,6 +965,7 @@ export function AgentComposer({
     }
   }
 
+  const { modEnter } = useShortcuts()
   const handleEditorClick = (event: MouseEvent<HTMLDivElement>) => {
     if (voiceActive) return
     const removeButton = (event.target as HTMLElement).closest<HTMLElement>('[data-remove-composer-reference]')
@@ -976,7 +978,7 @@ export function AgentComposer({
 
   const tools = [
     { id: 'image', label: '上传图片', hint: 'PNG、JPG、WebP，最多 6 张', aliases: 'image photo', icon: Image, disabled: imageFull, action: () => { imageInputRef.current?.click(); closeToolMenus() } },
-    { id: 'file', label: '上传文件', hint: 'PDF、DOCX、TXT、Markdown', aliases: 'file upload', icon: FileText, disabled: fileFull, action: () => { fileInputRef.current?.click(); closeToolMenus() } },
+    { id: 'file', label: '上传文件', hint: 'TXT、Markdown、Word、PDF、ZIP', aliases: 'file upload', icon: FileText, disabled: fileFull, action: () => { fileInputRef.current?.click(); closeToolMenus() } },
     { id: 'public-web', label: '联网查证', aliases: 'web search', icon: Globe2,
       disabled: disabled || sending || voiceActive || goalMode || goalActive || Boolean(pinnedSubagent),
       action: () => {
@@ -1388,7 +1390,7 @@ export function AgentComposer({
       </div>
       {pendingVoice?.scope === scope ? <div className="px-1.5 py-2 text-xs text-[var(--text-secondary)]" role="status">草稿已变化，转写文字尚未插入。<div className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap">{pendingVoice.text}</div><button type="button" disabled={disabled || running || sending || voiceActive} className="mr-3 min-h-11 underline disabled:opacity-50" onClick={() => { if (!disabled && !running && !sending && !voiceActive) applyVoiceText(pendingVoice.text) }}>插入到末尾</button><button type="button" className="min-h-11" onClick={() => setPendingVoice(null)}>放弃</button></div> : null}
       {voiceActive ? <AgentVoiceInputBar voice={voice} /> : null}
-      {styleLearningOpen ? <StyleLearningDialog key={novelId} novelId={novelId} initialModel={modelTier === 'basic' ? undefined : { modelTier, customModelId, reasoningEffort: activeReasoningEffort }} onClose={() => setStyleLearningOpen(false)} /> : null}
+      {styleLearningOpen ? <StyleLearningDialog key={novelId} novelId={novelId} model={modelTier === 'basic' || modelLoading || (modelTier === 'custom' && !customModelId) ? undefined : { modelTier, customModelId: modelTier === 'custom' ? customModelId : null, reasoningEffort: activeReasoningEffort }} onClose={() => setStyleLearningOpen(false)} /> : null}
       {modelSheet.rendered ? <AgentMobileModelSheet phase={modelSheet.phase}
         modelOptions={modelOptions} customModels={customModels} modelTier={modelTier} customModelId={customModelId}
         activeModelLabel={activeModelLabel} activeReasoningEffort={activeReasoningEffort} activeReasoningEfforts={activeReasoningEfforts}

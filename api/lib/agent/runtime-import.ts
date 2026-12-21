@@ -1,3 +1,4 @@
+import { importReceiptMessage } from '../../../shared/novel-import-labels.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
@@ -19,7 +20,10 @@ import { failedToolResultSchema, reduceExecutionReceipt } from './runtime-reduce
 
 export const importCommitWaitingSchema = z.object({ version: z.literal(1), operationId: z.string(), callId: z.string(),
   jobId: z.string().uuid(), expiresAt: z.string().datetime() }).strict()
-const terminal = ['failed', 'cancelled', 'expired']
+const terminal = ['cancelled', 'expired']
+// A failed parse can be retried on the same bound upload. A failed commit
+// must still end the attempt without replaying a manuscript write.
+const endsImportWait = (status: string, commit: boolean) => terminal.includes(status) || (commit && status === 'failed')
 const WAIT_MS = 30 * 60_000
 
 export function importWaitingUrl(novelId: string, runId: string, payload: z.infer<typeof novelImportWaitingSchema> | z.infer<typeof importCommitWaitingSchema>) {
@@ -81,7 +85,7 @@ export async function executeDurableImport(ctx: ToolContext, tool: AgentTool, ra
         if (!job) throw new DataAccessError(404, 'IMPORT_NOT_FOUND', '未找到当前作品的导入任务。')
         if (job.agentRunId || job.agentToolCallId) {
           if (job.agentRunId !== ctx.runId || job.agentToolCallId !== ctx.callId) throw new DataAccessError(409, 'IMPORT_ORIGIN_CONFLICT', '此导入已绑定其他原始调用，请在原导入面板处理。')
-        } else if (job.status !== 'succeeded' && !terminal.includes(job.status)) {
+        } else if (job.status !== 'succeeded' && !endsImportWait(job.status, true)) {
           if (!['ready', 'needs_review', 'awaiting_confirmation'].includes(job.status)) throw new DataAccessError(409, 'IMPORT_STATE_INVALID', '请先完成原文件解析，再请求提交。')
           const changed = await tx.novelImportJob.updateMany({ where: { id: job.id, userId: ctx.userId, novelId: ctx.novelId,
             agentRunId: null, agentToolCallId: null, jobVersion: job.jobVersion, status: job.status },
@@ -133,7 +137,7 @@ export async function executeDurableImport(ctx: ToolContext, tool: AgentTool, ra
       if (!status.receipt) return runtimeError('RUNTIME_RECEIPT_INVALID', '导入成功状态缺少真实提交回执。')
       return finish(importSuccess(status.receipt), true)
     }
-    if (state.job && (terminal.includes(state.job.status) || state.job.expiresAt <= new Date())) {
+    if (state.job && (endsImportWait(state.job.status, args.action === 'commit') || state.job.expiresAt <= new Date())) {
       return finish({ outcome: 'failed', output: `导入未完成：${state.job.errorCode ?? state.job.status}。原任务已结束等待，不得换写作工具绕过。`, summary: '导入未完成' })
     }
     if (state.expired) return finish({ outcome: 'failed', output: '导入确认等待已过期，尚未确认导入。原文件与任务保留；请在导入面板重新核对，不把超时视为批准。', summary: '导入等待已过期' })
@@ -172,7 +176,7 @@ export async function executeDurableImport(ctx: ToolContext, tool: AgentTool, ra
 
 function importSuccess(receipt: Awaited<ReturnType<typeof commitNovelImport>>): ToolResult {
   const url = `/studio/novel/${encodeURIComponent(receipt.novelId)}?importJobId=${encodeURIComponent(receipt.jobId)}`
-  const output = `导入已提交：${receipt.volumeCount} 卷、${receipt.chapterCount} 章、${receipt.wordCount} 字。未自动发布。\n[查看导入报告](${url})\n稿件已更换，本任务旧写入队列不会自动继续。`
+  const output = `${importReceiptMessage(receipt)}。未自动发布。\n[查看导入报告](${url})`
   return { output, summary: '导入已提交，待核对新稿', display: { kind: 'markdown', markdown: output } }
 }
 
@@ -190,7 +194,7 @@ export async function waitForDurableImport(token: RunLeaseToken, signal: AbortSi
         const job = await tx.novelImportJob.findFirst({ where: { userId: token.userId, novelId: root.novelId,
           ...('jobId' in payload ? { id: payload.jobId } : { agentRunId: request.runId, agentToolCallId: payload.callId }) } })
         const now = await databaseNow(tx)
-        if (process.env.NOVEL_IMPORT_ENABLED !== 'true' || (job && (terminal.includes(job.status) || job.status === 'succeeded' || job.expiresAt <= now))) return 0
+        if (process.env.NOVEL_IMPORT_ENABLED !== 'true' || (job && (endsImportWait(job.status, 'jobId' in payload) || job.status === 'succeeded' || job.expiresAt <= now))) return 0
         if ('jobId' in payload && job && await tx.novelImportApproval.count({ where: { jobId: job.id, userId: token.userId,
           kind: 'commit', consumedAt: null, expiresAt: { gt: now }, manifestRevision: job.manifestRevision,
           manifestHash: job.manifestHash ?? '', targetHash: job.targetHash } })) return 0

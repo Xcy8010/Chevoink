@@ -15,7 +15,7 @@ export type ImportModelSelection = z.infer<typeof storedImportModelSchema>
 export async function freezeBasicImportSelection(selection: NovelImportModelSelection, userId?: string): Promise<ImportModelSelection> {
   if (selection.kind !== 'basic') return selection
   try {
-    const runtime = await getModelTierRuntime('basic', userId, undefined, 'low')
+    const runtime = await getModelTierRuntime('basic', userId)
     return runtime.modelConfigId && runtime.modelConfigRevision && runtime.tier !== 'custom'
       ? { kind: 'basic', modelConfigId: runtime.modelConfigId, modelConfigRevision: runtime.modelConfigRevision, resolvedTier: runtime.tier } : selection
   } catch (error) {
@@ -49,15 +49,16 @@ export async function resolveImportModelRoute(userId: string, selection: ImportM
     const original = await prisma.aiModelConfig.findFirst({ where: { ownerUserId: null, ...(frozen ? { id: frozen.modelConfigId } : { tier: 'basic' }) } })
     if (original?.archivedAt || frozen && (!original || original.revision !== frozen.modelConfigRevision)) throw new DataAccessError(409, 'IMPORT_MODEL_CHANGED', '原导入模型已归档或配置已变化，请重新选择并确认；未请求其他模型。')
   }
-  const requestedEffort = selection.kind === 'basic' ? 'low' : selection.reasoningEffort ?? (selection.kind === 'custom' ? 'low' : 'medium')
   // getModelTierRuntime enforces ownership, enabled state and supported efforts.
   // Do not catch its failure and retry against another paid provider.
-  const runtime = await getModelTierRuntime(selection.kind === 'custom' ? 'custom' : selection.kind === 'builtin' ? selection.modelTier : 'resolvedTier' in selection ? selection.resolvedTier : 'basic',
-    userId, selection.kind === 'custom' ? selection.customModelId : undefined, requestedEffort)
-  const effort = runtime.reasoningEffort
-  if ((selection.kind === 'basic' && effort !== requestedEffort) || !runtime.reasoningEfforts.includes(effort)) {
-    throw new DataAccessError(409, 'IMPORT_REASONING_UNSUPPORTED', '此模型不支持本次识别的思考强度，请重新选择后确认。')
+  const selected = await getModelTierRuntime(selection.kind === 'custom' ? 'custom' : selection.kind === 'builtin' ? selection.modelTier : 'resolvedTier' in selection ? selection.resolvedTier : 'basic',
+    userId, selection.kind === 'custom' ? selection.customModelId : undefined)
+  const effort = selected.thinkingEnabled === false && selected.reasoningParameterMode === 'omit'
+    ? 'none' : (['low', 'none'] as const).find(value => selected.reasoningEfforts.includes(value))
+  if (!effort) {
+    throw new DataAccessError(409, 'IMPORT_REASONING_UNSUPPORTED', '当前模型不支持低推理或关闭推理。')
   }
+  const runtime = { ...selected, reasoningEffort: effort, ...(effort === 'none' ? { thinkingEnabled: false } : {}) }
   if (options.needsVision && !runtime.visionEnabled) {
     throw new DataAccessError(409, 'IMPORT_VISION_REQUIRED', '本次模型不支持图片识别，可使用本地 OCR 或另行选择视觉模型并确认费用。')
   }

@@ -1,3 +1,4 @@
+import { styleLearnTool } from './style-learn.js'
 import { toOpenAIParameters, toOpenAIToolPresentation } from '../tool-schema.js'
 import { describeAgentToolContract } from './contract.js'
 import { hasAgentToolPresentation } from '../../../../shared/agent-tool-presentation.js'
@@ -77,6 +78,7 @@ import {
   creativeRevisionDraftTool,
   skillCatalogTool,
   skillCreateDraftTool,
+  skillInstallWritingTool,
   skillEnableTool,
   skillInstallSharedTool,
   skillLoadTool,
@@ -225,6 +227,7 @@ export const allTools: AgentTool<any>[] = [
   creativeCritiqueTool,
   creativeRevisionDraftTool,
   skillCreateDraftTool,
+  skillInstallWritingTool,
   skillTestTool,
   skillEnableTool,
   skillInstallSharedTool,
@@ -242,6 +245,7 @@ export const allTools: AgentTool<any>[] = [
   characterVoiceSaveTool,
   experienceAnchorSaveTool,
   styleProfileExtractTool,
+  styleLearnTool,
   researchDossierBuildTool,
   firstThreePrototypeBuildTool,
   subAgentRunTool,

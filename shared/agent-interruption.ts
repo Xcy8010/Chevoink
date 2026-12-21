@@ -5,6 +5,7 @@ export const REVIEW_RETRY_DECISION = '任务要求的检查还没有返回结果
 export const MODEL_RECEIPT_PENDING_MESSAGE = '模型连接中断，请切换其它模型或稍后重试'
 
 export const PROVIDER_AUTH_ERROR_MESSAGE = '供应商模型认证失败，请联系管理员或稍后重试。'
+export const PROVIDER_QUOTA_EXCEEDED_MESSAGE = '所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。'
 
 export const PROVIDER_SERVICE_UNAVAILABLE_MESSAGE = '模型供应商服务出现故障或临时维护，请稍后重试'
 
@@ -55,7 +56,7 @@ export function pauseExplanation(reason?: string) {
 export function interruptionMessage(code: string | null, message: string) {
   if (code?.toLowerCase() === 'ai_provider_routes_exhausted' || code === 'provider_routes_exhausted') return PROVIDER_ROUTES_EXHAUSTED_MESSAGE
   if (code?.toLowerCase() === 'ai_provider_quota_exceeded' || /(?:自定义模型的供应商|上游供应商)账号余额或额度不足|模型供应方额度不足/u.test(message))
-    return '所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。'
+    return PROVIDER_QUOTA_EXCEEDED_MESSAGE
   const known = pauseExplanation(code?.toLowerCase())
   if (known && code?.toLowerCase() !== 'needs_input') return known
   switch (code?.toLowerCase()) {

@@ -37,7 +37,45 @@ html[data-desktop-frame="studio"] .desktop-caption {
 .studio-desktop-shell .studio-sidebar-surface { background: var(--studio-sidebar-bg, var(--app-bg)); }
 .studio-desktop-shell [data-workspace-sidebar] { border-right-width: 0; }
 .studio-desktop-shell:is(:has([data-workspace-sidebar=collapsed]), :has([data-studio-perspective=ide])) { --studio-rail-divider-color: transparent; }
-.studio-sidebar-peek { isolation: isolate; }
+/* Keep the entire hover card above the task header (41) and composer
+   (80), including its exit transition. Menus in the title bar use 85. */
+[data-workspace-sidebar=collapsed][data-sidebar-folding=false] {
+  z-index: 82;
+}
+.studio-sidebar-float {
+  inset-block: 10px;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Only fade a card that was actually open. On collapse the docked list
+   switches to floating geometry and must be hidden in that same frame. */
+.studio-sidebar-dismissed {
+  transition: visibility 0s 150ms;
+}
+[data-sidebar-peek=true] .studio-sidebar-float {
+  visibility: visible;
+  pointer-events: auto;
+}
+.studio-sidebar-float > div {
+  overflow: clip;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--studio-inset-bg);
+  box-shadow: var(--shadow-modal);
+  opacity: 0;
+  transform: translateX(-10px);
+  transition: transform 160ms cubic-bezier(.22,1,.36,1), opacity 130ms ease;
+}
+.studio-sidebar-float .studio-sidebar-surface {
+  background: var(--studio-inset-bg);
+}
+[data-sidebar-peek=true] .studio-sidebar-float > div {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-sidebar-float, .studio-sidebar-float > div { transition: none; }
+}
 .studio-desktop-shell :is(button, a, summary):focus-visible,
 .desktop-commands button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
 .studio-rail-button > .studio-credit-ring { width: 28px; height: 28px; stroke-width: 2.5; }

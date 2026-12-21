@@ -11,6 +11,14 @@ import { useActivityPresentation, usePreparationHandoff } from '../../src/featur
 import { isRunActive, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
+it('suppresses the preparing animation while the queue provides the loading label', () => {
+  const unknown = { elapsedMs: null, activeSince: null, lastSeq: 0, status: 'unknown' as const }
+  const view = render(<AuthorActivitySummary active open waiting timing={unknown} />)
+  expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
+  view.rerender(<AuthorActivitySummary active open timing={unknown} />)
+  expect(view.container.querySelector('.agent-processing-shimmer')).toBeTruthy()
+})
+
 it('updates the inline compression status in place without displaying a tool card', () => {
   const row = (state: 'running' | 'completed') => <AuthorActivityParts parts={[{ type: 'context-compaction', state }]} messageId="compression" runActive />
   const view = render(row('running'))

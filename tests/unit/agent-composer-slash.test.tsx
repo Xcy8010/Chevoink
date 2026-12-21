@@ -122,8 +122,9 @@ describe('composer slash menu', () => {
     const input = { ...props(), goalCreationEnabled: true, skills: [skill()] }
     const view = render(<AgentComposer {...input} />)
     typeDraft('/')
-    const slashLabels = within(card()).getAllByRole('option').map(item => item.textContent)
-    expect(slashLabels.map(label => label?.replace(/PNG.*|PDF.*|查看.*|点选.*|选择后.*|不选时.*/g, ''))).toEqual(['上传图片', '上传文件', '联网查证', '样章学习与写作风格', '目标', '引用作品内容', '指定子 Agent', '技能'])
+    const options = within(card()).getAllByRole('option')
+    const slashLabels = options.map(item => item.textContent)
+    expect(options.map(item => item.querySelector('.font-medium')?.textContent)).toEqual(['上传图片', '上传文件', '联网查证', '样章学习与写作风格', '目标', '引用作品内容', '指定子 Agent', '技能'])
     expect(card().className).toContain('left-0 right-0')
     expect(card().className).toContain('bottom-full')
     expect(card().className).toContain('60dvh')

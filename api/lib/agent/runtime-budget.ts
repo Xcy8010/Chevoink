@@ -74,6 +74,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
   const totals = { used: 0n, unresolved: 0n, attempts: 0n }
   const continuedOperations: string[] = []
   let pendingAuthorRetries = 0
+  let pendingSkillReviews = 0
   const pendingOptionalSummaries: Array<{ attemptId: string; operationId: string }> = []
   let cursor: string | undefined
   for (;;) {
@@ -100,11 +101,15 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
         if (policy.version === 3 && row.operation.action === 'workspaceAgent' && ['unknown', 'dispatched', 'failed', 'succeeded', 'cancelled'].includes(row.status)
           && await hasTurnContinuation(tx, taskRootId, row.operation.id, row.id)) continuedOperations.push(row.operation.id)
         else if (policy.version === 3 && row.status === 'failed' && row.operation.action === 'workspaceAgent') {
-          const { canSeparateFailedUsage, hasAuthorRetry, readProviderFailureReceipt } = await import('./runtime-model-failover.js')
+          const { canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, readProviderFailureReceipt } = await import('./runtime-model-failover.js')
           const failure = await readProviderFailureReceipt(tx, taskRootId, row.operation.id)
           if (failure?.id === row.id && canSeparateFailedUsage(usage, failure.rejection)
-            && await hasAuthorRetry(tx, taskRootId, row.operation.id, failure)) pendingAuthorRetries++
+            && (await hasAuthorRetry(tx, taskRootId, row.operation.id, failure)
+              || await hasSeparateModelRetry(tx, taskRootId, row.operation.id, failure))) pendingAuthorRetries++
         }
+        if (policy.version === 3 && !usage && row.status === 'failed' && ['creative_critique', 'chapter_review_batch'].includes(row.operation.action)
+          && await (await import('./skill-review-recovery.js')).hasSeparateReviewRetry(tx, taskRootId, {
+            id: row.id, runId: row.runId, operationId: row.operation.id })) { pendingAuthorRetries++; pendingSkillReviews++ }
         if (policy.version === 3 && row.operation.action === SEMANTIC_ACTION && ['failed', 'unknown', 'succeeded'].includes(row.status)
           && await isIndependentSummary(tx, row.operation.id)) {
           pendingOptionalSummaries.push({ attemptId: row.id, operationId: row.operation.id })
@@ -137,7 +142,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
     if (await tx.agentProviderAttempt.count({ where: { operation: { taskRootId: childRootId }, status: 'unknown' } })) totals.unresolved += 1n
     if (!['queued', 'running'].includes(grant.childRun.status) && !released && child.unresolvedAttempts > 0n) totals.unresolved += child.unresolvedAttempts
   }
-  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, continuedOperations, pendingAuthorRetries, pendingOptionalSummaries, attempts: totals.attempts,
+  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, continuedOperations, pendingAuthorRetries, pendingSkillReviews, pendingOptionalSummaries, attempts: totals.attempts,
     control: untilCompletionControl(policy.version === 3 ? 'system_default' : 'unknown_legacy'), deadlineExceeded: false }
 }
 
@@ -153,5 +158,5 @@ export async function assertProviderBudget(tx: RuntimeTx, taskRootId: string, te
     const aggregate = await readTaskBudgetInTransaction(tx, incoming.parentRootId)
     if (aggregate.unresolvedAttempts > 0n) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '父子任务仍有未确认的调用或用量，不能继续派发。')
   }
-  if (state.unresolvedAttempts > BigInt(incoming ? 0 : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + (textModel ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
+  if (state.unresolvedAttempts > BigInt(incoming ? state.pendingSkillReviews : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + (textModel ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
 }

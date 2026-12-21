@@ -1,3 +1,4 @@
+import { writingDraft } from '../../shared/writing-skill.js'
 import agentDeviceRunsRouter from './agent-device-runs.js'
 import { observeRunNextPrompt, supplementRunNextPrompt } from '../lib/agent/next-prompt-supplement.js'
 import { planKindSchema, planMetadataPatchSchema, planTargetSchema } from '../../shared/contracts/novel-plans.js'
@@ -67,6 +68,7 @@ import { storyMemoryPatchSchema, storyMemoryDeleteSchema } from '../../shared/co
 import { requireAgent2Feature } from '../lib/agent2-feature-flags.js'
 import {
   createNovelSkillDraft,
+  installWritingSkill,
   createNovelSkillVersion,
   deleteNovelSkill,
   getNovelSkillDetail,
@@ -78,11 +80,11 @@ import {
 } from '../lib/agent/skills/service.js'
 import { getQualityReport, recordQualityFindingFeedback } from '../lib/agent/humanity-quality.js'
 import {
-  extractAuthorStyleProfile,
   getAuthorStyleProfile,
   readRetrievalTrace,
   revokeCorpusSource,
 } from '../lib/agent/craft-library.js'
+import { saveStyleSamples } from '../lib/agent/style-learning.js'
 import { styleSampleRequestSchema } from '../../shared/contracts/index.js'
 import { agentDataControlPatchSchema } from '../../shared/contracts/index.js'
 import { acceptSkillShareInviteSchema, createSkillShareInviteSchema } from '../../shared/contracts/index.js'
@@ -236,6 +238,7 @@ const skillDraftSchema = z.object({
   priority: z.number().int().min(0).max(150).optional(),
 })
 const createSkillVersionSchema = skillDraftSchema.extend({
+  enable: z.boolean().optional(),
   version: z.string().trim().regex(/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i).max(32),
 })
 const importThirdPartySkillSchema = skillDraftSchema.extend({
@@ -648,14 +651,8 @@ router.post('/novels/:novelId/style-profile', async (req: Request, res: Response
   try {
     const userId = requireSessionUserId(req)
     requireAgent2Feature('craftLibrary', userId)
-    const body = parseBody(styleSampleRequestSchema, req.body, '请选择自己的样章并明确同意仅用于当前作品 Style DNA。')
-    const profile = await extractAuthorStyleProfile({
-      userId,
-      novelId: req.params.novelId,
-      title: body.title,
-      chapterIds: body.chapterIds,
-      uploadedFile: body.uploadedFile,
-    })
+    const body = parseBody(styleSampleRequestSchema, req.body, '请确认原文归属，并选择要学习的章节。')
+    const profile = await saveStyleSamples(userId, req.params.novelId, body)
     res.status(201).json(buildSuccess(requestId, { profile }))
   } catch (error) {
     sendRouteError(res, requestId, error)
@@ -740,6 +737,22 @@ router.post('/novels/:novelId/skills', async (req: Request, res: Response): Prom
   }
 })
 
+router.post('/novels/:novelId/skills/install', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    requireAgent2Feature('skill2', userId)
+    const body = parseBody(z.object({
+      name: z.string().trim().min(1).max(120), instructions: z.string().trim().min(1).max(12000),
+      filename: z.string().trim().min(1).max(255).optional(),
+    }), req.body, '请填写技能名称和写作要求。')
+    const result = await installWritingSkill(userId, req.params.novelId, writingDraft(body.name, body.instructions), body.filename)
+    res.status(201).json(buildSuccess(requestId, result))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
 router.post('/novels/:novelId/skills/import', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
   try {
@@ -759,7 +772,7 @@ router.post('/novels/:novelId/skills/:skillId/versions', async (req: Request, re
     const userId = requireSessionUserId(req)
     requireAgent2Feature('skill2', userId)
     const body = parseBody(createSkillVersionSchema, req.body, '请提供有效的新版本内容与语义版本号。')
-    const payload = await createNovelSkillVersion(userId, req.params.novelId, req.params.skillId, body)
+    const payload = await createNovelSkillVersion(userId, req.params.novelId, req.params.skillId, body, body.enable)
     res.status(201).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)

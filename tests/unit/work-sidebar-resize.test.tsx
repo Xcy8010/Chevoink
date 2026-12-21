@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode, useState, type ComponentProps } from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import StudioWorkspaceSidebar from '../../src/features/studio/components/StudioWorkspaceSidebar'
 import { selectInitialTask } from '../../src/features/studio/lib/initial-task-selection'
@@ -23,6 +23,86 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.studioResizing })
+it('ignores the toggle path, brief passes and a drag starting inside the hover strip', () => {
+  vi.useFakeTimers()
+  try {
+    const view = render(<Fixture open={false} />)
+    const sidebar = view.container.querySelector<HTMLElement>('[data-workspace-sidebar]')!
+    const trigger = sidebar.querySelector('[data-sidebar-peek-trigger]')!
+    fireEvent.pointerEnter(sidebar)
+    act(() => vi.advanceTimersByTime(300))
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+    fireEvent.pointerEnter(trigger)
+    act(() => vi.advanceTimersByTime(60))
+    fireEvent.pointerLeave(trigger)
+    act(() => vi.advanceTimersByTime(300))
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+    fireEvent.pointerEnter(trigger)
+    fireEvent.pointerDown(trigger, { button: 0, clientX: 56 })
+    fireEvent.pointerUp(sidebar)
+    act(() => vi.advanceTimersByTime(300))
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+    fireEvent.pointerEnter(trigger)
+    view.rerender(<Fixture open />)
+    act(() => vi.advanceTimersByTime(400))
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+    view.rerender(<Fixture open={false} />)
+    act(() => vi.advanceTimersByTime(400))
+    expect(sidebar.querySelector('.studio-sidebar-dismissed')).toBeNull()
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('floats the same task list without resizing the conversation and closes it on leave', () => {
+  vi.useFakeTimers()
+  try {
+    const view = render(<Fixture open={false} />)
+    const sidebar = view.container.querySelector<HTMLElement>('[data-workspace-sidebar]')!
+    const list = sidebar.querySelector('.studio-sidebar-surface')
+    expect(sidebar.style.width).toBe('0px')
+    fireEvent.pointerEnter(sidebar.querySelector('[data-sidebar-peek-trigger]')!)
+    act(() => vi.advanceTimersByTime(170))
+    expect(sidebar.style.width).toBe('0px')
+    expect(sidebar.dataset.sidebarPeek).toBe('true')
+    expect(sidebar.querySelector('.studio-sidebar-float')?.getAttribute('aria-hidden')).toBe('false')
+    expect(sidebar.dataset.workspaceSidebar).toBe('collapsed')
+    expect(sidebar.querySelectorAll('.studio-sidebar-surface')).toHaveLength(1)
+    fireEvent.pointerLeave(sidebar)
+    act(() => vi.advanceTimersByTime(100))
+    fireEvent.pointerEnter(sidebar.querySelector('[data-sidebar-peek-trigger]')!)
+    act(() => vi.advanceTimersByTime(170))
+    act(() => vi.advanceTimersByTime(350))
+    expect(sidebar.style.width).toBe('0px')
+    expect(sidebar.dataset.sidebarPeek).toBe('true')
+    fireEvent.pointerLeave(sidebar)
+    act(() => vi.advanceTimersByTime(600))
+    expect(sidebar.dataset.sidebarPeek).toBeUndefined()
+    expect(sidebar.querySelector('.studio-sidebar-float')?.getAttribute('aria-hidden')).toBe('true')
+    expect(sidebar.style.width).toBe('0px')
+    fireEvent.pointerEnter(sidebar.querySelector('[data-sidebar-peek-trigger]')!)
+    act(() => vi.advanceTimersByTime(170))
+    view.rerender(<Fixture open />)
+    fireEvent.pointerLeave(sidebar)
+    act(() => vi.advanceTimersByTime(600))
+    expect(sidebar.style.width).toBe('280px')
+    expect(sidebar.querySelector('.studio-sidebar-surface')).toBe(list)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('keeps the sliding surface attached to the visible edge when the conversation divider folds it', () => {
+  const view = render(<Fixture open />)
+  const panel = view.container.querySelector('[data-workspace-sidebar]')!
+  const surface = panel.firstElementChild!.firstElementChild!
+  document.documentElement.dataset.studioResizing = 'true'
+  for (const open of [false, true]) {
+    view.rerender(<Fixture open={open} />)
+    expect(panel.getAttribute('data-sidebar-folding')).toBe('true')
+    expect(panel.firstElementChild!.firstElementChild).toBe(surface)
+    expect(surface.classList.contains('right-0')).toBe(true)
+  }
+})
 it('keeps the outer capture element alive through collapse and reverse expansion', () => {
   const view = render(<Fixture />)
   const sidebar = view.container.querySelector('[data-workspace-sidebar]')!

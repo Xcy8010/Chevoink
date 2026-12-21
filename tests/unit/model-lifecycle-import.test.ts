@@ -31,3 +31,11 @@ it('retains local import parsing when no LLM is configured without inventing ano
   expect(await freezeBasicImportSelection({ kind: 'basic' })).toEqual({ kind: 'basic' })
   expect(mocks.runtime).toHaveBeenCalledOnce()
 })
+
+it.each([['low', ['high', 'low']], ['none', ['high', 'none']]] as const)('uses %s without switching the selected model', async (expected, supported) => {
+  mocks.runtime.mockResolvedValue({ tier: 'custom', modelName: 'current', provider: 'fixture', reasoningEffort: 'high', reasoningEfforts: supported })
+  const { route, runtime } = await resolveImportModelRoute('author', { kind: 'custom', customModelId: 'selected', reasoningEffort: 'high' })
+  expect(mocks.runtime).toHaveBeenCalledWith('custom', 'author', 'selected')
+  expect(route).toMatchObject({ customModelId: 'selected', modelName: 'current', reasoningEffort: expected })
+  expect(runtime.reasoningEffort).toBe(expected)
+})

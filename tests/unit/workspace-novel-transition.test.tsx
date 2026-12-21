@@ -179,3 +179,26 @@ it('joins an existing auto save, then saves newer input with its real revision b
   ])
   expect(hook.result.current.novel).toBe('b'); expect(hook.database.get('a')).toMatchObject({ content: '自动保存后又输入', revision: 9 })
 })
+
+it('saves before creating an import target and hands off only to its new ID', async () => {
+  const owner = {}, save = vi.fn().mockResolvedValue(undefined), navigate = vi.fn(), start = vi.fn()
+  const create = vi.fn().mockResolvedValue('created')
+  const hook = renderHook(() => useWorkspaceNovelTransition({ owner, novelId: 'a', save, navigate, onError: vi.fn() }))
+  await act(async () => hook.result.current(create, undefined, start))
+  expect(save.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0])
+  expect(save.mock.invocationCallOrder[1]).toBeGreaterThan(create.mock.invocationCallOrder[0])
+  expect(create).toHaveBeenCalledOnce()
+  expect(start).toHaveBeenCalledExactlyOnceWith('created')
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('created', undefined)
+})
+
+it('does not import into another book when navigation wins while creating', async () => {
+  const owner = {}, pending = deferred<string>(), save = vi.fn().mockResolvedValue(undefined), navigate = vi.fn(), start = vi.fn()
+  const hook = renderHook(() => useWorkspaceNovelTransition({ owner, novelId: 'a', save, navigate, onError: vi.fn() }))
+  let first!: Promise<void>
+  await act(async () => { first = hook.result.current(() => pending.promise, undefined, start) })
+  await act(async () => hook.result.current('c'))
+  await act(async () => { pending.resolve('created'); await first })
+  expect(start).not.toHaveBeenCalled()
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('c', undefined)
+})

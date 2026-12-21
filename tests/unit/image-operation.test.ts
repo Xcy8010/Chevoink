@@ -229,6 +229,18 @@ it('keeps a known content refusal terminal and refunds the original debit even w
   expect(m.assets).not.toHaveBeenCalled()
 })
 
+it('preserves provider quota rejection on reread without dispatching or refunding twice', async () => {
+  m.dispatch.mockResolvedValueOnce({ status: 429, body: JSON.stringify({ error: { code: 'credit_balance_exhausted', type: 'insufficient_quota' } }) })
+  const code = 'AI_PROVIDER_QUOTA_EXCEEDED'
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code })
+  expect(m.operation).toMatchObject({ state: 'failed', errorCode: code })
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code })
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.intent).toHaveBeenCalledOnce()
+  expect([...m.rows.values()].filter(row => row.kind === 'refund')).toHaveLength(1)
+  expect(m.assets).not.toHaveBeenCalled()
+})
+
 it('keeps the old error response for an account on the stable release', async () => {
   vi.mocked(contentPolicyEnabledForUser).mockResolvedValue(false)
   m.dispatch.mockResolvedValueOnce({ status: 400, body: JSON.stringify({ error: { code: 'content_policy_violation' } }) })

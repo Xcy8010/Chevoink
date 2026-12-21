@@ -1,3 +1,4 @@
+import { hasBlockingGoalUsage } from './goal-usage-pending.js'
 import { activeAgentRestriction } from '../governance-access.js'
 import { randomUUID } from 'node:crypto'
 import { agentGoalExecutionOptionsSchema } from '../../../shared/contracts/agent-goal.js'
@@ -39,7 +40,7 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
     if (activation) return activation === true ? null : activation
     if (['completed', 'cancelled'].includes(goal.status)) return null
     if (goal.pendingRevision) {
-      if (await tx.agentGoalUsage.count({ where: { goalId, status: { in: ['reserved', 'unknown'] } } })) return null
+      if (await hasBlockingGoalUsage(tx, goalId)) return null
       const revision = await tx.agentGoalRevision.findUniqueOrThrow({ where: { goalId_revision: { goalId, revision: goal.pendingRevision } } })
       await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId, revision: revision.revision, criterionId: 'author-objective' } },
         create: { goalId, revision: revision.revision, criterionId: 'author-objective', kind: 'objective', description: revision.objective, receipt: {} }, update: {} })

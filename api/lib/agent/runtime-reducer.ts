@@ -184,6 +184,12 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
           ...(summary ? { summary } : {}), ...(target ? { target } : {}),
           assistant: { revision: normalization.sourceRevision, hash: normalization.sourceSnapshotHash, messageIndex: assistantIndex } }
       }
+      if (!failed && !lease.parent && operation.action === 'novel_import' && current.configuration.initialImportUrl
+        && assistant?.role === 'assistant' && assistant.toolCalls?.length === 1
+        && z.object({ importBoundary: z.literal(true) }).safeParse(receipt.result).success) {
+        followup.push({ role: 'assistant', content: parsedResult.data.toolResult.output,
+          localCompletion: { kind: 'attachment_import', operationId: operation.id } })
+      }
       if (!failed && !lease.parent && operation.action === 'cover_generate' && assistant?.role === 'assistant'
         && current.configuration.tools.some(tool => tool.function.name === 'ask_user')
         && current.configuration.toolAuthority.some(grant => grant.name === 'ask_user' && grant.permission !== 'deny')) {

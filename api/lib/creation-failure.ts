@@ -10,6 +10,9 @@ type Failure = {
   personalProvider?: boolean
 }
 const reasons: Record<string, string> = {
+  AGENT_RECOVERY_DELAYED: '模型持续不可用，正在自动恢复',
+  AGENT_RECONCILING: '原请求结果待核对',
+  AGENT_SERVER_BUSY: '服务器资源持续紧张',
   AI_PROVIDER_UNAVAILABLE: '模型服务不可用',
   AI_PROVIDER_ROUTES_EXHAUSTED: '无可用模型线路',
   AI_PROVIDER_QUOTA_EXCEEDED: '平台服务额度不足',

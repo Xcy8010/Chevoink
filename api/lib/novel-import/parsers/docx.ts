@@ -2,7 +2,7 @@ import { DOMParser, parseHTML } from 'linkedom'
 import { scanArchive, readArchiveEntry } from './archive.js'
 import { limit, NOVEL_IMPORT_LIMITS, ParseContext } from './limits.js'
 import { runConverter } from './isolated.js'
-import { headingKind, splitText, type Heading } from './text.js'
+import { headingKind, outlineHeadings, splitText } from './text.js'
 import { NovelImportParseError, type NovelImportWarning } from './types.js'
 import { createHash } from 'node:crypto'
 import { checkImportImages, imageExtension, sanitizeImportImage } from './images.js'
@@ -70,7 +70,7 @@ export async function parseDocx(buffer: Buffer, source: string, context: ParseCo
   if (converted.images && !resources) warnings.push({ code: 'IMPORT_DOCX_IMAGE_UNSUPPORTED', message: `${converted.images} 张内嵌图片仅保留位置标记；未保存附件且尚未 OCR。`, source, blocking: true })
   const { document } = parseHTML(`<html><body>${converted.html}</body></html>`)
   const chunks: string[] = []
-  const headings: Heading[] = []
+  const headings: Parameters<typeof outlineHeadings>[0] = []
   let length = 0
   const append = (value: string) => { const text = value.replace(/\r\n?/g, '\n'); length += text.length; limit(length <= 5_000_000, 'DOCX 正文超过 500 万字符。'); chunks.push(text) }
   const visit = (node: Node, depth = 0) => {
@@ -96,7 +96,11 @@ export async function parseDocx(buffer: Buffer, source: string, context: ParseCo
     if (/^h[1-6]$/.test(tag)) {
       const title = element.textContent?.trim() || '未命名章节'
       append('\n\n')
-      headings.push({ start, end: length, title, kind: headingKind(title) ?? 'chapter' })
+      headings.push({ start, end: length, title, depth: Number(tag[1]) })
+    } else if (tag === 'p' && element.parentNode === document.body) {
+      append('\n\n')
+      const title = element.textContent?.trim()
+      if (title && headingKind(title)) headings.push({ start, end: length, title })
     } else if (['p', 'tr', 'li'].includes(tag)) append('\n\n')
     else if (tag === 'td' || tag === 'th') append('\t')
   }
@@ -104,7 +108,7 @@ export async function parseDocx(buffer: Buffer, source: string, context: ParseCo
   // Runs were normalized before recording heading offsets.
   const text = chunks.join('')
   context.addChars(text.length)
-  const result = splitText(text, source, false, headings.length ? headings : undefined)
+  const result = splitText(text, source, false, headings.length ? outlineHeadings(headings) : undefined)
   result.warnings.push(...warnings)
   if (resources) result.images = images
   return result

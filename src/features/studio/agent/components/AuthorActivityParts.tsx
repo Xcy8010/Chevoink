@@ -490,10 +490,12 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   </div>
 })
 
-export function AuthorActivitySummary({ timing, active, open, openingPending = false, onToggle }: {
-  timing: AgentRunTiming; active: boolean; open: boolean; openingPending?: boolean; onToggle?: () => void
+export function AuthorActivitySummary({ timing, active, open, openingPending = false, waiting, onToggle }: {
+  timing: AgentRunTiming; active: boolean; open: boolean; openingPending?: boolean; waiting?: boolean; onToggle?: () => void
 }) {
-  const label = active || timing.elapsedMs !== null
+  const label = waiting && active && timing.elapsedMs === null && !timing.activeSince
+    ? <span className="text-sm leading-6 text-[var(--text-secondary)]">处理过程</span>
+    : active || timing.elapsedMs !== null
     ? <ProcessDuration timing={timing} active={active} />
     : <span className="text-sm leading-6 text-[var(--text-secondary)]">查看处理过程</span>
   return <><div className="mb-1 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5" data-author-timer>

@@ -1,3 +1,4 @@
+import { useShortcuts, shortcutLabel } from '../studio-shortcuts'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
 import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
@@ -79,6 +80,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
     setPanel(panel === next ? null : next)
   }
 
+  const settingsKey = useShortcuts().key('settings')
   function openSettings(section: StudioSettingsSection, trigger = activeTrigger.current) {
     setPanel(null)
     setHint(null)
@@ -146,7 +148,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
           <StudioPersonalizationIcon />个性化
         </button>
         <button type="button" onClick={() => openSettings('profile')}><CircleUserRound />个人资料</button>
-        <button type="button" onClick={() => openSettings('general')}><Settings />创作区设置</button>
+        <button type="button" onClick={() => openSettings('general')}><Settings />创作区设置{settingsKey && <span aria-hidden="true" className="ml-auto text-xs text-[var(--text-secondary)]">{shortcutLabel(settingsKey)}</span>}</button>
         <div className="studio-card-divider" />
         <button type="button" onClick={() => { setPanel(null); onInvite() }}><Gift />邀请好友</button>
         <StudioAccountLinks onOpen={() => setPanel(null)} onFeedback={setFeedbackKind} />

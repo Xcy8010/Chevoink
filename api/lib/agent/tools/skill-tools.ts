@@ -1,3 +1,4 @@
+import { writingDraft } from '../../../../shared/writing-skill.js'
 import { auxiliaryTextModel } from '../auxiliary-text-model.js'
 import { resolveReviewModelRuntime } from '../runtime-auxiliary-call.js'
 import { z } from 'zod'
@@ -7,6 +8,7 @@ import { loadSkill } from '../skills/index.js'
 import { recordSkillLoads } from '../skills/receipts.js'
 import {
   createNovelSkillDraftWithId,
+  installWritingSkill,
   listNovelSkills,
   publishNovelSkillVersion,
   resolveEnabledRuntimeSkills,
@@ -42,13 +44,13 @@ export const skillLoadTool = defineTool({
   parameters: z.object({ skillId: z.string().min(1), phase: PHASE, creativeFreedom: FREEDOM }),
   permission: { plan: 'allow', build: 'allow', review: 'allow' }, readOnly: true,
   async execute(ctx, args) {
-    const { catalog: runtime, routerVersion } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, ctx.transaction)
+    const { catalog: runtime, routerVersion } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, ctx.transaction, 'skipUnavailableCustom')
     const content = loadSkill(args.skillId, args.phase, args.creativeFreedom, runtime, ctx.chapterReviewWorkflowEnabled)
     const loaded = content ? runtime.filter(skill => content.startsWith(`[Skill ${skill.id}@${skill.version} /`)) : []
     if (ctx.runId && loaded.length) await recordSkillLoads({ ...ctx, runId: ctx.runId, routerVersion }, loaded, args.phase, 'tool', ctx.transaction)
     return content
       ? { output: content, summary: `加载 ${args.skillId} · ${args.phase}` }
-      : { output: `Skill ${args.skillId} 不存在或不支持 ${args.phase} 阶段。` }
+      : { output: '该技能当前不可用。跳过这个技能，继续其余工作，不要重复加载或宣称已完成审查。', summary: '已跳过不可用的技能' }
   },
 })
 
@@ -68,6 +70,19 @@ const customSkillDraftSchema = z.object({
   }),
   tokenBudget: z.number().int().min(100).max(1_500).optional(),
   priority: z.number().int().min(0).max(150).optional(),
+})
+
+export const skillInstallWritingTool = defineTool({
+  name: 'skill_install_writing', title: '安装写作技能',
+  description: '仅在作者明确要求为当前作品创建并使用、安装或导入写作技能时，提交一份纯文字写作模板。使用“适用场景”“写作要求”“自检”组织内容；做审稿技能时明确检查对象与判断依据。作者确认后自动测试并启用，下一次任务生效。不得执行脚本或提交工具权限，普通写作不调用。',
+  parameters: z.object({
+    name: z.string().trim().min(1).max(120), instructions: z.string().trim().min(1).max(12000),
+  }),
+  permission: { plan: 'deny', build: 'ask', review: 'deny' }, alwaysConfirm: true, readOnly: false,
+  async execute(ctx, args) {
+    await installWritingSkill(ctx.userId, ctx.novelId, { ...writingDraft(args.name, args.instructions), source: 'agent' }, ctx.writingSkillSource, ctx.transaction)
+    return { output: '已在本作品中安装并启用「' + args.name + '」。从下一次任务开始按适用场景使用。', summary: '已安装「' + args.name + '」' }
+  },
 })
 
 export const skillCreateDraftTool = defineTool({
@@ -180,11 +195,11 @@ export const skillInstallSharedTool = defineTool({
 })
 
 export const creativeCritiqueTool = defineTool({
-  name: 'creative_critique', title: '独立创作批评',
-  description: '在与 Draft 分离的模型上下文中审阅指定正文，只给有原文证据的问题，不改正文。结果保存为审阅产物，供作者选择。',
+  name: 'creative_critique', title: '技能审查',
+  description: '在独立上下文中按当前作品已启用的技能审查已保存章节。作者要求审查或写完后符合技能自检场景时调用，只给有原文证据的问题，不改正文。结果保存为审阅产物，供作者选择。',
   parameters: z.object({
     chapterId: z.string().min(1), start: z.number().int().min(0).optional(), end: z.number().int().positive().optional(),
-    skillIds: z.array(z.string()).min(1).max(3), creativeFreedom: FREEDOM,
+    skillIds: z.array(z.string()).min(1).max(3).describe('本轮有效的技能 ID，不能传技能名称。'), creativeFreedom: FREEDOM,
   }),
   permission: { plan: 'deny', build: 'allow', review: 'allow' }, readOnly: false,
   async execute(ctx, args) {

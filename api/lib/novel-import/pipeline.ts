@@ -14,7 +14,7 @@ export type NovelImportPipelineConfig = { native?: { enabled: boolean; worker: N
 
 // Exhaustive allowlist of reviewable quality/structure issues. Resource failures, missing
 // content, unknown parser warnings, unsupported objects and corruption cannot be reviewed away.
-const REVIEW_CODES = new Set(['IMPORT_STRUCTURE_FALLBACK', 'IMPORT_NATIVE_OCR_REVIEW',
+const REVIEW_CODES = new Set(['IMPORT_DOC_FIDELITY_REVIEW', 'IMPORT_PDF_COMPLETENESS_UNVERIFIED', 'IMPORT_PDF_IMAGE_REVIEW', 'IMPORT_STRUCTURE_FALLBACK', 'IMPORT_NATIVE_OCR_REVIEW',
   'IMPORT_NATIVE_READING_ORDER_REVIEW', 'IMPORT_NATIVE_DUPLICATE_BLOCK_EXCLUDED', 'IMPORT_NATIVE_PAGE_BOUNDARIES_REVIEW',
   'IMPORT_NATIVE_PAGE_REVIEW', 'IMPORT_NATIVE_REGION_REVIEW', 'IMPORT_DOC_CONVERSION_REVIEW',
   'DOC_CONVERSION_REQUIRES_DOCX_PARSER', 'DOC_FIDELITY_REVIEW_REQUIRED',

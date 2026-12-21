@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { ChatMessage } from '../ai-service.js'
+import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
 import { completedToolRounds } from './context-budget.js'
 import { formatDurableToolObservation } from './runtime-common.js'
 
@@ -63,6 +64,15 @@ function projectRepeatedCards(rounds: ReturnType<typeof completedToolRounds>, co
 /** Reduce only the outbound view. Retain recent exact pairs and the newest
  * distinct observations in each manuscript revision or retrieval scope. */
 export function projectDurableModelHistory(messages: ChatMessage[], canReadArchive: boolean): ChatMessage[] {
+  let cleaned: ChatMessage[] | undefined
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== 'assistant' || !message.content) continue
+    const content = stripAssistantHistoryTime(message.content)
+    if (content === message.content) continue
+    cleaned ??= messages.slice()
+    cleaned[index] = { ...message, content }
+  }
+  messages = cleaned ?? messages
   if (!canReadArchive) return messages
   const rounds = completedToolRounds(messages, 0)
   const old = new Set(completedToolRounds(messages, 4).map(round => round.index))

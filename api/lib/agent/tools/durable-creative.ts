@@ -1,3 +1,4 @@
+import { callSkillReview } from '../skill-review-recovery.js'
 import { selectWeightedModelRuntime, resolveWeightedModelRuntime } from '../../model-weighted-routing.js'
 import { z } from 'zod'
 import { env } from '../../../config/env.js'
@@ -72,7 +73,8 @@ export async function executeDurableCreative(ctx: ToolContext, tool: AgentTool, 
   if (!receipt) {
     try {
       if (frozen.kind === 'rejected') throw new DataAccessError(409, frozen.code, frozen.message)
-      const response = await callDurableAuxiliary({ lease, parentOperationId: prepared.operation.id, step, route: frozen.route, price: frozen.price,
+      const dispatch = step === 'creative_critique' ? callSkillReview : callDurableAuxiliary
+      const response = await dispatch({ lease, parentOperationId: prepared.operation.id, step, route: frozen.route, price: frozen.price,
         system: frozen.review.system, content: frozen.review.content, temperature: frozen.review.temperature, signal: ctx.signal,
         assertCurrent: async tx => { await assertCurrentToolPolicy(tx, lease, prepared.operation); await assertCreativeReviewCurrent({ ...ctx, transaction: tx }, frozen.review) } })
       if (response.finishReason !== 'stop' || response.toolCalls.length || !response.content.trim()) throw new DataAccessError(409, 'CREATIVE_RESULT_INCOMPLETE', '辅助模型没有返回完整创作产物，原结果及用量保留，未自动重新请求。')
@@ -84,7 +86,7 @@ export async function executeDurableCreative(ctx: ToolContext, tool: AgentTool, 
       })
     } catch (error) {
       if (!(error instanceof DataAccessError) || !error.code.startsWith('CREATIVE_')) throw error
-      receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '创作辅助产物未完成' })
+      receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: step === 'creative_critique' ? '技能审查未完成' : '创作辅助产物未完成' })
     }
   }
   if (runtimeJson(receipt.result).hash !== receipt.resultHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '创作辅助回执损坏。')

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { OptionTooltip } from './AgentQuestionCard'
 import { Info, LoaderCircle } from 'lucide-react'
+import { styleStudyApprovalSchema } from '../../../../../shared/contracts/style-learning'
 import { approvalLabel } from '../../../../../shared/agent-approval.js'
 import type { PendingApproval } from '../agentStore'
 import { decisionCard, decisionRing } from './agent-decision-styles'
@@ -18,6 +19,8 @@ const choices = [once, task, deny]
 const singleUse = [once, deny]
 
 export function AgentPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+  const install = approval.toolName === 'skill_install_writing' ? approval.args as Record<string,unknown> : undefined
+  const study = approval.toolName === 'style_learn' ? styleStudyApprovalSchema.safeParse(approval.args).data : undefined
   const title = useId()
   const detailId = useId()
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
@@ -101,6 +104,18 @@ export function AgentPermissionCard({ approval, onResolve }: AgentPermissionCard
       <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">
         允许小墨<span>{approvalLabel(approval.toolName)}</span>吗？
       </h3>
+      {install && typeof install.name === 'string' && typeof install.instructions === 'string' &&
+        <div className="max-h-[28dvh] overflow-y-auto break-words px-4 pb-2 text-sm">
+          <p className="font-medium">{install.name}</p><p>确认后在本作品启用，从下一次任务开始使用。</p>
+          <p className="mt-1 whitespace-pre-wrap text-[var(--text-secondary)]">{install.instructions}</p>
+        </div>}
+      {study && <div className="space-y-1 px-4 pb-2 text-sm">
+        {study.sources.map(source => <div key={source.file} className="flex gap-3">
+          <span className="min-w-0 flex-1 truncate" title={source.file}>{source.file}</span>
+          <span>{source.focus}</span>
+        </div>)}
+        <p className="text-xs leading-5 text-[var(--text-secondary)]">请确认有权使用原文。内置模型消耗额度，自定义模型由服务商计费。可在文笔库停止学习。学完时若没有在用的文笔，会自动用于本作品。</p>
+      </div>}
       <div className="px-2 pb-2">
         {options.map(option => (
           <div key={option.label} className="relative flex min-h-11 items-center gap-1 rounded-lg px-2 hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]">

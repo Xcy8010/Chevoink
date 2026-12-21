@@ -1,3 +1,5 @@
+import { batchFilename, packAttachmentBatch } from './novel-import/attachment-batch.js'
+import { appendBookInfo, importTitleAllocator } from './novel-import/append.js'
 import { recordCreationFailure } from './creation-failure.js'
 import { freezeBasicImportSelection } from './novel-import/model-router.js'
 import { randomUUID } from 'node:crypto'
@@ -114,13 +116,13 @@ async function target(tx: Tx, scope: NovelImportScope, lock = true) {
 function rollout(t: Awaited<ReturnType<typeof target>>) {
   if (t.chapters.length && !novelImportCapabilities().overwriteEnabled) fail('IMPORT_OVERWRITE_DISABLED', '已有章节的作品导入尚未开放。')
 }
-async function writeSafe(tx: Tx, scope: NovelImportScope, bound?: { agentRunId: string | null; agentToolCallId: string | null }, commitJobId?: string) {
+async function writeSafe(tx: Tx, scope: NovelImportScope, bound?: { agentRunId: string | null; agentToolCallId: string | null }, commitJobId?: string, automatic = false) {
   const activeRun = { novelId: scope.novelId, status: { in: ['queued', 'running', 'awaiting_approval'] as const } }
   const activeCount = await tx.agentRun.count({ where: { ...activeRun, status: { in: [...activeRun.status.in] } } })
-  if (activeCount) {
+  if (activeCount || (automatic && bound?.agentToolCallId)) {
     // A stopped origin no longer needs an exemption. The human may resume the
     // seven-day import through fresh intent/approval without reviving that run.
-    const origin = bound?.agentRunId && bound.agentToolCallId ? await verifyNovelImportOrigin(tx, scope, { runId: bound.agentRunId, callId: bound.agentToolCallId }, commitJobId ? { commitJobId } : undefined) : null
+    const origin = bound?.agentRunId && bound.agentToolCallId ? await verifyNovelImportOrigin(tx, scope, { runId: bound.agentRunId, callId: bound.agentToolCallId }, commitJobId ? { commitJobId, ...(automatic ? { automatic } : {}) } : undefined) : null
     if (!origin || await tx.agentRun.count({ where: { ...activeRun, status: { in: [...activeRun.status.in] }, id: { not: origin.agentRunId } } })) fail('IMPORT_WRITE_BUSY', '作品有活动 Agent 任务，请停止或完成后重试。')
   }
   if (await tx.agentQueuedRequest.count({ where: { session: { novelId: scope.novelId }, status: { in: ['pending', 'held', 'dispatching'] } } })) fail('IMPORT_WRITE_BUSY', '作品有尚未发送的 Agent 需求，请先处理或取消后重试。')
@@ -204,10 +206,11 @@ function intentValid(intent: NovelImportIntent | null, scope: NovelImportScope, 
 function preflightDto(intent: NovelImportIntent, t: Awaited<ReturnType<typeof target>>): NovelImportPreflight {
   return { intentId: intent.id, targetHash: t.hash, volumeCount: t.volumes.length, chapterCount: t.chapters.length, nonEmptyChapterCount: t.chapters.filter(c => c.content.trim()).length, overwriteRequired: intent.overwriteRequired, confirmationStep: intent.confirmationStep, expiresAt: intent.expiresAt.toISOString() }
 }
-export async function preflightNovelImport(scope: NovelImportScope, origin?: NovelImportOrigin) {
+export async function preflightNovelImport(scope: NovelImportScope, origin?: NovelImportOrigin, appendOnly = false) {
   enabled()
   return novelImportTransaction(async tx => {
-    const t = await target(tx, scope); rollout(t)
+    const t = await target(tx, scope)
+    if (!appendOnly && !origin) rollout(t)
     const binding = origin ? await verifyNovelImportOrigin(tx, scope, origin) : undefined
     await writeSafe(tx, scope, binding)
     if (binding) {
@@ -243,7 +246,7 @@ export async function prepareNovelImport(scope: NovelImportScope, intentId: stri
   if (replaceUnfinished) humanOnly(scope as NovelImportHuman)
   enabled(); const explicitSelection = selection === undefined ? undefined : novelImportModelSchema.parse(selection)
   const id = await novelImportTransaction(async tx => {
-    const t = await target(tx, scope); rollout(t)
+    const t = await target(tx, scope)
     // Parsing creates only private preview data. Final content authorization still
     // requires the completed intent in confirm/commit before any manuscript write.
     const intent = intentValid(await tx.novelImportIntent.findUnique({ where: { id: intentId } }), scope, t.hash, false)
@@ -302,8 +305,9 @@ export async function downloadNovelImportSource(scope: NovelImportScope, jobId: 
   return { filename, bytes }
 }
 export async function uploadNovelImportSource(scope: NovelImportScope, jobId: string, filename: string, stream: AsyncIterable<Uint8Array>, signal?: AbortSignal,
-  attachmentOrigin?: { runId: string }) {
+  attachmentOrigin?: { runId: string; batch?: boolean }) {
   enabled(); validateImportFilename(filename)
+  if (filename === batchFilename && !attachmentOrigin?.batch) filename = '原文件-' + filename
   const claim = await novelImportTransaction(async tx => {
     const job = await ownedJob(tx, scope, jobId); live(job)
     if (attachmentOrigin && job.agentRunId && job.agentRunId !== attachmentOrigin.runId) fail('IMPORT_ORIGIN_CONFLICT', '此导入已绑定其他原始任务，请在原导入面板处理。')
@@ -345,16 +349,29 @@ export async function uploadNovelImportSource(scope: NovelImportScope, jobId: st
 /** Human handoff from exactly the original user message of this owned run. */
 export async function attachNovelImportSource(human: NovelImportHuman, jobId: string, input: { runId: string; url: string }, signal?: AbortSignal) {
   humanOnly(human); enabled()
-  await ownedJob(prisma, human, jobId)
-  const run = await prisma.agentRun.findFirst({ where: { id: input.runId, userId: human.userId, novelId: human.novelId }, select: { id: true, sessionId: true } })
+  const job = await ownedJob(prisma, human, jobId)
+  const run = await prisma.agentRun.findFirst({ where: { id: input.runId, userId: human.userId, novelId: human.novelId }, select: { id: true, sessionId: true, taskRootId: true } })
   if (!run) fail('IMPORT_ATTACHMENT_SCOPE', '附件不属于此作品任务。', 403)
   const session = await prisma.agentSession.findFirst({ where: { id: run.sessionId, userId: human.userId, novelId: human.novelId }, select: { id: true } })
   if (!session) fail('IMPORT_ATTACHMENT_SCOPE', '附件会话归属无效。', 403)
-  const attachment = await assertNovelImportAttachment(prisma, { ...human, sessionId: session.id }, run.id, input.url)
-  await assertManagedAttachmentAccess(input.url, human.userId)
-  signal?.throwIfAborted()
-  const bytes = await readAuthorizedAgentAttachment(input.url, human.userId)
-  return uploadNovelImportSource(human, jobId, attachment.name, (async function* () { yield bytes })(), signal, { runId: run.id })
+  let urls = [input.url]
+  if (job.agentToolCallId && run.taskRootId) {
+    if (job.agentRunId !== run.id) fail('IMPORT_ATTACHMENT_SCOPE', '附件不属于此任务。', 403)
+    const { readExecutionStateInTransaction } = await import('./agent/runtime-state.js')
+    const rootId = run.taskRootId
+    const { configuration } = await prisma.$transaction(tx => readExecutionStateInTransaction(tx, rootId))
+    if (configuration.initialImportUrl && input.url !== configuration.initialImportUrl) fail('IMPORT_ATTACHMENT_SCOPE', '附件与原请求不一致。', 403)
+    urls = configuration.importFiles ?? urls
+  }
+  const files = []
+  for (const url of urls) {
+    signal?.throwIfAborted()
+    const attachment = await assertNovelImportAttachment(prisma, { ...human, sessionId: session.id }, run.id, url)
+    await assertManagedAttachmentAccess(url, human.userId)
+    files.push({ name: validateImportFilename(attachment.name), bytes: await readAuthorizedAgentAttachment(url, human.userId) })
+  }
+  const bytes = files.length > 1 ? await packAttachmentBatch(files) : files[0].bytes
+  return uploadNovelImportSource(human, jobId, files.length > 1 ? batchFilename : files[0].name, (async function* () { yield bytes })(), signal, { runId: run.id, batch: files.length > 1 })
 }
 
 const parsedVolumeSchema = novelImportVolumeSchema.extend({ chapters: z.array(novelImportVolumeSchema.shape.chapters.element.extend({ content: z.string().max(NOVEL_IMPORT_LIMITS.characters) })).max(NOVEL_IMPORT_LIMITS.chapters) })
@@ -515,9 +532,10 @@ async function runParse(scope: NovelImportScope, claim: { job: NovelImportJob; s
     const preview: NovelImportEvidencePreview = { ...body, manifestHash: hashNovelImportPreview(body) }
     await persistPreview(scope, claim.job.id, claim.job, preview, claim.job.leaseOwner ?? undefined, controller.signal)
   } catch (error) {
-    const failed = await prisma.novelImportJob.updateMany({ where: { id: claim.job.id, status: 'parsing', leaseEpoch: claim.job.leaseEpoch, leaseOwner: claim.job.leaseOwner }, data: { status: 'failed', errorCode: controller.timedOut ? 'IMPORT_PARSE_TIMEOUT' : error instanceof DataAccessError || error instanceof NovelImportParseError ? error.code : controller.signal.aborted ? 'IMPORT_PARSE_CANCELLED' : 'IMPORT_PARSE_FAILED', leaseOwner: null, leaseUntil: null, jobVersion: { increment: 1 } } })
+    const code = controller.timedOut ? 'IMPORT_PARSE_TIMEOUT' : error instanceof DataAccessError || error instanceof NovelImportParseError ? error.code : controller.signal.aborted ? 'IMPORT_PARSE_CANCELLED' : 'IMPORT_PARSE_FAILED'
+    const failed = await prisma.novelImportJob.updateMany({ where: { id: claim.job.id, status: 'parsing', leaseEpoch: claim.job.leaseEpoch, leaseOwner: claim.job.leaseOwner }, data: { status: 'failed', errorCode: code, leaseOwner: null, leaseUntil: null, jobVersion: { increment: 1 } } })
     if(failed.count&&(controller.timedOut||(!controller.signal.aborted&&!(error instanceof NovelImportParseError)&&(!(error instanceof DataAccessError)||error.status>=500)))){
-      await recordCreationFailure({source:'import',operationId:claim.job.id+':'+claim.job.leaseEpoch,userId:scope.userId,stage:'导入作品',code:controller.timedOut?'IMPORT_PARSE_TIMEOUT':'IMPORT_PARSE_FAILED'})
+      await recordCreationFailure({source:'import',operationId:claim.job.id+':'+claim.job.leaseEpoch,userId:scope.userId,stage:'导入作品',code})
     }
   } finally { controller.stop() }
 }
@@ -621,26 +639,42 @@ export async function cancelNovelImport(scope: NovelImportScope, jobId: string) 
 }
 
 /** Agent may call only with an existing human grant ID, never booleans or new content. */
+type DirectSource = { manifestHash: string; manifestRevision: number; sourceHash: string; targetHash: string }
+
+export async function commitDirectImport(human: NovelImportHuman, jobId: string, source: DirectSource) {
+  humanOnly(human)
+  return writeNovelImport(human, jobId, { approvalId: randomUUID(), idempotencyKey: 'direct-import:' + jobId }, undefined, source)
+}
+
 export async function commitNovelImport(scope: NovelImportScope, jobId: string, input: { approvalId: string; idempotencyKey: string }, execution?: { beforeWrite: (tx: Tx) => Promise<void>; origin: NovelImportOrigin }): Promise<NovelImportReceipt> {
+  return writeNovelImport(scope, jobId, input, execution)
+}
+
+async function writeNovelImport(scope: NovelImportScope, jobId: string, input: { approvalId: string; idempotencyKey: string },
+  execution?: Parameters<typeof commitNovelImport>[3], direct?: DirectSource): Promise<NovelImportReceipt> {
   enabled()
   await ownedJob(prisma, scope, jobId)
   input = novelImportCommitSchema.parse(input)
   // Authenticated replay is independent of source TTL and consumed grant state.
   const existing = await prisma.novelImportCommit.findUnique({ where: { jobId } })
   if (existing) {
-    if (existing.approvalId !== input.approvalId || existing.idempotencyKey !== input.idempotencyKey) fail('IMPORT_IDEMPOTENCY_CONFLICT', '提交参数与原回执不一致。')
+    if ((!direct && existing.approvalId !== input.approvalId) || existing.idempotencyKey !== input.idempotencyKey) fail('IMPORT_IDEMPOTENCY_CONFLICT', '提交参数与原回执不一致。')
     return existing.receipt as unknown as NovelImportReceipt
   }
   const preview = await getNovelImportPreview(scope, jobId)
-  assertNovelImportPreviewComplete(preview, { verifiedImageStorage: true })
-  assertNovelImportContent(preview.volumes, { allowEmptyBody: routedContentCount(preview) > 0 || hasImportMetadataSelection(preview) })
+  const { summary, tags } = preview.metadata
+  const checked = direct ? { ...preview, metadataSelection: {
+    ...(summary?.trim() ? { summary } : {}), ...(tags?.length ? { tags } : {}),
+  } } : preview
+  assertNovelImportPreviewComplete(checked, { verifiedImageStorage: true })
+  assertNovelImportContent(checked.volumes, { allowEmptyBody: routedContentCount(checked) > 0 || hasImportMetadataSelection(checked) })
   if (preview.warnings.some(w => w.blocking)) fail('IMPORT_INCOMPLETE_CONTENT', '存在未解决的完整性问题。')
   const source = await prisma.novelImportSource.findUniqueOrThrow({ where: { jobId } })
   await readImportBlob(source.storageKey, source.sha256)
   // No file promotion or database writes before the approval transaction. Raw
   // PNG is retained by CoverAsset (existing supported recovery format); the
   // durable effect consumer promotes only an already-committed cover locally.
-  const selectedCover = preview.metadataSelection.coverArtifactId
+  const selectedCover = direct ? undefined : preview.metadataSelection.coverArtifactId
   const descriptor = selectedCover ? preview.artifacts?.find(artifact => artifact.id === selectedCover && artifact.coverCandidate) : undefined
   if (selectedCover && !descriptor) fail('IMPORT_COVER_INVALID', '请选择当前报告中的封面候选。')
   const coverPrefix = `/api/novels/${encodeURIComponent(scope.novelId)}/imports/${encodeURIComponent(jobId)}/artifacts/`
@@ -652,21 +686,26 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
     const job = await ownedJob(tx, scope, jobId)
     const prior = await tx.novelImportCommit.findUnique({ where: { jobId } })
     if (prior) {
-      if (prior.approvalId !== input.approvalId || prior.idempotencyKey !== input.idempotencyKey) fail('IMPORT_IDEMPOTENCY_CONFLICT', '提交参数与原回执不一致。')
+      if ((!direct && prior.approvalId !== input.approvalId) || prior.idempotencyKey !== input.idempotencyKey) fail('IMPORT_IDEMPOTENCY_CONFLICT', '提交参数与原回执不一致。')
       return prior.receipt as unknown as NovelImportReceipt
     }
     live(job)
     if (job.leaseUntil && job.leaseUntil > new Date()) fail('IMPORT_WRITE_BUSY', '请等待预览保存完成。')
-    const t = await target(tx, scope); rollout(t)
+    const t = await target(tx, scope)
+    if (!direct) rollout(t)
     if (execution) await execution.beforeWrite(tx)
-    await writeSafe(tx, scope, execution ? { agentRunId: execution.origin.runId, agentToolCallId: execution.origin.callId } : job, jobId)
-    intentValid(await tx.novelImportIntent.findUnique({ where: { id: job.intentId } }), scope, t.hash, true)
-    const approval = await tx.novelImportApproval.findFirst({ where: { id: input.approvalId, jobId, userId: scope.userId, kind: 'commit', consumedAt: null } })
+    await writeSafe(tx, scope, execution ? { agentRunId: execution.origin.runId, agentToolCallId: execution.origin.callId } : job, jobId, !!direct)
+    intentValid(await tx.novelImportIntent.findUnique({ where: { id: job.intentId } }), scope, t.hash, !direct)
+    // Consume the author's direct request in the same transaction as the append.
+    // A rollback must never leave an approval that a replacement operation can use.
+    const approval = direct ? await tx.novelImportApproval.create({ data: {
+      ...direct, id: input.approvalId, jobId, userId: scope.userId, kind: 'commit', expiresAt: expiry(10 * 60_000),
+    } }) : await tx.novelImportApproval.findFirst({ where: { id: input.approvalId, jobId, userId: scope.userId, kind: 'commit', consumedAt: null } })
     if (!approval) fail('IMPORT_APPROVAL_REQUIRED', '需要有效的用户导入批准。', 403)
     if (approval.expiresAt <= new Date()) fail('IMPORT_APPROVAL_EXPIRED', '导入批准已过期。')
     if (approval.targetHash !== t.hash || job.targetHash !== t.hash) fail('IMPORT_TARGET_CHANGED', '作品已变化，请重新确认。')
     if (approval.manifestHash !== job.manifestHash || approval.manifestRevision !== job.manifestRevision || preview.manifestHash !== job.manifestHash) fail('IMPORT_PREVIEW_CHANGED', '预览已变化，请重新确认。')
-    if (job.status !== 'awaiting_confirmation') fail('IMPORT_APPROVAL_REQUIRED', '请重新确认具体预览。')
+    if (direct ? !['ready', 'needs_review'].includes(job.status) : job.status !== 'awaiting_confirmation') fail('IMPORT_APPROVAL_REQUIRED', '请重新确认具体预览。')
     const currentSource = await tx.novelImportSource.findUniqueOrThrow({ where: { jobId } })
     if (approval.sourceHash !== currentSource.sha256 || currentSource.sha256 !== source.sha256 || source.sha256 !== preview.sourceHash) fail('IMPORT_SOURCE_CHANGED', '来源校验失败。')
     const backupId = randomUUID(); const now = new Date(); const restoreExpiresAt = expiry(30 * 86400_000)
@@ -676,8 +715,7 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
       const asset = await tx.coverAsset.create({ data: { id: randomUUID(), novelId: scope.novelId, ownerUserId: scope.userId, sourceType: 'upload', imageUrl: coverImageUrl!, width: descriptor!.width, height: descriptor!.height } })
       coverAssetId = asset.id
     }
-    // Match chapters only inside their uniquely resolved destination volume.
-    const placement = buildNovelImportPlacement(t.volumes, t.chapters, preview.volumes, randomUUID)
+    const placement = buildNovelImportPlacement(t.volumes, t.chapters, preview.volumes, randomUUID, direct ? 'append' : 'merge')
     for (const volume of placement.renamedVolumes) assertNovelImportMutationCount((await tx.volume.updateMany({ where: { id: volume.id, novelId: scope.novelId, archivedAt: null, title: volume.beforeTitle, revision: t.volumes.find(original => original.id === volume.id)!.revision }, data: { title: volume.title, revision: { increment: 1 } } })).count, 1)
     const archivedChapterRows = t.chapters.filter(chapter => placement.archivedChapterIds.includes(chapter.id))
     const archivedVolumeRows = t.volumes.filter(volume => placement.retiredVolumes.some(retired => retired.id === volume.id))
@@ -688,7 +726,7 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
       assertNovelImportMutationCount((await tx.chapter.updateMany({ where: { novelId: scope.novelId, archivedAt: null, id: { in: placement.archivedChapterIds } }, data: { archivedAt: now, archivedByImportId: jobId, revision: { increment: 1 } } })).count, archivedChapterRows.length)
     }
     const changedVolumeIds = [...new Set(placement.chapters.map(chapter => chapter.volumeId))].filter(id => t.volumes.some(volume => volume.id === id))
-    await invalidateNovelImportSources(tx, scope.novelId, placement.archivedChapterIds, [...changedVolumeIds, ...archivedVolumeRows.map(volume => volume.id)])
+    if (!direct) await invalidateNovelImportSources(tx, scope.novelId, placement.archivedChapterIds, [...changedVolumeIds, ...archivedVolumeRows.map(volume => volume.id)])
     const volumes = placement.newVolumes.map(volume => ({ ...volume, novelId: scope.novelId }))
     if (volumes.length) {
       try { assertNovelImportMutationCount((await tx.volume.createMany({ data: volumes })).count, volumes.length) }
@@ -709,7 +747,7 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
     if (chapters.length) assertNovelImportMutationCount((await tx.chapter.createMany({ data: chapters })).count, chapters.length)
     const firstChapterId = [...chapters].sort((a, b) => a.orderIndex - b.orderIndex)[0]?.id ?? ''
     const lastChapterTitle = placement.lastChapterTitle
-    // 计划文件夹：复用该作品最近任务作载体（与手工新建计划同模式），同名计划就地更新。
+    // 计划文件夹：复用该作品最近任务作载体（与手工新建计划同模式），直接导入保留同名计划。
     const plans = preview.plans ?? []
     if (plans.length) {
       let carrier = await tx.agentRun.findFirst({ where: { userId: scope.userId, novelId: scope.novelId }, orderBy: { createdAt: 'desc' }, select: { id: true } })
@@ -719,10 +757,12 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
       }
       const existingPlans = await tx.agentArtifact.findMany({ where: { artifactType: 'chapterPlan', metadata: { path: ['savedAsPlan'], equals: true }, run: { userId: scope.userId, novelId: scope.novelId } }, select: { id: true, title: true } })
       const planIdByTitle = new Map(existingPlans.map(plan => [plan.title.trim(), plan.id]))
+      const nextPlanTitle = importTitleAllocator([...planIdByTitle.keys()])
       let planOrder = existingPlans.length
       for (const plan of plans) {
-        const title = plan.title.trim().slice(0, 160) || '导入计划'
-        const existingId = planIdByTitle.get(title)
+        const baseTitle = plan.title.trim().slice(0, 160) || '导入计划'
+        const title = direct ? nextPlanTitle(baseTitle) : baseTitle
+        const existingId = direct ? undefined : planIdByTitle.get(title)
         if (existingId) await tx.agentArtifact.update({ where: { id: existingId }, data: { content: plan.content, metadata: { savedAsPlan: true, importSource: true, importJobId: jobId } as Prisma.InputJsonValue } })
         else {
           planOrder += 1
@@ -730,18 +770,24 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
         }
       }
     }
-    // 创作记忆：作者确认语义就地覆盖同名卡，重复导入不进冲突审核箱。
-    const memories = preview.memories ?? []
+    const info = direct ? appendBookInfo(t.novel, preview.metadata) : undefined
+    const memories = [...(preview.memories ?? []), ...(info?.cards ?? [])]
+    // Story memory resolves aliases as well as titles. Reserve both before writing
+    // and reserve each incoming name so cards in the same file cannot collide.
+    const existingCards = direct && memories.length ? await tx.projectMemoryEntry.findMany({
+      where: { novelId: scope.novelId }, select: { title: true, aliases: true },
+    }) : []
+    const nextCardTitle = importTitleAllocator(existingCards.flatMap(card => [card.title, ...card.aliases]))
     for (const memory of memories) {
       await saveStoryMemory({
         userId: scope.userId, novelId: scope.novelId, memoryType: memory.memoryType,
         layer: memory.memoryType === 'storyBible' ? 'L3' : 'L1',
-        title: memory.title.trim().slice(0, 160), content: memory.content,
-        importance: 75, confidence: 0.9, status: 'confirmed', overwrite: true,
+        title: direct ? nextCardTitle(memory.title) : memory.title.trim().slice(0, 160), content: memory.content,
+        importance: 75, confidence: 0.9, status: 'confirmed', overwrite: !direct,
         evidence: { sourceType: 'author_input', sourceId: jobId, confidence: 0.9 },
       }, tx)
     }
-    const m = preview.metadataSelection
+    const m = info?.selection ?? preview.metadataSelection
     // 字数/章数对合并后全部非归档章节重算：源中没有的保留章节同样计入作品总量。
     const retainedChapters = await tx.chapter.findMany({ where: { novelId: scope.novelId, archivedAt: null }, select: { wordCount: true } })
     const wordCount = retainedChapters.reduce((sum, chapter) => sum + (chapter.wordCount ?? 0), 0)
@@ -751,7 +797,8 @@ export async function commitNovelImport(scope: NovelImportScope, jobId: string, 
     const archivedChapters = await tx.chapter.findMany({ where: { id: { in: archivedChapterRows.map(c => c.id) } }, orderBy: { id: 'asc' } })
     const snapshot = { version: 2, volumeIds: archivedVolumeRows.map(v => v.id), chapterIds: archivedChapterRows.map(c => c.id), retainedEmptyVolumeIds: [], reorderedChapters: placement.reorderedBefore, beforeVolumeCount: t.volumes.length, beforeChapterCount: t.chapters.length, importedVolumeIds: volumes.map(v => v.id), importedChapterIds: chapters.map(c => c.id), metadata: novelImportMetadata(t.novel), metadataKeys: [...(m.title !== undefined ? ['title'] : []), ...(m.summary !== undefined ? ['summary'] : []), ...(m.tags !== undefined ? ['tagNames'] : []), ...(coverAssetId ? ['coverAssetId'] : [])], retainedHash: hashNovelImportRows(archivedVolumes, archivedChapters) }
     await tx.novelImportBackup.create({ data: { id: backupId, jobId, snapshot: { ...snapshot, renamedVolumes: placement.renamedVolumes.map(volume => ({ id: volume.id, title: volume.beforeTitle })), movedVolumes: placement.movedVolumes.map(volume => ({ id: volume.id, orderIndex: volume.beforeOrderIndex })) }, beforeHash: t.hash, afterHash: after.hash, expiresAt: restoreExpiresAt } })
-    const receipt: NovelImportReceipt = { jobId, novelId: scope.novelId, backupId, volumeCount: placement.volumeCount, chapterCount: chapters.length, wordCount, firstChapterId, targetHash: after.hash, restoreExpiresAt: restoreExpiresAt.toISOString(), partialImport: preview.partialImport === true, reportUrl: `/api/novels/${encodeURIComponent(scope.novelId)}/imports/${encodeURIComponent(jobId)}/report`, planCount: plans.length, memoryCount: memories.length }
+    const receipt: NovelImportReceipt = { jobId, novelId: scope.novelId, backupId, volumeCount: placement.volumeCount, chapterCount: chapters.length, wordCount, firstChapterId, targetHash: after.hash, restoreExpiresAt: restoreExpiresAt.toISOString(), partialImport: preview.partialImport === true, reportUrl: `/api/novels/${encodeURIComponent(scope.novelId)}/imports/${encodeURIComponent(jobId)}/report`, planCount: plans.length, memoryCount: memories.length,
+      ...(info ? { summaryImported: !!m.summary, tagsImported: !!m.tags, summarySavedAsCard: info.cards.some(card => card.title === '导入简介') } : {}) }
     await tx.novelImportApproval.update({ where: { id: approval.id }, data: { consumedAt: now } })
     await tx.novelImportCommit.create({ data: { jobId, approvalId: approval.id, idempotencyKey: input.idempotencyKey, receipt: { ...receipt } } })
     await tx.novelImportJob.update({ where: { id: jobId }, data: { status: 'succeeded', jobVersion: { increment: 1 } } })

@@ -36,6 +36,9 @@ export async function parsePdf(buffer: Buffer, source: string, context: ParseCon
   `, buffer, context)
   context.check()
   const result = emptyImport()
+  // This extractor intentionally skips images. A running header or a page
+  // number is not evidence that the text inside an image was recovered.
+  const imageContent = /\/Subtype\s*\/Image\b|\bBI\s+\//.test(buffer.toString('latin1'))
   let native = 0
   let review = 0
   let failed = 0
@@ -64,6 +67,7 @@ export async function parsePdf(buffer: Buffer, source: string, context: ParseCon
         else result.volumes.push(volume)
       }
       result.warnings.push({ code: 'IMPORT_PDF_COMPLETENESS_UNVERIFIED', message: `第 ${num} 页已提取文字；图片内正文、阅读顺序及复杂布局未经核验，请逐页确认。`, source: pageSource, blocking: true })
+      if (imageContent) result.warnings.push({ code: 'IMPORT_PDF_IMAGE_REVIEW', message: 'PDF 含图片，请核对提取的正文是否完整。', source: pageSource, blocking: true })
       if (text.includes('\ufffd')) result.warnings.push({ code: 'IMPORT_PDF_TEXT_INVALID', message: `第 ${num} 页含替换字符。`, source: pageSource, blocking: true })
     }
     checkStructure(result)

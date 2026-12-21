@@ -4,7 +4,9 @@ vi.mock('../../api/lib/credits.js', () => ({ getModelTierRuntime: async (tier: s
   tier, provider: 'openai', modelName: 'selected-vision', baseUrl: 'https://selected-vision.example/v1', apiKey: 'test-only',
   reasoningEffort: effort ?? 'high', reasoningEfforts: ['low', 'medium', 'high'], multiplierBps: 25000, visionEnabled: true,
 }), resolveCustomReasoningEffort: (effort: string) => effort }))
-vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error {},
+vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message) }
+},
   prisma: { aiUsageLog: { create: mocks.create, update: mocks.update } } }))
 vi.mock('../../api/lib/tool-model-config.js', () => ({ getToolModelRuntime: async () => ({
   baseUrl: 'https://vision.example/v1', apiKey: 'test-only', modelName: 'vision-fixture',
@@ -20,6 +22,12 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('standalone vision internal usage', () => {
+  it('reports reference-image quota rejection without retrying as throttling', async () => {
+    const fetcher = vi.fn(async () => Response.json({ error: { code: 'credit_balance_exhausted' } }, { status: 429 }))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(describeImageWithVision(image, '描述参考图', scope())).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED' })
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
   it('sends selected model, actual image bytes and effort while preserving platform-paid vision policy', async () => {
     const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ choices: [{ message: { content: '描述' } }], usage: { prompt_tokens: 12, completion_tokens: 8 } })))
     vi.stubGlobal('fetch', fetcher)

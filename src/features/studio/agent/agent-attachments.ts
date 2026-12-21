@@ -89,7 +89,7 @@ export function validateAgentFile(file: File): string | null {
   const extension = (file.name.split('.').pop() ?? '').toLowerCase()
 
   if (!(AGENT_FILE_EXTENSIONS as readonly string[]).includes(extension)) {
-    return '文件仅支持 pdf、docx、txt、md、zip、doc 格式；ZIP/DOC 需通过作品导入核验。'
+    return '请选择 TXT、Markdown、Word、PDF 或 ZIP 文件。'
   }
 
   if (!file.size) return '文件不能为空。'

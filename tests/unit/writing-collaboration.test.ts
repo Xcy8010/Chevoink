@@ -161,3 +161,25 @@ it('states collaboration responsibilities without creating a save or review perm
   expect(WRITING_COLLABORATION_GUIDANCE).toContain('局部回读只能说明实际核对的位置')
   expect(WRITING_COLLABORATION_GUIDANCE).toContain('人类感')
 })
+
+it('distinguishes a previous skill review range from the current batch without inferring quality or continuity', async () => {
+  const db = database()
+  db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
+  native.state.mockResolvedValue({ frame: { revision: 5 }, configuration: { pinnedSkillVersions: [{ id: 'voice', version: '2.0.0' }] } })
+  native.evidence.mockResolvedValue({ effects: ['creative_critique', 'chapter_review_batch'].map(action => ({
+    operationId: action, action, resultHash: 'result', outcome: 'succeeded',
+  })) })
+  const metadata = { phase: 'critique', chapterId: 'chapter', revision: 2, start: 1, end: 4, skillIds: ['clue'], skillVersions: ['1.0.0'] }
+  const batch = { kind: 'reviewBatch', reviewType: 'custom', chapters: [{ chapterId: 'chapter', revision: 3, status: 'complete' }] }
+  db.agentOperation.findMany.mockResolvedValue([
+    { id: 'creative_critique', inputSnapshot: { input: { args: { chapterId: 'chapter' }, work: { review: { metadata } } } },
+      effectReceipt: { resultHash: 'result', result: { toolResult: {} } } },
+    { id: 'chapter_review_batch', inputSnapshot: { input: { args: { skillIds: ['voice'] } } },
+      effectReceipt: { resultHash: 'result', result: { toolResult: { display: batch } } } },
+  ] as never)
+  const digest = await read(db)
+  expect(digest).toContain('"skillReviewReceipts":[{"revision":2,"status":"stale","skillIds":["clue"],"skillVersions":["1.0.0"],"range":[1,4]}')
+  expect(digest).toContain('"revision":3,"status":"complete","skillIds":["voice"],"skillVersions":["2.0.0"]')
+  expect(digest).toContain('"continuity":"未调用"')
+  expect(digest).toContain('"humanity":"未调用"')
+})

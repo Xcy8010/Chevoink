@@ -63,6 +63,7 @@ export async function createSkillShareInvite(input: {
     include: { versions: true },
   })
   if (!skill) throw new DataAccessError(404, 'SKILL_NOT_SHAREABLE', '只有自己已发布的技能可以邀请共享。')
+  if (skill.license === 'Private-File') throw new DataAccessError(403, 'SKILL_FILE_PRIVATE', '文件导入的技能仅供自己使用。')
   const versionName = input.version ?? skill.defaultVersion
   const version = skill.versions.find((item) => item.version === versionName && item.status === 'active')
   if (!version) throw new DataAccessError(409, 'SKILL_VERSION_NOT_PUBLISHED', '要共享的技能版本尚未发布。')

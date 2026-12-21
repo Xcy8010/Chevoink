@@ -217,6 +217,10 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
             validTerminal = failure.success && isNovelSetupAuthorityFailure(operation.action, failure.data.code)
               && spec?.scope.novelInitializationProtocol === 2 && hasNovelDirectionDelivery(spec)
               && terminal.content === NOVEL_SETUP_BLOCKED_NOTICE
+          } else if (terminal.localCompletion.kind === 'attachment_import') {
+            validTerminal = operation.action === 'novel_import' && !!current.configuration.initialImportUrl
+              && z.object({ importBoundary: z.literal(true) }).safeParse(receipt.result).success
+              && terminal.content === parsedResult.data.toolResult.output
           } else if (terminal.localCompletion.kind === 'question_timeout') {
             validTerminal = operation.action === 'ask_user' && parsedResult.data.toolResult.questionTimedOut === true
               && (terminal.content === QUESTION_TIMEOUT_NOTICE || terminal.content === LEGACY_QUESTION_TIMEOUT_NOTICE)

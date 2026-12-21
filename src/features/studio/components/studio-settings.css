@@ -416,3 +416,14 @@ html.dark .studio-settings-style {
   .studio-settings-toggle,
   .studio-settings-toggle span { transition: none; }
 }
+
+.studio-keys { font-size: 14px; }
+.studio-settings-main:has(.studio-keys) h1 { margin-bottom: 4px; }
+@media (min-width: 900px) {
+  .studio-keys > div:first-child { align-items: baseline; }
+  .studio-keys > div:first-child > button { margin-top: -42px; align-self: flex-start; }
+}
+.studio-key-row { display: flex; gap: 10px; justify-content: space-between; align-items: center; min-height: 64px; padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+.studio-key-row kbd { font: inherit; color: var(--text-secondary); background: var(--surface-muted); padding: 2px 8px; border-radius: 7px; }
+.studio-key-row button svg { color: var(--text-secondary); }
+.studio-key-row button:hover svg { color: var(--text-primary); }

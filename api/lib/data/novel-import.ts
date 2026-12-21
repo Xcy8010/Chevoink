@@ -73,6 +73,17 @@ export async function invalidateNovelImportSources(tx: Prisma.TransactionClient,
   await tx.sceneTask.updateMany({ where: { novelId }, data: { status: 'abandoned' } })
   await tx.chapterBridge.updateMany({ where: { novelId }, data: { committedAt: null, sourceRevision: -1, targetRevision: -1 } })
   await tx.chapterQualityReport.updateMany({ where: { novelId }, data: { status: 'stale' } })
-  await tx.styleProfile.updateMany({ where: { novelId, confirmed: true }, data: { confirmed: false } })
-  await tx.styleLearningJob.updateMany({ where: { profile: { novelId } }, data: { status: 'paused', pauseRequested: true, enabled: false, claimToken: null, leaseUntil: null, revision: { increment: 1 }, error: 'IMPORT_SOURCE_ARCHIVED' } })
+  // Only profiles derived from the chapters being archived lose their source.
+  // Match ids in PostgreSQL without fetching private sample text into the importer.
+  const affected = new Set<string>()
+  for (let i = 0; i < chapterIds.length; i += 100) {
+    const profiles = await tx.styleProfile.findMany({ where: { novelId,
+      OR: chapterIds.slice(i, i + 100).map(id => ({ document: { metadata: { path: ['chapters'], array_contains: [{ id }] } } })),
+    }, select: { id: true } })
+    for (const profile of profiles) affected.add(profile.id)
+  }
+  if (!affected.size) return
+  const ids = [...affected]
+  await tx.styleProfile.updateMany({ where: { novelId, id: { in: ids }, confirmed: true }, data: { confirmed: false } })
+  await tx.styleLearningJob.updateMany({ where: { profileId: { in: ids }, profile: { novelId }, status: { not: 'discarded' } }, data: { status: 'paused', pauseRequested: true, enabled: false, claimToken: null, leaseUntil: null, revision: { increment: 1 }, error: 'IMPORT_SOURCE_ARCHIVED' } })
 }

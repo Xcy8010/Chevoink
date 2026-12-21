@@ -188,10 +188,11 @@ export async function listNovelSkills(userId: string, novelId: string, transacti
 
   const items: AgentSkillListItem[] = definitions.map((definition) => {
     const installation = installationBySkill.get(definition.id)
+    const shared = definition.source !== BUILTIN_SOURCE && definition.ownerUserId !== userId
     const runtime = runtimeById.get(definition.id)
     // Built-ins follow the current code-asset policy for new tasks. A saved
     // historical lock remains in storage and frozen runs resolve it separately.
-    const activeVersion = runtime?.version ?? installation?.lockedVersion ?? definition.defaultVersion
+    const activeVersion = runtime?.version ?? installation?.lockedVersion ?? (shared ? '' : definition.defaultVersion)
     const customVersion = definition.versions.find((version) => version.version === activeVersion)
     const customManifest = customVersion?.manifest && typeof customVersion.manifest === 'object' && !Array.isArray(customVersion.manifest)
       ? customVersion.manifest as Record<string, unknown>
@@ -200,11 +201,11 @@ export async function listNovelSkills(userId: string, novelId: string, transacti
     return {
       id: definition.id,
       name: definition.name,
-      description: definition.description,
+      description: typeof customManifest?.description === 'string' ? customManifest.description : definition.description,
       source: definition.source as AgentSkillListItem['source'],
       license: definition.license,
       status: definition.status as AgentSkillListItem['status'],
-      defaultVersion: definition.defaultVersion,
+      defaultVersion: shared ? activeVersion : definition.defaultVersion,
       activeVersion,
       enabled: installation?.enabled ?? definition.source === BUILTIN_SOURCE,
       phases: runtime?.phases ?? (Array.isArray(customManifest?.phases) ? customManifest.phases.filter((value): value is string => typeof value === 'string') : []),
@@ -214,14 +215,14 @@ export async function listNovelSkills(userId: string, novelId: string, transacti
       priority: installation?.priority ?? runtime?.priority ?? (typeof customManifest?.priority === 'number' ? customManifest.priority : 0),
       lastUsedAt: usage?.lastUsedAt.toISOString() ?? null,
       usageCount: usage?.count ?? 0,
-      versions: definition.versions.map((version) => ({
+      versions: definition.versions.filter(v => !shared || (v.version === activeVersion && v.status === 'active')).map((version) => ({
         version: version.version,
         status: version.status as AgentSkillListItem['status'],
         contentHash: version.contentHash,
         createdAt: version.createdAt.toISOString(),
       })),
       canEdit: definition.ownerUserId === userId,
-      latestAudit: definition.audits[0]
+      latestAudit: !shared && definition.audits[0]
         ? {
             id: definition.audits[0].id,
             version: definition.audits[0].version,
@@ -262,10 +263,12 @@ export async function getNovelSkillDetail(
   const item = payload.items.find((skill) => skill.id === skillId)
   if (!item) throw new DataAccessError(404, 'SKILL_NOT_FOUND', '技能不存在或无权访问。')
   const versionName = requestedVersion ?? item.activeVersion
+  const shared = !item.canEdit && item.source !== BUILTIN_SOURCE
+  if (shared && versionName !== item.activeVersion) throw new DataAccessError(404, 'SKILL_VERSION_NOT_FOUND', '技能版本不存在。')
   const definition = await prisma.agentSkillDefinition.findFirst({
-    where: { id: skillId, OR: [{ source: BUILTIN_SOURCE }, { ownerUserId: userId }, { installations: { some: { userId, scope: NOVEL_SCOPE, scopeId: novelId } } }] },
+    where: { id: skillId, OR: [{ source: BUILTIN_SOURCE }, { ownerUserId: userId }, { installations: { some: { userId, scope: NOVEL_SCOPE, scopeId: novelId, lockedVersion: versionName } } }] },
     include: {
-      versions: { where: { version: versionName }, take: 1 },
+      versions: { where: { version: versionName, ...(shared ? { status: 'active' as const } : {}) }, take: 1 },
       audits: { where: { version: versionName }, orderBy: { createdAt: 'desc' }, take: 10 },
       evals: { where: { version: versionName, userId, novelId }, orderBy: { createdAt: 'desc' }, take: 10 },
     },
@@ -309,10 +312,20 @@ export async function updateNovelSkill(
   await ensureNovelInstallations(userId, novelId, transaction)
   const definition = await db.agentSkillDefinition.findFirst({
     where: { id: skillId, status: 'active', OR: [{ source: BUILTIN_SOURCE }, { ownerUserId: userId }, { installations: { some: { userId, scope: NOVEL_SCOPE, scopeId: novelId } } }] },
-    select: { id: true, defaultVersion: true },
+    select: { id: true, defaultVersion: true, source: true, ownerUserId: true },
   })
   if (!definition) throw new DataAccessError(404, 'SKILL_NOT_FOUND', '技能不存在或无权访问。')
 
+  // An invitation grants one installed version. Never follow the author's
+  // latest default or recreate an installation that was just removed.
+  if (definition.source !== BUILTIN_SOURCE && definition.ownerUserId !== userId) {
+    if (patch.lockedVersion !== undefined) throw new DataAccessError(403, 'SKILL_VERSION_LOCKED', '共享技能只能使用受邀版本。')
+    if (patch.enabled !== undefined) await db.agentSkillInstallation.updateMany({
+      where: { skillId, userId, scope: NOVEL_SCOPE, scopeId: novelId, lockedVersion: { not: null } },
+      data: { enabled: patch.enabled },
+    })
+    return listNovelSkills(userId, novelId, transaction)
+  }
   const lockedVersion = patch.lockedVersion === undefined ? undefined : patch.lockedVersion ?? definition.defaultVersion
   if (lockedVersion) {
     const version = await db.agentSkillVersion.findUnique({
@@ -322,9 +335,10 @@ export async function updateNovelSkill(
     if (!version || version.status !== 'active') throw new DataAccessError(409, 'SKILL_VERSION_NOT_FOUND', '指定的已发布技能版本不存在，无法回滚。')
   }
 
-  await db.agentSkillInstallation.update({
+  await db.agentSkillInstallation.upsert({
     where: { skillId_userId_scope_scopeId: { skillId, userId, scope: NOVEL_SCOPE, scopeId: novelId } },
-    data: {
+    create: { skillId, userId, scope: NOVEL_SCOPE, scopeId: novelId, enabled: patch.enabled ?? false, lockedVersion: lockedVersion ?? definition.defaultVersion },
+    update: {
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
       ...(lockedVersion !== undefined ? { lockedVersion } : {}),
     },
@@ -348,8 +362,8 @@ async function persistAudit(input: {
   userId: string
   contentHash: string
   findings: string[]
-}): Promise<void> {
-  await prisma.agentSkillAudit.create({
+}, tx: Prisma.TransactionClient): Promise<void> {
+  await tx.agentSkillAudit.create({
     data: {
       skillId: input.skillId,
       version: input.version,
@@ -364,12 +378,15 @@ async function persistAudit(input: {
 export async function createNovelSkillDraftWithId(
   userId: string,
   novelId: string,
-  input: CreateNovelSkillRequest, transaction?: Prisma.TransactionClient
+  input: CreateNovelSkillRequest, transaction?: Prisma.TransactionClient,
+  file?: { filename: string },
 ): Promise<{ skillId: string; payload: NovelSkillsPayload }> {
   await assertOwnedNovel(userId, novelId, transaction)
   const version = '0.1.0'
-  const source = input.source === 'agent' ? 'agent' : 'user'
-  const artifacts = buildCustomSkillArtifacts(input, version, source)
+  const source = file ? 'third_party' : input.source === 'agent' ? 'agent' : 'user'
+  const artifacts = buildCustomSkillArtifacts(input, version, source, file ? {
+    license: 'Private-File', attribution: file.filename, sourcePackage: 'local/file',
+  } : undefined)
   const skillId = `custom.${randomUUID()}`
   const save = async (tx: Prisma.TransactionClient) => {
     await tx.agentSkillDefinition.create({
@@ -481,10 +498,15 @@ export async function createNovelSkillVersion(
   userId: string,
   novelId: string,
   skillId: string,
-  input: CreateNovelSkillVersionRequest,
+  input: CreateNovelSkillVersionRequest, enable = false,
 ): Promise<NovelSkillsPayload> {
-  await assertOwnedNovel(userId, novelId)
-  const existing = await findOwnedSkill(userId, skillId)
+  return prisma.$transaction(tx => saveSkillVersion(userId, novelId, skillId, input, enable, tx))
+}
+
+async function saveSkillVersion(userId: string, novelId: string, skillId: string, input: CreateNovelSkillVersionRequest,
+  enable: boolean, tx: Prisma.TransactionClient) {
+  await assertOwnedNovel(userId, novelId, tx)
+  const existing = await findOwnedSkill(userId, skillId, tx)
   const existingVersion = existing.versions.find((version) => version.version === existing.defaultVersion)
   const existingManifest = existingVersion?.manifest && typeof existingVersion.manifest === 'object' && !Array.isArray(existingVersion.manifest)
     ? existingVersion.manifest as Record<string, unknown>
@@ -499,7 +521,7 @@ export async function createNovelSkillVersion(
   const owner = existing.source === 'agent' ? 'agent' : existing.source === 'third_party' ? 'third_party' : 'user'
   const artifacts = buildCustomSkillArtifacts(input, input.version, owner, provenance)
   try {
-    await prisma.agentSkillVersion.create({
+    await tx.agentSkillVersion.create({
       data: {
         skillId,
         version: input.version,
@@ -515,8 +537,12 @@ export async function createNovelSkillVersion(
     }
     throw error
   }
-  await persistAudit({ skillId, version: input.version, userId, contentHash: artifacts.contentHash, findings: artifacts.findings })
-  return listNovelSkills(userId, novelId)
+  await persistAudit({ skillId, version: input.version, userId, contentHash: artifacts.contentHash, findings: artifacts.findings }, tx)
+  if (enable) {
+    if (artifacts.findings.length) throw new DataAccessError(400, 'SKILL_NOT_ACCEPTED', artifacts.findings[0])
+    return verifyAndEnable(userId, novelId, skillId, input.version, input, tx)
+  }
+  return listNovelSkills(userId, novelId, tx)
 }
 
 export async function testNovelSkill(
@@ -585,6 +611,29 @@ export async function testNovelSkill(
   return result
 }
 
+/** Keep private installs atomic. A failed check must not leave a second draft behind. */
+export async function installWritingSkill(userId: string, novelId: string, input: CreateNovelSkillRequest, filename?: string, transaction?: Prisma.TransactionClient) {
+  const install = async (tx: Prisma.TransactionClient) => {
+    const { skillId, payload } = await createNovelSkillDraftWithId(userId, novelId, input, tx, filename ? { filename } : undefined)
+    const item = payload.items.find(skill => skill.id === skillId)!
+    if (item.latestAudit?.status !== 'passed') throw new DataAccessError(400, 'SKILL_NOT_ACCEPTED', item.latestAudit?.findings[0] || '请检查写作要求。')
+    return verifyAndEnable(userId, novelId, skillId, item.defaultVersion, input, tx)
+  }
+  return transaction ? install(transaction) : prisma.$transaction(install)
+}
+
+async function verifyAndEnable(userId: string, novelId: string, skillId: string, version: string,
+  input: CreateNovelSkillRequest, tx: Prisma.TransactionClient) {
+  for (const expectMatch of [true, false]) {
+    const prompt = expectMatch ? input.triggerPhrases[0] : input.negativeTriggerPhrases[0]
+    const result = await testNovelSkill(userId, novelId, skillId, {
+      version, phase: input.phases[0], intent: input.intents[0], mode: input.modes[0], prompt, expectMatch,
+    }, tx)
+    if (!result.passed) throw new DataAccessError(400, 'SKILL_TEST_FAILED', '技能的适用场景不明确，请调整名称或写作要求。')
+  }
+  return publishNovelSkillVersion(userId, novelId, skillId, version, tx)
+}
+
 export async function publishNovelSkillVersion(
   userId: string,
   novelId: string,
@@ -637,7 +686,7 @@ export async function deleteNovelSkill(userId: string, novelId: string, skillId:
 }
 
 /** 运行时目录：内置代码资产 + 当前作品已启用且已发布的私有技能。 */
-export async function resolveRuntimeSkillContext(userId: string, novelId: string, runId?: string, transaction?: Prisma.TransactionClient): Promise<{ catalog: AgentSkill[]; routerVersion: string }> {
+export async function resolveRuntimeSkillContext(userId: string, novelId: string, runId?: string, transaction?: Prisma.TransactionClient, policy: 'strict' | 'skipUnavailableCustom' = 'strict'): Promise<{ catalog: AgentSkill[]; routerVersion: string }> {
   const db = transaction ?? prisma
   let saved = runId ? await db.agentSkillRun.findFirst({ where: { runId, userId, novelId } }) : null
   const run = runId ? await db.agentRun.findFirst({ where: { id: runId, userId, novelId }, select: { runtimeProtocolVersion: true, taskRootId: true, status: true } }) : null
@@ -693,7 +742,7 @@ export async function resolveRuntimeSkillContext(userId: string, novelId: string
     const versionName = pinned.get(installation.skillId) ?? installation.lockedVersion ?? installation.skill.defaultVersion
     const version = installation.skill.versions.find((item) => item.version === versionName && item.status === 'active')
     if (!version) {
-      if (pinned.has(installation.skillId)) throw new DataAccessError(409, 'SKILL_FROZEN_VERSION_UNAVAILABLE', '原任务的技能版本不可用，不能替换为新版本继续。')
+      if (policy === 'strict' && pinned.has(installation.skillId)) throw new DataAccessError(409, 'SKILL_FROZEN_VERSION_UNAVAILABLE', '原任务的技能版本不可用，不能替换为新版本继续。')
       continue
     }
     const custom = customSkillToRuntime({
@@ -707,13 +756,13 @@ export async function resolveRuntimeSkillContext(userId: string, novelId: string
       instructions: version.instructions,
     })
     if (custom) runtime.push(custom)
-    else if (pinned.has(installation.skillId)) throw new DataAccessError(409, 'SKILL_FROZEN_VERSION_UNAVAILABLE', '原任务的技能资源无效，不能忽略后继续。')
+    else if (policy === 'strict' && pinned.has(installation.skillId)) throw new DataAccessError(409, 'SKILL_FROZEN_VERSION_UNAVAILABLE', '原任务的技能资源无效，不能忽略后继续。')
   }
   return { catalog: runtime, routerVersion }
 }
 
 export async function resolveEnabledRuntimeSkills(userId: string, novelId: string, runId?: string, transaction?: Prisma.TransactionClient): Promise<AgentSkill[]> {
-  return (await resolveRuntimeSkillContext(userId, novelId, runId, transaction)).catalog
+  return (await resolveRuntimeSkillContext(userId, novelId, runId, transaction, 'skipUnavailableCustom')).catalog
 }
 
 /** 路由热路径不做目录同步；没有安装记录等价于默认启用，关闭后下一轮立即生效。 */

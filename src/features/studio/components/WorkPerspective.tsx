@@ -1,3 +1,4 @@
+import { sidebarGesture } from '../sidebar-gesture'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { BookCopy, Brain, ChevronLeft, GitCompareArrows, Network, PanelRightClose, Wrench } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -12,6 +13,8 @@ import { WORK_OPEN_DOCUMENT } from './work-viewer-events'
 type Props = {
   conversationRail: ReactNode; conversation: ReactNode; onConversationLayout?: (layout: WorkConversation) => void; activityDock?: ReactNode; activityDockId?: string; activityDockExpanded?: boolean
   inspector: ReactNode; viewer?: ReactNode; viewerIdentity?: string | null; scopeKey?: string
+  sidebarOpen?: boolean
+  onSidebarChange?: (open:boolean)=>void
   rightOpen: boolean; inspectorWidth: number; viewerWidth: number
   onToggleRight: () => void; inspectorTab: WorkInspectorTab; onSelectInspectorTab: (tab: WorkInspectorTab) => void
 }
@@ -31,9 +34,12 @@ function restoreSplit(scope: string | undefined, fallback: WorkSplit): WorkSplit
   } catch { /* Optional preferences. */ }
   return fallback
 }
-type Gesture = WorkSplitGesture & { pointer: number }
+type Gesture = WorkSplitGesture & {
+  pointer: number
+  sidebar?: { width:number; expand: ReturnType<typeof sidebarGesture>; folded:boolean; change:(value:boolean)=>void }
+}
 
-export default function WorkPerspective({ conversationRail, conversation, onConversationLayout, activityDock, activityDockId, activityDockExpanded = true, inspector, viewer, scopeKey, rightOpen, inspectorWidth, viewerWidth, onToggleRight, onSelectInspectorTab }: Props) {
+export default function WorkPerspective({ sidebarOpen, onSidebarChange, conversationRail, conversation, onConversationLayout, activityDock, activityDockId, activityDockExpanded = true, inspector, viewer, scopeKey, rightOpen, inspectorWidth, viewerWidth, onToggleRight, onSelectInspectorTab }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const contentHandle = useRef<HTMLDivElement>(null)
   const restoreSeparatorFocus = useRef(false)
@@ -104,7 +110,21 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
   useLayoutEffect(() => {
     const node = root.current
     if (!node) return
-    const measure = () => setWidth(node.getBoundingClientRect().width)
+    const host = node.closest('.studio-workspace')
+    const measure = () => {
+      const size = node.getBoundingClientRect().width
+      const sidebar = host?.querySelector<HTMLElement>('[data-workspace-sidebar][data-sidebar-folding=true]')
+      // Flex tracks intermediate pixels. Only change the split target once,
+      // instead of rendering the full conversation on each animation frame.
+      if (sidebar) {
+        const finalWidth = Number.parseFloat(sidebar.style.width)
+        if (Number.isFinite(finalWidth)) {
+          setWidth(Math.round(size + sidebar.getBoundingClientRect().width - finalWidth))
+          return
+        }
+      }
+      setWidth(size)
+    }
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     observer?.observe(node)
@@ -114,8 +134,26 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
   const flush = useCallback(() => {
     const gesture = drag.current
     if (!gesture || pendingX.current === null) return
-    update(advanceWorkSplitGesture(gesture, splitRef.current, pendingX.current))
+    const x = pendingX.current
     pendingX.current = null
+    const sidebar = gesture.sidebar
+    const current = splitRef.current
+    // First fold the conversation. Keep dragging into the task list to
+    // fold it too. On reversal restore the task list before the chat.
+    const next = sidebar?.folded ? current : advanceWorkSplitGesture(gesture,current,x)
+    if (sidebar && next.chatCollapsed) {
+      const fold = !sidebar.expand(x)
+      if (fold !== sidebar.folded) {
+        const shift = fold ? sidebar.width : -sidebar.width
+        sidebar.folded = fold
+        sidebar.change(!fold)
+        gesture.width += shift
+        gesture.left = (gesture.left ?? 0) - shift
+        gesture.start = fitWorkSplit(next,gesture.width,gesture.hasViewer)
+        gesture.x = x
+      }
+    }
+    if (next!==current) update(next)
   }, [update])
   const finish = useCallback(() => {
     if (!drag.current) return
@@ -172,6 +210,11 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
       if (inspectorNode && !start.inspectorCollapsed) start.inspector = inspectorNode.getBoundingClientRect().width
       start.chat = start.chatCollapsed ? 0 : measured - start.rail - start.viewer - start.inspector
       drag.current = { x: event.clientX, left: bounds.left, start, width: measured, boundary, pointer: event.pointerId, hasViewer }
+      const sidebar = root.current.closest('.studio-workspace')?.querySelector<HTMLElement>('[data-workspace-sidebar=open]')
+      if (sidebarOpen && onSidebarChange && sidebar && boundary==='content') {
+        drag.current.sidebar = { width:sidebar.getBoundingClientRect().width, folded:false, change:onSidebarChange,
+          expand:sidebarGesture(bounds.left - 56) }
+      }
       root.current.setPointerCapture(event.pointerId)
       document.documentElement.dataset.studioResizing = 'true'
       setDragging(true)
@@ -214,7 +257,7 @@ export default function WorkPerspective({ conversationRail, conversation, onConv
     } as CSSProperties}>{conversation}</main>
     <aside id={activityDockId} aria-hidden={!dockVisible} {...(!dockVisible ? { inert: '' } : {})} className="work-activity-dock absolute bottom-0 z-40 min-h-0 overflow-y-auto overflow-x-hidden" style={{ top: 'var(--work-chat-header-height, 3.25rem)', width: motion.dock, opacity: dockProgress, right: motion.inspector + motion.viewer + WORK_ACTIVITY_DOCK_EDGE_GAP }}><div className="px-3 pt-2 pb-4" style={{ width: WORK_ACTIVITY_DOCK_WIDTH }}>{dockContent}</div></aside>
     <section data-studio-panel="workViewer" aria-hidden={!viewerOpen} {...(!viewerOpen ? { inert: '' } : {})} className="work-split-column h-full min-h-0 shrink-0 overflow-hidden border-[var(--border-subtle)]" style={{ width: motion.viewer, maxWidth: `calc(100% - ${motion.rail + motion.inspector}px)`, borderLeftWidth: motion.viewer > 0 ? 1 : 0 }}><div className="h-full" style={{ minWidth: WORK_SPLIT.viewer }}>{viewer ?? (retainedViewer.scopeKey === scopeKey ? retainedViewer.viewer : undefined)}</div></section>
-    <aside data-studio-panel="workInspector" className="work-split-column work-inspector-column relative ml-auto h-full min-h-0 shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--app-bg)]" style={{ width: motion.inspector, maxWidth: `calc(100% - ${motion.rail}px)` }}>
+    <aside data-studio-panel="workInspector" className="work-split-column work-inspector-column relative ml-auto h-full min-h-0 shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--app-bg)]" style={{ width: geometry.chatCollapsed && !viewerOpen && !motion.chat ? '100%' : motion.inspector, maxWidth: `calc(100% - ${motion.rail}px)` }}>
       <div aria-hidden={!inspectorOpen} {...(!inspectorOpen ? { inert: '' } : {})} className={cn('absolute inset-0 overflow-hidden transition-opacity duration-200', inspectorOpen ? 'opacity-100' : 'pointer-events-none opacity-0')}>{inspector}</div>
       {!inspectorOpen ? <div className="absolute inset-0 flex flex-col items-center py-2"><button type="button" onClick={toggleInspector} className="flex h-9 w-9 items-center justify-center" aria-label="展开检查区"><ChevronLeft className="h-4 w-4" /></button>{items.map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-label={label} title={label} className="mt-2 flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--surface-muted)]" onClick={() => { onSelectInspectorTab(key); toggleInspector() }}><Icon className="h-4 w-4" /></button>)}</div> : <button type="button" onClick={toggleInspector} className="absolute left-1 top-2 z-20 rounded p-1.5 text-[var(--text-secondary)]" aria-label="收起检查区"><PanelRightClose className="h-4 w-4" /></button>}
     </aside>

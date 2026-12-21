@@ -1,3 +1,4 @@
+import { dialogueLimit } from '../draft-rhythm.js'
 import { z } from 'zod'
 import { prisma, DataAccessError } from '../../prisma.js'
 import { runtimeJson } from '../runtime-common.js'
@@ -28,16 +29,23 @@ export async function prepareCreativeReview(ctx: ToolContext, args: Args, phase:
   if (!chapter) throw new DataAccessError(404, 'CREATIVE_SOURCE_NOT_FOUND', '章节不存在或不属于当前作品。')
   const start = args.start ?? 0, end = Math.min(args.end ?? chapter.content.length, chapter.content.length)
   if (start >= end) throw new DataAccessError(422, 'CREATIVE_RANGE_INVALID', '批评或修订范围为空或超出当前正文。')
-  const { catalog, routerVersion } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, ctx.transaction)
-  const resources = args.skillIds.map(id => loadSkill(id, phase, args.creativeFreedom, catalog, ctx.chapterReviewWorkflowEnabled)).filter(Boolean).join('\n\n')
+  const { catalog, routerVersion } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, ctx.transaction, 'skipUnavailableCustom')
+  const instructions = args.skillIds.map(id => loadSkill(id, phase, args.creativeFreedom, catalog, ctx.chapterReviewWorkflowEnabled))
+  if (!instructions.length || instructions.some(instruction => !instruction)) {
+    throw new DataAccessError(422, 'CREATIVE_SKILL_UNAVAILABLE', '所选技能已停用或不可用，本次未检查。继续其余工作，不要重复调用失效技能。')
+  }
+  const { getLearnedStyleDigest } = await import('../style-learning.js')
+  // Drafting rules include instructions to return prose. Keep them out of an independent critique.
+  const activeStyle = phase === 'critique' ? '' : await getLearnedStyleDigest(ctx.userId, ctx.novelId, db)
+  const resources = [...instructions, activeStyle].filter(Boolean).join('\n\n')
   const localReview = phase === 'critique' && ['4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion)
     && (start > 0 || end < chapter.content.length) ? `\n${LOCAL_FICTION_REVIEW_GUIDANCE}` : ''
   const source = chapter.content.slice(start, end)
   if (phase === 'critique') return creativeReviewWorkSchema.parse({ version: 1, phase, chapter, start, end,
-    system: `你是与写作者上下文隔离的小说批评编辑。只依据给定原文指出问题，不续写、不改写、不套固定检查表。每条含编号、短引文、问题和修改方向；把事实硬伤与审美建议分开。${localReview}\n${resources}`,
-    content: `章节：${chapter.title}，revision=${chapter.revision}，范围=[${start},${end})\n原文：\n${source}`, temperature: 0.25,
-    artifactType: 'continuityReview', title: `${chapter.title} · 独立批评`, summary: `revision ${chapter.revision} / ${args.skillIds.join(',')}`,
-    metadata: { chapterId: chapter.id, revision: chapter.revision, start, end, skillIds: args.skillIds, phase }, critique: null })
+    system: `你是与写作者上下文隔离的小说批评编辑。按所选技能的审查要求和自检项核对原文，写作步骤只作为判断依据。只依据给定原文指出问题，无问题时如实说明，不续写、不改写、不套固定检查表。每条含编号、短引文、问题和修改方向；把事实硬伤与审美建议分开。${localReview}\n${resources}`,
+    content: `章节：${chapter.title}，revision=${chapter.revision}，范围=[${start},${end})\n原文：\n${source}\n\n原文结束。先判断原文里有没有技能要检查的内容。没有就直接说明，例如没有人物对白时，只说明本段没有可检查的对白，不评论对白长度。每个问题先逐字引用对应原句，再指出具体问题。文笔库中的示例和写作要求不能当作原文证据。`, temperature: 0.25,
+    artifactType: 'continuityReview', title: `${chapter.title} · 技能审查`, summary: `revision ${chapter.revision} / ${args.skillIds.join(',')}`,
+    metadata: { chapterId: chapter.id, revision: chapter.revision, start, end, skillIds: args.skillIds, skillVersions: args.skillIds.map(id => catalog.find(s => s.id === id)?.version ?? null), phase }, critique: null })
   const critique = await db.agentArtifact.findFirst({ where: { id: args.critiqueArtifactId, artifactType: 'continuityReview', run: { userId: ctx.userId, novelId: ctx.novelId } } })
   const metadata = z.object({ chapterId: z.literal(chapter.id), revision: z.literal(chapter.revision), phase: z.literal('critique') }).safeParse(critique?.metadata)
   if (!critique || !metadata.success) throw new DataAccessError(409, 'CREATIVE_CRITIQUE_STALE', '批评产物不存在、不属于当前章节，或正文版本已变化；请核对当前批评，不基于旧文本修订。')
@@ -62,10 +70,27 @@ export async function assertCreativeReviewCurrent(ctx: ToolContext, work: Creati
   }
 }
 
+export function dialogueEvidence(instructions: string, source: string) {
+  const limit = dialogueLimit(instructions)
+  if (!limit) return
+  const long: string[] = []
+  for (const quote of source.matchAll(/“([^“”\n]+)”|「([^「」\n]+)」|"([^"\n]+)"/gu)) {
+    for (const sentence of (quote[1]||quote[2]||quote[3]).match(/[^。！？!?]+[。！？!?]*/gu) ?? []) {
+      const count = sentence.match(/[\p{L}\p{N}]/gu)?.length ?? 0
+      if (count > limit) long.push('“'+sentence.trim()+'”（'+count+' 字）')
+    }
+  }
+  if (long.length) return '按引号内的句子统计，有 '+long.length+' 句超过 '+limit+' 字（不计标点）。建议把动作描写移到引号外，长句拆成短句。\n'+long.slice(0,5).join('\n')
+}
+
 export async function saveCreativeReview(ctx: ToolContext, work: CreativeReviewWork, text: string): Promise<ToolResult> {
   const db = ctx.transaction ?? prisma
   await assertCreativeReviewCurrent(ctx, work)
   ctx.signal.throwIfAborted()
+  if (work.phase === 'critique') {
+    const evidence = dialogueEvidence(work.system, work.chapter.content.slice(work.start, work.end))
+    if (evidence) text = /(?:没有|无|未发现|不存在).{0,16}(?:对白|问题|台词)|(?:全部|所有|均).{0,10}符合/u.test(text) ? evidence : evidence+'\n\n'+text
+  }
   const artifact = await db.agentArtifact.create({ data: { runId: ctx.runId, artifactType: work.artifactType,
     title: work.title, summary: work.summary, content: text, metadata: runtimeJson(work.metadata).value } })
   return work.phase === 'critique' ? { output: `独立批评已保存为 artifactId=${artifact.id}。\n${text.slice(0, 5000)}`, summary: `独立批评《${work.chapter.title}》` }

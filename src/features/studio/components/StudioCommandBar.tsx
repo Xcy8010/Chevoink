@@ -1,9 +1,12 @@
+import StudioNovelSubmenu from './StudioNovelSubmenu'
+import { ImportDestinationChoices, type ImportDestination } from './ImportDestinationMenu'
 import { openSitePage } from '@/lib/site-tab'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, BookOpenText, Bug, ChevronRight, ExternalLink, FilePlus2, FileText, Flag, FolderDown, FolderPlus, ImagePlus, Lightbulb, NotebookPen, PanelLeftClose, PanelLeftOpen, RotateCcw, Trash2, Upload } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { commands, commandIds, canDispatch, shortcutChord, shortcutLabel, useShortcuts, type Command } from '../studio-shortcuts'
+import { useNavigate } from 'react-router-dom'
 
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { cn } from '@/lib/utils'
@@ -16,6 +19,8 @@ import { studioInert } from './use-studio-presence'
 import StudioDocumentPicker, { type DocumentKind, type DocumentPickerData } from './StudioDocumentPicker'
 
 type Props = {
+  onSettings?: () => void
+  onChat?: () => void
   workspaceSidebarOpen?: boolean
   onWorkspaceSidebarToggle?: () => void
   workspaceControls?: boolean
@@ -41,7 +46,7 @@ type Props = {
   onOpenPlanSettings: (id: string) => void
   onExport: () => void
   /** 入口始终展示；服务端开关关闭时由导入弹窗给出未开放提示，不在菜单层隐藏 */
-  onImport: () => void
+  onImport: (destination: ImportDestination) => void
   onDeleteNovel: () => void
   /** 顶部「作品」菜单的结构操作 */
   onCreateVolume?: () => void
@@ -68,12 +73,15 @@ const STUDIO_MENUS: { key: StudioMenuKey; label: string }[] = [
   { key: 'help', label: '帮助' },
 ]
 
+type NovelPicker = DocumentKind | 'import'
+
 const dropdownClass = 'studio-floating-menu absolute left-0 top-[calc(100%+7px)] z-50 rounded-[12px] border border-[var(--border-subtle)] p-1 shadow-[0_18px_50px_rgba(15,23,42,.18)] [--studio-motion-origin:top_left]'
 
 export default function StudioCommandBar(props: Props) {
   const captionHost = useContext(DesktopCaptionHost)
   const [openMenu, setOpenMenu] = useState<StudioMenuKey | null>(null)
-  const [picker, setPicker] = useState<DocumentKind | null>(null)
+  const [picker, setPicker] = useState<NovelPicker | null>(null)
+  const [focusPicker,setFocusPicker] = useState(false)
   const pickerId = useId()
   const pickerTrigger = useRef<HTMLButtonElement | null>(null)
   const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
@@ -84,22 +92,74 @@ export default function StudioCommandBar(props: Props) {
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [openMenu])
-  const item = 'flex min-h-9 w-full items-center gap-2 px-2.5 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--surface-muted)]'
+  const navigate = useNavigate()
+  const bindings = useShortcuts()
+  const hide = useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const hidePicker = useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const hoverKey = useRef<StudioMenuKey|null>(null)
+  const keep = () => clearTimeout(hide.current)
+  const leave = () => {
+    keep()
+    hide.current = setTimeout(()=>{ setOpenMenu(null); setPicker(null); hoverKey.current=null },155)
+  }
+  const clearPicker = () => {
+    clearTimeout(hidePicker.current)
+    hidePicker.current = setTimeout(()=>setPicker(null),145)
+  }
+  useEffect(()=>()=>{clearTimeout(hide.current);clearTimeout(hidePicker.current)},[])
+  const item = 'flex min-h-8 rounded-lg w-full items-center gap-2 px-2.5 text-left text-[13px] text-[var(--text-primary)] transition hover:bg-[var(--surface-muted)]'
   const toggleMenu = (key: StudioMenuKey) => {
     setPicker(null)
-    setOpenMenu(current => current === key ? null : key)
+    const hovered = hoverKey.current === key
+    hoverKey.current = null
+    setOpenMenu(current => current === key && !hovered ? null : key)
   }
   const closeMenu = () => {
+    keep()
+    hoverKey.current=null
     menuRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus({ preventScroll: true })
     setPicker(null)
     setOpenMenu(null)
   }
   const triggerClass = (active: boolean) => cn('inline-flex h-8 items-center justify-center rounded-[8px] px-2 text-sm font-medium transition-colors', active ? 'bg-[var(--surface-muted)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]')
+  const hint = (id:Command) => bindings.key(id) && <span aria-hidden="true" className="ml-auto whitespace-nowrap pl-3 text-xs text-[var(--text-secondary)]">{shortcutLabel(bindings.key(id))}</span>
+  const pickerButton = (kind: NovelPicker, label: string) => (
+    <button type="button" data-picker={kind}
+      onPointerEnter={event=>{
+        if(event.pointerType!=='mouse') return
+        clearTimeout(hidePicker.current)
+        setFocusPicker(false)
+        pickerTrigger.current=event.currentTarget
+        setPicker(kind)
+      }}
+      onPointerLeave={event=>{if(event.pointerType==='mouse') clearPicker()}}
+      aria-controls={picker === kind ? pickerId : undefined} aria-expanded={picker === kind}
+      className={cn(item, picker === kind && 'bg-[var(--surface-muted)]')}
+      onClick={event => { setFocusPicker(true); pickerTrigger.current = event.currentTarget; setPicker(picker === kind && focusPicker ? null : kind) }}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowRight') return
+        event.preventDefault()
+        setFocusPicker(true)
+        pickerTrigger.current = event.currentTarget
+        setPicker(kind)
+      }}>
+      <span className="flex flex-1 items-center">{label}{hint(kind==='import'?'importMenu':kind==='chapter'?'chapters':'plans')}</span>
+      <ChevronRight aria-hidden="true" className="ml-auto h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+    </button>
+  )
   const renderDropdown = (key: StudioMenuKey, widthClass: string, children: ReactNode) => (
-    <StudioPresence kind="menu">{openMenu === key ? <div className={cn(dropdownClass, widthClass)}>
+    <StudioPresence kind="menu">{openMenu === key ? <div className={cn(dropdownClass, widthClass)} onPointerOver={e=>{
+      if((e.target as Element).closest('.studio-document-picker')) clearTimeout(hidePicker.current)
+    }} onPointerOut={e=>{
+      if((e.target as Element).closest('.studio-document-picker') && !(e.relatedTarget instanceof Element && e.relatedTarget.closest('.studio-document-picker'))) clearPicker()
+    }}>
       {key === 'novel' ? <>
         <div className="studio-novel-actions overflow-y-auto overscroll-contain">{children}</div>
-        <StudioPresence kind="menu">{picker && <StudioDocumentPicker key={picker} id={pickerId} kind={picker} data={props.documents} trigger={pickerTrigger.current}
+        <StudioPresence kind="menu">{picker === 'import' ? (
+          <StudioNovelSubmenu autoFocus={focusPicker} id={pickerId} trigger={pickerTrigger.current} label="导入位置" width="w-64">
+            <ImportDestinationChoices hint={destination=>hint(destination==='new'?'importNew':'importHere')} className={cn(item, 'rounded-lg')} onChoose={destination => { closeMenu(); props.onImport(destination) }} />
+          </StudioNovelSubmenu>
+        ) : picker && <StudioDocumentPicker autoFocus={focusPicker} key={picker} id={pickerId} kind={picker} data={props.documents} trigger={pickerTrigger.current}
           onSelect={id => {
             closeMenu()
             if (picker === 'chapter') props.onOpenChapterSettings(id)
@@ -111,72 +171,79 @@ export default function StudioCommandBar(props: Props) {
   const publishLabel = props.published ? '更新发布' : '发布'
   const novelCompleted = props.novelStatus === 'completed'
   const completionLabel = novelCompleted ? '继续连载' : '完结作品'
-  const completionButton = props.onToggleNovelCompletion && props.novelStatus ? (
-    <button type="button" className={item} onClick={() => { closeMenu(); props.onToggleNovelCompletion?.() }}>
-      {novelCompleted ? <RotateCcw className="h-3.5 w-3.5" /> : <Flag className="h-3.5 w-3.5" />}
-      {completionLabel}
-    </button>
-  ) : null
-
+  const actions: Partial<Record<Command,()=>void>> = {
+    remove:props.onDeleteNovel, settings:props.onSettings, chat:props.onChat, sidebar:props.onWorkspaceSidebarToggle,
+    novel:props.switchingNovel?undefined:props.onCreateNovel, volume:props.onCreateVolume, chapter:props.onCreateChapter,
+    plan:props.onCreatePlan, meta:props.onOpenMeta, publish:props.onPublish, cover:props.onOpenCover, export:props.onExport,
+    complete:props.novelStatus ? props.onToggleNovelCompletion : undefined,
+    importHere:()=>props.onImport('current'), importNew:()=>props.onImport('new'),
+    workPage:props.detailPreviewHref?()=>navigate(props.detailPreviewHref!):undefined,
+    read:props.previewHref?()=>navigate(props.previewHref!):undefined,
+    suggestion:()=>setFeedbackKind('suggestion'), bug:()=>setFeedbackKind('bug'), docs:()=>openSitePage('/account/docs'),
+  }
+  useEffect(()=>{
+    function handle(event:KeyboardEvent) {
+      if(event.isComposing) return
+      if(event.key==='Escape' && openMenu && !event.defaultPrevented){
+        if(picker) setPicker(null)
+        else closeMenu()
+        return
+      }
+      if(props.switchingWork || props.surfaceOpen || feedbackKind || !canDispatch(event)) return
+      const chord=shortcutChord(event)
+      const id=chord && commandIds.find(id=>bindings.key(id)===chord)
+      if(!id || id==='search') return
+      if(id.endsWith('Menu') && id!=='importMenu'){
+        event.preventDefault()
+        keep()
+        const key = STUDIO_MENUS.find(item=>item.key+'Menu'===id)?.key
+        if(key){
+          toggleMenu(key)
+          menuRef.current?.querySelector<HTMLButtonElement>('[data-menu='+key+']')?.focus()
+        }
+        return
+      }
+      if(id==='chapters'||id==='plans'||id==='importMenu'){
+        event.preventDefault()
+        keep()
+        const kind=id==='importMenu'?'import':id==='chapters'?'chapter':'plan'
+        setOpenMenu('novel')
+        requestAnimationFrame(()=>{
+          const trigger=menuRef.current?.querySelector<HTMLButtonElement>('[data-picker='+kind+']')
+          if(trigger){setFocusPicker(true);pickerTrigger.current=trigger;setPicker(kind)}
+        })
+      } else if(actions[id]) {
+        event.preventDefault()
+        if(openMenu) closeMenu()
+        actions[id]()
+      }
+    }
+    window.addEventListener('keydown',handle)
+    return ()=>window.removeEventListener('keydown',handle)
+  })
+  function action(id:Command, label:string=commands[id][1]) {
+    return <button type="button" className={item} disabled={!actions[id]} onClick={()=>{closeMenu(); actions[id]?.()}}>{label}{hint(id)}</button>
+  }
+  const publish = action('publish',publishLabel)
+  const completion = actions.complete && action('complete',completionLabel)
+  const divider = <div className="mx-2 my-1 border-t border-[var(--border-subtle)]"/>
   function renderStudioMenuBody(key: StudioMenuKey) {
-    switch (key) {
-      case 'novel':
-        return <>
-          <button type="button" className={item} disabled={props.switchingNovel} onClick={() => { closeMenu(); props.onCreateNovel() }}><BookOpen className="h-3.5 w-3.5" />新建作品</button>
-          {props.onCreateVolume ? <button type="button" className={item} onClick={() => { closeMenu(); props.onCreateVolume?.() }}><FolderPlus className="h-3.5 w-3.5" />新建卷</button> : null}
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onCreateChapter?.() }}><FilePlus2 className="h-3.5 w-3.5" />新建章</button>
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onCreatePlan?.() }}><NotebookPen className="h-3.5 w-3.5" />新建计划</button>
-          <div className="mx-2 my-1 border-t border-[var(--border-subtle)]" />
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onOpenMeta() }}><BookOpen className="h-3.5 w-3.5" aria-hidden="true" />作品设置</button>
-          {(['chapter', 'plan'] as const).map(kind => {
-            const Icon = kind === 'chapter' ? FileText : NotebookPen
-            return <button key={kind} type="button" aria-controls={picker === kind ? pickerId : undefined} aria-expanded={picker === kind}
-              className={cn(item, picker === kind && 'bg-[var(--surface-muted)]')}
-              onClick={event => { pickerTrigger.current = event.currentTarget; setPicker(picker === kind ? null : kind) }}
-              onKeyDown={event => {
-                if (event.key !== 'ArrowRight') return
-                event.preventDefault()
-                pickerTrigger.current = event.currentTarget
-                setPicker(kind)
-              }}>
-              <Icon aria-hidden="true" className="h-3.5 w-3.5" />{kind === 'chapter' ? '章节设置' : '计划设置'}
-              <ChevronRight aria-hidden="true" className="ml-auto h-3.5 w-3.5 text-[var(--text-tertiary)]" />
-            </button>
-          })}
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onPublish() }}><Upload className="h-3.5 w-3.5" />{publishLabel}</button>
-          {completionButton}
-          <button type="button" className={cn(item, 'min-h-11')} onClick={() => { closeMenu(); props.onImport() }}><Upload className="h-3.5 w-3.5" />一键导入</button>
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onExport() }}><FolderDown className="h-3.5 w-3.5" />一键导出</button>
-          <div className="mx-2 my-1 border-t border-[var(--border-subtle)]" />
-          <button type="button" className={cn(item, 'text-rose-600')} onClick={() => { closeMenu(); props.onDeleteNovel() }}><Trash2 className="h-3.5 w-3.5" />删除作品</button>
-        </>
-      case 'view':
-        return <>
-          {props.detailPreviewHref ? <Link to={props.detailPreviewHref} className={item} onClick={closeMenu}><ExternalLink className="h-3.5 w-3.5" />查看作品页</Link> : null}
-          {props.previewHref ? <Link to={props.previewHref} className={item} onClick={closeMenu}><BookOpenText className="h-3.5 w-3.5" />预览阅读</Link> : null}
-        </>
-      case 'design':
-        return <button type="button" className={item} onClick={() => { closeMenu(); props.onOpenCover() }}><ImagePlus className="h-3.5 w-3.5" />封面工坊</button>
-      case 'publish':
-        return <>
-          <button type="button" className={item} onClick={() => { closeMenu(); props.onPublish() }}><Upload className="h-3.5 w-3.5" />{publishLabel}</button>
-          {completionButton}
-        </>
-      case 'export':
-        return <button type="button" className={item} onClick={() => { closeMenu(); props.onExport() }}><FolderDown className="h-3.5 w-3.5" />一键导出</button>
-      case 'help':
-        return <>
-          <button type="button" className={item} onClick={() => { closeMenu(); setFeedbackKind('suggestion') }}><Lightbulb className="h-3.5 w-3.5" />提交建议</button>
-          <button type="button" className={item} onClick={() => { closeMenu(); setFeedbackKind('bug') }}><Bug className="h-3.5 w-3.5" />问题反馈</button>
-          {/* 帮助文档属账户中心页面：新窗口打开，创作区界面原样保留 */}
-          <button type="button" className={item} onClick={() => { closeMenu(); openSitePage('/account/docs') }}><BookOpen className="h-3.5 w-3.5" />帮助文档</button>
-        </>
-      default:
-        return null
+    switch(key){
+      case 'novel': return <>
+        {action('novel')}{props.onCreateVolume && action('volume')}{action('chapter')}{action('plan')}
+        {divider}{action('meta')}{pickerButton('chapter','章节设置')}{pickerButton('plan','计划设置')}
+        {publish}{completion}{pickerButton('import','一键导入')}{action('export')}{divider}
+        <button type="button" className={cn(item,'text-rose-600')} onClick={()=>{closeMenu();props.onDeleteNovel()}}>删除作品{hint('remove')}</button>
+      </>
+      case 'view':return <>{actions.workPage && action('workPage')}{actions.read && action('read')}</>
+      case 'design':return action('cover')
+      case 'publish':return <>{publish}{completion}</>
+      case 'export':return action('export')
+      case 'help':return <>{action('suggestion')}{action('bug')}{action('docs')}</>
     }
   }
 
-  const commands = (
+  const bar = (
     <div ref={element => { if (element) element.inert = Boolean(props.switchingWork) }} data-studio-command-bar={props.perspective} className="flex h-[52px] shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-default)] px-3">
       {props.onWorkspaceSidebarToggle ? <button
         type="button"
@@ -184,7 +251,7 @@ export default function StudioCommandBar(props: Props) {
         onClick={props.onWorkspaceSidebarToggle}
         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
         aria-label={props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏'}
-        title={props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏'}
+        title={[props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏',shortcutLabel(bindings.key('sidebar'))].filter(Boolean).join('  ')}
       >{props.workspaceSidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}</button> : null}
       <DesktopHistory onDismiss={props.onDismissTransient} blocked={props.historyBlocked} />
       <div className="h-4 w-px shrink-0 bg-[var(--border-subtle)]" />
@@ -204,9 +271,14 @@ export default function StudioCommandBar(props: Props) {
       }} className="flex shrink-0 items-center gap-0.5">
         <div className="hidden items-center gap-0.5 md:flex">
           {STUDIO_MENUS.map(({ key, label }) => (
-            <div key={key} className="relative">
-              <button type="button" onClick={() => toggleMenu(key)} className={triggerClass(openMenu === key)} aria-expanded={openMenu === key}>{label}</button>
-              {renderDropdown(key, 'w-44', renderStudioMenuBody(key))}
+            <div key={key} className="relative" onPointerEnter={event=>{
+              if(event.pointerType!=='mouse'||props.surfaceOpen) return
+              keep()
+              hoverKey.current=key
+              if(openMenu!==key){setPicker(null);setOpenMenu(key)}
+            }} onPointerLeave={event=>{if(event.pointerType==='mouse')leave()}}>
+              <button type="button" data-menu={key} title={key==='help'?undefined:shortcutLabel(bindings.key(`${key}Menu`)) || undefined} onClick={() => toggleMenu(key)} className={triggerClass(openMenu === key)} aria-expanded={openMenu === key}>{label}</button>
+              {renderDropdown(key, 'w-64', renderStudioMenuBody(key))}
             </div>
           ))}
         </div>
@@ -220,7 +292,7 @@ export default function StudioCommandBar(props: Props) {
       </div> : null}
     </div>
   )
-  return <>{captionHost ? createPortal(commands, captionHost) : <header data-surface-open={props.surfaceOpen || undefined} className="studio-web-caption" aria-label="创作区菜单栏"><div className="desktop-commands">{commands}</div></header>}
+  return <>{captionHost ? createPortal(bar, captionHost) : <header data-surface-open={props.surfaceOpen || undefined} className="studio-web-caption" aria-label="创作区菜单栏"><div className="desktop-commands">{bar}</div></header>}
     <FeedbackDialog open={feedbackKind !== null} kind={feedbackKind ?? 'suggestion'} source={`studio-${props.perspective}`} onClose={() => setFeedbackKind(null)} />
   </>
 }

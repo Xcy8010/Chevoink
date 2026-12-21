@@ -4,7 +4,7 @@ import { readManagedImageDataUrl } from '../agent-attachment-storage.js'
 import { DataAccessError } from '../prisma.js'
 
 export const LIVE_INPUT_REPLY_GUIDANCE = '作者在任务进行中发来了补充。第一句直接回答作者的问题，或根据已知进度说清接下来会怎样处理这条补充。简短作答，不先复述任务或展开计划。回复后从已完成的进度继续原任务，工具权限与目标范围沿用原任务。'
-export const LIVE_INPUT_RESUME_GUIDANCE = '刚才的插话已回应。现在按原任务及作者最新补充，从已保存的进度继续执行。已有成果可直接使用，完成原任务后再收尾。'
+export const LIVE_INPUT_RESUME_GUIDANCE = '刚才的插话已回应。以作者最新要求为准，从已保存的进度继续。若作者缩小范围、暂停某项工作或改变顺序，立即按新要求调整，不再执行被取消的旧步骤。不要重复写入已经完成的内容。'
 export const LIVE_INPUT_CONTINUE_GUIDANCE = '作者只要求继续。直接从原任务的已保存进度接着做。像任务开头一样，用一句关于实际下一步的简短汇报开始，然后接着执行。无需单独确认，不重做已经完成的操作。'
 
 export function liveInputReference(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'chapterId' | 'selection'>) {

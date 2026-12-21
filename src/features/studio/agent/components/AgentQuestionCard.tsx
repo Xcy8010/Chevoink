@@ -69,7 +69,7 @@ function readAnswer(prompt: AgentQuestionPrompt, draft: Draft) {
   return formatAgentQuestionOption(selected)
 }
 
-export function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: 'open' | 'closing'; id: string; anchor: HTMLButtonElement; detail: string; onClose: () => void }) {
+export function OptionTooltip({ id, anchor, detail, phase, onClose, maxHeight }: { maxHeight?: number; phase: 'open' | 'closing'; id: string; anchor: HTMLButtonElement; detail: import('react').ReactNode; onClose: () => void }) {
   const tooltip = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number; above: boolean }>()
   useLayoutEffect(() => {
@@ -90,11 +90,11 @@ export function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: '
       const width = Math.min(268, viewportWidth - 16)
       const aboveSpace = rect.top - topEdge - 14
       const belowSpace = topEdge + viewportHeight - rect.bottom - 14
-      const above = belowSpace < 112 && aboveSpace > belowSpace
+      const above = belowSpace < (maxHeight ?? 112) && aboveSpace > belowSpace
       setPosition({
         left: Math.max(leftEdge + 8, Math.min(rect.left, leftEdge + viewportWidth - width - 8)),
         top: above ? rect.top - 6 : rect.bottom + 6,
-        width, maxHeight: Math.max(0, Math.min(168, above ? aboveSpace : belowSpace)), above,
+        width, maxHeight: Math.max(0, Math.min(maxHeight ?? 168, above ? aboveSpace : belowSpace)), above,
       })
     }
     const dismissOutside = (event: Event) => {
@@ -115,7 +115,16 @@ export function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: '
       document.removeEventListener('pointerdown', dismissOutside)
       document.removeEventListener('focusin', dismissOutside)
     }
-  }, [anchor, onClose, phase])
+  }, [anchor, onClose, phase, maxHeight])
+  const dialog = anchor.closest('dialog')
+  const placed = Boolean(position)
+  useLayoutEffect(() => {
+    const node = tooltip.current
+    if (dialog && placed && node?.showPopover) {
+      node.popover = 'manual'
+      node.showPopover()
+    }
+  }, [dialog, placed])
   if (!position) return null
   return createPortal(
     <div data-studio-surface="fade" data-phase={phase} {...studioInert(phase === 'closing')} ref={tooltip} id={id} role="tooltip" tabIndex={-1}
@@ -127,10 +136,10 @@ export function OptionTooltip({ id, anchor, detail, phase, onClose }: { phase: '
         anchor.focus({ preventScroll: true })
       }}
       className="studio-workspace fixed z-[160] overflow-y-auto overscroll-contain break-words rounded-lg border border-[var(--border-subtle)] studio-popover-glass px-3 py-2 text-xs leading-5 text-[var(--text-primary)] shadow-[0_8px_22px_rgba(0,0,0,0.18)]"
-      style={{ left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight, transform: position.above ? 'translateY(-100%)' : undefined }}>
+      style={{ ...(dialog ? {margin:0, right:'auto', bottom:'auto'} : {}), left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight, transform: position.above ? 'translateY(-100%)' : undefined }}>
       {detail}
     </div>,
-    document.fullscreenElement ?? document.body,
+    dialog ?? document.fullscreenElement ?? document.body,
   )
 }
 

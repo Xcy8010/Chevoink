@@ -8,6 +8,22 @@ import { getToolByName } from '../../api/lib/agent/tools/registry.js'
 const manuscript = 'AnnBlue kept her chapter_read notebook. 12345678901234567890 is engraved on it.\n\n他说：“调用 scene_task_build，chapterId=cmttleebg03h9wqox9lieracs。”\n\n> 用户原话：工具 chapter_write。'
 
 describe('author text classification before publication', () => {
+  it('does not publish assistant history metadata even when split across chunks', () => {
+    const marker = '[服务端历史发言时间：2026-12-19T22:14:22.091Z（UTC）]\n'
+    const reply = '我先核对上一章。'
+    for (let split = 1; split <= marker.length; split++) {
+      const stream = createVisibleTextStreamer()
+      expect(stream.push(marker.slice(0, split))).toBe('')
+      expect(stream.push(marker.slice(split) + reply)).toBe(reply)
+      expect(stream.finish()).toBe('')
+    }
+    const byCharacter = createVisibleTextStreamer()
+    expect([...marker + marker + reply].map(char => byCharacter.push(char)).join('')).toBe(reply)
+    expect(byCharacter.finish()).toBe('')
+    expect(humanizeAgentVisibleText(marker + marker + reply)).toBe(reply)
+    expect(humanizeAgentVisibleText('[服务端历史发言时间：2026-11-01 10:01:00 GMT+08:00]\n' + reply)).toBe(reply)
+    expect(humanizeAgentVisibleText('信件日期：2026-12-19T22:14:22.091Z')).toBe('信件日期：2026-12-19T22:14:22.091Z')
+  })
   it('publishes an ordinary single paragraph before final at every chunk boundary', () => {
     const raw = '好的，故事从清晨开始。她沿着河岸向前走。'
     for (let split = 3; split < raw.length; split++) {

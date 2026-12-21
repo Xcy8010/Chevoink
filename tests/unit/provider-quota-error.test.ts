@@ -291,6 +291,7 @@ describe('supplier quota error boundary', () => {
 })
 
 it.each([
+  { status: 503, lite: true, conflict: { total_tokens:17, prompt_cache_hit_tokens:17 } },
   { status: 408, eligible: true }, { status: 429, eligible: true },
   { status: 408, partial: true },
   { status: 408, conflict: { total_tokens: 12 } }, { status: 429, conflict: { total_tokens: 12 } },
@@ -309,9 +310,9 @@ it.each([
   }, { status, headers: { 'Retry-After': '3' } }))
   vi.stubGlobal('fetch', fetcher)
   const call = chatWithTools({ messages: [], tools: [], providerApiKey: 'fixture-key',
-    usageLog: { userId: 'owner', action: 'workspaceAgent', modelTier: 'custom' }, durableExecution: {
+    usageLog: { userId: 'owner', action: 'workspaceAgent', modelTier: 'lite' in scenario ? 'lite' : 'custom' }, durableExecution: {
       operationKey: 'operation', attemptKey: '1', lease: { userId: 'owner', runId: 'run', taskRootId: 'task', epoch: 1, leaseToken: 'lease' },
-      price: { modelTier: 'custom' },
+      price: { modelTier: 'lite' in scenario ? 'lite' : 'custom' },
     } as NonNullable<Parameters<typeof chatWithTools>[0]['durableExecution']> })
   if ('eligible' in scenario) await expect(call).rejects.toMatchObject({ upstreamStatus: status, retryAfterMs: 3000 })
   else if (quota) await expect(call).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED' })
@@ -322,7 +323,27 @@ it.each([
     } })
   } else await expect(call).rejects.not.toHaveProperty('upstreamStatus')
   expect(mocks.rejected).toHaveBeenCalledWith(status, expect.objectContaining({ quotaExceeded: quota }))
-  // Scheduling belongs to the executor. The transport must not retry independently.
+  // Scheduling belongs to the executor, including for lite. The transport must not retry independently.
   expect(fetcher).toHaveBeenCalledOnce()
   expect(mocks.charge).not.toHaveBeenCalled()
+})
+
+it.each(['workspaceAgent', 'creative_critique', 'chapter_review_batch'])('keeps unreadable 504 responses pending for %s and respects explicit cooldown', async action => {
+  for (const body of ['', '<html>Gateway Timeout</html>', '{}', JSON.stringify({error:{message:'busy'},usage:{prompt_tokens:0,completion_tokens:0}})]) {
+    const valid = body.includes('busy')
+    const fetcher = vi.fn(async () => new Response(body, { status: valid ? 425 : 504, headers:{'Retry-After':'120'} }))
+    vi.stubGlobal('fetch',fetcher)
+    mocks.rejected.mockClear()
+    const call = chatWithTools({ messages:[],tools:[], providerApiKey:'fixture-key',
+      usageLog:{userId:'owner',action,modelTier:'custom'}, durableExecution:{
+        operationKey:'op',attemptKey:'1',lease:{userId:'owner',runId:'run',taskRootId:'task',epoch:1,leaseToken:'lease'},
+        ...(action==='workspaceAgent'?{}:{auxiliaryStep:action}),price:{modelTier:'custom'},
+      } as NonNullable<Parameters<typeof chatWithTools>[0]['durableExecution']> })
+    if (valid) await expect(call).rejects.toMatchObject({upstreamStatus:425,retryAfterMs:120000})
+    else {
+      await expect(call).rejects.not.toHaveProperty('upstreamStatus')
+      expect(mocks.rejected).toHaveBeenCalledWith(504, expect.objectContaining({usage:expect.objectContaining({source:'unknown'})}))
+    }
+    expect(fetcher).toHaveBeenCalledOnce()
+  }
 })

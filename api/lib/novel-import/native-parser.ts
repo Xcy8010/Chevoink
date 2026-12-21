@@ -193,12 +193,16 @@ export async function adaptNativeNovelImportResult(
   for (const artifact of native.artifacts) if (artifact.mediaType === 'image/png') {
     addWarning(parsed, 'IMPORT_NATIVE_ARTIFACT_UNSTORED', '图片字节已保留在 native.artifacts，但适配器未写入私有附件存储；尚不能作为可查看附件导入。', `${origin}&artifact=${artifact.id}`)
   }
-  if (native.totalPages === null) addWarning(parsed, 'IMPORT_NATIVE_COVERAGE_UNKNOWN', '原生处理未提供可核对的总页数；未知不等于零页或完整。', origin)
-  else {
+  // A verified DOC conversion is a DOCX artifact, not a paginated PDF.
+  if (native.outcome !== 'converted' && native.totalPages === null) addWarning(parsed, 'IMPORT_NATIVE_COVERAGE_UNKNOWN', '原生处理未提供可核对的总页数；未知不等于零页或完整。', origin)
+  else if (native.outcome !== 'converted') {
     const counts = native.coverage.counts
     addWarning(parsed, 'IMPORT_NATIVE_COVERAGE', `共 ${native.totalPages} 页；原生 ${counts.native} 页，OCR ${counts.ocr} 页，待核 ${counts.needs_review} 页，失败 ${counts.failed} 页，确认空白 ${counts.verified_blank} 页。`, origin, !native.coverage.complete)
   }
-  if (!native.coverage.complete) addWarning(parsed, 'IMPORT_NATIVE_INCOMPLETE_CONTENT', '原生覆盖报告未完成，不能默认提交完整导入。', origin)
+  const conversionIncomplete = native.outcome === 'converted' && parsed.warnings.some(warning =>
+    warning.blocking && !['IMPORT_DOC_CONVERSION_REVIEW', 'DOC_CONVERSION_REQUIRES_DOCX_PARSER',
+      'IMPORT_DOC_FIDELITY_REVIEW', 'DOC_FIDELITY_REVIEW_REQUIRED'].includes(warning.code))
+  if (!native.coverage.complete && (native.outcome !== 'converted' || conversionIncomplete)) addWarning(parsed, 'IMPORT_NATIVE_INCOMPLETE_CONTENT', '原生覆盖报告未完成，不能默认提交完整导入。', origin)
   for (const volume of parsed.volumes) for (const chapter of volume.chapters) if (chapter.content.length > 100_000) {
     addWarning(parsed, 'IMPORT_CHAPTER_TOO_LARGE', '单章超过 10 万字符，请拆章；原文未截断。', chapter.source)
   }

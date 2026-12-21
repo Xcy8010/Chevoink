@@ -1,4 +1,5 @@
 import { historyFrame } from './stream-sync.js'
+import { readAgentWait, type AgentWait } from './runtime-wait.js'
 import type { AgentStreamEvent } from '../../../shared/contracts/index.js'
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
 import { publicAgentProgressEvent } from '../../../shared/agent-progress.js'
@@ -63,6 +64,7 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
   }
   let cursor = sinceSeq, lastPing = Date.now()
   let clockObserved = false
+  let waiting: AgentWait | null | undefined
   try {
     let page = verifiedPage ?? await readPage()
     while (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
@@ -101,6 +103,11 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
           continue
         }
         syncing = false
+      }
+      const reason = await readAgentWait(prisma, runId)
+      if (waiting !== reason) {
+        if (!await write(`event: agent_wait\ndata: ${JSON.stringify({ runId, reason })}\n\n`)) return
+        waiting = reason
       }
       if (Date.now() - lastPing >= 20000) { if (!await write(': ping\n\n')) return; lastPing = Date.now() }
       if (!page.length) await delay(1000, undefined, { signal: controller.signal })

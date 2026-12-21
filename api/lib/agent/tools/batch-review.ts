@@ -122,9 +122,9 @@ export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs
   const unavailable = [...new Set(args.chapterIds)].filter(id => !ready.some(chapter => chapter.id === id))
   let custom = ''
   if (args.reviewType === 'custom') {
-    const { catalog } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, db)
+    const { catalog } = await resolveRuntimeSkillContext(ctx.userId, ctx.novelId, ctx.runId, db, 'skipUnavailableCustom')
     const skills = (args.skillIds ?? []).map(id => loadSkill(id, 'critique', ctx.creativeFreedom, catalog, true))
-    if (!skills.length || skills.some(skill => !skill)) throw new DataAccessError(422, 'BATCH_REVIEW_SKILL', '指定的技能缺少可用的审阅说明，请从当前技能目录核对。')
+    if (!skills.length || skills.some(skill => !skill)) throw new DataAccessError(422, 'BATCH_REVIEW_SKILL', '所选技能不可用，本次未检查。继续其余工作，不要重复调用失效技能。')
     custom = skills.join('\n\n')
   }
   const system = batchReviewSystem(args.reviewType, custom)

@@ -1,3 +1,4 @@
+import { directImportSchema, directNovelImport } from '../lib/novel-import/direct-import.js'
 import { Router, json, type Request, type Response, type NextFunction } from 'express'
 import { z, ZodError } from 'zod'
 import { novelImportCommitSchema, novelImportConfirmSchema, novelImportCreateSchema, novelImportIntentConfirmSchema, novelImportSelectionIntentConfirmSchema, novelImportRestoreSchema, novelImportRestoreConfirmSchema } from '../../shared/contracts/novel-import.js'
@@ -66,8 +67,8 @@ const id = (req: Request) => idSchema.parse(req.params.jobId)
 router.get('/capabilities', route(() => getNovelImportCapabilities()))
 router.get('/', route((_req, human) => listNovelImports(human)))
 router.post('/preflight', route((req, human) => {
-  const input = z.object({ origin: z.object({ runId: z.string().min(1).max(64), callId: z.string().min(1).max(255) }).strict().optional() }).strict().parse(req.body ?? {})
-  return preflightNovelImport(human, input.origin)
+  const input = z.object({ appendOnly: z.boolean().optional(), origin: z.object({ runId: z.string().min(1).max(64), callId: z.string().min(1).max(255) }).strict().optional() }).strict().parse(req.body ?? {})
+  return preflightNovelImport(human, input.origin, input.appendOnly)
 }))
 router.post('/intents/:intentId/confirm', route((req, human) => {
   const input = novelImportIntentConfirmSchema.parse(req.body)
@@ -137,6 +138,7 @@ router.post('/:jobId/analyze', route((req, human) => {
 router.post('/:jobId/retry', route((req, human) => analyzeNovelImport(human, id(req), analyzeSchema.parse(req.body ?? {}).encoding)))
 router.patch('/:jobId/manifest', route((req, human) => editNovelImportPreview(human, id(req), req.body)))
 router.post('/:jobId/rebase', route((req, human) => rebaseNovelImport(human, id(req), z.object({ intentId: idSchema }).strict().parse(req.body).intentId)))
+router.post('/:jobId/direct', route((req, human) => directNovelImport(human, id(req), directImportSchema.parse(req.body))))
 router.post('/:jobId/confirm', route((req, human) => confirmNovelImport(human, id(req), novelImportConfirmSchema.parse(req.body))))
 router.post('/:jobId/commit', route((req, human) => commitNovelImport(human, id(req), novelImportCommitSchema.parse(req.body))))
 router.post('/:jobId/cancel', route((req, human) => cancelNovelImport(human, id(req))))

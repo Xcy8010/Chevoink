@@ -55,11 +55,14 @@ export async function readEffectiveNativeTooling(tx: RuntimeTx, lease: RunLeaseT
     || await (await import('../app-releases.js')).hasAgentPersonalizationCapability(lease.userId, tx))
   const contextRead = executionContextReadForTask(task.scope, root.executionLocation === 'device' && root.placementProtocolVersion === 1)
   const candidates = [...getToolsForAgent(agent, configuration.mode, resolveAgent2FeatureFlags(lease.userId), { goalOwned: Boolean(goal) }), contextRead]
+    .filter(tool => tool.name !== 'skill_install_writing' || !lease.parent && !session.spawnedFromSessionId
+      && configuration.tools.some(definition => definition.function.name === tool.name))
+    .filter(tool => tool.name !== 'style_learn' || Boolean(configuration.styleFiles?.length && !lease.parent && !session.spawnedFromSessionId))
     .filter(tool => personalizationEnabled || !PERSONALIZATION_TOOL_NAMES.has(tool.name))
     .filter(tool => !(session.spawnedFromSessionId || lease.parent || goal) || !PERSONALIZATION_WRITE_ACTIONS.includes(tool.name))
     .filter(tool => !session.spawnedFromSessionId || !ORCHESTRATION_TOOL_NAMES.has(tool.name))
   let tools = applySessionToolPolicy(restrictToolsToTask(candidates, task, configuration.mode), configuration.mode, session.toolPolicy,
-    session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace')
+    session.sandboxMode === 'read_only' || session.sandboxMode === 'full_access' ? session.sandboxMode : 'workspace', configuration.initialImportUrl)
   tools = applyPersonalizationToolRules(tools, configuration.mode, await readPersonalizationRules(lease.userId, tx, ruleLock),
     tool => hasPersonalizationSessionOverride(session.toolPolicy, governedPolicyKey(tool)))
   const ceiling = new Map(snapshotToolAuthority(tools, configuration.mode))

@@ -30,7 +30,9 @@ const eventTypes = {
   error: true,
 } satisfies Record<AgentStreamEvent['type'], true>
 
+export type AgentWaitReason = 'model' | 'server'
 export type AgentStreamMessage =
+  | { type: 'agent_wait'; runId: string; reason: AgentWaitReason | null }
   | { type: 'connected' | 'disconnected' | 'unsupported' }
   | { type: 'events'; events: AgentStreamEvent[] }
   | { type: 'history'; runId: string; events: AgentStreamEvent[] }
@@ -49,6 +51,14 @@ export function openAgentEventSource(url: string, announce: (message: AgentStrea
   }
 
   let pending: AgentStreamEvent[] = []
+  // This is current transport state, not a message or a replay cursor.
+  source.addEventListener('agent_wait', raw => {
+    let snapshot: unknown
+    try { snapshot = JSON.parse((raw as MessageEvent<string>).data) } catch { return }
+    if (!snapshot || typeof snapshot !== 'object' || !('runId' in snapshot) || !('reason' in snapshot)) return
+    const { runId, reason } = snapshot
+    if (typeof runId === 'string' && (reason === null || reason === 'model' || reason === 'server')) announce({ type: 'agent_wait', runId, reason })
+  })
   source.addEventListener('stream.sync', raw => {
     let page: { runId: string; events: AgentStreamEvent[]; done: boolean }
     try {

@@ -289,3 +289,32 @@ it('folds the conversation on a fresh inspector drag while leaving the viewer cl
   act(() => openWorkDocument('task-a'))
   expect(viewer.getAttribute('aria-hidden')).toBe('false')
 })
+
+it('folds chat before the task list and reverses both with one held pointer',()=>{
+  const change=vi.fn()
+  const view=render(<div className="studio-workspace">
+    <aside data-workspace-sidebar="open" />
+    <WorkPerspective {...props()} viewer={undefined} sidebarOpen onSidebarChange={change}/>
+  </div>)
+  const sidebar=view.container.querySelector<HTMLElement>('[data-workspace-sidebar]')!
+  const root=view.container.querySelector<HTMLElement>('[data-studio-layout]')!
+  const rect=root.getBoundingClientRect()
+  root.getBoundingClientRect=()=>({...rect,left:332,right:1932})
+  sidebar.getBoundingClientRect=()=>({...rect,width:280})
+  fireEvent.pointerDown(screen.getByRole('separator',{name:'调整对话与右侧栏宽度'}),{button:0,clientX:1532})
+  move(root,610)
+  expect(root.dataset.chatCollapsed).toBe('true')
+  move(root,300)
+  expect(change).not.toHaveBeenCalled()
+  move(root,248)
+  expect(change).toHaveBeenLastCalledWith(false)
+  move(root,100)
+  act(()=>vi.advanceTimersByTime(1500))
+  move(root,112)
+  expect(change.mock.calls).toEqual([[false],[true]])
+  expect(root.dataset.chatCollapsed).toBe('true')
+  move(root,180)
+  expect(root.dataset.chatCollapsed).toBe('false')
+  expect(root.dataset.dragging).toBe('true')
+  fireEvent.pointerUp(root,{clientX:180})
+})

@@ -3,6 +3,7 @@ import type { AgentQueuedRequest, Prisma } from '@prisma/client'
 import { startAgentLoopRunSchema, type StartAgentLoopRunRequest } from '../../../shared/contracts/index.js'
 import type { AgentQueueAction, AgentQueueSnapshot, EnqueueAgentResult } from '../../../shared/contracts/agent-queue.js'
 import { isPlainRunContinuation, liveInputRequest } from '../../../shared/contracts/agent-queue.js'
+import { wakeAgentWait } from './runtime-wait.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
@@ -169,6 +170,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
           : consent ? { status: alreadyEnabled ? 'consented' : 'held', error: alreadyEnabled ? null : '已关联当前任务；等待当前工具轮结束后启用目标模式。' } : {}) } })
       return { id }
     })
+    if (receipt.targetRunId) wakeAgentWait(receipt.targetRunId)
     // Wake only the authenticated in-process legacy run, after the live
     // message commits. Durable runs consume the transaction's grant instead.
     if (humanOrigin && targetRunId && receipt.targetRunId === targetRunId && input.taskApprovalTools?.length) {
