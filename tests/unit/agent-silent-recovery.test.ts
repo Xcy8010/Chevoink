@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { runtimeJsonHash } from '../../api/lib/agent/runtime-common.js'
-import { retryDelay, serverUnderPressure, wakeAgentWait, waitForAgent } from '../../api/lib/agent/runtime-wait.js'
+import { readAgentWait, retryDelay, serverUnderPressure, wakeAgentWait, waitForAgent } from '../../api/lib/agent/runtime-wait.js'
 import { scheduleModelRecovery, assertModelRecoveryDispatch, planModelRecovery, recoverTransientModel } from '../../api/lib/agent/runtime-model-recovery.js'
 import { hasBlockingGoalUsage, isSeparateGoalRateLimit } from '../../api/lib/agent/goal-usage-pending.js'
 
@@ -49,8 +49,9 @@ function scenario(httpStatus: number, code?: string) {
   const dbOutbox = { ...outbox, create: ({ data }: { data: { type: string; payload: { reason: string | null } } }) =>
     data.type === 'agent.wait' ? waits.push(data.payload.reason) : outbox.create({ data }),
     findFirst: (arg: { where: { type: string } }) => arg.where.type === 'agent.wait'
-      ? { payload: { reason: waits.at(-1) } } : outbox.findFirst(arg) }
+      ? { payload: { reason: waits.at(-1), epoch: String(lease.epoch) } } : outbox.findFirst(arg) }
   const tx = { agentQueuedRequest: { findFirst: queued }, $queryRaw: async () => [{ now: new Date(now) }], agentExecutionOutbox: dbOutbox,
+    agentRunLease: { findUnique: async () => ({ epoch: lease.epoch, enabled: true, expiresAt: new Date(Date.now() + 30000) }) },
     agentTaskBudget: { findUniqueOrThrow: async () => ({ policy: { version: 3 } }) },
     agentProviderAttempt: { findFirst: async () => attempt, findUnique: async () => attempt },
     agentOperation: { findUniqueOrThrow: async () => operation }, agentGoalUsage: { findUnique: async () => null },
@@ -231,4 +232,15 @@ it('honors cancellation during the wait without issuing a retry or a visible eve
   await expect(recoverTransientModel(lease, controller.signal, decision!.recovery!)).rejects.toThrow('cancelled')
   expect(mocks.append).not.toHaveBeenCalled()
   expect(outbox.create).not.toHaveBeenCalled()
+})
+
+it('ignores waits from a replaced, disabled or expired worker', async () => {
+  const { tx, waits } = scenario(500)
+  waits.push('server')
+  expect(await readAgentWait(tx, 'run')).toBe('server')
+  for (const patch of [{ epoch: 4n }, { enabled: false }, { expiresAt: new Date(0) }]) {
+    const db = { ...tx, agentRunLease: { findUnique: async () =>
+      ({ epoch: lease.epoch, enabled: true, expiresAt: new Date(Date.now() + 30000), ...patch }) } } as unknown as typeof tx
+    expect(await readAgentWait(db, 'run')).toBeNull()
+  }
 })

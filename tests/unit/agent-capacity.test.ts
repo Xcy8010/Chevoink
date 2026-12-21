@@ -51,9 +51,10 @@ it.each(['server', 'model', 'both'] as const)('releases paid first under %s cont
   mock.lease.mockImplementation((lease: RunLeaseToken, work) => work({
     $queryRaw: async () => [...rows.values()],
     agentQueuedRequest: { findFirst: async () => null },
+    agentRunLease: { findUnique: async () => ({ epoch: lease.epoch, enabled: true, expiresAt: new Date(Date.now() + 30000) }) },
     agentExecutionOutbox: {
       findUnique: async () => reason === 'server' ? null : { runId: lease.runId, payload: { httpStatus: 429 } },
-      findFirst: async () => rows.has(lease.runId) ? { payload: { reason: 'model' } } : null,
+      findFirst: async () => rows.has(lease.runId) ? { payload: { reason: 'model', epoch: String(lease.epoch) } } : null,
       create: async ({ data }: { data: { payload: { resource?: string } } }) => {
         if (!data.payload.resource) return rows.delete(lease.runId)
         rows.set(lease.runId, { ...ticket(lease.runId, lease.runId === 'free' ? 'free' : 'plus', ++seq, Date.now()),

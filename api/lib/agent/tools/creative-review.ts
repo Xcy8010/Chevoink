@@ -34,9 +34,12 @@ export async function prepareCreativeReview(ctx: ToolContext, args: Args, phase:
   if (!instructions.length || instructions.some(instruction => !instruction)) {
     throw new DataAccessError(422, 'CREATIVE_SKILL_UNAVAILABLE', '所选技能已停用或不可用，本次未检查。继续其余工作，不要重复调用失效技能。')
   }
-  const { getLearnedStyleDigest } = await import('../style-learning.js')
   // Drafting rules include instructions to return prose. Keep them out of an independent critique.
-  const activeStyle = phase === 'critique' ? '' : await getLearnedStyleDigest(ctx.userId, ctx.novelId, db)
+  let activeStyle = ''
+  if (phase !== 'critique') {
+    const { getLearnedStyleDigest } = await import('../style-learning.js')
+    activeStyle = await getLearnedStyleDigest(ctx.userId, ctx.novelId, db) ?? ''
+  }
   const resources = [...instructions, activeStyle].filter(Boolean).join('\n\n')
   const localReview = phase === 'critique' && ['4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion)
     && (start > 0 || end < chapter.content.length) ? `\n${LOCAL_FICTION_REVIEW_GUIDANCE}` : ''

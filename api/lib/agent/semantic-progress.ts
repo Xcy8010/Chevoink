@@ -130,6 +130,8 @@ export function semanticReadIdentity(action: string, output: string): string | n
     character_voice_get: '没有匹配的 Voice DNA。', experience_anchor_get: '没有确认经历锚点；',
     directive_list: '当前作品没有 active 指令。', story_charter_get: '当前作品尚未建立 Story Charter。',
   }
+  // Earlier runs persist the legacy Style DNA wording in emptyPrefixes.
+  if (action === 'style_profile_get' && output.startsWith('本作品尚未使用文笔。')) return null
   if (emptyPrefixes[action] && output.startsWith(emptyPrefixes[action])) return null
   let content = output
   if (action === 'project_search') {

@@ -196,7 +196,7 @@ describe.runIf(available)('durable worker orchestration', () => {
     })
   }, 30_000) // Ten real-PG model/tool transactions, like the adjacent orchestration matrix.
 
-  it.each(['complete', 'approval', 'unknown', 'route-change', 'v1-price', 'prepare-gap', 'attempt-gap', 'checkpoint', 'checkpoint-gap', 'checkpoint-no-progress', 'checkpoint-noop',
+  it.each(['complete', 'approval', 'unknown', 'route-change', 'v1-price', 'prepare-gap', 'attempt-gap', 'prepare-retry', 'attempt-retry', 'checkpoint', 'checkpoint-gap', 'checkpoint-no-progress', 'checkpoint-noop',
     'continuation-promise', 'continuation-empty', 'continuation-length', 'continuation-gap', 'continuation-stagnant'] as const)('%s drives saved model/tool steps', async scenario => {
     const previousTurns = env.agentMaxTurns
     const checkpointScenario = scenario.startsWith('checkpoint')
@@ -208,8 +208,8 @@ describe.runIf(available)('durable worker orchestration', () => {
       // A prepare gap is safe to recreate; once dispatch marking itself has
       // failed, the attempt is closed as unsent and the run remains blocked
       // until an explicit reconciliation, so it cannot be treated as done.
-      const completes = ['complete', 'prepare-gap', 'v1-price', 'checkpoint', 'checkpoint-gap', 'checkpoint-noop', 'checkpoint-no-progress'].includes(scenario) || continues && scenario !== 'continuation-stagnant'
-      const expectedRequests = scenario === 'attempt-gap' ? 0 : continues ? scenario === 'continuation-stagnant' ? 8 : 3 : completes ? 2 : scenario === 'approval' || scenario === 'unknown' ? 1 : 0
+      const completes = ['complete', 'prepare-gap', 'prepare-retry', 'v1-price', 'checkpoint', 'checkpoint-gap', 'checkpoint-noop', 'checkpoint-no-progress'].includes(scenario) || continues && scenario !== 'continuation-stagnant'
+      const expectedRequests = scenario === 'attempt-gap' || scenario === 'attempt-retry' ? 0 : continues ? scenario === 'continuation-stagnant' ? 8 : 3 : completes ? 2 : scenario === 'approval' || scenario === 'unknown' ? 1 : 0
       const writes = scenario === 'checkpoint' || scenario === 'checkpoint-gap' || scenario === 'checkpoint-noop'
       const tools = writes ? [chapterReadTool, chapterWriteTool] : [chapterReadTool]
       const window = getCreditWindow()
@@ -255,8 +255,11 @@ describe.runIf(available)('durable worker orchestration', () => {
         return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests === 1 ? 'tool_calls' : scenario === 'continuation-length' && requests === 2 ? 'length' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\ndata: [DONE]\n\n`)
       })
       vi.stubGlobal('fetch', fetch)
-      if (scenario === 'prepare-gap') vi.spyOn(runtimeOperations, 'prepareProviderAttempt').mockRejectedValueOnce(new Error('fixture before attempt'))
-      if (scenario === 'attempt-gap') vi.spyOn(runtimeOperations, 'markProviderDispatched').mockRejectedValueOnce(new Error('fixture before dispatch'))
+      // Simulate a stopped worker separately from a transient error in a live worker.
+      if (scenario === 'prepare-gap') vi.spyOn(runtimeOperations, 'prepareProviderAttempt').mockRejectedValueOnce(new DOMException('fixture before attempt', 'AbortError'))
+      if (scenario === 'prepare-retry') vi.spyOn(runtimeOperations, 'prepareProviderAttempt').mockRejectedValueOnce(new Error('temporary preparation failure'))
+      if (scenario === 'attempt-retry') vi.spyOn(runtimeOperations, 'markProviderDispatched').mockRejectedValueOnce(new Error('temporary dispatch failure'))
+      if (scenario === 'attempt-gap') vi.spyOn(runtimeOperations, 'markProviderDispatched').mockRejectedValueOnce(new DOMException('fixture before dispatch', 'AbortError'))
       if (scenario === 'checkpoint-gap') await prisma.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: f.rootId, runId: f.runId, eventKey: `state:${f.rootId}:8`, type: 'fixture.collision', payload: {} } })
       let run = runDurableExecution(lease, new AbortController().signal)
       if (scenario === 'continuation-gap') {
@@ -296,7 +299,7 @@ describe.runIf(available)('durable worker orchestration', () => {
       }
       if (scenario === 'unknown') await expect(run).rejects.toThrow()
             else if (scenario === 'route-change') await expect(run).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
-      else if (scenario === 'attempt-gap') await expect(run).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
+      else if (scenario === 'attempt-gap' || scenario === 'attempt-retry') await expect(run).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
       else expect(await run).toMatchObject({ kind: scenario === 'approval' ? 'waiting_approval' : 'completion_review' })
       expect(fetch).toHaveBeenCalledTimes(expectedRequests)
       expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(scenario === 'unknown' ? 0 : expectedRequests)
