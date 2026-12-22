@@ -335,7 +335,9 @@ function ActivityStatusText({ text, live: streamLive, completing, groupId, ticke
       media?.removeEventListener('change', skip)
     }
   }, [duration, live, revealing, groupId, ticket, settle])
-  if (!live || !revealing) return <span>{text}</span>
+  if (!live || !revealing) {
+    return <span>{text}</span>
+  }
   return <span data-activity-ink onAnimationEnd={event => {
     if (event.target === event.currentTarget || event.target === event.currentTarget.lastElementChild) setRevealing(false)
   }}>
@@ -467,9 +469,12 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
               data-activity-preparing={showingActivity && running?.preparing || undefined}
               data-activity-running={showingActivity && !running?.preparing || undefined}
               className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>
-              {label && <ActivityStatusText key={label} text={label} groupId={group.id} completing={completing}
+              {label && <ActivityStatusText
+                text={label} groupId={group.id} completing={completing}
                 live={motionAllowed && !readOnly && Boolean(activityMotion?.ticket || animateLive || wasLive.current)}
-                ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle} />}
+                ticket={ownsMotion ? activityMotion?.ticket : undefined} settle={activityMotion?.settle}
+                key={label}
+              />}
             </span>
           </span>
           <ChevronDown aria-hidden className={cn('agent-activity-chevron ml-1 h-3.5 w-3.5 shrink-0 motion-safe:transition-[opacity,transform]', open ? 'rotate-0' : '-rotate-90')} />
