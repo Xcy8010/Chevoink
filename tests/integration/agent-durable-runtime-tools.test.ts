@@ -514,6 +514,36 @@ describe.runIf(available)('durable actual reads', () => {
 })
 
 describe.runIf(available)('durable chapter creation', () => {
+  it.each(['empty', 'edited', 'unobserved'] as const)('uses only the empty edition shown at admission (%s)', scenario =>
+    novelFixture(async f => {
+      vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
+      const lease = await claim(f)
+      const where = { id: f.chapterId }
+      const { revision } = await prisma.chapter.update({ where, data: { content: '', wordCount: 0, revision: { increment: 1 } } })
+      const tool = chapterWriteTool
+      await initializeExecutionState(lease, { configuration: {
+        version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
+        toolAuthority: [{ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false }],
+        protectedChapterIds: [], pinnedSkillVersions: [],
+      }, snapshot: {
+        version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        ...(scenario === 'unobserved' ? {} : { initialEmptyChapter: { id: f.chapterId, revision } }),
+        messages: [{ role: 'user', content: '写当前章' }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'write', name: tool.name, arguments: JSON.stringify({ chapterId: f.chapterId, content: '今晚开张。' }) },
+        ] }], successfulToolSignatures: [],
+      } })
+      if (scenario === 'edited') await prisma.chapter.update({ where, data: { content: '作者新稿', revision: { increment: 1 } } })
+      await executeDurableToolStep(lease, new AbortController().signal)
+      expect((await prisma.chapter.findUniqueOrThrow({ where })).content).toBe(
+        scenario === 'edited' ? '作者新稿' : scenario === 'empty' ? '今晚开张。' : '')
+      if (scenario === 'unobserved') {
+        const result = (await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)
+        expect(result).toMatchObject({ role: 'tool', argumentRejected: true })
+      }
+    }))
+
   it.each(['volume-chain', 'volume-protected'] as const)('%s creates once through the original structural path', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await novelFixture(async f => {

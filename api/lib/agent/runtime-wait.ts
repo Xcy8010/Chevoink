@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { getHeapStatistics } from 'node:v8'
 import type { Prisma } from '@prisma/client'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
+import { chapterPreviewLifetimeMs, chapterPreviewType, type ChapterSnapshot } from './chapter-preview.js'
 
 export type AgentWait = 'model' | 'server'
 const reasons = new Set<AgentWait>(['model', 'server'])
@@ -25,9 +26,26 @@ export function serverUnderPressure(available = process.availableMemory(), heap 
 }
 
 type Reader = Pick<Prisma.TransactionClient, 'agentExecutionOutbox' | 'agentRunLease'>
-export async function readAgentWait(db: Reader, runId: string) {
-  const row = await db.agentExecutionOutbox.findFirst({ where: { runId, type: 'agent.wait' },
-    orderBy: { sequence: 'desc' }, select: { payload: true } })
+export async function readAgentWait(db: Reader, runId: string,
+  viewer?: { userId: string; receive: (id: string, snapshot: ChapterSnapshot) => void }): Promise<AgentWait | null> {
+  // Reuse the transport-state poll. The snapshot is not eligible for journal
+  // projection and never changes the cursor or the writer's wait state.
+  const row = await db.agentExecutionOutbox.findFirst({ where: { runId, type: viewer ? { in: ['agent.wait', chapterPreviewType] } : 'agent.wait' },
+    orderBy: { sequence: 'desc' }, select: { id: true, type: true, payload: true, operationId: true, publishedAt: true } })
+  if (row?.type === chapterPreviewType && viewer) {
+    const snapshot = row.payload as unknown as ChapterSnapshot & { epoch: string }
+    const current = snapshot?.draft?.kind === 'chapter' && typeof snapshot.draft.content === 'string'
+      && row.operationId && row.publishedAt && Date.now() - row.publishedAt.getTime() < chapterPreviewLifetimeMs
+      && await db.agentRunLease.findFirst({ where: { runId, enabled: true, expiresAt: { gt: new Date() },
+        run: { userId: viewer.userId, status: 'running', taskRoot: { status: 'active', operations: { some: {
+          id: row.operationId, status: 'dispatched', attempts: { some: { runId, status: 'dispatched' } },
+        } } } } }, select: { epoch: true } })
+    if (current && String(current.epoch) === snapshot.epoch) {
+      viewer.receive(row.id, snapshot)
+      return null
+    }
+    return readAgentWait(db, runId)
+  }
   const ticket = row?.payload as { reason?: AgentWait; epoch?: string } | null
   if (!ticket?.reason || !reasons.has(ticket.reason) || !ticket.epoch) return null
   const lease = await db.agentRunLease.findUnique({ where: { runId }, select: { epoch: true, enabled: true, expiresAt: true } })

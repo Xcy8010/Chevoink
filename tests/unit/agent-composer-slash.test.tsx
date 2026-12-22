@@ -696,3 +696,33 @@ it('keeps the welcome attachment menu inside the conversation and scrollable', (
   expect(card.classList.contains('scrollbar-none')).toBe(true)
   expect(card.classList.contains('overflow-y-auto')).toBe(true)
 })
+
+it('keeps viewer excerpts outside the editable draft and sends the edited copy once', async () => {
+  const onSend = vi.fn()
+  const input = { ...props(), onSend, nextPrompt: '下一步' }
+  useAgentStore.setState({ composerReferences: [{ ...reference, excerpt: true }] })
+  render(<AgentComposer {...input} />)
+  expect(editor().textContent).toBe('')
+  expect(screen.queryByText('下一步')).toBeNull()
+  fireEvent.keyDown(editor(), { key: 'Backspace' })
+  typeDraft('帮我看看')
+  fireEvent.click(screen.getByLabelText('管理所选文本'))
+  fireEvent.click(screen.getByLabelText('编辑选文 1'))
+  fireEvent.change(screen.getByLabelText('编辑所选文本'), { target: { value: '更新的摘录' } })
+  fireEvent.click(screen.getByLabelText('保存选文'))
+  expect(editor().textContent).toBe('帮我看看')
+  fireEvent.click(screen.getByLabelText('管理所选文本'))
+  fireEvent.keyDown(editor(), { key: 'Enter' })
+  await vi.waitFor(() => expect(onSend).toHaveBeenCalledOnce())
+  expect(onSend.mock.calls[0][0]).toBe('[计划引用：大纲 L1]\n更新的摘录\n\n帮我看看')
+})
+
+it('clears only excerpt cards and preserves inline references and typed text', () => {
+  useAgentStore.setState({ composerDraft: '草稿', composerReferences: [reference, { ...reference, id: 'excerpt', excerpt: true }] })
+  render(<AgentComposer {...props()} />)
+  fireEvent.click(screen.getByLabelText('管理所选文本'))
+  fireEvent.click(screen.getByText('全部移除'))
+  expect(useAgentStore.getState().composerReferences).toEqual([reference])
+  expect(useAgentStore.getState().composerDraft).toBe('草稿')
+  expect(editor().querySelectorAll('[data-composer-reference]')).toHaveLength(1)
+})

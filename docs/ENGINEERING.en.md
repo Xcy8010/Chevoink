@@ -2,6 +2,25 @@
 
 English | [简体中文](./ENGINEERING.md) · [Development standards](./DEVELOPMENT-STANDARDS.en.md)
 
+## Agent 5.0 in Studio · Local candidate, 2026-12-23
+
+This section describes a local working tree. The release records below refer to earlier builds. No production or native release has been verified for this candidate.
+
+| Area | Behavior and verification points |
+| --- | --- |
+| Admission and recovery | [Run service](../api/lib/agent/run-service.ts) freezes the initial scope. New Studio requests can use a server tool window without device placement. A selection without a chapter is discarded and keeps the earlier rollout rules. On resume, preserve the original task, model, price and revision. |
+| Context and tools | [Execution](../api/lib/agent/runtime-executor.ts) projects the available tools and recent results into the next request. The model can respond directly. A progress cue after a complete chapter tool round does not guarantee public text. Keep argument repairs within the same action. |
+| Preview and events | [Server stream](../api/lib/agent/runtime-stream.ts) and [client](../src/features/studio/agent/agent-stream-event-source.ts) negotiate heartbeats. Verify visible text, tool state, preview and saved revision separately. A rejected draft preview can remain visible as unsaved. Replaying events after reconnect does not verify live order. |
+| Style and review | Distinguish an enabled skill, its inclusion in a request, its effect on prose and an independent report. [Single-chapter review](../api/lib/agent/tools/durable-quality.ts) can supply up to three locations between quotations for comparison. These hints do not produce findings or change historical authorization or batch hashes. |
+
+### Local evidence and open issues
+
+Before this documentation update, 17,098 tests across 983 files passed without skips or retries, including 3,348 integration tests across 206 files on isolated PostgreSQL. Coverage reached 72.89% for statements and lines, 86.07% for branches and 77.82% for functions. Type checking, lint and build passed. The deterministic skill router passed 24 of 24 cases. Both dependency audits had zero high or critical findings. Production dependencies had 4 low and 5 moderate findings, and the full tree had 4 low and 20 moderate findings.
+
+Real Studio runs exposed gaps. One review returned no findings despite an unsupported inference. Another run skipped the available review tool and saved memories without a public update. Its page recovered after completion, so the live preview order remains unverified. Next-prompt suggestions were inconsistent. Routing tests cannot establish editorial quality. Compare the model’s public text, the event stream, the saved revision and the report before accepting a change.
+
+For a Web release, require the original complete CI run on the exact commit, including PostgreSQL with zero skips, unchanged coverage gates, Agent evaluation and both audits. Keep unknown provider and usage outcomes intact until reconciled.
+
 ## Verified stable release (2026-12-13)
 
 The stable web release (r130) and the production API ran commit `8468faba`. Its [first CI run](https://github.com/Xcy8010/Chevoink/actions/runs/49046406282) passed all 22 jobs. All 16,158 tests across 944 files passed with zero skips. Coverage was 74.11% for lines, 87.11% for branches and 78.23% for functions.

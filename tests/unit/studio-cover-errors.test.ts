@@ -1,8 +1,27 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { requestData } from '../../src/features/studio/api'
+import { generateCoverPrompt, requestData } from '../../src/features/studio/api'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+it('keeps a slow design alive past one minute without submitting twice', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    await new Promise(resolve => window.setTimeout(resolve, 250_000))
+    expect(init.signal?.aborted).toBe(false)
+    return Response.json({ success: true, data: { prompt: '封面' } })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const result = generateCoverPrompt({ novelTitle: '书名', summary: '简介', genre: '都市' })
+  await vi.advanceTimersByTimeAsync(250_000)
+  await expect(result).resolves.toEqual({ prompt: '封面' })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('explains a design timeout without showing provider details', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ success: false, error: { code: 'AI_PROVIDER_TIMEOUT', message: 'secret' } }, { status: 504 }))
+  await expect(requestData('/api/ai/cover-prompt')).rejects.toThrow('封面设计等待超时，暂未收到方案。请稍后再试。')
+})
 
 it.each([
   ['/api/ai/cover-prompt', '生图模型供应商额度耗尽，请等待管理员恢复后重试'],

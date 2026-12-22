@@ -478,6 +478,16 @@ export async function saveStoryMemory(input: SaveMemoryInput, transaction?: Pris
   return { id: saved.id, title: saved.title, action: existing ? 'updated' : 'created', status: saved.status }
 }
 
+// These are excerpts, never generated facts. Sample across the body and
+// keep both ends of a volume even when later chapters exhaust the budget.
+export function memoryExcerpt(text: string, limit = 360) {
+  if (text.length <= limit) return text
+  const width = Math.floor((limit - 4) / 3)
+  const middle = Math.floor((text.length - width) / 2)
+  const slice = (start: number) => text.slice(start, start + width).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '')
+  return [slice(0), slice(middle), slice(text.length - width)].join('……')
+}
+
 export async function searchStoryMemory(input: StoryRecallScope & {
   userId: string; novelId: string; query: string; memoryType?: ProjectMemoryType; limit?: number
 }, transaction?: Prisma.TransactionClient, currentWhere?: Prisma.ProjectMemoryEntryWhereInput): Promise<MemorySearchHit[]> {
@@ -519,7 +529,8 @@ export async function searchStoryMemory(input: StoryRecallScope & {
     const text = [entry.title, ...entry.aliases, entry.identityKey, entry.content].filter(Boolean).join('\n')
     const stored = !scoped && Array.isArray(entry.embedding) ? entry.embedding.filter((item): item is number => typeof item === 'number') : []
     const semantic = Math.max(0, cosine(queryVector, stored.length ? stored : hashVector(text)))
-    const lexical = lexicalScore(input.query, text)
+    const named = [entry.title, ...entry.aliases].some(name => name.length >= 2 && input.query.includes(name))
+    const lexical = named ? Math.max(0.5, lexicalScore(input.query, text)) : lexicalScore(input.query, text)
     const graph = [...graphTerms].some((term) => normalize(text).includes(normalize(term))) ? 1 : 0
     return { entry, lexical, semantic, graph, importance: entry.importance / 100 }
   })
@@ -544,7 +555,7 @@ export async function searchStoryMemory(input: StoryRecallScope & {
       lexicalScore: item.lexical, semanticScore: item.semantic, graphScore: item.graph,
     }))
     .filter((item) => item.lexicalScore > 0 || item.semanticScore > 0.15 || item.graphScore > 0)
-    .sort((left, right) => right.score - left.score)
+    .sort((left, right) => Number(!!(right.lexicalScore || right.graphScore)) - Number(!!(left.lexicalScore || left.graphScore)) || right.score - left.score)
     .slice(0, input.limit ?? 8)
   if (!hits.length) return []
   const evidence = await db.projectMemoryEntry.findMany({
@@ -686,7 +697,7 @@ export async function applyMemoryExtractionJob(tx: Prisma.TransactionClient, job
       throw new DataAccessError(409, 'MEMORY_JOB_SOURCE_MISMATCH', '记忆任务与原正文来源不一致。')
     }
     const clean = chapter.content.replace(/\s+/g, ' ').trim()
-    const summary = clean.length <= 360 ? clean : `${clean.slice(0, 240)}……${clean.slice(-100)}`
+    const summary = memoryExcerpt(clean)
     const chapterMemory = await saveStoryMemory({
       userId: chapter.novel.authorId, novelId: chapter.novelId, runId: scope?.runId, sourceChapterId: chapter.id,
       memoryType: 'chapterSummary', layer: 'L2', title: `章节:${chapter.id}`, content: `${chapter.title}：${summary || '暂无正文'}`,
@@ -694,13 +705,16 @@ export async function applyMemoryExtractionJob(tx: Prisma.TransactionClient, job
       evidence: { sourceType: 'chapter', sourceId: chapter.id, revision: chapter.revision, span: { start: 0, end: chapter.content.length, quoteHash: createHash('sha256').update(chapter.content).digest('hex') }, confidence: 1 },
     }, tx)
     const currentMemories = await currentStoryMemoryWhere(tx, chapter.novelId)
-    const volumeMemories = await tx.projectMemoryEntry.findMany({
+    const volumeSamples = (order: 'asc' | 'desc', take: number) => tx.projectMemoryEntry.findMany({
       where: { ...currentMemories, memoryType: 'chapterSummary', sourceChapter: { volumeId: chapter.volumeId, ...activeChapterScope(chapter.novelId) } },
-      orderBy: { sourceChapter: { orderInVolume: 'asc' } }, take: 100, select: { content: true },
+      orderBy: { sourceChapter: { orderInVolume: order } }, take, select: { id: true, content: true },
     })
+    const latest = await volumeSamples('desc', 100)
+    const opening = latest.length === 100 ? await volumeSamples('asc', 4) : []
+    const volumeMemories = [...new Map([...opening, ...latest.reverse()].map(item => [item.id, item])).values()]
     const volumeMemory = await saveStoryMemory({
       userId: chapter.novel.authorId, novelId: chapter.novelId, runId: scope?.runId, memoryType: 'volumeSummary', layer: 'L2',
-      title: `卷:${chapter.volumeId}`, content: `${chapter.volume.title}：${volumeMemories.map((item) => item.content).join('；').slice(0, 4000)}`,
+      title: `卷:${chapter.volumeId}`, content: `${chapter.volume.title}：${memoryExcerpt(volumeMemories.map(item => item.content).join('；'), 4000)}`,
       importance: 75, confidence: 0.9, status: 'inferred', systemDerived: true,
       evidence: { sourceType: 'volume', sourceId: chapter.volumeId, revision: chapter.volume.revision, confidence: 0.9 },
     }, tx)

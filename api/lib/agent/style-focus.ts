@@ -33,13 +33,13 @@ export function measuredStyleRules(lines: string[], focus?: StyleFocus): StyleRu
       const ownLine = quotes.filter(q => q.line.trim() === q.text).length
       const short = median <= 8
       const rhythm = short ? '让人物直接开口，保留短问短答' : '让人物用完整的语句说出自己的意思'
-      const paragraph = ownLine >= quotes.length * 0.65 ? '。每人一句，换人另起一段，少用提示语' : ''
+      const paragraph = ownLine >= quotes.length * 0.65 ? '。换人另起一段，说话人清楚时少用提示语' : ''
       rules.push({dimension:'对白', evidence, rule:rhythm + '，每句约' + median + '字' + paragraph + '。'})
       const runs = lines.map(line => /^[“「"][^”」"\n]+[”」"]$/u.test(line.trim()) ? 'Q' : 'P').join('').match(/Q+/g) ?? []
       const exchanges = runs.filter(run => run.length >= 2)
       if (exchanges.length >= 3 && ownLine >= quotes.length * 0.65) {
         const turns = middle(exchanges.map(run => run.length))
-        rules.push({dimension:'对白', evidence, rule:'连续约'+turns+'句对白后，再用一段动作或环境打断对话。'})
+        rules.push({dimension:'对白', evidence, rule:'样本中连续约'+turns+'句对白后转入叙述。写作时按交谈的进展换气，不必凑句数插动作。'})
       }
     }
   }
@@ -50,8 +50,8 @@ export function measuredStyleRules(lines: string[], focus?: StyleFocus): StyleRu
       const median = middle(sentences.map(item => item.length))
       const pauses = middle(sentences.map(item => item.pauses))
       const evidence = sentences.find(item => item.length === median)!.line
-      const rhythm = pauses >= 2 ? '，用逗号串起' + (pauses + 1) + '个短分句，再落句号' : median <= 12 ? '，一句只落一个动作或印象' : ''
-      rules.push({dimension:focus ?? '语言与句式', evidence, rule:(focus === '场景与格式' ? '写场景时' : '叙述时') + '，一句约' + median + '字' + rhythm + '。'})
+      const rhythm = pauses >= 2 ? '常把相关分句连起来写' : median <= 12 ? '落句较快，动作和缘由仍可连写' : '句长随意思伸缩'
+      rules.push({dimension:focus ?? '语言与句式', evidence, rule:(focus === '场景与格式' ? '写场景时' : '叙述时') + '，样本句长中位数为' + median + '字，' + rhythm + '。'})
     }
   }
   // Look for repeated, independent evidence. Quoted speech cannot establish POV.

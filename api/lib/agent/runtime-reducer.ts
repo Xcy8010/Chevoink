@@ -33,7 +33,7 @@ const toolResult = z.object({ toolResult: z.object({ output: z.string(), summary
   observedState: z.unknown().optional(),
   questionTimedOut: z.literal(true).optional(), questionCancelled: z.literal(true).optional(),
   questionCancellationVersion: z.literal(2).optional(), display: z.unknown().optional(), novelSetupRecap: novelSetupRecapSchema.optional() }) })
-export const failedToolResultSchema = z.object({ outcome: z.literal('failed'), effectApplied: z.literal(false), code: z.string(),
+export const failedToolResultSchema = z.object({ outcome: z.literal('failed'), effectApplied: z.literal(false), code: z.string(), argumentRejected: z.literal(true).optional(),
   toolResult: z.object({ output: z.string(), summary: z.string() }) }).strict()
 
 /** Project a saved failure without dropping its machine-readable cause. */
@@ -74,6 +74,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
     let liveAttachments = frame.state.liveInputAttachments
     const followup: Message[] = []
     let emptyProviderReasoning = false
+    let baselineRepair = false
     if (operation.kind === 'provider') {
       const attempts = await tx.agentProviderAttempt.findMany({ where: { operationId: operation.id, status: 'succeeded', dispatchedAt: { not: null } }, take: 2 })
       if (attempts.length !== 1) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '模型成功回执不唯一，不能猜测采用哪次结果。')
@@ -115,7 +116,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         if ((rejection.code === 'TOOL_TARGET_REQUIRED') !== Boolean(rejection.target)
           || (rejection.target && operation.action !== 'plan_save')) runtimeError('RUNTIME_RECEIPT_INVALID', '目标拒绝缺少原计划身份。')
         if ((rejection.code === 'TOOL_BASELINE_REQUIRED') !== Boolean(rejection.baseline)) runtimeError('RUNTIME_RECEIPT_INVALID', '基线拒绝缺少对应目标。')
-        if (rejection.baseline?.id && await readObservedBaseline(tx, lease.taskRootId, rejection.sourceRevision, { kind: rejection.baseline.kind, id: rejection.baseline.id })) runtimeError('RUNTIME_RECEIPT_INVALID', '原执行位置已有读取基线，不能伪造缺失观察。')
+        if (rejection.baseline?.id && await readObservedBaseline(tx, lease.taskRootId, rejection.sourceRevision, { kind: rejection.baseline.kind, id: rejection.baseline.id, writeAction: operation.action })) runtimeError('RUNTIME_RECEIPT_INVALID', '原执行位置已有读取基线，不能伪造缺失观察。')
         const approvalCode = rejection.code === 'TOOL_APPROVAL_DENIED' || rejection.code === 'TOOL_APPROVAL_EXPIRED'
         if (approvalCode !== Boolean(rejection.approval)) runtimeError('RUNTIME_RECEIPT_INVALID', '审批拒绝缺少原决定。')
         if (rejection.approval) {
@@ -169,9 +170,14 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         && Buffer.byteLength(output, 'utf8') > TOOL_OBSERVATION_INLINE_BYTES
         ? formatReferencedToolObservation(operation.action, output, { operationId: operation.id, resultHash: receipt.resultHash })
         : formatDurableToolObservation(operation.action, output) }
-      // Only a matched, pre-execution rejection can request a fresh call.
-      // An executed tool's prose or error code must never trigger a replay.
-      if (rejection && ['TOOL_ARGUMENTS_INCOMPLETE', 'TOOL_ARGUMENTS_INVALID', 'TOOL_SCHEMA_INVALID'].includes(rejection.code)) {
+      // Rejecting references rolls back the whole chapter transaction. Only
+      // a verified failed receipt with the submitted references can request
+      // corrected arguments. Never replay an executed or uncertain write.
+      const chapterWriter = ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(operation.action)
+      const rejectedReferences = chapterWriter && failure?.success && failure.data.code === 'REVIEW_DECISION_REQUIRED'
+        && Array.isArray(parsedInput.data.input.args.retainedFindings) && parsedInput.data.input.args.retainedFindings.length > 0
+      baselineRepair = rejection?.baseline?.kind === 'chapter' && chapterWriter
+      if (baselineRepair || rejectedReferences || failure?.success && failure.data.argumentRejected || (rejection && ['TOOL_ARGUMENTS_INCOMPLETE', 'TOOL_ARGUMENTS_INVALID', 'TOOL_SCHEMA_INVALID'].includes(rejection.code))) {
         appended.argumentRejected = true
       }
       if (!failed && normalization && isDraftReferenceRead(operation.action)) appended.verifiedRead = true
@@ -242,14 +248,15 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
       }
     } else return runtimeError('RUNTIME_STATE_CONFLICT', '内部操作不能伪装成模型工具回复。')
     const snapshot = { ...frame.state, ...(liveAttachments ? { liveInputAttachments: liveAttachments } : {}), phase: 'idle' as const, pendingOperationId: null, messages: [...frame.state.messages, appended, ...followup] }
-    if (emptyProviderReasoning && current.head.revision > cursor.expectedRevision && appended.role === 'assistant') {
-      // Old reducers omitted a genuinely empty provider field. Replay only that
-      // exact already-saved projection; the normal state writer still checks
-      // its parent hash, immutable frame and event. Never rewrite old history.
+    if ((emptyProviderReasoning || baselineRepair) && current.head.revision > cursor.expectedRevision) {
+      // Legacy frames omitted empty reasoning or a baseline repair hint.
+      // Only accept the exact projection already saved under this parent.
       const previous = await tx.agentExecutionFrame.findUnique({ where: { taskRootId_revision: {
         taskRootId: lease.taskRootId, revision: cursor.expectedRevision + 1 } } })
-      const { reasoning: _empty, ...legacyAssistant } = appended
-      const legacy = { ...snapshot, messages: [...frame.state.messages, legacyAssistant] }
+      const message = { ...appended }
+      if (message.role === 'assistant') delete message.reasoning
+      if (message.role === 'tool') delete message.argumentRejected
+      const legacy = { ...snapshot, messages: [...frame.state.messages, message, ...followup] }
       if (previous?.previousHash === cursor.expectedHash && previous.snapshotHash === runtimeJsonHash(legacy)) return legacy
     }
     return snapshot

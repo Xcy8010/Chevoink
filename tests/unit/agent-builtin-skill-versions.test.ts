@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BUILTIN_SKILL_PACK_VERSION, frozenV400BuiltinCatalog, frozenV360BuiltinCatalog, frozenV350BuiltinCatalog, historicalBuiltinCatalog, skillCatalog, loadSkill, routeSkills } from '../../api/lib/agent/skills/index.js'
+import { BUILTIN_SKILL_PACK_VERSION, frozenV411BuiltinCatalog, frozenV410BuiltinCatalog, frozenV401BuiltinCatalog, frozenV400BuiltinCatalog, frozenV360BuiltinCatalog, frozenV350BuiltinCatalog, historicalBuiltinCatalog, skillCatalog, loadSkill, routeSkills } from '../../api/lib/agent/skills/index.js'
 import { createHash } from 'node:crypto'
 import { buildCustomSkillArtifacts } from '../../api/lib/agent/skills/custom.js'
 import { resolveEnabledRuntimeSkills, resolveRuntimeSkillContext, syncBuiltinSkillCatalog } from '../../api/lib/agent/skills/service.js'
@@ -8,7 +8,7 @@ import { prisma } from '../../api/lib/prisma.js'
 afterEach(() => vi.restoreAllMocks())
 
 describe('versioned built-in writing resources', () => {
-  it('creates the current pack and preserves 4.0.0 and 3.5.0 immutable assets', async () => {
+  it('creates the current pack and preserves 4.0.1, 4.0.0 and 3.5.0 immutable assets', async () => {
     vi.spyOn(prisma.agentSkillDefinition, 'findMany').mockResolvedValue([])
     vi.spyOn(prisma.agentSkillDefinition, 'upsert').mockResolvedValue({} as never)
     vi.spyOn(prisma.agentSkillVersion, 'findMany').mockResolvedValue([])
@@ -20,7 +20,7 @@ describe('versioned built-in writing resources', () => {
     const submitted = Array.isArray(batch?.data) ? batch.data : []
     const changed = ['cn-scene-task.v3', 'cn-webfiction-draft.v3', 'cn-emotion-grounding.v3']
     for (const skillId of changed) {
-      for (const version of ['4.0.0', BUILTIN_SKILL_PACK_VERSION]) {
+      for (const version of ['4.0.0', '4.0.1', '4.1.0', '4.1.1', BUILTIN_SKILL_PACK_VERSION]) {
         expect(submitted.find(item => item.skillId === skillId && item.version === version))
           .toMatchObject({ version, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
       }
@@ -30,13 +30,22 @@ describe('versioned built-in writing resources', () => {
     expect(frozen?.contentHash).toBe('7b1046fb8e355b16f1b0d303ae9624e4a820b926f3f642a668664eb7fd5be421')
   })
 
+  it('keeps dialogue guidance in new drafts without rewriting the recorded pack', () => {
+    const voice = (catalog: typeof skillCatalog) => loadSkill('cn-character-voice.v3', 'draft', 'balanced', catalog)
+    expect(voice(skillCatalog)).toContain('让一句意思说完')
+    expect(voice(skillCatalog)).toContain('留下停顿')
+    expect(loadSkill('cn-scene-task.v3', 'draft', 'balanced', skillCatalog)).toContain('对方拿什么换')
+    expect(loadSkill('cn-prose-specificity.v3', 'draft', 'balanced', skillCatalog)).toContain('若删后看不懂利害')
+    expect(voice(frozenV410BuiltinCatalog)).toContain('只在带来行动、态度或信息变化时添加对白动作')
+  })
+
   it('does not write or lock shared rows when the catalog is already current', async () => {
     vi.spyOn(prisma.agentSkillDefinition, 'findMany').mockResolvedValue(skillCatalog.map(skill => ({
       id: skill.id, name: skill.name, description: skill.description, license: skill.license,
       status: skill.status, defaultVersion: skill.version,
     })) as never)
     vi.spyOn(prisma.agentSkillVersion, 'findMany').mockResolvedValue([
-      ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...skillCatalog,
+      ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...frozenV401BuiltinCatalog, ...frozenV410BuiltinCatalog, ...frozenV411BuiltinCatalog, ...skillCatalog,
     ].map(skill => ({ skillId: skill.id, version: skill.version })) as never)
     const updateDefinition = vi.spyOn(prisma.agentSkillDefinition, 'upsert')
     const createVersions = vi.spyOn(prisma.agentSkillVersion, 'createMany')

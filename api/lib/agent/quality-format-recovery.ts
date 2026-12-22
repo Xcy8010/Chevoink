@@ -63,7 +63,7 @@ export async function hasQualityFormatRecoveryClaim(tx: Prisma.TransactionClient
     const work = object(object(item.parent?.inputSnapshot).input).work
     const chapter = object(object(work).chapter)
     const version = Number(object(work).version)
-    const supported = options.unfinishedOnly ? Number.isInteger(version) && version >= 5 && version <= 14
+    const supported = options.unfinishedOnly ? Number.isInteger(version) && version >= 5 && version <= 15
       : [5, 6, 7, 8, 9, 10, 11].includes(version)
     return object(work).kind === 'check' && supported
       && chapter.id === chapterId && chapter.revision === chapterRevision
@@ -250,5 +250,5 @@ export async function canStartFreshQualityCheck(tx: Prisma.TransactionClient, su
       OR: [{ billingStatus: 'pending_usage' }, { usageSource: 'unknown' }] }] } })
     || await tx.agentProviderAttempt.count({ where: { runId: { in: ids }, status: { in: ['dispatching', 'unknown'] } } })) return false
   if (await hasQualityFormatRecoveryClaim(tx, subject, chapter.id, chapter.revision, undefined, { unfinishedOnly: true })) return false
-  return !!await readQualityUnavailableProof(tx, subject, ids, report, chapter, run.taskRootId, { allowFormatRecovery: true })
+  return !!await readQualityUnavailableProof(tx, subject, ids, report, chapter, run.taskRootId, { allowFormatRecovery: true, freshCheck: true })
 }

@@ -2,7 +2,8 @@ import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { z } from 'zod'
 import { NEXT_PROMPT_MODEL_TIMEOUT_MS, NEXT_PROMPT_OBSERVE_MS, offerSchema, pendingNextPromptSupplement, supplementAdmission, supplementedNextPrompt } from './next-prompt-offer.js'
 import { modelReasoningEffortSchema } from '../../../shared/contracts/agent-model-assignments.js'
-import { readNextPromptText, readPlainNextPrompt } from '../../../shared/contracts/agent-next-prompt.js'
+import { readNextPromptText } from '../../../shared/contracts/agent-next-prompt.js'
+import { readNextPromptDecision } from './next-prompt.js'
 import { env } from '../../config/env.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { AGENT_CONTENT_POLICY, contentPolicyEnabledForUser, isFullContentRefusal } from '../generative-content-policy.js'
@@ -125,11 +126,12 @@ async function generateSupplement(userId: string, sessionId: string, runId: stri
   const claimed = await prisma.agentRun.updateMany({ where: { id: runId, sessionId, userId, status: 'completed', nextPromptSupplement: { equals: route } },
     data: { nextPromptSupplement: claim } })
   if (!claimed.count) return observeStored(subject)
+  const signal = AbortSignal.timeout(NEXT_PROMPT_MODEL_TIMEOUT_MS)
   const result = await chatWithTools({ messages: [{ role: 'system', content: instruction }, { role: 'user', content: context }], tools: [], singlePhysicalRequest: true,
     model: route.modelName, provider: runtime.provider, providerApiKey: runtime.apiKey, providerBaseUrl: runtime.baseUrl,
     reasoningEffort: runtime.reasoningEfforts.includes('low') ? 'low' : runtime.reasoningEffort, reasoningParameterMode: runtime.reasoningParameterMode,
     thinkingEnabled: runtime.thinkingEnabled, outputTokenParameter: runtime.outputTokenParameter, toolCallingProtocol: runtime.toolCallingProtocol,
-    maxOutputTokens: Math.min(768, runtime.maxOutputTokens ?? 768), weightedRoute: route.weightedRoute, signal: AbortSignal.timeout(NEXT_PROMPT_MODEL_TIMEOUT_MS),
+    maxOutputTokens: Math.min(768, runtime.maxOutputTokens ?? 768), weightedRoute: route.weightedRoute, signal,
     physicalRouteId: route.physicalRouteId ?? (route.weightedRoute?.source === 'candidate' ? route.weightedRoute.candidateId : route.modelConfigId ?? route.customModelId),
     operationPrice: route.price,
     usageLog: { userId, novelId: run.novelId, agentRunId: runId, targetType: 'agentRun', targetId: runId,
@@ -138,11 +140,22 @@ async function generateSupplement(userId: string, sessionId: string, runId: stri
       if (!await isLatest(subject)) throw new DataAccessError(409, 'AGENT_RUN_CHANGED', '作者已开始下一轮。')
     },
   }).catch((error: unknown) => {
-    console.warn('[agent-next-prompt-supplement]', { runId, code: error instanceof DataAccessError ? error.code : 'MODEL_UNAVAILABLE' })
+    console.warn('[agent-next-prompt-supplement]', { runId, code: signal.aborted ? 'MODEL_TIMEOUT' : error instanceof DataAccessError ? error.code : 'MODEL_UNAVAILABLE' })
     return null
   })
-  const text = result && !result.nextPromptSuppressed && !isFullContentRefusal(result.content) && result.finishReason === 'stop' && !result.toolCalls.length ? readPlainNextPrompt(result.content) : undefined
-  const publishText = text && !(route.skipCover && agentReviewReadbackEnabled((run.taskSpec as {scope?:{agentReviewReadback?:1}} | null)?.scope) && /封面|书封|\bcover\b/iu.test(text)) && await isLatest(subject) ? text : null
+  let publishText: string | null = null
+  if (result) {
+    const { nextPrompt, nextPromptSuppressed } = readNextPromptDecision(result.content)
+    const skipCover = route.skipCover && agentReviewReadbackEnabled((run.taskSpec as {scope?:{agentReviewReadback?:1}} | null)?.scope)
+    const code = result.nextPromptSuppressed || nextPromptSuppressed ? 'SUPPRESSED'
+      : result.finishReason !== 'stop' || result.toolCalls.length ? 'INCOMPLETE'
+      : !nextPrompt ? result.content.trim() ? 'INVALID' : 'EMPTY'
+      : isFullContentRefusal(result.content) || isFullContentRefusal(nextPrompt) ? 'REFUSAL'
+      : skipCover && /封面|书封|\bcover\b/iu.test(nextPrompt) ? 'COVER_SKIPPED'
+      : !await isLatest(subject) ? 'SUPERSEDED' : null
+    if (!code && nextPrompt) publishText = nextPrompt
+    else console.info('[agent-next-prompt-supplement]', { runId, code })
+  }
   const published = await prisma.agentRun.updateMany({ where: { id: runId, userId, sessionId, status: 'completed', nextPromptSupplement: { equals: claim } },
     data: { nextPromptSupplement: publishText ? { state: 'ready', text: publishText } : { state: 'unavailable' } } })
   return published.count ? publishText : null

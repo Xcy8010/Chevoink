@@ -334,7 +334,7 @@ async function verifyServiceInput(tx: RuntimeTx, lease: ServiceProofSubject, sav
   if (index < 0) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '原写入没有授权该内部业务步骤。')
   let expectedArgs: Record<string, unknown>, expectedBaseline: z.infer<typeof compilerObservationSchema> | null = null
   if (index === 0) {
-    const observed = await readObservedBaseline(tx, lease.taskRootId, admission.sourceRevision, { kind: 'chapter', id: chapterId })
+    const observed = await readObservedBaseline(tx, lease.taskRootId, admission.sourceRevision, { kind: 'chapter', id: chapterId, writeAction: parent.action })
     if (admission.source !== null || observed?.kind !== 'chapter' || observed.revision !== original.expectedRevision) {
       return runtimeError('RUNTIME_RECEIPT_INVALID', '写作保存缺少原模型实际读到的正文版本，不能采用今天的新版本。')
     }

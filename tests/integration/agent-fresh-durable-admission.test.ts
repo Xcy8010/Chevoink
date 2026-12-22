@@ -909,6 +909,72 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     })
   }), 35_000)
 
+  it('keeps the server Studio catalog discoverable without a cloud placement', () => fixture(async f => {
+    await ready(f)
+    env.agentDurableRolloutUserIds = []
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    const turns: string[][] = []
+    const fetcher = vi.fn(async (_url: unknown, init: RequestInit) => {
+      const request = JSON.parse(String(init.body))
+      turns.push(request.tools.map((tool: { function: { name: string } }) => tool.function.name))
+      const delta = turns.length === 1
+        ? { tool_calls: [{ index: 0, id: 'lookup', type: 'function', function: { name: 'execution_context_read',
+            arguments: JSON.stringify({ toolNames: ['volume_list'] }) } }] }
+        : { content: '可以把第一卷写成他独自离家的故事。' }
+      const response = { choices: [{ delta, finish_reason: turns.length === 1 ? 'tool_calls' : 'stop' }],
+        usage: { prompt_tokens: 35, completion_tokens: 10 } }
+      return new Response('data: ' + JSON.stringify(response) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { runId } = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId,
+      prompt: '聊聊第一卷的方向', mode: 'build', agentWritingProtocol: 1 }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+    await realBootstrap.dispatchFreshDurableRun(f.userId, runId)
+    const run = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId }, include: { taskRoot: true } })
+    expect(run.taskRoot).toMatchObject({ executionLocation: null, placementProtocolVersion: null,
+      specSnapshot: { scope: { serverToolWindowProtocol: 1 } } })
+    expect(run.status).toBe('completed')
+    expect(turns).toHaveLength(2)
+    expect(turns[0]).toContain('execution_context_read')
+    expect(turns[0]).not.toContain('volume_list')
+    expect(turns[1]).toContain('volume_list')
+  }), 30000)
+
+  it.each([
+    ['翻译“创建并安装一个写作技能”', 'Create and install a writing skill.'],
+    ['我想创作一部轻松幻想小说。', '可以写一家只给迷路旅客过夜的旅店，或一名给云朵投信的邮差。'],
+  ])('allows a single direct studio reply without forcing setup or installation for %s', (prompt, answer) => fixture(async f => {
+    await ready(f)
+    env.agentDurableRolloutUserIds = []
+    await prisma.chapter.deleteMany({ where: { novelId: f.novelId, authorId: f.userId } })
+    const original = await prisma.novel.update({ where: { id: f.novelId }, data: {
+      chapterCount: 0, wordCount: 0, summary: '', displayTitle: null, tagNames: [],
+    } })
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 100000,
+      periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    const fetcher = vi.fn(async (_url: unknown, init: RequestInit) => {
+      const request = JSON.parse(String(init.body))
+      expect(request.tool_choice).not.toBe('required')
+      expect(request.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain('chapter_read')
+      const frame = { choices: [{ delta: { content: answer }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 6 } }
+      return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const run = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId,
+      prompt, mode: 'build', agentWritingProtocol: 1 }, { humanOrigin: 'http' })
+    await realBootstrap.dispatchFreshDurableRun(f.userId, run.runId)
+    const state = await loadExecutionState(f.userId, run.runId)
+    expect(state.frame.state.phase).toBe('completed')
+    expect(state.frame.state.messages.at(-1)).toMatchObject({ role: 'assistant', content: answer })
+    expect(state.frame.state.messages.some(message => message.role === 'tool')).toBe(false)
+    expect(await prisma.novel.findUniqueOrThrow({ where: { id: f.novelId } })).toMatchObject({
+      title: original.title, displayTitle: null, summary: '', tagNames: [], chapterCount: 0,
+    })
+    expect(fetcher).toHaveBeenCalledOnce()
+  }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
   it.each([
     { protocol: 'chat', source: 'footer' },
     { protocol: 'terra', source: 'footer' },

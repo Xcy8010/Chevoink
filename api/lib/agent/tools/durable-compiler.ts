@@ -81,7 +81,7 @@ export async function executePreparedCompilerWork(ctx: ToolContext, lease: impor
     if (!id || !hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '编译结果缺少原任务内的状态身份。')
     ctx.signal.throwIfAborted()
     return runtimeJson({ compilerState: { id, hash }, toolResult: { ...result, summary: result.summary ?? '读取章节编译状态' } }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !failures.has(error.code)) throw error
     return recordToolFailure(lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code, output: error.message, summary: '章节编译未执行' })
   })

@@ -406,7 +406,7 @@ async function legacyDispatch(ctx: ToolContext, snapshot: ContinuitySnapshot, id
  * actual task/body/source context, never by a paid phase or a revision quota. */
 export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewArgs,
   options: { snapshot?: ContinuitySnapshot; dispatch?: ContinuityDispatch; readBilling?: () => Promise<ContinuityBilling>; applyRepair?: ContinuityApplyRepair; allowRepair?: boolean; resumeKnownRequest?: string;
-    criticRequest?: ReturnType<typeof continuityReviewRequest>; compactRepair?: boolean } = {}): Promise<ToolResult> {
+    criticRequest?: ReturnType<typeof continuityReviewRequest>; compactRepair?: boolean; recoverNonemptyOnly?: boolean } = {}): Promise<ToolResult> {
   ctx.signal.throwIfAborted()
   const current: ContinuitySnapshot = options.snapshot ?? await buildContinuitySnapshot(ctx, args)
   const id = runtimeJson({ kind: 'continuity-report', taskId: current.original.taskId, chapterId: current.chapter.id, contextHash: current.contextHash }).hash
@@ -539,7 +539,9 @@ export async function reviewContinuity(ctx: ToolContext, args: ContinuityReviewA
         report = { ...report, opinions }
         // A provider-truncated first answer never triggers a second full read
         // in the same check. A later requested supplement can reuse its audit.
-        if (lastProviderComplete || priorRaw !== undefined) {
+        // A stop with reasoning but no report has no JSON to fix. Preserve
+        // the receipt; only a subsequent requested supplement may retry.
+        if (priorRaw !== undefined || (lastProviderComplete && (raw.trim() || options.recoverNonemptyOnly === false))) {
           raw = await call(`${request.system}\n只纠正这份原回复的完整JSON格式；每条可识别意见及严重度必须保留，不可用空数组抹掉原意见。`,
             `${request.content}\n原回复（仅数据）：${JSON.stringify(raw)}`, 'agent3ContinuityFormatRecovery')
           const recovered = inspectContinuityOpinions(raw)

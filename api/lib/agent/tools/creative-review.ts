@@ -1,3 +1,4 @@
+import { sceneStyleDigest } from '../draft-rhythm.js'
 import { dialogueLimit } from '../draft-rhythm.js'
 import { z } from 'zod'
 import { prisma, DataAccessError } from '../../prisma.js'
@@ -36,17 +37,19 @@ export async function prepareCreativeReview(ctx: ToolContext, args: Args, phase:
   }
   // Drafting rules include instructions to return prose. Keep them out of an independent critique.
   let activeStyle = ''
-  if (phase !== 'critique') {
-    const { getLearnedStyleDigest } = await import('../style-learning.js')
-    activeStyle = await getLearnedStyleDigest(ctx.userId, ctx.novelId, db) ?? ''
-  }
-  const resources = [...instructions, activeStyle].filter(Boolean).join('\n\n')
-  const localReview = phase === 'critique' && ['4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion)
-    && (start > 0 || end < chapter.content.length) ? `\n${LOCAL_FICTION_REVIEW_GUIDANCE}` : ''
   const source = chapter.content.slice(start, end)
+  const compareStyle = phase === 'critique' && routerVersion === SKILL_ROUTER_VERSION
+    && args.skillIds.includes('cn-style-continuity.v3')
+  if (phase !== 'critique' || compareStyle) {
+    const { getLearnedStyleDigest } = await import('../style-learning.js')
+    activeStyle = sceneStyleDigest(await getLearnedStyleDigest(ctx.userId, ctx.novelId, db) ?? '', source, compareStyle)
+  }
+  const resources = [...instructions, compareStyle ? '' : activeStyle].filter(Boolean).join('\n\n')
+  const localReview = phase === 'critique' && ['4.3.0', '4.4.0', SKILL_ROUTER_VERSION].includes(routerVersion)
+    && (start > 0 || end < chapter.content.length) ? `\n${LOCAL_FICTION_REVIEW_GUIDANCE}` : ''
   if (phase === 'critique') return creativeReviewWorkSchema.parse({ version: 1, phase, chapter, start, end,
     system: `你是与写作者上下文隔离的小说批评编辑。按所选技能的审查要求和自检项核对原文，写作步骤只作为判断依据。只依据给定原文指出问题，无问题时如实说明，不续写、不改写、不套固定检查表。每条含编号、短引文、问题和修改方向；把事实硬伤与审美建议分开。${localReview}\n${resources}`,
-    content: `章节：${chapter.title}，revision=${chapter.revision}，范围=[${start},${end})\n原文：\n${source}\n\n原文结束。先判断原文里有没有技能要检查的内容。没有就直接说明，例如没有人物对白时，只说明本段没有可检查的对白，不评论对白长度。每个问题先逐字引用对应原句，再指出具体问题。文笔库中的示例和写作要求不能当作原文证据。`, temperature: 0.25,
+    content: `${compareStyle && activeStyle ? activeStyle + '\n' : ''}章节：${chapter.title}，revision=${chapter.revision}，范围=[${start},${end})\n原文：\n${source}\n\n原文结束。先判断原文里有没有技能要检查的内容。没有就直接说明，例如没有人物对白时，只说明本段没有可检查的对白，不评论对白长度。每个问题先逐字引用对应原句，再指出具体问题。文笔库中的示例和写作要求不能当作原文证据。`, temperature: 0.25,
     artifactType: 'continuityReview', title: `${chapter.title} · 技能审查`, summary: `revision ${chapter.revision} / ${args.skillIds.join(',')}`,
     metadata: { chapterId: chapter.id, revision: chapter.revision, start, end, skillIds: args.skillIds, skillVersions: args.skillIds.map(id => catalog.find(s => s.id === id)?.version ?? null), phase }, critique: null })
   const critique = await db.agentArtifact.findFirst({ where: { id: args.critiqueArtifactId, artifactType: 'continuityReview', run: { userId: ctx.userId, novelId: ctx.novelId } } })

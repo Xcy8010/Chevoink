@@ -8,6 +8,7 @@ export const PROVIDER_AUTH_ERROR_MESSAGE = '供应商模型认证失败，请联
 export const PROVIDER_QUOTA_EXCEEDED_MESSAGE = '所选模型供应商额度耗尽。可换其它可用模型，或等待管理员恢复后重试。'
 
 export const PROVIDER_SERVICE_UNAVAILABLE_MESSAGE = '模型供应商服务出现故障或临时维护，请稍后重试'
+export const PROVIDER_REQUEST_REJECTED_MESSAGE = '模型服务拒绝了本次请求（400）。已保存的内容仍在，可更换模型或调整请求后重新发送。'
 
 export const PROVIDER_QUOTA_USAGE_PENDING_MESSAGE = '供应商因额度不足拒绝了上一次请求。原请求的用量仍待核对，暂时无法重试。'
 
@@ -69,6 +70,7 @@ export function interruptionMessage(code: string | null, message: string) {
     case 'credits_reserved': return '其他任务正在使用额度，请等任务结束后重试。'
     case 'provider_auth_error':
     case 'ai_provider_auth_error': return PROVIDER_AUTH_ERROR_MESSAGE
+    case 'provider_request_rejected': return PROVIDER_REQUEST_REJECTED_MESSAGE
     case 'provider_service_unavailable':
     case 'provider_service_receipt_pending':
     case 'ai_provider_service_unavailable': return PROVIDER_SERVICE_UNAVAILABLE_MESSAGE

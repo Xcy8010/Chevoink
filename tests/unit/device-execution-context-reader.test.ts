@@ -113,3 +113,23 @@ it('rejects a cloud caller before opening the durable read', async () => {
   await expect(deviceExecutionContextReadTool.execute({ ...cv, durableRead: undefined }, args)).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
   expect(durableRead).not.toHaveBeenCalled()
 })
+
+it('allows discovery on new unplaced Studio roots only for the original server lease', async () => {
+  const unplaced = { executionLocation: null, placementProtocolVersion: null }
+  const spec = { ...original, scope: { ...original.scope, agentWritingProtocol: 1 as const, serverToolWindowProtocol: 1 as const } }
+  const lease = { ...cv.durableRead!.lease, device: undefined }
+  const server = { ...cv, durableRead: { ...cv.durableRead!, lease } }
+  const reader = executionContextReadForTask(spec.scope, false)
+  expect(reader.parameters.safeParse(args).success).toBe(true)
+  expect(executionContextReadForTask(original.scope, false).parameters.safeParse(args).success).toBe(false)
+  readState.mockResolvedValue({ configuration, root: unplaced, originalSpec: spec })
+  await expect(reader.execute(server, args)).resolves.toMatchObject({ deviceRequestedTools: availableNames.toolNames })
+  await expect(reader.execute(cv, args)).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
+  const child = { ...server, durableRead: { ...server.durableRead, lease: { ...lease, parent: {} } } } as ToolContext
+  await expect(reader.execute(child, args)).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
+  for (const placed of [{ ...unplaced, executionLocation: 'cloud' }, { ...unplaced, placementProtocolVersion: 1 }]) {
+    readState.mockResolvedValue({ configuration, root: placed, originalSpec: spec })
+    await expect(reader.execute(server, args)).rejects.toMatchObject({ code: 'RUNTIME_SCOPE_MISMATCH' })
+  }
+  expect(effectiveTooling).toHaveBeenCalledTimes(1)
+})

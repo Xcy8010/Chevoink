@@ -1,3 +1,5 @@
+import type { TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
+import type { RunLeaseToken } from './runtime-lease.js'
 import type { AgentRun, AgentTaskRoot, Prisma } from '@prisma/client'
 import { planFamily } from '../../../shared/membership.js'
 import { hasAgentCloudObserverLifetimeCapability, hasAgentDeviceRuntimeCapability } from '../app-releases.js'
@@ -21,6 +23,13 @@ export async function chooseNewExecutionPlacement(tx: Prisma.TransactionClient, 
 
 export function isCloudExecutionPlacement(root: StoredPlacement | null | undefined): boolean {
   return root?.executionLocation === cloudPlacement.executionLocation && root.placementProtocolVersion === cloudPlacement.placementProtocolVersion
+}
+
+/** Never infer placement, grants or a window on a legacy root from the request text. */
+export function hasServerToolWindow(root: StoredPlacement, scope: TaskSpec['scope'], lease: Pick<RunLeaseToken, 'device' | 'parent'>) {
+  return scope.serverToolWindowProtocol === 1 && scope.agentWritingProtocol === 1
+    && !scope.deviceToolWindowProtocol && !scope.cloudToolWindowProtocol
+    && !lease.device && !lease.parent && root.executionLocation === null && root.placementProtocolVersion === null
 }
 
 export function isDeviceExecutionPlacement(root: StoredPlacement | null | undefined): boolean {

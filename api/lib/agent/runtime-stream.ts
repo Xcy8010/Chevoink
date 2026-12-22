@@ -1,4 +1,5 @@
 import { historyFrame } from './stream-sync.js'
+import type { ChapterSnapshot } from './chapter-preview.js'
 import { readAgentWait, type AgentWait } from './runtime-wait.js'
 import type { AgentStreamEvent } from '../../../shared/contracts/index.js'
 import { omitAgentCreditAmounts } from '../public-credit-privacy.js'
@@ -23,7 +24,7 @@ function publishForReaders(userId: string, runId: string) {
 }
 
 /** DB-backed live/replay; no process-local bus or synthetic failure fallback. */
-export async function streamDurableRun(userId: string, runId: string, sinceSeq: number, res: Response, sessionId?: string, syncing = false): Promise<void> {
+export async function streamDurableRun(userId: string, runId: string, sinceSeq: number, res: Response, sessionId?: string, syncing = false, pulse = false): Promise<void> {
   // Ordinary callers supply the session after authenticating the run. Confirm
   // its cursor without waiting behind the projection lock just to open SSE.
   if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) return runtimeError('RUNTIME_INPUT_INVALID', '事件游标无效。')
@@ -62,12 +63,20 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
     ;(res as Response & { flush?: () => void }).flush?.()
     return !controller.signal.aborted
   }
+  const ping = pulse ? 'event: agent_ping\ndata: 1\n\n' : ': ping\n\n'
   let cursor = sinceSeq, lastPing = Date.now()
   let clockObserved = false
   let waiting: AgentWait | null | undefined
+  let lastDraft = '', sentLength = 0
+  let firstPoll = true
   try {
+    if (pulse && !await write(ping)) return
     let page = verifiedPage ?? await readPage()
     while (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+      if (Date.now() - lastPing >= 20_000) {
+        if (!await write(ping)) return
+        lastPing = Date.now()
+      }
       const restored: AgentStreamEvent[] = []
       if (page.length === 0 && cursor > 0) {
         const previous = (await loadDurableEvents(userId, runId, cursor - 1, 1))[0]
@@ -104,13 +113,29 @@ export async function streamDurableRun(userId: string, runId: string, sinceSeq: 
         }
         syncing = false
       }
-      const reason = await readAgentWait(prisma, runId)
+      let preview: { id: string; snapshot: ChapterSnapshot } | undefined
+      const reason = await readAgentWait(prisma, runId, { userId, receive(id, snapshot) { preview = { id, snapshot } } })
+      if (preview) {
+        const { id, snapshot: { callId, messageId, draft, preface } } = preview
+        // A chapter id/title can arrive after content in streamed arguments.
+        // A new binding must start at zero, even for an unchanged text length.
+        const key = JSON.stringify([id, messageId, callId, draft.toolName, draft.targetId, draft.title])
+        const offset = key === lastDraft ? sentLength : 0
+        if (draft.content.length > offset) {
+          const data = { runId, callId, messageId, offset, restored: firstPoll, ...(!offset && preface ? { preface } : {}), draft: {
+            kind: 'chapter', toolName: draft.toolName, targetId: draft.targetId, title: draft.title, content: draft.content.slice(offset),
+          } }
+          if (!await write(`event: chapter.preview\ndata: ${JSON.stringify(data)}\n\n`)) return
+          lastDraft = key
+          sentLength = draft.content.length
+        }
+      }
+      firstPoll = false
       if (waiting !== reason) {
         if (!await write(`event: agent_wait\ndata: ${JSON.stringify({ runId, reason })}\n\n`)) return
         waiting = reason
       }
-      if (Date.now() - lastPing >= 20000) { if (!await write(': ping\n\n')) return; lastPing = Date.now() }
-      if (!page.length) await delay(1000, undefined, { signal: controller.signal })
+      if (!page.length) await delay(preview ? 500 : 1000, undefined, { signal: controller.signal })
       if (controller.signal.aborted) return
       await publishForReaders(userId, runId)
       page = await loadDurableEvents(userId, runId, cursor)

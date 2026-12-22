@@ -51,7 +51,7 @@ function openStream(url: string, announce: (message: AgentStreamMessage) => void
     return openAgentEventSource(url, announce)
   }
 
-  let fallback: EventSource | undefined
+  let fallback: ReturnType<typeof openAgentEventSource> | undefined
   let received = false
   let closed = false
   const handleWorkerFailure = () => {
@@ -272,6 +272,14 @@ export function useAgentStream(
           if (sourceRef.current !== source) return
           if (message.type === 'connected') {
             connected()
+          } else if (message.type === 'chapter.preview') {
+            // Presentation only. Never advance lastSeq, touch the message
+            // journal, or present preparation as an authorized tool call.
+            flushPending()
+            const state = useAgentStore.getState()
+            if (sourceRef.current === source && message.event.runId === runId && state.runId === runId && isRunActive(state.phase)) {
+              onConnectionEvent?.(message.event)
+            }
           } else if (message.type === 'agent_wait') {
             if (message.runId !== runId || useAgentStore.getState().runId !== runId) return
             flushPending()
@@ -287,6 +295,16 @@ export function useAgentStream(
             flushPending()
           } else if (message.type === 'events') {
             for (const event of message.events) handleEvent(event)
+          } else if (message.type === 'stalled') {
+            // Refresh the observation only. Silence is not a cancellation
+            // request and must not charge the author for another run.
+            flushPending()
+            const current = useAgentStore.getState()
+            if (sourceRef.current !== source || current.runId !== runId || !isRunActive(current.phase)) return
+            if (!canConnect()) { suspend(); return }
+            source.close()
+            open(Math.max(sinceSeq, current.lastSeq))
+            scheduleRetry()
           } else if (message.type === 'disconnected') {
             interrupted()
           }

@@ -67,7 +67,7 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
     ctx.signal.throwIfAborted()
     return runtimeJson({ toolResult: { ...result, summary: result.summary ?? '作品设置已处理',
       observedState: { kind, id: target.id, hash: savedHash } } }).value
-    })
+    }, ctx.signal)
   })().catch(async error => {
     if (!(error instanceof DataAccessError) || !['TASK_SCOPE_BIND_CONFLICT', 'TASK_SCOPE_BIND_UNAVAILABLE', 'AUTHOR_CHAPTER_SCOPE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_LOCAL_SCOPE', 'CHAPTER_ANCHOR_CONFLICT', 'NOVEL_DIRECTION_REQUIRED', 'NOVEL_SETUP_AUTHORITY_REQUIRED', 'COVER_ASSET_NOT_FOUND', 'COVER_ATTACHMENT_SCOPE', 'COVER_ATTACHMENT_SIZE', 'COVER_ATTACHMENT_INVALID', 'NOVEL_NOT_FOUND', 'INVALID_ARGUMENTS', 'METADATA_BASELINE_REQUIRED', 'METADATA_WRITE_REJECTED', 'READER_PROMISE_NOT_FOUND', 'PAYOFF_CHAPTER_REQUIRED'].includes(error.code)) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '作品设置未修改' })

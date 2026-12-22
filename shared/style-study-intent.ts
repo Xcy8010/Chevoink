@@ -6,7 +6,11 @@ export function requestsStyleStudy(text: string) {
 }
 
 export function studyFiles(text: string, attachments?: readonly { kind:string; name:string; url:string }[]) {
-  if (!requestsStyleStudy(text)) return []
+  return requestsStyleStudy(text) ? eligibleStyleFiles(attachments) : []
+}
+
+/** Source eligibility is independent of the routing hint. Learning still needs approval. */
+export function eligibleStyleFiles(attachments?: readonly { kind: string; name: string; url: string }[]) {
   return (attachments ?? []).filter(a => a.kind === 'file' && /\.(?:md|txt|pdf|docx)$/iu.test(a.name))
     .map(({ name, url }) => ({ name, url }))
 }

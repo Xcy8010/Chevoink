@@ -78,7 +78,9 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
       }
       setChoices(copies.length ? { key, copies, activeSlot: diverged ? currentChapterCopy(key)?.slot : undefined } : null)
       if (copies.length) checked.current.choiceRevision = incoming.revision
-      if (diverged && (copies.length || !sameChapterEdits(active, incoming))) return
+      // Display the saved revision underneath the recovery choice. A conflicting
+      // author draft remains available in its own slot, never as an automatic write.
+      if (diverged && !copies.length && !sameChapterEdits(active, incoming)) return
     }
     showSaved(data)
   }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, dirty, bufferFlush, draftRef, dirtyRef, restore, showSaved])

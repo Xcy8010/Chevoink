@@ -1,5 +1,6 @@
 import { readAgentActivityTitle } from '../../../shared/agent-activity-title.js'
 import type { AgentMessagePart, AgentTodoItem } from '../../../shared/contracts/index.js'
+import type { ChatMessage } from '../ai-service.js'
 
 /** A truncated response can recover only with a strictly larger request that
  * fits the declared capacity and the actual remaining context. */
@@ -51,6 +52,31 @@ export function promisesFurtherAction(text: string): boolean {
     return /(?:接下来|下一步|现在|马上|先|继续|直接)(?:我会|我将|会|将|去)?[^。\n]{0,24}(?:写入|写正文|修订|修复|检查|校验|整改|重建|补齐|读取|读回|回读)/u.test(clause)
       || /^\s*我(?:会|将|现在|接下来)?先(?:去)?(?:翻|看|核对|查阅|查找|梳理)(?:一下|一遍|看)?[^。！？]{0,60}(?:章|大纲|细纲|前文|设定|正文|档案|目录)/u.test(clause)
   })
+}
+
+/** A read can separate an announced write from a terse list of intended
+ * changes. Only the immediately paired read batch can supply that context.
+ * This is a cue to reconcile the task, never permission to execute a plan. */
+export function unfinishedPlanAfterRead(messages: readonly ChatMessage[], answer: string): boolean {
+  if (messages.at(-1)?.role !== 'tool' || /[？?]\s*$/u.test(answer)) return false
+  let start = messages.length
+  while (start && messages[start - 1].role === 'tool') start--
+  const turn = messages[start - 1]
+  if (turn?.role !== 'assistant' || !turn.content || !turn.toolCalls?.length || turn.toolCalls.length !== messages.length - start) return false
+  const ids = new Set(turn.toolCalls.map(call => call.id))
+  for (const result of messages.slice(start)) {
+    if (result.role !== 'tool' || !result.verifiedRead || !ids.delete(result.toolCallId)) return false
+  }
+  const lastSentence = (text: string) => readAgentActivityTitle(text).text.trim().split(/[。！!\n]/u).filter(Boolean).at(-1) ?? ''
+  const announced = lastSentence(turn.content)
+  const prospective = /(?:我(?:来|会|将|先|现在)|现在|接下来|随后|再把)/u.exec(announced)
+  if (!prospective || /建议|如果|可以|如需|无需|不必|[？?]/u.test(announced)) return false
+  // Completed recaps, questions, optional advice and explicit limitations are
+  // deliverables. Don't interpret quoted prose or tool output as intent.
+  const tail = lastSentence(answer)
+  if (/已|完毕|完成|无需|不能|无法|未能|不再|暂不|建议|如果|可以|如需|暂缓|跳过|[“「『>]/u.test(tail)) return false
+  const change = /(?:补[入进记写充齐上]|加[上入]|添上|更新|写入|改成|修订|保存|改写|完善|[补加]一)(?!了|过|好|完成)/u
+  return change.test(announced.slice(prospective.index)) && change.test(tail)
 }
 
 /** Narrow to an explicit next-chapter instruction, not the legacy "write"

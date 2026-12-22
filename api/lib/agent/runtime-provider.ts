@@ -35,7 +35,7 @@ const resultSchema = durableChatResultSchema
 
 /** Exact serialized body/route, excluding credentials. A replay never requests the provider again. */
 export async function beginDurableChat(input: {
-  execution: DurableChatExecution; userId: string; agentRunId?: string | null; action: string;
+  execution: DurableChatExecution; streamAuthorText?: boolean; userId: string; agentRunId?: string | null; action: string;
   provider: string; model: string; request: Prisma.InputJsonValue; price: DurableTokenPrice;
   admit: () => Promise<void>
 }) {
@@ -171,7 +171,7 @@ export async function beginDurableChat(input: {
     replay,
     attemptId: attempt.id,
     // During a correction wait for the actual call before showing prose.
-    preview: execution.lease.device && pending && !replay && !argumentRepairTools(pending.state.messages).length && !pendingDraftRepair(pending.state.messages)
+    preview: (execution.lease.device || input.streamAuthorText) && pending && !replay && !argumentRepairTools(pending.state.messages).length && !pendingDraftRepair(pending.state.messages)
       ? (batch: number, delta: string) => persistProviderPreview(execution.lease, pending, { ...identity, operationId: operation.id }, batch, delta)
       : undefined,
     async observe(usage: ProviderUsageObservation) {

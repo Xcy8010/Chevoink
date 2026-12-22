@@ -17,7 +17,7 @@ import { assertGoalProviderAdmission, reserveGoalUsage, syncGoalLegacyUsage } fr
  */
 
 class VisionRetryableError extends Error {}
-export type VisionScope = { userId: string; runId?: string; signal: AbortSignal; novelId?: string;
+export type VisionScope = { timeoutMs?: number; userId: string; runId?: string; signal: AbortSignal; novelId?: string;
   modelAssignments?: import('../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments }
 
 let inflight = 0
@@ -137,7 +137,7 @@ async function requestOnce(image: { buffer: Buffer; mime: string }, question: st
         },
       ],
     }),
-    signal: AbortSignal.any([scope.signal, AbortSignal.timeout(env.aiVisionTimeoutMs)]),
+    signal: AbortSignal.any([scope.signal, AbortSignal.timeout(scope.timeoutMs ?? env.aiVisionTimeoutMs)]),
   })
 
   rejected = [400, 401, 403, 404, 422, 429].includes(response.status)

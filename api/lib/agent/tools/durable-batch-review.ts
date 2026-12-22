@@ -281,7 +281,7 @@ async function executeDurableBatchReview(ctx: ToolContext, args: BatchReviewArgs
         }
       }
       receipt = await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
-        const current = await prepareBatchReview(ctx, args, tx, false)
+        const current = await prepareBatchReview(ctx, args, tx, false, frozen.review.qualityProtocol ?? 'humanity-context.v7')
         const display = projectBatchReview(frozen.review, raw, current, complete, unavailableReason, ctx)
         return runtimeJson({ toolResult: await saveBatchReview(ctx, tx, frozen.review, display, paidResult) }).value
       })

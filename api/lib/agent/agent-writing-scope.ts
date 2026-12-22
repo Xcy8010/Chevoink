@@ -22,7 +22,9 @@ export function enableAgentWritingScope(spec: TaskSpec): TaskSpec {
   delete scope.writing; delete scope.writingActions; delete scope.writingInterpretation; delete scope.writingTargetProtocol
   delete scope.writingClarificationProtocol; delete scope.localEditBoundary; delete scope.writingCoordinationProtocol
   return { ...spec, scope, writingPacing: undefined, ambiguity: 'safe_to_assume',
-    postconditions: spec.postconditions.filter(item => !['EARLIER_CONTENT_UNCHANGED', 'CHANGESET_VERIFIED'].includes(item.code)),
+    postconditions: spec.postconditions.filter(item => !['EARLIER_CONTENT_UNCHANGED', 'CHANGESET_VERIFIED'].includes(item.code))
+      .map(item => scope.novelDirectionRequired && item.code === 'NOVEL_METADATA_INITIALIZED'
+        ? { ...item, afterSetupStarted: true as const } : item),
     expectedOutputs: [{ kind: 'text', required: true, description: '理解并完成完整作者请求；作用于正文前由主Agent确定意图与真实目标，普通讨论直接答复。' }] }
 }
 

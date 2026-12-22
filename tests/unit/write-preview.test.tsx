@@ -4,9 +4,42 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { useWritePreview } from '../../src/features/studio/components/use-write-preview'
 import { WritePreview } from '../../src/features/studio/components/WritePreview'
 
+import { useWritingText } from '../../src/features/studio/components/use-streaming-text'
+
 const base = { runId: 'r', callId: 'c', messageId: 'm', seq: 1, ts: '', toolName: 'plan_save' }
 const start = { ...base, type: 'tool.call' as const, title: '保存', args: { title: '开场' } }
 const content = '第一场从潮水退去开始。'.repeat(32)
+it('keeps the live chapter in place across arguments, call and saved receipt, without replaying a whole fallback', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const { accept } = hook.result.current
+  const current = { id: 'ch', title: '雨', content: '昨夜。' }
+  const draft = { kind: 'chapter' as const, targetId: 'ch', content: '今晨', toolName: 'chapter_append' }
+  const delta = { ...base, type: 'tool.delta' as const, draft, argsChars: 50, previewOnly: 'live' as const }
+  act(() => accept(delta, [], false, current))
+  const key = hook.result.current.preview!.key
+  expect(hook.result.current.preview).toMatchObject({ prefix: '昨夜。', content: '\n\n今晨', saved: false })
+  act(() => accept({ ...base, type: 'message.start', role: 'assistant' }))
+  act(() => accept({ ...result, messageId: 'prior', toolName: 'chapter_write', display: {
+    kind: 'chapterDiff', chapterId: 'last', chapterTitle: '旧章', before: '', after: '旧段', appliedDirectly: true,
+  } }))
+  act(() => accept({ ...result, messageId: 'prior', ok: false }))
+  expect(hook.result.current.preview).toMatchObject({ key, content: '\n\n今晨', saved: false })
+  const receipt = { ...result, toolName: draft.toolName, display: { kind: 'chapterDiff' as const, chapterId: 'ch',
+    chapterTitle: '雨', before: '昨夜。', after: '昨夜。\n\n今晨。', appliedDirectly: true, revision: 3 } }
+  act(() => accept({ ...start, toolName: draft.toolName, args: { chapterId: 'ch' } }))
+  act(() => accept(receipt))
+  expect(hook.result.current.preview).toMatchObject({ key, restored: false, content: '\n\n今晨。', saved: true })
+  const more = { ...delta, messageId: 'm2', callId: 'new', draft: { ...draft, content: '正午' } }
+  act(() => accept(more, [], false, { ...current, content: receipt.display.after }))
+  expect(hook.result.current.preview).toMatchObject({ viewKey: key, prefix: '昨夜。', content: '\n\n今晨。\n\n正午', saved: false })
+  act(() => accept({ ...receipt, messageId: 'm2', callId: 'new', display: {
+    ...receipt.display, before: receipt.display.after, after: receipt.display.after + '\n\n正午。',
+  } }))
+  expect(hook.result.current.preview).toMatchObject({ viewKey: key, restored: false, content: '\n\n今晨。\n\n正午。', saved: true })
+  act(() => accept({ ...receipt, callId: 'whole' }))
+  expect(hook.result.current.preview).toMatchObject({ saved: true, restored: true })
+})
 const result = { ...base, type: 'tool.result' as const, ok: true, durationMs: 1, summary: '保存',
   display: { kind: 'planFile' as const, artifactId: 'p', title: '开场', content } }
 
@@ -153,4 +186,77 @@ it('opens a recovered draft at its current length and does not reopen a historic
   expect(view.container.textContent).toContain('接着写。')
   act(()=>accept(result,[],true))
   expect(hook.result.current.preview).toBeNull()
+})
+
+it('keeps the writing preview near the live edge when animation frames arrive a second apart', () => {
+  let tick!: FrameRequestCallback
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { tick = callback; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const start = performance.now()
+  const hook = renderHook(({ text }) => useWritingText(text, 'draft'), { initialProps: { text: '' } })
+  for (let i = 1; i <= 10; i++) {
+    const text = '字'.repeat(i * 55)
+    hook.rerender({ text })
+    act(() => tick(start + i * 1000))
+    expect(text.startsWith(hook.result.current.text)).toBe(true)
+    expect(text.length - hook.result.current.text.length).toBeLessThan(55)
+  }
+})
+
+it('labels an incomplete live chapter until the next proposal without saving, replaying or mixing the two drafts', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const { accept } = hook.result.current
+  const draft = { kind: 'chapter' as const, targetId: 'ch', content: '未完稿', toolName: 'chapter_write' }
+  const current = { id: 'ch', title: '第一章', content: '' }
+  const delta = { ...base, type: 'tool.delta' as const, draft, argsChars: 50, previewOnly: 'live' as const }
+  const incomplete = { ...result, ok: false, display: undefined, toolName: draft.toolName,
+    failureCode: 'TOOL_ARGUMENTS_INCOMPLETE', argumentRejected: true as const }
+  act(() => accept(delta, [], false, current))
+  act(() => accept(incomplete))
+  act(() => accept({ ...base, type: 'message.start', role: 'assistant', messageId: 'read' }))
+  expect(hook.result.current.preview).toMatchObject({ content: '未完稿', saved: false })
+  const view = render(<WritePreview frame={hook.result.current.preview!} close={vi.fn()} />)
+  expect(view.container.textContent).toContain('预览中断，未保存')
+  const retry = { ...delta, callId: 'retry', messageId: 'next', draft: { ...draft, content: '新段' } }
+  act(() => accept(retry, [], false, current))
+  expect(hook.result.current.preview).toMatchObject({ content: '新段', prefix: '', saved: false })
+  expect(hook.result.current.preview?.interruptedRun).toBeUndefined()
+  act(() => accept({ ...incomplete, callId: 'retry', messageId: 'next', argumentRejected: undefined }))
+  expect(hook.result.current.preview).toBeNull()
+  act(() => accept(delta, [], false, current))
+  act(() => accept(incomplete))
+  act(() => accept({ ...base, type: 'run.paused', reason: 'user_stop' }))
+  expect(hook.result.current.preview).toBeNull()
+  expect(current.content).toBe('')
+  act(() => accept(delta, [], true, current))
+  act(() => accept(incomplete, [], true))
+  expect(hook.result.current.preview).toBeNull()
+  act(() => accept(delta, [], false, current))
+  act(() => accept(incomplete))
+  act(() => accept({ ...base, runId: 'different', type: 'message.start', role: 'assistant' }))
+  expect(hook.result.current.preview).toBeNull()
+})
+
+it('uses the viewer appearance on the live chapter and keeps the same ink when settings change', () => {
+  vi.useFakeTimers()
+  const key = 'chevoink:viewer-appearance:v1'
+  localStorage.setItem(key, JSON.stringify({ size: 3, weight: 3, ink: 2 }))
+  try {
+    const frame = { key: 'live', title: '写作', content: '海风吹过长堤', prefix: '前文\n', saved: false, chapter: true }
+    const view = render(<WritePreview frame={frame} close={vi.fn()} />)
+    act(() => vi.advanceTimersByTime(64))
+    const preview = screen.getByLabelText('写入预览')
+    expect(preview.style.getPropertyValue('--vl-size')).toBe('6px')
+    expect(preview.style.getPropertyValue('--vl-weight')).toBe('800')
+    expect(preview.style.getPropertyValue('--vl-color')).toContain('#c9dfeb')
+    const first = view.container.querySelector('.vl-writing .agent-reply-ink')
+    expect(first).toBeTruthy()
+    act(() => screen.getByLabelText('更多设置').click())
+    act(() => screen.getByText('小').click())
+    expect(preview.style.getPropertyValue('--vl-size')).toBe('-2px')
+    expect(view.container.querySelector('.vl-writing .agent-reply-ink')).toBe(first)
+  } finally {
+    localStorage.removeItem(key)
+  }
 })

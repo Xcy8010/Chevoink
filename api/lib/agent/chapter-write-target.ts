@@ -121,7 +121,7 @@ export async function resolveChapterWriteTarget(tx: Prisma.TransactionClient, su
       : hasCreatedChapter(subject.runId, activeTarget)
     if (!activeWasCreated) return requestedId
     const requestedWasObserved = cursor
-      ? await readObservedBaseline(tx, cursor.rootId, cursor.revision, { kind: 'chapter', id: requestedId })
+      ? await readObservedBaseline(tx, cursor.rootId, cursor.revision, { kind: 'chapter', id: requestedId, writeAction: action })
       : getChapterBaseline(subject.runId, requestedId) !== null
     if (!requestedWasObserved) return requestedId
     const chapters = await tx.chapter.findMany({

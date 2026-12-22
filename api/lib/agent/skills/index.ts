@@ -1,3 +1,4 @@
+import { skillRequest } from './request.js'
 import { chapterReviewWorkflowEnabled } from '../chapter-review-rollout.js'
 import { CREATIVE_FREEDOM_LABELS } from '../../../../shared/contracts/agent-window-configuration.js'
 import type { AgentExecutionMode, TaskIntent } from '../../../../shared/contracts/index.js'
@@ -282,8 +283,8 @@ export const historicalBuiltinCatalog: AgentSkill[] = [
   },
 ]
 
-export const BUILTIN_SKILL_PACK_VERSION = '4.0.1'
-export const SKILL_ROUTER_VERSION = '4.4.0'
+export const BUILTIN_SKILL_PACK_VERSION = '4.1.3'
+export const SKILL_ROUTER_VERSION = '4.5.0'
 const RELEASE_GUIDANCE = '本任务的完整原始作者要求与服务端冻结边界优先。局部修改先读取当前正文，再用唯一原文片段精确修订，不借整章覆盖扩大范围；定位不足先补充证据。正文改变后完成本任务要求的当前版本检查。严格审查逐项实际应用或记录有依据的保留理由；保存、检查完成和任务交付分别按真实结果汇报。'
 
 /** Frozen 3.5 pack, including resources not yet loaded by an existing run. */
@@ -347,11 +348,52 @@ const CURRENT_WRITING_SKILLS: Record<string, Partial<Pick<AgentSkill, 'descripti
   },
 }
 
-export const skillCatalog: AgentSkill[] = frozenV400BuiltinCatalog.map(skill => {
+export const frozenV401BuiltinCatalog: AgentSkill[] = frozenV400BuiltinCatalog.map(skill => {
   const current = CURRENT_WRITING_SKILLS[skill.id]
-  if (!current) return { ...skill, version: BUILTIN_SKILL_PACK_VERSION }
+  if (!current) return { ...skill, version: '4.0.1' }
   const resources = Object.fromEntries(Object.entries(current.resources).map(([phase, resource]) => [phase, `${resource}\n${RELEASE_GUIDANCE}`]))
-  return { ...skill, ...current, version: BUILTIN_SKILL_PACK_VERSION, resources: { ...skill.resources, ...resources } }
+  return { ...skill, ...current, version: '4.0.1', resources: { ...skill.resources, ...resources } }
+})
+
+export const frozenV410BuiltinCatalog: AgentSkill[] = frozenV401BuiltinCatalog.map(previous => {
+  const skill = { ...previous, version: '4.1.0' }
+  if (skill.id === 'cn-scene-task.v3') {
+    return { ...skill, resources: { ...skill.resources,
+      draft: `拿细纲、前文和已知资源对照这一场。谁有拒绝的理由？什么使他改变做法？让读者亲眼看见关键的一步，留意本次选择改变了下次的哪些可能。相处与喘息场可以自然停下。场景建议不能越过作者的停笔位置。\n${RELEASE_GUIDANCE}`,
+    } }
+  }
+  if (skill.id === 'cn-webfiction-draft.v3') {
+    return { ...skill, resources: { ...skill.resources,
+      draft: `读过细纲和上章后，想想读者一直在等什么。让他亲历最值得停留的一刻，写清人物凭什么这样做、结果怎样改变处境。关系、发现、失败和安静相处也值得写足。已说清的事换人再说时，给出新的用意。按本书视角和排版惯例呈现正文。面板、提示、数值、纸面文字和直接引文可以使用清晰的引号或结构化排版；作品名使用《》。历史作者规格只承接本次未改变的部分，旧展示格式不覆盖本轮交付要求。\n${RELEASE_GUIDANCE}`,
+    } }
+  }
+  if (skill.id === 'cn-prose-specificity.v3') {
+    return { ...skill, triggers: [...skill.triggers, { pattern: /人类感|真人感|像人写|人味/u, reasonCode: 'STYLE_RISK_HIGH' as const, weight: 38 }] }
+  }
+  return skill
+})
+
+const draftRevisions: Record<string, string> = {
+  'cn-scene-task.v3': '把篇幅留给局面改变的那一步。涉及交涉，读者能从对方亲自试过、问过或比较过的事里看出他为何改主意吗？相处和喘息场可以从共同做完一件事、停留或离开收束。尊重作者的停笔位置。',
+  'cn-character-voice.v3': '听人物一口气会怎么说。谁在说已经清楚时，让一句意思说完。连续几轮都在话中间插语气或动作，试着连起来读。需要辨人、被打断、改口或动作改变下半句时，留下停顿。人物各自追问什么、回避什么，比旁白替他标情绪更能分出声口。',
+  'cn-webfiction-draft.v3': `读者等的是哪一刻？把那一刻写足。让人物凭已有的本事和手里的东西办事，得失和去处前后对得上。人物已经做出选择时，试试停在选择带来的变化上。${CURRENT_WRITING_SKILLS['cn-webfiction-draft.v3'].resources.draft}`,
+}
+
+export const frozenV411BuiltinCatalog: AgentSkill[] = frozenV410BuiltinCatalog.map(previous => {
+  const draft = draftRevisions[previous.id]
+  return { ...previous, version: '4.1.1',
+    resources: draft ? { ...previous.resources, draft: `${draft}\n${RELEASE_GUIDANCE}` } : previous.resources }
+})
+
+const sceneDrafts: Record<string, string> = {
+  'cn-scene-task.v3': '读者从哪里开始替人物着急或有所盼望？把那件具体的事带进场。交涉时顺着双方的算盘写，让人看懂不答应会怎样、对方拿什么换、哪一步让条件变了。相处和喘息场可以从共同做完一件事、停留或离开收束。尊重作者的停笔位置。',
+  'cn-prose-specificity.v3': '首次写作就连读相邻几段。对白已听得出态度时，试去掉紧跟的语气说明；若删后看不懂利害，留下人物独有的判断。连续短句各写一个小动作时，按同一念头串起有用的细节。保留刻意回响和世界内材料。',
+}
+
+export const skillCatalog: AgentSkill[] = frozenV411BuiltinCatalog.map(previous => {
+  const draft = sceneDrafts[previous.id]
+  return { ...previous, version: BUILTIN_SKILL_PACK_VERSION,
+    resources: draft ? { ...previous.resources, draft: `${draft}\n${RELEASE_GUIDANCE}` } : previous.resources }
 })
 
 const legacySkillAliases: Record<string, string> = {
@@ -365,8 +407,8 @@ const legacySkillAliases: Record<string, string> = {
 function freedomGuidance(freedom: CreativeFreedom, reviewWorkflow = chapterReviewWorkflowEnabled()): string {
   if (freedom === 'stable') return `创作模式：${CREATIVE_FREEDOM_LABELS.stable}。兼顾情节推进、表达和一致性。按作者要求建立新作品的基调，或延续已有作品的文风、人物轨迹与段落节奏。`
   if (freedom === 'bold') return `创作模式：${CREATIVE_FREEDOM_LABELS.bold}。主动尝试更鲜明的场景、视角和结构，核心设定和不可逆剧情仍服从作者与故事事实。作者要求写正文时交付完整正文，质量报告只提示不自动改写。`
-  if (!reviewWorkflow) return '创作模式：严谨创作。守住人物知识、因果、时空和已确立世界规则，服从本次作者类型与情绪承诺；严谨不等于克制。按原写作请求完成最终版本的连续性与人类感检查；使用付费修订工具时集中做一次有界自动修订，普通正文工具可在原授权内连续修改，可写章节内直接应用有明确依据的局部修法，无需逐项确认；只看不改和改后只读复核时传 readOnly=true。相关修法优先合并，保留真实剩余意见，不扩大任务范围。'
-  return '创作模式：严谨创作。守住人物知识、因果、时空和已确立世界规则，服从本次作者类型与情绪承诺；严谨不等于克制。先对保存稿取得所需的只读检查报告（readOnly=true），在原授权内合并有明确依据的局部修法，无需逐项确认；使用付费修订工具时集中做一次有界自动修订。保存后回读改动和受影响的前文，明确要求终稿独立复查时再调用对应工具。可选建议留在报告中。'
+  if (!reviewWorkflow) return '创作模式：严谨创作。守住人物知识、因果、时空和已确立世界规则，遵循作者题材与情绪承诺，场景建议不能越过作者的停笔位置；严谨不等于克制。按原写作请求完成最终版本的连续性与人类感检查；使用付费修订工具时集中做一次有界自动修订，普通正文工具可在原授权内连续修改，可写章节内直接应用有明确依据的局部修法，无需逐项确认；只看不改和改后只读复核时传 readOnly=true。相关修法优先合并，保留真实剩余意见，不扩大任务范围。'
+  return '创作模式：严谨创作。守住人物知识、因果、时空和已确立世界规则，遵循作者题材与情绪承诺，场景建议不能越过作者的停笔位置；严谨不等于克制。先对保存稿取得所需的只读检查报告（readOnly=true），在原授权内合并有明确依据的局部修法，无需逐项确认；使用付费修订工具时集中做一次有界自动修订。保存后回读改动和受影响的前文，明确要求终稿独立复查时再调用对应工具。可选建议留在报告中。'
 }
 
 export function inferSkillPhase(intent: TaskIntent): SkillPhase {
@@ -414,6 +456,8 @@ function isAuthorSkill(skill: AgentSkill): boolean {
   return skill.owner !== 'chevoink'
 }
 
+const mentionsSkill = (line: string, skill: AgentSkill) => line.includes(skill.id) || line.includes(skill.name)
+
 export function routeSkills(input: {
   mode: AgentExecutionMode
   prompt: string
@@ -428,12 +472,16 @@ export function routeSkills(input: {
   pinnedSkillIds?: ReadonlySet<string>
 }): SkillRouteDecision {
   const phase = input.phase ?? inferSkillPhase(input.intent)
-  const catalog = input.catalog ?? skillCatalog
   const routerVersion = input.routerVersion ?? SKILL_ROUTER_VERSION
+  const catalog = input.catalog ?? (['4.3.0', '4.4.0'].includes(routerVersion) ? frozenV401BuiltinCatalog : skillCatalog)
   const normalizedPrompt = input.prompt.trim()
   // Only current built-in routing normalizes equivalent author language. Saved
   // runs and user-authored trigger expressions keep their original semantics.
-  const builtinPrompt = ['3.6.0', '3.7.0', '4.0.0', '4.1.0', '4.2.0', '4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion) ? normalizedPrompt.replace(/(?:A\s*I\s*(?:味|痕迹|感)|人工智能\s*(?:味|痕迹)|机器味)/giu, 'AI味') : normalizedPrompt
+  const currentRoute = routerVersion === SKILL_ROUTER_VERSION
+  const { text: request, declined, affirmative } = currentRoute ? skillRequest(normalizedPrompt, catalog)
+    : { text: normalizedPrompt, declined: [], affirmative: normalizedPrompt }
+  const builtinPrompt = ['3.6.0', '3.7.0', '4.0.0', '4.1.0', '4.2.0', '4.3.0', '4.4.0', SKILL_ROUTER_VERSION].includes(routerVersion) ? affirmative.replace(/(?:A\s*I\s*(?:味|痕迹|感)|人工智能\s*(?:味|痕迹)|机器味)/giu, 'AI味') : affirmative
+  const named = (skill: AgentSkill) => currentRoute && mentionsSkill(affirmative, skill)
   const isEnabled = (skill: AgentSkill): boolean => input.enabledSkillIds?.has(skill.id) ?? true
 
   const pinnedCandidates: SkillRouteCandidate[] = input.pinnedSkillIds?.size
@@ -454,11 +502,11 @@ export function routeSkills(input: {
     }
   }
 
-  const usesDraftFoundation = ['4.1.0', '4.2.0', '4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion)
+  const usesDraftFoundation = ['4.1.0', '4.2.0', '4.3.0', '4.4.0', SKILL_ROUTER_VERSION].includes(routerVersion)
     && input.intent === 'write' && phase === 'draft'
   const scored = catalog
-    .filter((skill) => !pinnedIds.has(skill.id) && isEnabled(skill) && skill.status === 'active' && skill.intents.includes(input.intent) && modeMatches(skill, input.mode, phase) &&
-      skill.phases.includes(phase) && !blockedByNegative(skill, skill.owner === 'chevoink' ? builtinPrompt : normalizedPrompt))
+    .filter((skill) => !pinnedIds.has(skill.id) && !declined.some(line => mentionsSkill(line, skill)) && isEnabled(skill) && skill.status === 'active' && skill.intents.includes(input.intent) && modeMatches(skill, input.mode, phase) &&
+      skill.phases.includes(phase) && !blockedByNegative(skill, skill.owner === 'chevoink' ? request : normalizedPrompt))
     .map((skill) => {
       const matchedTriggers = skill.triggers.filter((trigger) => trigger.pattern.test(skill.owner === 'chevoink' ? builtinPrompt : normalizedPrompt))
       // These are ordinary prose-writing responsibilities, not features an
@@ -468,7 +516,7 @@ export function routeSkills(input: {
       const foundation = usesDraftFoundation && skill.owner === 'chevoink' && ['cn-prose-specificity.v3', 'cn-character-voice.v3', 'cn-emotion-grounding.v3'].includes(skill.id)
       const reasonCodes: SkillReasonCode[] = [...new Set([...matchedTriggers.map((trigger) => trigger.reasonCode),
         ...(foundation ? ['DRAFT_FOUNDATION' as const] : [])])]
-      const score = Math.max(baseIntentScore(skill, input.intent), foundation ? 35 : 0) + matchedTriggers.reduce((total, trigger) => total + trigger.weight, 0) + skill.priority / 100
+      const score = (named(skill) ? 100 : 0) + Math.max(baseIntentScore(skill, input.intent), foundation ? 35 : 0) + matchedTriggers.reduce((total, trigger) => total + trigger.weight, 0) + skill.priority / 100
       return { skill, score, reasonCodes }
     })
     .sort((left, right) => right.score - left.score || right.skill.priority - left.skill.priority)
@@ -508,13 +556,21 @@ export function routeSkills(input: {
   // 内置基础技法基准分高达 46~52，不给作者技能保底槽位的话它们会被永远挤出。
   const authorPool = [...primaryCandidates, ...authorFallbackCandidates].filter((candidate) => isAuthorSkill(candidate.skill))
   const authorReserved = authorPool.slice(0, authorPool.some((candidate) => candidate.reasonCodes.length > 0) ? 2 : 1)
-  const orderedCandidates = [
+  // Prefer an explicit technique over generic draft defaults, without
+  // overriding manual pins, conflicts or the size of the tool window.
+  const requested = routerVersion === SKILL_ROUTER_VERSION && usesDraftFoundation
+    ? primaryCandidates.filter(({ skill, reasonCodes }) => skill.owner === 'chevoink' && !foundationIds.has(skill.id)
+      && reasonCodes.some(code => code !== 'DRAFT_FOUNDATION'))
+    : []
+  const orderedCandidates = [...new Set([
     ...pinnedCandidates,
+    ...primaryCandidates.filter(candidate => named(candidate.skill)),
     ...authorReserved,
+    ...requested,
     ...explicitlyMatchedSpecialists.filter((candidate) => !authorReserved.includes(candidate)),
     ...primaryCandidates.filter((candidate) => !authorReserved.includes(candidate) && !explicitlyMatchedSpecialists.includes(candidate)),
     ...authorFallbackCandidates.filter((candidate) => !authorReserved.includes(candidate)),
-  ]
+  ])]
   const hardCap = Math.min(6, (usesDraftFoundation ? 6 : maxLoaded) + pinnedCandidates.length + authorReserved.length)
   for (const candidate of orderedCandidates) {
     if (selectedCandidates.length >= hardCap) break
@@ -549,12 +605,9 @@ type ReviewTask = { prompt: string; mode: AgentExecutionMode; intent: TaskIntent
 // An author skill can be loaded as a routing fallback. Loading a resource
 // alone is never a reason to spend another model call on a review.
 export function matchingReviewSkills(task: ReviewTask, catalog: readonly AgentSkill[], pinned: readonly string[] = []) {
-  const { prompt, mode, intent, manuscript } = task
+  const { mode, intent, manuscript } = task
+  const { text: prompt, declined, affirmative } = skillRequest(task.prompt, catalog)
   const review = intent === 'review' || mode === 'review' || /审查|审稿|检查|复查|审阅|校对/.test(prompt)
-  const clauses = prompt.split(/[，。；\n,;]/u)
-  const negative = /(?:不要|不用|无需|跳过|禁止|不必|别|不想|不)(?:再|进行|做|用技能)?(?:调用|使用|用|按|审查|检查|审阅|审稿|复查|校对|启用)/u
-  const declined = clauses.filter(line => negative.test(line))
-  const affirmative = clauses.filter(line => !negative.test(line)).join('，')
   if (mode === 'plan' || intent === 'plan' || (!review && !manuscript)
     || (isMechanicalOnly(prompt) && !/审查|审稿|复查|审阅/.test(affirmative))
     || declined.some(line => !catalog.some(skill => line.includes(skill.name) || line.includes(skill.id)))) return []
@@ -619,6 +672,8 @@ function buildUnloadedSkillGuide(decision: SkillRouteDecision, options: SkillDig
     .sort((left, right) => Number(isAuthorSkill(right)) - Number(isAuthorSkill(left)) || right.priority - left.priority)
     .slice(0, 14)
     .map((skill) => {
+      if (!isAuthorSkill(skill) && decision.routerVersion === SKILL_ROUTER_VERSION)
+        return `- ${skill.id} ${skill.name}（${skill.phases.join('/')}）`
       const triggers = (skill.triggerLabels ?? []).slice(0, 3)
       const triggerText = triggers.length ? `｜适用：${triggers.join('、')}` : ''
       return `- ${skill.id}@${skill.version}（${skill.name}｜${skillOwnerLabel(skill)}｜阶段 ${skill.phases.join('/')}${triggerText}）：${skill.synopsis}`
@@ -626,7 +681,7 @@ function buildUnloadedSkillGuide(decision: SkillRouteDecision, options: SkillDig
 
   return `本轮未加载、但当前作品已启用的技能：
 ${lines.join('\n')}
-使用判断：这些是可发现的元数据，尚未加载或使用。当前阶段 ${decision.phase} 不是整项任务的阶段上限；进入写作、复查或修订子任务时，根据实际问题用 skill_load 加载对应 phase 的说明。目录未列全时用 skill_catalog 查看。作者点名或描述明确吻合时先读说明，再把方法用于当前产出；同版本同阶段已加载则复用。连续性与人类感职责不同，不能用前者代替后者；不要批量加载无关技能，也不能仅因列出名称就声称用过。`
+使用判断：以上尚未加载或使用。点名或切换阶段需要时用 skill_load，同版本同阶段复用；其余用 skill_catalog 查找。衔接与人类感各需对应报告，列名不能证明检查。`
 }
 
 export function buildSkillExecutionDigest(decision: SkillRouteDecision, freedom: CreativeFreedom, options: SkillDigestOptions = {}): string {
@@ -648,7 +703,7 @@ export function buildSkillExecutionDigest(decision: SkillRouteDecision, freedom:
     const phaseLabel = resolved.phase === decision.phase ? decision.phase : `${resolved.phase}（本轮阶段 ${decision.phase} 未提供专用说明）`
     const pinnedMark = pinned.has(skill.id) ? ' / 作者本轮手动指定' : ''
     let resource = resolved.resource
-    if (skill.owner === 'chevoink' && skill.version === BUILTIN_SKILL_PACK_VERSION && resource.includes(RELEASE_GUIDANCE)) {
+    if (skill.owner === 'chevoink' && [BUILTIN_SKILL_PACK_VERSION, '4.1.1', '4.1.0', '4.0.1'].includes(skill.version) && resource.includes(RELEASE_GUIDANCE)) {
       resource = resource.replace(`\n${RELEASE_GUIDANCE}`, '')
       sharedBoundary = `\n${RELEASE_GUIDANCE}`
     }

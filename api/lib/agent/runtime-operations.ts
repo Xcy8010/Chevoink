@@ -1,3 +1,4 @@
+import { toolFailureRecovery } from './tool-failure-recovery.js'
 import { textModelPrice } from './runtime-interrupted-turn.js'
 import { estimateProviderRequestTokens } from './context-budget.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
@@ -6,7 +7,7 @@ import { Prisma } from '@prisma/client'
 import { databaseNow, isRuntimeSerializationConflict, lockRunRoot, runtimeError, runtimeId, runtimeJson, runtimeJsonHash, runtimeTransaction, type RuntimeTx } from './runtime-common.js'
 import { withManuscriptRunLease, withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { STRUCTURE_MUTATIONS } from './runtime-common.js'
-import { prisma } from '../prisma.js'
+import { DataAccessError, prisma } from '../prisma.js'
 import { providerRequestOutputLimit } from '../ai-responses-route.js'
 import { assertProviderBudget } from './runtime-budget.js'
 import { assertPendingProviderState } from './runtime-state.js'
@@ -113,6 +114,12 @@ function prepareOperationWrite(token: RunLeaseToken, input: PrepareOperationInpu
   }
 }
 
+function toolInputFailure(error: DataAccessError) {
+  if (error.code.startsWith('RUNTIME_') || error.code.endsWith('_RECEIPT_INVALID')) return
+  if (error.status === 404) return 'missing'
+  if ([400, 422].includes(error.status) || error.status === 409 && /^(?:INVALID_|VALIDATION_ERROR$)|_INVALID$/u.test(error.code)) return 'invalid'
+}
+
 /** Work must perform only DB effects through tx, after caller's tool/effect authorization. */
 export async function commitOperationEffect(token: RunLeaseToken, operationId: string, inputHash: string,
   work: (tx: RuntimeTx) => Promise<Prisma.InputJsonValue>, recoverToolRollback?: AbortSignal) {
@@ -124,9 +131,21 @@ export async function commitOperationEffect(token: RunLeaseToken, operationId: s
   const manuscript = operation && [...STRUCTURE_MUTATIONS, 'task_scope_bind', 'chapter_create', 'chapter_rename', 'chapter_write', 'chapter_append', 'chapter_edit_range',
     'novel_create', 'novel_publish', 'novel_archive', 'style_learn', 'style_profile_extract', 'research_dossier_build', 'creative_critique', 'creative_revision_draft', 'story_compiler_prepare', 'scene_task_build', 'chapter_bridge_get', 'chapter_bridge_commit', 'quality_analyze', 'continuity_validate', 'chapter_review_batch', 'changeset_apply', 'changeset_rollback'].includes(operation.action)
   let queryTimeout: Prisma.PrismaClientKnownRequestError | undefined
+  let rejected: DataAccessError | undefined
   const effect = async (tx: RuntimeTx) => {
     queryTimeout = undefined
-    try { return await commitOperationEffectInTransaction(tx, token, operationId, inputHash, work) }
+    rejected = undefined
+    try {
+      return await commitOperationEffectInTransaction(tx, token, operationId, inputHash, async client => {
+        try { return await work(client) }
+        catch (error) {
+          // Only the local tool body can reject input. Lease, policy, receipt
+          // verification and lost commit acknowledgements stay outside this path.
+          if (error instanceof DataAccessError && toolInputFailure(error)) rejected = error
+          throw error
+        }
+      })
+    }
     catch (error) {
       // A timeout escaping the callback cannot be a lost commit response.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2028') queryTimeout = error
@@ -143,6 +162,15 @@ export async function commitOperationEffect(token: RunLeaseToken, operationId: s
   } catch (error) {
     // Only opted-in, transactional tools consume a no-effect observation.
     // An outer P2028, disconnect or missing acknowledgement stays unknown.
+    if (recoverToolRollback && rejected && rejected === error) {
+      recoverToolRollback.throwIfAborted()
+      const invalid = toolInputFailure(rejected) === 'invalid'
+      const recovery = toolFailureRecovery(rejected.code)
+      return recordToolFailure(token, { operationId, inputHash, code: rejected.code,
+        ...(invalid ? { argumentRejected: true } : {}),
+        summary: recovery?.label ?? (invalid ? '工具参数需修正' : '未找到操作目标'),
+        output: recovery ? rejected.message + ' ' + recovery.guidance : rejected.message })
+    }
     const rolledBack = isRuntimeSerializationConflict(error) || (queryTimeout !== undefined && queryTimeout === error)
     if (!recoverToolRollback || !rolledBack) throw error
     recoverToolRollback.throwIfAborted()
@@ -196,12 +224,12 @@ export async function commitOperationEffectInTransaction(tx: RuntimeTx, token: R
 
 /** Confirmed non-effect outcome only. Unknown transaction/network failures must
  * stay pending for reconciliation, never be described as a definite failure. */
-export async function recordToolFailure(token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string }) {
+export async function recordToolFailure(token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string; argumentRejected?: true }) {
   return withRunLease({ ...token }, toolFailureWrite(token, input))
 }
 
 /** Caller must hold the lease/root lock in this transaction. */
-export async function recordToolFailureInTransaction(tx: RuntimeTx, token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string }) {
+export async function recordToolFailureInTransaction(tx: RuntimeTx, token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string; argumentRejected?: true }) {
   return toolFailureWrite(token, input)(tx)
 }
 
@@ -216,10 +244,10 @@ async function assertServiceFailureSource(tx: RuntimeTx, token: RunLeaseToken, o
     { operationId: operation.id, action: operation.action, novelId: original.novelId, callId: original.callId }, tx)
 }
 
-function toolFailureWrite(token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string }) {
+function toolFailureWrite(token: RunLeaseToken, input: { operationId: string; inputHash: string; code: string; output: string; summary: string; argumentRejected?: true }) {
   token = { ...token }; input = { ...input }
   runtimeId(input.code, 96)
-  const result = runtimeJson({ outcome: 'failed', effectApplied: false, code: input.code, toolResult: { output: input.output, summary: input.summary } })
+  const result = runtimeJson({ outcome: 'failed', effectApplied: false, code: input.code, ...(input.argumentRejected && { argumentRejected: true }), toolResult: { output: input.output, summary: input.summary } })
   return async (tx: RuntimeTx) => {
     const operation = await ownedOperation(tx, token, input.operationId)
     if (operation.kind === 'internal') await assertServiceFailureSource(tx, token, operation)

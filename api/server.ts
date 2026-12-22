@@ -3,6 +3,7 @@ import { governanceDelivery, processGovernanceMail } from './lib/governance-mail
 import { purgeDueCaseEvidence } from './lib/governance-cases.js'
 import { enableAppReleaseRetention, scheduleAppReleaseRetention } from './lib/app-release-retention.js'
 import { dispatchStyleLearning } from './lib/agent/style-learning.js'
+import { purgeExpiredChapterPreviews } from './lib/agent/runtime-chapter-preview.js'
 import { env } from './config/env.js'
 import { recoverOrphanLoopRuns, recoverDurableLoopRuns, recoverStaleLoopRuns } from './lib/agent/run-service.js'
 import { runDueAgentSchedules } from './lib/agent/productivity.js'
@@ -29,10 +30,19 @@ await recoverOrphanLoopRuns()
 // Recover only existing protocol-one tasks. Discovery rechecks the original
 // lease; live owners and stopped roots are never treated as startup orphans.
 let refundSweepRunning = false
+let previewSweepRunning = false
 let importRecoveryRunning = false
 const noticeDelivery = governanceDelivery()
 let noticeSweep = false
 function recoverSavedTasks() {
+  // A failed poll must not take down unrelated runs. Leave persisted claims
+  // to the scheduler's normal reconciliation on its next tick.
+  void runDueAgentSchedules().catch(() => console.error('[agent-schedule] 定时任务扫描失败，等待下一轮核对'))
+  if (!previewSweepRunning) {
+    previewSweepRunning = true
+    void purgeExpiredChapterPreviews().catch(() => console.warn('[agent-loop] 临时章节预览等待下轮清理'))
+      .finally(() => { previewSweepRunning = false })
+  }
   if (noticeDelivery && !noticeSweep) {
     noticeSweep = true
     void processGovernanceMail(noticeDelivery).catch(() => console.error('[governance] 事务邮件待核对')).finally(() => { noticeSweep = false })
@@ -69,13 +79,11 @@ function recoverSavedTasks() {
 const server = app.listen(env.port, '127.0.0.1', () => {
   enableAppReleaseRetention()
   console.log(`[chevoink] server ready on ${env.serverUrl}`)
-  void runDueAgentSchedules()
   recoverSavedTasks()
 })
 
 const scheduleTimer = setInterval(() => {
   void reconcileRestrictedAgentWork().catch(() => console.error('[governance] 等待核对受限任务'))
-  void runDueAgentSchedules()
   recoverSavedTasks()
 }, 60_000)
 scheduleTimer.unref()

@@ -28,6 +28,7 @@ type EditorCanvasProps = {
   onSelectionChange?: (next: { start: number; end: number; text: string }) => void
   selection?: { start: number; end: number; text: string }
   onAddSelection?: () => void
+  onEditSelection?: () => void
   onSave: () => void
   onRetryLoad: () => void
   onCreateChapter: () => void
@@ -87,6 +88,7 @@ export default function EditorCanvas({
   onSelectionChange,
   selection,
   onAddSelection,
+  onEditSelection,
   onSave: _onSave,
   onRetryLoad,
   onCreateChapter,
@@ -139,6 +141,7 @@ export default function EditorCanvas({
   const mobileChapterScope = JSON.stringify([mobileScope, chapterDraft?.id])
   const mobileReviewScroll = useRef<{ scope: string; top: number } | null>(null)
   const reviewingChapter = Boolean(pendingChapterReview)
+  const canEditSelection = Boolean(selection?.text.trim() && !reviewingChapter && !writeLocked && !streaming)
   const mobileChapterEditor = isMobile && !workspaceDocument && Boolean(chapterDraft)
   const rememberMobileReviewScroll = useCallback((top: number) => {
     mobileReviewScroll.current = { scope: mobileChapterScope, top }
@@ -436,6 +439,12 @@ export default function EditorCanvas({
                   ) : pendingReviewRemaining > 0 && onGoToNextReviewFile ? (
                     <button type="button" onClick={() => runMenuAction(onGoToNextReviewFile)} className={menuItemClassName}>下一待审章节</button>
                   ) : null}
+                  {selection?.text.trim() && onAddSelection ? (
+                    <button type="button" onClick={() => runMenuAction(onAddSelection)} className={menuItemClassName}>添加到输入框</button>
+                  ) : null}
+                  {canEditSelection && onEditSelection ? (
+                    <button type="button" onClick={() => runMenuAction(onEditSelection)} className={menuItemClassName}>仅改选区</button>
+                  ) : null}
                   <button type="button" onClick={() => runMenuAction(onOpenChapterSettings)} className={menuItemClassName}>
                     <Settings2 aria-hidden="true" className="h-4 w-4" />
                     章节设置
@@ -502,6 +511,9 @@ export default function EditorCanvas({
               <MessageSquarePlus className="h-4 w-4" />
               添加到输入框
             </Button>
+          ) : null}
+          {canEditSelection && onEditSelection ? (
+            <Button onClick={onEditSelection} variant="ghost" size="sm">仅改选区</Button>
           ) : null}
           {onPublishNovel ? (
             <Button

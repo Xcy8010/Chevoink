@@ -1,3 +1,4 @@
+import { isBodyWriteAction } from './chapter-write-target.js'
 import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { readChapterReviewReadiness } from './chapter-review-guard.js'
@@ -94,6 +95,12 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       select: { id: true, chapterId: true, status: true, stage: true, bridge: { select: { targetRevision: true, committedAt: true } }, chapter: { select: { revision: true } } }, orderBy: { id: 'asc' } })
     const pendingOperations = await tx.agentOperation.findMany({ where: { taskRootId: root.id, status: { in: ['prepared', 'dispatched', 'unknown'] } }, select: { id: true, action: true, status: true }, orderBy: { id: 'asc' } })
     const failedOperations = await tx.agentOperation.findMany({ where: { taskRootId: root.id, status: 'failed' }, select: { id: true, action: true }, orderBy: { id: 'asc' } })
+    // Failed operations are recorded separately from committed tool effects.
+    // A revision conflict with no saved draft cannot substantiate a delivery.
+    const failedDraft = !lease.parent && !closedQuestion && spec.scope.authorEffects?.manuscript
+      && spec.intent === 'write' && !writingDelivery && !limitedWritingDelivery
+      && failedOperations.some(op => isBodyWriteAction(op.action))
+      && !evidence.effects.some(effect => effect.outcome === 'succeeded' && isBodyWriteAction(effect.action))
     const subtasks = await tx.agentSubtaskRun.findMany({ where: { userId: lease.userId, novelId: root.novelId, parentRun: { taskRootId: root.id } }, select: { id: true, status: true }, orderBy: { id: 'asc' } })
     const children = await tx.agentChildExecutionGrant.findMany({ where: { parentRootId: root.id }, include: { childRun: true } })
     const original = children.length ? await readOriginalTaskRequest(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }) : null
@@ -110,7 +117,7 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       .map(output => ({ description: output.description, required: output.minimumChineseCharacters!,
         actual: output.kind === 'text' || output.kind === 'validation_report' ? countReportChineseCharacters(last.content ?? '') : null }))
     const outstanding = [
-      ...(missingChapterDelivery ? [{ code: 'chapter_delivery_unverified', reference: root.id }] : []),
+      ...(missingChapterDelivery || failedDraft ? [{ code: 'chapter_delivery_unverified', reference: root.id }] : []),
       ...reportLengthChecks.filter(check => check.actual === null || check.actual < check.required)
         .map(check => ({ code: 'report_length_unmet', reference: check.description })),
       ...memoryWork.filter(item => !item.completed).map(item => ({ code: 'unresolved_memory_job', reference: item.job.id })),

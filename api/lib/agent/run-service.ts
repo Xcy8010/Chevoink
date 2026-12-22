@@ -1,4 +1,4 @@
-import { requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
+import { eligibleStyleFiles, requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
 import { currentImportFiles } from '../../../shared/novel-import-intent.js'
 import { historyFrame } from './stream-sync.js'
 import { recordCreationFailure } from '../creation-failure.js'
@@ -216,12 +216,12 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   }
   const session = await prisma.agentSession.findFirstOrThrow({ where: { id: run.sessionId, userId } })
   const styleFiles = input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
-    ? studyFiles(input.prompt, input.attachments) : []
+    ? eligibleStyleFiles(input.attachments) : []
   const skillAttachment = input.attachments?.find(file => file.kind === 'file')
   const writingSkillSource = skillAttachment?.name ?? (/联网|网上|搜索|查找|外部|下载|https?:|GitHub|导入/iu.test(input.prompt) ? '外部写作模板' : undefined)
   const scoped = getToolsForAgent(agent, input.mode, resolveAgent2FeatureFlags(userId), { goalOwned: Boolean(goalBinding) })
     .filter(tool => tool.name !== 'skill_install_writing' || (!goalBinding || goalBinding.trigger === 'author')
-      && !session.spawnedFromSessionId && requestsWritingSkill(input.prompt))
+      && !session.spawnedFromSessionId)
     .filter(tool => tool.name !== 'style_learn' || styleFiles.length > 0)
     .filter(tool => !session.spawnedFromSessionId || !ORCHESTRATION_TOOL_NAMES.has(tool.name))
 
@@ -275,7 +275,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   }
   const toolAuthority = [...snapshotToolAuthority(tools, input.mode)].map(([name, grant]) => ({ name, ...grant }))
   const textOnly = isTextOnlyModel(runtime)
-  const modelWork = !textOnly && (deviceLease || spec.scope.cloudToolWindowProtocol)
+  const modelWork = !textOnly && (deviceLease || spec.scope.cloudToolWindowProtocol || spec.scope.serverToolWindowProtocol)
     ? deviceToolWork(toolDefinitions, toolAuthority, spec, undefined, runtime.contextWindowTokens ?? env.agentContextWindowTokens) : null
   const initialToolView = applyDeviceModelToolWindow(toolDefinitions, modelWork ? chooseDeviceToolWindow(modelWork) : undefined, modelWork)
   const toolDefinitionTokens = textOnly ? 0 : estimateToolDefinitionTokens(initialToolView.tools)
@@ -285,6 +285,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     prompt: input.prompt, selection: input.selection, attachments: input.attachments, visionEnabled: runtime.visionEnabled, taskSpec: spec,
     modelTier: runtime.tier, modelName: runtime.modelName, modelProvider: runtime.provider, contextWindowTokens: runtime.contextWindowTokens,
     sessionMaterialReads: async () => allowedSessionMaterialReads(tools, input.mode),
+    freezeEmptyChapter: tools.some(tool => tool.name === 'chapter_write' && tool.permission[input.mode] !== 'deny'),
     maxOutputTokens, toolDefinitionTokens, pinnedSkillIds: input.pinnedSkillIds })
   console.info('[agent-context-timing]', { runId, ...assembled.timings })
   console.info('[agent-context-input]', assembled.inputEstimates ?? {})
@@ -296,7 +297,9 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   await initializeDurableTask({ userId, runId, sourceMessageId: original.id, tokenBudget: input.tokenBudget })
   const lease = deviceLease ?? await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
   try {
-    return await initializeExecutionState(lease, { ...(run.modelConfigId && run.modelConfigRevision ? { admittedModel: { modelConfigId: run.modelConfigId, modelConfigRevision: run.modelConfigRevision } } : {}), configuration: { version: 1, mode: input.mode, agentType: agent.type,
+    return await initializeExecutionState(lease, {
+      ...(assembled.skillRoute?.selected.length ? { skillReceipt: (await import('./skills/receipts.js')).initialSkillReceipt(assembled.skillRoute) } : {}),
+      ...(run.modelConfigId && run.modelConfigRevision ? { admittedModel: { modelConfigId: run.modelConfigId, modelConfigRevision: run.modelConfigRevision } } : {}), configuration: { version: 1, mode: input.mode, agentType: agent.type,
       creativeFreedom: spec.creativeFreedom, qualityMode: spec.qualityMode,
       ...(writingSkillSource && tools.some(tool => tool.name === 'skill_install_writing') ? { writingSkillSource } : {}),
       ...(styleFiles.length && tools.some(tool => tool.name === 'style_learn') ? { styleFiles } : {}),
@@ -313,6 +316,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
       pinnedSkillVersions: assembled.availableSkillVersions, skillInventoryVersion: 1,
       ...(assembled.planFolderVersions ? { planFolderVersions: assembled.planFolderVersions } : {}) },
       snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        ...(assembled.initialEmptyChapter ? { initialEmptyChapter: assembled.initialEmptyChapter } : {}),
         messages: assembled.messages, successfulToolSignatures: [] } })
   } finally { if (!deviceLease) await releaseRunLease(lease) }
 }
@@ -508,7 +512,10 @@ export async function startLoopRunLocked(
     const command = await tryRunCreditResetCardCommand(userId, input, 'author')
     if (command) return command
   }
-  if (!input.chapterId?.trim() && input.selection) input = { ...input, selection: null }
+  // Older clients can send a directory selection when no chapter is open.
+  // Discard it for both engines, but retain the original rollout for this envelope.
+  const orphanedSelection = !input.chapterId?.trim() && !!input.selection
+  if (orphanedSelection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
   if (!options.goal && !options.completedQuestion && !options.schedule) {
     const resolved = await (await import('./goal-author-admission.js')).resolveGoalAuthorAdmission(userId, input,
@@ -814,7 +821,9 @@ export async function startLoopRunLocked(
       const directImport = process.env.NOVEL_IMPORT_ENABLED === 'true' && input.mode === 'build'
         && currentImportFiles(input.prompt, input.attachments).length > 0
       const directStudy = input.mode === 'build' && studyFiles(input.prompt, input.attachments).length > 0
-      if (freshGoal || !options.goal && (placement || options.humanOrigin === 'http' && (directImport || directStudy || input.mode === 'build' && requestsWritingSkill(input.prompt) || isFreshDurableAdmissionEnabled(userId)))) {
+      // Studio's author protocol needs the native catalog even for a question.
+      // Older envelopes retain the original rollout and attachment handoff.
+      if (freshGoal || !options.goal && (placement || authorWritingScope && !orphanedSelection || options.humanOrigin === 'http' && (directImport || directStudy || input.mode === 'build' && requestsWritingSkill(input.prompt) || isFreshDurableAdmissionEnabled(userId)))) {
         const { getAgentToolManifest } = await import('./tools/registry.js')
         frozen = freezeTaskCapabilities(frozen, input, getAgentToolManifest().map(tool => tool.name))
         const { getAgentDefinition, getToolsForAgent, applySessionToolPolicy } = await import('./agents.js')
@@ -834,6 +843,8 @@ export async function startLoopRunLocked(
         }
         if (initializeFreshDurable && placement?.executionLocation === 'cloud') {
           frozen = { ...frozen, scope: { ...frozen.scope, cloudToolWindowProtocol: 1 } }
+        } else if (initializeFreshDurable && !placement && freshAuthorRequest && frozen.scope.agentWritingProtocol === 1) {
+          frozen = { ...frozen, scope: { ...frozen.scope, serverToolWindowProtocol: 1 } }
         }
       }
       if (!initializeFreshDurable && options.humanOrigin === 'http' && !options.goal
@@ -993,16 +1004,17 @@ export async function streamLoopRun(
   sinceSeq: number,
   res: Response,
   syncing = false,
+  pulse = false,
 ): Promise<void> {
   const deleted = await runtimeTransaction(tx => import('./runtime-novel-delete-read.js').then(module => module.readVerifiedNovelDeletion(tx, userId, runId)))
-  if (deleted) return streamDurableRun(userId, runId, sinceSeq, res, undefined, syncing)
+  if (deleted) return streamDurableRun(userId, runId, sinceSeq, res, undefined, syncing, pulse)
   const run = await findOwnedLoopRun(userId, runId)
 
   if (run.engine !== 'loop') {
     throw new DataAccessError(400, 'VALIDATION_ERROR', '该任务不是循环引擎运行，请走旧版事件回放。')
   }
 
-  if ((run.runtimeProtocolVersion ?? 0) !== 0) return streamDurableRun(userId, runId, sinceSeq, res, run.sessionId, syncing)
+  if ((run.runtimeProtocolVersion ?? 0) !== 0) return streamDurableRun(userId, runId, sinceSeq, res, run.sessionId, syncing, pulse)
 
   const serverNotices = await loadServerRunNotices(userId, [runId])
   res.writeHead(200, {

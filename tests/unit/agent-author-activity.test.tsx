@@ -7,10 +7,17 @@ import { AuthorActivityParts, AuthorActivitySummary } from '../../src/features/s
 
 import { getMessageText } from '../../src/features/studio/agent/lib/panel-helpers'
 import { activityAnswerText, activityReportVisibility, projectActivityGroups, type ActivityCall } from '../../src/features/studio/agent/lib/activity-groups'
-import { useActivityPresentation, usePreparationHandoff } from '../../src/features/studio/agent/lib/use-activity-presentation'
+import { previewPreface, useActivityPresentation, usePreparationHandoff } from '../../src/features/studio/agent/lib/use-activity-presentation'
 import { isRunActive, restoreActiveRunHistory, useAgentStore } from '../../src/features/studio/agent/agentStore'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
+it('keeps the memory search visible before a silent batch of saved cards', () => {
+  const search = message('dm-' + 'a'.repeat(48), [call('lookup', 'memory_search')])
+  const saves = message('dm-' + 'b'.repeat(48), [call('one', 'memory_save'), call('two', 'memory_save')])
+  const { byMessage } = projectActivityGroups([search, saves])
+  expect(byMessage.get(search.id)?.get('lookup')?.calls.map(item => item.callId)).toEqual(['lookup'])
+  expect(byMessage.get(saves.id)?.get('one')?.calls.map(item => item.callId)).toEqual(['one', 'two'])
+})
 it('suppresses the preparing animation while the queue provides the loading label', () => {
   const unknown = { elapsedMs: null, activeSince: null, lastSeq: 0, status: 'unknown' as const }
   const view = render(<AuthorActivitySummary active open waiting timing={unknown} />)
@@ -44,18 +51,19 @@ const saved = (callId: string, toolName = 'chapter_write') => call(callId, toolN
   display: { kind: 'chapterDiff', chapterId: 'internal-chapter-id', chapterTitle: title, before: '原文。', after: '正文写好了。', appliedDirectly: true, revision: 5 },
 })
 
-function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptIds, textRevealTargets, finishTextReveal, plainContinuationId, working = true }: {
+function Transcript({ messages, active, awaitingApprovalCallId, liveToolReceiptIds, textRevealTargets, finishTextReveal, plainContinuationId, liveDraft, working = true }: {
   messages: AgentUIMessage[]
   active?: string
   awaitingApprovalCallId?: string
   liveToolReceiptIds?: ReadonlySet<string>
   textRevealTargets?: Record<string, string>
   finishTextReveal?: (messageId: string, text: string) => void
+  liveDraft?: { runId: string; messageId: string; callId: string }
   plainContinuationId?: string
   working?: boolean
 }) {
   const displayed = usePreparationHandoff(messages, active)
-  const presentation = useActivityPresentation(displayed, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds, undefined, plainContinuationId)
+  const presentation = useActivityPresentation(displayed, textRevealTargets, active, awaitingApprovalCallId, liveToolReceiptIds, undefined, plainContinuationId, liveDraft)
   const projection = presentation.groups
   return <>{presentation.messages.map(item => {
     const runActive = (item.runTiming?.sourceRunId ?? item.runId) === active
@@ -130,10 +138,10 @@ it('keeps a read row moving during the next private turn while its details confi
 it('hands the existing review row to a preparation and clears the continuation when work stops', () => {
   const review = message('review', [call('review', 'quality_analyze')])
   const view = render(<Transcript active="r" messages={[review]} />)
-  const step = screen.getByRole('button', { name: '行文自然度复查' })
+  const step = screen.getByRole('button', { name: '人类感质量检查' })
   expect(step.querySelector('.agent-processing-shimmer')).toBeTruthy()
   view.rerender(<Transcript active="r" working={false} messages={[review]} />)
-  expect(screen.getByRole('button', { name: '行文自然度复查完成' })).toBe(step)
+  expect(screen.getByRole('button', { name: '人类感质量检查完成' })).toBe(step)
   expect(step.querySelector('.agent-processing-shimmer')).toBeNull()
 
   const prep = message('edit', [call('edit', 'chapter_edit_range', { status: 'running', preparing: true })])
@@ -145,7 +153,7 @@ it('hands the existing review row to a preparation and clears the continuation w
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
   const failure = message('fail', [call('fail', 'quality_analyze', { status: 'failed' })])
   view.rerender(<Transcript active="r" messages={[failure]} />)
-  expect(screen.getByRole('button', { name: '行文自然度复查' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '人类感质量检查' })).toBeTruthy()
   expect(view.container.querySelector('.agent-processing-shimmer')).toBeNull()
 })
 
@@ -204,7 +212,7 @@ it('collapses only a corrected independent review with the same chapter and perm
   const report = call('fixed', 'quality_analyze', { args: { chapterId: 'a', readOnly: true } })
   const rows = (first: ActivityCall, last: ActivityCall) => completed([message('review', [first, last])])
   const view = render(<Transcript messages={rows(failed, report)} />)
-  fireEvent.click(screen.getByRole('button', { name: '行文自然度复查完成' }))
+  fireEvent.click(screen.getByRole('button', { name: '人类感质量检查完成' }))
   expect(view.container.querySelectorAll('[data-activity-tool]')).toHaveLength(1)
   expect(failed.args).toEqual({ chapterId: 'a', compilationId: 'a', readOnly: true })
   const skipped = { ...report, summary: '质量检查跳过空正文' }
@@ -610,6 +618,9 @@ it('upgrades one focused disclosure from preparation to persisted write, without
   const toggle = screen.getByRole('button', { name: '正在准备 · 撰写章节' })
   toggle.focus()
   fireEvent.click(toggle)
+  view.rerender(<Transcript active="r" messages={[message('a', [reasoning, { ...preview, progressChars: 215 }])]} />)
+  expect(screen.getByRole('button', { name: /正在写入.*正文/, expanded: true })).toBe(toggle)
+  expect(screen.queryByText('正在思考')).toBeNull()
   view.rerender(<Transcript active="r" messages={[message('a', [reasoning, call('write', 'chapter_write', { status: 'running' })])]} />)
   expect(screen.getByRole('button', { name: `正在写入《${title}》正文`, expanded: true })).toBe(toggle)
   expect(view.container.querySelectorAll('[data-activity-running]')).toHaveLength(1)
@@ -1274,7 +1285,7 @@ it('names review types, groups matching checks, and keeps optional details insid
   const view = render(<Transcript active="r" messages={[
     message('a', [continuity]), message('b', [{ ...continuity, callId: 'continuity-again' }, quality]), message('c', [pending]),
   ]} />)
-  expect(screen.getByRole('button', { name: '正在进行行文自然度复查', exact: true })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '正在进行人类感质量检查', exact: true })).toBeTruthy()
   const continuityRow = screen.getByRole('button', { name: '章节衔接复查完成', exact: true })
   fireEvent.click(continuityRow)
   expect(continuityRow.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool="continuity_validate"]')).toHaveLength(2)
@@ -1285,7 +1296,9 @@ it('names review types, groups matching checks, and keeps optional details insid
   view.rerender(<Transcript messages={[
     message('a', [continuity]), message('b', [{ ...continuity, callId: 'continuity-again' }, quality]),
   ]} />)
-  const qualityRow = screen.getByRole('button', { name: '行文自然度复查完成', exact: true })
+  view.rerender(<Transcript active="r" messages={[message('b', [quality])]} />)
+  expect(screen.queryByText('正在进行人类感质量检查')).toBeNull()
+  const qualityRow = screen.getByRole('button', { name: '人类感质量检查完成', exact: true })
   fireEvent.click(qualityRow)
   fireEvent.click(screen.getByText('1 条建议'))
   expect(screen.getByText('人物表达')).toBeTruthy()
@@ -1486,6 +1499,27 @@ it('uses the matching later tool result across two durable reports while retaini
   expect(corrected?.calls[0].status).toBe('failed')
 })
 
+it('keeps a silent chapter review visible between a durable write and local edits, with grouped memory receipts', () => {
+  const durable = (id: string, parts: AgentMessagePart[]) => message('dm-' + id.repeat(48), parts)
+  const card = (id: string) => call(id, 'memory_save', {
+    display: { kind: 'memoryCard', memoryId: id, memoryType: 'characterCard', title: id },
+  })
+  const history = completed([
+    durable('1', [saved('write')]),
+    durable('2', [call('quality', 'quality_analyze')]),
+    durable('3', [saved('edit', 'chapter_edit_range'), call('verify', 'chapter_read')]),
+    durable('4', [{ type: 'text', text: '记下这次约定。' }, card('a'), card('b')]),
+  ])
+  const view = render(<Transcript messages={history} />)
+  const rows = view.container.querySelectorAll('[data-author-activity]')
+  expect(rows).toHaveLength(5)
+  expect(rows[0].textContent).toContain('已写入')
+  expect(rows[1].textContent).toContain('人类感质量检查')
+  expect(rows[2].textContent).toContain('修改')
+  expect(rows[3].textContent).toContain('查看')
+  expect(rows[4].textContent).toContain('已保存 2 条记忆')
+})
+
 it('keeps different chapter batch checks openable under their own headlines even with a shared activity title', () => {
   const review = (reviewType: 'continuity' | 'quality') => call(reviewType, 'chapter_review_batch', {
     display: { kind: 'reviewBatch', reviewType, chapters: [
@@ -1495,7 +1529,7 @@ it('keeps different chapter batch checks openable under their own headlines even
   })
   render(<Transcript active="r" messages={[message('batch-checks', [activity, review('continuity'), review('quality')])]} />)
   expect(screen.getByRole('button', { name: '第 4–5 章 · 章节衔接复查完成' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: '第 4–5 章 · 行文自然度复查完成' }).querySelector('.agent-processing-shimmer')).toBeNull()
+  expect(screen.getByRole('button', { name: '第 4–5 章 · 人类感质量检查完成' }).querySelector('.agent-processing-shimmer')).toBeNull()
 })
 
 it('updates one reading step as its tools run and starts a new save step after each public report', async () => {
@@ -2048,12 +2082,12 @@ it('keeps a confirmed pre-edit review distinct from a failed or interrupted curr
   view.rerender(<Transcript active="r" messages={[message('check', [broken])]} />)
   expect(view.container.textContent).not.toMatch(/未完成|重试|已暂停|复查完成/)
   view.rerender(<Transcript messages={[{ ...message('check', [broken]), runTiming: stoppedTiming }]} />)
-  const row = screen.getByRole('button', { name: '已暂停行文自然度复查' })
+  const row = screen.getByRole('button', { name: '已暂停人类感质量检查' })
   fireEvent.click(row)
-  expect(screen.getAllByText('已暂停行文自然度复查')).toHaveLength(2)
+  expect(screen.getAllByText('已暂停人类感质量检查')).toHaveLength(2)
   view.rerender(<Transcript messages={completed([message('check', [broken, call('resolved', 'quality_analyze')])])} />)
   expect(view.container.textContent).not.toMatch(/未完成|重试|已暂停/)
-  expect(screen.getByRole('button', { name: '行文自然度复查完成' })).toBe(row)
+  expect(screen.getByRole('button', { name: '人类感质量检查完成' })).toBe(row)
   expect(view.container.querySelectorAll('[data-activity-tool="quality_analyze"]')).toHaveLength(1)
 })
 
@@ -2070,4 +2104,82 @@ it('keeps a finished step caption on terminal hydration without freezing the nex
   view.rerender(<Transcript messages={completed([message(id, [done, report, next])])} />)
   expect(view.container.querySelector('.agent-activity-step')?.textContent).toBe(caption)
   expect(view.container.querySelectorAll('.agent-activity-step')[1]?.textContent).not.toContain(goalTitle)
+})
+
+it.each(['chapter_edit_range', 'memory_save', 'chapter_read', 'skill_load'])('keeps one %s row through rejected arguments, correction and history', name => {
+  const original = message('dm-' + 'a'.repeat(48), [call('bad', name, { status: 'failed', argumentRejected: true, summary: '参数校验失败' })])
+  const retry = (status: 'running' | 'success') => message('dm-' + 'b'.repeat(48), [call('fixed', name, { status, summary: '完成' })])
+  const view = render(<Transcript messages={[original]} active="r" />)
+  expect(view.container.textContent).not.toContain('参数校验失败')
+  const row = view.container.querySelector('button')
+  expect(row).toBeTruthy()
+  for (const status of ['running', 'success'] as const) {
+    const messages = [original, retry(status)]
+    const { byMessage } = projectActivityGroups(messages)
+    const first = byMessage.get(original.id)?.get('bad')
+    expect(first).toBe(byMessage.get(messages[1].id)?.get('fixed'))
+    expect(first?.calls.map(c => c.callId)).toEqual(['fixed'])
+    view.rerender(<Transcript messages={messages} active={status === 'running' ? 'r' : undefined} />)
+    expect(view.container.querySelector('button')).toBe(row)
+    expect(view.container.textContent).not.toContain('参数校验失败')
+  }
+})
+
+it('does not reconcile unrelated targets or a new run with a rejected call', () => {
+  const first = message('dm-' + 'a'.repeat(48), [call('bad', 'chapter_edit_range', { status: 'failed', argumentRejected: true })])
+  for (const [id, run] of [['different', 'r'], ['internal-chapter-id', 'other']]) {
+    const second = message('dm-' + 'b'.repeat(48), [call('later', 'chapter_edit_range', { args: { chapterId: id } })], run)
+    expect(projectActivityGroups([first, second]).byMessage.get(first.id)?.get('bad')?.calls[0].callId).toBe('bad')
+  }
+})
+
+it('preserves the rejected-input receipt during the live-to-history handoff', () => {
+  const store = useAgentStore.getState()
+  const runId = 'correct'
+  const base = { runId, messageId: 'dm-' + 'a'.repeat(48), callId: 'bad', toolName: 'chapter_read', ts: '2026-11-20T10:00:00Z' }
+  const fixed = { ...base, messageId: 'dm-' + 'b'.repeat(48), callId: 'ok' }
+  try {
+    store.beginRun(runId, '查看章节', 'session')
+    store.applyEvent({ ...base, seq: 1, type: 'message.start', role: 'assistant' })
+    store.applyEvent({ ...base, seq: 2, type: 'tool.call', title: '查看章节', args: {} })
+    store.applyEvent({ ...base, seq: 3, type: 'tool.result', argumentRejected: true, ok: false, summary: '参数需要修正', durationMs: 1 })
+    store.applyEvent({ ...fixed, seq: 4, type: 'message.start', role: 'assistant' })
+    store.applyEvent({ ...fixed, seq: 5, type: 'tool.call', title: '查看章节', args: { chapterId: 'abc' } })
+    store.applyEvent({ ...fixed, seq: 6, type: 'tool.result', ok: true, summary: '已查看章节', durationMs: 1 })
+    const { byMessage } = projectActivityGroups(useAgentStore.getState().messages)
+    const group = byMessage.get(base.messageId)?.get('bad')
+    expect(group?.calls.map(c => c.status)).toEqual(['success'])
+    expect(group).toBe(byMessage.get(fixed.messageId)?.get('ok'))
+  } finally { store.resetRun() }
+})
+
+it.each([true, false])('paints the real opening then releases chapter progress without waiting for slow ink (same commit %s)', async together => {
+  vi.useFakeTimers()
+  const text = '我把这章写进当前空章，让对手在众人面前认清那批货。'
+  const draft = { runId: 'r', messageId: 'a', callId: 'write' }
+  const part = { type: 'text', text } as const
+  const preview = call('write', 'chapter_write', { status: 'running', preparing: true, args: null, progressChars: 4 })
+  const receipts = new Set<string>()
+  const show = (ready: boolean) => <Transcript active="r" textRevealTargets={{ a: text }} liveToolReceiptIds={receipts}
+    liveDraft={ready ? draft : undefined} messages={[message('a', ready ? [part, preview] : [part])]} />
+  const view = render(show(together))
+  if (!together) view.rerender(show(true))
+  expect(view.container.textContent).toContain(text)
+  if (together) expect(view.container.querySelector('[data-author-activity]')).toBeNull()
+  await act(async () => { await vi.advanceTimersByTimeAsync(40) })
+  expect(screen.getByRole('button', { name: /正在写入.*正文/ })).toBeTruthy()
+  expect(view.container.textContent?.split(text)).toHaveLength(2)
+})
+
+it('completes only a matching live prefix when the preview overtakes journal deltas', () => {
+  const full = '我先核对前文，再写本章。'
+  const prefix = [{ type: 'text', text: '我先' }] as const
+  for (const text of ['我先', '我先核对前文', full]) {
+    expect(previewPreface([{ type: 'text', text }], full, true)).toEqual([{ type: 'text', text: full }])
+  }
+  expect(previewPreface([...prefix], full, false)).toEqual(prefix)
+  expect(previewPreface([...prefix], '另一段', true)).toEqual(prefix)
+  const later = [...prefix, call('read', 'chapter_read')]
+  expect(previewPreface(later, full, true)).toEqual(later)
+  expect(prefix[0].text).toBe('我先')
 })

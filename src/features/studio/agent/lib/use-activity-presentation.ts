@@ -3,6 +3,21 @@ import { projectAgentAuthorParts } from '../../../../../shared/agent-author-view
 import type { AgentUIMessage } from '../../../../../shared/contracts/index.js'
 import { activityReportVisibility, projectActivityGroups } from './activity-groups'
 
+/** The snapshot and the journal are polled separately. Complete only an
+ * unfinalized prefix from the same live opening, without editing the journal. */
+export function previewPreface(parts: AgentUIMessage['parts'], preface: string | undefined, streaming: boolean) {
+  const visible = [...parts]
+  if (!preface) return visible
+  const index = parts.findIndex(p => p.type === 'text')
+  const part = parts[index]
+  if (index < 0) visible.push({ type: 'text', text: preface })
+  else if (streaming && part?.type === 'text' && part.text && preface.startsWith(part.text) && preface !== part.text
+    && !parts.some((p, i) => p.type === 'tool-call' || p.type === 'text' && i !== index)) {
+    visible[index] = { ...part, text: preface }
+  }
+  return visible
+}
+
 export type ActivityMotion = {
   groupId?: string
   suspended?: true
@@ -58,14 +73,24 @@ export function usePreparationHandoff<T extends AgentUIMessage>(messages: T[], a
 /** Present one live report or activity label at a time. The underlying stream,
  * approvals and tool receipts continue independently of the reading cursor. */
 export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[], targets: Readonly<Record<string, string>> | undefined,
-  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>, openReportIds?: readonly string[], plainContinuationId?: string) {
+  activeRunId?: string | null, approvalId?: string, liveReceipts?: ReadonlySet<string>, openReportIds?: readonly string[], plainContinuationId?: string,
+  liveDraft?: { runId: string; messageId: string; callId: string } | null) {
 
   // Once the new answer has real prose, finish the previous segment's ink
   // in place. The reply starts its own reveal below the author's interjection.
   const replyIndex = useMemo(() => latestInRunReply(incoming, activeRunId, plainContinuationId), [incoming, activeRunId, plainContinuationId])
   const revealTargets = useMemo(() => {
-    if (!targets || replyIndex < 0) return targets
+    if (!targets) return targets
     let remaining: Record<string, string> | undefined
+    // A real chapter snapshot can arrive in the same batch as its preface.
+    // Finish just this introduction. The ordinary paint barrier below still
+    // places it ahead of the writing row, including on throttled displays.
+    if (liveDraft && liveDraft.runId === activeRunId && liveDraft.messageId in targets &&
+      incoming.some(m => m.id === liveDraft.messageId && m.runId === activeRunId && m.parts.some(p =>
+        p.type === 'tool-call' && p.callId === liveDraft.callId && p.preparing && p.status === 'running'))) {
+      remaining = { ...targets }
+      delete remaining[liveDraft.messageId]
+    }
     for (let index = 0; index < replyIndex; index++) {
       const message = incoming[index]
       if ((message.runTiming?.sourceRunId ?? message.runId) !== activeRunId || targets[message.id] === undefined) continue
@@ -73,7 +98,7 @@ export function useActivityPresentation<T extends AgentUIMessage>(incoming: T[],
       delete remaining[message.id]
     }
     return remaining ?? targets
-  }, [incoming, targets, replyIndex, activeRunId])
+  }, [incoming, targets, replyIndex, activeRunId, liveDraft])
 
   // A final and the last delta can share a React commit. Give the final
   // text one painted frame before handing the transcript to the next row.

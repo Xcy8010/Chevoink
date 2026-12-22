@@ -21,11 +21,11 @@ vi.mock('../../api/lib/agent/tools/humanity-quality-tools.js', () => ({ buildCri
 vi.mock('../../api/lib/agent/humanity-quality.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../api/lib/agent/humanity-quality.js')>()
   return { ...actual, buildHumanityQualityContext: vi.fn(async () => mocks.bundle),
-    qualityReviewContextHash: (bundle: unknown, protocol = 'humanity-context.v7') => sha(JSON.stringify({ bundle, protocol })), analyzeDeterministicQuality: () => ({ metrics: {}, findings: [] }),
+    qualityReviewContextHash: (bundle: unknown, protocol = 'humanity-context.v8') => sha(JSON.stringify({ bundle, protocol })), analyzeDeterministicQuality: () => ({ metrics: {}, findings: [] }),
     getLatestQualityReport: async (_user: unknown, _novel: unknown, _chapter: unknown, tx: Prisma.TransactionClient) => tx.chapterQualityReport.findFirst({ orderBy: { createdAt: 'desc' } }),
     persistHumanityQualityReport: async (input: Parameters<typeof actual.persistHumanityQualityReport>[0], tx: Prisma.TransactionClient) => {
       const content = String((mocks.bundle.chapter as { content: string }).content)
-      if (input.qualityContextHash !== sha(JSON.stringify({ bundle: mocks.bundle, protocol: input.criticPromptProtocol ?? 'humanity-context.v7' }))) throw new Error('quality context protocol mismatch')
+      if (input.qualityContextHash !== sha(JSON.stringify({ bundle: mocks.bundle, protocol: input.criticPromptProtocol ?? 'humanity-context.v8' }))) throw new Error('quality context protocol mismatch')
       const prepared = actual.prepareQualityFindings(content, input.deterministicFindings, input.criticFindings, input.criticComplete === true, input.sources, 3)
       return tx.chapterQualityReport.create({ data: { ...input, id: 'report', chapterRevision: input.chapterRevision, repairRound: 0,
         status: !prepared.complete ? 'failed' : prepared.findings.some(row => row.severity !== 'advisory') ? 'needs_repair' : 'passed',
@@ -100,7 +100,7 @@ function fixture() {
   const authorizationId = 'author-review-replacement:owner:123e4567-e89b-42d3-a456-426614174000'
   const input: AuthorReviewReplacementAuthorization = { authorizationId, humanAuthorizationRef: authorizationId, subject, taskId: 'task', pending, originalUsageIds: ['oldUsage'],
     authority: { source: 'authenticated_author_action', actorUserId: 'owner', quoteNonce: '123e4567-e89b-42d3-a456-426614174000' },
-    expected: { currentRevision: 4, currentContentHash: sha(String((mocks.bundle.chapter as Row).content)), qualityContextHash: sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v7' })),
+    expected: { currentRevision: 4, currentContentHash: sha(String((mocks.bundle.chapter as Row).content)), qualityContextHash: sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v8' })),
       promptHash: sha(JSON.stringify({ system: 'system', content: JSON.stringify(mocks.bundle) })),
       model: { ...mocks.runtime, customModelId: null } as AuthorReviewReplacementAuthorization['expected']['model'], price: mocks.price as AuthorReviewReplacementAuthorization['expected']['price'] },
     conservativeInputTokenCeiling: 35100, maxOutputTokens: 16384, maxModelRequests: 1, maxCreditMilli: priceTokenEvidence(mocks.price as never, 35100, 16384, 0) }
@@ -160,20 +160,20 @@ describe('one independent author quality dependency', () => {
   it('freezes the new v7 context including prior judgments and rejects a changed judgment without losing the authorization', async () => {
     const f = fixture(), oldUsage = JSON.stringify(f.usage[0])
     mocks.bundle.priorQualityJudgment = { reportId: 'prior', sourceRevision: 3, findings: [{ explanation: '原版真实意见' }] }
-    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v7' }))
+    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v8' }))
     f.input.expected.promptHash = sha(JSON.stringify({ system: 'system', content: JSON.stringify(mocks.bundle) }))
     await authorizeAuthorReviewReplacement(f.tx, f.input)
     const event = f.events.find(row => row.type === 'review.replacement.authorized')!
-    expect((event.payload as { value: Row }).value).toMatchObject({ criticVersion: 'humanity-critic.v6', criticPromptProtocol: 'humanity-context.v7' })
+    expect((event.payload as { value: Row }).value).toMatchObject({ criticVersion: 'humanity-critic.v6', criticPromptProtocol: 'humanity-context.v8' })
     const authorization = JSON.stringify(event), history = structuredClone(mocks.bundle.priorQualityJudgment)
     mocks.bundle.priorQualityJudgment = { reportId: 'changed' }
     await expect(claimAuthorReviewReplacement(f.tx, f.input.authorizationId)).rejects.toThrow('当前正文、完整上下文或原任务范围已变化')
     expect(f.events.filter(row => row.type === 'review.replacement.claimed')).toHaveLength(0)
     mocks.bundle.priorQualityJudgment = history
     const plan = await claimAuthorReviewReplacement(f.tx, f.input.authorizationId)
-    expect(buildCriticInput).toHaveBeenLastCalledWith(mocks.bundle, {}, expect.anything(), 'humanity-context.v7')
+    expect(buildCriticInput).toHaveBeenLastCalledWith(mocks.bundle, {}, expect.anything(), 'humanity-context.v8')
     await f.finish(undefined, undefined, plan)
-    expect(f.reports[0].deterministicMetrics).toMatchObject({ criticPromptProtocol: 'humanity-context.v7' })
+    expect(f.reports[0].deterministicMetrics).toMatchObject({ criticPromptProtocol: 'humanity-context.v8' })
     expect(await f.read()).toHaveLength(1)
     expect(mocks.bundle.priorQualityJudgment).toEqual(history)
     expect(JSON.stringify(event)).toBe(authorization)
@@ -346,7 +346,7 @@ describe('one independent author quality dependency', () => {
     const f = fixture()
     ;(mocks.bundle.chapter as Row).revision = 5
     f.input.expected.currentRevision = 5
-    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v7' }))
+    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v8' }))
     f.input.expected.promptHash = sha(JSON.stringify({ system: 'system', content: JSON.stringify(mocks.bundle) }))
     await f.finish()
     expect(f.reports[0].chapterRevision).toBe(5)
@@ -361,7 +361,7 @@ describe('one independent author quality dependency', () => {
         f.usage[1].usageSource = 'unknown'
         ;(mocks.bundle.chapter as Row).revision = 5
         f.input.expected.currentRevision = 5
-        f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v7' }))
+        f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v8' }))
         f.input.expected.promptHash = sha(JSON.stringify({ system: 'system', content: JSON.stringify(mocks.bundle) }))
       }
       f.input.authority.quoteNonce = '123e4567-e89b-42d3-a456-426614174001'
@@ -428,7 +428,7 @@ describe('one independent author quality dependency', () => {
     await f.finish('{"findings":[null]}')
     ;(mocks.bundle.chapter as Row).revision = 5
     f.input.expected.currentRevision = 5
-    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v7' }))
+    f.input.expected.qualityContextHash = sha(JSON.stringify({ bundle: mocks.bundle, protocol: 'humanity-context.v8' }))
     f.input.expected.promptHash = sha(JSON.stringify({ system: 'system', content: JSON.stringify(mocks.bundle) }))
     f.input.authority.quoteNonce = '123e4567-e89b-42d3-a456-426614174001'
     f.input.authorizationId = f.input.humanAuthorizationRef = `author-review-replacement:owner:${f.input.authority.quoteNonce}`

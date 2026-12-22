@@ -138,7 +138,9 @@ describe('模型身份、排序与聊天区尺寸契约', () => {
     ['lite', '轻量模型'], ['speed', '极速模型'], ['standard', '标准模型'], ['performance', '性能模型'], ['ultimate', '极致模型'],
   ] as const)('%s 服务档位 %s 不冒充底层模型ID', (tier, label) => {
     const prompt = buildAgentIdentityPrompt(tier)
-    expect(prompt).toContain('我是小墨')
+    expect(prompt).toContain('你的名字是小墨')
+    expect(prompt).toContain('只在作者问你是谁时介绍自己')
+    expect(prompt).not.toContain('我是小墨')
     expect(prompt).toContain('你是 Chevoink Agent')
     expect(prompt).toContain(`服务档位为「${label}」`)
     expect(prompt).toContain('产品档位不是真实模型 ID')

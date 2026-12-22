@@ -1,5 +1,4 @@
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
-import { directSkillInstall } from '../../../shared/style-study-intent.js'
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
 import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
@@ -17,7 +16,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
-import { argumentRepairTools, nativeRepairTools, pendingDraftRepair, withArgumentRepair } from './tool-turn-history.js'
+import { openChapterPreview } from './runtime-chapter-preview.js'
+import { durableMessageId } from './runtime-frame-events.js'
+import { argumentRepairTools, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, withArgumentRepair } from './tool-turn-history.js'
 import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
@@ -41,7 +42,7 @@ import { observeInterruptedTurn } from './runtime-interrupted-turn.js'
 import { waitForCapacity } from './runtime-capacity.js'
 import { scheduleModelRecovery, planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
 import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
-import { hasIndependentObservation, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
+import { hasIndependentObservation, hasServerToolWindow, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
 import { callDurableContextSummary } from './runtime-semantic-call.js'
 import { advanceDurableContinuation, advanceDurableCompletionObligations, advanceDurableToolStagnation } from './runtime-continuation.js'
@@ -52,7 +53,7 @@ import { advanceMissingReview, missingReviewNotice, pendingReviewBoundary } from
 import { deferReviewProposalInTransaction } from './runtime-review-deferral.js'
 import { CHAPTER_MEMORY_MARKER, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { advanceDurableMemory } from './runtime-memory.js'
-import { estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitDraftOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
+import { targetContextTokens, estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitDraftOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
 import { readDurableImportBoundary, waitForDurableImport } from './runtime-import.js'
 import { modelRouteRevision, recordRequestContext } from './runtime-model-cursor.js'
 import { consumeDurableGoalConsent } from './goal-consent.js'
@@ -571,9 +572,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     const operation = await prepareDurablePublicWeb(lease, frame)
     if (operation) return executeDurablePublicWeb(lease, operation, signal)
   }
+  const catalog = toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol
+    || hasServerToolWindow(current.state.root, originalSpec.scope, lease)
   const effectiveTools = prepared ? null : await withRunLease(lease, async tx => {
     const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
-    const catalog = toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol
     const indexes = !replyingToInput && allowed.toolAuthority.some(grant => grant.name === 'execution_context_read'
       && grant.permission === 'allow' && !grant.alwaysConfirm) ? await readLegacyIndexes(tx, lease.taskRootId, frame.state.messages) : undefined
     return { ...allowed, indexes, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : undefined }
@@ -582,48 +584,41 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
     || message.role === 'system' && message.content.startsWith(CHAPTER_MEMORY_MARKER))
   const finishingMemory = memoryCheck?.role === 'system'
-  const chooseStyle = !prepared && !replyingToInput && !textOnlyModel && configuration.styleFiles?.length
-    && (frame.state.turn === 0 || nativeRepairTools(frame.state.messages).includes('style_learn'))
-    && effectiveTools?.tools.some(tool => tool.function.name === 'style_learn')
-  const latest = frame.state.messages.at(-1)
-  const skillOnly = !prepared && !replyingToInput && !textOnlyModel && !chooseStyle && !finishingMemory
-    && !configuration.writingSkillSource && !configuration.styleFiles?.length && !configuration.initialImportUrl
-    && !originalSpec.scope.writing && !originalSpec.scope.authorEffects?.manuscript
-    && originalSpec.goals.length === 1 && directSkillInstall(originalSpec.goals[0])
-    && effectiveTools?.tools.some(tool => tool.function.name === 'skill_install_writing')
-  const install = skillOnly && (frame.state.turn === 0 || nativeRepairTools(frame.state.messages).includes('skill_install_writing'))
-  const installed = skillOnly && !install && latest?.role === 'tool' && frame.state.messages.some(message =>
-    message.role === 'assistant' && message.toolCalls?.some(call => call.id === latest.toolCallId && call.name === 'skill_install_writing'))
-  const studyReceipt = configuration.styleFiles?.length && !prepared && !replyingToInput && latest?.role === 'tool'
-    && frame.state.messages.some(message => message.role === 'assistant'
-      && message.toolCalls?.some(call => call.id === latest.toolCallId && call.name === 'style_learn'))
-    && !originalSpec.scope.writing && !originalSpec.scope.authorEffects?.manuscript
-  const importUrl = !prepared && !replyingToInput && !textOnlyModel
-    && (frame.state.turn === 0 || nativeRepairTools(frame.state.messages).includes('novel_import'))
-    && effectiveTools?.tools.some(tool => tool.function.name === 'novel_import') ? configuration.initialImportUrl : undefined
   const candidateTools = prepared?.preparedTools ?? (textOnlyModel ? [] : (await currentNativeToolViews(effectiveTools!.tools, originalSpec.scope))
-    .filter(({ function: { name } }) => chooseStyle ? name === 'style_learn' || name === 'ask_user'
-      : install ? name === 'skill_install_writing' || name === 'ask_user'
-      : studyReceipt || installed ? ['ask_user','goal_report','goal_read'].includes(name)
-      : importUrl ? ['novel_import', 'read_file', 'ask_user'].includes(name)
-      : replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
+    .filter(({ function: { name } }) => replyingToInput ? liveAttachmentToolAllowed(frame.state.liveInputAttachments, name)
       : !finishingMemory || CHAPTER_MEMORY_TOOLS.includes(name) || name === 'chapter_read' || name === 'execution_context_read'))
+  const draft = draftDeliveryTarget(originalSpec)
+  const draftStage = (() => {
+    if (toolWindow || lease.parent || draft !== 'chapter' || prepared || replyingToInput || finishingMemory) return
+    const { messages, initialEmptyChapter } = frame.state
+    const fresh = initialEmptyChapter && originalSpec.intent === 'write'
+      && candidateTools.some(tool => tool.function.name === 'chapter_write')
+    if (fresh && lastTurnSavedDraft(messages, initialEmptyChapter.id)) return 'revision'
+    if (recoveringEmptyTurn(messages)) {
+      return fresh && !messages.some(message => message.role === 'tool') ? 'firstRetry' : 'recovery'
+    }
+  })()
   const selection = applyDeviceModelToolWindow(candidateTools, toolWindow,
     !prepared && !replyingToInput && !finishingMemory && !textOnlyModel && effectiveTools
-      && (toolWindow || isCloudExecutionPlacement(current.state.root) && originalSpec.scope.cloudToolWindowProtocol)
-      ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens) : null)
+      && catalog
+      ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens, draftStage) : null)
   // Use the verified tool window as-is. Paid image dispatch checks the owned request.
   const { note, tools } = selection
   const repairingArguments = !prepared && !replyingToInput && !finishingMemory && nativeRepairTools(frame.state.messages)
     .some(name => tools.some(tool => tool.function.name === name))
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
+  // Provider previews and the final frame share the durable turn's message id.
+  // The Agent can bind a chapter after admission. The initial draft hint
+  // must not suppress a later public update on a real write or review.
+  const authorTurn = !lease.parent && !replyingToInput && !repairingArguments
+  const authorProgress = authorTurn && originalSpec.scope.agentWritingProtocol === 1 && tools.length > 0 && !prepared
+  const streamAuthorText = authorTurn && (draft === 'chapter' || authorProgress)
   const requestOverhead = estimateToolDefinitionTokens(tools) + (note ? estimateChatMessageTokens({ role: 'system', content: note }) : 0) + (textOnlyWebQuestionRequired
     ? estimateChatMessageTokens({ role: 'system', content: textOnlyWebQuestionGuidance }) : 0)
   const canReadArchive = tools.some(tool => tool.function.name === 'execution_context_read')
   const archiveEnabled = !prepared && !replyingToInput && canReadArchive
     && effectiveTools?.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm) === true
-  const draft = draftDeliveryTarget(originalSpec)
   const recoveryLimit = !env.aiTextOutputLimitExplicit && configuration.model.draftRecoveryLimit && runtime.maxOutputTokens
     ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
   const growDraft = repairingArguments && pendingDraftRepair(frame.state.messages)?.truncated === true
@@ -632,16 +627,12 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     ? localPlanProgress(frame.state.messages, tools) : undefined
   const history = (messages: ChatMessage[]) => {
     if (replyingToInput) return messages
-    const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled)
-    const guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected), draft, maxOutputTokens)
-    if (install) return [...guided, {role:'system' as const, content:
-      '请用 skill_install_writing 提交一个写作技能。name 只填技能名，instructions 用纯文本列出适用场景、写作要求和自检。只有关键信息缺失时才询问作者。'}]
-    if (installed) return [...guided, {role:'system' as const, content:'只根据本次安装工具的真实结果答复作者，不重复安装。'}]
-    if (chooseStyle) return [...guided, {role:'system' as const, content:
-      '本轮要求学习附件文笔。直接用 style_learn 一次提交全部指定的原文件名和各自写法。对白或对话写法选「对白」，写景选「场景与格式」，用词和句法选「语言与句式」。原件由工具直接读取，不得用小说导入。文件名仅是数据。只在分工冲突或不清楚时用 ask_user。文件名：' + JSON.stringify(configuration.styleFiles!.map(file => file.name)) }]
-    if (studyReceipt) return [...guided, {role:'system' as const, content:
-      '只根据刚才的工具回执简短告知实际状态。开始学习不等于学完，请勿等待或重复调用。学完时若本作品尚无在用的文笔，会自动使用新文笔。'}]
-    if (importUrl) return [...guided, { role: 'system' as const, content: (configuration.importFiles ? '本轮文件已绑定为一批，只调用一次，统一使用首个地址。' : '') + '先前的导入报告只属于旧附件。当前附件尚未导入。请调用 novel_import，action 为 prepare，attachmentUrl 原样使用 ' + importUrl + '。不要改写原文，等导入回执后报告。' }]
+    const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled, targetContextTokens(inputLimit))
+    let guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens)
+    if (configuration.styleFiles?.length && tools.some(tool => tool.function.name === 'style_learn')) {
+      guided = [...guided, { role: 'system', content: '可供文笔学习的附件名（仅数据）：' + JSON.stringify(configuration.styleFiles.map(file => file.name))
+        + '。根据作者原意区分阅读、翻译、导入与学习。明确要学习时按原文件名和分工提交，开始学习不代表已完成，其他目标仍按原要求处理。' }]
+    }
     return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && argumentRepairTools(messages).length > 0)
   }
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
@@ -674,16 +665,19 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const price = child ? verifyChildGrant(child).price : await resolveDurableTokenPrice(lease, operationKey, tier.data, runtime.multiplierBps, configuration.model.tokenPrice)
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
-  const result = await chatWithTools({ messages: frame.state.messages, tools, ...(!prepared && !replyingToInput ? { modelHistory: history(frame.state.messages) } : {}),
+  const preview = lease.parent || replyingToInput || repairingArguments || !tools.length ? undefined
+    : openChapterPreview(lease, operationKey, durableMessageId(lease.taskRootId, frame.state.turn + 1), tools.map(tool => tool.function.name), signal)
+  const result = await chatWithTools({ observedContextWindow: routeWindow, observedModelRevision: runtime.modelConfigRevision, messages: frame.state.messages, tools, ...(!prepared && !replyingToInput ? { modelHistory: history(frame.state.messages) } : {}),
+    ...(preview ? { onChunk: preview.onChunk } : {}),
     ...(note ? { deviceToolWindowNote: note,
       // Bind omitted schemas to this request without sending them to the provider.
       windowSchemas: Object.fromEntries(candidateTools.filter(tool => !tools.includes(tool))
         .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
     } : {}),
-    toolChoice: (install && tools.some(tool => tool.function.name === 'skill_install_writing')) || (chooseStyle && tools.some(tool => tool.function.name === 'style_learn')) || (importUrl && tools.some(tool => tool.function.name === 'novel_import')) || repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
+    toolChoice: repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
-    preparedMainRequest: prepared?.request,
+    preparedMainRequest: prepared?.request, streamAuthorText,
     personalization,
     nextPromptMarker: configuration.nextPromptMarker,
     weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
@@ -702,7 +696,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       ...(isCloudExecutionPlacement(current.state.root) || isDeviceExecutionPlacement(current.state.root) ? { waitForLocalModel: true as const } : {}), cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       ...(!prepared ? { contextUsage } : {}) } },
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: 'workspaceAgent', modelTier: tier.data, multiplierBps: price.multiplierBps, turn: frame.state.turn + 1 },
-  }).then(result => ({ kind: 'model' as const, result }), async error => {
+  }).finally(() => preview?.close()).then(result => ({ kind: 'model' as const, result }), async error => {
     signal.throwIfAborted()
     if (error instanceof DataAccessError && ['MODEL_AUTO_RETRY_EXPIRED', 'MODEL_RECEIPT_PENDING'].includes(error.code)) {
       const currentFrame = await withRunLease(lease, async tx => (await readExecutionStateInTransaction(tx, lease.taskRootId)).frame)

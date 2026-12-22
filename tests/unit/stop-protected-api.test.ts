@@ -42,7 +42,7 @@ it.each(['busy', 'stale', 'unavailable', 'contended', 'safe'])('protects the API
 
 it('passes protection after the publication argument and keeps the ordinary entry compatible', () => {
   const host = readFileSync('scripts/deploy-production.ps1', 'utf8')
-  const remote = readFileSync('deploy/deploy-production.sh', 'utf8')
+  const remote = readFileSync('deploy/deploy-production.sh', 'utf8').replace(/\r\n/g, '\n')
   expect(host).toContain("$guard = if ($ProtectActiveAgents) { 'protect-agents' }")
   expect(host).toContain("bash -s -- '$revision' '$($package.archiveSha256)' '$ExpectedCurrentRevision' '$remoteArchive' '$remoteManifest' '$publication' '$guard'")
   expect(remote).toContain('PUBLICATION="${6:-full}"')

@@ -34,7 +34,7 @@ export async function executeDurableRead(ctx: ToolContext, action: 'model_list' 
     if (result.outcome === 'failed') throw new DataAccessError(409, 'TOOL_READ_NOT_FOUND', result.output)
     ctx.signal.throwIfAborted()
     return runtimeJson({ toolResult: { ...result, summary: result.summary ?? '读取完成' } }).value
-  }).catch(async error => {
+  }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !['TOOL_READ_NOT_FOUND', 'QUALITY_REPORT_NOT_FOUND', 'RETRIEVAL_TRACE_NOT_FOUND', 'CHAPTER_NOT_FOUND',
       'RESEARCH_REPORT_CONFLICT', 'RESEARCH_REPORT_INVALID', 'RESEARCH_REPORT_OFFSET_INVALID', 'RESEARCH_SOURCE_NOT_FOUND'].includes(error.code)) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '未找到读取目标' })

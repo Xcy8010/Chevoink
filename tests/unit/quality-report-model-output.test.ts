@@ -23,6 +23,27 @@ describe('model-facing immutable quality judgments', () => {
       sourceRevision: 4, before: '', after: ' She left.', disposition: 'pending' })
     expect(source).toEqual(before)
   })
+  it('shares overlapping context once without losing evidence or the independent priority', () => {
+    const r = report()
+    const content = quote + '门口的风很凉。'.repeat(30) + '两百整。'
+    const end = content.length, start = end - 4
+    r.chapter.content = content
+    r.deterministicMetrics = { independentCheck: 'complete', contentHash: sha(content), reviewPriority: { signal: 'causal_gap', start, end } }
+    r.findings.push({ ...r.findings[0], id: 'second', signal: 'causal_gap', startOffset: start, endOffset: end,
+      evidenceExcerpt: '两百整。', evidenceHash: sha('两百整。') })
+    const out = payload(renderQualityReportFindings(r))
+    expect(out.原文对照).toEqual([{ start: 0, end, text: content }])
+    expect(out.首要复核).toBe('second')
+    expect(out.findings[0]).toMatchObject({ findingId: 'second', start, end, currentEvidence: true, evidence: '两百整。' })
+    expect(out.findings[1].findingId).toBe('finding')
+    expect(r.findings[0].id).toBe('finding')
+    expect(out.findings[0]).not.toHaveProperty('after')
+    r.chapter.revision++
+    const stale = payload(renderQualityReportFindings(r))
+    expect(stale.原文对照).toBeUndefined()
+    expect(stale.首要复核).toBeUndefined()
+    expect(stale.findings[0].findingId).toBe('finding')
+  })
   it('labels repaired source offsets honestly and does not borrow current surroundings for old evidence', () => {
     const source = report()
     source.chapterRevision = 5; source.chapter.revision = 5; source.status = 'repaired'

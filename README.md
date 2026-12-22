@@ -59,21 +59,27 @@
   </tr>
 </table>
 
-## Chevoink Agent 4.0
+## 使用 Chevoink Agent 创作
 
-在创作区打开作品，告诉 Agent 要参考哪些材料、改到哪里。比如，想先整理下一章的思路，可以这样写。
+在创作区打开作品，告诉 Agent 要参考什么、可以改到哪里。同一场争执，可以这样提出三种不同的要求。
 
-> 读一下全书大纲和上一章结尾，把下一章的细纲保存到原大纲下。写清楚主角这次要做的选择，再留一条悬念。先别改正文。
+| 想做什么 | 可以这样说 |
+| --- | --- |
+| 在聊天里讨论 | 想两个能让掌柜撤回索赔的理由，比较哪一个更可信。先别动正文。 |
+| 写入章节 | 读第二章结尾，把这场争执写进第三章，约 900 字。让学徒凭读者见过的手艺扳回一局。 |
+| 局部改稿 | 只改选中的这段对白。保留事实和结局，让两个人各有不愿正面回答的理由。 |
 
-- **构思**　让 Agent 对照人物记忆、关系网和已有章节梳理线索。需要查证时，可以要求它联网查找资料并给出来源。
-- **改稿**　指定一个章节或片段，检查它与前文的衔接、人物行为和语言表达，再决定哪些地方需要重写。
-- **核对结果**　展开任务进度查看工具返回的内容，按最终答复中的保存位置核对细纲或正文。
+### 怎么核对结果
+
+- **技能与文笔**　在作品里选择适合对白或衔接等任务的技能。用自己的样章学习文笔时，先确认接收原文的模型，学完后检查作品当前使用的文笔。
+- **正文保存**　展开写入记录，再打开对应章节核对内容。流式预览里可能还有未保存的文字。
+- **审稿**　可以请 Agent 对保存稿做人类感检查，引用原句、先不改稿。核对报告对应的版本。要查前后衔接，可以指定前几章，追查人物何时得知秘密。
 
 ### 连续创作与模型选择
 
 在「模型分工」里为不同工作选择模型和推理强度，设置可以应用到当前作品或所有作品。支持内置模型、自定义 OpenAI 兼容服务，以及通过[本地连接器](./docs/LOCAL-MODELS.md)使用 LM Studio 或 Ollama。使用本地模型时，请保持运行模型的电脑在线。
 
-手机和电脑打开同一对话即可查看进度。暂停后，在原任务中点击「继续」，接着处理已有材料。
+断线后先回到原对话查看状态，避免重复提交。任务显示暂停时，再点击「继续」。[Agent 5.0 候选版工程说明](./docs/ENGINEERING.md)列出了已验证的行为和仍待解决的问题。
 
 <details>
 <summary>查看 Agent 运行流程与系统架构</summary>
@@ -85,7 +91,7 @@ Agent 围绕当前作品推进任务，按需要选择工具，并根据实际�
 ```mermaid
 flowchart TD
   A[作者提出需求或提供素材] --> B[读取相关作品上下文]
-  B --> C[选择创作技能并规划步骤]
+  B --> C[按需选择创作技能]
   C --> D[模型推进当前步骤]
   D --> E{是否需要工具}
   E -->|需要| F[调用所需工具<br/>研究 / 读写 / 按需审校]
@@ -114,8 +120,8 @@ flowchart LR
   end
   subgraph Service[Chevoink 服务]
     API[Express API<br/>认证·作品·社区·用量]
-    LOOP[Agent 4.0 Runtime<br/>研究·规划·写作·修订]
-    SKILL[Skill OS 4.0<br/>创作技能·按需加载]
+    LOOP[Agent Runtime<br/>研究·规划·写作·修订]
+    SKILL[Skill OS<br/>创作技能·按需加载]
     STORY[Story Compiler<br/>Memory·Quality Gate·Craft Retrieval]
     SSE[SSE Event Stream<br/>持久化·续传·回放]
   end
@@ -196,7 +202,7 @@ flowchart LR
 | 前端 | React 18 · Vite 6 · TypeScript · TailwindCSS · React Query 5 · Zustand 5 · React Router 7 |
 | 后端 | Express 4 · Prisma 6 · PostgreSQL · Zod |
 | AI | 内置及自定义文本模型 · 可配置的视觉模型 · OpenAI 兼容图像生成 · Edge TTS 语音合成 · 平台联网搜索与网页读取（支持配置搜索服务和备用引擎） |
-| Agent | Agent 4.0 Runtime（`api/lib/agent`）：创作技能、作品记忆、章节编排、研究与审校、实时事件流 |
+| Agent | Agent Runtime（`api/lib/agent`）：创作技能、作品记忆、章节编排、研究与审校、实时事件流 |
 | 测试 | Vitest + Supertest + Testing Library（单元、PostgreSQL 集成与界面交互） |
 | 部署 | PM2 + nginx · GitHub Actions（类型检查、Lint、隔离 PostgreSQL 全量覆盖率测试、构建、Agent 评测、生产和全依赖审计） |
 
@@ -241,7 +247,7 @@ npm run dev
 | `npm run check` | TypeScript 类型检查 |
 | `npm test` | 运行 Vitest。完整数据库验证需要另行配置隔离测试库。 |
 | `npx vitest run --coverage` | 生成覆盖率。CI 合并全部分片后执行 CI 阈值。 |
-| `npm run agent3:eval` | 生成带版本、Hash 与代码 SHA 的 Agent 4.0 确定性评测快照 |
+| `npm run agent3:eval` | 生成带版本、Hash 与代码 SHA 的 技能路由确定性评测快照 |
 | `npm run lint` | ESLint 检查 |
 | `npm run build` | 生产构建 |
 | `pwsh -NoProfile -File scripts/deploy-production.ps1 -ExpectedCurrentRevision <线上完整SHA> -CiRunId <CI编号>` | 已授权的同 SHA CI 维护部署（PowerShell 7） |

@@ -436,6 +436,11 @@ const strictRevisionGuidance = '在本任务可写的章节内，遇到有明确
 
 function novelDirectionGuidance(spec: TaskSpec) {
   if (!spec.scope.novelInitializationProtocol || !isNovelDirectionSetup(spec.goals.join('\n'))) return ''
+  if (spec.scope.agentWritingProtocol === 1) {
+    return spec.scope.novelInitializationTarget === 'existing'
+      ? '\n方向讨论可以直接给建议，保留现有作品和正文。'
+      : '\n还在构思时直接聊可选方向，不擅自建书。确需作者选择后初始化时，用提问工具（purpose=novel_direction）说明将保存什么，收到真实回答再保存书名、简介和标签。保存后可问「要不要开始写大纲？」。其他明确目标继续完成。'
+  }
   if (spec.scope.novelInitializationTarget === 'existing') {
     return '\n创作阶段：当前作品已有元信息或正文。先询问作者想要的方向，保留已有设置和正文，简述方向后结束本轮，不以缺少保存记录反复尝试。'
   }
@@ -443,10 +448,10 @@ function novelDirectionGuidance(spec: TaskSpec) {
   return `\n创作阶段：先通过向作者提问工具${purpose}给出2–4个故事方向，收到真实回答后一次保存书名、简介和标签。保存后简述结果，按当前缺项和已有对话决定是否顺带问一句。作品信息已齐时可问「要不要开始写大纲？」。不用提问工具等待下一步，继续完成作者已要求的封面制作与应用，不自行新增任务。`
 }
 
-export function renderTaskSpec(spec: TaskSpec): string {
+export function renderTaskSpec(spec: TaskSpec, includedRequest?: string): string {
   if (spec.scope.agentWritingProtocol === 1 && !spec.scope.agentWritingBinding) {
     const direction = novelDirectionGuidance(spec)
-    return `[系统] 本任务由主Agent理解完整作者需求，词表推测不决定正文权限。\n创作模式：${CREATIVE_FREEDOM_LABELS[spec.creativeFreedom]}（${spec.creativeFreedom === 'balanced' ? strictRevisionGuidance : spec.creativeFreedom === 'stable' ? stableWritingGuidance : boldWritingGuidance}）\n${creativeFreedomScope}\n原始请求：${spec.goals.join('\n')}\n当前章节上下文：${JSON.stringify(spec.scope.chapterIds ?? [])}。需要作用于正文时，先按需读取目录、正文及同聊天已有真实作者要求，自主确定写作/修改/检查和目标，可直接用真实章节ID或全书序号调用对应普通工具；task_scope_bind仅用于可选计划记录，不是前置权限。在聊天交付正文或答复时直接输出，无需正文目标或绑定。不要因自然用语没有命中固定关键词要求作者重说；只有阅读后仍有影响操作的具体冲突才询问。真实选区、保护章、只读模式、权限、取消、版本和费用规则继续由系统校验；任务分类、计划步骤及检查报告状态不用于封锁普通工具。${direction}`
+    return `[系统] 本任务由主Agent理解完整作者需求，词表推测不决定正文权限。\n创作模式：${CREATIVE_FREEDOM_LABELS[spec.creativeFreedom]}（${spec.creativeFreedom === 'balanced' ? strictRevisionGuidance : spec.creativeFreedom === 'stable' ? stableWritingGuidance : boldWritingGuidance}）\n${creativeFreedomScope}\n原始请求：${includedRequest && includedRequest === spec.goals.join('\n') ? '见本轮作者原文。' : spec.goals.join('\n')}\n当前章节上下文：${JSON.stringify(spec.scope.chapterIds ?? [])}。需要作用于正文时，先按需读取目录、正文及同聊天已有真实作者要求，自主确定写作/修改/检查和目标，可直接用真实章节ID或全书序号调用对应普通工具；task_scope_bind仅用于可选计划记录，不是前置权限。在聊天交付正文或答复时直接输出，无需正文目标或绑定。不要因自然用语没有命中固定关键词要求作者重说；只有阅读后仍有影响操作的具体冲突才询问。真实选区、保护章、只读模式、权限、取消、版本和费用规则继续由系统校验；任务分类、计划步骤及检查报告状态不用于封锁普通工具。${direction}`
   }
   const networkRule = spec.networkAccess === 'denied'
     ? '[系统] 原始请求明确禁止联网：本任务不提供或执行搜索、网页获取，不预约、不请求供应商、不收工具费。只使用已有获准材料并说明证据限制。\n' : ''

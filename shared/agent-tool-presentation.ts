@@ -39,7 +39,7 @@ const groups: Array<[AgentAuthorPhase, string, readonly string[]]> = [
   ['revise', '应用作品修改', ['changeset_apply']],
   ['revise', '恢复作品修改', ['changeset_rollback']],
   ['review', '章节衔接复查', ['continuity_validate']],
-  ['review', '行文自然度复查', ['quality_analyze']],
+  ['review', '人类感质量检查', ['quality_analyze']],
   ['review', '批量复查章节', ['chapter_review_batch']],
   ['review', '查看复查报告', ['quality_report_get']],
   ['review', '检查作品结构', ['structure_validate']],

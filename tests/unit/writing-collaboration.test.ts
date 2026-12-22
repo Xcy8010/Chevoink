@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { DataAccessError } from '../../api/lib/prisma.js'
+import { analyzeDeterministicQuality, repeatedNarrativeEnding } from '../../api/lib/agent/quality-signals.js'
 const original = vi.hoisted(() => ({ prompt: '完成指定的两章并复查', taskId: 'task', spec: { intent: 'write' } }))
 const native = vi.hoisted(() => ({ state: vi.fn(), evidence: vi.fn(), snapshot: vi.fn() }))
 vi.mock('../../api/lib/agent/original-request.js', () => ({ originalTaskRunIds: vi.fn(async () => ['original', 'continue']) }))
@@ -9,7 +10,7 @@ vi.mock('../../api/lib/agent/writing-scope.js', () => ({ readEffectiveWritingReq
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({ readExecutionStateInTransaction: native.state }))
 vi.mock('../../api/lib/agent/runtime-evidence.js', () => ({ collectDurableToolEvidence: native.evidence }))
 vi.mock('../../api/lib/agent/continuity-review.js', () => ({ buildContinuitySnapshot: native.snapshot }))
-import { readWritingCollaborationDigest, WRITING_COLLABORATION_GUIDANCE } from '../../api/lib/agent/writing-collaboration.js'
+import { manuscriptLength, readWritingCollaborationDigest, WRITING_COLLABORATION_GUIDANCE } from '../../api/lib/agent/writing-collaboration.js'
 const subject = { userId: 'author', novelId: 'novel', runId: 'continue' }
 const content = '原稿保留。'
 const contentHash = createHash('sha256').update(content).digest('hex')
@@ -25,7 +26,7 @@ function database() {
   }
 }
 const read = (db: ReturnType<typeof database>) => readWritingCollaborationDigest(db as unknown as Prisma.TransactionClient, subject)
-beforeEach(() => { vi.clearAllMocks(); native.state.mockResolvedValue({ frame: { revision: 5 } }); native.evidence.mockResolvedValue({ effects: [] }); native.snapshot.mockResolvedValue({ contextHash: 'current-dependencies' }) })
+beforeEach(() => { vi.clearAllMocks(); native.state.mockResolvedValue({ configuration: { qualityMode: 'balanced' }, frame: { revision: 5, state: { messages: [] } } }); native.evidence.mockResolvedValue({ effects: [] }); native.snapshot.mockResolvedValue({ contextHash: 'current-dependencies' }) })
 
 it('retains original multi-chapter goal and distinguishes saved text from both missing checks', async () => {
   const db = database(), digest = await read(db)
@@ -165,7 +166,7 @@ it('states collaboration responsibilities without creating a save or review perm
 it('distinguishes a previous skill review range from the current batch without inferring quality or continuity', async () => {
   const db = database()
   db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
-  native.state.mockResolvedValue({ frame: { revision: 5 }, configuration: { pinnedSkillVersions: [{ id: 'voice', version: '2.0.0' }] } })
+  native.state.mockResolvedValue({ frame: { revision: 5, state: { messages: [] } }, configuration: { pinnedSkillVersions: [{ id: 'voice', version: '2.0.0' }] } })
   native.evidence.mockResolvedValue({ effects: ['creative_critique', 'chapter_review_batch'].map(action => ({
     operationId: action, action, resultHash: 'result', outcome: 'succeeded',
   })) })
@@ -182,4 +183,106 @@ it('distinguishes a previous skill review range from the current batch without i
   expect(digest).toContain('"revision":3,"status":"complete","skillIds":["voice"],"skillVersions":["2.0.0"]')
   expect(digest).toContain('"continuity":"未调用"')
   expect(digest).toContain('"humanity":"未调用"')
+})
+
+it('ignores direct speech and keeps exact UTF-16 offsets for a possible repeated action', () => {
+  expect(repeatedNarrativeEnding('“他把门从里面锁上了。”\n「他把门从里面锁上了。」')).toBeUndefined()
+  const prose = '🌙她随手把门从里面锁上了。\n一阵风吹过。\n他也把门从里面锁上了。'
+  const cue = repeatedNarrativeEnding(prose)!
+  expect(prose.slice(cue.start, cue.end)).toBe('从里面锁上了')
+  expect(cue.start).toBe(prose.lastIndexOf('从里面锁上了'))
+})
+
+it.each(['allow', 'deny'])('offers an optional review only for the newly saved full chapter when quality is %s', async permission => {
+  const db = database()
+  db.agentRun.findFirst.mockResolvedValue({ taskRootId: 'root' })
+  const messages = [{ role: 'tool', historyReceipt: { operationId: 'effect', target: { kind: 'chapter', id: 'chapter', revision: 3 } } }]
+  native.state.mockResolvedValue({ frame: { revision: 5, state: { messages } },
+    configuration: { qualityMode: 'premium', toolAuthority: [{ name: 'quality_analyze', permission }] } })
+  native.evidence.mockResolvedValue({ effects: [{ operationId: 'effect', resultHash: 'result', action: 'chapter_write', outcome: 'succeeded' }] })
+  db.agentOperation.findMany.mockResolvedValue([{ id: 'effect', inputSnapshot: { input: { args: {} } },
+    effectReceipt: { resultHash: 'result', result: { toolResult: {
+      display: { kind: 'chapterDiff', chapterId: 'chapter', appliedDirectly: true, revision: 3, before: '', after: content } as never,
+    } } } }])
+  const compact = () => readWritingCollaborationDigest(db as unknown as Prisma.TransactionClient, subject, true)
+  db.chapter.findMany.mockResolvedValue([{ id: 'chapter', title: '目标章', orderIndex: 2, revision: 3, content: '掌柜把银票重新数了一遍，又点了一遍。'.repeat(3) }])
+  const digest = await compact()
+  expect(digest).toContain('编辑器字数')
+  expect(digest).not.toContain('汉字数')
+  expect(digest).toContain('本组已返回：chapter_write')
+  expect(digest.includes('quality_analyze')).toBe(permission === 'allow')
+  expect(digest.includes('非独立审查')).toBe(permission === 'allow')
+  expect(digest.includes('检查当前保存版，再补记')).toBe(permission === 'allow')
+  expect(digest).toContain('"humanity":"未调用"')
+  const append = { operationId: 'effect', resultHash: 'result', action: 'chapter_append', outcome: 'succeeded' }
+  native.evidence.mockResolvedValueOnce({ effects: [append] })
+  expect((await compact()).includes('quality_analyze')).toBe(permission === 'allow')
+  native.evidence.mockResolvedValueOnce({ effects: [append] })
+  db.agentOperation.findMany.mockResolvedValueOnce([{ id: 'effect', inputSnapshot: { input: { args: {} } },
+    effectReceipt: { resultHash: 'result', result: { toolResult: {
+      display: { kind: 'chapterDiff', chapterId: 'chapter', appliedDirectly: true, revision: 3, before: '已有正文', after: content } as never,
+    } } } }])
+  expect(await compact()).not.toContain('quality_analyze')
+  const resumed = [...messages, { role: 'system', content: '继续原任务，保留已有回执。' }]
+  const configuration = { qualityMode: 'premium', toolAuthority: [{ name: 'quality_analyze', permission }] }
+  native.state.mockResolvedValue({ frame: { revision: 6, state: { messages: resumed } }, configuration })
+  db.chapter.findMany.mockResolvedValue([{ id: 'chapter', title: '目标章', orderIndex: 2, revision: 3,
+    content: '她把信封塞进抽屉里，关上了门。\n半个钟头过去了。\n她又把那只信封塞进抽屉里。' }])
+  const afterResume = await compact()
+  expect(afterResume.includes('quality_analyze')).toBe(permission === 'allow')
+  expect(afterResume.includes('核对动作是否重复发生')).toBe(permission === 'allow')
+  native.state.mockResolvedValue({ frame: { revision: 7, state: { messages: [...messages,
+    { role: 'assistant', content: '', reasoning: 'x'.repeat(8192) },
+    { role: 'system', content: '[执行器恢复提示 digest] 原模型输出被截断。' }] } }, configuration })
+  expect((await compact()).includes('quality_analyze')).toBe(permission === 'allow')
+  native.state.mockResolvedValue({ frame: { revision: 7, state: { messages: [...resumed, { role: 'user', content: '先停下' }] } }, configuration })
+  expect(await compact()).not.toContain('quality_analyze')
+  expect(await compact()).not.toContain('本组已返回')
+  native.state.mockResolvedValue({ frame: { revision: 8, state: { messages: [...messages,
+    { role: 'assistant', toolCalls: [{ name: 'memory_search', id: 'one' }, { name: 'memory_search', id: 'two' }, { name: 'memory_save', id: 'pending' }] },
+    { role: 'tool', toolCallId: 'one' }, { role: 'tool', toolCallId: 'two' }] } }, configuration })
+  expect((await compact()).split('本组已返回：')[1]).toBe('memory_search')
+  native.state.mockResolvedValue({ frame: { revision: 8, state: { messages } }, configuration })
+  messages[0].historyReceipt.target.revision = 2
+  expect(await compact()).not.toContain('quality_analyze')
+  messages[0].historyReceipt.target.revision = 3
+  messages[0].historyReceipt.operationId = 'later'
+  expect(await compact()).not.toContain('quality_analyze')
+  const saved = (await db.agentOperation.findMany())[0]
+  const write = { operationId: 'effect', resultHash: 'result', action: 'chapter_write', outcome: 'succeeded' }
+  const edit = { ...write, operationId: 'later', action: 'chapter_edit_range' }
+  native.evidence.mockResolvedValue({ effects: [write, edit] })
+  for (const revision of [4, 5]) {
+    messages[0].historyReceipt.target.revision = revision
+    db.chapter.findMany.mockResolvedValue([{ id: 'chapter', title: '目标章', orderIndex: 2, revision, content }])
+    db.agentOperation.findMany.mockResolvedValue([saved, { ...saved, id: 'later',
+      effectReceipt: { resultHash: 'result', result: { toolResult: { display: { kind: 'chapterDiff',
+        chapterId: 'chapter', appliedDirectly: true, revision, before: '初稿', after: content } as never } } } }])
+    const changed = await compact()
+    expect(changed).toContain('本组已返回：chapter_edit_range')
+    expect(changed.includes('quality_analyze')).toBe(permission === 'allow' && revision === 4)
+    native.evidence.mockResolvedValueOnce({ effects: [edit] })
+    expect(await compact()).not.toContain('quality_analyze')
+  }
+})
+
+it('compares saved revisions using only the requested counting convention', () => {
+  const text = '米'.repeat(894) + '。'.repeat(253)
+  expect(manuscriptLength('写第一章，900字左右。', text, '米'.repeat(906))).toEqual({
+    编辑器字数: 1147, 本次净增: 241, 篇幅参考: 900, 距参考字数: -247,
+  })
+  expect(manuscriptLength('900个汉字左右', text)).toEqual({ 汉字数: 894, 篇幅参考: 900, 距参考字数: 6 })
+  for (const goal of ['至少900字', '800到900字左右', '先写900字左右，再加100字']) {
+    expect(manuscriptLength(goal, text)).toEqual({ 编辑器字数: 1147 })
+  }
+})
+
+it('flags an explicit quote length mismatch without changing ambiguous dialogue', () => {
+  const text = '他说了三个字：“没短。”'
+  const result = analyzeDeterministicQuality(text)
+  expect(result.metrics.quoteLengthChecks).toEqual([expect.stringContaining('标明3个字，紧接的引文有2个汉字')])
+  expect(result.findings).toEqual([])
+  for (const line of ['两个字：「没短。」', '十三个字：“没短。”', '三个字：“没……”', '几个字：“没短。”']) {
+    expect(analyzeDeterministicQuality(line).metrics.quoteLengthChecks).toBeUndefined()
+  }
 })

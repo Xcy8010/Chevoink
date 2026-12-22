@@ -1,7 +1,8 @@
 import { z } from 'zod'
+import { withoutEmptyContinuations } from './tool-turn-history.js'
 import type { ChatMessage } from '../ai-service.js'
 import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
-import { completedToolRounds } from './context-budget.js'
+import { completedToolRounds, estimateChatMessageTokens } from './context-budget.js'
 import { formatDurableToolObservation } from './runtime-common.js'
 
 export const toolHistoryReceiptSchema = z.object({
@@ -63,7 +64,8 @@ function projectRepeatedCards(rounds: ReturnType<typeof completedToolRounds>, co
 
 /** Reduce only the outbound view. Retain recent exact pairs and the newest
  * distinct observations in each manuscript revision or retrieval scope. */
-export function projectDurableModelHistory(messages: ChatMessage[], canReadArchive: boolean): ChatMessage[] {
+export function projectDurableModelHistory(messages: ChatMessage[], canReadArchive: boolean, readBudget = Infinity): ChatMessage[] {
+  messages = withoutEmptyContinuations(messages)
   let cleaned: ChatMessage[] | undefined
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'assistant' || !message.content) continue
@@ -78,6 +80,9 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
   const old = new Set(completedToolRounds(messages, 4).map(round => round.index))
 
   const compacted = new Map<ChatMessage, ChatMessage[]>()
+  let remaining = readBudget
+  const budgeted = new Map<string, string>()
+  const activeChapters = new Set<string>()
   const seen = new Set<string>()
   const newerChapters = new Map<string, number>()
   const receipt = (tool: ToolMessage) => {
@@ -117,10 +122,59 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
       const superseded = target?.kind === 'chapter' && (newerChapters.get(target.id) ?? -1) > target.revision
       if (target?.kind === 'chapter') newerChapters.set(target.id, Math.max(newerChapters.get(target.id) ?? 0, target.revision))
       seen.add(signature)
+      // Revision-bound reads are deduplicated forward below. Archiving the
+      // first copy merely because it crossed the recent-round cutoff would
+      // move the full text on each turn and invalidate the cached prefix.
+      if (name === 'chapter_read' && target?.kind === 'chapter' && !superseded) {
+        if (!old.has(round.index)) activeChapters.add(target.id)
+        if (!Number.isFinite(remaining)) continue
+        // A later identical page will be reduced to a receipt in the forward
+        // pass. Charge the full page once; never collapse provider-bound turns.
+        if (!round.assistant.responsesContinuation && !round.assistant.reasoning) {
+          const key = JSON.stringify([target.id, target.revision, history.resultHash])
+          if (budgeted.get(key) === output.content && activeChapters.has(target.id)) continue
+          budgeted.set(key, output.content)
+        }
+        const tokens = estimateChatMessageTokens(output)
+        // Keep all pages of the currently referenced chapters intact. Retire
+        // only older editions outside the working set, with a real readback key.
+        if (!eligible || activeChapters.has(target.id) || remaining >= tokens) {
+          remaining -= tokens
+          continue
+        }
+        const archived = formatDurableToolObservation(name, JSON.stringify({ archivedToolOutput: true, ...receipt(output),
+          instruction: '旧章原文已归档。需要逐字核对时用 execution_context_read 回读这一页。' }))
+        if (archived.length < output.content.length) compacted.set(output, [{ ...output, content: archived }])
+        continue
+      }
+      if (name === 'novel_get_context' || name === 'chapter_list_summaries') continue
       if (!eligible || !substantialReads.has(name) || (!same && !superseded)) continue
       const content = formatDurableToolObservation(name, JSON.stringify({ archivedToolOutput: true, ...receipt(output),
         instruction: '历史读取结果，可用 execution_context_read 按 operationId、resultHash 回读。' }))
       if (content.length < output.content.length) compacted.set(output, [{ ...output, content }])
+    }
+  }
+  // Preserve the first visible, revision-bound read and the full call pair.
+  // Repeated reads still execute: the fetched response must match verbatim.
+  const chapterReads = new Map<string, string>()
+  for (const { assistant, outputs } of rounds) {
+    if (assistant.responsesContinuation || assistant.reasoning) continue
+    for (const output of outputs) {
+      const history = output.historyReceipt
+      const target = history?.target
+      if (!history || compacted.has(output)) continue
+      const call = assistant.toolCalls?.find(item => item.id === output.toolCallId)
+      const chapter = call?.name === 'chapter_read' && target?.kind === 'chapter'
+      if (!chapter && call?.name !== 'novel_get_context' && call?.name !== 'chapter_list_summaries') continue
+      // Different argument spellings may resolve to the identical page. The
+      // verified receipt and visible text, not the raw call syntax, decide.
+      const key = JSON.stringify([call.name, target?.id, target?.revision, history.resultHash])
+      if (chapterReads.get(key) === output.content) {
+        const content = formatDurableToolObservation(call.name, JSON.stringify({ ...receipt(output),
+          instruction: chapter ? '本次读取与上文同章同版本同范围的结果完全一致，原文仍在本轮上下文。请使用已有证据推进，缺少其他段落再调整范围。'
+            : '本次目录或摘要与上文读取结果完全一致，沿用已有内容。' }))
+        if (content.length < output.content.length) compacted.set(output, [{ ...output, content }])
+      } else chapterReads.set(key, output.content)
     }
   }
   projectRepeatedCards(rounds, compacted)

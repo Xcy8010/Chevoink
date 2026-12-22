@@ -430,7 +430,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
           : await resolveDurableChapterTarget(tx, ctx, call.name, args, { rootId: root.id, revision: frame.revision }, published.function.parameters)
       }
       if (!target) return { reject: { cursor, callId: call.id, tool } }
-      const baseline = await readObservedBaseline(tx, root.id, frame.revision, { kind: 'chapter', id: target })
+      const baseline = await readObservedBaseline(tx, root.id, frame.revision, { kind: 'chapter', id: target, writeAction: call.name })
       if (baseline?.kind !== 'chapter') return { reject: { cursor, callId: call.id, tool } }
       ctx.durableContent = { ...capability, chapterId: target, expectedRevision: baseline.revision }
     }
@@ -565,7 +565,7 @@ async function executeDurablePersonalization(ctx: ToolContext, tool: AgentTool, 
     const approved = approval?.status === 'approved' && approval.requestData.argsHash === input.normalizedArgsHash
     if (approval && !approved) return runtimeError('RUNTIME_APPROVAL_REQUIRED', '原确认未批准这项个性化变更。')
     return runtimeJson({ toolResult: await tool.execute({ ...ctx, transaction: tx, personalizationApproved: approved ? true : undefined }, args) }).value
-  }).catch(error => {
+  }, ctx.signal).catch(error => {
     if (!(error instanceof DataAccessError) || !(error.code.startsWith('PERSONALIZATION_') ||
       ['NOT_FOUND', 'RUNTIME_EFFECT_NOT_AUTHORIZED', 'RUNTIME_APPROVAL_REQUIRED'].includes(error.code))) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
@@ -593,7 +593,8 @@ async function executeDurableGoalTool(ctx: ToolContext, tool: AgentTool, args: R
     const result = await tool.execute({ ...ctx, durableRead: undefined, transaction: tx }, effective)
     ctx.signal.throwIfAborted()
     return runtimeJson({ toolResult: result }).value
-  })
+  }, ctx.signal)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
+  if (failedToolResultSchema.safeParse(receipt.result).success) return { kind: 'tool' as const, result: readFailedToolResult(receipt.result) }
   return { kind: 'tool' as const, result: z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result).toolResult as ToolResult }
 }

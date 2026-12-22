@@ -167,8 +167,7 @@ export function buildProviderCompatibilitySnapshot(input: {
       reasoning: responses
         ? input.route.reasoningParameterMode === 'omit' ? {} : { reasoning: { effort: input.route.reasoningEffort } }
         : buildProviderReasoningPayload(encoderInput),
-      toolChoice: responses ? input.route.toolChoice ? { tool_choice: input.route.toolChoice } : {}
-        : input.route.toolsPresent ? buildProviderToolChoice(encoderInput, input.route.toolChoice) : {},
+      toolChoice: input.route.toolsPresent ? buildProviderToolChoice(encoderInput, input.route.toolChoice) : {},
       outputLimit: { [route.outputTokenParameter ?? 'max_tokens']: input.route.maxOutputTokens },
       pointers: ['api/lib/ai-service.ts#chatWithToolsImpl', 'api/lib/ai-service.ts#buildProviderReasoningPayload', 'api/lib/ai-service.ts#buildProviderToolChoice'],
     },

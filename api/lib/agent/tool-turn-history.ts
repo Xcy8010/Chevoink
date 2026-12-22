@@ -1,5 +1,51 @@
 import type { ChatCompletionResult, ChatMessage, ToolCallRequest } from '../ai-service.js'
 
+// A reasoning-only exhaustion has no public answer or native call to carry
+// forward. Keep the durable receipt and the executor's continuation instruction.
+function emptyContinuation(messages: ChatMessage[], index: number) {
+  const message = messages[index], next = messages[index + 1]
+  return message?.role === 'assistant' && !message.content?.trim() && !message.toolCalls?.length
+    && !message.responsesContinuation && next?.role === 'system' && next.content.startsWith('[执行器恢复提示 ')
+}
+
+export function recoveringEmptyTurn(messages: ChatMessage[]) {
+  return emptyContinuation(messages, messages.length - 2)
+}
+
+// Only a committed write to this chapter can move the next tool window
+// to editing. Match within one turn because providers can reuse call IDs.
+export function lastTurnSavedDraft(messages: ChatMessage[], chapterId: string) {
+  const saved = new Set<string>()
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'user') break
+    if (message.role === 'assistant') {
+      const calls = message.toolCalls ?? []
+      if (calls.some(call => call.name === 'chapter_write' || call.name === 'chapter_append')) {
+        return calls.some(call => (call.name === 'chapter_write' || call.name === 'chapter_append') && saved.has(call.id))
+      }
+      // A readback, local edit or spent reasoning turn does not reopen an
+      // already saved blank chapter. Don't carry evidence across call ids.
+      if (calls.some(call => !isDraftReferenceRead(call.name) && call.name !== 'chapter_edit_range' && call.name !== 'quality_analyze')) break
+      saved.clear()
+      continue
+    }
+    if (message.role !== 'tool') continue
+    const target = message.historyReceipt?.target
+    if (target?.kind === 'chapter') {
+      if (target.id !== chapterId) break
+      saved.add(message.toolCallId)
+    }
+  }
+  return false
+}
+
+export function withoutEmptyContinuations(messages: ChatMessage[]) {
+  if (!messages.some((_, i) => emptyContinuation(messages, i))) return messages
+  return messages.filter((_, i) => !emptyContinuation(messages, i)
+    && !(emptyContinuation(messages, i - 1) && emptyContinuation(messages, i + 1)))
+}
+
 export const argumentRepairGuidance = '上一轮参数在执行前出错，尚未执行。请直接按原请求和工具定义重新生成完整参数，继续完成未交付的部分。必要时先读取缺失信息，沿用已核实的对象和版本。不要重发残缺参数、重复已经成功的步骤或让作者再说一遍。长稿按回执分段，逐段核对保存结果。确实无法保存且作者允许在对话中交付时，给出完整可用的内容并说明未保存，不能只给方向。'
 
 function isRepairReminder(message: ChatMessage | undefined) {
@@ -79,6 +125,24 @@ export function nativeRepairTools(messages: readonly ChatMessage[]) {
     return pendingDraftRepair(before)?.names ?? argumentRepairTools(before)
   }
   return argumentRepairTools(messages)
+}
+
+// A direct replacement of a rejected call belongs to the existing public
+// step. A switch to another tool, target, or an author reply is a new step.
+export function isInPlaceCorrection(messages: readonly ChatMessage[], calls?: readonly ToolCallRequest[]) {
+  if (calls?.length !== 1) return false
+  const result = messages.at(-1), source = messages.at(-2)
+  if (result?.role !== 'tool' || !result.argumentRejected || source?.role !== 'assistant' || source.toolCalls?.length !== 1) return false
+  // If the failed attempt was silent, this is the model's first report
+  // for that step. Keep it even though the tool row itself is reused.
+  if (!source.content?.trim()) return false
+  const previous = source.toolCalls[0]
+  if (previous.id !== result.toolCallId || previous.name !== calls[0].name) return false
+  if (previous.incomplete || calls[0].incomplete) return true
+  try {
+    const before = JSON.parse(previous.arguments), after = JSON.parse(calls[0].arguments)
+    return !Object.keys(before ?? {}).some(key => key.endsWith('Id') && before[key] && after?.[key] && before[key] !== after[key])
+  } catch { return true } // Malformed arguments cannot identify a conflicting target.
 }
 
 /** Only require a fresh call on the first verified rejection. A model can

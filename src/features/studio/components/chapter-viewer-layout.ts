@@ -13,5 +13,7 @@ export function useWritePosition(position: WritePosition | undefined, chapterId:
     position.current = null
     if (!node || saved.chapterId !== chapterId || node === document.activeElement) return
     node.scrollTop = saved.atBottom ? node.scrollHeight : saved.top
+    const review = node.closest('.vl-root[data-review=true]')?.querySelector<HTMLElement>('.vl-lines')
+    if (review) review.scrollTop = saved.atBottom ? review.scrollHeight : saved.top
   }, [chapterId, position, viewport])
 }

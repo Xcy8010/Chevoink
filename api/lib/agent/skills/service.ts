@@ -15,7 +15,7 @@ import type {
 } from '../../../../shared/contracts/index.js'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { customSkillToRuntime, buildCustomSkillArtifacts } from './custom.js'
-import { frozenV400BuiltinCatalog, frozenV360BuiltinCatalog, frozenV350BuiltinCatalog, historicalBuiltinCatalog, routeSkills, skillCatalog, SKILL_ROUTER_VERSION, type AgentSkill } from './index.js'
+import { frozenV411BuiltinCatalog, frozenV410BuiltinCatalog, frozenV401BuiltinCatalog, frozenV400BuiltinCatalog, frozenV360BuiltinCatalog, frozenV350BuiltinCatalog, historicalBuiltinCatalog, routeSkills, skillCatalog, SKILL_ROUTER_VERSION, type AgentSkill } from './index.js'
 import { getSkillUsage } from './receipts.js'
 
 const BUILTIN_SOURCE = 'builtin'
@@ -58,7 +58,7 @@ function contentHash(skill: AgentSkill): string {
 }
 
 const storedBuiltinVersions = [
-  ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...skillCatalog,
+  ...historicalBuiltinCatalog, ...frozenV350BuiltinCatalog, ...frozenV360BuiltinCatalog, ...frozenV400BuiltinCatalog, ...frozenV401BuiltinCatalog, ...frozenV410BuiltinCatalog, ...frozenV411BuiltinCatalog, ...skillCatalog,
 ]
 const builtinSkillIds = skillCatalog.map(skill => skill.id)
 
@@ -715,7 +715,8 @@ export async function resolveRuntimeSkillContext(userId: string, novelId: string
   const builtinCatalog = routerVersion === '3.6.0' ? frozenV350BuiltinCatalog
     : routerVersion === '3.7.0' ? frozenV360BuiltinCatalog
       : ['4.0.0', '4.1.0', '4.2.0'].includes(routerVersion) ? frozenV400BuiltinCatalog
-        : ['4.3.0', SKILL_ROUTER_VERSION].includes(routerVersion) ? skillCatalog : historicalBuiltinCatalog
+        : ['4.3.0', '4.4.0'].includes(routerVersion) ? frozenV401BuiltinCatalog
+          : routerVersion === SKILL_ROUTER_VERSION ? skillCatalog : historicalBuiltinCatalog
   const pinned = new Map([...readSelected(saved?.loaded ?? []), ...readSelected(saved?.selected ?? [])].map(item => [item.id, item.version]))
   const frozenInventory = durable?.configuration.skillInventoryVersion === 1
     ? new Map(durable.configuration.pinnedSkillVersions.map(item => [item.id, item.version])) : null

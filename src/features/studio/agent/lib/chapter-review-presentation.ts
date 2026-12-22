@@ -7,7 +7,7 @@ export function isOpenReviewFinding(finding: NonNullable<ReviewBatch['chapters']
 }
 
 export function reviewBatchHeadline(display: ReviewBatch, paused = false) {
-  const label = { continuity: '章节衔接复查', quality: '行文自然度复查', custom: '自定义复查' }[display.reviewType]
+  const label = { continuity: '章节衔接复查', quality: '人类感质量检查', custom: '自定义复查' }[display.reviewType]
   const { chapters } = display
   const orders = [...new Set(chapters.map(chapter => chapter.orderIndex))].sort((a, b) => a - b)
   const first = orders[0]

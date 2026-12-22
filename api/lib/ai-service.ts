@@ -1,3 +1,7 @@
+import { COVER_DESIGN_TIMEOUT_MS } from '../../shared/cover-prompt-timeout.js'
+import { readAgentActivityTitle } from '../../shared/agent-activity-title.js'
+import { hasAuthorUpdate, previewAuthorUpdate, takeAuthorUpdate } from './agent/author-updates.js'
+import { inputUsageProfile } from './agent/input-usage.js'
 import { sceneDraft, sceneSchema } from './agent/local-chapter-draft.js'
 import { withCoverRequest } from './governance-cover-requests.js'
 import { hasCoverScene } from '../../shared/cover-scene.js'
@@ -321,8 +325,8 @@ async function saveOutputEvidence(id: string, inputEstimate: number, output: str
 /** Accept SSE when supported and JSON from compatible non-streaming gateways.
  * Persist only counts, never manuscript text or credentials, for interruption billing. */
 async function readAuxiliaryResponse(response: Response, usageId: string, inputEstimate: number, custom: boolean, authorizationHeld = false,
-  onObservedCompletion?: TextCompletionOptions['onObservedCompletion'], routeEvidence?: Prisma.InputJsonObject, coverContentPolicy = false): Promise<JsonProviderPayload> {
-  if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return { ...await parseJsonResponse(response, env.aiTextStreamIdleMs), localOutputEstimate: undefined }
+  onObservedCompletion?: TextCompletionOptions['onObservedCompletion'], routeEvidence?: Prisma.InputJsonObject, coverContentPolicy = false, idleMs = env.aiTextStreamIdleMs): Promise<JsonProviderPayload> {
+  if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return { ...await parseJsonResponse(response, idleMs), localOutputEstimate: undefined }
   let content = '', reasoning = '', done = false, truncated = false, lastSaved = 0
   let finishReason: string | null = null
   const toolCalls: unknown[] = []
@@ -372,7 +376,7 @@ async function readAuxiliaryResponse(response: Response, usageId: string, inputE
   try {
     for (;;) {
       // 静默看门狗：网关挂死时快速释放，不占用整次调用的等待上限
-      const chunk = await readWithIdleTimeout(reader, env.aiTextStreamIdleMs, () => new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
+      const chunk = await readWithIdleTimeout(reader, idleMs, () => new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
         '模型流式响应长时间无新数据，已中止本次请求；检查未完成，已保存正文保留。'))
       if (chunk.done) break
       frames.push(decoder.decode(chunk.value, { stream: true }))
@@ -723,6 +727,14 @@ export function buildProviderReasoningPayload(input: ProviderReasoningInput): Re
   return { reasoning_effort: input.reasoningEffort }
 }
 
+export function supportsYunshuThinkingSwitch(baseUrl: string | null | undefined, model: string) {
+  if (!baseUrl || !URL.canParse(baseUrl)) return false
+  const endpoint = new URL(baseUrl)
+  return endpoint.origin === 'https://yunshu.chevolink.com'
+    && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
+    && endpoint.pathname.replace(/\/$/, '') === '/v1' && ['mimo-v2.6-flash', 'deepseek-flash'].includes(model)
+}
+
 /** Review requests keep the selected route and use only its supported controls. */
 function buildReviewReasoningPayload(input: ProviderReasoningInput & {
   reasoningEfforts?: import('../../shared/contracts/index.js').ModelReasoningEffort[]
@@ -747,9 +759,7 @@ function buildReviewReasoningPayload(input: ProviderReasoningInput & {
   // https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.47/relay/channel/openai/adaptor.go
   // https://mimo.mi.com/docs/en-US/quick-start/usage-guide/other/deep-thinking
   // https://api-docs.deepseek.com/api/create-chat-completion/
-  const yunshuSwitch = endpoint?.origin === 'https://yunshu.chevolink.com'
-    && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
-    && endpoint.pathname.replace(/\/$/, '') === '/v1' && ['mimo-v2.6-flash', 'deepseek-flash'].includes(input.model)
+  const yunshuSwitch = supportsYunshuThinkingSwitch(input.providerBaseUrl, input.model)
   if (yunshuSwitch && input.thinkingEnabled !== false) return { thinking: { type: 'disabled' } }
   // Verified endpoint/model pairs; a proxy or a matching name is not proof.
   // https://cloud.tencent.com/document/product/1823/132248
@@ -811,6 +821,10 @@ export function buildProviderToolChoice(input: ProviderReasoningInput, requested
   let hostname = ''
   try { hostname = new URL(input.providerBaseUrl ?? '').hostname.toLowerCase() } catch { /* model/provider still identify proxies */ }
   const model = input.model.trim().toLowerCase()
+  // These Claude models reject forced tool use at every effort, including
+  // through gateways mapping "required" to "any". Keep the tools available.
+  // https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use
+  if (/(?:^|[/:.])claude-(?:(?:sonnet|opus)-5[.-]5|(?:fable|mythos)-5[.-][12])(?:$|[-:@])/u.test(model)) return {}
   const deepseek = input.provider?.trim().toLowerCase() === 'deepseek'
     || /(?:^|\/)deepseek[-/]/.test(model)
     || hostname === 'deepseek.com' || hostname.endsWith('.deepseek.com')
@@ -854,7 +868,10 @@ export type ChatWithToolsParams = {
   personalization?: PersonalizationContext
   /** Server-built outbound history for a fresh durable main request. */
   modelHistory?: ChatMessage[]
+  observedContextWindow?: number
+  observedModelRevision?: number
   /** Model-only catalog for the effective native tool view. */
+  streamAuthorText?: boolean
   deviceToolWindowNote?: string
   windowSchemas?: Record<string, string>
   messages: ChatMessage[]
@@ -1095,12 +1112,15 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     : params.reasoningParameterMode === 'omit' ? undefined : replyEffort
   const replyWithoutReasoning = briefReply && replyEffort === 'none' && reasoningEffort !== 'none'
     ? buildReviewReasoningPayload({ ...params, model, providerBaseUrl: baseUrl, reasoningEffort: replyEffort }, false) : undefined
+  const toolChoice = !frozenRequest && params.tools.length > 0 ? buildProviderToolChoice({
+    provider: params.provider ?? env.aiTextProvider, providerBaseUrl: baseUrl, model, reasoningEffort,
+  }, params.toolChoice) : {}
   const body: Record<string, unknown> = frozenRequest ? structuredClone(frozenRequest.body)
     : useResponses ? buildResponsesToolRequest({
       model, messages: providerMessages!, tools: params.tools,
       reasoningEffort: responsesEffort,
       maxOutputTokens: params.maxOutputTokens ?? env.aiTextMaxOutputTokens,
-      toolChoice: params.toolChoice,
+      toolChoice: toolChoice.tool_choice === 'required' ? 'required' : undefined,
     }) : {
     model,
     // Sampling is optional and not universally supported with reasoning. A
@@ -1138,12 +1158,10 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     body.response_format = { type:'json_schema', json_schema:{name:draftTool.name,strict:true,schema:proseDraft ? sceneSchema : draftTool.parameters} }
   } else if (!frozenRequest && !useResponses && params.tools.length > 0) {
     body.tools = params.tools
-    Object.assign(body, buildProviderToolChoice({
-      provider: params.provider ?? env.aiTextProvider,
-      providerBaseUrl: params.providerBaseUrl ?? env.aiTextBaseUrl,
-      model, reasoningEffort,
-    }, params.toolChoice))
+    Object.assign(body, toolChoice)
   }
+  const updateTools = new Set(!useResponses && Array.isArray(body.tools)
+    ? (body.tools as OpenAIToolDefinition[]).filter(hasAuthorUpdate).map(tool => tool.function.name) : [])
   const encodedBody = JSON.stringify(body)
   const routeEvidence = { ...weightedRouteEvidence(params.weightedRoute, params.provider ?? env.aiTextProvider, model, params.physicalRouteId),
     ...(params.semanticCompactionEvidence ? { semanticCompaction: params.semanticCompactionEvidence } : {}) }
@@ -1174,7 +1192,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const windowSchemas = frozenMain ? frozenMain.windowSchemas : params.windowSchemas
   const personalizationMemoryEpoch = frozenMain?.personalizationMemoryEpoch ?? params.personalization?.memoryEpoch
   const durable = params.durableExecution ? await beginDurableChat({
-    execution: params.durableExecution, userId: params.usageLog.userId, agentRunId: params.usageLog.agentRunId,
+    streamAuthorText: params.streamAuthorText || updateTools.size > 0, execution: params.durableExecution, userId: params.usageLog.userId, agentRunId: params.usageLog.agentRunId,
     action: params.usageLog.action, provider: params.provider ?? env.aiTextProvider, model,
     request: { endpoint, body: JSON.parse(encodedBody), ...routeEvidence, ...(windowSchemas ? { windowSchemas } : {}),
       ...(personalizationMemoryEpoch === undefined ? {} : { personalizationMemoryEpoch }) },
@@ -1201,6 +1219,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     await markUnobservedUsage(prepared?.id, false)
     params.signal.throwIfAborted()
   }
+  let dispatchMs: number | undefined
   let response: Response
   let providerDispatched = false
   const firstResponse = reviewTransport ? new AbortController() : undefined
@@ -1238,6 +1257,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       '模型未在等待时间内开始响应，已中止本次请求；检查未完成。')), env.aiTextTimeoutMs) : undefined
     try {
       const connect = () => {
+        dispatchMs = Date.now() - startedAt
         providerDispatched = true
         return isLocalModelProvider(params.provider ?? '') ? localModelFetch({ userId: params.usageLog.userId,
           provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: requestSignal }) : fetch(endpoint, requestInit)
@@ -1263,6 +1283,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     throw error
   }
 
+  const headersMs = Date.now() - startedAt
   if (tier !== 'custom') await recordYunshuResponse(response, params.usageLog.userId, durable?.attemptId ? { kind: 'attempt', id: durable.attemptId } : prepared ? { kind: 'usage', id: prepared.id } : null)
   if (!response.ok || !response.body) {
     let payload: JsonProviderPayload
@@ -1399,6 +1420,28 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const usage: ChatTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, promptCacheHitTokens: null, promptCacheMissTokens: null }
   let promptUsageObserved = false
   let completionUsageObserved = false
+  let firstUsage: { input: number | null; output: number | null; cached: number | null } | undefined
+  let argumentFragments = 0, largestFragmentChars = 0, lastArgumentsMs: number | undefined
+  let firstChunkMs: number | undefined, firstReasoningMs: number | undefined, lastReasoningMs: number | undefined
+  let usageFrames = 0, firstToolMs: number | undefined, firstTextMs: number | undefined, firstArgumentsMs: number | undefined
+  const reportTransport = (interrupted: boolean) => {
+    const runId = params.usageLog.agentRunId
+    const action = params.usageLog.action
+    const requestBytes = Buffer.byteLength(encodedBody)
+    if (durable || (promptUsageObserved && usage.promptTokens > requestBytes)) {
+      const profile = inputUsageProfile(body, requestBytes, promptUsageObserved ? usage.promptTokens : null,
+        usage.promptCacheHitTokens, params.observedContextWindow, runId && action === 'workspaceAgent'
+          ? JSON.stringify([runId, model, params.physicalRouteId, params.observedModelRevision, useResponses]) : undefined)
+      const metrics = { ...profile, runId, action, attemptId: durable?.attemptId, model, provider: params.provider,
+        route: params.physicalRouteId, effort: reasoningEffort, protocol: useResponses ? 'responses' : 'chat',
+        revision: params.observedModelRevision, gatewayLinked: tier !== 'custom' && !!yunshuResponseId(response), firstUsage,
+        interrupted, dispatchMs, headersMs, firstChunkMs, firstReasoningMs, lastReasoningMs, firstToolMs, firstTextMs, firstArgumentsMs, lastArgumentsMs, argumentFragments, largestFragmentChars,
+        durationMs: Date.now() - startedAt, usageFrames,
+        reportedOutput: completionUsageObserved ? usage.completionTokens : null }
+      if (profile.anomaly) console.warn('[ai-input-usage-anomaly]', { ...metrics, estimatedInput: estimateTokenCount(encodedBody) })
+      else if (durable) console.info('[agent-model-usage]', metrics)
+    }
+  }
   const recordStreamUsage = (allowEstimates: boolean) => recordUsage({
     preparedUsageId: prepared?.id,
     usageSource: promptUsageObserved && completionUsageObserved ? 'reported' : allowEstimates ? 'estimated' : 'unknown',
@@ -1429,6 +1472,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       cacheHitTokens: usage.promptCacheHitTokens, cacheMissTokens: usage.promptCacheMissTokens,
     })
   }
+  let previewedUpdate: string | undefined
   const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
 
   const decoder = new TextDecoder()
@@ -1468,15 +1512,25 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         const prompt = incoming.prompt_tokens ?? (promptUsageObserved ? usage.promptTokens : null)
         const hit = incoming.prompt_cache_hit_tokens ?? incoming.prompt_tokens_details?.cached_tokens
         const miss = incoming.prompt_cache_miss_tokens
+        // Validate the complete cumulative observation before mutating it.
+        // A previously observed split cannot be discarded or attached to a
+        // different total. Keep the last coherent observation for reconciliation.
+        if (hit != null || miss != null) {
+          if (prompt === null) invalid()
+          const split = extractCacheTokens({ ...incoming, prompt_tokens: prompt ?? undefined })
+          if ((split.hit ?? 0) < (usage.promptCacheHitTokens ?? 0) || (split.miss ?? 0) < (usage.promptCacheMissTokens ?? 0)) invalid()
+        } else if (usage.promptCacheHitTokens != null && prompt !== usage.promptTokens) invalid()
         if (prompt !== null && ((typeof hit === 'number' && hit > prompt) || (miss != null && miss > prompt)
           || (typeof hit === 'number' && miss != null && hit + miss !== prompt))) invalid()
       }
+      usageFrames++
       if (parsed.usage.prompt_tokens != null) promptUsageObserved = true
       if (parsed.usage.completion_tokens != null) completionUsageObserved = true
       usage.promptTokens = parsed.usage.prompt_tokens ?? usage.promptTokens
       usage.completionTokens = parsed.usage.completion_tokens ?? usage.completionTokens
       usage.totalTokens = parsed.usage.total_tokens ?? usage.totalTokens
       const cache = extractCacheTokens(durable && promptUsageObserved ? { ...parsed.usage, prompt_tokens: usage.promptTokens } : parsed.usage)
+      firstUsage ??= { input: parsed.usage.prompt_tokens ?? null, output: parsed.usage.completion_tokens ?? null, cached: cache.hit }
       if (cache.hit !== null && cache.miss !== null) {
         if (durable && !promptUsageObserved) throw new DataAccessError(502, 'RUNTIME_USAGE_INVALID', '缓存观测缺少输入总量，不能补造计量。')
         usage.promptCacheHitTokens = cache.hit
@@ -1511,7 +1565,10 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
     const delta = choice.delta ?? ({} as NonNullable<NonNullable<Parameters<typeof handleDelta>[0]['choices']>[number]['delta']>)
 
+    if (delta.tool_calls?.length) firstToolMs ??= Date.now() - startedAt
     if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+      lastReasoningMs = Date.now() - startedAt
+      firstReasoningMs ??= lastReasoningMs
       reasoning += delta.reasoning_content
       params.onChunk?.({ type: 'reasoning-delta', delta: delta.reasoning_content })
     }
@@ -1519,7 +1576,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     if (typeof delta.content === 'string' && delta.content) {
       content += delta.content
       const visibleDelta = nextPromptStream ? nextPromptStream.push(delta.content) : delta.content
-      if (visibleDelta && !draftTool) {
+      if (visibleDelta && !draftTool && !previewedUpdate) {
+        firstTextMs ??= Date.now() - startedAt
         addPreview(visibleDelta)
         params.onChunk?.({ type: 'text-delta', delta: visibleDelta })
       }
@@ -1554,6 +1612,25 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
         if (typeof item.function?.arguments === 'string' && item.function.arguments) {
           entry.arguments += item.function.arguments
+          if (index === 0 && !previewedUpdate && updateTools.has(entry.name) && entry.arguments.length - item.function.arguments.length < 2048
+            && !readAgentActivityTitle(content).text.trim()) {
+            const update = previewAuthorUpdate(entry.arguments.slice(0, 2048))
+            if (update) {
+              const visible = params.nextPromptMarker ? splitNextPrompt(update, params.nextPromptMarker, false).content : update
+              if (visible) {
+                const separator = content.trim() && !content.endsWith('\n') ? '\n' : ''
+                previewedUpdate = content + separator + update
+                const delta = (nextPromptStream?.finish() ?? '') + separator + visible
+                firstTextMs ??= Date.now() - startedAt
+                addPreview(delta)
+                params.onChunk?.({ type: 'text-delta', delta })
+              }
+            }
+          }
+          lastArgumentsMs = Date.now() - startedAt
+          firstArgumentsMs ??= lastArgumentsMs
+          argumentFragments++
+          largestFragmentChars = Math.max(largestFragmentChars, item.function.arguments.length)
           params.onChunk?.({ type: 'tool-call-arguments-delta', id: entry.id, delta: item.function.arguments })
         } else if (item.function?.arguments != null && typeof item.function.arguments !== 'string') {
           throw new Error('模型返回非字符串工具参数，协议不兼容，未执行工具。')
@@ -1600,9 +1677,10 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         break
       }
 
+      firstChunkMs ??= Date.now() - startedAt
       frames.push(decoder.decode(value, { stream: true }))
       await persistObservation()
-      if (previewText) await flushPreview()
+      if (previewText) await flushPreview(firstToolMs !== undefined)
       // The SSE terminator closes the response even if the gateway keeps the socket open.
       if (receivedDone) break
     }
@@ -1611,7 +1689,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       streamFailure = 'early_eof'
       throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型连接提前结束，未执行未确认完整的工具；请继续当前任务。')
     }
-    const visibleTail = providerRefused ? undefined : nextPromptStream?.finish()
+    const visibleTail = providerRefused || previewedUpdate ? undefined : nextPromptStream?.finish()
     if (visibleTail) {
       addPreview(visibleTail)
       params.onChunk?.({ type: 'text-delta', delta: visibleTail })
@@ -1632,9 +1710,12 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       }))
     }
     // A bad later frame/read must not erase usage already parsed from this read.
-    await persistObservation(true)
-    await durable?.interrupted(params.signal?.aborted ? 'aborted' : streamFailure === 'quota' || streamFailure === 'provider_failed'
-      ? 'provider_refusal' : 'stream_error', { content, reasoning })
+    reportTransport(true)
+    try { await persistObservation(true) }
+    finally {
+      await durable?.interrupted(params.signal?.aborted ? 'aborted' : streamFailure === 'quota' || streamFailure === 'provider_failed'
+        ? 'provider_refusal' : 'stream_error', { content, reasoning })
+    }
     if (!durable && (promptUsageObserved || completionUsageObserved)) {
       // Keep only provider-observed amounts on interruption, including explicit
       // zero. Missing fields remain null; never estimate from partial tool JSON.
@@ -1682,6 +1763,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     finishReason = 'tool_calls'
   }
 
+  reportTransport(false)
   if (!providerRefused && !promptUsageObserved) {
     usage.promptTokens = estimateTokenCount(JSON.stringify({ messages: frozenMain
       ? frozenMain.body.messages ?? frozenMain.body.input : toProviderMessages(projectedMessages), tools: params.tools }))
@@ -1693,6 +1775,14 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
   // Estimate usage above, but never display partial tool arguments as prose.
   if (draftTool && !providerRefused) content = ''
+  for (const call of toolCalls) {
+    if (!updateTools.has(call.name)) continue
+    const update = takeAuthorUpdate(call)
+    if (!update || providerRefused) continue
+    // Use one public channel for a tool turn, including out-of-order batches.
+    if (previewedUpdate && call === toolCalls[0]) content = previewedUpdate
+    else if (!readAgentActivityTitle(content).text.trim()) content = content.trim() ? content.trimEnd() + '\n' + update : update
+  }
   const delivery = providerRefused ? { content: AGENT_PROVIDER_REFUSAL_MESSAGE } : params.nextPromptMarker
     ? splitNextPrompt(content, params.nextPromptMarker, finishReason === 'stop' && toolCalls.length === 0,
       isNovelSetupPredictionTurn(finishReason, toolCalls))
@@ -1828,9 +1918,10 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
   await assertGoalProviderAdmission()
   // Bound the wait for HTTP headers, then let body activity drive the idle
   // watchdog. An active review stream must not be cut off by total elapsed time.
+  const coverDesign = options.action === 'generateCoverPrompt'
   const firstResponse = new AbortController()
   const requestSignal = options.signal ? AbortSignal.any([options.signal, firstResponse.signal]) : firstResponse.signal
-  const firstResponseTimer = setTimeout(() => firstResponse.abort(new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
+  const firstResponseTimer = coverDesign ? undefined : setTimeout(() => firstResponse.abort(new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
     '模型未在等待时间内开始响应，已中止本次请求；检查未完成。')), env.aiTextTimeoutMs)
   const requestInit = {
     signal: requestSignal,
@@ -1870,7 +1961,7 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
       return isLocalModelProvider(modelRuntime.provider) ? localModelFetch({ userId: options.userId,
         provider: modelRuntime.provider, baseUrl: modelRuntime.baseUrl!, apiKey: modelRuntime.apiKey!, body: requestInit.body, signal: requestSignal }) : fetch(endpoint, requestInit)
     }
-    response = options.agentRunId && !authorized && !options.singlePhysicalRequest
+    response = (options.agentRunId || coverDesign) && !authorized && !options.singlePhysicalRequest
       ? await withAgentModelConnection(connect, requestSignal, async () => {
         await assertGoalProviderAdmission()
         await assertPreparedConnectionIsCurrent(options.userId, prepared.id)
@@ -1883,7 +1974,8 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
 
   if (modelRuntime.tier !== 'custom') await recordYunshuResponse(response, options.userId, { kind: 'usage', id: prepared.id })
   const payload = response.ok
-    ? await readAuxiliaryResponse(response, prepared.id, estimateTokenCount(`${systemPrompt}\n${userPrompt}`), modelRuntime.tier === 'custom', !!authorized, options.onObservedCompletion, routeEvidence, options.coverContentPolicy)
+    ? await readAuxiliaryResponse(response, prepared.id, estimateTokenCount(`${systemPrompt}\n${userPrompt}`), modelRuntime.tier === 'custom', !!authorized, options.onObservedCompletion, routeEvidence, options.coverContentPolicy,
+      coverDesign ? Math.max(env.aiTextStreamIdleMs, 180_000) : undefined)
     : { ...await readProviderHttpRejection(response, options, env.aiTextStreamIdleMs), localOutputEstimate: undefined }
   if (payload.reasoningTokens != null) console.info('[ai-reasoning-usage]', {
     action: options.action, model: modelRuntime.modelName ?? env.aiTextModel,
@@ -2104,12 +2196,12 @@ export async function readCoverReference(url: string, userId: string) {
   return image
 }
 
-async function describeCoverReference(image: Awaited<ReturnType<typeof readCoverReference>>, userId: string, novelId?: string | null, signal?: AbortSignal, instruction = COVER_REFERENCE_DESCRIPTION) {
+async function describeCoverReference(image: Awaited<ReturnType<typeof readCoverReference>>, userId: string, novelId?: string | null, signal?: AbortSignal, instruction = COVER_REFERENCE_DESCRIPTION, timeoutMs?: number) {
   const { describeImageWithVision } = await import('./vision-service.js')
   return describeImageWithVision(
     image,
     instruction,
-    { userId, novelId: novelId ?? undefined, signal: signal ?? new AbortController().signal },
+    { userId, novelId: novelId ?? undefined, signal: signal ?? new AbortController().signal, timeoutMs },
   )
 }
 
@@ -2272,6 +2364,17 @@ export async function chapterAssistData(userId: string, input: ChapterAssistRequ
 }
 
 export async function generateCoverPromptData(userId: string, input: GenerateCoverPromptRequest) {
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(new DataAccessError(504, 'AI_PROVIDER_TIMEOUT', '封面设计等待超时。')), COVER_DESIGN_TIMEOUT_MS)
+  try {
+    return await designCoverPrompt(userId, input, deadline.signal)
+  } catch (error) {
+    if (deadline.signal.aborted && (error === deadline.signal.reason || (error instanceof Error && error.name === 'AbortError'))) throw deadline.signal.reason
+    throw error
+  } finally { clearTimeout(timer) }
+}
+
+async function designCoverPrompt(userId: string, input: GenerateCoverPromptRequest, signal: AbortSignal) {
   await assertGovernanceAllowed(userId, 'agent')
   const book = input.novelId ? await prisma.novel.findFirst({ where: { id: input.novelId, authorId: userId },
     select: { author: { select: { nickname: true } } } }) : undefined
@@ -2292,7 +2395,7 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
     await Promise.all(extraUrls.map(url => readCoverReference(url, userId)))
   }
   const referenceDescription = reference && !input.editOriginal && !extraUrls.length
-    ? await describeCoverReference(reference, userId, input.novelId)
+    ? await describeCoverReference(reference, userId, input.novelId, signal, COVER_REFERENCE_DESCRIPTION, Math.max(env.aiVisionTimeoutMs, 120_000))
     : undefined
   const systemPrompt = [contentPolicy ? COVER_PROMPT_CONTENT_POLICY : '', input.editOriginal ? COVER_EDIT_PROMPT : COVER_PROMPT_DESIGN, referenceDescription ? COVER_REFERENCE_GUIDANCE : '',
     extraUrls.length ? '图像模型会按序收到原图，不臆测视觉内容。请在提示词中逐项写清图号和用途。' + coverReferenceOrder(extraUrls.length + 1, input.editOriginal) : ''].filter(Boolean).join('\n\n')
@@ -2313,6 +2416,7 @@ export async function generateCoverPromptData(userId: string, input: GenerateCov
   const prompt = await generateTextCompletion(systemPrompt, userPrompt, {
     userId,
     action: 'generateCoverPrompt',
+    signal,
     explicitModelSelection: true,
     modelRuntime: writer,
     reasoningEffort: writer.reasoningEffort,

@@ -1845,7 +1845,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     console.info('[agent-context-timing]', { runId, ...assembledContext.timings })
     console.info('[agent-context-input]', assembledContext.inputEstimates ?? {})
     const messages: ChatMessage[] = assembledContext.messages
-    rhythm = draftRhythm(assembledContext.draftStyle, assembledContext.skillRoute)
+    rhythm = draftRhythm(assembledContext.draftStyle, assembledContext.skillRoute, contextPrompt)
     const priorChapters = creative?.name.startsWith('chapter_') && initialNames.has('chapter_read')
       ? await prisma.chapter.findMany({where:{...activeChapterScope(params.novelId),authorId:params.userId},orderBy:{orderIndex:'desc'},take:3,select:{content:true}})
       : []

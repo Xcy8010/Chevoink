@@ -5,6 +5,7 @@ import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWor
 import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import type { OpenAIToolDefinition } from '../ai-service.js'
 import { requiresManuscriptDelivery } from './task-spec.js'
+import { skillRequest } from './skills/request.js'
 import { parseAuthorWritingRequest } from './author-writing-request.js'
 import { estimateToolDefinitionTokens } from './context-budget.js'
 import { readEffectiveNativeTooling } from './native-tool-policy.js'
@@ -41,8 +42,8 @@ export function draftDeliveryTarget(task: TaskSpec): 'outline' | 'chapter' | und
 }
 
 export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority: readonly ProjectedToolAuth[],
-  task: TaskSpec, requested?: RequestedTools, contextWindowTokens = 0): DeviceToolWindowWork | null {
-  if (!(task.scope.deviceToolWindowProtocol || task.scope.cloudToolWindowProtocol) || !authority.some(grant => grant.name === 'execution_context_read'
+  task: TaskSpec, requested?: RequestedTools, contextWindowTokens = 0, stage?: 'firstRetry' | 'revision' | 'recovery'): DeviceToolWindowWork | null {
+  if (!(task.scope.deviceToolWindowProtocol || task.scope.cloudToolWindowProtocol || task.scope.serverToolWindowProtocol) || !authority.some(grant => grant.name === 'execution_context_read'
     && grant.permission === 'allow' && !grant.alwaysConfirm) || !tools.some(tool => tool.function.name === 'execution_context_read')) return null
   if (estimateToolDefinitionTokens([...tools]) <= namedToolLimit) return null
   const definitions = tools.map(tool => ({ name: tool.function.name, estimatedTokens: estimateToolDefinitionTokens([tool]) }))
@@ -85,8 +86,37 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
       if (name !== 'chapter_create' || task.intent !== 'revise') seen.add(name)
     }
   }
+  // Show a specifically requested check before generic review tools. This
+  // affects the bounded view only, never permission or a delivery obligation.
+  const checks: string[] = []
+  if (!cover && (manuscript || task.intent === 'review')) {
+    const { affirmative } = skillRequest(task.goals.join('\n'))
+    const required = task.scope.agentWritingBinding?.requiredChecks
+    if (required?.includes('humanity') || /人类感|AI\s*味|真人感|quality_analyze/iu.test(affirmative)) checks.push('quality_analyze')
+    if (required?.includes('continuity') || /衔接|连续性|连贯性|continuity_validate/iu.test(affirmative)) checks.push('continuity_validate')
+    if (checks.length) {
+      seen.add('chapter_read')
+      for (const check of checks) seen.add(check)
+    }
+  }
+  // A retry may already have saved text and needs edit and review definitions.
+  // On large Studio requests keep the same authorized definitions after saving.
+  // Dropping one definition for a single turn invalidates the cached prefix.
+  const stableStudio = task.scope.serverToolWindowProtocol === 1 && tokenAllowance > namedToolLimit
+  if (stage === 'revision' && !stableStudio && manuscript && !cover && seen.has('chapter_edit_range')
+    && !requested?.recent?.includes('chapter_write')) seen.delete('chapter_write')
+  const compact = stage && stage !== 'revision' && manuscript && !cover
+  if (compact) {
+    const loaded = new Set(requested?.recent)
+    for (const name of seen) {
+      const relevant = stage === 'firstRetry' ? name === 'chapter_write' || name === 'chapter_read'
+        : name.startsWith('chapter_') || name === 'quality_analyze' || name === 'continuity_validate'
+      if (!loaded.has(name) && !checks.includes(name) && !relevant) seen.delete(name)
+    }
+  }
   const priority = cover ? ['cover_apply', 'novel_get_context']
-    : manuscript ? chapterTools : []
+    : manuscript ? ['chapter_read', 'chapter_write', ...checks, ...chapterTools]
+    : checks.length ? ['chapter_read', ...checks] : []
   const recent = [...new Set([...priority, ...sizes.keys()])].filter(name => {
     if (!seen.has(name) || name === 'execution_context_read') return false
     const size = sizes.get(name)
@@ -97,7 +127,7 @@ export function deviceToolWork(tools: readonly OpenAIToolDefinition[], authority
   const focus = manuscript ? 'manuscript'
     : task.intent === 'research_analysis' ? 'research' : 'general'
   return {
-    viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance,
+    viewHash: runtimeJsonHash(tools), focus, requested: [...current, ...recent], tokenAllowance: stage === 'firstRetry' || stage === 'revision' && !seen.has('chapter_write') ? used : compact ? namedToolLimit : tokenAllowance,
     tools: definitions,
   }
 }
@@ -140,7 +170,7 @@ async function readPreviousRequestedDeviceTools(tx: RuntimeTx, taskRootId: strin
 
 export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope']): Promise<RequestedTools> {
   const current = [...new Set([...requestedRepairTools(frame.state.messages), ...await readPreviousRequestedDeviceTools(tx, taskRootId, frame)])]
-  if (!scope.cloudToolWindowProtocol && !agentReviewReadbackEnabled(scope)) return { current, recent: [] }
+  if (!scope.cloudToolWindowProtocol && !scope.serverToolWindowProtocol && !agentReviewReadbackEnabled(scope)) return { current, recent: [] }
   // A verified catalog request stays useful after the next model turn. The
   // current grant still decides what can appear and what can execute.
   const receipts = await tx.agentOperation.findMany({
@@ -187,9 +217,12 @@ export function applyDeviceModelToolWindow(tools: OpenAIToolDefinition[], select
     return runtimeError('RUNTIME_STATE_CONFLICT', '设备选择与原工具权限或执行位置不一致。')
   }
   const names = new Set(expected.names)
+  const deferred = work.tools.filter(tool => !names.has(tool.name)).map(tool => tool.name)
   return { tools: tools.filter(tool => names.has(tool.function.name)),
     note: expected.names.length < work.tools.length ? [
-      '工具目录仅供选择，不是待办或授权。按作者当下要求行动。直接答复或举例时沿用原作具体设定，涉及改动以最近确认的内容为准，资料够用就直接回答，不擅自写入。只要求聊天交付时，遵照人称、字数和句数直接给出成稿，不调用工具。确需操作时可调用已提供定义的工具，其余用 execution_context_read 的 toolNames 加载。',
-      '尚未加载：' + work.tools.filter(tool => !names.has(tool.name)).map(tool => tool.name).join('、'),
-    ].join('\n') : undefined }
+      '工具目录仅供选择，不是待办或授权。资料够用就直接回答，不擅自写入。聊天交稿按作者要求给成稿。未加载的工具可用 execution_context_read 的 toolNames 一次请求多个准确名称，下一轮按定义调用。',
+      deferred.includes('style_learn') && 'style_learn 用于从附件学习文笔，区别于阅读和作品导入。',
+      deferred.includes('skill_install_writing') && 'skill_install_writing 用于安装写作技能，区别于加载已有技能。',
+      '尚未加载：' + deferred.join('、'),
+    ].filter(Boolean).join('\n') : undefined }
 }

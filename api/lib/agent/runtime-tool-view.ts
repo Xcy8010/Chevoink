@@ -1,3 +1,4 @@
+import { effectView } from './author-updates.js'
 import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { z } from 'zod'
 import type { TaskSpec } from '../../../shared/contracts/index.js'
@@ -168,7 +169,7 @@ export function readFrozenModelToolViews(snapshot: unknown): NativeToolView[] {
   }
   const tools = toolViews.safeParse(body.tools ?? [])
   if (!tools.success) return runtimeError('RUNTIME_RECEIPT_INVALID', '原主模型工具视图损坏。')
-  return tools.data
+  return tools.data.map(effectView)
 }
 
 /** Follow the actual assistant boundary, never a 'latest request' lookup.
@@ -246,7 +247,7 @@ export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: stri
   }
   const snapshot = await readAssistantModelSnapshot(tx, taskRootId, frame)
   const views = readFrozenModelToolViews(snapshot)
-  if (frame.state.liveInputPhase === 'reply' || !(scope.cloudToolWindowProtocol || scope.deviceToolWindowProtocol)
+  if (frame.state.liveInputPhase === 'reply' || !(scope.cloudToolWindowProtocol || scope.serverToolWindowProtocol || scope.deviceToolWindowProtocol)
     || !views.some(tool => tool.function.name === 'execution_context_read')) return views
   const { windowSchemas } = modelRequestSnapshot(snapshot)
   // Old requests and restricted phases have no catalog evidence. Never infer

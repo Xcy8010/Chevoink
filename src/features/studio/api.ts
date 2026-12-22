@@ -1,3 +1,4 @@
+import { COVER_DESIGN_CLIENT_TIMEOUT_MS } from '../../../shared/cover-prompt-timeout'
 import { PROVIDER_QUOTA_EXCEEDED_MESSAGE } from '../../../shared/agent-interruption'
 import type { PlanLinkFields, PlanMetadataPatch } from '../../../shared/contracts/novel-plans'
 import { buildApiUrl } from '@/app/api-base'
@@ -86,6 +87,11 @@ function normalizeFetchError(error: unknown): string {
 function normalizeResponseError(path: string, status: number, message?: string, code?: string): string {
   if (status === 401) {
     return '登录状态已失效，请重新登录后再试。'
+  }
+
+  if (path === '/api/ai/cover-prompt') {
+    if (code === 'AI_PROVIDER_TIMEOUT') return '封面设计等待超时，暂未收到方案。请稍后再试。'
+    if (code === 'AGENT_CONNECTION_RETRIES_EXHAUSTED') return '自动重连后仍无法连接设计模型，请稍后再试。'
   }
 
   if (code === 'AI_PROVIDER_QUOTA_EXCEEDED') {
@@ -634,7 +640,7 @@ export function generateCoverPrompt(
   return requestData<GenerateCoverPromptResponse['data']>('/api/ai/cover-prompt', {
     method: 'POST',
     body: JSON.stringify(request),
-    timeoutMs: 60000,
+    timeoutMs: COVER_DESIGN_CLIENT_TIMEOUT_MS,
   })
 }
 

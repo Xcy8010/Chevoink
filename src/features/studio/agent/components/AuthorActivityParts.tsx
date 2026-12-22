@@ -118,6 +118,7 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
   }
   if (part.status === 'running') {
     if (!runActive) return step
+    if (part.preparing && isWrite && part.progressChars) return agentRunningToolLabel(part.toolName, title)
     if (part.preparing) return `正在准备 · ${detail ? action : presentation.label}`
     if (part.toolName === 'chapter_read' && title) return `正在查看${named}`
     return agentRunningToolLabel(part.toolName, title, detail ? action : undefined)
@@ -133,6 +134,9 @@ function activitySummary(part: ActivityCall, runActive: boolean, chapters?: Acti
   if (isWrite) return '写入正文'
   if (review) {
     const problem = stale ? 'stale' : activityReviewProblem(part)
+    if (problem === 'stale' && display?.kind === 'qualityReport' && display.findings?.length) {
+      return `${presentation.label} · 旧稿 ${display.findings.length} 条意见`
+    }
     if (problem === 'stale') return `${presentation.label} · 正文有新改动`
     if (problem === 'incomplete') return step
     return part.toolName === 'quality_report_get' ? '已查看复查报告' : `${presentation.label}完成`
@@ -374,10 +378,16 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const latestDisplay = observedReviewDisplay(part?.display, group.reviewChapterRevisions, chapters)
   const written = latestDisplay?.kind === 'planFile' || latestDisplay?.kind === 'planDiff'
     || group.writeSegments && latestDisplay?.kind === 'chapterDiff'
-  const continuingStatus = continuing && (group.serial || !(part?.status === 'success' && written))
+  const chapterSettled = part?.status === 'success' && !part.partialWrite && !part.preparing
+    && (latestDisplay?.kind === 'chapterDiff' || latestDisplay?.kind === 'chapterRef'
+      || latestDisplay?.kind === 'qualityReport' || latestDisplay?.kind === 'reviewBatch'
+      || latestDisplay?.kind === 'storyCompiler' && latestDisplay.phase === 'check')
+  const continuingStatus = continuing && !chapterSettled && (group.serial || !(part?.status === 'success' && written))
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
-  if (settledQuestion) {
+  if (runActive && !group.closed && !group.completed && part?.argumentRejected && part === calls.at(-1)) {
+    label = agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
+  } else if (settledQuestion) {
     label = activitySummary(part, runActive, chapters)
   } else if (currentBatch) {
     label = reviewBatchHeadline(currentBatch, paused)
@@ -395,7 +405,9 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     const specificAction = group.serial && (grouped || getAgentToolPresentation(part.toolName).label === '查看创作资料')
     if (running && (readLabel || specificAction)) label = activitySummary(running, runActive, chapters, true, false, false, group.serial)
     else if (readChapterIds && readChapterIds.size > 1 && stageCalls.every(call => call.status === 'success' && !call.preparing)) label = `已查看 ${readChapterIds.size} 章正文`
-    else if (group.serial && grouped && !group.unfinished && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')) {
+    else if (grouped && !group.unfinished && stageCalls.every(call => call.status === 'success' && call.display?.kind === 'memoryCard' && call.toolName === 'memory_save')) {
+      label = `已保存 ${stageCalls.length} 条记忆`
+    } else if (group.serial && grouped && !group.unfinished && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')) {
       const actions = new Set(stageCalls.map(call => actionNames[call.toolName] ?? getAgentToolPresentation(call.toolName).label))
       label = `已${[...actions].join('、')}`
     } else if (readLabel) label = !group.unfinished ? `已${readLabel}`

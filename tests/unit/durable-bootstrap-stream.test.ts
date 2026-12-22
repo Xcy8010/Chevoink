@@ -25,6 +25,35 @@ const resumed: AgentStreamEvent = { type: 'run.started', agent: { type: 'orchest
 afterEach(() => vi.clearAllMocks())
 
 describe('same-run bootstrap stream resume', () => {
+  it('sends only new prose on a cursorless channel, without duplicate snapshots or private fields', async () => {
+    const response = new StreamResponse()
+    for (const [content, targetId] of [['初'], ['初'], ['初雪'], ['初雪', 'a'], ['初雪天', 'a']]) {
+      vi.mocked(readAgentWait).mockImplementationOnce(async (_db, _id, viewer) => {
+        const snapshot = { callId: 'chapter', messageId: 'm', draft: { kind: 'chapter' as const, toolName: 'chapter_write', content, targetId },
+          privateData: 'hidden' }
+        viewer?.receive('snapshot', snapshot)
+        return null
+      })
+    }
+    vi.mocked(loadDurableEvents).mockImplementation(async (_user, _run, cursor) => {
+      const seq = cursor + 1
+      return seq === 6 ? [{ ...paused, seq }] : [{ ...resumed, seq, authorContinue: undefined }]
+    })
+    vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
+    await streamDurableRun('owner', 'run', 0, response as unknown as Response)
+    const emitted = response.chunks.filter(chunk => chunk.startsWith('event: chapter.preview'))
+    expect(emitted).toHaveLength(4)
+    expect(emitted[0]).toContain('"content":"初"')
+    expect(emitted[1]).toContain('"offset":1')
+    expect(emitted[1]).toContain('"content":"雪"')
+    expect(emitted[2]).toContain('"targetId":"a"')
+    expect(emitted[2]).toContain('"offset":0')
+    expect(emitted[2]).toContain('"content":"初雪"')
+    expect(emitted[3]).toContain('"offset":2')
+    expect(emitted[3]).toContain('"content":"天"')
+    expect(response.chunks.join('')).not.toContain('hidden')
+    expect(response.chunks.join('')).toContain('id: 6\nevent: run.paused')
+  })
   it('does not restore a stale queue after lease takeover',async()=>{
     const {readAgentWait:read}=await vi.importActual<typeof import('../../api/lib/agent/runtime-wait.js')>('../../api/lib/agent/runtime-wait.js')
     const lease={epoch:2n,enabled:true,expiresAt:new Date(Date.now()+30000)}
@@ -43,7 +72,8 @@ describe('same-run bootstrap stream resume', () => {
       return seq === 5 ? [{ ...paused, seq }] : [{ ...resumed, seq, authorContinue: undefined }]
     })
     vi.mocked(isDurablePauseResumed).mockResolvedValue(false)
-    await streamDurableRun('owner', 'run', 0, response as unknown as Response)
+    await streamDurableRun('owner', 'run', 0, response as unknown as Response, 'session', false, true)
+    expect(response.chunks[0]).toBe('event: agent_ping\ndata: 1\n\n')
     expect(response.chunks.filter(chunk => chunk.includes('event: agent_wait'))).toEqual(
       ['server', 'model', null].map(reason => 'event: agent_wait\ndata: ' + JSON.stringify({ runId: 'run', reason }) + '\n\n'))
     expect(response.chunks.join('')).toContain('id: 5\nevent: run.paused')

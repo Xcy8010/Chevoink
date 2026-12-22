@@ -75,7 +75,7 @@ describe('internal writing service authority', () => {
     await assertWritingServicePolicy(transaction, lease, child, assertParent)
     expect(assertParent).toHaveBeenCalledWith(transaction, lease, parent)
     expect(mocks.policy).toHaveBeenCalledTimes(3)
-    expect(mocks.observation).toHaveBeenCalledWith(transaction, lease.taskRootId, 0, { kind: 'chapter', id: 'chapter' })
+    expect(mocks.observation).toHaveBeenCalledWith(transaction, lease.taskRootId, 0, { kind: 'chapter', id: 'chapter', writeAction: 'chapter_write' })
     expect(mocks.writingTarget).toHaveBeenCalledWith(transaction, { userId: lease.userId, novelId: 'novel', runId: lease.runId }, { chapterId: 'chapter', effect: 'replace' })
   })
   it('requires the original writing scope and server binding before accepting a real read', async () => {

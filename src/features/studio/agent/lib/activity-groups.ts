@@ -343,6 +343,15 @@ function canGroup(current: ActivityGroup, next: ActivityCall, afterText: boolean
 
 /** Only presentation is grouped. Individual tool receipts retain their identity
  * and order, even when a preview is upgraded or a result is replayed. */
+// A rejected input has no effect. Only join the immediately following
+// correction from the same run, never two successful actions or distinct targets.
+function correctsInput(previous: ActivityCall, next: ActivityCall) {
+  if (!previous.argumentRejected || previous.status !== 'failed' || previous.toolName !== next.toolName) return false
+  const before = previous.args as Record<string, unknown> | null
+  const after = next.args as Record<string, unknown> | null
+  return !Object.keys(before ?? {}).some(key => /Id$/u.test(key) && before?.[key] && after?.[key] && before[key] !== after[key])
+}
+
 export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'id' | 'role' | 'runId' | 'goalId' | 'parts' | 'runTiming' | 'completedAt' | 'goalContinuation' | 'liveInput'>[]) {
   const byMessage = new Map<string, Map<string, ActivityGroup>>()
   const reportsByMessage = new Map<string, Map<number, ActivityReport>>()
@@ -483,6 +492,18 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
         continue
       }
 
+      if (current && !current.closed && current.runId === message.runId && previousCall?.group === current
+        && previousCall.messageId !== message.id && correctsInput(current.calls.at(-1)!, part)) {
+        const index = current.calls.length - 1
+        current.calls[index] = part
+        current.receiptKeys.push(JSON.stringify([message.id, null, part.callId]))
+        seen.set(identity, { group: current, calls: current.calls, index })
+        messageGroups.set(part.callId, current)
+        previousCall.messageId = message.id
+        publicTextSinceAction = false
+        proposedTitle = undefined
+        continue
+      }
       const nextStage = getAgentToolPresentation(part.toolName)
       const openBatch = openWrite?.owner.runId === sourceRunId ? openWrite : undefined
       const writeRelation = openBatch ? sectionWriteRelation(openBatch.call, part)
@@ -521,7 +542,15 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       }
       // Related calls without a report belong to the same step. The progressing
       // receipt updates its label while earlier calls stay in the details.
-      const startsStep = serialStep ? startsReportedStep
+      const previousTool = current?.calls.at(-1)
+      const previousStage = previousTool && getAgentToolPresentation(previousTool.toolName)
+      // A review has its own revision and verdict, even without a spoken transition.
+      const reviewBoundary = previousStage && (previousStage.phase === 'review' || nextStage.phase === 'review')
+        && previousStage.label !== nextStage.label
+      const afterChapterChange = previousTool?.display?.kind === 'chapterDiff' && nextStage.phase === 'read'
+      // A mixed search/save group otherwise shows only the last card's title.
+      const memoryBoundary = previousTool?.toolName === 'memory_search' && part.toolName === 'memory_save'
+      const startsStep = serialStep ? startsReportedStep || reviewBoundary || afterChapterChange || memoryBoundary
         : leavingBatch || relation === 'different' || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)
       if (!current || current.closed || startsStep) {
         if (current && !(leavingBatch && nextStage.phase === 'read')) current.closed = true

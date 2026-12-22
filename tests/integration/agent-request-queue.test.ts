@@ -83,6 +83,14 @@ describe.skipIf(!dbAvailable)('queue database transactions (isolated test DB)', 
     const queue = await listQueuedRequests(userId, sessionId)
     expect(queue.liveInputMessageId).toBe(selected.messageId)
     expect(queue.liveInputContinuationId).toBeUndefined()
+    const editId = randomUUID()
+    const edit = await enqueueRequest(userId, editId, { ...input, prompt: '只改选区。' }, 'http')
+    expect(edit.targetRunId).toBeUndefined()
+    await actOnQueuedRequest(userId, sessionId, editId, 'steer', 0)
+    expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: editId } })).toMatchObject({
+      status: 'pending', payload: { chapterId: chapter.id, selection },
+    })
+    expect((await listQueuedRequests(userId, sessionId)).liveInputMessageId).toBe(selected.messageId)
   })
   it('delivers an explicit steer of a pending request to the active task in place', async () => {
     const id = await enqueue()

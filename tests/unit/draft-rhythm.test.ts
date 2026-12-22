@@ -4,12 +4,21 @@ import { draftRhythm, dropRecap, exchangeSchema, repeatedPassage } from '../../a
 import { measuredStyleRules } from '../../api/lib/agent/style-focus.js'
 import { renderLearnedStyle } from '../../api/lib/agent/style-learning-analysis.js'
 
+it('keeps the measured rhythm without turning short samples into a one-action rule', () => {
+  const sample = ['她转身。', '他没动。', '有人敲门。', '门开了。', '风吹进来。']
+  const rules = measuredStyleRules(sample, '语言与句式')
+  expect(rules.map(rule => rule.rule).join('')).toContain('样本句长中位数')
+  expect(rules.map(rule => rule.rule).join('')).not.toContain('一句只落')
+})
+
 it('distinguishes a turn from a sentence and measures action spacing',()=>{
   const lines = ['“多远？要多久？”','“三里。”','他停了。','“累吗？”','“还行。”','她坐下。','“还有？”','“没了。”']
   const rules = measuredStyleRules(lines,'对白')
   const cue = draftRhythm(renderLearnedStyle('每句约8字','test',1,rules))
   expect(cue.target).toBe(2)
   expect(cue.interval).toBe(2)
+  expect(cue.cue).not.toContain('打断对话')
+  expect(cue.cue).toContain('别按固定句数')
   expect(exchangeSchema(cue).required).toEqual(['问话（约2字）','答话（约2字）','动作'])
   expect(exchangeSchema({...cue,interval:4}).required).toEqual(['问话（约2字）','答话（约2字）','追问（约2字）','回应（约2字）','动作'])
   expect(draftRhythm().cue).toBe('')

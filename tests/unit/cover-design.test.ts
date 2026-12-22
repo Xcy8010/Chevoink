@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LocalModelTransportError } from '../../api/lib/local-model-broker.js'
+import { prisma } from '../../api/lib/prisma.js'
 import { DataAccessError } from '../../api/lib/prisma.js'
 import { generateCoverPromptData } from '../../api/lib/ai-service.js'
 import { COVER_PROMPT_CONTENT_POLICY } from '../../api/lib/generative-content-policy.js'
@@ -10,6 +12,7 @@ import { coverPromptSetTool } from '../../api/lib/agent/tools/novel-tools.js'
 import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
 import { enforceCoverTitleInPrompt } from '../../api/lib/agent/tools/cover-prompt.js'
 
+vi.mock('node:timers/promises', async original => ({ ...await original<object>(), setTimeout: vi.fn(async () => {}) }))
 const mocks = vi.hoisted(() => ({
   tier: vi.fn(), available: vi.fn(), fetch: vi.fn(), novel: vi.fn(), read: vi.fn(), vision: vi.fn(), refusal: vi.fn(),
   assigned: vi.fn(async () => ({ runtime: {
@@ -56,6 +59,37 @@ describe('novel cover art direction', () => {
     mocks.novel.mockResolvedValue({ id: request.novelId })
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('reconnects only an undelivered request with the original reservation', async () => {
+    vi.mocked(prisma.aiUsageLog.findUnique).mockResolvedValueOnce({ billingStatus: 'prepared' } as never)
+    mocks.fetch.mockRejectedValueOnce(new LocalModelTransportError(false, 'offline', true))
+      .mockResolvedValueOnce(reply('合成封面画面'))
+    await generateCoverPromptData('owner', request)
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+    expect(prisma.aiUsageLog.create).toHaveBeenCalledTimes(1)
+    expect(mocks.fetch.mock.calls[1][1].body).toEqual(mocks.fetch.mock.calls[0][1].body)
+  })
+
+  it('bounds a stalled design without replaying the submitted request', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.fetch.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }))
+      const result = expect(generateCoverPromptData('owner', request)).rejects.toMatchObject({ code: 'AI_PROVIDER_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(250_000)
+      expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await result
+      expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not replay a gateway timeout after dispatch', async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({}, { status: 504 }))
+    await expect(generateCoverPromptData('owner', request)).rejects.toMatchObject({ code: 'AI_PROVIDER_TIMEOUT' })
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+  })
 
   it.each(['standard', 'custom'] as const)('uses the active %s composer model without an alternate writer', async modelTier => {
     const modelSelection = { modelTier, ...(modelTier === 'custom' ? { customModelId: 'author-api' } : {}), reasoningEffort: 'none' as const }
@@ -104,7 +138,7 @@ describe('novel cover art direction', () => {
     const result = await generateCoverPromptData('owner', { ...request, referenceImageUrl })
     expect(mocks.novel).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'book', authorId: 'owner' } }))
     expect(mocks.read).toHaveBeenCalledExactlyOnceWith(referenceImageUrl, 'owner')
-    expect(mocks.vision).toHaveBeenCalledExactlyOnceWith(image, expect.stringContaining('不抄录文字'), expect.objectContaining({ userId: 'owner', novelId: 'book' }))
+    expect(mocks.vision).toHaveBeenCalledExactlyOnceWith(image, expect.stringContaining('不抄录文字'), expect.objectContaining({ userId: 'owner', novelId: 'book', timeoutMs: 120_000 }))
     expect(mocks.assigned).toHaveBeenCalledExactlyOnceWith('owner', 'book', 'main')
     expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith('https://writer.invalid/v1/chat/completions', expect.anything())
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body)

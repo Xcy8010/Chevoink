@@ -13,8 +13,8 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', clearTimeout)
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
-function Scroll({ content, scope = 'task:chapter', rich = false }: { content: string; scope?: string; rich?: boolean }) {
-  const follow = useStreamingAutoFollow<HTMLElement>(true, content, scope)
+function Scroll({ content, scope = 'task:chapter', rich = false, smooth = false }: { content: string; scope?: string; rich?: boolean; smooth?: boolean }) {
+  const follow = useStreamingAutoFollow<HTMLElement>(true, content, scope, smooth)
   return rich ? <div ref={follow.ref} onScroll={follow.onScroll} data-testid="scroller">{content}</div>
     : <textarea aria-label="正文" readOnly value={content} ref={follow.ref} onScroll={follow.onScroll} />
 }
@@ -28,6 +28,19 @@ function metrics(node: HTMLElement) {
   return { grow: (next: number) => { height = next } }
 }
 const frame = () => act(() => vi.advanceTimersByTime(20))
+it('keeps manual scroll when a restored same-chapter append starts animating', () => {
+  const view = render(<Scroll content="上段" />)
+  const node = screen.getByRole('textbox')
+  const size = metrics(node)
+  frame()
+  fireEvent.wheel(node, { deltaY: -100 })
+  node.scrollTop = 300
+  fireEvent.scroll(node)
+  size.grow(950)
+  view.rerender(<Scroll content="上段续文" smooth />)
+  frame()
+  expect(node.scrollTop).toBe(300)
+})
 it('resumes when a line wraps between scrolling to the bottom and the scroll event', () => {
   const view = render(<Scroll content="一" />)
   const node = screen.getByRole('textbox')

@@ -1,3 +1,4 @@
+import { MAX_NOVEL_TAGS, NOVEL_TAG_GROUPS } from '../../../shared/contracts/novel-tags.js'
 import { agentReviewReadbackEnabled, chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { sequentialWritingEnabled } from './sequential-writing-rollout.js'
 import { z } from 'zod'
@@ -51,8 +52,18 @@ function previousChapterBody(name: string, schema: Record<string, unknown>) {
     .map(([key, value]) => [key, key === 'chapterId' ? { ...value, description } : value])) }
 }
 
+/** 站内统一标签库：novel_update_meta 设标签时只能从中选择（模块级常量，只拼一次） */
+export const TAG_LIBRARY_DIGEST = [
+  `站内作品标签库（用 novel_update_meta 设置标签时只能从以下标签中选择，最多 ${MAX_NOVEL_TAGS} 个；建议先选 1-2 个分类标签，再配题材与风格标签）：`,
+  ...NOVEL_TAG_GROUPS.map((group) => `${group.label}：${group.tags.join('、')}`),
+].join('\n')
+
 /** Execution still parses the original full schema and validates scope. */
 export function toOpenAIToolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parameters'>, scope?: TaskSpec['scope'], baseParameters?: Record<string, unknown>): { strict: false; description: string; parameters: Record<string, unknown> } {
+  if (scope?.agentWritingProtocol === 1 && scope.authorEffects?.manuscript
+    && (tool.name === 'novel_update_meta' || tool.name === 'novel_create')) {
+    tool = { ...tool, description: tool.description + '\n' + TAG_LIBRARY_DIGEST }
+  }
   if (tool.name === 'quality_analyze' && !chapterReviewWorkflowEnabled({ scope })) {
     tool = { ...tool, description: LEGACY_QUALITY_REVIEW_DESCRIPTION }
   }

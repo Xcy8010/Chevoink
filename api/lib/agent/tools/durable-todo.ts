@@ -37,7 +37,7 @@ export async function executeDurableTaskArtifact(ctx: ToolContext, tool: AgentTo
       if (result.outcome === 'failed') return runtimeError('DIRECTIVE_WRITE_REJECTED', result.output)
       ctx.signal.throwIfAborted()
       return runtimeJson({ toolResult: { ...result, summary: result.summary ?? tool.title } }).value
-    })
+    }, ctx.signal)
   }
   const receipt = await execute().catch(async error => {
     if (tool.name === 'style_learn' && error instanceof DataAccessError &&

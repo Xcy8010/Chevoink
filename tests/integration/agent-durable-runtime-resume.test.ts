@@ -47,6 +47,7 @@ describe.runIf(available)('explicit durable resume admission', () => {
   }))
 
   it.each([
+    { status: 400, laterRequest: false },
     { status: 401, laterRequest: false },
     { status: 402, laterRequest: false },
     { status: 429, laterRequest: false },
@@ -90,6 +91,7 @@ describe.runIf(available)('explicit durable resume admission', () => {
         const { listLoopSessionMessages } = await import('../../api/lib/agent/session-messages.js')
         const history = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
         const expected = {
+          400: { code: 'provider_request_rejected', message: expect.stringContaining('400') },
           401: { code: 'AI_PROVIDER_AUTH_ERROR', message: '供应商模型认证失败，请联系管理员或稍后重试。' },
           429: { code: 'AI_PROVIDER_RATE_LIMIT', message: '模型供应商过于繁忙，请稍后重试' },
           503: { code: 'provider_service_receipt_pending', message: '模型供应商服务出现故障或临时维护，请稍后重试' },

@@ -52,6 +52,22 @@ beforeEach(() => {
 })
 
 describe('model-only next-prompt supplement', () => {
+  it.each(['```text\n' + output + '\n```', JSON.stringify({ text: output, cover: 'general' })])('recovers one complete model suggestion with a known wrapper', async content => {
+    mocks.model.mockResolvedValueOnce({finishReason: 'stop', toolCalls: [], content})
+    expect(await request()).toBe(output)
+    expect(await request()).toBe(output)
+    expect(mocks.model).toHaveBeenCalledTimes(1)
+  })
+  it('diagnoses malformed output without recording work, suggestions or causing another dispatch', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    try {
+      mocks.model.mockResolvedValueOnce({ finishReason: 'stop', toolCalls: [], content: '第一条\n第二条' })
+      expect(await request()).toBeNull()
+      expect(await request()).toBeNull()
+      expect(mocks.model).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith('[agent-next-prompt-supplement]', { runId: 'r', code: 'INVALID' })
+    } finally { log.mockRestore() }
+  })
   it('prefers the original model suggestion and reuses saved suggestions without loading work or calling a model', async () => {
     persisted = {state: 'ready', text: '先整理人物。'}
     next = output

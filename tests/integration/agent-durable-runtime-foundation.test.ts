@@ -591,7 +591,7 @@ describe.skipIf(!available)('B0 durable runtime foundation (real isolated PG)', 
     })
   })
 
-  it.each(['malformed-frame', 'read-error', 'usage-regression', 'error-with-usage', 'invalid-cache'] as const)('preserves observed usage on %s and refuses blind network retry', async fault => {
+  it.each(['malformed-frame', 'read-error', 'usage-regression', 'error-with-usage', 'invalid-cache', 'stale-split', 'regressing-split'] as const)('preserves observed usage on %s and refuses blind network retry', async fault => {
     await fixture(async f => {
       const lease = await claim(f)
       const request = { messages: [{ role: 'user' as const, content: 'test' }], tools: [], model: 'fixture', provider: 'fixture',
@@ -601,6 +601,11 @@ describe.skipIf(!available)('B0 durable runtime foundation (real isolated PG)', 
       const fetchMock = vi.fn(async () => {
         if (fault === 'malformed-frame') return new Response(`${usageFrame}data: {bad-json}\n\n`)
         if (fault === 'usage-regression') return new Response(`${usageFrame}data: ${JSON.stringify({ usage: { prompt_tokens: 1, completion_tokens: 0 } })}\n\n`)
+        if (fault === 'stale-split' || fault === 'regressing-split') {
+          const first = { prompt_tokens: 10, completion_tokens: 0, prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 2 }
+          const next = { prompt_tokens: 12, completion_tokens: 1, ...(fault === 'regressing-split' ? { prompt_cache_hit_tokens: 7 } : {}) }
+          return new Response([first, next].map(usage => 'data: ' + JSON.stringify({ choices: [], usage }) + '\n\n').join(''))
+        }
         if (fault === 'invalid-cache') return new Response(`${usageFrame}data: ${JSON.stringify({ usage: { prompt_tokens: 10, prompt_cache_hit_tokens: 20 } })}\n\n`)
         if (fault === 'error-with-usage') return new Response(`data: ${JSON.stringify({ error: { message: 'fixture' }, usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\n`)
         let reads = 0
@@ -613,7 +618,10 @@ describe.skipIf(!available)('B0 durable runtime foundation (real isolated PG)', 
       await expect(chatWithTools(request)).rejects.toThrow()
       const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { taskRootId: f.rootId } } })
       expect(attempt.status).toBe('unknown')
-      expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: attempt.id } })).toMatchObject({ source: 'reported', promptTokens: 10, completionTokens: 0, settlementStatus: 'pending' })
+      expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: attempt.id } })).toMatchObject({
+        source: 'reported', promptTokens: 10, completionTokens: 0, settlementStatus: 'pending',
+        ...(fault.endsWith('-split') ? { cacheHitTokens: 8, cacheMissTokens: 2 } : {}),
+      })
       expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(0)
       await expect(chatWithTools(request)).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
       expect(fetchMock).toHaveBeenCalledOnce()

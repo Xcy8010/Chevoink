@@ -1,5 +1,4 @@
 import { coverSelectionTurn } from './runtime-cover-contract.js'
-import { getAgentToolPresentation } from '../../../shared/agent-tool-presentation.js'
 import { rejectedMemorySection } from './memory-retry-target.js'
 import { z } from 'zod'
 import { REVIEW_OUTCOMES } from '../../../shared/review-lifecycle.js'
@@ -8,7 +7,7 @@ import type { AgentStreamEventBody, AgentToolDisplayPayload, AgentMessagePart, A
 import { appendAgentFinalTextAfterTools } from '../../../shared/agent-author-view.js'
 import { normalizeAgentFinalText, prependAgentActivityTitle, readAgentActivityTitle, visibleAgentActivityTitle } from '../../../shared/agent-activity-title.js'
 import { formatFullContentRefusal, isFullContentRefusal, usesAgentContentPolicy } from '../generative-content-policy.js'
-import { argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
+import { argumentRepairTools, isInPlaceCorrection, pendingDraftRepair } from './tool-turn-history.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { readExecutionFrame, readExecutionStateInTransaction } from './runtime-state.js'
@@ -68,6 +67,7 @@ export async function persistProjectedMessages(tx: RuntimeTx, source: AgentExecu
         snapshot = historyRollback.parse(receipt.result).toolResult.snapshot
       }
       const result = { status: body.ok ? 'success' as const : 'failed' as const, summary: body.summary,
+        ...(body.argumentRejected ? { argumentRejected: true as const } : {}),
         ...(body.toolName !== 'continuity_validate' && body.toolName !== 'chapter_bridge_commit' && body.reviewOutcome ? { reviewOutcome: body.reviewOutcome } : {}),
         ...(body.reviewedChapter ? { reviewedChapter: body.reviewedChapter } : {}),
         ...(body.durationMs !== undefined ? { durationMs: body.durationMs } : {}), ...(body.display ? { display: body.display } : {}),
@@ -140,7 +140,8 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
     if (appended.role === 'assistant') {
       if (followup.length) return runtimeError('RUNTIME_RECEIPT_INVALID', '模型归约事件不符合消息追加合同。')
       const events: AgentStreamEventBody[] = []
-      const raw = appended.content ?? ''
+      const correction = previous.state.liveInputPhase !== 'reply' && isInPlaceCorrection(previous.state.messages, appended.toolCalls)
+      const raw = correction ? '' : appended.content ?? ''
       if (!appended.toolCalls?.length && usesAgentContentPolicy(previous.state.messages) && isFullContentRefusal(raw)) {
         return [{ type: 'text.final', messageId, text: formatFullContentRefusal(raw), asReasoning: false, replyOnly: true }]
       }
@@ -156,22 +157,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
       const wrapUp = previous.state.liveInputPhase !== 'reply' && !toolCall && previous.state.messages.some(message => message.role === 'assistant' && message.toolCalls?.some(call => isChapterBodyWriter(call.name)))
         ? await readSavedChapterWrapUp(tx, { runId: source.runId, novelId: current.root.novelId, userId: current.root.userId }, metadata.text)
         : undefined
-      let prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
-      // A tool-only first turn can omit its opening. Describe only the actual
-      // first operation, never infer completion or write into model history.
-      if (!prose.trim() && toolCall && frame.state.turn === 1 && toolCall.name !== 'ask_user') {
-        const binding = await tx.agentGoalExecution.findUnique({ where: { runId: source.runId },
-          select: { trigger: true, goalId: true, goalRevision: true } })
-        if (binding && binding.trigger !== 'subagent') {
-          const revision = await tx.agentGoalRevision.findUniqueOrThrow({ where: {
-            goalId_revision: { goalId: binding.goalId, revision: binding.goalRevision },
-          }, select: { objective: true } })
-          if (!/(?:不要|无需|不必|省略|别).{0,6}(?:汇报|过程|进度|开场)|只(?:要|输出|回复)正文/u.test(revision.objective)) {
-            const action = title ?? getAgentToolPresentation(toolCall.name).label
-            prose = '我先' + action.replace(/^正在/u, '') + '。'
-          }
-        }
-      }
+      const prose = humanizeAgentVisibleText(wrapUp ?? metadata.text)
       if (title) events.push({ type: 'activity.title', messageId, title })
       if (appended.reasoning) events.push({ type: 'reasoning.delta', messageId, delta: appended.reasoning })
       // A reply with no pending calls can be visible before completion is committed.
@@ -255,6 +241,7 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
         summary: humanizeAgentVisibleText(parsedResult.data.toolResult.summary), durationMs: Math.max(0, receipt.createdAt.getTime() - operation.createdAt.getTime()),
         ...(operation.action !== 'continuity_validate' && operation.action !== 'chapter_bridge_commit' && parsedResult.data.toolResult.reviewOutcome ? { reviewOutcome: parsedResult.data.toolResult.reviewOutcome } : {}),
         ...(reviewedChapter ? { reviewedChapter } : {}),
+        ...(appended.argumentRejected ? { argumentRejected: true as const } : {}),
         ...(parsedResult.data.code || parsedResult.data.toolResult.failureCode ? { failureCode: parsedResult.data.code ?? parsedResult.data.toolResult.failureCode } : {}),
         ...(operation.status === 'succeeded' && parsedResult.data.toolResult.display ? { display: parsedResult.data.toolResult.display as AgentToolDisplayPayload } : {}) },
       ...(terminal?.content ? [{ type: 'text.final' as const, messageId, text: terminal.content, asReasoning: false, afterTools: true as const, replyOnly: true as const }] : [])]

@@ -11,7 +11,28 @@ import {
 } from '../../api/lib/agent/checkpoint.js'
 import { createRepeatDetector } from '../../api/lib/agent/repeat-detect.js'
 import { toolSignature, ToolAdmissionGuard } from '../../api/lib/agent/tool-signature.js'
-import { createProtocolRecoveryGuard, emptyResponseRecoveryOutputTokens, isContinuationRequest, promisesFurtherAction, requiresNextChapterDelivery } from '../../api/lib/agent/completion-guard.js'
+import { createProtocolRecoveryGuard, emptyResponseRecoveryOutputTokens, isContinuationRequest, promisesFurtherAction, requiresNextChapterDelivery, unfinishedPlanAfterRead } from '../../api/lib/agent/completion-guard.js'
+
+it('distinguishes a plan after verified lookups from an optional suggestion, a receipt or a corrective answer', () => {
+  const search = { role: 'assistant' as const, content: '衔接没有问题。现在把新信息补进档案，另核对货栈的名字。',
+    toolCalls: [{ id: 'a', name: 'memory_search', arguments: '{}' }, { id: 'b', name: 'chapter_read', arguments: '{}' }] }
+  const read = { role: 'tool' as const, toolCallId: 'a', content: '结果', verifiedRead: true as const }
+  const second = { ...read, toolCallId: 'b' }
+  const plan = '船主的档案里加一句他欠了租金，学徒的档案里更新他对账目的误会；卷一进展也补一句。'
+  const history = [search, read, second]
+  expect(unfinishedPlanAfterRead(history, plan)).toBe(true)
+  expect(unfinishedPlanAfterRead(history, '给船主的档案补入欠款期限。')).toBe(true)
+  expect(unfinishedPlanAfterRead([{ ...search, content: '我先看看旧记录。' }, read, second], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([search, read], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([search, read, read], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([search, read, { ...second, verifiedRead: undefined }], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([{ ...search, content: '建议更新内容。' }, read, second], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([{ ...search, content: '对照前文。' }, read, { ...second, content: search.content }], plan)).toBe(false)
+  expect(unfinishedPlanAfterRead([...history, { role: 'system', content: '请核实原目标' }], plan)).toBe(false)
+  for (const answer of ['档案已经更新。', '更新了租金。', '暂时无法更新档案。', '建议补一句。', '需要我更新吗？', '“档案里补一句。”', '本章已交付。']) {
+    expect(unfinishedPlanAfterRead(history, answer), answer).toBe(false)
+  }
+})
 
 it('strictly increases truncated output within declared capacity and actual remaining context', () => {
   expect(emptyResponseRecoveryOutputTokens(8192, undefined, 128000)).toBe(16384)

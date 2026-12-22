@@ -1,6 +1,22 @@
 import { DataAccessError, prisma } from '../../prisma.js'
 import type { Prisma } from '@prisma/client'
-import type { AgentSkill, SkillPhase } from './index.js'
+import { resolveSkillResource, type AgentSkill, type SkillPhase, type SkillRouteDecision } from './index.js'
+
+/** Only public identifiers and routing metadata belong in the receipt. */
+export function initialSkillReceipt(route: SkillRouteDecision) {
+  const selected = route.selected.map(({ id, name, version }) => ({ id, name, version }))
+  return {
+    phase: route.phase, routerVersion: route.routerVersion,
+    candidates: route.candidates.map(({ skill, score, reasonCodes }) => ({
+      id: skill.id, name: skill.name, version: skill.version, score: Math.round(score * 100) / 100, reasonCodes,
+    })),
+    selected, loaded: route.selected.flatMap(skill => {
+      const resource = resolveSkillResource(skill, route.phase)
+      return resource ? [{ id: skill.id, name: skill.name, version: skill.version, phase: resource.phase, source: 'route' }] : []
+    }),
+    reasonCodes: route.reasonCodes, confidence: route.confidence, estimatedTokens: route.estimatedTokens,
+  }
+}
 
 /** Atomic, scoped union; retries/resumes cannot erase loads from earlier phases.
  * No content/prompts are retained. One run counts once per skill, not per load. */

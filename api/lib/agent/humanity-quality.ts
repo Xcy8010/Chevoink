@@ -37,8 +37,9 @@ import { qualityAutoRepairPending, qualityReportMatchesContent, selectAutomaticQ
 export const HUMANITY_CRITIC_VERSION = 'humanity-critic.v6'
 export const FROZEN_V5_HUMANITY_CRITIC_VERSION = 'humanity-critic.v5'
 /** Finding fields stay v6; prompt protocol separately identifies reassessment rules. */
-export const HUMANITY_PROMPT_PROTOCOL = 'humanity-context.v7'
-export type HumanityPromptProtocol = typeof HUMANITY_PROMPT_PROTOCOL | 'humanity-context.v2' | 'humanity-context.v3' | 'humanity-context.v4' | 'humanity-context.v5' | 'humanity-context.v6'
+export const HUMANITY_PROMPT_PROTOCOL = 'humanity-context.v8'
+export const previousReviewProtocols = ['humanity-context.v2', 'humanity-context.v3', 'humanity-context.v4', 'humanity-context.v5', 'humanity-context.v6', 'humanity-context.v7'] as const
+export type HumanityPromptProtocol = typeof HUMANITY_PROMPT_PROTOCOL | typeof previousReviewProtocols[number]
 export const FROZEN_V4_HUMANITY_CRITIC_VERSION = 'humanity-critic.v4'
 export const PREVIOUS_HUMANITY_CRITIC_VERSION = 'humanity-critic.v3'
 export const LEGACY_HUMANITY_CRITIC_VERSION = 'humanity-critic.v2'
@@ -56,186 +57,11 @@ export type LocatedQualityFinding = {
   confidence: number
 }
 
-type Paragraph = { text: string; start: number; end: number }
-type Sentence = { text: string; start: number; end: number }
+export { analyzeDeterministicQuality } from './quality-signals.js'
 
 const hashText = (value: string): string => createHash('sha256').update(value).digest('hex')
 const clip = (value: string, max: number): string => value.length <= max ? value : `${value.slice(0, max - 1)}…`
 const asStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-
-function splitParagraphs(content: string): Paragraph[] {
-  const paragraphs: Paragraph[] = []
-  const matcher = /[^\n]+/g
-  let match: RegExpExecArray | null
-  while ((match = matcher.exec(content))) {
-    const raw = match[0]
-    const leading = raw.length - raw.trimStart().length
-    const text = raw.trim()
-    if (!text) continue
-    const start = match.index + leading
-    paragraphs.push({ text, start, end: start + text.length })
-  }
-  return paragraphs
-}
-
-function splitSentences(content: string): Sentence[] {
-  const sentences: Sentence[] = []
-  const matcher = /[^。！？!?…\n]+(?:[。！？!?…]+|(?=\n|$))/g
-  let match: RegExpExecArray | null
-  while ((match = matcher.exec(content))) {
-    const raw = match[0]
-    const leading = raw.length - raw.trimStart().length
-    const text = raw.trim()
-    if (text.length < 2) continue
-    const start = match.index + leading
-    sentences.push({ text, start, end: start + text.length })
-  }
-  return sentences
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) return 0
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
-}
-
-/** World-internal display rows are data, not parallel narrative sentences. */
-function isDisplayRow(text: string): boolean {
-  return /^[「【[][^\n：:，,。！？（）()]{1,24}[：:][^\n]{1,160}[」】\]][。！!]?$/u.test(text.trim())
-}
-
-function chineseBigrams(value: string): Set<string> {
-  const compact = value.replace(/[\s，。！？!?、：“”‘’（）()—…]/g, '')
-  const result = new Set<string>()
-  for (let index = 0; index < compact.length - 1; index += 1) result.add(compact.slice(index, index + 2))
-  return result
-}
-
-function jaccard(left: Set<string>, right: Set<string>): number {
-  if (left.size === 0 || right.size === 0) return 0
-  let intersection = 0
-  for (const item of left) if (right.has(item)) intersection += 1
-  return intersection / (left.size + right.size - intersection)
-}
-
-function evidenceFinding(input: Omit<LocatedQualityFinding, 'evidence'> & { content: string }): LocatedQualityFinding {
-  const { content, ...finding } = input
-  const end = Math.min(input.end, input.start + 360)
-  return { ...finding, end, evidence: content.slice(input.start, end) }
-}
-
-export function analyzeDeterministicQuality(content: string, recentChapterTexts: string[] = []): {
-  metrics: Record<string, number | string[]>
-  findings: LocatedQualityFinding[]
-} {
-  const paragraphs = splitParagraphs(content)
-  const sentences = splitSentences(content)
-  const sentenceLengths = sentences.map((item) => item.text.replace(/\s/g, '').length)
-  const findings: LocatedQualityFinding[] = []
-  const medianSentenceChars = median(sentenceLengths)
-  const dialogueChars = paragraphs
-    .filter((item) => /^[“「『"]/.test(item.text) || /[”」』"]\s*$/.test(item.text))
-    .reduce((sum, item) => sum + item.text.length, 0)
-
-  for (let index = 1; index < paragraphs.length; index += 1) {
-    const previous = splitSentences(paragraphs[index - 1].text).map((item) => item.text.length)
-    const current = splitSentences(paragraphs[index].text).map((item) => item.text.length)
-    const previousMedian = median(previous)
-    const currentMedian = median(current)
-    const ratio = Math.max(previousMedian, currentMedian) / Math.max(1, Math.min(previousMedian, currentMedian))
-    if (ratio >= 2.8 && paragraphs[index].text.length >= 70 && paragraphs[index - 1].text.length >= 40) {
-      findings.push(evidenceFinding({
-        signal: 'style_drift', source: 'deterministic', severity: 'advisory', confidence: 0.72,
-        start: paragraphs[index].start, end: paragraphs[index].end, content,
-        explanation: `相邻段落句长中位数从 ${Math.round(previousMedian)} 变为 ${Math.round(currentMedian)}，变化达到 ${ratio.toFixed(1)} 倍；这里只提示漂移，不判定长句或短句本身错误。`,
-        suggestion: '核对该变化是否来自视角、场景节奏或作者有意处理；若不是，只调整这一段的句群节奏。',
-      }))
-    }
-  }
-
-  for (let index = 1; index < sentences.length; index += 1) {
-    if (isDisplayRow(sentences[index - 1].text) && isDisplayRow(sentences[index].text) && sentences[index - 1].text !== sentences[index].text) continue
-    const similarity = jaccard(chineseBigrams(sentences[index - 1].text), chineseBigrams(sentences[index].text))
-    if (similarity >= 0.58 && Math.min(sentences[index - 1].text.length, sentences[index].text.length) >= 12) {
-      findings.push(evidenceFinding({
-        signal: 'explanation_echo', source: 'deterministic', severity: 'warning', confidence: Math.min(0.95, similarity),
-        start: sentences[index].start, end: sentences[index].end, content,
-        explanation: `本句与前句词组重合度为 ${similarity.toFixed(2)}，可能在动作或对白后再次解释同一信息。`,
-        suggestion: '优先删除重复解释；若承担新信息，只保留新增部分。',
-      }))
-    }
-  }
-
-  for (let index = 0; index <= sentences.length - 3; index += 1) {
-    const group = sentences.slice(index, index + 3)
-    if (group.every(item => isDisplayRow(item.text)) && new Set(group.map(item => item.text)).size === group.length) continue
-    const openings = group.map((item) => item.text.replace(/^[“「『"'‘’\s]+/, '').slice(0, 3))
-    const lengths = group.map((item) => item.text.length)
-    const closeLengths = Math.max(...lengths) - Math.min(...lengths) <= Math.max(5, median(lengths) * 0.18)
-    if (openings.every((item) => item && item === openings[0]) || closeLengths && group.every((item) => /[，,]/.test(item.text))) {
-      findings.push(evidenceFinding({
-        signal: 'sentence_homology', source: 'deterministic', severity: 'advisory', confidence: 0.68,
-        start: group[0].start, end: group[2].end, content,
-        explanation: '连续三句具有相同起句或近似长度与停顿结构，可能形成机械排比；有意排比则可保留。',
-        suggestion: '仅在非刻意修辞时打散其中一句的观察角度或信息落点，不做同义词轮换。',
-      }))
-      index += 2
-    }
-  }
-
-  const allReference = recentChapterTexts.join('\n')
-  const imageMatcher = /(像|仿佛|如同|好似)[^，。！？!?\n]{2,28}/g
-  const seen = new Map<string, number>()
-  let image: RegExpExecArray | null
-  while ((image = imageMatcher.exec(content))) {
-    const normalized = image[0].replace(/\s/g, '')
-    const priorCount = seen.get(normalized) ?? 0
-    const repeatedRecently = allReference.includes(normalized)
-    if (priorCount > 0 || repeatedRecently) {
-      findings.push(evidenceFinding({
-        signal: 'image_repetition', source: 'deterministic', severity: 'advisory', confidence: repeatedRecently ? 0.78 : 0.7,
-        start: image.index, end: image.index + image[0].length, content,
-        explanation: repeatedRecently ? '这个完整意象在近期章节已经出现。' : '这个完整意象在本章重复出现。',
-        suggestion: '若不是主题回声，保留最有效的一处，其余改为人物动作、物件变化或直接叙述。',
-      }))
-    }
-    seen.set(normalized, priorCount + 1)
-  }
-
-  // World-internal panels, written quotes and dialogue may contain motion or
-  // parentheses. Narrative emphasis outside those contexts remains reviewable.
-  const cornerQuoteMatcher = /「([^」\n]{18,360})」/g
-  let cornerQuote: RegExpExecArray | null
-  while ((cornerQuote = cornerQuoteMatcher.exec(content))) {
-    const inner = cornerQuote[1]
-    const prefix = content.slice(Math.max(0, cornerQuote.index - 40), cornerQuote.index)
-    if (isDisplayRow(cornerQuote[0]) || /(?:说|问|喊|答|念|写着|写道|记着|记载|显示|提示|面板|屏幕|读到|引文)[^。！？\n]{0,16}$/u.test(prefix)) continue
-    const narrationCue = /[（）()]|(?:镜头|画面|转场|那段|过程|一路|拐进|挤着|穿过|进入|走到|来到|门内|屋里)/.test(inner)
-    if (!narrationCue) continue
-    findings.push(evidenceFinding({
-      signal: 'punctuation_misuse', source: 'deterministic', severity: 'warning', confidence: 0.9,
-      start: cornerQuote.index, end: cornerQuote.index + cornerQuote[0].length, content,
-      explanation: '这段包含转场、画面或动作过程，却被「」整体包裹；「」不能作为叙述段落的视觉强调符号。',
-      suggestion: '保留原叙述内容，只移除误用的「」；人物直接说出或逐字引用的内容不改。',
-    }))
-  }
-
-  const deduplicated = findings.filter((finding, index, all) =>
-    all.findIndex((item) => item.signal === finding.signal && item.start === finding.start && item.end === finding.end) === index)
-  return {
-    metrics: {
-      paragraphCount: paragraphs.length,
-      sentenceCount: sentences.length,
-      medianSentenceChars: Math.round(medianSentenceChars * 10) / 10,
-      maxSentenceChars: sentenceLengths.length ? Math.max(...sentenceLengths) : 0,
-      dialogueRatio: content.length ? Math.round((dialogueChars / content.length) * 1_000) / 1_000 : 0,
-      deterministicSignalCount: deduplicated.length,
-      deterministicSignals: [...new Set(deduplicated.map((item) => item.signal))],
-    },
-    findings: deduplicated.slice(0, 20),
-  }
-}
 
 export async function getOwnedQualityChapter(userId: string, novelId: string, chapterId: string, db: Prisma.TransactionClient = prisma) {
   const chapter = await db.chapter.findFirst({
@@ -352,7 +178,7 @@ export async function resolveQualityChapterTarget(
   return input.fallbackChapterId
 }
 
-export async function buildHumanityQualityContext(userId: string, novelId: string, chapterId: string, runId?: string, db: Prisma.TransactionClient = prisma) {
+export async function buildHumanityQualityContext(userId: string, novelId: string, chapterId: string, runId?: string, db: Prisma.TransactionClient = prisma, legacyRecall = false) {
   const chapter = await getOwnedQualityChapter(userId, novelId, chapterId, db)
   const scope = await qualityCompilationScope(db, userId, novelId, runId)
   const [charter, compilation, profiles, anchors, recentChapters, feedback, dataControl, original] = await Promise.all([
@@ -362,8 +188,8 @@ export async function buildHumanityQualityContext(userId: string, novelId: strin
       include: { bridge: true, sceneTasks: { orderBy: { ordinal: 'asc' } } },
       orderBy: { updatedAt: 'desc' },
     }),
-    db.characterVoiceProfile.findMany({ where: { userId, novelId, status: 'confirmed' }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 12 }),
-    db.experienceAnchor.findMany({ where: { userId, novelId, status: 'confirmed' }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 30 }),
+    db.characterVoiceProfile.findMany({ where: { userId, novelId, status: 'confirmed' }, select: { id: true, characterName: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], ...(legacyRecall ? { take: 12 } : {}) }),
+    db.experienceAnchor.findMany({ where: { userId, novelId, status: 'confirmed' }, select: { id: true, characterName: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: legacyRecall ? 30 : undefined, distinct: legacyRecall ? undefined : ['characterName'] }),
     db.chapter.findMany({
       where: { ...activeChapterScope(novelId), orderIndex: { lt: chapter.orderIndex } },
       select: { id: true, title: true, revision: true, content: true, orderIndex: true }, orderBy: { orderIndex: 'desc' }, take: 3,
@@ -371,14 +197,52 @@ export async function buildHumanityQualityContext(userId: string, novelId: strin
     db.qualityFinding.groupBy({
       by: ['signal', 'authorFeedback'], where: { userId, novelId, authorFeedback: { not: null } }, _count: { _all: true }, orderBy: [{ signal: 'asc' }, { authorFeedback: 'asc' }],
     }),
-    db.agentDataControl.findUnique({ where: { userId_novelId: { userId, novelId } }, select: { qualityTelemetryEnabled: true } }),
+    db.agentDataControl.findUnique({ where: { userId_novelId: { userId, novelId } }, select: { qualityTelemetryEnabled: true, privateStyleEnabled: true } }),
     runId ? readOriginalTaskRequest(db, { userId, novelId, runId }) : Promise.resolve(null),
   ])
 
-  const mentionedProfiles = profiles.filter((profile) => chapter.content.includes(profile.characterName)).slice(0, 6)
-  const mentionedNames = new Set(mentionedProfiles.map((profile) => profile.characterName))
-  const relevantAnchors = anchors
-    .filter((anchor) => mentionedNames.has(anchor.characterName) || chapter.content.includes(anchor.characterName))
+  // Identify cast before truncating large voice samples and experience data.
+  // Unscoped entity aliases may contain future disclosures; only the public
+  // projection at this chapter may expand a character mention.
+  const names = new Set([...profiles, ...anchors].map(item => item.characterName))
+  const mentioned = new Set([...names].filter(name => chapter.content.includes(name)))
+  if (!legacyRecall && mentioned.size < names.size) {
+    const { currentStoryMemoryWhere } = await import('./story-memory.js')
+    const { projectStoryMemoryAt } = await import('./story-profile.js')
+    const cards = await db.projectMemoryEntry.findMany({
+      where: { ...await currentStoryMemoryWhere(db, novelId), memoryType: 'characterCard', status: 'confirmed' },
+      select: { id: true, memoryType: true, title: true, content: true, aliases: true, sourceChapterId: true, profileTracked: true },
+    })
+    const visible = await projectStoryMemoryAt(db, novelId, cards, { atChapterOrder: chapter.orderIndex, publicOnly: true })
+    const unique = new Map<string, string | null>()
+    for (const card of visible) for (const alias of [card.title, ...card.aliases]) {
+      if (alias && chapter.content.includes(alias)) unique.set(alias, unique.has(alias) ? null : card.title)
+    }
+    for (const name of unique.values()) if (name && names.has(name)) mentioned.add(name)
+  }
+  const where = { userId, novelId, status: 'confirmed' as const, characterName: { in: [...mentioned] } }
+  const [voices, related] = mentioned.size ? await Promise.all([
+    db.characterVoiceProfile.findMany({ where: legacyRecall ? { ...where, id: { in: profiles.map(p => p.id) } } : where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 6 }),
+    db.experienceAnchor.findMany({ where: legacyRecall ? { ...where, id: { in: anchors.map(a => a.id) } } : where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 30 }),
+  ]) : [[], []]
+  // A confirmed profile can have been learned much later than the target.
+  // Its generalizations are only grounded if all supporting samples still fit.
+  const samplesOf = (samples: unknown) => Array.isArray(samples) ? samples as CharacterVoiceProfileInput['voiceSamples'] : []
+  const sources = new Set(related.filter(item => item.sourceType === 'chapter').map(item => item.sourceId))
+  for (const profile of voices) for (const sample of samplesOf(profile.voiceSamples)) {
+    if (sample?.sourceChapterId) sources.add(sample.sourceChapterId)
+  }
+  const revisions = new Map(sources.size ? (await db.chapter.findMany({
+    where: { ...activeChapterScope(novelId), authorId: userId, id: { in: [...sources] }, orderIndex: { lte: chapter.orderIndex } },
+    select: { id: true, revision: true },
+  })).map(item => [item.id, item.revision] as const) : [])
+  const mentionedProfiles = voices.filter(profile => {
+    const samples = samplesOf(profile.voiceSamples)
+    return samples.length && samples.every(sample => sample?.sourceChapterId && sample.sourceRevision
+      && revisions.get(sample.sourceChapterId) === sample.sourceRevision)
+  })
+  const relevantAnchors = related
+    .filter(item => item.sourceType === 'author_input' || item.sourceType === 'chapter' && revisions.get(item.sourceId) === item.sourceRevision)
     .sort((left, right) => {
       const leftScore = Number(chapter.content.includes(left.triggerEvent.slice(0, 12))) + Number(chapter.content.includes(left.sensoryCue.slice(0, 8)))
       const rightScore = Number(chapter.content.includes(right.triggerEvent.slice(0, 12))) + Number(chapter.content.includes(right.sensoryCue.slice(0, 8)))
@@ -400,7 +264,11 @@ export async function buildHumanityQualityContext(userId: string, novelId: strin
       findings: { orderBy: [{ startOffset: 'asc' }, { id: 'asc' }], select: { id: true, signal: true, severity: true,
         evidenceExcerpt: true, explanation: true, suggestion: true, disposition: true, authorFeedback: true, feedbackReason: true } } },
   }) : null
-  return { chapter, charter, compilation, profiles: mentionedProfiles, anchors: relevantAnchors, recentChapters, feedback: dataControl?.qualityTelemetryEnabled === false ? [] : feedback,
+  // Match the approved voice to the saved scene, without sending source examples.
+  const { getLearnedStyleDigest } = await import('./style-learning.js')
+  const { sceneStyleDigest } = await import('./draft-rhythm.js')
+  const reviewStyle = legacyRecall || dataControl?.privateStyleEnabled === false ? '' : sceneStyleDigest(await getLearnedStyleDigest(userId, novelId, db), chapter.content, true)
+  return { ...(reviewStyle ? { reviewStyle } : {}), chapter, charter, compilation, profiles: mentionedProfiles, anchors: relevantAnchors, recentChapters, feedback: dataControl?.qualityTelemetryEnabled === false ? [] : feedback,
     originalRequest: original?.prompt ?? null,
     chapterWritingBackground: runId ? await readChapterWritingBackground(db, { userId, novelId, runId }, chapterId) : [],
     ...(priorReviewCycle ? { priorReviewCycle } : {}), ...(priorReport ? { priorQualityJudgment: {
@@ -418,8 +286,9 @@ export function qualityReviewContextHash(bundle: Awaited<ReturnType<typeof build
     charter: bundle.charter, compiler: bundle.compilation ? { id: bundle.compilation.id, bridge: bundle.compilation.bridge, sceneTasks: bundle.compilation.sceneTasks } : null,
     profiles: bundle.profiles, anchors: bundle.anchors, recentChapters: bundle.recentChapters, feedback: bundle.feedback, originalRequest: bundle.originalRequest ?? null,
     chapterWritingBackground: bundle.chapterWritingBackground,
-    ...(promptProtocol === HUMANITY_PROMPT_PROTOCOL ? { priorQualityJudgment: bundle.priorQualityJudgment ?? null } : {}),
-    ...((promptProtocol === 'humanity-context.v5' || promptProtocol === 'humanity-context.v6' || promptProtocol === HUMANITY_PROMPT_PROTOCOL) ? { priorReviewCycle: bundle.priorReviewCycle ?? null } : {}),
+    ...(promptProtocol === HUMANITY_PROMPT_PROTOCOL && bundle.reviewStyle ? { reviewStyle: bundle.reviewStyle } : {}),
+    ...(promptProtocol === 'humanity-context.v7' || promptProtocol === HUMANITY_PROMPT_PROTOCOL ? { priorQualityJudgment: bundle.priorQualityJudgment ?? null } : {}),
+    ...((promptProtocol === 'humanity-context.v5' || promptProtocol === 'humanity-context.v6' || promptProtocol === 'humanity-context.v7' || promptProtocol === HUMANITY_PROMPT_PROTOCOL) ? { priorReviewCycle: bundle.priorReviewCycle ?? null } : {}),
   }))
 }
 
@@ -506,13 +375,18 @@ export async function persistHumanityQualityReport(input: {
   await tx.$queryRaw`SELECT id FROM chapters WHERE id = ${input.chapterId} AND author_id = ${input.userId} AND novel_id = ${input.novelId} FOR UPDATE`
   const chapter = await getOwnedQualityChapter(input.userId, input.novelId, input.chapterId, tx)
   if (chapter.revision !== input.chapterRevision) throw new DataAccessError(409, 'QUALITY_SOURCE_STALE', '章节在质量检查期间已被修改，请基于最新版本重新检查。')
-  if (input.qualityContextHash && qualityReviewContextHash(await buildHumanityQualityContext(input.userId, input.novelId, input.chapterId, input.runId, tx), input.criticPromptProtocol) !== input.qualityContextHash) {
+  if (input.qualityContextHash && qualityReviewContextHash(await buildHumanityQualityContext(input.userId, input.novelId, input.chapterId, input.runId, tx, !!input.criticPromptProtocol && input.criticPromptProtocol !== HUMANITY_PROMPT_PROTOCOL), input.criticPromptProtocol) !== input.qualityContextHash) {
     throw new DataAccessError(409, 'QUALITY_SOURCE_STALE', '邻章、作者要求或质量参考在检查期间已变化，旧意见未保存为当前报告。')
   }
 
   if (input.sources && !validateQualityEvidenceSources(input.sources, { userId: input.userId, novelId: input.novelId,
     chapterId: input.chapterId, chapterRevision: chapter.revision }, chapter.content)) throw new DataAccessError(409, 'QUALITY_SOURCE_STALE', '原文证据表与当前作者、作品、章节或版本不一致，未保存为完整报告。')
   const { findings, complete, unlocatedFindings, omittedFindings, criticFindingCount } = prepareQualityFindings(chapter.content, input.deterministicFindings, input.criticFindings, input.criticComplete === true, input.sources, input.criticResponseDiagnostic?.parserVersion)
+  // Preserve the editor's first grounded priority across the database sort by
+  // paragraph position. The anchor is a reading aid, never edit permission.
+  const priority = complete && input.criticPromptProtocol === HUMANITY_PROMPT_PROTOCOL
+    ? findings.find(item => item.source === 'critic' && item.severity === 'warning' && item.signal === 'causal_gap')
+      ?? findings.find(item => item.source === 'critic' && item.severity === 'warning') : undefined
   const actionableCount = findings.filter((finding) => finding.severity !== 'advisory').length
   const scope = await qualityCompilationScope(tx, input.userId, input.novelId, input.runId)
   if (input.compilationId && !await tx.storyCompilation.findFirst({ where: { id: input.compilationId, userId: input.userId, novelId: input.novelId, chapterId: input.chapterId, ...scope } })) {
@@ -528,6 +402,7 @@ export async function persistHumanityQualityReport(input: {
       chapterId: input.chapterId, chapterRevision: chapter.revision, mode: input.mode,
       status: !complete ? 'failed' : actionableCount > 0 ? 'needs_repair' : 'passed', repairRound: 0,
       deterministicMetrics: { ...input.deterministicMetrics, ...(input.criticPromptProtocol ? { criticPromptProtocol: input.criticPromptProtocol } : {}), ...(input.qualityContextHash ? { qualityContextHash: input.qualityContextHash } : {}), independentCheck: complete ? 'complete' : 'unavailable', contentHash: hashText(chapter.content),
+        ...(priority ? { reviewPriority: { start: priority.start, end: priority.end, signal: priority.signal } } : {}),
         ...(input.sources ? { evidenceSourceProtocol: input.sources.protocol, evidenceSourceIdentity: input.sources.identity,
           evidenceSourceTableHash: hashText(JSON.stringify(input.sources)) } : {}),
         unlocatedFindings, omittedFindings, criticFindingCount, droppedFindings: input.criticDropped ?? 0,

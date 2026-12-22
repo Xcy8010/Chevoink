@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildComposerPrompt } from '../../src/features/studio/agent/composer-content'
+import { buildComposerPrompt, parseComposerReferenceTransfer } from '../../src/features/studio/agent/composer-content'
 import type { ComposerReference } from '../../src/features/studio/agent/agentStore'
 
 const reference: ComposerReference = {
@@ -14,6 +14,11 @@ const reference: ComposerReference = {
 }
 
 describe('Agent 输入框行内引用', () => {
+  it('keeps an explicitly scoped chip distinct from plain and transferred references', () => {
+    const edit = { ...reference, editRange: { chapterId: 'chapter', start: 287, end: 288 }, text: '「' }
+    expect(buildComposerPrompt('改标点', [edit])).toContain('仅改选区')
+    expect(parseComposerReferenceTransfer(JSON.stringify(edit))).not.toHaveProperty('editRange')
+  })
   it('按照行内位置保留引用前后的提示词', () => {
     const result = buildComposerPrompt('请看这里并续写', [reference])
 

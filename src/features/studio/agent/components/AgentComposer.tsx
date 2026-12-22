@@ -1,3 +1,4 @@
+import ComposerTray from './ComposerTray'
 import { useShortcuts } from '../../studio-shortcuts'
 import { useComposerHeight } from '../../use-composer-height'
 import { requestStudioPhoneVerification } from '@/features/account/studio-phone-access'
@@ -202,7 +203,7 @@ function createReferenceNode(reference: ComposerReference): HTMLSpanElement {
   name.textContent = reference.name
   const lines = document.createElement('span')
   lines.className = 'ml-1 shrink-0 text-[var(--text-tertiary)]'
-  lines.textContent = reference.kind === 'memory' ? '卡片' : referenceLineLabel(reference)
+  lines.textContent = reference.editRange ? '仅改选区' : reference.kind === 'memory' ? '卡片' : referenceLineLabel(reference)
   chip.setAttribute('aria-label', reference.kind === 'memory'
     ? `记忆引用：${reference.name}`
     : `${referenceKindLabel(reference)}引用：${reference.name}，第 ${referenceLineLabel(reference)} 行`)
@@ -212,7 +213,7 @@ function createReferenceNode(reference: ComposerReference): HTMLSpanElement {
 
 function readComposerContent(root: HTMLDivElement, knownReferences: ComposerReference[]): ParsedComposerContent {
   const referenceMap = new Map(knownReferences.map((reference) => [reference.id, reference]))
-  const references: ComposerReference[] = []
+  const references: ComposerReference[] = knownReferences.filter(item => item.excerpt)
   let draft = ''
   for (const node of Array.from(root.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -238,7 +239,7 @@ function readComposerContent(root: HTMLDivElement, knownReferences: ComposerRefe
 
 function writeComposerContent(root: HTMLDivElement, draft: string, references: ComposerReference[]): void {
   root.replaceChildren()
-  const ordered = [...references].sort((left, right) => left.offset - right.offset)
+  const ordered = references.filter(item => !item.excerpt).sort((left, right) => left.offset - right.offset)
   let cursor = 0
   for (const reference of ordered) {
     const offset = Math.max(cursor, Math.min(draft.length, reference.offset))
@@ -566,8 +567,9 @@ export function AgentComposer({
   const submitting = sending && !continueLock.current
   const showContinue = !submitting && !publicSearch && Boolean(onContinue) && isComposerBlank(prompt) && references.length === 0 && attachments.length === 0
   const canContinue = showContinue && !running && !disabled && !modelLoading && !sending && !voiceActive && !pendingVoice && uploading === 0
-  const showPlaceholder = !composing && (submitting || (blankDraft && !hardBreak && references.length === 0))
-  const offeredNextPrompt = showPlaceholder && !running && !stopping && !disabled && !sending && !voiceActive &&
+  const excerpts = references.filter(item => item.excerpt)
+  const showPlaceholder = !composing && (submitting || (blankDraft && !hardBreak && references.length === excerpts.length))
+  const offeredNextPrompt = showPlaceholder && !references.length && !running && !stopping && !disabled && !sending && !voiceActive &&
     !pendingVoice && !showContinue && !goalMode && !goalActive && uploading === 0 && attachments.length === 0
     ? (nextPrompt?.includes('始终允许') ? undefined : readNextPromptText(nextPrompt)) : undefined
   const sendLock = useRef(new Set<string>())
@@ -607,9 +609,10 @@ export function AgentComposer({
     const domReferenceIds = Array.from(editor.querySelectorAll<HTMLElement>('[data-composer-reference]'))
       .map((node) => node.dataset.composerReference)
       .filter(Boolean)
-    const desiredReferenceIds = references.map((reference) => reference.id)
+    const inline = references.filter(item => !item.excerpt)
+    const desiredReferenceIds = inline.map((reference) => reference.id)
     if (
-      composerSignature(current.draft, current.references) !== composerSignature(prompt, references)
+      composerSignature(current.draft, current.references.filter(item => !item.excerpt)) !== composerSignature(prompt, inline)
       || JSON.stringify(domReferenceIds) !== JSON.stringify(desiredReferenceIds)
     ) {
       writeComposerContent(editor, prompt, references)
@@ -848,6 +851,10 @@ export function AgentComposer({
     }
 
     const submitGoal = command.kind !== 'control' && canUseGoalEntry && (goalMode || command.kind === 'enable') ? onGoalSubmit : undefined
+    if (submitGoal && current.references.some(reference => reference.editRange)) {
+      setAttachError('仅改选区请用普通消息发送，或移除选区后创建目标。')
+      return
+    }
     if (publicSearch && (!publicSearch.query.trim() || submitGoal || command.kind === 'control' || goalActive || pinnedSubagent)) {
       setAttachError('联网查证需要填写公开检索词，并作为普通主 Agent 请求发送。')
       return
@@ -947,9 +954,10 @@ export function AgentComposer({
         return
       }
     }
-    if (event.key === 'Backspace' && !prompt && references.length > 0) {
+    if (event.key === 'Backspace' && !prompt && references.length > excerpts.length) {
       event.preventDefault()
-      setComposerContent('', references.slice(0, -1))
+      const lastInline = references.filter(item => !item.excerpt).at(-1)
+      setComposerContent('', references.filter(item => item !== lastInline))
       return
     }
     if (event.key === 'Enter' && (event.shiftKey || (modEnter && !event.ctrlKey && !event.metaKey))) {
@@ -1280,22 +1288,26 @@ export function AgentComposer({
           ))}
         </div>
       )}
-      {!submitting && (attachments.length > 0 || uploading > 0) && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
+      {!submitting && (attachments.length > 0 || uploading > 0 || excerpts.length > 0) && (
+        <ComposerTray key={scope} excerpts={excerpts} locked={editorLocked}
+          onChange={next => {
+            voiceUndo.current = null
+            setComposerContent(prompt, [...next, ...references.filter(item => !item.excerpt)])
+          }}>
           {attachments.map((attachment) =>
             attachment.kind === 'image' ? (
-              <div key={attachment.id} className="group relative h-14 w-14 shrink-0">
+              <div key={attachment.id} className="group relative size-[var(--tray-size)] shrink-0">
                 <img
                   src={attachment.url}
                   alt={attachment.name}
-                  className="h-14 w-14 rounded-lg border border-[var(--border-subtle)] object-cover"
+                  className="size-[var(--tray-size)] rounded-lg border border-[var(--border-subtle)] object-cover"
                 />
                 {imageCount > 1 && <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-[11px] text-white">
                   图{imageAttachments.indexOf(attachment) + 1}
                 </span>}
                 <button
                   type="button"
-                  disabled={voiceActive}
+                  disabled={editorLocked}
                   onClick={() => removeAttachment(attachment.id)}
                   aria-label={`移除图片 ${attachment.name}`}
                   className="absolute -right-1.5 -top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] opacity-85 transition-opacity hover:opacity-100"
@@ -1306,7 +1318,7 @@ export function AgentComposer({
             ) : (
               <div
                 key={attachment.id}
-                className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2 py-1.5 text-[11px] text-[var(--text-primary)]"
+                className="flex h-[var(--tray-size)] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2 py-1.5 text-[11px] text-[var(--text-primary)]"
               >
                 <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
                 <span className="max-w-32 truncate" title={attachment.name}>
@@ -1328,11 +1340,11 @@ export function AgentComposer({
             ),
           )}
           {uploading > 0 && (
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--text-secondary)]">
+            <div className="flex size-[var(--tray-size)] shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--text-secondary)]">
               <LoaderCircle className="h-4 w-4 animate-spin" />
             </div>
           )}
-        </div>
+        </ComposerTray>
       )}
       {attachError && (
         <p className="mb-1.5 px-1 text-[11px] text-red-500">{attachError}</p>

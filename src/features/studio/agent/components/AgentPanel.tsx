@@ -1,4 +1,6 @@
+import SelectionAction from '../../components/SelectionAction'
 import { isContinuationRequest } from '../../../../../shared/agent-continuation.js'
+import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation.js'
 import type { AgentModelSelection } from '../../../../../shared/contracts/agent-model-assignments.js'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
@@ -97,7 +99,7 @@ import { useGoalBarVisibility } from '../useGoalBarVisibility'
 import { openGoalEntry } from '../goal-entry'
 import { projectBlockTimings, projectMessages, shouldRenderAuthorMessage } from '../lib/message-projection'
 import { activityAnswerText, activityReportVisibility, hasVisibleActivityText } from '../lib/activity-groups'
-import { useActivityPresentation, usePreparationHandoff } from '../lib/use-activity-presentation'
+import { previewPreface, useActivityPresentation, usePreparationHandoff } from '../lib/use-activity-presentation'
 import MobileConversationScrollbar from './MobileConversationScrollbar'
 import { AgentReturnOrb } from './AgentReturnOrb'
 import { useConversationDistance } from './use-conversation-distance'
@@ -161,7 +163,6 @@ type AgentPanelProps = {
   activityChapters?: ActivityChapters
   coverAssets?: ReadonlyArray<{ id: string; imageUrl: string }>
   questionAuthorId?: string
-  selection?: { text: string; start?: number; end?: number } | null
   ensureSession: () => Promise<EntityId>
   onSessionNamed?: (sessionId: string, title: string) => void
   /** SSE 事件透传：宿主据此同步章节树/编辑器等工作区状态 */
@@ -246,7 +247,6 @@ export function AgentPanel({
   activityChapters,
   coverAssets,
   questionAuthorId,
-  selection,
   ensureSession,
   onSessionNamed,
   onStreamEvent,
@@ -297,12 +297,28 @@ export function AgentPanel({
   const requestMissingNextPrompt = useMissingNextPrompt(sessionId)
   const resumeableRunId = useAgentStore((state) => state.resumeableRunId)
   const canonicalMessages = useAgentStore((state) => state.messages)
+  // The opening accompanies the first live draft, before the provider's
+  // final message. It is view-only and never advances the journal cursor.
+  const [opening, setOpening] = useState<Extract<AgentStreamEvent, { type: 'tool.delta' }> | null>(null)
+  const openReportIds = useAgentStore(state => state.openReportIds)
+  const previewMessages = useMemo(() => {
+    if (!opening?.draft || opening.runId !== runId || !isRunActive(phase)) return canonicalMessages
+    const { preface, callId, draft: { toolName }, argsChars } = opening
+    return canonicalMessages.map(message => {
+      if (message.id !== opening.messageId || message.runId !== runId || message.role !== 'assistant'
+        || message.parts.some(part => part.type === 'tool-call' && part.callId === callId)) return message
+      const parts = previewPreface(message.parts, preface, openReportIds.includes(message.id))
+      parts.push({ type: 'tool-call', callId, toolName, title: getAgentToolPresentation(toolName).label,
+        status: 'running', preparing: true, args: null, progressChars: argsChars })
+      return { ...message, parts }
+    })
+  }, [canonicalMessages, opening, phase, runId, openReportIds])
   const hydratingSessionId = useAgentStore((state) => state.hydratingSessionId)
   const storeLoadedSessionId = useAgentStore((state) => state.loadedSessionId)
   const outgoing = useOutgoingMessages(state => state.items)
   const requestClocks = useOutgoingMessages(state => state.requestClocks)
   const sendScope = voiceScopeKey ?? `${novelId}:${sessionId ?? 'new'}`
-  const projectedMessages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? canonicalMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [canonicalMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
+  const projectedMessages = useMemo(() => projectOutgoingMessages(storeLoadedSessionId === sessionId ? previewMessages : [], outgoing, sendScope, novelId, sessionId, requestClocks), [previewMessages, outgoing, sendScope, novelId, sessionId, storeLoadedSessionId, requestClocks])
   const messages = useMemo(() => !directImport ? projectedMessages : projectedMessages.map(message =>
     message.runId !== directImport.runId || message.role !== 'assistant' ? message : {
       ...message, parts: message.parts.map(part => part.type === 'tool-call' && part.callId === directImport.callId && part.importWaiting
@@ -314,7 +330,6 @@ export function AgentPanel({
   const deliveryErrorRef = useRef<{ clientRequestId: string; scope: string; sessionId: string | null; message: string } | null>(null)
   const { recentConversationText, blockInfoById, blockByAuthorId, lastAssistantId, modelChanges, lastUserId } = useMemo(() => projectMessages(displayedMessages), [displayedMessages])
   const textRevealTargets = useAgentStore(state => state.textRevealTargets)
-  const openReportIds = useAgentStore(state => state.openReportIds)
   const resumeAwaitingOutput = useAgentStore(state => state.resumeAwaitingOutput)
   const liveToolReceiptIds = useAgentStore(state => state.liveToolReceiptIds)
   const exportsByMessage = useMemo(() => exportReplies(displayedMessages, blockInfoById, liveToolReceiptIds),
@@ -468,7 +483,32 @@ export function AgentPanel({
       }
     })()
   }, [queryClient])
+  const pendingDraft = useRef<typeof opening>(null)
+  const previewOwner = useRef<typeof opening>(null)
   const handleStreamEvent = useCallback((event: AgentStreamEvent) => {
+    if (event.type === 'tool.delta' && event.previewOnly) {
+      const owner = previewOwner.current
+      if (owner?.messageId !== event.messageId || owner.runId !== event.runId || owner.callId !== event.callId) {
+        if (!useAgentStore.getState().messages.some(message => message.id === event.messageId && message.runId === event.runId
+          && !message.parts.some(part => part.type === 'tool-call' && part.callId === event.callId))) return
+        previewOwner.current = event
+        pendingDraft.current = event
+        setOpening(event)
+        return
+      }
+      if (pendingDraft.current?.messageId === event.messageId && pendingDraft.current.runId === event.runId) {
+        pendingDraft.current = event
+        return
+      }
+    }
+    if (event.type === 'tool.call' || event.type === 'tool.result' || event.type === 'message.start'
+      || event.type === 'run.paused' || event.type === 'run.finished' || event.type === 'error') {
+      const settles = (current: typeof opening) => current?.runId === event.runId && (event.type === 'message.start'
+        ? current.messageId !== event.messageId : event.type === 'tool.call' || event.type === 'tool.result' ? current.callId === event.callId : true)
+      if (settles(pendingDraft.current)) pendingDraft.current = null
+      if (settles(previewOwner.current)) previewOwner.current = null
+      setOpening(current => settles(current) ? null : current)
+    }
     if (event.type === 'error' && event.code === 'credits_exhausted' && event.runId === useAgentStore.getState().runId) liveCreditRejection.current()
     if (event.type === 'run.started') streamGeneration.current++
     if (event.type === 'message.start' && event.messageId.startsWith('live-reply-') && sessionId) refreshConversation(sessionId)
@@ -839,7 +879,20 @@ export function AgentPanel({
   const livePresentationRun = active && !stoppingCurrentRun && !observingInterrupted ? runId : null
   const recordedContinuation = queueQuery.data?.latestRunId === runId ? queueQuery.data?.liveInputContinuationId : undefined
   const presentation = useActivityPresentation(displayedMessages, textRevealTargets, livePresentationRun, pendingApproval?.callId, liveToolReceiptIds,
-    phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined, recordedContinuation ?? acceptedContinuation)
+    phase !== 'awaiting_input' && !pendingQuestion && !pendingApproval ? openReportIds : undefined, recordedContinuation ?? acceptedContinuation, opening)
+  const draftRowReady = Boolean(opening && opening.runId === livePresentationRun && presentation.groups.byMessage.get(opening.messageId)?.has(opening.callId))
+  useLayoutEffect(() => {
+    if (!draftRowReady || !opening || opening.runId !== runId || !isRunActive(phase)) return
+    // The transcript may still be painting a report. Start the viewer only
+    // once this actual writing row is in the presented group projection.
+    const ticket = requestAnimationFrame(() => {
+      const draft = pendingDraft.current
+      if (draft?.messageId !== opening.messageId || draft.runId !== runId || draft.callId !== opening.callId) return
+      pendingDraft.current = null
+      onStreamEvent?.(draft)
+    })
+    return () => cancelAnimationFrame(ticket)
+  }, [draftRowReady, opening, runId, phase, onStreamEvent])
   const presentedRevealTargets = presentation.revealTargets
   useEffect(() => {
     if (!presentedRevealTargets || presentedRevealTargets === textRevealTargets) return
@@ -895,7 +948,9 @@ export function AgentPanel({
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   // The painted activity owns the loading indication, including gaps between calls.
   const waitReason = working && wait?.runId === runId ? wait.reason : null
-  const activityVisible = Boolean(waitReason || currentActivity || continuingActivity || presentation.motion.groupId)
+  const lastActivity = working && runId ? activityGroups.lastGroupByRun.get(runId) : undefined
+  const correcting = lastActivity && !lastActivity.closed && !lastActivity.completed && lastActivity.calls.at(-1)?.argumentRejected
+  const activityVisible = Boolean(waitReason || currentActivity || continuingActivity || correcting || presentation.motion.groupId)
   const resuming = showResumeThinking && goalView.ownedRun || working && lastUserRequest?.runId === runId
     && lastUserRequest.parts.some(part => part.type === 'text' && isContinuationRequest(part.text)) && !lastBlock?.hasAuthorOutput
   const showThinkingAfterRun = !activityVisible && !liveInputWaiting && (showResumeThinking || resuming || silentReply
@@ -1315,6 +1370,11 @@ export function AgentPanel({
       // 用户主动发言视为回到对话最新处，重新开启自动跟随
       pinnedToBottomRef.current = true
       const sendingState = useAgentStore.getState()
+      // AgentComposer has just synced the visible chips. Freeze their target
+      // before any await, independent of focus, selectionchange or the viewer.
+      const edit = sendingState.composerReferences.find(reference => reference.editRange)
+      const selection = edit?.editRange ? { start: edit.editRange.start, end: edit.editRange.end, text: edit.text } : null
+      const requestChapterId = edit?.editRange?.chapterId ?? chapterId ?? null
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
       if (!targetRunId && goalView.goal?.status === 'paused' && !selection && !attachments.length
@@ -1326,7 +1386,7 @@ export function AgentPanel({
       const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, chapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
+      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, requestChapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
@@ -1374,7 +1434,7 @@ export function AgentPanel({
           const enqueue = async (requireActiveOnly: boolean) => {
             queueRetry.current = { signature: retryKey, id: clientRequestId }
             const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly && (targetRunId || !taskApprovalTools?.length) ? liveInputRequest(input) : input,
-              ...(targetRunId ? { targetRunId } : requireActiveOnly && !taskApprovalTools?.length ? { requireActiveOnly: true } : {}) })
+              ...(requireActiveOnly && targetRunId ? { targetRunId } : requireActiveOnly && !taskApprovalTools?.length ? { requireActiveOnly: true } : {}) })
             if (picked && !requireActiveOnly && !receipt.targetRunId) modelPreference.acknowledgePick()
             const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
             if (receipt.targetRunId && receipt.messageId) {
@@ -1387,7 +1447,7 @@ export function AgentPanel({
             return null
           }
           const current = useAgentStore.getState()
-          if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(true)
+          if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(!selection)
           const latestStatus = queueQuery.data?.latestRunStatus
           const stopped = current.activeSessionId === resolvedSessionId && (current.phase === 'paused' || current.phase === 'failed')
             || current.loadedSessionId === resolvedSessionId && Boolean(current.resumeableRunId || current.authorEnded)
@@ -1396,19 +1456,19 @@ export function AgentPanel({
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.
-            if (error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(true)
+            if (error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(!selection)
             throw error
           }
         }
         let result: Awaited<ReturnType<typeof startAgentLoopRun>> | null
         try {
-          result = await startRun(chapterId ?? null)
+          result = await startRun(requestChapterId)
         } catch (error) {
           // 当前打开的章节被回退删除等导致 chapterId 失效：丢弃失效章节重试一次。
           // 与会话删除严格区分（此前两者共用 404 NOT_FOUND，章节 404 会被误判成
           // 「会话已被删除」而清空整段对话并新建会话——P0 数据丢失事故根因）
           if (
-            chapterId &&
+            !selection && chapterId &&
             error instanceof AgentApiError &&
             error.status === 404 &&
             error.code === 'CHAPTER_NOT_FOUND'
@@ -1477,7 +1537,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [goalView.goal, handleGoalResume, sessionId, voiceScopeKey, sendScope, novelId, chapterId, selection, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
+    [goalView.goal, handleGoalResume, sessionId, voiceScopeKey, sendScope, novelId, chapterId, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
   )
 
 
@@ -2031,6 +2091,12 @@ export function AgentPanel({
         <button type="button" onClick={readNotice.retry} className="shrink-0 underline underline-offset-2">重试</button>
       </div>}
       <div ref={scrollRef} onScroll={handleMessagesScroll} className={cn('agent-conversation-scroll min-h-0 overflow-y-auto', mobileScrollbar && 'agent-conversation-scroll--mobile')}>
+      {!composerScopePending && <SelectionAction key={sendScope} selector="[data-agent-quote]" onAdd={text => {
+        useAgentStore.getState().addComposerReference({
+          id: crypto.randomUUID(), excerpt: true, offset: 0, kind: 'agent', name: 'Agent 回复',
+          text, startLine: 1, endLine: 1,
+        })
+      }} />}
       <div ref={scrollContentRef} className="agent-conversation-width">
         {conversationLoading ? (showConversationSkeleton ? <ConversationSkeleton /> : null) : conversationReady ? (
           /* 已有内容直接呈现：切回已加载会话 / 同会话重用 / 直播收尾时不插任何加载态，做到「有缓存直接显示」。

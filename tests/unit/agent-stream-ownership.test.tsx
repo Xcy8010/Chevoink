@@ -36,6 +36,34 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
+it('streams chapter snapshots without moving the journal cursor, replaying offsets or accepting old connections', () => {
+  const receive = vi.fn()
+  const hook = renderHook(() => useAgentStream(receive))
+  act(() => hook.result.current.connect('run-a'))
+  const source = Source.opened[0]
+  const send = (offset: number, content: string, runId = 'run-a') => act(() => {
+    const frame = { runId, messageId: 'm', callId: 'c', offset, preface: '我从码头写起。', draft: { kind: 'chapter', toolName: 'chapter_write', content } }
+    source.listeners.get('chapter.preview')?.(new MessageEvent('chapter.preview', { data: JSON.stringify(frame) }))
+  })
+  send(0, '醉')
+  expect(receive).toHaveBeenCalledWith(expect.objectContaining({ preface: '我从码头写起。' }))
+  // A prior page can finish delivering receipts after the new draft begins.
+  act(() => source.send({ ...resultEvent(0), messageId: 'old', callId: 'c' }))
+  act(() => source.send({ ...resultEvent(0), messageId: 'm', callId: 'other' }))
+  send(1, '翁')
+  send(1, '翁')
+  act(() => source.send({ ...resultEvent(0), messageId: 'm', callId: 'c' }))
+  send(2, '迟到')
+  send(0, '别的任务', 'other')
+  expect(receive).toHaveBeenCalledTimes(2)
+  expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ previewOnly: 'live', draft: expect.objectContaining({ content: '醉翁' }) }))
+  expect(useAgentStore.getState().lastSeq).toBe(0)
+  expect(useAgentStore.getState().messages).toHaveLength(0)
+  act(() => hook.result.current.disconnect())
+  send(0, '错误')
+  expect(receive).toHaveBeenCalledTimes(2)
+})
+
 it('restores only the current wait snapshot without changing the cursor, and clears it at handoff', () => {
   const hook = renderHook(() => useAgentStream())
   const notify = (source: Source, reason: unknown, runId = 'run-a') => act(() => {
@@ -216,7 +244,7 @@ it('reconnects every ten seconds to the same event cursor and delivers a replaye
   expect(Source.opened).toHaveLength(1)
   act(() => vi.advanceTimersByTime(1))
   expect(hook.result.current.reconnectAttempt).toBe(1)
-  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=2&sync=1$/)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=2&sync=1&pulse=1$/)
   // A handshake that never reports either success or failure gets a fresh attempt.
   act(() => vi.advanceTimersByTime(10_000))
   expect(hook.result.current.reconnectAttempt).toBe(2)
@@ -251,7 +279,7 @@ it.each(['web', 'android'])('resumes on attempt four and starts a second outage 
   for (let attempt = 1; attempt <= 4; attempt++) {
     act(() => vi.advanceTimersByTime(10_000))
     expect(hook.result.current.reconnectAttempt).toBe(attempt)
-    expect(Source.opened[attempt].url).toMatch(/\/run-a\/stream\?since=1&sync=1$/)
+    expect(Source.opened[attempt].url).toMatch(/\/run-a\/stream\?since=1&sync=1&pulse=1$/)
   }
 
   const recovered = Source.opened[4]
@@ -267,7 +295,7 @@ it.each(['web', 'android'])('resumes on attempt four and starts a second outage 
   expect(hook.result.current.reconnectAttempt).toBe(1)
   act(() => vi.advanceTimersByTime(10_000))
   expect(hook.result.current.reconnectAttempt).toBe(1)
-  expect(Source.opened[5].url).toMatch(/\/run-a\/stream\?since=2&sync=1$/)
+  expect(Source.opened[5].url).toMatch(/\/run-a\/stream\?since=2&sync=1&pulse=1$/)
   act(() => {
     Source.opened[5].send(resultEvent(2))
     Source.opened[5].send(resultEvent(3))
@@ -322,7 +350,7 @@ it('detects a stalled first handshake and can restore the connection on the firs
   const hook = renderHook(() => useAgentStream(undefined, reconcile))
   act(() => { hook.result.current.connect('run-a', 8); vi.advanceTimersByTime(10_000) })
   expect(Source.opened.map(source => source.url)).toHaveLength(2)
-  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=8&sync=1$/)
+  expect(Source.opened[1].url).toMatch(/\/run-a\/stream\?since=8&sync=1&pulse=1$/)
   expect(reconcile).toHaveBeenCalledExactlyOnceWith('run-a')
   expect(hook.result.current.reconnectingRunId).toBe('run-a')
   act(() => { Source.opened[1].send(resultEvent(9)); vi.advanceTimersByTime(20_000) })
@@ -750,4 +778,26 @@ it('restarts a partial sync from the last applied cursor and ignores the discard
   act(()=>syncPage(Source.opened[1],[resultEvent(5),{type:'run.paused',runId:'run-a',seq:6,ts:'',reason:'needs_input'}]))
   expect(useAgentStore.getState().phase).toBe('paused')
   expect(Source.opened[1].close).toHaveBeenCalledOnce()
+})
+
+it('reobserves a silent durable connection from the retained cursor only after advertised pulses stop', () => {
+  vi.useFakeTimers()
+  const hook = renderHook(() => useAgentStream())
+  act(() => hook.result.current.connect('run-a'))
+  const source = Source.opened[0]
+  act(() => source.onopen?.())
+  act(() => vi.advanceTimersByTime(75_000))
+  expect(Source.opened).toHaveLength(1)
+  const pulse = () => source.listeners.get('agent_ping')?.(new MessageEvent('agent_ping', { data: '1' }))
+  act(() => { pulse(); vi.advanceTimersByTime(45_000); pulse(); vi.advanceTimersByTime(45_000) })
+  expect(Source.opened).toHaveLength(1)
+  act(() => useAgentStore.setState({ lastSeq: 17 }))
+  act(() => vi.advanceTimersByTime(20_000))
+  expect(source.close).toHaveBeenCalledTimes(1)
+  expect(Source.opened).toHaveLength(2)
+  expect(Source.opened[1].url).toContain('17')
+  expect(useAgentStore.getState()).toMatchObject({ runId: 'run-a', lastSeq: 17, phase: 'running' })
+  act(() => hook.result.current.disconnect())
+  act(() => vi.advanceTimersByTime(70_000))
+  expect(Source.opened).toHaveLength(2)
 })

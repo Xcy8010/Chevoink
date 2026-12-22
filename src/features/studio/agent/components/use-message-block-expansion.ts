@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import type { AgentUIMessage } from '../../../../../shared/contracts/index.js'
 
 import type { AgentGoalView } from '../goal-selectors'
@@ -23,6 +23,19 @@ export function useMessageBlockExpansion({ sessionId, messages, blocks, goalView
   const goal = goalView.goal
   const goalId = goal?.id ?? null
   const goalStatus = goal?.status ?? null
+  // Keep the latest ordinary manuscript delivery readable when its final
+  // reply settles. Older turns, goal completion and manual choices are separate.
+  const latestWriting = useMemo(() => {
+    const last = messages.at(-1)
+    const block = last && blocks.get(last.id)
+    if (!block || block.goalId) return
+    for (let i = messages.length - 1; i >= 0 && blocks.get(messages[i].id) === block; i--) {
+      if (messages[i].parts.some(part => part.type === 'tool-call' && !part.subagentCallId && part.status === 'success'
+        && (part.display?.kind === 'chapterDiff' || part.toolName === 'chapter_write' || part.toolName === 'chapter_append'))) {
+        return block.firstId
+      }
+    }
+  }, [messages, blocks])
 
   useLayoutEffect(() => {
     if (!goalId) return
@@ -56,8 +69,8 @@ export function useMessageBlockExpansion({ sessionId, messages, blocks, goalView
     // completion arrives. Cleanup runs before paint, once per goal identity.
     if (currentGoalBlock && goalStatus === 'completed' && !state.completedGoals.has(scopeKey(sessionId, goalId!))) return false
     return state.blocks[scopeKey(sessionId, block.firstId)]?.value
-      ?? (currentGoalBlock && goalStatus !== 'completed' || keepInterruptedRunExpanded(phase, messageRunId, runId))
-  }, [goalId, goalStatus, phase, runId, sessionId, state])
+      ?? (block.firstId === latestWriting || currentGoalBlock && goalStatus !== 'completed' || keepInterruptedRunExpanded(phase, messageRunId, runId))
+  }, [goalId, goalStatus, phase, runId, sessionId, state, latestWriting])
 
   const toggle = useCallback((blockId: string) => {
     const block = blocks.get(blockId)

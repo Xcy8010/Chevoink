@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 const mocks = vi.hoisted(() => ({ complete: vi.fn(), persist: vi.fn(), report: vi.fn() }))
 vi.mock('../../api/lib/ai-service.js', () => ({ generateTextCompletion: mocks.complete }))
+vi.mock('../../api/lib/agent/personalization.js', async original => ({
+  ...await original<object>(), readPersonalizationRules: async () => [],
+}))
 vi.mock('../../api/lib/agent/humanity-quality.js', async original => ({
   ...await original<object>(),
   resolveQualityChapterTarget: vi.fn(async () => 'chapter'),

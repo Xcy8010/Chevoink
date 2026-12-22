@@ -23,12 +23,12 @@ const formatClasses = new Set(['json_invalid', 'incomplete_json', 'envelope_inva
  * Nothing here retries a request, changes a report or certifies the assessment. */
 export async function readQualityUnavailableProof(tx: Prisma.TransactionClient,
   subject: { userId: string; novelId: string; runId: string }, runIds: string[], report: Report,
-  chapter: { id: string; revision: number; content: string }, taskRootId: string | null, options: { allowFormatRecovery?: boolean } = {}) {
+  chapter: { id: string; revision: number; content: string }, taskRootId: string | null, options: { allowFormatRecovery?: boolean; freshCheck?: boolean } = {}) {
   const metrics = object(report.deterministicMetrics)
   if (report.status !== 'failed' || (report.criticVersion !== HUMANITY_CRITIC_VERSION && report.criticVersion !== FROZEN_V5_HUMANITY_CRITIC_VERSION) || !report.runId || !runIds.includes(report.runId)
     || report.chapterId !== chapter.id || report.chapterRevision !== chapter.revision || !report.compilationId && !options.allowFormatRecovery
     || metrics.independentCheck !== 'unavailable' || metrics.contentHash !== createHash('sha256').update(chapter.content).digest('hex')) return null
-  const context = await buildHumanityQualityContext(subject.userId, subject.novelId, chapter.id, report.runId, tx)
+  const context = await buildHumanityQualityContext(subject.userId, subject.novelId, chapter.id, report.runId, tx, metrics.criticPromptProtocol !== HUMANITY_PROMPT_PROTOCOL)
   if ((context.compilation?.id ?? null) !== report.compilationId) return null
   const audit = metrics.criticResponse === undefined ? null : object(metrics.criticResponse)
   const validFailure = (code: unknown) => code === 'QUALITY_REPORT_INCOMPLETE'
@@ -41,7 +41,7 @@ export async function readQualityUnavailableProof(tx: Prisma.TransactionClient,
     return (await readOrphanQualityRecoveryProofs(tx, subject, runIds, original.taskId, chapter.id, chapter.revision)).has(source.id)
   }
   if (audit && (audit.version !== 1 || !formatClasses.has(String(audit.classification))
-    || !hash.safeParse(audit.contentHash).success || !Number.isSafeInteger(audit.characterCount) || Number(audit.characterCount) <= 0)) return null
+    || !hash.safeParse(audit.contentHash).success || !Number.isSafeInteger(audit.characterCount) || Number(audit.characterCount) < 0 || !options.freshCheck && audit.characterCount === 0)) return null
   if (taskRootId) {
     const operations = await tx.agentOperation.findMany({ where: { taskRootId, originRunId: report.runId, action: 'quality_analyze', status: 'succeeded' },
       include: { effectReceipt: true, children: { include: { attempts: { include: { usageReceipt: true } } } } } })
@@ -61,8 +61,8 @@ export async function readQualityUnavailableProof(tx: Prisma.TransactionClient,
     // A failed source's protocol comes from its authenticated original work,
     // never from today's reviewer or an unverified report marker. This grants
     // recovery eligibility only; passed caches still require the current hash.
-    if (!Number.isInteger(frozen.version) || Number(frozen.version) < 1 || Number(frozen.version) > 14) return null
-    const sourceProtocol = Number(frozen.version) >= 14 ? HUMANITY_PROMPT_PROTOCOL : Number(frozen.version) === 13 ? 'humanity-context.v6' : Number(frozen.version) === 12 ? 'humanity-context.v5' : Number(frozen.version) === 11 ? 'humanity-context.v4' : Number(frozen.version) === 10 ? 'humanity-context.v3' : 'humanity-context.v2'
+    if (!Number.isInteger(frozen.version) || Number(frozen.version) < 1 || Number(frozen.version) > 15) return null
+    const sourceProtocol = Number(frozen.version) >= 15 ? HUMANITY_PROMPT_PROTOCOL : Number(frozen.version) === 14 ? 'humanity-context.v7' : Number(frozen.version) === 13 ? 'humanity-context.v6' : Number(frozen.version) === 12 ? 'humanity-context.v5' : Number(frozen.version) === 11 ? 'humanity-context.v4' : Number(frozen.version) === 10 ? 'humanity-context.v3' : 'humanity-context.v2'
     if (report.criticVersion !== (Number(frozen.version) >= 13 ? HUMANITY_CRITIC_VERSION : FROZEN_V5_HUMANITY_CRITIC_VERSION)
       || metrics.qualityContextHash !== qualityReviewContextHash(context, sourceProtocol)
       || metrics.criticPromptProtocol !== undefined && metrics.criticPromptProtocol !== sourceProtocol) return null
@@ -106,7 +106,7 @@ export async function readQualityUnavailableProof(tx: Prisma.TransactionClient,
       witnesses.push({ responseEvent, settlement, charge })
     }
     const response = object(object((recoveries[0] ?? critics[0]).attempt.result).result)
-    if (typeof response.content !== 'string' || !response.content.length || response.finishReason !== 'stop'
+    if (typeof response.content !== 'string' || (!response.content.trim() && !(options.freshCheck && audit && audit.classification === 'json_invalid')) || response.finishReason !== 'stop'
       || !Array.isArray(response.toolCalls) || response.toolCalls.length
       || audit && (audit.contentHash !== createHash('sha256').update(response.content).digest('hex') || audit.characterCount !== response.content.length)) return null
     return qualityUnavailableProofSchema.parse({ version: 1, code: 'QUALITY_REPORT_INCOMPLETE', source: 'durable',
@@ -115,9 +115,9 @@ export async function readQualityUnavailableProof(tx: Prisma.TransactionClient,
   }
   // Legacy has no immutable work version. Only its explicit saved protocol may
   // select old rules; unmarked receipts retain the existing current-only check.
-  const legacyProtocol = metrics.criticPromptProtocol === 'humanity-context.v2' ? 'humanity-context.v2' : metrics.criticPromptProtocol === 'humanity-context.v3' ? 'humanity-context.v3' : metrics.criticPromptProtocol === 'humanity-context.v4' ? 'humanity-context.v4' : metrics.criticPromptProtocol === 'humanity-context.v5' ? 'humanity-context.v5' : report.criticVersion === FROZEN_V5_HUMANITY_CRITIC_VERSION ? 'humanity-context.v5' : HUMANITY_PROMPT_PROTOCOL
-  if (report.criticVersion !== (legacyProtocol === HUMANITY_PROMPT_PROTOCOL ? HUMANITY_CRITIC_VERSION : FROZEN_V5_HUMANITY_CRITIC_VERSION)
-    || metrics.criticPromptProtocol !== undefined && !['humanity-context.v2', 'humanity-context.v3', 'humanity-context.v4', 'humanity-context.v5', HUMANITY_PROMPT_PROTOCOL].includes(String(metrics.criticPromptProtocol))
+  const legacyProtocol = metrics.criticPromptProtocol === 'humanity-context.v7' ? 'humanity-context.v7' : metrics.criticPromptProtocol === 'humanity-context.v2' ? 'humanity-context.v2' : metrics.criticPromptProtocol === 'humanity-context.v3' ? 'humanity-context.v3' : metrics.criticPromptProtocol === 'humanity-context.v4' ? 'humanity-context.v4' : metrics.criticPromptProtocol === 'humanity-context.v5' ? 'humanity-context.v5' : report.criticVersion === FROZEN_V5_HUMANITY_CRITIC_VERSION ? 'humanity-context.v5' : HUMANITY_PROMPT_PROTOCOL
+  if (report.criticVersion !== (legacyProtocol === 'humanity-context.v7' || legacyProtocol === HUMANITY_PROMPT_PROTOCOL ? HUMANITY_CRITIC_VERSION : FROZEN_V5_HUMANITY_CRITIC_VERSION)
+    || metrics.criticPromptProtocol !== undefined && !['humanity-context.v2', 'humanity-context.v3', 'humanity-context.v4', 'humanity-context.v5', 'humanity-context.v7', HUMANITY_PROMPT_PROTOCOL].includes(String(metrics.criticPromptProtocol))
     || metrics.qualityContextHash !== qualityReviewContextHash(context, legacyProtocol)) return null
   const events = await tx.agentRunEvent.findMany({ where: { runId: report.runId, type: { in: ['tool.call', 'tool.result'] } }, orderBy: { seq: 'asc' }, take: 2001 })
   if (events.length >= 2001) return null

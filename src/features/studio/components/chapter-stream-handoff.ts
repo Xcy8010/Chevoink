@@ -1,10 +1,26 @@
-import type { AgentStreamEvent } from '../../../../shared/contracts/index.js'
+import type { QueryClient } from '@tanstack/react-query'
+import type { AgentStreamEvent, Chapter } from '../../../../shared/contracts/index.js'
 import type { ChapterDraftState } from '../types'
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import type { SaveState } from '../types'
 
 export type ChapterStreamOwner = { novelId: string; scope?: string; sessionId: string | null; epoch?: number }
 export type ReviewStreamCursor = { runId: string; seq: number }
+
+// A committed body is authoritative even when an editor has local input. The
+// snapshot hook reconciles those edits separately from the shared read cache.
+export function cacheChapterResult(client: QueryClient, novelId: string, event: Extract<AgentStreamEvent, { type: 'tool.result' }>) {
+  const change = event.display
+  if (!event.ok || change?.kind !== 'chapterDiff' || !change.appliedDirectly || !change.revision) return
+  const queryKey = ['studio-chapter', novelId, change.chapterId]
+  const cached = client.getQueryData<Chapter>(queryKey)
+  if (!cached || cached.revision >= change.revision) return
+  // A pre-write read must not replace this revision on the next chapter switch.
+  void client.cancelQueries({ queryKey, exact: true })
+  client.setQueryData<Chapter>(queryKey, {
+    ...cached, title: change.chapterTitle, content: change.after, revision: change.revision, wordCount: change.after.length,
+  })
+}
 
 /** Host effects survive an A -> B -> A stream replay, independently of message hydration. */
 export function claimWorkspaceStreamEvent(cursors: Map<string, ReviewStreamCursor>, owner: ChapterStreamOwner, event: AgentStreamEvent) {

@@ -62,7 +62,7 @@ const authorizationSchema = z.object({ authorizationId: idSchema, humanAuthoriza
 }).strict()
 type Frozen = AuthorReviewReplacementAuthorization & { version: 1; newCallId: string; sourceCallEventId: string; sourceResultId: string;
   lineageIds: string[]; specHash: string; originalUsageHash: string; sourceEventsHash: string; budget: { currentTurn: number; usage: Prisma.JsonValue };
-  criticPromptProtocol?: 'humanity-context.v5' | 'humanity-context.v6' | typeof HUMANITY_PROMPT_PROTOCOL;
+  criticPromptProtocol?: 'humanity-context.v5' | 'humanity-context.v6' | 'humanity-context.v7' | typeof HUMANITY_PROMPT_PROTOCOL;
   criticVersion: typeof HUMANITY_CRITIC_VERSION | typeof FROZEN_V5_HUMANITY_CRITIC_VERSION; baselineUsage: Array<{ id: string; hash: string }>; quotedMaximumCreditMilli: number }
 type Completion = { version: 1; authorizationId: string; authorizationEventId: string; claimEventId: string; frozenHash: string;
   observationEventId: string; observationHash: string; newCallId: string; reportId: string; reportHash: string; responseHash: string; finishReason: string | null; toolCalls: number; newUsageIds: string[] }
@@ -78,7 +78,7 @@ const observationSchema = z.object({ version: z.literal(1), authorizationId: idS
 const frozenSchema = authorizationSchema.extend({ version: z.literal(1), newCallId: z.string().min(1), sourceCallEventId: z.string().min(1),
   sourceResultId: z.string().min(1), lineageIds: z.array(z.string().min(1)).min(1), specHash: digest, originalUsageHash: digest, sourceEventsHash: digest,
   budget: z.object({ currentTurn: z.number().int().nonnegative(), usage: z.record(z.string(), z.unknown()) }).strict(),
-  criticPromptProtocol: z.enum(['humanity-context.v5', 'humanity-context.v6', HUMANITY_PROMPT_PROTOCOL]).optional(),
+  criticPromptProtocol: z.enum(['humanity-context.v5', 'humanity-context.v6', 'humanity-context.v7', HUMANITY_PROMPT_PROTOCOL]).optional(),
   criticVersion: z.union([z.literal(HUMANITY_CRITIC_VERSION), z.literal(FROZEN_V5_HUMANITY_CRITIC_VERSION)]), baselineUsage: z.array(z.object({ id: z.string().min(1), hash: digest }).strict()).min(1),
   quotedMaximumCreditMilli: z.number().int().nonnegative().max(MAX_CREDIT_STORAGE_INT),
 }).strict()
@@ -162,7 +162,7 @@ async function current(tx: Prisma.TransactionClient, input: AuthorReviewReplacem
   if (original.taskId !== input.taskId || object(original.spec).controlPolicy !== 'until_completion' || original.parentRunId !== null
     || original.sourceRunId !== subject.runId) reject('原作者任务身份或有效预算策略不一致。')
   if (!reading && !(saved.data.checkpoint.pendingReviews ?? []).some(item => hash(item) === hash(pending))) reject('原请求已不在待确认依赖中。')
-  const bundle = await buildHumanityQualityContext(subject.userId, subject.novelId, pending.chapterId, subject.runId, tx)
+  const bundle = await buildHumanityQualityContext(subject.userId, subject.novelId, pending.chapterId, subject.runId, tx, protocol !== HUMANITY_PROMPT_PROTOCOL)
   if (!inScope(original.spec, subject.novelId, bundle.chapter) || bundle.chapter.revision !== input.expected.currentRevision || input.expected.currentRevision < pending.revision
     || bundle.compilation?.id !== pending.compilationId || !bundle.compilation || !ids.includes(bundle.compilation.runId ?? '')
     || bundle.compilation.status !== 'active' || sha(bundle.chapter.content) !== input.expected.currentContentHash

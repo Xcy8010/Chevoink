@@ -34,6 +34,11 @@ export async function evaluateTaskPostconditions(tx: RuntimeTx, root: { id: stri
   const results: { code: string; severity: string; status: 'passed' | 'failed' | 'unverified'; evidence: unknown }[] = []
   for (const condition of spec.postconditions) {
     if (condition.code === 'NOVEL_METADATA_INITIALIZED') {
+      // A proposal is not a setup attempt. Once the agent asks for a direction
+      // or attempts any metadata write (even a failed one), require real receipts.
+      if (condition.afterSetupStarted && spec.scope.agentWritingProtocol === 1 && spec.scope.novelDirectionRequired
+        && !await tx.agentOperation.findFirst({ where: { taskRootId: root.id, kind: 'tool',
+          action: { in: ['ask_user', 'novel_create', 'novel_update_meta', 'novel_rename'] } }, select: { id: true } })) continue
       const source = await tx.agentRun.findFirst({ where: { id: runId, taskRootId: root.id, userId: root.userId, novelId: root.novelId },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } })
       if (!source) return runtimeError('RUNTIME_RECEIPT_INVALID', '作品初始化核对缺少原执行轮次。')

@@ -31,7 +31,7 @@ describe('durable format recovery reservations without a parent report effect', 
     })
 })
 
-  it.each([12, 13, 14])('work %s waits for the provider and parent effect, even across admission changes', async version => {
+  it.each([12, 13, 14, 15])('work %s waits for the provider and parent effect, even across admission changes', async version => {
     const operation = { id: 'recovery', parentOperationId: 'parent', createdAt: new Date('2026-01-01'), status: 'succeeded',
       parent: { status: 'prepared', inputSnapshot: { input: { work: { kind: 'check', version, chapter: { id: 'c', revision: 4 } } } } } }
     const db = { agentRun: { findFirstOrThrow: vi.fn().mockResolvedValue({ id: 'run' }) },

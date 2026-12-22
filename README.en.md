@@ -59,21 +59,27 @@
   </tr>
 </table>
 
-## Chevoink Agent 4.0
+## Writing with Chevoink Agent
 
-Open a project in Studio and tell the Agent what to read and what it can change. For example, try this before drafting a new chapter.
+Open a project in Studio and tell the Agent what it may change. Here are three ways to work on the same scene.
 
-> Read the novel outline and the end of the previous chapter. Save a scene outline for the next chapter under the existing outline. Give the protagonist a choice to make and leave one question open. Leave the manuscript untouched for now.
+| Goal | Example request |
+| --- | --- |
+| Explore an idea in chat | Give me two plausible reasons for the merchant to withdraw his claim. Leave the manuscript untouched. |
+| Draft a chapter | Read the end of Chapter 2 and save the confrontation in Chapter 3. Aim for 900 words. Let the apprentice win by using a skill we have already seen. |
+| Edit a selection | Revise only the selected exchange. Keep the facts and ending, but give each speaker a different reason to dodge the question. |
 
-- **Plan** with character notes, relationships and earlier chapters in view. Ask for a web search with sources when a detail needs checking.
-- **Revise** a chapter or passage. Check continuity, character decisions and phrasing before choosing what to rewrite.
-- **Check the result** by expanding a progress entry to inspect the tool output. The final reply points you to the saved outline or draft.
+### Check the result
+
+- **Skills and style** — Choose project skills for tasks such as dialogue or continuity. To learn from your own writing, open the style library and check which model will receive your samples. Review the active style before drafting.
+- **Saved text** — Expand the writing action and open the chapter to confirm what was saved. A streaming preview can include text that has yet to be saved.
+- **Review** — Ask for a read-only prose review with quotations. Check which revision the report covers. For continuity, ask the Agent to compare earlier chapters and flag what each character could know.
 
 ### Continuing work and choosing models
 
-Choose a model and reasoning level for each kind of work, for one project or across projects. Use a built-in model, a custom OpenAI-compatible endpoint, or LM Studio or Ollama through the [local connector](./docs/LOCAL-MODELS.en.md). Keep the computer running the local model online.
+Use model assignments to select models and reasoning levels per task, either for this project or across projects. Options include built-in models, custom OpenAI-compatible endpoints and LM Studio or Ollama via the [local connector](./docs/LOCAL-MODELS.en.md). Keep the host computer online.
 
-Open the same conversation on your phone or computer to follow progress. After a pause, select **Continue** in the original task to pick up where you left off.
+If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 candidate notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
 
 <details>
 <summary>Explore the Agent workflow and system architecture</summary>
@@ -85,7 +91,7 @@ The Agent works within the current project, chooses tools as needed, and uses ac
 ```mermaid
 flowchart TD
   A[Author request or source material] --> B[Read relevant project context]
-  B --> C[Select creative skills and plan steps]
+  B --> C[Select relevant skills as needed]
   C --> D[Model advances the current step]
   D --> E{Are tools needed}
   E -->|Yes| F[Use the required tools<br/>Research / read and write / review as needed]
@@ -114,8 +120,8 @@ flowchart LR
   end
   subgraph Service[Chevoink services]
     API[Express API<br/>auth·works·community·usage]
-    LOOP[Agent 4.0 Runtime<br/>research·planning·writing·revision]
-    SKILL[Skill OS 4.0<br/>creative skills·on-demand loading]
+    LOOP[Agent Runtime<br/>research·planning·writing·revision]
+    SKILL[Skill OS<br/>creative skills·on-demand loading]
     STORY[Story Compiler<br/>Memory·Quality Gate·Craft Retrieval]
     SSE[SSE Event Stream<br/>persistence·resume·replay]
   end
@@ -196,7 +202,7 @@ Register with an email verification code. Browse by genre or search for a title 
 | Frontend | React 18 · Vite 6 · TypeScript · TailwindCSS · React Query 5 · Zustand 5 · React Router 7 |
 | Backend | Express 4 · Prisma 6 · PostgreSQL · Zod |
 | AI | built-in and custom text models · configurable vision models · OpenAI-compatible image generation · Edge TTS speech synthesis · platform web search and page fetching with configurable search providers and fallback engines |
-| Agent | Agent 4.0 Runtime (`api/lib/agent`): creative skills, project memory, chapter planning, research, review and real-time events |
+| Agent | Agent Runtime (`api/lib/agent`): creative skills, project memory, chapter planning, research, review and real-time events |
 | Testing | Vitest + Supertest + Testing Library (unit, PostgreSQL integration and UI interaction) |
 | Deployment | PM2 + nginx · GitHub Actions (type check, lint, full coverage suite with isolated PostgreSQL, build, Agent evaluation, production and full dependency audits) |
 
@@ -241,7 +247,7 @@ Common scripts:
 | `npm run check` | TypeScript type check |
 | `npm test` | Run Vitest. Full database checks require a separately configured isolated test database. |
 | `npx vitest run --coverage` | Generate coverage. CI applies its thresholds after merging all shards. |
-| `npm run agent3:eval` | Emit a versioned Agent 4.0 deterministic eval snapshot with hashes and code SHA |
+| `npm run agent3:eval` | Emit a versioned deterministic skill routing evaluation snapshot with hashes and code SHA |
 | `npm run lint` | ESLint check |
 | `npm run build` | Production build |
 | `pwsh -NoProfile -File scripts/deploy-production.ps1 -ExpectedCurrentRevision <full-live-SHA> -CiRunId <CI-run-ID>` | Authorized same-SHA CI deployment through PowerShell 7 |

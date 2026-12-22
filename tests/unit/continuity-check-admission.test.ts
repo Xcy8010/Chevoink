@@ -6,6 +6,14 @@ import { currentContinuityRunnerFixture } from '../helpers/current-continuity-ru
 afterEach(() => vi.restoreAllMocks())
 
 describe('current continuity request admission without a historical phase counter', () => {
+  it.each(['', '  '])('does not buy a second full review to repair an empty response %j', async content => {
+    const f = currentContinuityRunnerFixture()
+    const result = await reviewContinuity(f.ctx, { compilationId: 'compilation' },
+      { allowRepair: false, dispatch: f.dispatch(() => content) })
+    expect(result).toMatchObject({ outcome: 'failed', reviewCompleted: false, failureCode: 'CONTINUITY_REPORT_INCOMPLETE' })
+    expect(f.requests.map(row => row.action)).toEqual(['agent3ContinuityCritic'])
+    expect(f.report().rawResponses).toEqual([content])
+  })
   it('returns the real format failure and preserves the historical counter and paid replies', async () => {
     const f = currentContinuityRunnerFixture(), original = { checkRounds: 9, autoRepairRounds: 1 }
     f.compilation.validation = structuredClone(original)

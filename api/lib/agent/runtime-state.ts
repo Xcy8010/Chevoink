@@ -65,6 +65,7 @@ const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['pla
 
 export const executionSnapshotSchema = z.object({ version: z.literal(1), turn: count, nextOperationSequence: count,
   checkpointIndex: count, phase: z.enum(['idle', 'awaiting_operation', 'completed']), pendingOperationId: id.nullable(),
+  initialEmptyChapter: z.object({ id, revision: z.number().int().positive() }).strict().optional(),
   sessionCheckpointVersion: count.optional(),
   messages: z.array(message).min(1), successfulToolSignatures: z.array(z.string()),
   liveInputPhase: z.enum(['reply', 'apply']).optional(),
@@ -197,7 +198,7 @@ export async function appendPlacedGoalContinuationFrameInTransaction(tx: Runtime
 
 
 /** One-time initialization; an existing root never gets fresh messages/config on resume. */
-export async function initializeExecutionState(token: RunLeaseToken, input: { configuration: unknown; snapshot: unknown; admittedModel?: { modelConfigId: string; modelConfigRevision: number } }) {
+export async function initializeExecutionState(token: RunLeaseToken, input: { configuration: unknown; snapshot: unknown; skillReceipt?: ReturnType<typeof import('./skills/receipts.js').initialSkillReceipt>; admittedModel?: { modelConfigId: string; modelConfigRevision: number } }) {
   const lease = { ...token }, parsed = configurationSchema.safeParse(input.configuration), snapshot = parseSnapshot(input.snapshot)
   if (!parsed.success) return runtimeError('RUNTIME_STATE_INVALID', '执行配置无效或含未允许字段。')
   const configuration = runtimeJson(parsed.data)
@@ -224,6 +225,12 @@ export async function initializeExecutionState(token: RunLeaseToken, input: { co
     if (budget.budget.checkpointCount !== 0 || await tx.agentOperation.count({ where: { taskRootId: root.id } })) runtimeError('RUNTIME_STATE_REQUIRED', '已有执行事实，不能事后补造初始状态。')
     await tx.agentExecutionState.create({ data: { taskRootId: root.id, configuration: configuration.value, configurationHash } })
     await insertFrame(tx, lease, 0, null, snapshot)
+    // The initial frame actually contains the routed resources. Reopening
+    // this task returns above and never overwrites later explicit skill loads.
+    if (input.skillReceipt) await tx.agentSkillRun.createMany({
+      data: [{ ...input.skillReceipt, runId: lease.runId, novelId: root.novelId, userId: root.userId }],
+      skipDuplicates: true,
+    })
     return readState(tx, root.id)
   })
 }

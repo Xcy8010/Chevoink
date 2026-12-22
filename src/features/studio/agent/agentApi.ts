@@ -461,7 +461,8 @@ export function fetchRollbackImpactPreview(
 export function buildAgentStreamUrl(runId: string, sinceSeq?: number, sync = false): string {
   const suffix = sinceSeq && sinceSeq > 0 ? `?since=${sinceSeq}` : ''
   const mode = sync ? (suffix ? '&sync=1' : '?sync=1') : ''
-  return buildApiUrl(`/api/agent/runs/${runId}/stream${suffix}${mode}`)
+  const pulse = suffix || mode ? '&pulse=1' : '?pulse=1'
+  return buildApiUrl(`/api/agent/runs/${runId}/stream${suffix}${mode}${pulse}`)
 }
 
 export type AgentGoalEvent = {

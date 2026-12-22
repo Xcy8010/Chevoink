@@ -1,5 +1,5 @@
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
-import { interruptionMessage, MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
+import { interruptionMessage, MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_REQUEST_REJECTED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
 import { canSeparateFailedUsage, readProviderFailureReceipt, readRejectedRoute, rejectedRouteCanFailOver } from './runtime-model-failover.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
@@ -267,8 +267,10 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
                 if (httpStatus === 503) return { code: reportedZero ? 'provider_service_unavailable' : 'provider_service_receipt_pending',
                   message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
                 if (!rejectedRouteCanFailOver(httpStatus, failure.usageReceipt)) {
-                  if (httpStatus >= 400 && httpStatus < 600 && canSeparateFailedUsage(failure.usageReceipt, failure.rejection))
+                  if (httpStatus >= 400 && httpStatus < 600 && canSeparateFailedUsage(failure.usageReceipt, failure.rejection)) {
+                    if (httpStatus === 400) return { code: 'provider_request_rejected', message: PROVIDER_REQUEST_REJECTED_MESSAGE, at }
                     return { code: 'provider_service_unavailable', message: PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, at }
+                  }
                   return { code: 'MODEL_RETRY_BLOCKED', message: MODEL_RETRY_BLOCKED_MESSAGE, at }
                 }
                 if (httpStatus === 401) return { code: 'AI_PROVIDER_AUTH_ERROR', message: PROVIDER_AUTH_ERROR_MESSAGE, at }

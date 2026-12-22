@@ -32,3 +32,13 @@ it('does not replace same-named files or accept a broken ZIP as a partial succes
   expect(parsed.volumes.flatMap(v => v.chapters.map(c => c.content))).toEqual(['雨落在青瓦上。', '另一章。'])
   await expect(parseNovelImportFile(await packAttachmentBatch([md, { ...zip, bytes: Buffer.from('broken') }]), batchFilename)).rejects.toThrow()
 })
+
+it('does not turn quoted import instructions into automatic handoffs', () => {
+  const file = { kind: 'file', url: md.name }
+  for (const prompt of ['翻译“把附件导入到当前作品”', '解释「导入」', '读一下 `import all`', '翻译‘把这个附件导入到当前作品’']) {
+    expect(currentImportFiles(prompt, [file])).toEqual([])
+  }
+  expect(currentImportFiles('导入到《另一部作品》', [file])).toEqual([])
+  expect(currentImportFiles('导入附件“第二章 夜雨.md”到当前作品', [file])).toEqual([md.name])
+  expect(currentImportFiles('导入一份，解释“全部导入”', [file, { ...file, url: zip.name }])).toEqual([])
+})

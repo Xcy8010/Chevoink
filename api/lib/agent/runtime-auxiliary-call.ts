@@ -177,7 +177,7 @@ export async function callDurableAuxiliary(input: {
     await waitForDurableReviewReceipt(lease, key, input.signal)
     return callDurableAuxiliary(input)
   }
-  const response = chatWithTools({ weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
+  const response = chatWithTools({ observedContextWindow: window, observedModelRevision: runtime.modelConfigRevision, weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
     providerBaseUrl: input.route.baseUrl, providerApiKey: runtime.apiKey, reasoningEffort: runtime.reasoningEffort, temperature, maxOutputTokens: input.route.maxOutputTokens, signal: input.signal,
     boundedReview: !input.route.honorReasoningEffort, thinkingEnabled: runtime.thinkingEnabled, reasoningParameterMode: runtime.reasoningParameterMode,
     reasoningEfforts: [...runtime.reasoningEfforts],

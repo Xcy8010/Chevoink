@@ -483,6 +483,10 @@ export type AgentStreamEventBody =
       title?: string
       /** chapter/plan 长文本参数的增量预览，前端据此逐字显示并锁定编辑器。 */
       draft?: AgentToolDraft
+      /** Cursorless SSE snapshot for the viewer only, never journaled or executed. */
+      previewOnly?: 'live' | 'restored'
+      /** Public introduction already available before the first draft delta. */
+      preface?: string
     }
   | {
       /** 参数生成已结束；撤下本批预告，只有正式 tool.call 才代表实际执行。 */
@@ -507,6 +511,7 @@ export type AgentStreamEventBody =
       ok: boolean
       summary: string
       failureCode?: string
+      argumentRejected?: true
       reviewOutcome?: ReviewOutcome
       reviewRequestFinished?: AgentReviewRequestReceipt
       /** Actual chapter/version observed by a review, for activity presentation. */
@@ -578,6 +583,7 @@ export type AgentMessagePart =
       summary?: string
       /** Server proof of rejection before the tool execute function was entered. */
       preExecutionFailure?: true
+      argumentRejected?: true
       reviewOutcome?: ReviewOutcome
       reviewedChapter?: { chapterId: string; revision: number }
       importWaiting?: { url: string; expiresAt: string }

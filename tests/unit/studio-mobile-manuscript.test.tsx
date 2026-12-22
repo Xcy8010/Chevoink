@@ -35,6 +35,19 @@ function mobileProps() {
   }
 }
 
+it('offers scoped editing separately from quoting only on editable mobile chapter text', () => {
+  const props = { ...mobileProps(), selection: { start: 0, end: 1, text: '新' }, onAddSelection: vi.fn(), onEditSelection: vi.fn() }
+  const view = render(<EditorCanvas {...props} />)
+  fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+  expect(screen.getByRole('button', { name: '添加到输入框' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '仅改选区' }))
+  expect(props.onEditSelection).toHaveBeenCalledOnce()
+  expect(props.onAddSelection).not.toHaveBeenCalled()
+  view.rerender(<EditorCanvas {...props} writeLocked />)
+  fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+  expect(screen.queryByRole('button', { name: '仅改选区' })).toBeNull()
+})
+
 it('uses one mobile manuscript scroll area with chapter and whole-review actions in its header', () => {
   const props = mobileProps()
   const { container, rerender } = render(<EditorCanvas {...props} pendingChapterReview={review} reviewFileCount={2} />)

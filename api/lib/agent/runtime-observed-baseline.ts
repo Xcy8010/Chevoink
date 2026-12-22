@@ -82,7 +82,7 @@ const resultSchema = z.object({ toolResult: z.object({ output: z.string(),
 /** Only observations already reduced into this cursor can authorize a baseline.
  * Never query today's content revision to silently upgrade an old write. */
 export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revision: number, target:
-  { kind: 'chapter'; id?: string; creationOnly?: boolean } | { kind: 'plan'; id: string; versionOnly?: true }
+  { kind: 'chapter'; id?: string; creationOnly?: boolean; writeAction?: string } | { kind: 'plan'; id: string; versionOnly?: true }
   | { kind: 'structure' | 'memory' | 'novel' | 'charter' | 'changeset'; id: string }) {
   // A relevant page proves the observed edition for linking or appending.
   // Whole-plan replacement still requires the complete content observation.
@@ -157,6 +157,13 @@ export async function readObservedBaseline(tx: RuntimeTx, rootId: string, revisi
       const { id, hash } = best.baseline
       return { kind: 'plan' as const, id, hash }
     }
+  }
+  // Only the empty edition delivered at initialization can stand in for
+  // chapter_read. Later observations win, including after an author edit.
+  if (!best && target.kind === 'chapter' && target.id && !target.creationOnly
+    && (target.writeAction === 'chapter_write' || target.writeAction === 'chapter_append')) {
+    const empty = (await readExecutionFrame(tx, rootId, 0)).state.initialEmptyChapter
+    if (empty?.id === target.id) return { kind: 'chapter' as const, ...empty }
   }
   return best?.baseline ?? null
 }

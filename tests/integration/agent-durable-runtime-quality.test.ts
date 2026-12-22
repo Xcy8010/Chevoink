@@ -225,7 +225,7 @@ describe.runIf(available)('native paid failed quality response and limited deliv
     if (scenario === 'unknown-work-version') {
       const parent = await prisma.agentOperation.findUniqueOrThrow({ where: { id: critic.parentOperationId! } })
       const snapshot = JSON.parse(JSON.stringify(parent.inputSnapshot)) as { input: { work: { version: number } } }
-      snapshot.input.work.version = 14
+      snapshot.input.work.version = 16
       const sealed = runtimeJson(snapshot)
       await prisma.agentOperation.update({ where: { id: parent.id }, data: { inputSnapshot: sealed.value, inputHash: sealed.hash } })
     }
@@ -951,7 +951,7 @@ describe.runIf(available)('durable quality actual tool chain', () => {
         expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(2)
         if (noOpRepair) {
           expect(await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'quality_analyze' } }))
-            .toMatchObject({ inputSnapshot: { input: { work: { version: 14 } } } })
+            .toMatchObject({ inputSnapshot: { input: { work: { version: 15 } } } })
           expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'quality_repair' } })).toBe(1)
           expect(await prisma.chapterQualityReport.count({ where: { chapterId: f.chapterId, status: 'passed' } })).toBe(0)
           expect(result.result.snapshot).toBeUndefined()
@@ -1001,7 +1001,7 @@ describe.runIf(available)('durable quality actual tool chain', () => {
         expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: { in: ['quality_format_recovery', 'quality_repair', 'quality_repair_retry'] } } })).toBe(0)
         const nextReports = await prisma.chapterQualityReport.findMany({ where: { chapterId: f.chapterId }, orderBy: { createdAt: 'asc' } })
         expect(nextReports).toHaveLength(2)
-        expect(nextReports[1]).toMatchObject({ status: 'passed', criticVersion: 'humanity-critic.v6', deterministicMetrics: { criticPromptProtocol: 'humanity-context.v7', qualityContextHash: qualityReviewContextHash(bundle) } })
+        expect(nextReports[1]).toMatchObject({ status: 'passed', criticVersion: 'humanity-critic.v6', deterministicMetrics: { criticPromptProtocol: 'humanity-context.v8', qualityContextHash: qualityReviewContextHash(bundle) } })
         expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: admittedLegacy!.id }, select: { id: true, inputHash: true, inputSnapshot: true } })).toEqual(admittedLegacy)
         expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ content: before, revision: 1 })
         return
@@ -1082,7 +1082,7 @@ describe.runIf(available)('durable quality actual tool chain', () => {
       }
       if (['synthetic-mechanical', 'synthetic-partial', 'v5-parser-mechanical'].includes(scenario)) {
         const operation = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'quality_analyze', kind: 'tool' } })
-        expect(operation.inputSnapshot).toMatchObject({ input: { work: { version: scenario === 'v5-parser-mechanical' ? 5 : 14, parserVersion: scenario === 'v5-parser-mechanical' ? 1 : 3 } } })
+        expect(operation.inputSnapshot).toMatchObject({ input: { work: { version: scenario === 'v5-parser-mechanical' ? 5 : 15, parserVersion: scenario === 'v5-parser-mechanical' ? 1 : 3 } } })
         expect(reports[0].deterministicMetrics).toMatchObject({ independentCheck: scenario === 'synthetic-mechanical' ? 'complete' : 'unavailable',
           criticResponse: { classification: scenario === 'synthetic-mechanical' ? 'complete' : scenario === 'synthetic-partial' ? 'findings_invalid' : 'incomplete_json' } })
         if (scenario === 'synthetic-partial') expect(reports[0].findings.filter(item => item.source === 'critic')).toHaveLength(1)
@@ -1114,8 +1114,8 @@ describe.runIf(available)('durable quality actual tool chain', () => {
         // A deliberate second blocked call also records rejected work. Bind
         // this assertion to the report's actual checked input, never DB order.
         const savedWork = await prisma.agentOperation.findFirstOrThrow({ where: { id: recoveryBinding.operationId, taskRootId: f.rootId, action: 'quality_analyze', kind: 'tool' } })
-        expect(savedWork.inputSnapshot).toMatchObject({ input: { work: { version: 14, parserVersion: 3, repairContext: expect.any(String), repairContextComplete: true } } })
-        expect(reports[0].deterministicMetrics).toMatchObject({ criticPromptProtocol: 'humanity-context.v7' })
+        expect(savedWork.inputSnapshot).toMatchObject({ input: { work: { version: 15, parserVersion: 3, repairContext: expect.any(String), repairContextComplete: true } } })
+        expect(reports[0].deterministicMetrics).toMatchObject({ criticPromptProtocol: 'humanity-context.v8' })
         const recoveryOp = await prisma.agentOperation.findFirstOrThrow({ where: { parentOperationId: savedWork.id, action: 'quality_format_recovery' }, include: { attempts: { include: { usageReceipt: true } } } })
         expect(recoveryOp.attempts).toHaveLength(1)
         expect(recoveryOp.attempts[0].usageReceipt).toMatchObject({ source: 'reported', settlementStatus: 'settled' })
@@ -1159,8 +1159,8 @@ describe.runIf(available)('frozen cached quality repair authorization', () => {
     expect(await check(work)).toBe(true)
     for (const version of [1, 2, 3]) expect(await check({ ...work, version, sources: undefined })).toBe(true)
     const currentSources = buildQualityEvidenceSources({ userId: f.userId, novelId: f.novelId, chapterId: f.chapterId, chapterRevision: 1 }, '原文')
-    for (const version of [9, 10, 11, 12, 13, 14]) expect(await check({ ...work, version, sources: currentSources })).toBe(true)
-    expect(await check({ ...work, version: 15, sources: currentSources })).toBe(false)
+    for (const version of [9, 10, 11, 12, 13, 14, 15]) expect(await check({ ...work, version, sources: currentSources })).toBe(true)
+    expect(await check({ ...work, version: 16, sources: currentSources })).toBe(false)
     expect(await check({ ...work, sources: { ...sources, identity: { ...sources.identity, userId: randomUUID() } } })).toBe(false)
     expect(await check({ ...work, sources: { ...sources, identity: { ...sources.identity, chapterRevision: 2 } } })).toBe(false)
     expect(await check({ ...work, chapter: { ...work.chapter, content: '另文' } })).toBe(false)
@@ -1504,7 +1504,16 @@ describe.runIf(available)('既有章节独立检查', () => {
       vi.stubGlobal('fetch', fetchMock)
       if (scenario !== 'unread') await executeDurableToolStep(lease, signal.signal)
       const check = executeDurableToolStep(lease, signal.signal)
-      if (scenario === 'cancelled') await expect(check).rejects.toBeDefined()
+      if (scenario === 'cancelled') {
+        await expect(check).rejects.toBeDefined()
+        // Cancellation returns before the already-dispatched receipt settles.
+        // Do not cascade-delete the fixture owner while accounting holds its row.
+        const critic = await prisma.agentOperation.findFirstOrThrow({
+          where: { taskRootId: f.rootId, operationKey: { endsWith: ':continuity_critic' } }, select: { operationKey: true },
+        })
+        const { waitForDurableReviewReceipt } = await import('../../api/lib/agent/runtime-auxiliary-call.js')
+        await waitForDurableReviewReceipt(lease, critic.operationKey, new AbortController().signal)
+      }
       else if (scenario === 'unread') { const reviewed = await check; expect(reviewed).toMatchObject({ kind: 'tool' }); if (reviewed.kind === 'tool') expect(reviewed.result.outcome).not.toBe('failed') }
       else expect(await check).toMatchObject({ kind: 'tool', result: { outcome: 'failed', ...(scenario === 'format' ? { failureCode: 'CONTINUITY_REPORT_INCOMPLETE' } : scenario === 'stale' ? { failureCode: 'CONTINUITY_INPUT_STALE' } : {}) } })
       const requests = scenario === 'wrong-id' ? 0 : scenario === 'format' ? 2 : 1

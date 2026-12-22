@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { useChapterPersistence } from '../../src/features/studio/components/use-chapter-persistence'
 import { useChapterSnapshot } from '../../src/features/studio/components/use-chapter-snapshot'
 import LocalFirstTextarea from '../../src/features/studio/components/LocalFirstTextarea'
-import { adoptChapterResult } from '../../src/features/studio/components/chapter-stream-handoff'
+import { adoptChapterResult, cacheChapterResult } from '../../src/features/studio/components/chapter-stream-handoff'
 import { getChapterContent } from '../../src/features/studio/api'
 import { ApiClientError } from '../../src/app/api-client'
 import { chapterRecoveryKey, listChapterCopies, readChapterEdits, retireChapterCopy, storeChapterEdits, viewSyncedChapter } from '../../src/features/studio/lib/chapter-recovery'
@@ -66,11 +66,11 @@ function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope =
   const draftRef = useRef(draft), dirtyRef = useRef(dirty), selectedRef = useRef(selected), reviews = useRef<ChapterPendingReview[]>([])
   draftRef.current = draft; dirtyRef.current = dirty; selectedRef.current = selected
   const client = useQueryClient()
-  const query = useQuery({ queryKey: ['workflow', novelId, scope, selected], queryFn: () => getChapterContent(novelId, selected!), enabled: Boolean(scope && scope === hydratedScope && selected === 'b'), retry: false })
+  const query = useQuery({ queryKey: ['studio-chapter', novelId, selected], queryFn: () => getChapterContent(novelId, selected!), enabled: Boolean(scope && scope === hydratedScope && selected === 'b'), retry: false })
   const choice = useChapterSnapshot({ data: query.data, selectedChapterId: selected, novelId, userId, scope, hydratedScope, draftRef, dirtyRef,
     setDraft, setDirty, setSaveState, setLastSavedAt: setSavedAt, setSaveMessage: setMessage })
   const persist = useChapterPersistence({ activeNovelId: novelId, userId, chapterDraft: draft, chapterDirty: dirty,
-    recoveryPending: Boolean(choice), syncSavedChapter: row => client.setQueryData(['workflow', novelId, scope, row.id], row),
+    recoveryPending: Boolean(choice), syncSavedChapter: row => client.setQueryData(['studio-chapter', novelId, row.id], row),
     chapterDraftStateRef: draftRef, pendingChapterReviewsRef: reviews, selectedChapterIdStateRef: selectedRef,
     setChapterDraft: setDraft, setChapterDirty: setDirty, setSelectedChapterId: setSelected,
     setChapterSaveState: setSaveState, setChapterSaveMessage: setMessage, setChapterLastSavedAt: setSavedAt,
@@ -95,8 +95,47 @@ function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope =
 function mount(props: Parameters<typeof Workflow>[0] = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(<QueryClientProvider client={client}><Workflow {...props} /></QueryClientProvider>)
-  return { ...view, rerenderWorkflow: (next: Parameters<typeof Workflow>[0]) => view.rerender(<QueryClientProvider client={client}><Workflow {...next} /></QueryClientProvider>) }
+  return { ...view, client, rerenderWorkflow: (next: Parameters<typeof Workflow>[0]) => view.rerender(<QueryClientProvider client={client}><Workflow {...next} /></QueryClientProvider>) }
 }
+
+const replacement = { type: 'tool.result', runId: 'r', callId: 'c', toolName: 'chapter_edit_range', ok: true,
+  display: { kind: 'chapterDiff', chapterId: 'b', chapterTitle: '章', before: '「回家。」', after: '“回家。”', appliedDirectly: true, revision: 2 }
+} as Extract<AgentStreamEvent, { type: 'tool.result' }>
+
+it('shows a same-length replacement even if an older read finishes late, and retains a newer cached revision', async () => {
+  const late = deferred<Chapter>()
+  api.read.mockResolvedValueOnce(saved('b', '「回家。」')).mockReturnValueOnce(late.promise)
+  const { client } = mount({ userId: 'replacement-reader' })
+  const queryKey = ['studio-chapter', 'novel', 'b']
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  await screen.findByDisplayValue('「回家。」')
+  const pending = client.refetchQueries({ queryKey })
+  cacheChapterResult(client, 'novel', replacement)
+  await screen.findByDisplayValue('“回家。”')
+  await act(async () => { late.resolve(saved('b', '「回家。」')); await pending })
+  expect(client.getQueryState(queryKey)?.fetchStatus).toBe('idle')
+  expect(client.getQueryData<Chapter>(queryKey)?.content).toBe('“回家。”')
+  client.setQueryData(queryKey, saved('b', '作者后改', 'novel', 3))
+  cacheChapterResult(client, 'novel', replacement)
+  await screen.findByDisplayValue('作者后改')
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('renders the saved replacement while preserving a conflicting unsynced author copy for recovery', async () => {
+  const userId = 'replacement-writer'
+  api.read.mockResolvedValueOnce(saved('b', '「回家。」'))
+  const { client } = mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  const input = await screen.findByDisplayValue('「回家。」')
+  fireEvent.change(input, { target: { value: '手动改过的对白' } })
+  fireEvent.blur(input)
+  cacheChapterResult(client, 'novel', replacement)
+  await screen.findByDisplayValue('“回家。”')
+  expect(readChapterEdits(chapterRecoveryKey(userId, 'novel', 'b'))?.content).toBe('手动改过的对白')
+  fireEvent.click(screen.getByRole('button', { name: '恢复所选草稿' }))
+  expect((screen.getByRole('textbox', { name: '正文' }) as HTMLTextAreaElement).value).toBe('手动改过的对白')
+  expect(api.update).not.toHaveBeenCalled()
+})
 
 it('captures typing and selection before debounce on expiry and resumes only the original account, preserving revision conflicts', async () => {
   const key = chapterRecoveryKey('writer', 'novel', 'b')

@@ -56,15 +56,18 @@ function useTextReveal(text: string, streaming: boolean, identity: string, anima
       timer.current = null
       const target = pending.current
       const length = current.current.text.length
-      const frameMs = Math.max(8, Math.min(32, now - lastFrame))
+      // A throttled tab may only paint once per second. Count elapsed time
+      // for writing, without carrying unused time into the next network batch.
+      const frameMs = Math.max(8, Math.min(pace === 'writing' ? 1000 : 32, now - lastFrame))
       lastFrame = now
       const remaining = target.text.length - length
+      if (remaining <= 0) return
       let count: number
       if (pace === 'writing') {
         // Carry fractional characters between frames instead of draining a small
         // network chunk immediately. Catch up when a whole document arrives.
         const rate = Math.min(Math.max(0.045, remaining / 140), Math.max(0.24, target.text.length / 1500))
-        credit += rate * frameMs
+        credit = Math.min(remaining, credit + rate * frameMs)
         count = Math.floor(credit)
         credit -= count
         if (!count) {

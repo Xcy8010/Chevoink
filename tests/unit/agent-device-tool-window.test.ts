@@ -73,6 +73,25 @@ it.each(['device', 'cloud'] as const)('keeps the full chapter cycle loaded witho
   }
   const first = pick([], [])
   expect(first).toEqual(['execution_context_read', ...names])
+  if (placement === 'cloud') {
+    const studio = { ...task, scope: { ...task.scope, cloudToolWindowProtocol: undefined, serverToolWindowProtocol: 1 as const } }
+    const afterSave = deviceToolWork(tools, grants, studio, { current: [], recent: [] }, 128000, 'revision')!
+    expect(chooseDeviceToolWindow(afterSave).names).toEqual(first)
+    const retry = deviceToolWork(tools, grants, task, { current: [], recent: [] }, 128000, 'firstRetry')!
+    expect(chooseDeviceToolWindow(retry).names).toEqual(['execution_context_read', 'chapter_read', 'chapter_write'])
+    const revise = (current: string[]) => chooseDeviceToolWindow(deviceToolWork(tools, grants, task, { current, recent: [] }, 128000, 'revision')!).names
+    expect(revise([])).toContain('chapter_edit_range')
+    expect(revise([])).not.toContain('chapter_write')
+    expect(revise(['chapter_write'])).toContain('chapter_write')
+    // The opening uses the ordinary native tool catalog in the same request.
+    expect(first).toEqual(expect.arrayContaining(['chapter_write', 'chapter_read', 'skill_load', 'quality_analyze', 'execution_context_read']))
+    const recovery = deviceToolWork(tools, grants, task, { current: ['plan_read'], recent: ['skill_load', 'memory_save', 'revoked'] }, 128000, 'recovery')!
+    const selected = chooseDeviceToolWindow(recovery).names
+    expect(selected).not.toContain('revoked')
+    expect(selected).toEqual(expect.arrayContaining(['plan_read', 'skill_load', 'memory_save', 'execution_context_read', 'chapter_read', 'chapter_write',
+      'chapter_edit_range', 'quality_analyze', 'continuity_validate']))
+    expect(selected.length).toBeLessThan(first.length)
+  }
   for (const current of [names.slice(0, 12), ['skill_load'], ['continuity_validate', 'quality_analyze'], ['chapter_edit_range'],
     ['chapter_read', 'memory_search'], ['memory_save', 'memory_search'], ['memory_search'], ['memory_save']]) {
     expect(pick(current, [...current].reverse())).toEqual(first)
@@ -173,3 +192,46 @@ it('keeps requested writing definitions stable on an older large task without fo
   }
   expect(task).toEqual(original)
 })
+
+it.each(['device', 'cloud'] as const)('exposes a requested review within the original %s tool budget', placement => {
+  const names = ['novel_get_context', 'chapter_read', 'memory_search', 'skill_load', 'plan_read', 'chapter_write',
+    'chapter_create', 'chapter_review_batch', 'creative_critique', 'quality_analyze', 'continuity_validate']
+  function pick(prompt: string, excluded?: string) {
+    const task = buildTaskSpec({runId:'review', novelId:'novel', prompt})
+    task.scope[placement === 'device' ? 'deviceToolWindowProtocol' : 'cloudToolWindowProtocol'] = 1
+    const tools = toOpenAITools([deviceExecutionContextReadTool, ...names.filter(n => n !== excluded).map(name => getToolByName(name)!)], task.scope)
+    const grants = tools.map(({ function: { name } }) => ({ name, permission:'allow', alwaysConfirm:false }))
+    const work = deviceToolWork(tools, grants, task, undefined, 32768)!
+    const selection = chooseDeviceToolWindow(work)
+    expect(work.tokenAllowance).toBe(2400)
+    expect(work.tools.filter(t => selection.names.includes(t.name)).reduce((sum,t) => sum + t.estimatedTokens, 0)).toBeLessThanOrEqual(work.tokenAllowance)
+    return selection.names
+  }
+  const prompt = '检查本章人类感和 AI 味，只检查，不修改正文。'
+  expect(pick(prompt)).toEqual(expect.arrayContaining(['quality_analyze','chapter_read']))
+  expect(pick('检查正文，不要跳过人类感检查。')).toContain('quality_analyze')
+  expect(pick(prompt, 'quality_analyze')).not.toContain('quality_analyze')
+  expect(pick('检查本章衔接，跳过人类感检查。')).toContain('continuity_validate')
+  expect(pick('检查本章衔接，跳过人类感检查。')).not.toContain('quality_analyze')
+  expect(pick('检查本章台词“请检查人类感”里的错字。')).not.toContain('quality_analyze')
+  expect(pick('写下一章并保存，检查人类感。')).toEqual(expect.arrayContaining(['chapter_read','chapter_write','quality_analyze']))
+})
+
+it.each(['帮我学习附件的文风。', '帮我学习附件的文风，可以吗？', '翻译“学习这篇的文风”', '翻译“创建并安装一个写作技能”'])(
+  'keeps discovery and ordinary tools available for %s', prompt => {
+    const task = buildTaskSpec({ runId: 'r', novelId: 'n', prompt })
+    task.scope.cloudToolWindowProtocol = 1
+    const tools = toOpenAITools([deviceExecutionContextReadTool, ...['style_learn', 'skill_install_writing', 'chapter_read',
+      'memory_save', 'chapter_write', 'novel_update_meta'].map(name => getToolByName(name)!)], task.scope)
+    const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
+    const work = deviceToolWork(tools, grants, task, { current: [], recent: [] }, 16000)
+    const view = applyDeviceModelToolWindow(tools, undefined, work)
+    const visible = view.tools.map(t => t.function.name)
+    expect(visible).toContain('execution_context_read')
+    expect(visible).toContain('chapter_read')
+    for (const name of ['style_learn', 'skill_install_writing', 'novel_update_meta']) {
+      if (!visible.includes(name)) expect(view.note).toContain(name)
+    }
+    expect(view.note).toContain('toolNames')
+    expect(view.note).toContain('文笔')
+  })

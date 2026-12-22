@@ -1,7 +1,8 @@
-import { initializeExecutionState } from '../support/native-tool-test-state.js'
+import { initializeExecutionState, saveExecutionState } from '../support/native-tool-test-state.js'
+import { argumentRepairTools } from '../../api/lib/agent/tool-turn-history.js'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { prisma } from '../../api/lib/prisma.js'
+import { DataAccessError, prisma } from '../../api/lib/prisma.js'
 import * as chapterTools from '../../api/lib/agent/tools/chapter-tools.js'
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
 import { publishDurableEvents } from '../../api/lib/agent/runtime-event-projection.js'
@@ -16,6 +17,70 @@ import { claim, fixture } from '../support/agent-durable-runtime-fixture.js'
 // exercised separately with real persisted review cycles; this isolates its
 // adapter outcome so a denied proposal cannot masquerade as an executed tool.
 describe('native review proposal deferral', () => {
+  it.each([400, 404, 422])('returns a local read rejection (%i) to the agent without losing the following read', async status => fixture(async f => {
+    const lease = await claim(f)
+    const tools = [chapterReadTool]
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '修改本章' }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'read', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+          { id: 'again', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+        ] }], successfulToolSignatures: [] } })
+    const execute = chapterReadTool.execute
+    const spy = vi.spyOn(chapterReadTool, 'execute').mockImplementation(async (ctx, args) => {
+      if (ctx.transaction) throw new DataAccessError(status, 'READ_TEST_INPUT', '读取参数需要修正')
+      return execute(ctx, args)
+    })
+    try { await executeDurableToolStep(lease, new AbortController().signal) } finally { spy.mockRestore() }
+    const rejected = (await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)
+    expect(rejected).toMatchObject({ role: 'tool', toolCallId: 'read', content: expect.stringContaining('读取参数需要修正') })
+    expect(rejected?.role === 'tool' && rejected.argumentRejected).toBe(status === 404 ? undefined : true)
+    await executeDurableToolStep(lease, new AbortController().signal)
+    expect((await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)).toMatchObject({
+      role: 'tool', toolCallId: 'again', content: expect.stringContaining('原文'),
+    })
+  }))
+
+  it('lets the next model turn correct a rejected review reference and commit one edit without a user retry', async () => fixture(async f => {
+    const lease = await claim(f)
+    const writer = chapterTools.chapterEditRangeTool
+    const tools = [chapterReadTool, writer]
+    const args = { chapterId: f.chapterId, oldText: '原文', newText: '新段落' }
+    await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: '修改本章' }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'read', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) },
+          { id: 'invalid', name: writer.name, arguments: JSON.stringify({ ...args, retainedFindings: [{ source: 'quality', reportId: 'obsolete', findingId: 'typo', reason: '保留' }] }) },
+        ] }], successfulToolSignatures: [] } })
+    await executeDurableToolStep(lease, new AbortController().signal)
+    await executeDurableToolStep(lease, new AbortController().signal)
+    const { state, revision, snapshotHash } = (await loadExecutionState(f.userId, f.runId)).frame
+    expect(state.pendingOperationId).toBeNull()
+    expect(state.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'invalid', argumentRejected: true, content: expect.stringContaining('retainedFindings') })
+    expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('原文')
+    expect(argumentRepairTools(state.messages)).toEqual([writer.name])
+    await saveExecutionState(lease, { expectedRevision: revision, expectedHash: snapshotHash, snapshot: {
+      ...state, messages: [...state.messages, { role: 'assistant', content: null, toolCalls: [
+        { id: 'corrected', name: writer.name, arguments: JSON.stringify(args) },
+      ] }],
+    } })
+    await executeDurableToolStep(lease, new AbortController().signal)
+    expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('新段落')
+    const edits = await prisma.agentOperation.findMany({ where: { taskRootId: f.rootId, action: writer.name } })
+    expect(edits.map(edit => edit.status).sort()).toEqual(['failed', 'succeeded'])
+    const events = await publishDurableEvents(f.userId, f.runId)
+    expect(events.filter(e => e.type === 'tool.result' && e.toolName === writer.name)).toMatchObject([
+      { callId: 'invalid', ok: false, argumentRejected: true },
+      { callId: 'corrected', ok: true },
+    ])
+  }))
+
   it.each(['chapter_write', 'chapter_append', 'chapter_edit_range'] as const)('%s preserves effects and counters, appends only guidance and cannot forge its projection', async name => fixture(async f => {
     const lease = await claim(f)
     const writer = name === 'chapter_write' ? chapterTools.chapterWriteTool : name === 'chapter_append' ? chapterTools.chapterAppendTool : chapterTools.chapterEditRangeTool

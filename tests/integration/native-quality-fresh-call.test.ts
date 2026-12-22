@@ -12,14 +12,14 @@ import * as prices from '../../api/lib/billing/resolve-token-price.js'
 import { prisma } from '../../api/lib/prisma.js'
 
 describe.runIf(available)('new ordinary quality calls after a settled standalone failure', () => {
-  it('retries through a new call while retaining the failed report, old claims and settled fees', async () => fixture(async f => {
+  it.each(['{"findings":[', '', '  '])('retries through a new call after %j while retaining the failed report, old claims and settled fees', async invalid => fixture(async f => {
     const lease = await claim(f), signal = new AbortController().signal
     vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 0, provider: 'fixture', modelName: 'fixture',
       baseUrl: 'https://provider.invalid/v1', apiKey: 'synthetic-not-a-key', reasoningEffort: 'high', reasoningEfforts: ['none', 'high'],
       reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null })
     vi.spyOn(prices, 'resolveDurableTokenPrice').mockResolvedValue({ version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 0 })
     let valid = false
-    const transport = vi.fn(async () => new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: valid ? '{"findings":[]}' : '{"findings":[' }, finish_reason: 'stop' }],
+    const transport = vi.fn(async () => new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: valid ? '{"findings":[]}' : invalid }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 20, completion_tokens: 5 } }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }))
     vi.stubGlobal('fetch', transport)
     const args = { chapterId: f.chapterId }
@@ -34,6 +34,7 @@ describe.runIf(available)('new ordinary quality calls after a settled standalone
     const old = await prisma.chapterQualityReport.findFirstOrThrow({ where: { chapterId: f.chapterId }, orderBy: { createdAt: 'desc' } })
     expect(old).toMatchObject({ status: 'failed', compilationId: null })
     const before = transport.mock.calls.length
+    if (!invalid.trim()) expect(before).toBe(1)
     valid = true
     const source = await loadExecutionState(f.userId, f.runId)
     await saveExecutionState(lease, { expectedRevision: source.frame.revision, expectedHash: source.frame.snapshotHash,

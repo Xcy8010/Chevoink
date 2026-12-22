@@ -191,7 +191,7 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
             : ['plan_save', 'plan_rename', 'plan_delete'].includes(call.name) && typeof args.planId === 'string' ? { kind: 'plan' as const, id: args.planId } : null
           if (target && (!target.id || !await readObservedBaseline(tx, token.taskRootId, frame.revision, target.kind === 'plan'
             ? { kind: 'plan', id: target.id, ...(call.name === 'plan_save' && args.mode === 'append' ? { versionOnly: true } : {}) }
-            : { kind: 'chapter', id: target.id }))) {
+            : { kind: 'chapter', id: target.id, writeAction: call.name }))) {
             code = 'TOOL_BASELINE_REQUIRED'
             baseline = target
           }
@@ -234,7 +234,7 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
     const pending = await saveExecutionStateInTransaction(tx, token, { ...cursor, snapshot: { ...frame.state, phase: 'awaiting_operation',
       pendingOperationId: operation.id, nextOperationSequence: frame.state.nextOperationSequence + 1 } })
     const unavailable = code === 'TOOL_NOT_AUTHORIZED' && !published && grant && grant.permission !== 'deny'
-      && frame.state.liveInputPhase !== 'reply' && (scope.cloudToolWindowProtocol || scope.deviceToolWindowProtocol)
+      && frame.state.liveInputPhase !== 'reply' && (scope.cloudToolWindowProtocol || scope.serverToolWindowProtocol || scope.deviceToolWindowProtocol)
       && effective.tools.some(tool => tool.function.name === 'execution_context_read')
     const summary = unavailable ? '本轮未加载工具' : code === 'PERSONALIZATION_AUTHOR_REQUIRED' ? '未保存个性化变更' : code === 'TOOL_TARGET_AMBIGUOUS' ? '同名计划身份不唯一，需要明确目标' : explicitTarget ? '同名计划已存在，需要明确目标' : baseline ? '需要先读取目标，未执行写入' : code === 'TOOL_APPROVAL_DENIED' ? '用户拒绝本次操作' : code === 'TOOL_APPROVAL_EXPIRED' ? '审批超时，未执行' : code === 'TOOL_NOT_AUTHORIZED' ? '当前任务未授权此工具' : code === 'TOOL_ARGUMENTS_INCOMPLETE' ? '工具参数未生成完整' : code === 'TOOL_CONTRACT_RETIRED' ? '旧协调参数未执行' : code === 'TOOL_SCHEMA_INVALID' ? '参数校验失败' : '参数解析失败'
     const family = writeFamily(call.name)

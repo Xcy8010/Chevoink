@@ -412,6 +412,43 @@ it.each([true, false])('hands the resumed thinking animation to a visible tool (
   client.clear()
 })
 
+it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('only scopes a request to an explicit, present edit chip (%s)', async mode => {
+  const sessionId = 'selection-' + mode
+  const submitted = vi.fn()
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  seedPanelModels(client, sessionId)
+  const config = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced', model: null } }
+  client.setQueryData(['agent', 'window-configuration', sessionId], config)
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith('/api/agent/runs')) {
+      submitted(JSON.parse(String(init?.body)))
+      if (mode === 'deleted') return new Response(JSON.stringify({ success: false, error: { code: 'CHAPTER_NOT_FOUND', message: '原章节已删除' } }), { status: 404 })
+    }
+    return new Response(JSON.stringify({ success: true, data: url.endsWith('/api/agent/runs') ? { runId: 'next', sessionId, status: 'queued' }
+      : url.endsWith('/configuration') ? config : null }))
+  })
+  useAgentStore.getState().restoreMessages([], sessionId)
+  const editRange = { chapterId: 'original', start: 287, end: 288 }
+  const chip = { id: 'chip', kind: 'chapter' as const, name: '旧章', startLine: 1, endLine: 1, text: '「', offset: 0,
+    ...(mode === 'reference' ? {} : { editRange }) }
+  render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" chapterId="current" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  act(() => useAgentStore.setState({ composerDraft: '写下一章，别用「」', composerReferences: mode === 'plain' ? [] : [chip], composerAttachments: [] }))
+  if (mode === 'removed') fireEvent.click(screen.getByLabelText('移除引用 旧章'))
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  if (mode === 'deleted') await screen.findAllByText(/原章节已删除/)
+  else await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
+  const scoped = mode === 'edit' || mode === 'deleted'
+  expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    chapterId: scoped ? 'original' : 'current', selection: scoped ? { start: 287, end: 288, text: '「' } : null,
+  }))
+  client.clear()
+})
+
 it.each(['', '接着合并第二卷', '只检查，不要再合并'])('recovers a saved progress conflict via retry or a fresh prompt [%s]', async prompt => {
   const sessionId = 'paused-merge-session', runId = 'paused-merge'
   const submitted = vi.fn()

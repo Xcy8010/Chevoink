@@ -13,7 +13,7 @@ beforeEach(() => { vi.resetAllMocks(); db.agentRun.findFirst.mockResolvedValue({
 it.each([true, false])('requires a real settled failed-response proof, proven=%s', async proven => {
   proof.mockResolvedValue(proven ? { evidenceHash: 'a'.repeat(64) } : null)
   expect(await canStartFreshQualityCheck(db as unknown as Prisma.TransactionClient, subject, 'report', chapter)).toBe(proven)
-  expect(proof).toHaveBeenCalledWith(db, subject, ['run'], { id: 'report' }, chapter, 'root', { allowFormatRecovery: true })
+  expect(proof).toHaveBeenCalledWith(db, subject, ['run'], { id: 'report' }, chapter, 'root', { allowFormatRecovery: true, freshCheck: true })
 })
 it.each(['usage', 'provider', 'report', 'owner'])('retains unresolved/foreign %s evidence without admitting a fresh check', async kind => {
   proof.mockResolvedValue({ evidenceHash: 'a'.repeat(64) })

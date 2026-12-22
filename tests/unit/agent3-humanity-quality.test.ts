@@ -29,6 +29,7 @@ import {
   qualityFindingDispositionSchema,
   qualityFindingFeedbackSchema,
 } from '../../shared/contracts/index.js'
+import { quoteBreaks } from '../../api/lib/agent/quality-signals.js'
 import { analyzeDeterministicQuality, calibrateCriticFindings, resolveQualityChapterTarget, hasCommittedTaskChapter, prepareQualityFindings } from '../../api/lib/agent/humanity-quality.js'
 import { allTools } from '../../api/lib/agent/tools/registry.js'
 import { AGENT_TOOL_GOVERNANCE } from '../../api/lib/agent/tools/governance.js'
@@ -609,7 +610,7 @@ describe('严谨创作自动落实质量建议', () => {
     expect(humanityQuality.qualityReviewContextHash(b)).not.toBe(oldHash)
     await qualityAnalyzeTool.execute(f.ctx, { chapterId: 'c' })
     expect(f.critic).toHaveBeenCalledOnce()
-    expect(humanityQuality.persistHumanityQualityReport).toHaveBeenCalledWith(expect.objectContaining({ criticPromptProtocol: 'humanity-context.v7' }))
+    expect(humanityQuality.persistHumanityQualityReport).toHaveBeenCalledWith(expect.objectContaining({ criticPromptProtocol: 'humanity-context.v8' }))
     expect(f.model).not.toHaveBeenCalled()
     expect(f.write).not.toHaveBeenCalled()
   })
@@ -703,6 +704,34 @@ describe('Agent 3.0 人类感质量契约与确定性检查', () => {
     expect(qualityFindingDispositionSchema.parse('repaired')).toBe('repaired')
     expect(() => qualityFindingDispositionSchema.parse('accepted')).toThrow()
     expect(qualityFindingFeedbackSchema.parse('accepted')).toBe('accepted')
+  })
+
+  it('把散落在同场不同人物台词中间的叙述位置交给编辑比较，不直接报错', () => {
+    const lines = ['“等等。”她摸着钥匙，“你让谁进去的？”', '🌧雨打在车窗上。', '“我？”司机偏过头，“你问后排。”',
+      '“快走！”', '“找我？”老人收了伞，“车是我拦的。”']
+    const source = lines.join('\r\n\r\n')
+    const { metrics, findings } = analyzeDeterministicQuality(source)
+    expect(metrics).not.toHaveProperty('quoteBreaks')
+    const cue = quoteBreaks(source)!
+    expect(cue).toHaveLength(1)
+    for (const part of ['她摸着钥匙，', '司机偏过头，', '老人收了伞，']) {
+      const at = source.indexOf(part)
+      expect(cue[0]).toContain('[' + at + ',' + (at + part.length) + ')')
+    }
+    expect(cue[0]).toContain('改变')
+    expect(cue[0]).not.toContain('司机')
+    expect(findings).toEqual([])
+  })
+
+  it('保留有意义的停顿与不同引号习惯，单次停顿和引文列表不触发比较', () => {
+    for (const line of ['“好。”他拿走票，“跟我走。”', '「好。」他拿走票，「跟我走。」', '『好。』他拿走票，『跟我走。』']) {
+      expect(quoteBreaks(line)).toBeUndefined()
+      const repeated = Array(40).fill(line).join('\n')
+      const cue = quoteBreaks(repeated)
+      expect(cue).toBeDefined()
+      expect(cue).toEqual(quoteBreaks(Array(3).fill(line).join('\n')))
+    }
+    expect(quoteBreaks('“一”、“二”、“三”\n“甲”、“乙”\n“丙”、“丁”')).toBeUndefined()
   })
 
   it('把包裹叙述过程的直角引号识别为符号误用，但不误伤人物短对白', () => {

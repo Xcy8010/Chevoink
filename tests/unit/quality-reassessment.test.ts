@@ -72,7 +72,15 @@ describe('verified reassessment coordinates, never a literary pass', () => {
     const { priorQualityJudgment: _history, ...old } = bundle
     expect(qualityWorkContextProjection(bundle, 13)).toEqual(old)
     expect(qualityWorkContextProjection(bundle, 14)).toEqual(bundle)
+    const styled = { ...bundle, reviewStyle: '已确认的对白视角' }
+    expect(qualityWorkContextProjection(styled, 14)).toEqual(bundle)
+    expect(qualityWorkContextProjection(styled, 15)).toEqual(styled)
+    expect(qualityReviewContextHash(styled)).not.toBe(qualityReviewContextHash(bundle))
+    expect(qualityReviewContextHash(styled, 'humanity-context.v7')).toBe(qualityReviewContextHash(bundle, 'humanity-context.v7'))
+    expect(buildCriticInput(styled, {})).toContain(styled.reviewStyle)
+    expect(buildCriticInput(styled, {}, undefined, 'humanity-context.v7')).not.toContain(styled.reviewStyle)
     expect(qualityWorkPromptProtocol(13)).toBe('humanity-context.v6')
+    expect(qualityWorkPromptProtocol(15)).toBe('humanity-context.v8')
     expect(qualityWorkPromptProtocol(14)).toBe('humanity-context.v7')
     expect(qualityReviewContextHash(bundle, 'humanity-context.v6')).toBe(qualityReviewContextHash(old, 'humanity-context.v6'))
     expect(qualityReviewContextHash(bundle)).not.toBe(qualityReviewContextHash(old))
@@ -92,6 +100,24 @@ describe('verified reassessment coordinates, never a literary pass', () => {
 
 describe('prior judgment scope and stable current report inputs', () => {
   afterEach(() => vi.restoreAllMocks())
+  it('keeps current evidence in an old chapter review and excludes future or superseded samples', async () => {
+    const chapter = { id: 'c', revision: 1, orderIndex: 2, content: '周远抬头。林晚推门。' }
+    const voice = (characterName: string, sourceChapterId: string) => ({
+      characterName, voiceSamples: [{ sourceChapterId, sourceRevision: 2, text: '听见了吗？' }],
+    })
+    const anchor = { characterName: '周远', sourceType: 'chapter', sourceId: 'past', sourceRevision: 2 }
+    const findMany = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'past', revision: 2 }])
+    const db = { chapter: { findFirst: vi.fn().mockResolvedValue(chapter), findMany },
+      storyCharter: { findUnique: vi.fn().mockResolvedValue(null) }, storyCompilation: { findFirst: vi.fn().mockResolvedValue(null) },
+      characterVoiceProfile: { findMany: vi.fn().mockResolvedValue([voice('周远', 'future'), voice('林晚', 'past')]) },
+      experienceAnchor: { findMany: vi.fn().mockResolvedValue([anchor, { ...anchor, sourceRevision: 1 }, { ...anchor, sourceId: 'future' }]) },
+      qualityFinding: { groupBy: vi.fn().mockResolvedValue([]) }, agentDataControl: { findUnique: vi.fn().mockResolvedValue({ privateStyleEnabled: false }) },
+    } as unknown as Prisma.TransactionClient
+    const result = await buildHumanityQualityContext('u', 'n', 'c', undefined, db)
+    expect(findMany.mock.calls[1][0].where).toMatchObject({ novelId: 'n', authorId: 'u', orderIndex: { lte: 2 }, id: { in: expect.arrayContaining(['past', 'future']) } })
+    expect(result.profiles).toEqual([voice('林晚', 'past')])
+    expect(result.anchors).toEqual([anchor])
+  })
   it('loads only the latest complete old-source report in the verified compilation and ignores mutable stale labels', async () => {
     const { body, cycle } = revise('门开着。她没有回答。', [[{ start: 0, end: 3, newText: '门合上' }]])
     vi.spyOn(compiler, 'compilationRunScope').mockResolvedValue({})
@@ -104,7 +130,7 @@ describe('prior judgment scope and stable current report inputs', () => {
     const db = { chapter: { findFirst: vi.fn().mockResolvedValue(chapter), findMany: vi.fn().mockResolvedValue([]) },
       storyCharter: { findUnique: vi.fn().mockResolvedValue(null) }, storyCompilation: { findFirst: vi.fn().mockResolvedValue({ id: 'comp', preparedContext: { reviewCycle: cycle } }) },
       characterVoiceProfile: { findMany: vi.fn().mockResolvedValue([]) }, experienceAnchor: { findMany: vi.fn().mockResolvedValue([]) },
-      qualityFinding: { groupBy: vi.fn().mockResolvedValue([]) }, agentDataControl: { findUnique: vi.fn().mockResolvedValue(null) }, chapterQualityReport: { findFirst } } as unknown as Prisma.TransactionClient
+      qualityFinding: { groupBy: vi.fn().mockResolvedValue([]) }, agentDataControl: { findUnique: vi.fn().mockResolvedValue({ privateStyleEnabled: false }) }, chapterQualityReport: { findFirst } } as unknown as Prisma.TransactionClient
     const first = await buildHumanityQualityContext('u', 'n', 'c', 'r', db)
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
       userId: 'u', novelId: 'n', chapterId: 'c', compilationId: 'comp', status: { in: ['passed', 'needs_repair', 'repaired', 'stale'] },

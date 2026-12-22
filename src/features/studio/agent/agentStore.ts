@@ -137,7 +137,11 @@ export type ToolNavigationRequest = {
 /** 从章节/计划查看器或记忆卡片选入输入框的结构化引用；正文独立保存，避免删除引用时污染草稿换行。 */
 export type ComposerReference = {
   id: string
-  kind: 'chapter' | 'catalog' | 'plan' | 'memory'
+  /** 查看器选文在附件栏显示，不参与可编辑文字的光标定位。 */
+  excerpt?: boolean
+  /** Only the explicit chapter edit action sets this. Plain references are context. */
+  editRange?: { chapterId: string; start: number; end: number }
+  kind: 'chapter' | 'catalog' | 'plan' | 'memory' | 'agent'
   name: string
   startLine: number
   endLine: number
@@ -1312,7 +1316,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   addComposerReference: (reference) =>
     set((state) => ({
       composerReferences: [
-        ...state.composerReferences.filter((item) => item.id !== reference.id),
+        ...state.composerReferences.filter((item) => item.id !== reference.id && !(reference.editRange && item.editRange)),
         reference,
       ],
     })),
@@ -1757,6 +1761,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             title: previousCall?.title ?? getAgentToolPresentation(event.toolName).label,
             args: previousCall ? previousCall.args : null,
             status: resultStatus, preparing: false,
+            ...(event.argumentRejected ? { argumentRejected: true } : {}),
             summary: event.summary, display: event.display, durationMs: event.durationMs, reviewOutcome: event.reviewOutcome,
             ...(event.reviewedChapter ? { reviewedChapter: event.reviewedChapter } : {}),
             ...(event.subagentCallId ? { subagentCallId: event.subagentCallId } : {}),

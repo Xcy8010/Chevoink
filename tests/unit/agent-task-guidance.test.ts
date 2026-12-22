@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { env } from '../../api/config/env.js'
-import { COMPLETED_WORK_FOLLOWUP_GUIDANCE, SAVED_WORK_CLOSING_GUIDANCE, taskOperatingGuidance } from '../../api/lib/agent/task-guidance.js'
+import { COMPLETED_WORK_FOLLOWUP_GUIDANCE, SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance, taskOperatingGuidance } from '../../api/lib/agent/task-guidance.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { enableAgentWritingScope } from '../../api/lib/agent/agent-writing-scope.js'
 import { toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
@@ -105,6 +105,9 @@ it('ends ordinary writing on verified delivery and keeps author-requested review
   delete spec.scope.agentWritingBinding
   const text = taskOperatingGuidance(spec, 'build')!
   expect(text).toContain('已有保存回执且没有影响交付的具体事实、因果或人物知识问题时，推进剧情的任务按当前规则补记本章，再交付')
+  expect(text.indexOf('同轮公开回复')).toBeGreaterThan(-1)
+  expect(text.indexOf('严谨创作优先用人类感检查')).toBeLessThan(text.indexOf('按当前规则补记本章'))
+  expect(text).toContain('遵从作者跳过要求')
   expect(text).toContain('只有建议或未定位的意见时，保留在报告里')
   expect(text).toContain('写入后核对这些改动和受影响的前文')
   expect(text).toContain('作者要求的检查照常完成')
@@ -133,6 +136,7 @@ it.each(['创建新作品并保存简介标签。', '写下一章。', '只输�
 it.each(['把第三章修好并保存。', '详细解释每处修改，完整列出复查意见。', '只输出标题正文，不要总结。'])('keeps concise defaults subordinate to the complete author request: %s', prompt => {
   const spec = task(prompt), before = structuredClone(spec), text = taskOperatingGuidance(spec, 'build')!
   expect(SAVED_WORK_CLOSING_GUIDANCE).toContain('简单改动用短段落即可')
+  for (const enabled of [true, false]) expect(savedWorkClosingGuidance(enabled)).toContain('不重讲整章剧情')
   expect(SAVED_WORK_CLOSING_GUIDANCE).toContain('可用 Markdown 短列表')
   expect(SAVED_WORK_CLOSING_GUIDANCE).toContain('作者明确要求的检查未完成时，说明哪项及具体原因')
   expect(SAVED_WORK_CLOSING_GUIDANCE).toContain('例行复查、旧报告版本和可选建议留在工具卡')

@@ -1,5 +1,5 @@
 import { nextStyleName, styleNameKey } from '../../shared/style-name'
-import { studyFiles } from '../../shared/style-study-intent'
+import { eligibleStyleFiles, studyFiles } from '../../shared/style-study-intent'
 import { expect, it } from 'vitest'
 import { splitStyleArticle } from '../../api/lib/agent/style-article'
 import { styleSampleRequestSchema } from '../../shared/contracts/craft-library-contracts'
@@ -37,4 +37,11 @@ it('only admits author requests for learning from attachments', () => {
   for (const prompt of ['先不要学习文笔','可以帮我蒸馏文笔吗？','帮我导入作品','总结两篇的对白']) {
     expect(studyFiles(prompt,files)).toEqual([])
   }
+})
+
+it('makes supported sources available independently of routing hints', () => {
+  const file = { kind: 'file', name: '对白.md', url: '/files/1' }
+  expect(eligibleStyleFiles([file, { ...file, kind: 'image' }, { ...file, name: 'x.exe' }]))
+    .toEqual([{ name: file.name, url: file.url }])
+  expect(eligibleStyleFiles()).toEqual([])
 })

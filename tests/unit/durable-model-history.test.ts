@@ -1,7 +1,21 @@
-
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
+import { isInPlaceCorrection, lastTurnSavedDraft, recoveringEmptyTurn } from '../../api/lib/agent/tool-turn-history.js'
 import { projectDurableModelHistory, trackModelHistoryReceipt } from '../../api/lib/agent/runtime-model-history.js'
+
+it('does not resend a spent reasoning-only turn or remove real calls and continuation instructions', () => {
+  const retry = { role: 'system' as const, content: '[执行器恢复提示 digest] 原模型输出被截断。' }
+  const silent = { role: 'assistant' as const, content: '', reasoning: 'x'.repeat(8192) }
+  const spoken = { ...silent, content: '我会核对船的吃水。' }
+  const native = { ...silent, toolCalls: [{ name: 'chapter_read', id: 'a', arguments: '{}' }] }
+  const source = [silent, retry, spoken, retry, native, retry, silent]
+  expect(projectDurableModelHistory(source, false)).toEqual(source.slice(1))
+  expect(source[0]).toBe(silent)
+  const next = { ...retry, content: retry.content.replace('digest', 'next') }
+  expect(projectDurableModelHistory([silent, retry, silent, next], false)).toEqual([next])
+  expect(recoveringEmptyTurn([silent, retry])).toBe(true)
+  for (const turn of [spoken, native]) expect(recoveringEmptyTurn([turn, retry])).toBe(false)
+})
 it('removes an echoed time only from the outbound assistant copy, preserving source and user text', () => {
   const marker = '[服务端历史发言时间：2026-12-19T22:14:28.374Z（UTC）]\n'
   const messages: ChatMessage[] = [{ role: 'user', content: marker + '时间' }, { role: 'assistant', content: marker + '我先看一下。' }]
@@ -146,19 +160,63 @@ it('keeps a stable prefix and sends chapter facts with the tool result, without 
   const system: ChatMessage = { role: 'system', content: '写作方式保持不变。' }
   const evidence = round('one', 'chapter_read', 1)
   const facts = (revision: number): ChatMessage => ({
-    role: 'system', content: COLLABORATION_MARKER + '\n原目标：' + user.content + '\n当前版本：' + revision,
+    role: 'system', content: COLLABORATION_MARKER + '\n原目标：' + user.content + '\n当前章节：' + revision,
   })
+  const intent: ChatMessage = { role: 'user', content: user.content + '\n\n题材手法' }
+  const compact: ChatMessage = { role: 'system', content: COLLABORATION_MARKER + '\n原目标：' + user.content + '\n当前章节：[]' }
+  const changed = [system, compact, { role: 'user' as const, content: '现在只检查本章' }, ...evidence]
+  expect(projectModelCollaborationFacts(changed)).toEqual(changed)
+  const once = projectModelCollaborationFacts([system, compact, intent, ...evidence])
+  expect(once.at(-1)?.content).not.toContain('原目标：')
+  expect(once.at(-1)?.content).toContain('当前章节：[]')
+  expect(once[1]).toEqual(intent)
   const first = projectModelCollaborationFacts([system, facts(1), user, ...evidence])
   const second = projectModelCollaborationFacts([system, facts(2), user, ...evidence])
   expect(first.slice(0, -1)).toEqual(second.slice(0, -1))
+  const resume: ChatMessage = { role: 'system', content: '继续上次的任务。' }
+  expect(projectModelCollaborationFacts([system, facts(2), user, ...evidence, resume])).toEqual([...second, resume])
+  const interrupted = [system, facts(2), user, ...evidence, user, resume]
+  expect(projectModelCollaborationFacts(interrupted)).toEqual(interrupted)
   const provider = toProviderMessages(second)
-  expect(provider.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+  expect(provider.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'tool', 'system'])
+  expect(second.at(-2)).toEqual(evidence.at(-1))
   expect(second.at(-1)).toMatchObject({
-    ...evidence.at(-1), content: evidence.at(-1)?.content + '\n\n' + COLLABORATION_MARKER + '\n当前版本：2',
+    role: 'system', content: COLLABORATION_MARKER + '\n当前章节：2',
   })
   expect(projectModelCollaborationFacts([system, facts(1), user])).toEqual([system, facts(1), user])
 })
 
+
+it('keeps the author update beside the last native batch, never in the recorded conversation', () => {
+  const facts = { role: 'system' as const, content: COLLABORATION_MARKER + '\n原目标：' + user.content + '\n当前章节：第五版' }
+  const memory = { role: 'system' as const, content: '[本章补记 chapter] 核对原任务。' }
+  const write = round('a', 'chapter_append', 5)
+  const review: ChatMessage[] = [{ role: 'assistant', content: null, toolCalls: [{ id: 'b', name: 'quality_analyze', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'b', content: '复查结果' }]
+  for (const batch of [write, [...write, ...review]]) {
+    const source = [facts, user, ...batch]
+    const before = structuredClone(source)
+    const sent = toProviderMessages(projectModelCollaborationFacts(source, true))
+    const cue = sent.at(-1)
+    expect(cue?.role).toBe('system')
+    expect(cue?.content).toContain('同轮先在 content')
+    expect(cue?.content).toContain('作者要求省略')
+    expect(cue?.content).toContain('同组续写')
+    expect(cue?.content).toContain('转补记也要说')
+    expect(sent.slice(0, -1)).toEqual(toProviderMessages([user, ...batch]))
+    expect(projectModelCollaborationFacts(source).at(-1)?.content).toBe(COLLABORATION_MARKER + '\n当前章节：第五版')
+    const resumed = toProviderMessages(projectModelCollaborationFacts([...source, memory], true))
+    expect(resumed).toEqual([...sent, memory])
+    expect(cue?.content).not.toContain('原目标：')
+    expect(source).toEqual(before)
+  }
+  const rejected = { ...review[1], argumentRejected: true }
+  const partial: ChatMessage = { role: 'assistant', content: null,
+    toolCalls: ['b', 'c'].map(id => ({ id, name: 'quality_analyze', arguments: '{}' })) }
+  for (const batch of [[...write, user], [review[0], rejected], [partial, review[1]], [...review, ...round('d', 'memory_save')]]) {
+    expect(projectModelCollaborationFacts([facts, user, ...batch], true)).toEqual(projectModelCollaborationFacts([facts, user, ...batch]))
+  }
+})
 
 it('places draft guidance once in the stable prefix and keeps the author prompt and tool result intact', () => {
   const first: ChatMessage = { role: 'system', content: '写作方式' }
@@ -228,4 +286,93 @@ it.each([['chapter_review_batch', 'continuity_validate'], ['memory_save', 'impor
   expect(withArgumentRepair(messages, true).at(-1)?.content).toContain(hint)
   messages[1] = { role: 'tool', toolCallId: 'a', content: '校验失败' }
   expect(withArgumentRepair(messages, true).at(-1)?.content).not.toContain(hint)
+})
+
+it('keeps the first identical chapter read and references repeated evidence without losing a tool pair', () => {
+  const first = round('one', 'chapter_read', 7)
+  const repeat = round('repeat', 'chapter_read', 7)
+  const updated = round('updated', 'chapter_read', 8)
+  const source = [user, ...first, ...repeat, ...updated]
+  const sent = projectDurableModelHistory(source, true)
+  expect(sent.slice(0, 3)).toEqual(source.slice(0, 3))
+  expect(sent[4]).toMatchObject({ role: 'tool', toolCallId: 'repeat', content: expect.stringContaining('完全一致') })
+  expect(sent[4].content).not.toContain(raw)
+  expect(sent.slice(-2)).toEqual(updated)
+  expect(source[4].content).toBe(raw)
+  expect(projectDurableModelHistory(source, false)).toBe(source)
+})
+
+it('does not move unchanged chapter evidence across the archive cutoff as the conversation grows', () => {
+  const source = [user, ...Array.from({length: 7}, (_, i) => round('read' + i, 'chapter_read', 7)).flat()]
+  const sent = projectDurableModelHistory(source, true)
+  expect(sent.slice(0, 9)).toEqual(projectDurableModelHistory(source.slice(0, 9), true))
+  expect(sent[2].content).toBe(raw)
+  expect(sent.filter(message => message.content === raw)).toHaveLength(1)
+  expect(source.filter(message => message.content === raw)).toHaveLength(7)
+})
+
+it('reuses only identical visible pages and catalogs, even across alternative chapter selectors', () => {
+  const a = round('a', 'chapter_read', 2)
+  const b = round('b', 'chapter_read', 2)
+  if (b[0].role === 'assistant') b[0].toolCalls![0].arguments = '{"chapterOrder":2}'
+  const c = round('c', 'novel_get_context')
+  const d = round('d', 'novel_get_context')
+  const history = [user, ...a, ...b, ...c, ...d]
+  const projected = projectDurableModelHistory(history, true)
+  expect(projected[2].content).toBe(raw)
+  expect(projected[4].content).toContain('完全一致')
+  expect(projected[6].content).toBe(raw)
+  expect(projected[8].content).toContain('目录或摘要')
+  if (d[1].role === 'tool') d[1].content += '新章节'
+  expect(projectDurableModelHistory(history, true)[8]).toBe(d[1])
+})
+
+it('retires old pages under pressure without dropping the current edition, reasoning or native tool pairs', () => {
+  const reads = Array.from({ length: 12 }, (_, i) => {
+    const items = round('read' + i, 'chapter_read', 1, i === 1 ? 'provider reasoning' : undefined)
+    const out = items[1]
+    if (i === 11 && out.role === 'tool') out.content += '下一页'
+    if (out.role === 'tool') out.historyReceipt!.target!.id = i === 0 ? 'chapter11' : 'chapter' + i
+    return items
+  })
+  const source = [user, ...reads.flat()]
+  const projected = projectDurableModelHistory(source, true, 1)
+  expect(projected[2].content).toBe(raw)
+  expect(projected[4].content).toBe(raw)
+  expect(projected[6].content).toContain('"operationId":"read2"')
+  expect(projected[6].content).not.toContain(raw)
+  expect(projected.slice(-8)).toEqual(source.slice(-8))
+  expect(projectDurableModelHistory(source, false, 1)).toBe(source)
+  expect(toProviderMessages(projected).filter(m => m.role === 'tool')).toHaveLength(12)
+  expect(JSON.stringify(projected).length).toBeLessThan(JSON.stringify(source).length * 0.7)
+})
+
+it('offers targeted editing only after a matching committed write in the latest turn', () => {
+  const write: ChatMessage = { role: 'assistant', content: '', toolCalls: [{ name: 'chapter_write', id: 'a', arguments: '{}' }] }
+  const result: ChatMessage = { role: 'tool', toolCallId: 'a', content: '', historyReceipt: {
+    operationId: 'op', resultHash: 'f'.repeat(64), target: { kind: 'chapter', id: 'chapter', revision: 3 },
+  } }
+  expect(lastTurnSavedDraft([write, result, { role: 'system', content: 'facts' }], 'chapter')).toBe(true)
+  expect(lastTurnSavedDraft([write, result], 'other')).toBe(false)
+  const read: ChatMessage = { ...write, toolCalls: [{ name: 'chapter_read', id: 'a', arguments: '{}' }] }
+  const spent: ChatMessage = { role: 'assistant', content: '', reasoning: 'bound' }
+  expect(lastTurnSavedDraft([write, result, read, result, spent], 'chapter')).toBe(true)
+  expect(lastTurnSavedDraft([write, { ...result, historyReceipt: undefined }, read, result], 'chapter')).toBe(false)
+  expect(lastTurnSavedDraft([write, result, read, { ...result, historyReceipt: { ...result.historyReceipt!,
+    target: { kind: 'chapter', id: 'other', revision: 2 } } }], 'chapter')).toBe(false)
+  const failed = { ...result, historyReceipt: undefined, argumentRejected: true as const }
+  expect(lastTurnSavedDraft([write, result, write, failed], 'chapter')).toBe(false)
+  expect(lastTurnSavedDraft([write, result, user], 'chapter')).toBe(false)
+})
+
+it('keeps only the direct same-target retry silent and leaves a new report visible', () => {
+  const call = { id: 'a', name: 'chapter_edit_range', arguments: '{"chapterId":"one"}' }
+  const history: ChatMessage[] = [{ role: 'assistant', content: '我压紧这段。', toolCalls: [call] },
+    { role: 'tool', content: '重叠', toolCallId: 'a', argumentRejected: true }]
+  expect(isInPlaceCorrection(history, [{ ...call, id: 'b' }])).toBe(true)
+  expect(isInPlaceCorrection([{ role: 'assistant', content: null, toolCalls: [call] }, history[1]], [call])).toBe(false)
+  expect(isInPlaceCorrection(history, [{ ...call, arguments: '{"chapterId":"two"}' }])).toBe(false)
+  expect(isInPlaceCorrection(history, [{ ...call, name: 'chapter_read' }])).toBe(false)
+  expect(isInPlaceCorrection(history, [])).toBe(false)
+  expect(isInPlaceCorrection([...history, user], [call])).toBe(false)
 })

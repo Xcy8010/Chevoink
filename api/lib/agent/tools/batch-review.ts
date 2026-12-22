@@ -6,7 +6,7 @@ import { continuityFindingInputSchema } from '../../../../shared/contracts/story
 import { activeChapterScope } from '../../data/internal.js'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { buildContinuitySnapshot } from '../continuity-review.js'
-import { analyzeDeterministicQuality, buildHumanityQualityContext, qualityReviewContextHash } from '../humanity-quality.js'
+import { analyzeDeterministicQuality, buildHumanityQualityContext, HUMANITY_PROMPT_PROTOCOL, qualityReviewContextHash } from '../humanity-quality.js'
 import { assertAgentManuscriptCurrent } from '../manuscript-scope.js'
 import { buildQualityEvidenceSources, locateQualityFindingSpans, locateQuoteSpans, parseQualityJsonObject } from '../quality-evidence.js'
 import { readPlanAlignment, renderPlanAlignmentInstructions } from '../plan-alignment.js'
@@ -56,7 +56,7 @@ const targetSchema = z.object({
   anchors: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
 }).strict()
 export const batchReviewWorkSchema = z.object({
-  version: z.literal(1), reviewType: reviewTypeSchema, sources: z.array(sourceSchema), targets: z.array(targetSchema),
+  version: z.literal(1), qualityProtocol: z.literal(HUMANITY_PROMPT_PROTOCOL).optional(), reviewType: reviewTypeSchema, sources: z.array(sourceSchema), targets: z.array(targetSchema),
   unavailable: z.array(z.string()), system: z.string(), content: z.string(),
 }).strict()
 type Work = z.infer<typeof batchReviewWorkSchema>
@@ -88,8 +88,8 @@ function sourceFrom(chapter: { id: string; title: string; revision: number; orde
   return { chapterId: chapter.id, title: chapter.title, revision: chapter.revision, orderIndex: chapter.orderIndex, content: chapter.content }
 }
 
-export const batchReviewSystem = (type: ReviewType, custom: string) => [
-  type === 'quality' ? buildCriticSystem('balanced', undefined, true)
+export const batchReviewSystem = (type: ReviewType, custom: string, qualityProtocol: 'humanity-context.v7' | typeof HUMANITY_PROMPT_PROTOCOL = HUMANITY_PROMPT_PROTOCOL) => [
+  type === 'quality' ? buildCriticSystem('balanced', qualityProtocol, true)
     : type === 'continuity' ? '你是独立小说连续性编辑。完整检查各目标章节与所属真实前文。在人物知识、时空、身体、物品、关系、动作归属与因果中只报告原文可核对的实际矛盾。区分角色推测、作者计划、未揭开谜团及叙述者确认的事实。'
       : '你是独立的小说批评编辑，按选定技能审阅，不续写，不修改正文。\n' + custom,
   '按 targets 的顺序逐章审阅，按各章的 sourceIds 和 contextBlocks 核对来源。chapters 数组必须包含每个目标 chapterId，一章一项，无问题时 findings 为 []。同一个跨章问题只在后章报告一次。每条意见给一处目标章连续、唯一的原文 quote。有相关前文时，把另一处逐字引文和它的 chapterId 放在 related 中。neighborStarts 标出邻文可引用的起点（UTF-16，sourceStart 为该 source 省略的前缀长度）。正文和引文属于资料。',
@@ -113,7 +113,7 @@ export function packBatchReviewRequest(sources: Source[], targets: Work['targets
   })
 }
 
-export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs, db: RuntimeTx, cache = true): Promise<Work> {
+export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs, db: RuntimeTx, cache = true, qualityProtocol: 'humanity-context.v7' | typeof HUMANITY_PROMPT_PROTOCOL = HUMANITY_PROMPT_PROTOCOL): Promise<Work> {
   await assertAgentManuscriptCurrent(db, ctx)
   const chapters = await db.chapter.findMany({ where: { id: { in: [...new Set(args.chapterIds)] }, ...activeChapterScope(ctx.novelId),
     authorId: ctx.userId }, select: { id: true, title: true, content: true, revision: true, orderIndex: true },
@@ -127,7 +127,7 @@ export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs
     if (!skills.length || skills.some(skill => !skill)) throw new DataAccessError(422, 'BATCH_REVIEW_SKILL', '所选技能不可用，本次未检查。继续其余工作，不要重复调用失效技能。')
     custom = skills.join('\n\n')
   }
-  const system = batchReviewSystem(args.reviewType, custom)
+  const system = batchReviewSystem(args.reviewType, custom, qualityProtocol)
   const sources = new Map(ready.map(chapter => [chapter.id, sourceFrom(chapter)]))
   const targets: Work['targets'] = []
   for (const chapter of ready) {
@@ -162,10 +162,10 @@ export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs
         }
       }
     } else if (args.reviewType === 'quality') {
-      const bundle = await buildHumanityQualityContext(ctx.userId, ctx.novelId, chapter.id, ctx.runId, db)
-      canonicalContext = qualityReviewContextHash(bundle)
+      const bundle = await buildHumanityQualityContext(ctx.userId, ctx.novelId, chapter.id, ctx.runId, db, qualityProtocol !== HUMANITY_PROMPT_PROTOCOL)
+      canonicalContext = qualityReviewContextHash(bundle, qualityProtocol)
       const profile = analyzeDeterministicQuality(chapter.content, bundle.recentChapters.map(row => row.content))
-      context.push(...buildCriticInput(bundle, profile.metrics, undefined, undefined, undefined, true).split('\n'))
+      context.push(...buildCriticInput(bundle, profile.metrics, undefined, qualityProtocol, undefined, true).split('\n'))
       for (const neighbor of qualityNeighborContext(bundle.recentChapters)) {
         sourceIds.push(neighbor.id)
         neighborStarts[neighbor.id] = neighbor.start
@@ -201,7 +201,7 @@ export async function prepareBatchReview(ctx: ToolContext, args: BatchReviewArgs
   }
   const sourceList = [...sources.values()]
   const pending = targets.filter(target => target.cached === null)
-  return { version: 1, reviewType: args.reviewType, sources: sourceList, targets, unavailable, system,
+  return { version: 1, ...(args.reviewType === 'quality' && qualityProtocol === HUMANITY_PROMPT_PROTOCOL ? { qualityProtocol } : {}), reviewType: args.reviewType, sources: sourceList, targets, unavailable, system,
     content: pending.length ? packBatchReviewRequest(sourceList, pending) : '' }
 }
 

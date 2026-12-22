@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { argumentRepairGuidance, argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
-import { promisesFurtherAction } from './completion-guard.js'
+import { promisesFurtherAction, unfinishedPlanAfterRead } from './completion-guard.js'
+import { readCurrentSavedTaskChapters } from './saved-chapter-work.js'
 import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
 import { durableChatResultSchema } from './runtime-common.js'
 import { formatDurableToolObservation, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
@@ -96,18 +97,26 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
     }
     const todos = await readDurableTodoItems(tx, lease.taskRootId, frame.revision)
     const prose = stripAssistantHistoryTime(result.content).trim()
-    // Only rescue a short preamble. Replaying a streamed draft (or an unverified
-    // save claim) duplicates visible text. The delivery gate still requires a receipt.
+    // Rescue a short first answer, including an unsupported save claim.
+    // Never ask to regenerate a full draft already delivered in chat.
     const spec = taskSpecSchema.parse(current.originalSpec)
     const missingFirstWrite = !lease.parent && current.configuration.mode === 'build'
       && spec.scope.authorEffects?.manuscript && spec.writingPacing !== 'conversation_only'
-      && prose.length <= 240 && !/[？?]$/u.test(prose) && !/已(?:经)?(?:成功)?(?:保存|写入|提交)/u.test(prose)
+      && prose.length <= 240 && !/[？?]$/u.test(prose)
       && current.configuration.toolAuthority.some(grant =>
         grant.permission !== 'deny' && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(grant.name))
       && !await tx.agentOperation.findFirst({ where: { taskRootId: lease.taskRootId, id: { not: operation.id },
         kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: 'succeeded' }, select: { id: true } })
-    const reason = result.finishReason === 'length' ? 'truncated' : !prose ? 'empty_response'
+    const reason = !prose ? 'empty_response' : result.finishReason === 'length' ? 'truncated'
       : missingFirstWrite || promisesFurtherAction(prose) ? 'promised_action' : todos.some(item => item.status === 'pending' || item.status === 'in_progress') ? 'unfinished_todos' : null
+    // An isolated promise does not expand the author's scope. For a terse
+    // post-write plan, ask the same agent to reconcile only after a real
+    // chapter change. The reminder breaks read adjacency on the next answer.
+    if (!reason && !lease.parent && current.configuration.mode === 'build' && result.finishReason === 'stop'
+      && unfinishedPlanAfterRead(beforeAnswer, prose)
+      && (await readCurrentSavedTaskChapters(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })).length) {
+      return appendContinuation(tx, lease, frame, 'promised_action')
+    }
     if (!reason) return null
     return appendContinuation(tx, lease, frame, reason)
   }, { timeoutMs: 20_000 })

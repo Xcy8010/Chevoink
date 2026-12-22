@@ -11,7 +11,7 @@ import { runElapsedMs } from '../../shared/agent-timing'
 import { projectBlockTimings, projectMessages } from '../../src/features/studio/agent/lib/message-projection'
 import { liveInputRequest } from '../../shared/contracts/agent-queue'
 
-afterEach(() => { useOutgoingMessages.setState({ items: [], requestClocks: [] }); useAgentStore.getState().resetRun(); vi.useRealTimers() })
+afterEach(() => { useAgentStore.getState().clearComposerReferences(); useOutgoingMessages.setState({ items: [], requestClocks: [] }); useAgentStore.getState().resetRun(); vi.useRealTimers() })
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
 function observeInitialStart(runId: string, id: string) {
   useAgentStore.getState().beginRun(runId, '合成请求', 's', [], null, id)
@@ -146,7 +146,7 @@ it('keeps the suggestion separate from chat and clears it for a new or failed ru
   expect(useAgentStore.getState().nextPrompt).toBeNull()
 })
 
-it.each([null, 'chapter-a'])('only sends a manuscript selection with a chapter target (%s)', async chapterId => {
+it.each([null, 'chapter-a'])('ignores a passive viewer selection even with an open chapter (%s)', async chapterId => {
   const selection = { start: 2, end: 4, text: '选文' }
   const { context, send } = sending({ chapterId, selection })
 
@@ -156,23 +156,29 @@ it.each([null, 'chapter-a'])('only sends a manuscript selection with a chapter t
     chapterId,
     clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     prompt: '合成请求',
-    selection: chapterId ? selection : null,
+    selection: null,
   }))
 })
 
-it('drops the selection when a deleted chapter is retried without a target', async () => {
+it.each([true, false])('never broadens explicit edit permission when a chapter disappears (explicit=%s)', async explicit => {
   class ApiError extends Error {
     status = 404
     code = 'CHAPTER_NOT_FOUND'
   }
   const selection = { start: 2, end: 4, text: '选文' }
   const startAgentLoopRun = vi.fn().mockRejectedValueOnce(new ApiError()).mockResolvedValueOnce({ runId: 'run-a', runGoalId: null })
-  const { send } = sending({ chapterId: 'chapter-a', selection, AgentApiError: ApiError, startAgentLoopRun })
+  if (explicit) useAgentStore.setState({ composerReferences: [{
+    id: 'edit', kind: 'chapter', name: '选段', startLine: 1, endLine: 1, text: selection.text, offset: 0,
+    editRange: { chapterId: 'chapter-a', start: selection.start, end: selection.end },
+  }] })
+  const { send } = sending({ chapterId: explicit ? 'other' : 'chapter-a', selection, AgentApiError: ApiError, startAgentLoopRun })
 
-  await send()
+  if (explicit) await expect(send()).rejects.toBeInstanceOf(ApiError)
+  else await send()
 
-  expect(startAgentLoopRun).toHaveBeenNthCalledWith(1, expect.objectContaining({ chapterId: 'chapter-a', selection }))
-  expect(startAgentLoopRun).toHaveBeenNthCalledWith(2, expect.objectContaining({ chapterId: null, selection: null }))
+  expect(startAgentLoopRun).toHaveBeenNthCalledWith(1, expect.objectContaining({ chapterId: 'chapter-a', selection: explicit ? selection : null }))
+  if (explicit) expect(startAgentLoopRun).toHaveBeenCalledTimes(1)
+  else expect(startAgentLoopRun).toHaveBeenNthCalledWith(2, expect.objectContaining({ chapterId: null, selection: null }))
 })
 
 it('keeps preparation uncounted before configuration, ensureSession and HTTP, retaining its original task ownership', async () => {

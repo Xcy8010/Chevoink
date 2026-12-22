@@ -6,10 +6,15 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
   content: string | undefined,
   scope?: string,
   smooth = false,
+  layout?: object,
 ): { ref: RefCallback<T>; nodeRef: MutableRefObject<T | null>; onScroll: () => void } {
   const nodeRef = useRef<T | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
+  // A snapshot settling into live text changes the easing, not the reader's
+  // scroll intent. Keep the callback ref attached across those transitions.
+  const smoothRef = useRef(smooth)
+  smoothRef.current = smooth
   const follow = useRef(true)
   const intentUntil = useRef(0)
   const observedTop = useRef(0)
@@ -31,7 +36,7 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
       const distance = node.scrollHeight - node.clientHeight - node.scrollTop
       if (distance <= 0) return
       // Ease a line wrap, but jump directly to the end of a pre-existing chapter.
-      if (smooth && distance > 1 && distance < node.clientHeight) {
+      if (smoothRef.current && distance > 1 && distance < node.clientHeight) {
         const before = node.scrollTop
         node.scrollTop += Math.max(1, distance * 0.35)
         if (node.scrollTop > before) frame.current = requestAnimationFrame(followBottom)
@@ -39,7 +44,7 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
       observedTop.current = node.scrollTop
     }
     frame.current = requestAnimationFrame(followBottom)
-  }, [cancel, smooth])
+  }, [cancel])
   const onScroll = useCallback(() => {
     const node = nodeRef.current
     if (!node) return
@@ -97,7 +102,7 @@ export function useStreamingAutoFollow<T extends HTMLElement>(
     previous.current = { active, scope }
     schedule()
     return cancel
-  }, [active, content, scope, cancel, schedule])
+  }, [active, content, scope, cancel, schedule, layout])
   useLayoutEffect(() => {
     const node = nodeRef.current
     setRef(null)

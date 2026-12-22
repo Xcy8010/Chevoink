@@ -6,6 +6,20 @@ import { loadStudioSurface } from '../../src/features/studio/components/load-stu
 
 afterEach(cleanup)
 
+it('keeps saved text in front of the initial chapter import until the editor can take over', async () => {
+  const loaded = { default: () => <textarea readOnly value="已保存正文" /> }
+  let complete!: (value: typeof loaded) => void
+  const Pane = loadStudioSurface(() => new Promise<typeof loaded>(resolve => { complete = resolve }), '章节')
+  function Viewer() {
+    const pending = Pane.usePendingImport()
+    return <>{pending && <div>已保存正文</div>}<Pane /></>
+  }
+  render(<Viewer />)
+  expect(screen.getByText('已保存正文').tagName).toBe('DIV')
+  await act(async () => { complete(loaded) })
+  expect(screen.getByText('已保存正文').tagName).toBe('TEXTAREA')
+})
+
 it('shares a prepared pane and lets the first open recover from a missed preload', async () => {
   const chunk = { default: ({ title }: { title: string }) => <div>{title}</div> }
   const load = vi.fn<() => Promise<typeof chunk>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(chunk)

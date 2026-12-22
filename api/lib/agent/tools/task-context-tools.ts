@@ -1,3 +1,4 @@
+import { hasServerToolWindow } from '../execution-placement.js'
 import { formatAgentTime } from '../context-time.js'
 import { z } from 'zod'
 
@@ -127,7 +128,7 @@ export const deviceExecutionContextReadTool = defineTool({
       const task = taskSpecSchema.parse(originalSpec)
       const device = lease.device && root.executionLocation === 'device' && task.scope.deviceToolWindowProtocol === 1
       const cloud = !lease.device && root.executionLocation === 'cloud' && task.scope.cloudToolWindowProtocol === 1
-      if (root.placementProtocolVersion !== 1 || !(device || cloud))
+      if (!(root.placementProtocolVersion === 1 && (device || cloud)) && !hasServerToolWindow(root, task.scope, lease))
         return runtimeError('RUNTIME_SCOPE_MISMATCH', '本任务未冻结设备工具名称核对协议。')
       const { toolAuthority } = await readEffectiveNativeTooling(tx, lease, configuration, task, 'share')
       const available = new Set(toolAuthority.filter(grant => grant.permission !== 'deny').map(grant => grant.name))
@@ -138,7 +139,7 @@ export const deviceExecutionContextReadTool = defineTool({
 })
 
 export function executionContextReadForTask(scope: TaskSpec['scope'] | undefined, device: boolean): AgentTool {
-  if (device ? scope?.deviceToolWindowProtocol === 1 : scope?.cloudToolWindowProtocol === 1) return { ...deviceExecutionContextReadTool,
+  if (device ? scope?.deviceToolWindowProtocol === 1 : scope?.cloudToolWindowProtocol === 1 || scope?.serverToolWindowProtocol === 1) return { ...deviceExecutionContextReadTool,
     execute: (ctx, args) => deviceExecutionContextReadTool.execute(ctx, deviceExecutionContextReadTool.parameters.parse(args)) }
   return { ...executionContextReadTool,
     execute: (ctx, args) => executionContextReadTool.execute(ctx, executionContextReadTool.parameters.parse(args)) }

@@ -80,6 +80,8 @@ export const taskScopeSchema = z.object({
   deviceToolWindowProtocol: z.literal(1).optional(),
   /** Fresh cloud tasks can discover deferred native tool definitions. */
   cloudToolWindowProtocol: z.literal(1).optional(),
+  /** Fresh Studio server tasks without a placement use the same catalog, not cloud observation. */
+  serverToolWindowProtocol: z.literal(1).optional(),
   /** Server-frozen tool relevance; absent historical tasks retain their catalog. */
   capabilityCatalog: z.object({ version: z.literal(1), requestHash: z.string().regex(/^[a-f0-9]{64}$/),
     kind: z.enum(['full', 'writing', 'research', 'conversation']),
@@ -166,6 +168,8 @@ export const outputContractSchema = z.object({
 })
 
 export const postconditionSchema = z.object({
+  /** Studio can discuss an idea without starting the direction/metadata workflow. */
+  afterSetupStarted: z.literal(true).optional(),
   code: z.string().min(1),
   description: z.string().min(1),
   severity: z.enum(['error', 'warning']).default('error'),

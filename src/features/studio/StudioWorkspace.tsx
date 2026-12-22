@@ -1,3 +1,4 @@
+import type { ViewerRange } from './components/ViewerLines'
 import type { AgentModelSelection } from '../../../shared/contracts/agent-model-assignments.js'
 import { takeGuestDraft } from './guest-composer-draft'
 import { useStudioPresence } from './components/use-studio-presence'
@@ -113,7 +114,7 @@ import { usePlanSync } from './components/use-plan-sync'
 import { createPlanDocumentActions } from './components/plan-document-actions'
 import { createPlanReviewActions } from './components/plan-review-actions'
 import { openWorkDocument } from './components/work-viewer-events'
-import { adoptChapterResult, canApplyChapterSnapshot, claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ReviewStreamCursor } from './components/chapter-stream-handoff'
+import { adoptChapterResult, cacheChapterResult, canApplyChapterSnapshot, claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ReviewStreamCursor } from './components/chapter-stream-handoff'
 import { useWritePreview } from './components/use-write-preview'
 import type { ChapterPosition } from './components/chapter-viewer-layout'
 import { WritePreview } from './components/WritePreview'
@@ -1254,7 +1255,12 @@ export default function StudioWorkspace() {
   const bufferedEditor = useRef<() => boolean>(() => false)
   bufferedEditor.current = () => chapterDirtyRef.current || Boolean(chapterDraftChoice) || hasChapterBuffer(manuscriptKey)
   const { accept: previewWrite, preview, close: closePreview } = useWritePreview(chapterStreamOwner, autoFollow && !bufferedEditor.current())
-  const previewKey = preview?.key
+  const previewKey = preview?.viewKey ?? preview?.key
+  const chapterViewerLoading = StudioChapterViewer.usePendingImport()
+  const previewingChapter = workDesktop && Boolean(preview?.chapter)
+  useEffect(() => {
+    if (previewingChapter) StudioChapterViewer.preload()
+  }, [previewingChapter])
   const writePosition = useRef<ChapterPosition | null>(null)
   useLayoutEffect(() => { writePosition.current = null }, [chapterStreamOwner])
   useLayoutEffect(() => {
@@ -1488,7 +1494,7 @@ export default function StudioWorkspace() {
           queryClient.removeQueries({ queryKey: ['studio-chapter', activeNovelId, chapterId], exact: true, type: 'inactive' })
         }
       }
-      if (currentChapterId && changedChapterIds.has(currentChapterId) && !bufferedEditor.current()) {
+      if (currentChapterId && changedChapterIds.has(currentChapterId)) {
         void chapterQueryRefetchRef.current()
       }
     } catch (error) {
@@ -1537,6 +1543,15 @@ export default function StudioWorkspace() {
       const live = useAgentStore.getState()
       if (!isWorkspaceStreamOwnerCurrent({ origin: chapterStreamOwner, current: chapterStreamOwnerRef.current,
         activeSessionId: live.activeSessionId, activeRunId: live.runId, eventRunId: event.runId })) return
+      if (event.type === 'tool.delta' && event.previewOnly) {
+        if (!live.autoFollow || bufferedEditor.current()) return
+        const target = event.draft?.targetId
+        if (target && target !== selectedChapterIdStateRef.current && chaptersStateRef.current.some(chapter => chapter.id === target)) {
+          agentFollowChapterRef.current(target)
+        }
+        previewWrite(event, chaptersStateRef.current, event.previewOnly === 'restored', chapterDraftStateRef.current)
+        return
+      }
       if (!claimWorkspaceStreamEvent(workspaceStreamCursorsRef.current, chapterStreamOwner, event)) return
       const journalReplay = live.motionAfterSeq !== null && event.seq <= live.motionAfterSeq
       if (!journalReplay && taskUiUserId && event.type === 'tool.call' && event.importWaiting && live.runId === event.runId) {
@@ -1825,7 +1840,9 @@ export default function StudioWorkspace() {
         setActiveChangeSetId(event.display.changeSetId)
       }
 
-      if (event.type === 'tool.result' && event.ok && WORKSPACE_WRITE_TOOLS.has(event.toolName)) {
+      if (event.type === 'tool.result' && event.ok && (WORKSPACE_WRITE_TOOLS.has(event.toolName)
+        || (event.display?.kind === 'chapterDiff' && event.display.appliedDirectly))) {
+        cacheChapterResult(queryClient, activeNovelId, event)
         agentWorkspaceDirtyRef.current = true
         const display = event.display as { chapterId?: unknown } | undefined
         if (display && typeof display.chapterId === 'string') {
@@ -2015,8 +2032,8 @@ export default function StudioWorkspace() {
     && !workChapterDraft && chapterQuery.isError
     ? (chapterQuery.error instanceof Error ? chapterQuery.error.message : '章节暂时无法打开，请重试。')
     : null
-  const selectionDocument = workspacePerspective === 'work' && workViewerMode !== 'document' ? null : activeWorkspaceDocument
-  const selectionChapter = workspacePerspective === 'work' ? workChapterDraft : selectionDocument ? null : chapterDraft
+  const selectionDocument = workDesktop && workViewerMode !== 'document' ? null : activeWorkspaceDocument
+  const selectionChapter = selectionDocument ? null : workDesktop ? workChapterDraft : chapterDraft
   const selectionSource = selectionDocument ? `${activeNovelId}:${selectionDocument.kind}:${selectionDocument.id}`
     : selectionChapter ? `${activeNovelId}:chapter:${selectionChapter.id}` : null
   if (capturedSelection && capturedSelection.source !== selectionSource) setCapturedSelection(null)
@@ -3005,37 +3022,8 @@ export default function StudioWorkspace() {
       }, () => toast.error(isMobileClientPlatform() ? '下载未能启动，可放大封面并长按保存。' : coverDownloadError))
   }
 
-  function guardUnsavedChanges(callback: () => void) {
-    const draft = chapterDraftStateRef.current
-    // 待审查章节被禁止保存（须先通过审查），切走会丢失未保存输入，这里保留一次确认。
-    if (
-      draft &&
-      chapterDirtyRef.current &&
-      pendingChapterReviewsRef.current.some((item) => item.chapterId === draft.id)
-    ) {
-      setWorkspaceDialog({
-        title: '切换章节前确认',
-        description: '当前章节正在等待审查确认，期间无法自动保存，切换后刚才的修改可能不会保留。确定继续吗？',
-        confirmLabel: '继续切换',
-        cancelLabel: '先留在这里',
-        onConfirm: () => {
-          callback()
-        },
-      })
-      return
-    }
-
-    // 普通章节依托自动保存：先把未落盘修改排队落盘（与 blur flush 共用 in-flight 锁），
-    // 再直接切换，不再弹窗打断。
-    if (chapterDirtyRef.current) {
-      void persistChapter('auto')
-    }
-    callback()
-  }
-
   function handleSelectChapter(nextChapterId: string, options?: { openSettings?: boolean; showInWork?: boolean; reviewEvidence?: string }) {
     const openSettings = options?.openSettings ?? false
-    const scope = chapterStreamOwnerRef.current
     const selectChapter = () => {
       setReviewEvidence(options?.reviewEvidence && taskUiScope ? { chapterId: nextChapterId, scope: taskUiScope, text: options.reviewEvidence } : undefined)
       setSelectedTreeItemId(`chapter:${nextChapterId}`)
@@ -3071,14 +3059,13 @@ export default function StudioWorkspace() {
     }
 
     void prepareChapter(nextChapterId)
-    guardUnsavedChanges(() => {
-      if (chapterStreamOwnerRef.current !== scope) return
-      selectChapter()
-      setSelectedChapterId(nextChapterId)
-      setChapterDraft(null)
-      setChapterSaveState('idle')
-      setChapterSaveMessage('正在打开章节...')
-    })
+    // Pending reviews retain their chapter-local recovery copy without deciding the review.
+    if (chapterDirtyRef.current) void persistChapter('auto')
+    selectChapter()
+    setSelectedChapterId(nextChapterId)
+    setChapterDraft(null)
+    setChapterSaveState('idle')
+    setChapterSaveMessage('正在打开章节...')
   }
 
   async function handleCreateLocalChapter(targetVolumeId?: string) {
@@ -4283,25 +4270,28 @@ export default function StudioWorkspace() {
     handleSelectChapter(chapterId, { showInWork: true })
   }
 
-  function handleAddViewerSelectionToAgent() {
-    const text = editorSelection.text.trim()
-    if (!text) return
+  function handleAddViewerSelectionToAgent(editOnly = false, range?: ViewerRange) {
+    const text = range?.text ?? editorSelection.text
+    if (!text.trim()) return
     const volumeTitle = volumes.find((volume) => volume.id === activeChapterListItem?.volumeId)?.title
     const sourceTitle = selectionDocument?.title ?? (selectionChapter ? `${volumeTitle ? `${volumeTitle} / ` : ''}${selectionChapter.title || `第 ${selectionChapter.orderIndex} 章`}` : '')
     if (!sourceTitle) return
     const sourceContent = selectionDocument?.content ?? selectionChapter?.content ?? ''
-    const startLine = sourceContent.slice(0, editorSelection.start).split('\n').length
-    const endLine = startLine + Math.max(0, text.split('\n').length - 1)
+    const startLine = range?.startLine ?? sourceContent.slice(0, editorSelection.start).split('\n').length
+    const endLine = range?.endLine ?? startLine + Math.max(0, text.split('\n').length - 1)
     const referenceKind = selectionDocument?.kind ?? 'chapter'
     const name = sourceTitle.trim().replace(/\.md$/i, '') || (referenceKind === 'catalog' ? '目录' : referenceKind === 'plan' ? '创作计划' : '章节正文')
+    const span = range?.partial ? crypto.randomUUID() : range ? `lines:${startLine}:${endLine}:${range.removed ? 'diff' : 'source'}` : `${editorSelection.start}:${editorSelection.end}${editOnly ? ':edit' : ''}`
     useAgentStore.getState().addComposerReference({
-      id: `${activeNovelId}:${selectedTreeItemId ?? selectedChapterId ?? 'document'}:${editorSelection.start}:${editorSelection.end}`,
+      id: `${activeNovelId}:${selectedTreeItemId ?? selectedChapterId ?? 'document'}:${span}`,
+      ...(editOnly && selectionChapter ? { editRange: { chapterId: selectionChapter.id, start: editorSelection.start, end: editorSelection.end } } : {}),
       kind: referenceKind,
-      name,
+      excerpt: !editOnly,
+      name: range?.removed ? `${name}（含删除行）` : name,
       startLine,
       endLine,
       text,
-      offset: useAgentStore.getState().composerDraft.length,
+      offset: editOnly ? useAgentStore.getState().composerDraft.length : 0,
     })
     toast.success('已把选中内容添加到输入框。')
   }
@@ -4419,7 +4409,6 @@ export default function StudioWorkspace() {
             selectedChapterId && !selectedChapterId.startsWith('local-') ? selectedChapterId : null
           }
           activityChapters={activityChapters}
-          selection={selectionChapter?.id === selectedChapterId && editorSelection.text.trim() ? editorSelection : null}
           ensureSession={ensureAgentLoopSession}
           onSessionNamed={(sessionId, title) => {
             setAgentTaskWindows(current => current.map(item => item.sessionId === sessionId && !item.customNamed
@@ -4539,9 +4528,9 @@ export default function StudioWorkspace() {
   // not expose the empty draft between the last ink frame and the editor.
   const awaitingChapter = workDesktop && preview?.chapterId && preview.chapterId === viewerChapterId
     && workViewerMode === 'chapter' && !workChapterLoadError && preview.revision !== undefined
-    && (!workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
+    && (chapterViewerLoading || !workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
   const writing = preview && !savedPlanFiles.some(plan => plan.localDraft && selectedTreeItemId === 'plan:' + plan.id)
-    ? <WritePreview key={preview.key} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
+    ? <WritePreview key={previewKey} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
 
   // Mobile and IDE use the same editing/review contract; only presentation differs.
   function renderEditor(presentation: Pick<ComponentProps<typeof EditorCanvas>, 'variant' | 'onSelectMobileChapter' | 'mobileScope'> = {}) {
@@ -4562,7 +4551,8 @@ export default function StudioWorkspace() {
       selectedCommentCount={activeChapterListItem?.commentCount ?? 0}
       onSelectionChange={handleEditorSelection}
       selection={editorSelection}
-      onAddSelection={handleAddViewerSelectionToAgent}
+      onAddSelection={() => handleAddViewerSelectionToAgent()}
+      onEditSelection={selectionChapter && !selectionChapter.id.startsWith('local-') ? () => handleAddViewerSelectionToAgent(true) : undefined}
       onSave={() => void persistChapter('manual')}
       onRetryLoad={() => chapterQuery.refetch()}
       onCreateChapter={handleRequestCreateChapter}
@@ -5034,6 +5024,39 @@ export default function StudioWorkspace() {
                 viewer={writing || workViewerMode ? <div className="relative h-full min-h-0">
                   {writing && <div className="absolute inset-0 z-10">{writing}</div>}
                   {workViewerMode && <StudioChapterViewer
+                  onRefresh={async () => {
+                    const owner = workspaceOwnerRef.current
+                    try {
+                      if (workViewerMode === 'chapter') {
+                        if (bufferedEditor.current() || workChapterDraft?.id.startsWith('local-')) {
+                          toast.info('请先保存当前草稿。')
+                          return
+                        }
+                        await chapterQuery.refetch({ throwOnError: true })
+                      } else if (activeWorkspaceDocument?.kind === 'plan') {
+                        if (!await loadPlanLinks()) return
+                      } else {
+                        await refreshWorkspaceAfterAgentWrite(true)
+                      }
+                      if (owner === workspaceOwnerRef.current) toast.success('查看器已刷新')
+                    } catch {
+                      if (owner === workspaceOwnerRef.current) toast.error('刷新失败，请重试。')
+                    }
+                  }}
+                  lineActions={{
+                    onAdd: range => handleAddViewerSelectionToAgent(false, range),
+                    review: workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
+                      && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
+                      ? {
+                        before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content,
+                        busy: pendingChapterReviewBusy, accept: () => handleKeepPendingChapterReview(activeChapterPendingReview),
+                        reject: () => handleRequestRejectPendingChapterReview(activeChapterPendingReview),
+                      } : workViewerMode === 'document' && activePlanPendingReview && activeWorkspaceDocument?.content === activePlanPendingReview.after
+                        ? {
+                          before: activePlanPendingReview.before, after: activePlanPendingReview.after, busy: pendingPlanReviewBusy,
+                          accept: handleKeepPendingPlanReview, reject: handleRequestRejectPendingPlanReview,
+                        } : undefined,
+                  }}
                   covered={Boolean(writing)}
                   writePosition={writePosition}
                   positionScope={taskUiScope}
@@ -5048,7 +5071,8 @@ export default function StudioWorkspace() {
                   onRetryLoad={() => void chapterQuery.refetch()}
                   onChange={handleChapterDraftChange} onSelectionChange={handleEditorSelection}
                   onWorkspaceDocumentChange={handleWorkspaceDocumentChange}
-                  onAddSelection={handleAddViewerSelectionToAgent}
+                  onAddSelection={() => handleAddViewerSelectionToAgent()}
+                  onEditSelection={selectionChapter && !selectionChapter.id.startsWith('local-') ? () => handleAddViewerSelectionToAgent(true) : undefined}
                   onCreateVolume={handleRequestCreateVolume} onCreateChapter={handleRequestCreateChapter}
                   onClose={() => setWorkViewer(null)}
                   onBlur={handleEditorBlurFlush}

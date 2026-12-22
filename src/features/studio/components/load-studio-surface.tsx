@@ -36,5 +36,11 @@ export function loadStudioSurface<P extends object>(
     const Loaded = current
     return <Suspense fallback={pending}><Loaded {...props} /></Suspense>
   }
-  return Object.assign(StudioSurface, { preload: () => { if (state === 'idle') start(true) } })
+  // A saved manuscript may arrive before this pane's first import resolves.
+  // Keep its preview mounted while the surface would still render a skeleton.
+  const pending = () => state === 'idle' || state === 'loading'
+  function usePendingImport() {
+    return useSyncExternalStore(subscribe, pending, pending)
+  }
+  return Object.assign(StudioSurface, { usePendingImport, preload: () => { if (state === 'idle') start(true) } })
 }

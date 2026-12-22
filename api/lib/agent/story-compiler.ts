@@ -718,7 +718,18 @@ export async function commitChapterBridge(input: {
   return { compilationId: compilation.id, chapterId: chapter.id, chapterRevision: chapter.revision, skippedMemoryCount, retainedIssueCount: readiness?.retainedDecisions?.length ?? 0 }
 }
 
-export async function buildStoryCompilerDigest(userId: string, novelId: string, _chapterId: string | null, runId?: string, reviewWorkflow = chapterReviewWorkflowEnabled()) {
+/** Preserve priority within equal relevance. Pending expectations are not facts. */
+export function renderPendingPromises(items: Pick<import('@prisma/client').ReaderPromise, 'title' | 'promise' | 'payoffHorizon'>[], scene: string) {
+  const terms = new Set(Array.from(scene.slice(0, 1200).matchAll(/[a-z0-9]+|(?=([\u4e00-\u9fff]{2}))/giu), match => match[1] || match[0]))
+  const score = (item: typeof items[number]) => {
+    const text = [item.title, item.payoffHorizon, item.promise].join(' ')
+    return [...terms].filter(term => text.includes(term)).length
+  }
+  return items.map(item => ({ item, relevance: score(item) })).sort((a,b) => b.relevance - a.relevance)
+    .slice(0, 5).map(({ item }) => `${item.title}（${item.payoffHorizon}）${item.promise ? clip(item.promise, 80) : ''}`).join('；')
+}
+
+export async function buildStoryCompilerDigest(userId: string, novelId: string, _chapterId: string | null, runId?: string, reviewWorkflow = chapterReviewWorkflowEnabled(), prompt = '') {
   const scope = runId ? await compilationRunScope(prisma, { userId, novelId, runId }) : null
   const [bundle, active, latestBridge] = await Promise.all([
     getStoryCharterBundle(userId, novelId),
@@ -769,7 +780,7 @@ export async function buildStoryCompilerDigest(userId: string, novelId: string, 
     active ? renderWritingPlanContext(active.preparedContext) : '',
     volumeContext ? `当前卷《${volumeContext.volumeTitle}》共 ${volumeContext.chapterCount} 章；卷目标：${volumeContext.summary || '未保存'}；${volumeContext.planStatus}。前章 ${volumeContext.previousChapter.id} r${volumeContext.previousChapter.revision}，末尾：${volumeContext.previousChapter.ending}。计划：${JSON.stringify(volumeContext.plans)}。按作者请求和真实剧情决定卷安排，章数不是自动切卷阈值。` : '',
     bundle.charter ? `创作宪章 r${bundle.charter.revision}：${clip(bundle.charter.oneLinePromise, 240)}` : '创作宪章：尚未建立',
-    bundle.promises.length ? `待兑现读者承诺：${bundle.promises.slice(0, 5).map((item) => `${item.title}（${item.payoffHorizon}）`).join('；')}` : '待兑现读者承诺：无',
+    bundle.promises.length ? `待兑现读者承诺：${renderPendingPromises(bundle.promises, [prompt, active && renderWritingPlanContext(active.preparedContext)].join(' '))}` : '待兑现读者承诺：无',
     active ? `本任务编译：${active.id}，chapterId=${active.chapterId ?? '尚未创建'}，目标第 ${active.targetOrderIndex} 章，阶段 ${active.stage}，状态 ${active.status}，Scene Task ${active.sceneTasks.length} 个。${resume}` : '本任务没有编译记录。可直接使用普通正文工具，按需要准备上下文或记录场景。',
     chapter ? `当前正文 r${chapter.revision}，${hasBody ? `非空 ${chapter.content.trim().length} 字` : '正文为空，未写完'}；提纲一致性=${planNeedsReview ? 'needs-review' : review?.planAlignment ?? '未绑定提纲'}；当前连续性报告=${review?.continuity ?? 'missing'}，人类感质量报告=${review?.quality ?? 'missing'}；报告剩余意见=${review?.decisionEntries?.length ?? 0}，已明确保留=${review?.retainedDecisions?.length ?? 0}。报告完成、意见已修复、明确保留和章节已提交分别说明。${review?.requiredTools.length ? `当前尚无有效报告的检查：${review.requiredTools.map(tool => tool.name).join('、')}。` : ''}` : '',
     active && chapter ? `当前有效质量报告编号=${review?.qualityReportId ?? '无'}；最近已存质量报告=${latestQuality ? `${latestQuality.id}（revision=${latestQuality.chapterRevision}，${latestQuality.status}）` : '无'}；历史连续性记录 revision=${historicalValidation.checkedRevision ?? '未知'}。历史或独立报告不能代替当前编译与最终正文绑定的必要检查；缺失或旧版本报告不代表通过。` : '',

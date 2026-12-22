@@ -33,7 +33,7 @@ export function parseComposerReferenceTransfer(value: string): Omit<ComposerRefe
 
 function referenceLineLabel(reference: ComposerReference): string {
   // 记忆卡片没有行号概念，标签置空，由 referencePositionLabel 统一给出「卡片」文案
-  if (reference.kind === 'memory') return ''
+  if (reference.kind === 'memory' || reference.kind === 'agent') return ''
   return reference.startLine === reference.endLine
     ? `${reference.startLine}`
     : `${reference.startLine}-${reference.endLine}`
@@ -46,12 +46,14 @@ export function referencePositionLabel(reference: ComposerReference): string {
 
 /** 提示词中的引用后缀：记忆引用不带 L 行号 */
 function referencePromptSuffix(reference: ComposerReference): string {
-  return reference.kind === 'memory' ? '' : ` L${referenceLineLabel(reference)}`
+  return reference.kind === 'memory' || reference.kind === 'agent' ? '' : ` L${referenceLineLabel(reference)}`
 }
 
 export function referenceKindLabel(reference: ComposerReference): string {
+  if (reference.editRange) return '仅改选区'
   if (reference.kind === 'catalog') return '目录'
   if (reference.kind === 'plan') return '计划'
+  if (reference.kind === 'agent') return '对话'
   if (reference.kind === 'memory') return '记忆'
   return '章节'
 }

@@ -81,6 +81,20 @@ it.each(['paused', 'usage_limited', 'budget_limited', 'blocked', 'cancelled'] as
   expect(row('a1')).toBeTruthy()
 })
 
+it('keeps the latest ordinary chapter visible after settlement and still honors a manual collapse', () => {
+  vi.useFakeTimers()
+  const write = message('written', 'r2', null)
+  write.parts = write.parts.map(part => part.type === 'tool-call' ? { ...part, toolName: 'chapter_write' } : part)
+  const props = { messages: [write], runId: 'r2', runGoalId: null, status: 'completed' as const }
+  const view = render(<Fixture {...props} />)
+  view.rerender(<Fixture {...props} runPhase="succeeded" />)
+  finishExit()
+  expect(row('written')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '查看 1 项操作' }))
+  finishExit()
+  expect(row('written')).toBeNull()
+})
+
 it('continues folding completed work by default', () => {
   render(<Fixture status="completed" />)
   expect(row('a1')).toBeNull()

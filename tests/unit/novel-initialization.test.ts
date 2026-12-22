@@ -379,3 +379,13 @@ it('fresh chapter work cannot use its grant to overwrite existing metadata witho
   await expect(novelUpdateMetaTool.execute(context(), { summary: fields.summary })).rejects.toMatchObject({ code: 'NOVEL_SETUP_AUTHORITY_REQUIRED' })
   expect(mocks.db.novel.update).not.toHaveBeenCalled()
 })
+
+it('lets the current studio discuss directions while keeping the authenticated setup choice', () => {
+  const task = enableAgentWritingScope(buildTaskSpec({ ...who, prompt: directionPrompt, authorWritingProtocol: 2,
+    novelInitializationProtocol: 2, novelInitializationTarget: 'empty' }))
+  expect(renderTaskSpec(task)).toContain('还在构思时直接聊可选方向')
+  expect(renderTaskSpec(task)).toContain('purpose=novel_direction')
+  expect(toOpenAIToolPresentation(novelUpdateMetaTool, { ...task.scope,
+    authorEffects: { version: 1, requestHash: 'a'.repeat(64), manuscript: true, structure: false },
+  }).description).toContain('站内作品标签库')
+})

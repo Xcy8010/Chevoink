@@ -1,3 +1,4 @@
+import ViewerLines, { type ViewerActions } from './ViewerLines'
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -60,6 +61,7 @@ const ReadingMarkdown = memo(function ReadingMarkdown({ markdown }: { markdown: 
 export type PlanEditorMode = 'preview' | 'markdown'
 
 type Props = {
+  viewerActions?: ViewerActions
   documentId: string
   markdown: string
   editable?: boolean
@@ -104,6 +106,7 @@ export default function PlanMarkdownEditor(props: Props) {
 }
 
 function PlanMarkdownEditorDocument({
+  viewerActions,
   documentId,
   markdown,
   editable = true,
@@ -193,9 +196,26 @@ function PlanMarkdownEditorDocument({
     [],
   )
 
+  const source = <LocalFirstTextarea
+    ref={restoreMarkdownScroll}
+    onScroll={() => { markdownScroll.onScroll(); savePlanPosition(positionKey ? `${positionKey}:markdown` : undefined, markdownScroll.nodeRef.current) }}
+    value={markdown}
+    readOnly={!editable}
+    resetKey={documentId}
+    onCommit={(next) => onChange?.(next)}
+    onSelectionChange={onSelectionChange}
+    onBlur={onBlur}
+    spellCheck={false}
+    className={`${
+      viewerActions ? 'h-full' : mobile ? 'min-h-[60vh]' : 'min-h-[28rem] flex-1'
+    } w-full resize-none overflow-y-auto bg-transparent font-mono text-[13px] leading-7 text-[var(--text-primary)] outline-none`}
+    placeholder="继续完善这份创作计划。"
+    aria-label="Markdown 原文"
+  />
+
   return (
     <div className={`plan-markdown-editor flex min-h-0 flex-1 flex-col ${className}`} data-mode={mode}>
-      <div className="sticky top-0 z-20 flex shrink-0 justify-end bg-[var(--surface-default)]/95 pb-2 backdrop-blur-sm">
+      <div className={`sticky top-0 z-20 flex shrink-0 justify-end bg-[var(--surface-default)]/95 pb-2 backdrop-blur-sm ${viewerActions ? 'px-3 pt-2' : ''}`}>
         <PlanEditorModeSwitch mode={mode} onChange={next => {
           if (next === mode) return
           setRichReady(false)
@@ -205,7 +225,7 @@ function PlanMarkdownEditorDocument({
       </div>
 
       {mode === 'preview' ? (
-        <div className={`grid flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] ${mobile ? 'min-h-[60vh]' : 'min-h-0'}`}>
+        <div className={`grid ${viewerActions ? 'px-5 pb-4' : ''} flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] ${mobile ? 'min-h-[60vh]' : 'min-h-0'}`}>
           {!richReady && <div ref={restorePreviewScroll} onScroll={event => savePlanPosition(previewKey, event.currentTarget)} className="plan-rich-markdown overflow-auto [grid-area:1/1]" data-mobile={mobile} data-plan-reading-preview>
             {richFailed && <p role="status" className="pb-2 text-xs text-[var(--text-secondary)]">富文本编辑器暂不可用，可切换到 Markdown 继续编辑。</p>}
             <div className="milkdown"><div className="ProseMirror">
@@ -230,24 +250,9 @@ function PlanMarkdownEditorDocument({
             </Suspense>
           </div>
         </div>
-      ) : (
-        <LocalFirstTextarea
-          ref={restoreMarkdownScroll}
-          onScroll={() => { markdownScroll.onScroll(); savePlanPosition(positionKey ? `${positionKey}:markdown` : undefined, markdownScroll.nodeRef.current) }}
-          value={markdown}
-          readOnly={!editable}
-          resetKey={documentId}
-          onCommit={(next) => onChange?.(next)}
-          onSelectionChange={onSelectionChange}
-          onBlur={onBlur}
-          spellCheck={false}
-          className={`${
-            mobile ? 'min-h-[60vh]' : 'min-h-[28rem] flex-1'
-          } w-full resize-none overflow-y-auto bg-transparent font-mono text-[13px] leading-7 text-[var(--text-primary)] outline-none`}
-          placeholder="继续完善这份创作计划。"
-          aria-label="Markdown 原文"
-        />
-      )}
+      ) : viewerActions ? (
+        <ViewerLines value={markdown} actions={viewerActions} className="font-mono text-[13px] leading-7">{source}</ViewerLines>
+      ) : source}
     </div>
   )
 }

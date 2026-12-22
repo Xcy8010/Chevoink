@@ -215,6 +215,18 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(text).toContain('cover-1')
     expect(String(messages.at(-1)?.content)).toContain(input.prompt)
   })
+  it('budgets the whole memory digest including source labels, keeping the highest ranked evidence intact', async () => {
+    vi.mocked(searchStoryMemory).mockResolvedValueOnce(Array.from({ length:12 }, (_,i) => ({
+      memoryType: 'characterCard', title: '角色' + i, status:'confirmed', content: '原文'.repeat(100), lexicalScore: 1,
+      evidence: [{sourceType:'chapter', sourceId:'source-chapter-' + i, revision: 2}],
+    })) as never)
+    const { messages } = await assembleContext(buildInput())
+    const snapshot = String(messages.find(m => String(m.content).startsWith('[当前作品上下文快照]'))?.content)
+    const digest = snapshot.split('【记忆召回】\n')[1].split('\n\n')[0]
+    expect(digest.length).toBeLessThanOrEqual(1200)
+    expect(digest).toContain('source-chapter-0@2] 角色0：' + '原文'.repeat(70))
+    expect(digest.endsWith('原文'.repeat(70))).toBe(true)
+  })
   it('includes legacy inferred cards as current fallback writing memory', async () => {
     vi.mocked(searchStoryMemory).mockResolvedValueOnce([])
     vi.mocked(prisma.projectMemoryEntry.findMany).mockImplementation(args => {
@@ -228,7 +240,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     })
     const { messages } = await assembleContext(buildInput())
     const text = JSON.stringify(messages)
-    expect(text).toContain('[角色] 待核人物动机')
+    expect(text).toContain('[角色] 待核人物动机（推断）')
     expect(text).toContain('尚未证实的推断')
     expect(text).not.toContain('inferred 需按证据核实')
   })
@@ -240,7 +252,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     vi.mocked(buildStoryCompilerDigest).mockResolvedValueOnce('当前章节检查未完成；原事实与待核提议保留。')
     const { messages } = await assembleContext(input)
     expect(prisma.projectMemoryEntry.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ memoryType: { notIn: ['stylePreference', 'continuityRule'] } }) }))
-    expect(buildStoryCompilerDigest).toHaveBeenCalledWith(input.userId, input.novelId, input.chapterId, input.runId, true)
+    expect(buildStoryCompilerDigest).toHaveBeenCalledWith(input.userId, input.novelId, input.chapterId, input.runId, true, input.prompt)
     expect(JSON.stringify(messages)).toContain('当前章节检查未完成；原事实与待核提议保留。')
     const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
     expect(system).toContain('默认在本章正文保存后、交付前补记')
@@ -338,6 +350,27 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     return input
   }
 
+  it('does not convert an attachment into an instruction to study or import it', async () => {
+    const input = interpretedInput('翻译“学习这篇的文风”')
+    input.attachments = [{ id: 'file', kind: 'file', name: '示例.txt', url: '/files/example.txt' }]
+    const { messages } = await assembleContext(input)
+    const tail = String(messages.at(-1)?.content)
+    expect(tail).toContain(input.prompt)
+    expect(tail).toContain('示例.txt')
+    expect(tail).not.toMatch(/用 style_learn 一次提交原件|直接导入原附件|必须先调用 read_file/)
+  })
+
+  it('keeps the original chapter request without setup or publishing rules', async () => {
+    const input = interpretedInput('写第一章，约两千字，保存在当前作品。')
+    input.taskSpec.scope.agentWritingProtocol = 1
+    vi.mocked(prisma.$transaction).mockResolvedValueOnce(input.taskSpec)
+    const { messages } = await assembleContext(input)
+    const system = String(messages[0].content)
+    expect(system).toContain('正文写作核心')
+    expect(system).not.toMatch(/站内作品标签库|技能操作：|skill_install_shared|本轮完成作品初始化/)
+    expect(JSON.stringify(messages)).toContain(input.prompt)
+  })
+
   it('adds the native Qwen example only for local detail plan requests with progress', async () => {
     const prompt = '按全书大纲和上章结尾，写第二十二章细纲，保存到原大纲下。只写细纲，不改正文。'
     async function system(request: string, modelProvider: string) {
@@ -430,6 +463,8 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(system).toContain('随即发出对应的原生工具调用。拿到结果后再细化后续步骤')
     expect(system).toContain('作者明确要求省略进展时遵从')
     expect(system).toContain('进度标题和内部思考不能代替这句汇报')
+    expect(system).toContain('直接写入正文也要先在同一轮的 content 里开口')
+    expect(system).not.toContain('立即调用对应工具推进')
     expect(system).toContain('发现会改变写法的事实、完成一项作者可查看的成果，或下一步需要换做法时')
     expect(system).toContain('常规查阅、保存和同目标重试不逐个播报')
     expect(system).toContain('直接交付最终答复时，从交付内容起笔，省略活动标题')
@@ -476,6 +511,9 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     const draft = interpretedInput('写下一章。')
     const written = await assembleContext(draft)
     expect(written.skillRoute?.phase).toBe('draft')
+    const prose = written.messages.map(message => message.content).join('\n')
+    expect(prose).toContain('引号以作者本次要求为先。续写、改稿沿用作品引号')
+    expect(prose).toContain('新作或尚无惯例的简体中文对白默认用“”，内层用‘’')
     expect(written.skillRoute?.selected.map(skill => skill.id)).toEqual(expect.arrayContaining(['cn-character-voice.v3', 'cn-emotion-grounding.v3', 'cn-prose-specificity.v3']))
   })
 
@@ -491,6 +529,8 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     ]))
     expect(String(result.messages[0].content)).toContain(MANUSCRIPT_WRITING_CORE)
     expect(text.split(MANUSCRIPT_WRITING_CORE)).toHaveLength(2)
+    expect(text).toContain('拿掉插在话里的动作')
+    expect(text).toContain('反驳')
     expect(text).not.toContain('AI 痕迹规避')
     expect(text).not.toContain(LOCAL_FICTION_REVIEW_GUIDANCE)
     const intent = String(result.messages.at(-1)?.content)
@@ -1411,6 +1451,24 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(String(messages[6].content)).toContain('把第三章开头改得更抓人')
   })
 
+  it('shares the full workspace prefix when only the run clock changes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      async function snapshot(day: number) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 4, day, 12)))
+        return String((await assembleContext(buildInput())).messages[3].content)
+      }
+      const first = await snapshot(1)
+      const second = await snapshot(2)
+      const clock = first.indexOf('【现实时间】')
+      expect(clock).toBeGreaterThan(first.indexOf('【当前章节】'))
+      expect(second.slice(0, clock)).toBe(first.slice(0, clock))
+      expect(second.slice(clock)).not.toBe(first.slice(clock))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reports an empty plan folder when the current work has no saved plans', async () => {
     vi.mocked(prisma.agentArtifact.findMany).mockResolvedValue([])
     const { messages } = await assembleContext(buildInput())
@@ -1503,7 +1561,7 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(intent.startsWith('写下一章\n\n')).toBe(true)
     expect(intent).toContain('历史助手总结不证明阶段或完成')
     expect(intent.endsWith('下一步调用 scene_task_build；不能宣称完成。')).toBe(true)
-    expect(buildStoryCompilerDigest).toHaveBeenCalledWith('user-1', 'novel-1', 'chapter-1', 'run-1', true)
+    expect(buildStoryCompilerDigest).toHaveBeenCalledWith('user-1', 'novel-1', 'chapter-1', 'run-1', true, input.prompt)
     expect(messages.filter(message => String(message.content).includes('scope-compiler'))).toHaveLength(1)
     expect(String(messages[0].content)).not.toContain('scope-compiler')
   })

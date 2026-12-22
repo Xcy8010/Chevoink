@@ -1,3 +1,4 @@
+import { withAuthorUpdates } from './legacy-update-fixture.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SseDataDecoder } from '../../api/lib/ai-sse.js'
 import { collapseEarlyToolRounds, releaseCompletedReasoning } from '../../api/lib/agent/context-budget.js'
@@ -33,6 +34,53 @@ function stream(text: string) {
   } }))))
 }
 const invoke = () => chatWithTools({ messages: [], tools: [], providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
+
+const markerForUpdate = '[[CHEVOINK_NEXT_PROMPT_91a5ed28]]'
+it.each(['', '我先看一眼闸口的水痕。', '船过了闸，我再核对掌柜的说法。'])('streams only the native public reply before the call [%s]', async content => {
+  const call = { tool_calls: [{ index: 0, id: 'read', function: { name: 'chapter_read', arguments: '{"limit":50}' } }] }
+  const chunks = [{ reasoning_content: 'private' }, { content }, call]
+  stream([...chunks.map(delta => ({ choices: [{ delta }] })), ending('tool_calls')]
+    .map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n')
+  const events: string[] = []
+  const result = await chatWithTools({
+    messages: [], providerApiKey: 'test-key', streamAuthorText: true,
+    tools: [{ type: 'function', function: { name: 'chapter_read', description: '', parameters: { properties: {} } } }],
+    usageLog: { userId: 'test', action: 'test' },
+    onChunk(chunk) {
+      if (chunk.type === 'text-delta') events.push(chunk.delta)
+      if (chunk.type === 'tool-call-start') events.push('call')
+    },
+  })
+  expect(events).toEqual(content ? [content, 'call'] : ['call'])
+  expect(result.content).toBe(content)
+  expect(vi.mocked(fetch).mock.calls[0][1]?.body).not.toContain('authorUpdate')
+})
+
+const updateCall = (index: number, authorUpdate: string) => ({ tool_calls: [{
+  index, id: 'call-' + index, function: { name: 'chapter_read', arguments: JSON.stringify({ authorUpdate, limit: 50 }) },
+}] })
+it.each([
+  { chunks: [updateCall(0, '先查水痕。'), { content: '另一路内容。' }], expected: '先查水痕。' },
+  { chunks: [{ content: '先查水痕。' }, updateCall(0, '另一路内容。')], expected: '先查水痕。' },
+  { chunks: [updateCall(1, '后续。'), updateCall(0, '先查水痕。')], expected: '先查水痕。' },
+  { chunks: [updateCall(0, '先查水痕。\n' + markerForUpdate + '仅供预测')], expected: '先查水痕。' },
+  { chunks: [{ content: '<activity-title>看船</activity-title>' }, updateCall(0, '先查水痕。')],
+    expected: '<activity-title>看船</activity-title>\n先查水痕。' },
+  { chunks: [updateCall(0, '')], expected: '' },
+])('keeps the public text identical from preview to final in tool turn %#', async ({ chunks, expected }) => {
+  stream([...chunks.map(delta => ({ choices: [{ delta }] })), ending('tool_calls')]
+    .map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n')
+  let seen = ''
+  const result = await chatWithTools({
+    messages: [], providerApiKey: 'test-key', nextPromptMarker: markerForUpdate,
+    tools: withAuthorUpdates([{ type: 'function', function: { name: 'chapter_read', description: '', parameters: { properties: {} } } }]),
+    usageLog: { userId: 'test', action: 'test' },
+    onChunk(chunk) { if (chunk.type === 'text-delta') seen += chunk.delta },
+  })
+  expect(seen).toBe(expected)
+  expect(result.content).toBe(expected)
+  expect(result.toolCalls.map(call => JSON.parse(call.arguments))).toEqual(result.toolCalls.map(() => ({ limit: 50 })))
+})
 
 it.each(['stop','length'] as const)('keeps local dialogue arguments out of chat and requires complete output (%s)', async reason=>{
   const content = JSON.stringify({title:'归途',turns:[{lines:['走吗？','等一下。'],beat:'风停了。'}]})
@@ -293,6 +341,17 @@ describe('next prompt from the current response', () => {
     expect(result).toMatchObject({ content: body, nextPrompt })
     expect(splitNextPrompt(`${body}\n${marker} ${envelope.slice(0, -1)}`, marker, true)).toEqual({ content: body })
     expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a fenced suggestion private and usable without a second model request', async () => {
+    const text = '把刚才的变化补进人物档案。'
+    response(Array.from('本章已保存。\n' + marker + '\n```text\n' + text + '\n```'), 'stop')
+    const visible: string[] = []
+    const result = await chatWithTools({ ...options, onChunk: chunk => { if (chunk.type === 'text-delta') visible.push(chunk.delta) } })
+    expect(visible.join('')).toBe('本章已保存。')
+    expect(result.nextPrompt).toBe(text)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(splitNextPrompt('完成。\n' + marker + '\n```text\n示例\n其他\n```', marker, true)).toEqual({ content: '完成。' })
   })
 
   it.each(['length', 'tool_calls', 'stop'])('omits a %s suggestion without changing the answer', async reason => {
@@ -589,6 +648,23 @@ describe('lossless tool argument transport', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  it('keeps the final upstream counts even for repeated oversized usage frames', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const usage = { prompt_tokens: 294351, completion_tokens: 436, total_tokens: 294787,
+        prompt_tokens_details: { cached_tokens: 255562 } }
+      const frames = [{ choices: [{ delta: { content: '完成' } }] }, ending('stop'), { choices: [], usage }, { choices: [], usage }]
+      stream(frames.map(value => `data: ${JSON.stringify(value)}\r\n\r\n`).join(''))
+      const result = await invoke()
+      expect(result.usage).toMatchObject({ promptTokens: 294351, promptCacheHitTokens: 255562, promptCacheMissTokens: 38789 })
+      expect(warning).toHaveBeenCalledWith('[ai-input-usage-anomaly]', expect.objectContaining({
+        requestBytes: expect.any(Number), reportedInput: 294351, reportedCached: 255562,
+        firstUsage: expect.objectContaining({ input: 294351, cached: 255562 }), interrupted: false,
+      }))
+      expect(fetch).toHaveBeenCalledOnce()
+    } finally { warning.mockRestore() }
+  })
+
   it('rejects ambiguous fragments after multiple call identities without retry', async () => {
     const frames = [{ choices: [{ delta: { tool_calls: [
       { index: 0, id: 'one', function: { name: 'chapter_read', arguments: '{' } },
@@ -859,10 +935,37 @@ describe('lossless tool argument transport', () => {
     expect(body.tools).toEqual(tools)
     expect(result.toolCalls).toHaveLength(1)
   })
+  it.each(['claude-sonnet-5-5', 'anthropic/claude-opus-5.5', 'claude-sonnet-5-5-20261201'])('allows native correction without forcing a Claude tool on %s', async model => {
+    stream(`data: ${JSON.stringify(delta('{}', true))}\n\ndata: ${JSON.stringify(ending('tool_calls'))}\n\n`)
+    const tools = [{ type: 'function' as const, function: { name: 'chapter_edit_range', description: 'test', parameters: { type: 'object' } } }]
+    const result = await chatWithTools({ messages: [{ role: 'user', content: '修改本章' }],
+      tools, toolChoice: 'required', provider: 'custom', providerBaseUrl: 'https://fixture.invalid/v1', model,
+      reasoningEffort: 'high', reasoningParameterMode: 'native', providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'workspaceAgent' } })
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string)
+    expect(body).not.toHaveProperty('tool_choice')
+    expect(body).toMatchObject({ model, tools, reasoning_effort: 'high' })
+    expect(result.toolCalls).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+  it('applies the forced choice restriction even without thinking and leaves unrelated models alone', () => {
+    const route = { provider: 'openai', model: 'claude-sonnet-5-5', reasoningEffort: 'none' as const }
+    expect(buildProviderToolChoice(route, 'required')).toEqual({})
+    expect(buildProviderToolChoice({ ...route, model: 'claude-sonnet-4-6' }, 'required')).toEqual({ tool_choice: 'required' })
+  })
   it('does not add required tool choice to a tool-free wrap-up', async () => {
     stream(`data: ${JSON.stringify(ending('stop'))}\n\n`)
     await chatWithTools({ messages: [], tools: [], toolChoice: 'required', providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
     expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).tool_choice).toBeUndefined()
+  })
+  it.each(['text', 'chapter_write'])('keeps the requested effort and does not stop at the first newline (%s)', async name => {
+    stream('data: ' + JSON.stringify(ending('stop')) + '\n\n')
+    const tools = [{ type: 'function' as const, function: { name, description: 'test', parameters: { type: 'object' } } }]
+    await chatWithTools({ messages: [], tools: name === 'text' ? [] : tools, provider: 'deepseek_YunShu',
+      providerBaseUrl: 'https://yunshu.chevolink.com/v1', model: 'deepseek-flash', reasoningEffort: 'high',
+      providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'test' } })
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string)
+    expect(body.reasoning_effort).toBe('high')
+    expect(body.stop).toBeUndefined()
   })
   it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)('keeps DeepSeek %s reasoning and native tools without incompatible forced choice', async reasoningEffort => {
     stream(`data: ${JSON.stringify(delta('{}', true))}\n\ndata: ${JSON.stringify(ending('tool_calls'))}\n\n`)

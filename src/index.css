@@ -1818,3 +1818,9 @@ html.dark .post-composer-dialog::backdrop { background: rgb(0 0 0 / .65); }
   .agent-connection-counter-old { display: none; }
   .agent-connection-counter-new { animation: none; }
 }
+
+.agent-conversation-scroll ::selection,
+.studio-chapter-viewer ::selection {
+  background-color: rgba(65, 138, 239, .42);
+  color: inherit;
+}

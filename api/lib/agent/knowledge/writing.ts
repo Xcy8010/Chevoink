@@ -1,6 +1,9 @@
+import { lexAuthorWritingRequest } from '../author-writing-request.js'
+import { genreMethods } from './genre-methods.js'
+
 /**
  * 写作文笔知识集（plan/14 §六 D2）：怎么写得好，分通用规范卡与题材文风卡。
- * 首批为静态卡片（人工撰写），按 importance 取 top 注入；后续可迁移到数据库表并加检索工具。
+ * 题材只影响可选提示，正文范围和权限仍以原任务为准。
  */
 
 export type WritingKnowledgeCard = {
@@ -148,11 +151,11 @@ export const GENRE_WRITING_CARDS: Record<string, WritingKnowledgeCard[]> = {
 export const MANUSCRIPT_WRITING_CORE = `【正文写作核心】
 按作者这次的明确要求写这本书，承接已确认的设定、发生过的事和人物经历。当前要求可以改变旧风格。只有关键要求无法协调、且会改变交付时才问一个具体问题。作品标签、样章风格和通用技巧作为参考。
 
-先想读者为什么值得经历这一段。它可以兑现期待、推进事件、改变关系、让损失被感到，也可以让人物相处、取乐或喘息。按本书和本场选择开头、详略与收束。阻力、反转和悬念在它们有作用时使用。
+先想读者为什么愿意接着看。写一场争夺，尽早让人看见谁可能失去什么，秘密可以晚揭。安静的相处也可以靠一句没等到的回答、一件盼着做成的小事牵住读者。反击写到对手最能反驳的地方。让他有理由改口或让步，主角才算赢到了手。专业判断若只够起疑，别让众人一笑就坐实了它。按本书和本场选择开头、详略与收束。
 
-让读者从人物此刻注意什么、知道或误解什么、想争取或保住什么，看懂他为什么作出这个选择。只用有关的经历。同一人面对不同关系可以换说法。对白从各自目的和理解出发，直说、沉默、争执或解释都可成立。人物差异来自他们关心和回避的事。
+顺着各人急着办的事写。听到同一句指责，谁忙着撇清，谁只问东西在哪儿？让人物自己挑着答。拿掉插在话里的动作，若仍认得说话人、语气和下半句也没变，就让他一口气说完。动作真能逼人改口时，停顿才有分量。旁白留给话里听不出的盘算、误会或代价。
 
-让重要选择的结果进入后续处境。按已建立的条件判断救援、交易、送达和其他行动是否完成。已经发生的收益、照顾和安稳继续有效，除非后来有故事内的充分原因改变它们。让专业信息帮助读者理解眼前决定，保留新条件、误会被澄清和人物有理由的复述，删去已经说清且没有新作用的重复解释。
+让重要选择的结果进入后续处境。按已建立的条件判断救援、交易、送达和其他行动是否完成。已经发生的收益、照顾和安稳继续有效，除非后来有故事内的充分原因改变它们。交锋中留意新证据怎样改变对方的应对，别把知识点逐条讲完再让对方认输。保留新条件、误会被澄清和人物有理由的复述，删去已经说清且没有新作用的重复解释。
 
 按作者所需的情绪幅度写。允许直写心理、热烈宣泄、幽默和克制。爽文交付约定的主动与收益，悬疑提供可回看的依据，科幻让规则影响选择，关系故事让相处留下变化，治愈和日常允许拒绝与平静。同人及非人角色遵守已确认的设定和改写边界。混合题材按本段要兑现的体验取舍。
 
@@ -171,11 +174,16 @@ export function buildGeneralWritingDigest(limit = 3): string {
 /** 按作品标签匹配题材文风卡：命中多个题材时按卡片重要性混排取 top */
 export const WRITING_REQUEST_GUIDANCE = '本次完整原始作者请求是创作与点评的首要依据：题材、情绪承诺、节奏、人物身份、剧情顺序、篇幅、精确停笔位置及输出格式均须保留。作品标签、旧文风、知识卡、Skill 和场景建议是次级背景，不能覆盖本次明确要求；否定某类型或本次改换风格时，不沿用旧标签的相反承诺。逻辑严谨指人物知识、因果、时空与已确立世界规则自洽，不等于审美克制或压低情绪。'
 
-const genreAliases: Record<string, string[]> = { 言情: ['言情', '爱情'], 慢热: ['慢热', '舒缓', '慢节奏'], 现实: ['现实', '写实'], 幽默: ['幽默', '喜剧', '搞笑'], 爽文: ['爽文', '爽感'] }
+const genreAliases: Record<string, string[]> = { 言情: ['言情', '爱情'], 慢热: ['慢热', '舒缓', '慢节奏'], 现实: ['现实', '写实'], 幽默: ['幽默', '喜剧', '搞笑', '沙雕'], 爽文: ['爽文', '爽感'] }
 
 const CURRENT_GENRE_GUIDANCE: Record<string, string> = {
-  爽文的阅读承诺与兑现: '让主角用读者能理解的优势主动争取本章约定的东西。得到的资源、地位或机会应改变后续选择，后续期待可以从已经兑现的收益长出来。',
-  首章收益与情绪强度: '捡漏时写清别人不知道的优势、可理解的获利空间，以及主角据此作出的主动决定。发现和期待可以兑现爽感，按作者要求停在问价、报价或交易前。',
+  劳动与回报: '手艺要让外行看得出做前做后的差别。交易时换到对方的位置想一想：他还有什么选择，亲见了什么，为什么现在肯付这笔钱？让他还价、验收或坚持自己的条件，别让顾客替主角总结人品。区分应许、交货和到账，照应成本与信用。',
+  爽文的阅读承诺与兑现: '把篇幅给读者等过的那一下。让人看懂主角用了哪一手、局面为何翻转。对方有自己的算盘，能拒绝，能试出真假。让主角亲自享用刚挣来的选择权，哪怕只是一件刚才还做不到的小事。让这次赢带来下一步具体的机会或难题。换赢法与后果，别重置成长。',
+  首章收益与情绪强度: '让读者尽早看见主角能改变什么。写出第一次尝试带来的具体变化，尊重本章约定的停笔位置。',
+  捡漏与议价: '捡漏时写清别人不知道的优势、可理解的获利空间，以及主角据此作出的主动决定。发现和期待可以兑现爽感，按作者要求停在问价、报价或交易前。',
+  情感递进层次: '为什么偏偏是这个人？用两人独有的经历写出心意。可以坦诚、拒绝、共同做事或安静相处。',
+  张力与误会: '确有立场差异时写清双方各自顾虑。能说清的事允许说清，不必例行制造误会。',
+  爽点节奏: '作者约定突破时，让能力产生可感的新用途。休息和游历也可以完整展开。',
   硬设定自洽: '遵守已确立的能力边界、代价和完成条件。让读者理解什么规则改变了人物的选择；探索、协作和日常也能展示设定的影响。',
   尺度感与陌生化: '如果本场承担探索或奇观，让陌生尺度通过人物的感知、行动或生活后果变得可理解。熟悉物件在新环境里的用途也可以承载这种感受。',
   红鲱鱼与公平性: '承担公平推理承诺时，让读者凭已出现的线索回看关键推断。误导可来自线索的另一种合理解释或人物的知识盲区。',
@@ -183,8 +191,54 @@ const CURRENT_GENRE_GUIDANCE: Record<string, string> = {
   口语化对话: '选择人物在当下关系和处境中会用的说法。直说、行话、省略、打断和潜台词按交际目的取舍。',
 }
 
+const methods = genreMethods.map(([aliases, topic, content]) => ({
+  aliases, cards: [{ topic, content, importance: 12 }],
+})).concat(Object.entries(GENRE_WRITING_CARDS).map(([genre, cards]) => ({ aliases: genreAliases[genre] ?? [genre], cards })))
+
 /** Small soft-card recall only; the unabridged request remains the model's authority. */
 export function buildGenreWritingDigest(tagNames: string[], limit = 3, originalRequest = '', useCurrentGuidance = false): string | null {
+  const { masked } = lexAuthorWritingRequest(originalRequest)
+  const clauses = masked.split(/[。！？!?；;，,\n]+/u).map(clause => {
+    const change = clause.search(/现在|这次|本次|改成|改为|改写成/u)
+    return change >= 0 ? clause.slice(change) : /以前|原来|原先|之前|曾经/u.test(clause) ? '' : clause
+  })
+  const requested: WritingKnowledgeCard[] = []
+  const saved: WritingKnowledgeCard[] = []
+  const secondary: WritingKnowledgeCard[] = []
+  const opportunity = clauses.some(clause => /捡漏|问价|报价/u.test(clause))
+  const opening = opportunity || clauses.some(clause => /第[一1]章|首章|开篇/u.test(clause))
+  const changeGenre = /(?:改成|改为|改写成|换成|转为|(?:原来|以前|之前)[\s\S]*?(?:这次|现在|本次))/u.test(masked)
+  for (const { aliases, cards } of methods) {
+    const mentions = clauses.filter(line => aliases.some(alias => line.includes(alias)))
+    const explicit = mentions.length > 0
+    if (explicit && aliases.some(alias => new RegExp(`(?:不要|不写|非|不是|不走|拒绝|禁止|不需要|别写|不用|别加|不加)[^。！？；，\\n]{0,12}${alias}`, 'u').test(mentions.at(-1)!))) continue
+    if (!explicit && !tagNames.some(tag => aliases.some(alias => tag.includes(alias)))) continue
+    // Prefer breadth across families before spending spare space on secondary cards.
+    const [primary, ...extra] = cards
+    const pool = explicit ? requested : saved
+    pool.push(primary)
+    for (const card of extra) {
+      if (card.topic === '首章收益与情绪强度') {
+        if (opening) pool.push(card)
+      } else if (explicit || !changeGenre) secondary.push(card)
+    }
+  }
+  // A local change of tone can coexist with the book's setting. A direct
+  // genre change replaces it. Secondary techniques never outrank a setting.
+  const rank = (cards: WritingKnowledgeCard[]) => cards.sort((a, b) => b.importance - a.importance)
+  const top = [...rank(requested), ...(!changeGenre || !requested.length ? rank(saved) : []), ...rank(secondary)].slice(0, limit)
+  if (!top.length) return null
+  const guidance = (card: WritingKnowledgeCard) => {
+    if (!useCurrentGuidance) return card.content
+    const key = opportunity && card.topic === '首章收益与情绪强度' ? '捡漏与议价' : card.topic
+    return CURRENT_GENRE_GUIDANCE[key] ?? card.content
+  }
+  return `题材阅读体验参考（${requested.length ? '本次作者请求优先' : '作品标签次级参考'}，不是硬性模板）：\n${top.map((card) => `[${card.topic}] ${guidance(card)}`).join('\n')}`
+}
+
+// Historical review request hashes depend on the original card selection and order.
+export function legacyReviewGenreDigest(tagNames: string[], limit = 3, originalRequest = ''): string | null {
+  const genreAliases: Record<string, string[]> = { 言情: ['言情', '爱情'], 慢热: ['慢热', '舒缓', '慢节奏'], 现实: ['现实', '写实'], 幽默: ['幽默', '喜剧', '搞笑'], 爽文: ['爽文', '爽感'] }
   const clauses = originalRequest.split(/[。！？!?；;，,\n]+/u).map(clause => {
     const change = clause.search(/现在|这次|本次|改成|改为|改写成/u)
     return change >= 0 ? clause.slice(change) : /以前|原来|原先|之前|曾经/u.test(clause) ? '' : clause
@@ -210,5 +264,5 @@ export function buildGenreWritingDigest(tagNames: string[], limit = 3, originalR
     return null
   }
   const top = matched.sort((a, b) => b.importance - a.importance).slice(0, limit)
-  return `题材阅读体验参考（${requested.size ? '本次作者请求优先' : '作品标签次级参考'}，不是硬性模板）：\n${top.map((card) => `[${card.topic}] ${(useCurrentGuidance && CURRENT_GENRE_GUIDANCE[card.topic]) || card.content}`).join('\n')}`
+  return `题材阅读体验参考（${requested.size ? '本次作者请求优先' : '作品标签次级参考'}，不是硬性模板）：\n${top.map((card) => `[${card.topic}] ${card.content}`).join('\n')}`
 }

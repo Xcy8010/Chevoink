@@ -146,7 +146,10 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       const consent = humanOrigin === 'http' ? await bindCurrentTaskGoalConsent(tx, userId, request) : null
       const configurationConsent = humanOrigin === 'http' && !consent ? await bindConfigurationConsent(tx, userId, request) : null
       // A simultaneous start in another tab must never acquire this author's grant.
-      const target = humanOrigin === 'http' && (targetRunId || !request.taskApprovalTools?.length)
+      // Only an explicitly addressed live message can carry a reference
+      // selection. A queued edit needs its own run to bind the write range.
+      const target = humanOrigin === 'http' && (!request.selection || targetRunId || requireActiveOnly)
+        && (targetRunId || !request.taskApprovalTools?.length)
         ? await liveTarget(tx, userId, request, targetRunId) : null
       if (requireActiveOnly && !target) throw endedInputTarget()
       if (target && !consent && !configurationConsent) return addLiveMessage(tx, userId, id, request, target)
@@ -224,7 +227,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       const delivered = await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
         await lockNovelActiveScope(tx, input.novelId)
-        const target = await liveTarget(tx, userId, input)
+        const target = input.selection ? null : await liveTarget(tx, userId, input)
         return target ? addLiveMessage(tx, userId, id, { ...input, taskApprovalTools: undefined }, target, revision) : null
       })
       if (delivered) return {}
