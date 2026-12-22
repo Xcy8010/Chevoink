@@ -149,7 +149,11 @@ it('shows the file beside a completed answer with collapsed tool history and no 
     render(<QueryClientProvider client={client}><ToastProvider>
       <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
     </ToastProvider></QueryClientProvider>)
-    const file = await screen.findByRole('button', { name })
+    // The receipt can appear before the lazy activity history finishes loading.
+    // Check its placement and download behavior after the history has settled.
+    await screen.findByRole('button', { name })
+    await act(async () => { await vi.dynamicImportSettled() })
+    const file = screen.getByRole('button', { name })
     expect(file.closest('#agent-message-answer')).toBeTruthy()
     expect(file.closest('[hidden], [aria-hidden="true"]')).toBeNull()
     expect(fetch.mock.calls.flat()).not.toContain(url)
