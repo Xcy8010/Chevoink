@@ -784,12 +784,15 @@ export function ToolDisplayRenderer({
             : `已写入计划文件夹 · ${display.content.length} 字，可在左侧作品树直接编辑`}
         </p>
       )
-    case 'planDiff':
+    case 'planDiff': {
+      const delta = display.after.length - display.before.length
+      const change = delta >= 0 ? `+${delta}` : String(delta)
       return (
         <p className="border-t border-[var(--border-subtle)] py-1.5 text-[11px] text-[var(--text-secondary)]">
-          计划「<ToolTargetLink title={display.title} onNavigate={onNavigateTarget} />」 · {display.after.length - display.before.length >= 0 ? '+' : ''}{display.after.length - display.before.length} 字
+          计划「<ToolTargetLink title={display.title} onNavigate={onNavigateTarget} />」 · {change} 字
         </p>
       )
+    }
     case 'planRename':
       return (
         <p className="text-[11px] text-[var(--text-secondary)]">

@@ -66,7 +66,6 @@ export default function StudioChapterViewer(props: Props) {
 }
 
 function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onEditSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
-  const readOnly = retained || writeLocked
   const streaming = receivedContent !== undefined
   const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming && !restoredDraft, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
   const streamingContent = streaming ? visibleContent : undefined
@@ -76,7 +75,8 @@ function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, 
   const [summary, setSummary] = useState<HTMLSpanElement | null>(null)
   const appearance = useViewerAppearance()
   const { hideDiff, hideBar } = appearance.settings
-  const actions: ViewerActions = readOnly || covered || streaming ? { disabled: true } : {
+  const readOnly = retained || writeLocked || Boolean(lineActions?.review && hideDiff)
+  const actions: ViewerActions = retained || writeLocked || covered || streaming ? { disabled: true } : {
     ...lineActions, hideDiff, hideBar, summary, onAdd: lineActions?.onAdd ?? onAddSelection,
   }
   const chapterContent = streamingContent ?? draft?.content ?? ''
@@ -95,14 +95,14 @@ function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, 
         </button>
       ) : null}
       <span className="vl-stats" ref={setSummary} />
-      <ViewerControls appearance={appearance} refresh={onRefresh} disabled={readOnly || streaming} onClose={onClose} />
+      <ViewerControls appearance={appearance} refresh={onRefresh} disabled={retained || writeLocked || streaming} onClose={onClose} />
     </div>
     {hasDocument && !retained && !covered && <SelectionAction key={workspaceDocument?.id} selector=".plan-rich-markdown, .ProseMirror" onAdd={onAddSelection} />}
     {loading && !errorMessage && !draft && !hasDocument ? <StudioPaneSkeleton label="正在载入章节内容" shape="document" bodyOnly /> : workspaceDocument ? <div key={`${positionScope ?? ''}:${workspaceDocument.kind}:${workspaceDocument.id}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {workspaceDocument.kind === 'plan' ? <PlanMarkdownEditor viewerActions={actions} positionScope={positionScope} documentId={workspaceDocument.id} markdown={streamingContent ?? workspaceDocument.content} editable={workspaceDocument.editableContent && !readOnly && !actions.review} streaming={streaming} onChange={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} /> : <ViewerLines actions={actions} value={streamingContent ?? workspaceDocument.content} className="text-[14px] leading-8"><LocalFirstTextarea ref={streamingScroll.ref} onScroll={streamingScroll.onScroll} value={streamingContent ?? workspaceDocument.content} readOnly={!workspaceDocument.editableContent || readOnly} resetKey={`${positionScope ?? ''}:${workspaceDocument.id}`} onCommit={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} className="h-full w-full resize-none bg-transparent text-[14px] leading-8 text-[var(--text-primary)] outline-none" placeholder="在这里维护目录内容。" /></ViewerLines>}
     </div> : draft ? <div key={`${positionScope ?? ''}:chapter:${draft.id}`} className="min-h-0 flex-1 overflow-hidden">
       <ViewerLines value={chapterContent} actions={actions} className={chapterBodyClass}>
-      <LocalFirstTextarea ref={streamingScroll.ref} onScroll={streamingScroll.onScroll} value={chapterContent} readOnly={readOnly || Boolean(actions.review && hideDiff)} recoveryKey={chapterRecoveryKey} reviewEvidence={retained ? undefined : reviewEvidence} resetKey={`${positionScope ?? ''}:${draft.id}`} onCommit={(content) => onChange({ ...draft, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} className={'h-full w-full resize-none bg-transparent outline-none read-only:cursor-default ' + chapterBodyClass} placeholder="继续写这一章的正文。" />
+      <LocalFirstTextarea ref={streamingScroll.ref} onScroll={streamingScroll.onScroll} value={chapterContent} readOnly={readOnly} recoveryKey={chapterRecoveryKey} reviewEvidence={retained ? undefined : reviewEvidence} resetKey={`${positionScope ?? ''}:${draft.id}`} onCommit={(content) => onChange({ ...draft, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} className={'h-full w-full resize-none bg-transparent outline-none read-only:cursor-default ' + chapterBodyClass} placeholder="继续写这一章的正文。" />
       </ViewerLines>
     </div> : errorMessage ? <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-xs text-[var(--text-secondary)]">
       <p>{errorMessage}</p>
