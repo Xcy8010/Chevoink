@@ -11,7 +11,6 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
 }) {
   const failedAt = Date.parse(at ?? '') || 0
   const submitting = useRef(false)
-  const [submittedAt, setSubmittedAt] = useState<string | null | undefined>()
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const shownMessage = interruptionMessage(code, message)
@@ -25,7 +24,6 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
   const onRetry = async () => {
     if (!retry || submitting.current) return
     submitting.current = true
-    setSubmittedAt(at)
     setPending(true)
     try { await retry() } finally {
       submitting.current = false
@@ -64,8 +62,8 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
       {canRetry && <button type="button" disabled={pending} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-        {correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试'
-          : reason === 'model_receipt_pending' && submittedAt !== undefined && submittedAt !== at ? '再次重试' : '重试'}
+        {reason === 'model_receipt_pending' ? (pending ? '正在核对' : '核对并继续')
+          : correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : '重试'}
       </button>}
     </div>
   </div>

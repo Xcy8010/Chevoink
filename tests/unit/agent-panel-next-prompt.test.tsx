@@ -289,7 +289,7 @@ it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] 
   expect(screen.queryByRole('button', { name: /^重试/ })).toBeNull()
   act(() => useAgentStore.getState().noteResumeableRun(runId, { code: 'model_receipt_pending',
     message: '模型连接中断，上一次请求的结果尚未确认。', at: new Date().toISOString() }))
-  expect(await screen.findByText('模型连接中断，请切换其它模型或稍后重试')).toBeTruthy()
+  expect(await screen.findByText('上次模型请求结果及用量待核对，已保存进度仍在。安全继续后，新请求正常计费。')).toBeTruthy()
   expect(screen.getByText('本期额度已用完')).toBeTruthy()
   act(() => useAgentStore.getState().noteResumeableRun(runId, { code, message: '任务执行中断，请重试。', at: new Date().toISOString() }))
   // Refetch and the cache must agree once credits have actually recovered.

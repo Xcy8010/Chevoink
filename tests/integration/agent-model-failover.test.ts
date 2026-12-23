@@ -13,7 +13,7 @@ import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
 import { advanceDeviceExecution, runDurableExecution, runReviewedDurableExecution } from '../../api/lib/agent/runtime-executor.js'
 import { publishCommittedHistory } from '../../api/lib/agent/runtime-event-projection.js'
 import { initializeExecutionState, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
-import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
+import { pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { modelRouteRevision } from '../../api/lib/agent/runtime-model-cursor.js'
 import { acquireDeviceRunLease, renewRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { resumeDurableTask, resumeDurableTaskInTransaction } from '../../api/lib/agent/runtime-resume.js'
@@ -223,16 +223,18 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'device', rejection: null, unsent: 'fresh' },
     { placement: 'cloud', rejection: null, unknown: 'stream_error' },
     { placement: 'cloud', rejection: null, unknown: 'aborted' },
+    { placement: 'cloud', rejection: null, unknown: 'aborted', authorStop: true },
     { placement: 'cloud', rejection: null },
     { placement: 'cloud', rejection: 503 },
     { placement: 'device', rejection: 503 },
     { placement: 'cloud', rejection: 402 },
     { placement: 'device', rejection: 402 },
-  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard, $unsent, $unknown)', async scenario => {
+  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard, $unsent, $unknown, $authorStop)', async scenario => {
     const { placement, rejection } = scenario
     const automatic = 'automatic' in scenario ? scenario.automatic : null
     const unsent = 'unsent' in scenario ? scenario.unsent : null
     const unknown = 'unknown' in scenario ? scenario.unknown : null
+    const authorStop = 'authorStop' in scenario
     const unavailable = rejection === 503
     const quota = rejection === 402
     const setupRejected = rejection === 400
@@ -287,17 +289,25 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
         let rejectionCount = 0
         let serviceRecovered = unsent === 'recover' || unsent === 'fresh' || unsent === 'collision'
         let answeringNewPrompt = false
+        let stopStream!: () => void
+        const waitForStop = new Promise<void>(resolve => { stopStream = resolve })
+        let streamPaused!: () => void
+        const waitingAtStop = new Promise<void>(resolve => { streamPaused = resolve })
         const fetcher = vi.fn(async (_url: string, request: RequestInit) => {
           if (JSON.parse(String(request.body)).model === first.model && !serviceRecovered) {
             if (unknown) {
               let sent = false
               return new Response(new ReadableStream({
-                pull(stream) {
+                async pull(stream) {
                   if (!sent) {
                     sent = true
-                    const first = { choices: [{ delta: { content: '章节标题是' }, finish_reason: null }] }
+                    const first = { choices: [{ delta: authorStop ? { reasoning_content: 'synthetic unfinished reasoning' } : { content: '章节标题是' }, finish_reason: null }] }
                     stream.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(first) + '\n\n'))
                     return
+                  }
+                  if (authorStop) {
+                    streamPaused()
+                    await waitForStop
                   }
                   const failure = new Error(unknown === 'aborted' ? 'synthetic aborted after dispatch' : 'synthetic broken stream')
                   if (unknown === 'aborted') controller.abort(failure)
@@ -479,6 +489,47 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           expect(recovered).toMatchObject({ status: 'succeeded', dispatchedAt: expect.any(Date) })
           expect((await loadExecutionState(f.userId, retry.run.id)).frame.state.messages.at(-1)?.content).toBe('这是章节的名字。')
           await publishCommittedHistory(f.userId, retry.run.id)
+          return
+        }
+        if (authorStop) {
+          const task = deliver(lease)
+          const stopped = expect(task).rejects.toThrow()
+          await waitingAtStop
+          try {
+            await pauseDurableTask(f.userId, f.runId)
+            for (let check = 0; check < 2; check++) {
+              expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
+                resumeRunId: f.runId, interruption: { code: 'model_receipt_pending' },
+              })
+              await expect(continueLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+            }
+            expect(fetcher).toHaveBeenCalledOnce()
+          } finally { stopStream(); await stopped }
+          const before = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId } })
+          expect(before).toMatchObject({ status: 'unknown', result: { outcome: 'unknown', result: { reason: 'aborted', content: '' } } })
+          expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
+          const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+          expect(pause.payload).toMatchObject({ reason: 'user_stop' })
+          expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
+            resumeRunId: f.runId, interruption: { code: 'model_receipt_pending' },
+          })
+          serviceRecovered = true
+          const [retry, duplicate] = await Promise.all([continueLoopRun(f.userId, f.runId), continueLoopRun(f.userId, f.runId)])
+          expect(duplicate.runId).toBe(retry.runId)
+          expect(retry.runId).not.toBe(f.runId)
+          await vi.waitFor(async () => {
+            expect(await prisma.agentRun.findUnique({ where: { id: retry.runId } })).toMatchObject({ taskRootId: f.rootId, status: 'completed' })
+          }, { timeout: 15_000 })
+          expect(fetcher).toHaveBeenCalledTimes(2)
+          const after = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: retry.runId } })
+          expect(after).toMatchObject({ status: 'succeeded' })
+          expect(after.operationId).not.toBe(before.operationId)
+          expect(await prisma.agentProviderAttempt.findUnique({ where: { id: before.id } })).toEqual(before)
+          expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + before.operationId } })).toBe(0)
+          expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + after.operationId } })).toBe(1)
+          expect(await getTaskCreditUsage(f.userId, retry.runId)).toMatchObject({ unresolvedProviderAttempts: 1 })
+          expect(await prisma.chapter.findUnique({ where: { id: f.chapterId } })).toMatchObject({ content: '\u539f\u6587' })
+          expect(await prisma.agentExecutionOutbox.count({ where: { operationId: before.operationId, type: 'model.author_continued' } })).toBe(1)
           return
         }
         if (unknown === 'aborted') {
@@ -753,7 +804,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           expect(await getTaskCreditUsage(f.userId, firstRetry.run.id)).toMatchObject({ unresolvedProviderAttempts: 1 })
           expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + before.operationId } })).toBe(0)
         }
-      }, undefined, '请简短解释什么是章节标题。')
+      }, undefined, '请简短解释什么是章节标题。', authorStop ? { agentWritingProtocol: 1 } : undefined)
     } finally {
       await prisma.aiModelConfigVersion.deleteMany({ where: { modelConfigId: config.id } })
       await prisma.aiModelConfig.delete({ where: { id: config.id } })

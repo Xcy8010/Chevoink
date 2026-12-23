@@ -24,12 +24,12 @@ export function ownModelOperation(op: AgentOperation) {
   return price?.modelTier === 'custom' && price.multiplierBps === 0
 }
 
-export async function interruptedTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, changedRoute = false) {
+export async function interruptedTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, changedRoute = false, authorStopped = false) {
   if (!['dispatched', 'unknown'].includes(op.status)) return null
-  return readTurn(tx, op, modelId, false, !changedRoute)
+  return readTurn(tx, op, modelId, false, !changedRoute, authorStopped)
 }
 
-export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, automatic = false, manual = false) {
+export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: string, automatic = false, manual = false, authorStopped = false) {
   const price = textModelPrice(op)
   if (op.action !== 'workspaceAgent' || !price || (price.modelTier === 'custom' && price.multiplierBps !== 0)) return null
   const attempts = await tx.agentProviderAttempt.findMany({ where: { operationId: op.id }, take: 2 })
@@ -38,10 +38,12 @@ export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: strin
     || !a.requestSnapshot || runtimeJsonHash(a.requestSnapshot) !== a.requestHash) return null
   if (a.status === 'dispatched' ? a.result !== null || a.resultHash !== null || a.completedAt !== null
     : !a.result || runtimeJsonHash(a.result) !== a.resultHash || (a.result as { outcome?: string }).outcome !== a.status || (a.status === 'unknown' && a.completedAt !== null)) return null
-  if (manual && a.status === 'unknown') {
-    const reason = (a.result as { result?: { reason?: string } })?.result?.reason
-    if (reason === 'aborted' || reason === 'provider_refusal') return null
-  }
+  const reason = (a.result as { result?: { reason?: string } } | null)?.result?.reason
+  // A user stop revokes the old owner but is not itself a provider receipt.
+  // Only the recorded abort of that turn, plus the explicit resume admission,
+  // can create a fresh independent turn. A still-dispatched or ambiguous turn cannot.
+  if (authorStopped ? a.status !== 'unknown' || reason !== 'aborted'
+    : manual && a.status === 'unknown' && (reason === 'aborted' || reason === 'provider_refusal')) return null
   const run = await tx.agentRun.findUnique({ where: { id: a.runId }, select: {
     taskRootId: true, modelTier: true, customModelId: true, startRequest: true, status: true,
   } })

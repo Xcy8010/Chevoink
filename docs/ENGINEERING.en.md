@@ -18,6 +18,8 @@ The main Agent retains the selected reasoning level for lookups, short replies, 
 
 Two consecutive empty outputs stop automatic retries. After a confirmed scene-outline cutoff, reuse the target and links, verify the saved position and continue in smaller sections. A partial save confirms only that fragment. Never replay a paid request with an unknown outcome.
 
+A manual author stop fences the former executor but does not confirm the provider outcome. Only a matching recorded abort and an independently eligible checkpoint permit explicit author continuation as a new model turn. Keep the original unsettled usage; the new request uses normal pricing. Still-dispatched or otherwise unverified outcomes remain pending, and repeated checks or reloads do not dispatch or imply provider progress.
+
 ### Initial sources and history
 
 - [Context assembly](../api/lib/agent/context.ts) accounts for named sources separately from optional history. A fresh task budgets the smallest of remaining space, 20,000 tokens and 18% of the context window for history and sources together. Named sources can use up to half that budget, capped at 8,000 tokens.

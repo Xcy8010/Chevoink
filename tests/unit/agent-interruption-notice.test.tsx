@@ -15,7 +15,7 @@ it.each(['model_receipt_pending', 'ai_provider_quota_exceeded', 'server_timeout'
   const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
   const row = <AgentInterruptionNotice code={code} message="等待恢复" at={new Date().toISOString()} identity="task-a" retry={retry} />
   const view = render(row)
-  const button = screen.getByRole('button', { name: '重试' })
+  const button = screen.getByRole('button', { name: code === 'model_receipt_pending' ? '核对并继续' : '重试' })
   act(() => { fireEvent.click(button); fireEvent.click(button) })
   expect(retry).toHaveBeenCalledOnce()
   expect(button).toHaveProperty('disabled', true)
@@ -23,7 +23,7 @@ it.each(['model_receipt_pending', 'ai_provider_quota_exceeded', 'server_timeout'
   expect(button).toHaveProperty('disabled', false)
   view.unmount()
   render(row)
-  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  fireEvent.click(screen.getByRole('button', { name: code === 'model_receipt_pending' ? '核对并继续' : '重试' }))
   expect(retry).toHaveBeenCalledTimes(2)
   await act(async () => finish())
 })
@@ -81,7 +81,7 @@ it.each(['model_receipt_pending', 'AI_PROVIDER_QUOTA_USAGE_PENDING', 'provider_s
   render(<AgentInterruptionNotice code={code} message="等待核对" at={code === 'model_receipt_pending' ? new Date().toISOString() : null} identity={code} retry={retry} />)
   expect(screen.queryByRole('button', { name: '核对状态' })).toBeNull()
   expect(screen.queryByText(/重试会先核对上次结果/)).toBeNull()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: code === 'model_receipt_pending' ? '核对并继续' : '重试' })))
   expect(retry).toHaveBeenCalledOnce()
 })
 
@@ -151,13 +151,17 @@ it.each(['needs_input', 'run_paused', null])('bypasses even a saved retry countd
   expect(retry).toHaveBeenCalledOnce()
 })
 
-it('shows the updated interruption and an explicit next action only after a failed retry response', async () => {
+it('keeps pending usage visible and does not treat a fresh timestamp or reload as progress', async () => {
   const retry = vi.fn(async () => {})
   const row = (at: string) => <AgentInterruptionNotice code="model_receipt_pending" identity="one" at={at} retry={retry} message="旧提示" />
   const view = render(row('2026-12-17T03:11:13Z'))
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '核对并继续' })))
   view.rerender(row('2026-12-17T03:12:14Z'))
-  expect(screen.getByText('模型连接中断，请切换其它模型或稍后重试')).toBeTruthy()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '再次重试' })))
+  expect(screen.getByText('上次模型请求结果及用量待核对，已保存进度仍在。安全继续后，新请求正常计费。')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '再次重试' })).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '核对并继续' })))
+  view.unmount()
+  render(row('2026-12-17T03:12:14Z'))
+  expect(screen.getByRole('button', { name: '核对并继续' })).toBeTruthy()
   expect(retry).toHaveBeenCalledTimes(2)
 })

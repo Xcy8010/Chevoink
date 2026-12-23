@@ -182,16 +182,17 @@ it.each(['standard', 'lite'])('does not implicitly reprice a custom task as %s',
   expect(create).not.toHaveBeenCalled()
 })
 
-it.each([['dispatched', 'cloud'], ['unknown', 'cloud'], ['dispatched', 'device'], ['unknown', 'device']])(
-  'continues an interrupted %s %s turn from its bound pause', async (status, location) => {
+it.each([['dispatched', 'cloud', 'needs_input'], ['unknown', 'cloud', 'needs_input'], ['dispatched', 'device', 'needs_input'], ['unknown', 'device', 'needs_input'],
+  ['unknown', 'cloud', 'user_stop'], ['unknown', 'device', 'user_stop'], ['dispatched', 'cloud', 'user_stop']])(
+  'checks an interrupted %s %s turn from its bound %s pause', async (status, location, pauseReason) => {
   f.root.executionLocation = location
   const { resume, tx, create } = setup({ customModelRevision: 2 }, status)
   f.policy.mockReturnValue({ version: 3 })
   const sourceHash = 'e'.repeat(64)
-  const source = { ...pause, payload: { runIds: ['old'], reason: 'needs_input', sourceRevision: 33, sourceHash } }
+  const source = { ...pause, payload: { runIds: ['old'], reason: pauseReason, ...(pauseReason === 'user_stop' ? {} : { sourceRevision: 33, sourceHash }) } }
   const inputSnapshot = { input: { billing: price } }
   const requestSnapshot = { request: { prompt: '合并短章' } }
-  const result = status === 'unknown' ? { outcome: 'unknown', result: { reason: 'transport' } } : null
+  const result = status === 'unknown' ? { outcome: 'unknown', result: { reason: pauseReason === 'user_stop' ? 'aborted' : 'transport' } } : null
   const op = { id: 'op', taskRootId: 'task', originRunId: 'old', operationKey: 'exec:11', kind: 'provider',
     action: 'workspaceAgent', parentOperationId: null, status, inputSnapshot, inputHash: runtimeJsonHash(inputSnapshot) }
   Object.assign(tx.agentOperation, { findUniqueOrThrow: () => op })
@@ -207,6 +208,12 @@ it.each([['dispatched', 'cloud'], ['unknown', 'cloud'], ['dispatched', 'device']
   const state = await f.read()
   state.frame.snapshotHash = sourceHash
   f.frame.mockResolvedValue({ snapshotHash: sourceHash })
+  if (pauseReason === 'user_stop' && status === 'dispatched') {
+    await expect(resume()).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+    expect(create).not.toHaveBeenCalled()
+    expect(f.advance).not.toHaveBeenCalled()
+    return
+  }
   const resumed = await resume()
   expect(create).toHaveBeenCalledOnce()
   expect(resumed.run).toMatchObject({ taskRootId: 'task', currentTurn: 5, customModelId: 'one' })

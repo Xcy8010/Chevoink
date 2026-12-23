@@ -24,9 +24,14 @@ function fixture() {
 }
 
 describe('interrupted custom turn', () => {
-  it('continues only with a bound admission and preserves late usage reconciliation', async () => {
+  it.each([false, true])('continues only with a bound admission and preserves late usage reconciliation (user stop: %s)', async authorStopped => {
     const { op, a, tx, events } = fixture()
-    const proof = await interruptedTurn(tx, op, 'model')
+    if (authorStopped) {
+      op.status = a.status = 'unknown'
+      const result = { outcome: 'unknown', result: { reason: 'aborted' } }
+      Object.assign(a, { result, resultHash: runtimeJsonHash(result) })
+    }
+    const proof = await interruptedTurn(tx, op, 'model', false, authorStopped)
     expect(proof).toMatchObject({ attemptId: a.id, requestHash: a.requestHash })
     const check = () => hasTurnContinuation(tx, 'root', op.id, a.id)
     events.set('model-continue:attempt', { type: 'model.author_continued', taskRootId: 'root', operationId: op.id,
@@ -54,6 +59,21 @@ describe('interrupted custom turn', () => {
     expect(ownModelOperation({ ...op, kind: 'tool' })).toBe(false)
     const inputSnapshot = { input: { billing: { version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 } } }
     expect(ownModelOperation({ ...op, inputSnapshot, inputHash: runtimeJsonHash(inputSnapshot) })).toBe(false)
+  })
+  it.each(['aborted', 'stream_error', 'provider_refusal'])('requires the verified abort receipt for a user-stopped %s turn', async reason => {
+    const { op, a, tx } = fixture()
+    expect(await interruptedTurn(tx, op, 'model', false, true)).toBeNull()
+    op.status = a.status = 'unknown'
+    const result = { outcome: 'unknown', result: { reason } }
+    Object.assign(a, { result, resultHash: runtimeJsonHash(result) })
+    if (reason === 'aborted') {
+      expect(await interruptedTurn(tx, op, 'model')).toBeNull()
+      expect(await interruptedTurn(tx, op, 'model', false, true)).toMatchObject({ attemptId: a.id })
+      expect(await interruptedTurn(tx, op, 'model', true, true)).toMatchObject({ attemptId: a.id })
+    } else {
+      expect(await interruptedTurn(tx, op, 'model', false, true)).toBeNull()
+      expect(await interruptedTurn(tx, op, 'model', true, true)).toBeNull()
+    }
   })
   it('rechecks the original receipt without dispatching and stops as soon as it arrives', async () => {
     const read = vi.fn().mockResolvedValueOnce('dispatched').mockResolvedValueOnce('succeeded')

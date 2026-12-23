@@ -153,10 +153,10 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   const continuation = operation && ['dispatched', 'unknown'].includes(operation.status)
     && (original.tier === 'custom' ? original.customModelId && original.tokenPrice?.multiplierBps === 0
       : operation.status === 'unknown' || original.tokenPrice?.multiplierBps === 0)
-    && hasIndependentObservation(root) && budget.policy.version === 3 && parsedPause.data.reason !== 'user_stop'
+    && hasIndependentObservation(root) && budget.policy.version === 3
     && operation.taskRootId === root.id && operation.operationKey === 'exec:' + (state.frame.state.nextOperationSequence - 1)
     && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
-    ? await interruptedTurn(tx, operation, original.customModelId ?? original.tier, changedRoute) : null
+    ? await interruptedTurn(tx, operation, original.customModelId ?? original.tier, changedRoute, parsedPause.data.reason === 'user_stop') : null
   if (operation && !continuation && ['dispatching', 'dispatched', 'unknown'].includes(operation.status)) {
     return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
   }

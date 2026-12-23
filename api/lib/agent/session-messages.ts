@@ -181,6 +181,29 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
     where: { runId: run.id, type: { in: ['error', 'run.paused', 'run.started'] } },
     orderBy: { seq: 'desc' }, take: 3, select: { type: true, payload: true, createdAt: true },
   })
+  // A manual pause may leave a dispatched model turn without a confirmed result.
+  // Show the pending-use/continuation distinction even after a page reload.
+  // This view performs no admission, dispatch or mutation.
+  if (run.status === 'paused' && run.taskRootId && (run.errorMessage === '任务已由用户暂停。'
+    || events.some(event => event.type === 'run.paused' && (event.payload as { reason?: string } | null)?.reason === 'user_stop'))) {
+    const taskRootId = run.taskRootId
+    const pendingAt = await prisma.$transaction(async tx => {
+      const source = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId, type: 'run.paused' }, orderBy: { sequence: 'desc' } })
+      const boundary = durablePauseSchema.safeParse(source?.payload).data
+      if (!source || source.eventKey !== 'pause:' + source.id || boundary?.reason !== 'user_stop' || !boundary.runIds.includes(run.id)) return null
+      const { frame } = await readExecutionStateInTransaction(tx, taskRootId)
+      if (frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId) return null
+      const operation = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId, taskRootId,
+        kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: { in: ['dispatching', 'dispatched', 'unknown'] } }, select: { id: true } })
+      return operation ? source.createdAt.toISOString() : null
+    }).catch(error => {
+      const code = historyEnrichmentFailureCode(error, 'RUNTIME_RECEIPT_INVALID')
+      if (!code) throw error
+      console.warn('[agent-history-retry-status]', { runId: run.id, code })
+      return null
+    })
+    if (pendingAt) return { code: 'model_receipt_pending', message: MODEL_RECEIPT_PENDING_MESSAGE, at: pendingAt }
+  }
   // History projection is budgeted. On a long replay the authoritative pause
   // can already exist while the visible event sequence still ends in run.started.
   // Use it only for this view. Never advance a cursor or invent a stream event.
