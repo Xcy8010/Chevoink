@@ -4,7 +4,7 @@ import { DataAccessError } from '../prisma.js'
 
 export type LiveRunScope = { userId: string; sessionId: string; novelId: string; runId: string }
 export type LiveRunInput = { id: string; messageId: string; prompt: string; attachments: NonNullable<StartAgentLoopRunRequest['attachments']>;
-  chapterId?: string; selection?: NonNullable<StartAgentLoopRunRequest['selection']> }
+  chapterId?: string; selection?: NonNullable<StartAgentLoopRunRequest['selection']>; resumeRunId?: string }
 export const liveRunMessageId = (id: string, clientRequestId?: string) => `live-${clientRequestId ?? id}`
 
 function pendingInputs(scope: LiveRunScope) {
@@ -17,7 +17,8 @@ export async function readPendingRunInputs(tx: Prisma.TransactionClient, scope: 
   return rows.map(row => {
     const input = startAgentLoopRunSchema.parse(row.payload)
     return { id: row.id, messageId: liveRunMessageId(row.id, input.clientRequestId), prompt: input.prompt, attachments: input.attachments ?? [],
-      ...(input.chapterId ? { chapterId: input.chapterId } : {}), ...(input.selection ? { selection: input.selection } : {}) }
+      ...(input.chapterId ? { chapterId: input.chapterId } : {}), ...(input.selection ? { selection: input.selection } : {}),
+      ...(input.resumeRunId ? { resumeRunId: input.resumeRunId } : {}) }
   })
 }
 

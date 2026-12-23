@@ -8,6 +8,7 @@ import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.
 import { canSeparateFailedUsage, isTransientModelRejection } from './runtime-model-failover.js'
 import { retryDelay, waitForAgent } from './runtime-wait.js'
 import { callDurableAuxiliary } from './runtime-auxiliary-call.js'
+import { effectiveProviderAttempts } from './runtime-operations.js'
 
 const refusal = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number().int() }).strict() }).strict()
 const waitReceipt = z.object({ attemptId: z.string(), resultHash:z.string(), ready:z.number().int().safe().nonnegative() }).strict()
@@ -28,11 +29,13 @@ export async function lastReviewOperation(tx: RuntimeTx, lease: RunLeaseToken, p
 
 async function reviewRejection(tx: RuntimeTx, lease: Pick<RunLeaseToken, 'taskRootId'>, parent: string, step: string, key: string) {
   const attempt = await tx.agentProviderAttempt.findFirst({
-    where: { attemptKey: '1', status: 'failed', dispatchedAt: { not: null }, completedAt: { not: null },
+    where: { status: 'failed', dispatchedAt: { not: null }, completedAt: { not: null },
       operation: { operationKey: key, parentOperationId: parent, taskRootId: lease.taskRootId, kind: 'provider', action: step, status: 'failed' } },
-    include: { usageReceipt: true, operation: true },
+    include: { usageReceipt: true, operation: { include: { attempts: { include: { usageReceipt: true } }, events: true } } },
   })
   if (!attempt || !attempt.resultHash || runtimeJson(attempt.result).hash !== attempt.resultHash) return null
+  const effective = effectiveProviderAttempts(attempt.operation.attempts, attempt.operation.events, lease.taskRootId)
+  if (effective.length !== 1 || effective[0].id !== attempt.id) return null
   const rejected = refusal.safeParse(attempt.result)
   if (!rejected.success || !isTransientModelRejection(rejected.data.result)
     || !canSeparateFailedUsage(attempt.usageReceipt, rejected.data.result)) return null

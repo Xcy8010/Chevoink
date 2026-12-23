@@ -1,5 +1,4 @@
 import { toolFailureRecovery } from './tool-failure-recovery.js'
-import { textModelPrice } from './runtime-interrupted-turn.js'
 import { estimateProviderRequestTokens } from './context-budget.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +8,7 @@ import { withManuscriptRunLease, withRunLease, type RunLeaseToken } from './runt
 import { STRUCTURE_MUTATIONS } from './runtime-common.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { providerRequestOutputLimit } from '../ai-responses-route.js'
+import { textModelPrice } from './runtime-interrupted-turn.js'
 import { assertProviderBudget } from './runtime-budget.js'
 import { assertPendingProviderState } from './runtime-state.js'
 import { readAttemptContentionScope } from './runtime-parent-contention.js'
@@ -270,8 +270,41 @@ function toolFailureWrite(token: RunLeaseToken, input: { operationId: string; in
   }
 }
 
+// A terminal non-dispatch receipt proves that no provider request was sent.
+export function isConfirmedUnsentAttempt(attempt: { id: string; operationId: string; runId: string; status: string; dispatchedAt: Date | null; completedAt: Date | null;
+  requestSnapshot: unknown; requestHash: string; result: unknown; resultHash: string | null }, event: { type: string; payload: unknown; operationId: string | null; runId: string | null; taskRootId: string } | undefined | null, taskRootId: string) {
+  const result = attempt.result as { outcome?: string; result?: { code?: string; dispatched?: boolean } } | null
+  return attempt.status === 'cancelled' && !attempt.dispatchedAt && !!attempt.completedAt && !!attempt.requestSnapshot
+    && runtimeJsonHash(attempt.requestSnapshot) === attempt.requestHash && !!attempt.resultHash && runtimeJsonHash(attempt.result) === attempt.resultHash
+    && result?.outcome === 'cancelled' && result.result?.dispatched === false && typeof result.result.code === 'string'
+    && event?.type === 'provider.not_dispatched' && event.operationId === attempt.operationId && event.runId === attempt.runId && event.taskRootId === taskRootId && runtimeJsonHash(event.payload) === runtimeJsonHash({
+      attemptId: attempt.id, requestHash: attempt.requestHash, code: result.result.code, resultHash: attempt.resultHash })
+}
+
+// Receipt readers consume the single effective attempt and retain every historical
+// cancellation. An unverified predecessor is never filtered out.
+export function effectiveProviderAttempts<T extends { id: string; operationId: string; runId: string; attemptKey: string; status: string;
+  dispatchedAt: Date | null; completedAt: Date | null; requestSnapshot: unknown; requestHash: string; result: unknown; resultHash: string | null; usageReceipt?: unknown }>(
+  attempts: T[], events: Array<{ eventKey: string; operationId: string | null; runId: string | null; taskRootId: string; type: string; payload: unknown }>, taskRootId: string,
+): T[] {
+  if (attempts.length === 1 && attempts[0].attemptKey !== '1') return []
+  if (attempts.length < 2) return attempts
+  const sorted = [...attempts].sort((a, b) => Number(a.attemptKey) - Number(b.attemptKey))
+  const last = sorted.at(-1)!
+  if (sorted.some((attempt, index) => attempt.attemptKey !== String(index + 1) || attempt.requestHash !== last.requestHash
+    || attempt.operationId !== last.operationId)) return attempts
+  if (sorted.slice(0, -1).some(attempt => attempt.usageReceipt || !isConfirmedUnsentAttempt(attempt,
+    events.find(event => event.operationId === attempt.operationId && event.eventKey === `provider.not_dispatched:${attempt.id}`), taskRootId))) return attempts
+  return [last]
+}
+
+export function retryableUnsentAuxiliary(code: unknown) {
+  return ['RUNTIME_RECONCILIATION_REQUIRED', 'RUNTIME_UNSENT_SAVE_CONFLICT', 'RUNTIME_PRE_DISPATCH_FAILED',
+    'RUNTIME_CONTENTION_TIMEOUT', 'P2024', 'P2037'].includes(String(code))
+}
+
 export async function prepareProviderAttempt(token: RunLeaseToken, input: {
-  operationId: string; attemptKey: string; provider: string; model: string; request: Prisma.InputJsonValue
+  operationId: string; attemptKey: string; provider: string; model: string; request: Prisma.InputJsonValue; retryUnsentAuxiliary?: true
 }) {
   token = { ...token }
   const captured = { ...input }
@@ -280,7 +313,39 @@ export async function prepareProviderAttempt(token: RunLeaseToken, input: {
   return withRunLease(token, async tx => {
     const operation = await ownedOperation(tx, token, captured.operationId)
     if (operation.kind !== 'provider') runtimeError('RUNTIME_INPUT_INVALID', '供应商尝试必须属于独立provider操作。')
-    const existing = await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: { operationId: operation.id, attemptKey: captured.attemptKey } } })
+    const auxiliary = captured.retryUnsentAuxiliary && operation.parentOperationId && captured.attemptKey === '1'
+    let attemptKey = captured.attemptKey
+    if (auxiliary) {
+      const attempts = (await tx.agentProviderAttempt.findMany({ where: { operationId: operation.id }, include: { usageReceipt: true } })).sort((a, b) => Number(a.attemptKey) - Number(b.attemptKey))
+      const latest = attempts.at(-1)
+      if (attempts.some((attempt, index) => attempt.attemptKey !== String(index + 1))) return runtimeError('RUNTIME_RECEIPT_INVALID', 'Original provider attempt sequence is incomplete.')
+      for (const previous of attempts.slice(0, -1)) {
+        const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `provider.not_dispatched:${previous.id}` } })
+        if (previous.requestHash !== snapshot.hash || event?.operationId !== operation.id || event.taskRootId !== token.taskRootId
+          || previous.usageReceipt || !isConfirmedUnsentAttempt(previous, event, token.taskRootId)) return runtimeError('RUNTIME_RECEIPT_INVALID', 'Original non-dispatch receipt is incomplete.')
+      }
+      if (latest) {
+        attemptKey = latest.attemptKey
+        const code = (latest.result as { result?: { code?: string } } | null)?.result?.code
+        const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `provider.not_dispatched:${latest.id}` } })
+        const retryable = latest.status === 'cancelled' && retryableUnsentAuxiliary(code)
+        if (retryable && attempts.filter(row => row.runId === token.runId).length < 3) {
+          if (latest.requestHash !== snapshot.hash || event?.operationId !== operation.id || event.taskRootId !== token.taskRootId
+            || latest.usageReceipt || !isConfirmedUnsentAttempt(latest, event, token.taskRootId) || operation.status !== latest.status
+            || await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: 'operation:' + operation.id } }))
+            return runtimeError('RUNTIME_RECEIPT_INVALID', 'Original non-dispatch receipt is incomplete.')
+          // Re-evaluate the live budget before opening another local attempt.
+          // Keep the previous attempt and its receipt unchanged.
+          await assertProviderBudget(tx, token.taskRootId, true)
+          attemptKey = String(attempts.length + 1)
+          await tx.agentOperation.update({ where: { id: operation.id }, data: { status: 'prepared' } })
+          return tx.agentProviderAttempt.create({ data: { id: randomUUID(), operationId: operation.id, attemptKey,
+            runId: token.runId, ownerEpoch: token.epoch, provider: captured.provider, model: captured.model,
+            requestHash: snapshot.hash, requestSnapshot: snapshot.value } })
+        }
+      }
+    }
+    const existing = await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: { operationId: operation.id, attemptKey } } })
     if (existing) {
       if (existing.requestHash !== snapshot.hash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '供应商尝试的请求已变化。')
       if (!existing.requestSnapshot || runtimeJsonHash(existing.requestSnapshot) !== existing.requestHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原供应商请求快照缺失或损坏。')
@@ -342,7 +407,9 @@ export async function markProviderDispatchedInTransaction(tx: RuntimeTx, token: 
         await (await import('./tools/durable-batch-review.js')).assertBatchReviewSources(tx, token, source.input)
       } else if (manuscriptScope) return runtimeError('RUNTIME_EFFECT_NOT_AUTHORIZED', '作品派发锁不能借给其他工具步骤。')
     }
-    await assertProviderBudget(tx, token.taskRootId, Boolean(textModelPrice(operation)))
+    const admittedAuxiliary = !!operation.parentOperationId && operation.operationKey.startsWith(`aux:${operation.parentOperationId}:`)
+      && tokenPriceSchema.safeParse((operation.inputSnapshot as { input?: { billing?: unknown } }).input?.billing).success
+    await assertProviderBudget(tx, token.taskRootId, Boolean(textModelPrice(operation) || admittedAuxiliary))
     if (token.parent) {
       const grant = await tx.agentChildExecutionGrant.findUniqueOrThrow({ where: { childRunId: token.runId } })
       const frozen = (await import('./runtime-child.js')).verifyChildGrant(grant)

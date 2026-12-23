@@ -134,6 +134,7 @@ export const startAgentLoopRunSchema = z.object({
   predictNextPrompt: z.literal(true).optional(),
   supplementNextPrompt: z.literal(true).optional(),
   clientRequestId: z.string().uuid().optional(),
+  resumeRunId: z.string().trim().min(1).max(64).optional(),
   publicWebQuestion: publicWebQuestionSchema.optional(),
   taskApprovalTools: z.array(z.string().min(1)).optional(),
   modelSelectionExplicit: z.literal(true).optional(),

@@ -103,7 +103,7 @@ export async function executePreparedContinuityWork(ctx: ToolContext, lease: Run
   await waitForDurableReviewReceipt(lease, criticKey, ctx.signal)
   const unsettled = await withRunLease(lease, tx => tx.agentProviderAttempt.findFirst({ where: {
     operation: { taskRootId: lease.taskRootId, parentOperationId: operation.id, operationKey: criticKey, status: 'succeeded' },
-    attemptKey: '1', status: 'succeeded', usageReceipt: { source: 'reported', settlementStatus: 'pending' },
+    status: 'succeeded', dispatchedAt: { not: null }, usageReceipt: { source: 'reported', settlementStatus: 'pending' },
   }, select: { id: true, requestHash: true } }))
   if (unsettled) await settleProviderOperation({ userId: lease.userId, lease, attemptId: unsettled.id, requestHash: unsettled.requestHash })
   const assertCurrent = async (tx = prisma as import('@prisma/client').Prisma.TransactionClient) => {

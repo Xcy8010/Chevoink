@@ -27,6 +27,7 @@ type ResumeInput = {
   activation?: { goalId: string; epoch: bigint }
   refreshRejectedModel?: true
   retryModel?: import('./run-service.js').ContinueLoopRunModelSelection
+  authorInput?: import('../../../shared/contracts/agent-events.js').StartAgentLoopRunRequest
   /** Internal-only continuation authorized by the locked goal action transaction. */
   goalContinuation?: { goalId: string; epoch: bigint }
 }
@@ -119,7 +120,8 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     if (!resumed) return runtimeError('RUNTIME_RECEIPT_INVALID', '已准入的运行实例缺失，不能再建一个。')
     if (latestRun?.id !== resumed.id) runtimeError('STALE_RESUME_TARGET', '当前会话已有后续任务，旧恢复回执不能启动它。')
     await assertAgentManuscriptCurrent(tx, { userId: captured.userId, runId: resumed.id, novelId: resumed.novelId })
-    return { run: resumed, taskRootId: root.id, replay: true as const }
+    const message = captured.authorInput ? await (await import('./request-queue.js')).admitResumedLiveMessage(tx, captured.userId, resumed, captured.authorInput) : undefined
+    return { run: resumed, taskRootId: root.id, replay: true as const, ...message }
   }
   if (root.status !== 'paused' || run.status !== 'paused' || state.frame.state.phase === 'completed') runtimeError('RUN_NOT_PAUSED', '仅本次已暂停且未完成的任务可恢复。')
   if (latestRun?.id !== run.id) runtimeError('STALE_RESUME_TARGET', '当前会话已有后续任务，请勿从旧入口恢复。')
@@ -279,5 +281,6 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // Budget, original request and historical frames remain untouched. Zero
   // balance or unresolved usage does not erase results: provider admission still
   // controls new spending separately. This does not approve pending tool effects.
-  return { run: resumed, taskRootId: root.id, replay: false as const }
+  const message = captured.authorInput ? await (await import('./request-queue.js')).admitResumedLiveMessage(tx, captured.userId, resumed, captured.authorInput) : undefined
+  return { run: resumed, taskRootId: root.id, replay: false as const, ...message }
 }

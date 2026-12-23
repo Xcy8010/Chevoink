@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from '../runtime-operations.js'
 import { chapterReviewWorkflowEnabled } from '../chapter-review-rollout.js'
 import { observedReviewOutcome } from '../../../../shared/review-lifecycle.js'
 import { z } from 'zod'
@@ -155,7 +156,9 @@ export async function executePreparedQualityWork(ctx: ToolContext, lease: RunLea
       const response = await callDurableAuxiliary({ lease, parentOperationId: operation.id, step, route: frozen.route, price: frozen.price, system, content, temperature, signal: ctx.signal, assertCurrent: tx => assertCurrent(tx, frozen) })
       const known = await withRunLease(lease, async tx => {
         const child = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: `aux:${operation.id}:${step}` } } })
-        const attempt = child && await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: { operationId: child.id, attemptKey: '1' } }, include: { usageReceipt: true } })
+        const attempts = child ? effectiveProviderAttempts(await tx.agentProviderAttempt.findMany({ where: { operationId: child.id }, include: { usageReceipt: true } }),
+          await tx.agentExecutionOutbox.findMany({ where: { operationId: child.id, type: 'provider.not_dispatched' } }), child.taskRootId) : []
+        const attempt = attempts.length === 1 ? attempts[0] : null
         const usage = attempt?.usageReceipt
         return child?.status === 'succeeded' && attempt?.status === 'succeeded' && usage?.source === 'reported' && usage.settlementStatus === 'settled'
           && usage.promptTokens !== null && usage.completionTokens !== null && usage.promptTokens >= 0 && usage.completionTokens >= 0

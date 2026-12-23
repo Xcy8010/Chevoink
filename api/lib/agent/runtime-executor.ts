@@ -269,7 +269,8 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     return { scope, inputs, frame, model: { ...configuration.model, tier: run.modelTier, customModelId: run.customModelId, reasoningEffort: run.reasoningEffort } }
   })
   if (!candidate) return null
-  const continuing = candidate.frame.state.liveInputPhase !== 'reply' && candidate.inputs.every(isPlainRunContinuation)
+  const resumedInstruction = candidate.inputs.every(input => !!input.resumeRunId && input.attachments.length === 0)
+  const continuing = candidate.frame.state.liveInputPhase !== 'reply' && (resumedInstruction || candidate.inputs.every(isPlainRunContinuation))
   const delivered = await Promise.all(candidate.inputs.map(async input => {
     const parts = [{ type: 'text' as const, text: liveInputReference(input) }, ...input.attachments.map(({ kind, url, name, size }) =>
       ({ type: 'attachment' as const, kind, url, name, size }))]
@@ -284,7 +285,7 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     const saved = await saveExecutionStateInTransaction(tx, token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       snapshot: { ...frame.state, ...(!continuing ? { liveInputPhase: 'reply' as const,
         liveInputAttachments: [...(frame.state.liveInputPhase === 'reply' ? frame.state.liveInputAttachments ?? [] : []), ...delivered.flatMap(item => item.attachments)] } : {}),
-        messages: [...frame.state.messages, { role: 'system', content: continuing ? LIVE_INPUT_CONTINUE_GUIDANCE : LIVE_INPUT_REPLY_GUIDANCE },
+        messages: [...frame.state.messages, { role: 'system', content: continuing ? (resumedInstruction ? '\u4f5c\u8005\u5728\u6682\u65f6\u4e2d\u65ad\u7684\u4efb\u52a1\u4e2d\u63d0\u4f9b\u4e86\u65b0\u7684\u8981\u6c42\u3002\u76f4\u63a5\u6309\u4f5c\u8005\u6700\u65b0\u8981\u6c42\u4ece\u5df2\u4fdd\u5b58\u7684\u8fdb\u5ea6\u7ee7\u7eed\u539f\u4efb\u52a1\uff1b\u4e0d\u91cd\u590d\u6b64\u524d\u5df2\u5b8c\u6210\u7684\u5de5\u4f5c\uff0c\u4e0d\u5355\u72ec\u53d1\u8d77\u786e\u8ba4\u3002' : LIVE_INPUT_CONTINUE_GUIDANCE) : LIVE_INPUT_REPLY_GUIDANCE },
           ...delivered.map(item => item.message)] } })
     await markRunInputsConsumed(tx, candidate.scope, candidate.inputs.map(item => item.id))
     return saved
@@ -498,6 +499,32 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (!deviceIntent || deviceIntent.kind === 'tool' || deviceIntent.kind === 'reconcile') {
       const tool = await executeDurableToolStep(lease, signal, deviceIntent?.kind === 'tool' ? deviceIntent.callId : undefined, deviceChapter).catch(async error => {
         signal.throwIfAborted()
+        if (error instanceof DataAccessError) {
+          const { recordToolFailureInTransaction, isConfirmedUnsentAttempt, retryableUnsentAuxiliary } = await import('./runtime-operations.js')
+          // A normal domain failure can be delivered to the Agent as a tool
+          // result only while the exact operation is still prepared and has no
+          // effects. For provider steps, only authenticated no-wire receipts
+          // prove the tool can safely be closed, never an unknown paid result.
+          const failed = retryableUnsentAuxiliary(error.code) && await withRunLease(lease, async tx => {
+            const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+            if (frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId) return null
+            const operation = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId, taskRootId: lease.taskRootId,
+              kind: 'tool', status: 'prepared' }, include: { effectReceipt: true, children: { include: { effectReceipt: true,
+                attempts: { include: { usageReceipt: true } }, events: true } } } })
+            if (!operation || operation.effectReceipt) return null
+            if (!operation.children.length || operation.children.some(child => child.kind !== 'provider' || child.effectReceipt
+              || child.status !== 'cancelled' || !child.attempts.length || child.attempts.some(attempt => attempt.usageReceipt
+                || !isConfirmedUnsentAttempt(attempt, child.events.find(event => event.eventKey === `provider.not_dispatched:${attempt.id}`), lease.taskRootId)))) return null
+            if (await tx.creditLedgerEntry.findFirst({ where: { idempotencyKey: { in: operation.children.map(child => `operation:${child.id}`) } } })) return null
+            await recordToolFailureInTransaction(tx, lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code,
+              output: '\u672c\u6b21\u5de5\u5177\u5c1a\u672a\u53d1\u9001\u4efb\u4f55\u6a21\u578b\u8bf7\u6c42\uff0c\u4e5f\u6ca1\u6709\u5e94\u7528\u4fee\u6539\u3002\u5df2\u4fdd\u5b58\u7684\u5de5\u4f5c\u4e0d\u4f1a\u91cd\u505a\uff0c\u8bf7\u7ee7\u7eed\u5176\u5b83\u53ef\u6267\u884c\u6b65\u9aa4\uff1b\u82e5\u672c\u9879\u4e3a\u539f\u4efb\u52a1\u5fc5\u9700\uff0c\u5148\u6838\u5bf9\u5931\u8d25\u539f\u56e0\u5e76\u91cd\u65b0\u5b89\u6392\u8be5\u68c0\u67e5\u3002', summary: '\u5de5\u5177\u672a\u5b8c\u6210' })
+            return { operationId: operation.id, expectedRevision: frame.revision, expectedHash: frame.snapshotHash }
+          })
+          if (failed) {
+            const frame = await (await import('./runtime-reducer.js')).reduceExecutionReceipt(lease, failed)
+            return { kind: 'context' as const, frame }
+          }
+        }
         if (error instanceof DataAccessError && !['RUNTIME_RECONCILIATION_REQUIRED', 'AI_PROVIDER_BILLING_UNCONFIRMED'].includes(error.code)) throw error
         const recovery = await advanceMissingReview(lease)
         if (recovery) return recovery

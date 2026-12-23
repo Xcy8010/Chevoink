@@ -18,13 +18,14 @@ function original(dispatched = true, status = dispatched ? 'failed' : 'cancelled
   const attemptRequest = runtimeJson({ provider: 'fixture', model: 'original-advice', request })
   const result = runtimeJson(dispatched ? { outcome: status, result: { httpStatus: quota ? 429 : 400, ...(quota ? { code: 'AI_PROVIDER_QUOTA_EXCEEDED' } : {}) } }
     : { outcome: status, result: { code: 'CREDITS_EXHAUSTED', dispatched: false } })
-  const attempt = { id: 'attempt', provider: 'fixture', model: 'original-advice', requestSnapshot: attemptRequest.value, requestHash: attemptRequest.hash,
+  const attempt = { id: 'attempt', operationId: 'child', runId: 'run', attemptKey: '1', completedAt: new Date(), provider: 'fixture', model: 'original-advice', requestSnapshot: attemptRequest.value, requestHash: attemptRequest.hash,
     result: result.value, resultHash: result.hash, status, dispatchedAt: dispatched ? new Date() : null, usageReceipt: null as null | object }
   const child = { id: 'child', kind: 'provider', action: 'publish_advice', parentOperationId: 'parent', taskRootId: 'root', inputSnapshot: input.value, inputHash: input.hash, status, attempts: [attempt] }
-  const event = { taskRootId: 'root', operationId: 'child', type: dispatched ? 'provider.result.recorded' : 'provider.not_dispatched',
+  const event = { taskRootId: 'root', runId: 'run', operationId: 'child', type: dispatched ? 'provider.result.recorded' : 'provider.not_dispatched',
     payload: dispatched ? { attemptId: 'attempt', status, resultHash: result.hash } : { attemptId: 'attempt', requestHash: attemptRequest.hash, code: 'CREDITS_EXHAUSTED', resultHash: result.hash } }
-  const tx = { agentOperation: { findUnique: vi.fn(async () => child) }, agentExecutionOutbox: { findUnique: vi.fn(async () => event) } }
-  return { child, attempt, event, tx: tx as unknown as RuntimeTx }
+  const historicalEvents: Array<typeof event & { eventKey: string }> = []
+  const tx = { agentOperation: { findUnique: vi.fn(async () => child) }, agentExecutionOutbox: { findUnique: vi.fn(async () => event), findMany: vi.fn(async () => historicalEvents) } }
+  return { child, attempt, event, historicalEvents, tx: tx as unknown as RuntimeTx }
 }
 
 describe('original provider envelope and evidence decide optional export advice failure', () => {
@@ -33,6 +34,20 @@ describe('original provider envelope and evidence decide optional export advice 
     expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toEqual({ kind: 'unavailable' })
     expect(saved.attempt.usageReceipt).toBeNull()
     expect(saved.attempt.status).toBe('failed')
+  })
+  it('accepts a confirmed unsent predecessor without treating a sent predecessor as replaceable', async () => {
+    const saved = original()
+    saved.attempt.attemptKey = '2'
+    const result = runtimeJson({ outcome: 'cancelled', result: { code: 'RUNTIME_RECONCILIATION_REQUIRED', dispatched: false } })
+    const earlier = { ...saved.attempt, id: 'earlier', attemptKey: '1', status: 'cancelled', dispatchedAt: null,
+      result: result.value, resultHash: result.hash }
+    saved.child.attempts.unshift(earlier)
+    saved.historicalEvents.push({ eventKey: 'provider.not_dispatched:earlier', taskRootId: 'root', runId: 'run',
+      operationId: 'child', type: 'provider.not_dispatched',
+      payload: { attemptId: earlier.id, requestHash: earlier.requestHash, code: 'RUNTIME_RECONCILIATION_REQUIRED', resultHash: earlier.resultHash } })
+    expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toEqual({ kind: 'unavailable' })
+    saved.historicalEvents[0].runId = 'other'
+    expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toBeNull()
   })
   it('recognizes the exact before-dispatch credit failure and event', async () => {
     const saved = original(false)

@@ -59,7 +59,7 @@ export async function beginDurableChat(input: {
     : execution.parentOperationId && execution.auxiliaryStep
       ? await prepareAuxiliaryModelOperation(execution.lease, { ...operationInput, parentOperationId: execution.parentOperationId, step: execution.auxiliaryStep })
       : await preparePricedProviderOperation(execution.lease, operationInput))
-  const attempt = await prepareProviderAttempt(execution.lease, { operationId: operation.id, attemptKey: execution.attemptKey, provider: input.provider, model: input.model, request })
+  const attempt = await prepareProviderAttempt(execution.lease, { operationId: operation.id, attemptKey: execution.attemptKey, provider: input.provider, model: input.model, request, ...(execution.auxiliaryStep ? { retryUnsentAuxiliary: true } : {}) })
   const pending = prepared?.pending
   const identity = { userId: input.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
   const goalContext = await readGoalExecution(input.userId, execution.lease.runId)

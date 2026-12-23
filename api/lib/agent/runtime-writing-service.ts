@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
@@ -141,9 +142,9 @@ export async function readWritingReviewFrozenPrice(tx: RuntimeTx, subject: Servi
         || !routeSchema.safeParse(frozen.route).success || !priceSchema.safeParse(frozen.price).success) continue
       const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `effect:${candidate.id}` } })
       if (!event || runtimeJson(event.payload).hash !== runtimeJson({ operationId: candidate.id, resultHash: candidate.effectReceipt.resultHash }).hash) continue
-      const known = candidate.children.some(child => child.kind === 'provider' && child.status === 'succeeded' && child.attempts.length === 1
+      const known = candidate.children.some(child => child.kind === 'provider' && child.status === 'succeeded' && effectiveProviderAttempts(child.attempts, child.events, child.taskRootId).length === 1
         && child.action.startsWith('quality_') && runtimeJson(object(object(child.inputSnapshot).input).billing).hash === runtimeJson(frozen.price).hash
-        && child.attempts.every(attempt => attempt.status === 'succeeded' && attempt.dispatchedAt && attempt.completedAt && attempt.resultHash
+        && effectiveProviderAttempts(child.attempts, child.events, child.taskRootId).every(attempt => attempt.status === 'succeeded' && attempt.dispatchedAt && attempt.completedAt && attempt.resultHash
           && runtimeJson(attempt.result).hash === attempt.resultHash && runtimeJson(attempt.requestSnapshot).hash === attempt.requestHash
           && attempt.usageReceipt?.source === 'reported' && attempt.usageReceipt.settlementStatus === 'settled'
           && child.events.some(row => row.type === 'provider.result.recorded' && row.eventKey === `result:${attempt.id}:${attempt.resultHash}`)))

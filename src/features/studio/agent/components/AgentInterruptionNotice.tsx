@@ -5,6 +5,15 @@ import { projectAgentToolSummary } from '../../../../../shared/agent-author-view
 import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import './agent-interruption-notice.css'
 
+export function isRoutineResumeNotice(code: string | null, message: string) {
+  const shownMessage = interruptionMessage(code, message)
+  const reason = code?.toLowerCase() ?? ''
+  const genericResume = ['', 'run_paused', 'needs_input'].includes(reason)
+    && shownMessage === pauseExplanation('needs_input')
+  return genericResume || ['save_conflict', 'server_timeout'].includes(reason)
+    || ((!code || code === 'run_paused') && /^(保存进度时发生冲突|服务器处理任务超时)/u.test(message))
+}
+
 export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
   code: string | null; message: string; at: string | null; identity: string; runId?: string | null
   retry?: () => Promise<void>
@@ -13,14 +22,11 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
   const submitting = useRef(false)
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
-  const shownMessage = interruptionMessage(code, message)
   const canRetry = Boolean(retry)
+  const routineResume = canRetry && isRoutineResumeNotice(code, message)
+  const shownMessage = routineResume ? message.trim() : interruptionMessage(code, message)
   const correctingModel = isCustomModelInterruption(code)
   const reason = code?.toLowerCase() ?? ''
-  const genericResume = canRetry && ['', 'run_paused', 'needs_input'].includes(reason)
-    && shownMessage === pauseExplanation('needs_input')
-  const progressPause = genericResume || ['save_conflict', 'server_timeout'].includes(reason)
-    || ((!code || code === 'run_paused') && /^(保存进度时发生冲突|服务器处理任务超时)/u.test(message))
   const onRetry = async () => {
     if (!retry || submitting.current) return
     submitting.current = true
@@ -45,12 +51,9 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
     ].filter(Boolean).join('\n'))
   }
 
-  // Existing paused runs still need the real resume action. The task timeline
-  // already shows their status. A fresh prompt remains an independent action.
-  if (progressPause) return canRetry ? <button type="button" disabled={pending} onClick={() => void onRetry()}
-    className="self-start rounded-lg px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-    {pending ? '正在重试' : '重试'}
-  </button> : null
+  // A persisted interruption can still have useful explanatory text. Routine
+  // continuation belongs in the composer, not a standalone retry-only strip.
+  if (!shownMessage.trim()) return null
   return <><div role="status"
     className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
     <span className="agent-interruption-copy flex min-w-0 flex-1 items-center gap-2.5">
@@ -60,7 +63,7 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
-      {canRetry && <button type="button" disabled={pending} onClick={() => void onRetry()}
+      {canRetry && !routineResume && <button type="button" disabled={pending} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
         {reason === 'model_receipt_pending' ? (pending ? '正在核对' : '核对并继续')
           : correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : '重试'}

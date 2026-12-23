@@ -117,8 +117,13 @@ export async function pauseFreshBootstrap(userId: string, runId: string, code: s
 
 /** Explicit Continue before the first frame. Same root, request and budget;
  * no bootstrap path exists for historical missing/corrupt execution states. */
-export async function resumeFreshBootstrap(userId: string, runId: string) {
-  return runtimeTransaction(tx => resumeFreshBootstrapInTransaction(tx, userId, runId))
+export async function resumeFreshBootstrap(userId: string, runId: string, authorInput?: import('../../../shared/contracts/agent-events.js').StartAgentLoopRunRequest) {
+  return runtimeTransaction(async tx => {
+    const resumed = await resumeFreshBootstrapInTransaction(tx, userId, runId)
+    if (!resumed) return null
+    const message = authorInput ? await (await import('./request-queue.js')).admitResumedLiveMessage(tx, userId, resumed, authorInput) : undefined
+    return { ...resumed, ...message }
+  })
 }
 
 /** Goal controls already hold the owned goal fence. A new goal attempt must

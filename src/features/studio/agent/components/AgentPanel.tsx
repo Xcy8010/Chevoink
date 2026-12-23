@@ -108,7 +108,7 @@ import { useComposerInset } from './use-composer-inset'
 import { useRunControls, type ContinueModelIntent } from './use-run-controls'
 import { exportReplies } from '../lib/export-replies'
 import { AgentExport } from './AgentExport'
-import { AgentInterruptionNotice } from './AgentInterruptionNotice'
+import { AgentInterruptionNotice, isRoutineResumeNotice } from './AgentInterruptionNotice'
 import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
@@ -1384,14 +1384,17 @@ export function AgentPanel({
         return
       }
       const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
+      const resumeRunId = !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
+        ? sendingState.resumeableRunId ?? (sendingState.activeSessionId === sessionId && ['paused', 'failed'].includes(sendingState.phase) ? previousRunId : null)
+        : null
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const retryKey = JSON.stringify([sessionId, targetRunId, novelId, requestChapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
+      const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, novelId, requestChapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
       try {
-        if (cardCommand) queueRetry.current = { signature: retryKey, id: clientRequestId }
+        if (cardCommand || resumeRunId) queueRetry.current = { signature: retryKey, id: clientRequestId }
         if (!cardCommand && !targetRunId && modelPreference.unavailable) throw new Error('暂无可用模型，请先选择已配置的模型。')
         await windowConfiguration.ready()
         if (!ensuredSessionId) {
@@ -1404,6 +1407,7 @@ export function AgentPanel({
         const startRun = async (targetChapterId: string | null) => {
           const input = {
             clientRequestId,
+            ...(resumeRunId ? { resumeRunId } : {}),
             clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             sessionId: resolvedSessionId,
             novelId,
@@ -1447,16 +1451,16 @@ export function AgentPanel({
             return null
           }
           const current = useAgentStore.getState()
-          if (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase)) return enqueue(!selection)
+          if (!resumeRunId && (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase))) return enqueue(!selection)
           const latestStatus = queueQuery.data?.latestRunStatus
           const stopped = current.activeSessionId === resolvedSessionId && (current.phase === 'paused' || current.phase === 'failed')
             || current.loadedSessionId === resolvedSessionId && Boolean(current.resumeableRunId || current.authorEnded)
             || latestStatus === 'paused' || latestStatus === 'failed' || latestStatus === 'cancelled'
-          if (!cardCommand && !stopped && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
+          if (!cardCommand && !resumeRunId && !stopped && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.
-            if (error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(!selection)
+            if (!resumeRunId && error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(!selection)
             throw error
           }
         }
@@ -1485,9 +1489,25 @@ export function AgentPanel({
           if (cardCommand === 'use') void refetchCredits()
         }
         if (result.resumed) {
-          useOutgoingMessages.getState().remove(outgoingId)
+          queueRetry.current = null
+          const outgoing = useOutgoingMessages.getState()
+          const sent = outgoing.items.find(item => item.id === outgoingId)
+          if (result.messageId) outgoing.update(outgoingId, { sessionId: ensuredSessionId, status: 'sent' })
+          else outgoing.remove(outgoingId)
           const observed = useAgentStore.getState()
-          if (viewSession.current === ensuredSessionId && (observed.runId === previousRunId || observed.runId === result.runId)) {
+          const sameView = viewSession.current === ensuredSessionId
+          // A network retry may return a receipt for a run that ended meanwhile.
+          // Keep the accepted author message, but never reopen a terminal stream.
+          if (sameView && result.messageId && sent && observed.loadedSessionId === ensuredSessionId) {
+            observed.mergeLiveInputs(ensuredSessionId, [{ ...sent.message, id: result.messageId,
+              runId: result.runId, createdAt: result.messageCreatedAt ?? sent.message.createdAt, liveInput: true }])
+            outgoing.remove(outgoingId)
+          }
+          if (!['queued', 'running', 'awaiting_approval'].includes(result.status)) {
+            if (sameView && !isRunActive(observed.phase)) refreshHistory()
+            return
+          }
+          if (sameView && (observed.runId === previousRunId || observed.runId === result.runId)) {
             if (observed.runId !== result.runId || !isRunActive(observed.phase)) {
               const prior = observed.runId ?? observed.resumeableRunId
               if (prior) resumedAttempt.current = { sessionId: ensuredSessionId, previousRunId: prior, runId: result.runId, eventStartSeq: result.eventStartSeq }
@@ -1537,7 +1557,7 @@ export function AgentPanel({
         throw error
       }
     },
-    [goalView.goal, handleGoalResume, sessionId, voiceScopeKey, sendScope, novelId, chapterId, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference],
+    [goalView.goal, handleGoalResume, sessionId, voiceScopeKey, sendScope, novelId, chapterId, ensureSession, onSessionNamed, connect, onNewSession, inheritMain, modelTier, customModelId, selectedReasoningEffort, refetchCredits, reportExhausted, queueQuery, pinnedToBottomRef, windowConfiguration, modelPreference, refreshHistory],
   )
 
 
@@ -1571,7 +1591,8 @@ export function AgentPanel({
     : personalLimit ? creditAvailableAgain && canContinue ? '现在有可用额度了，可以接着完成这个任务。' : null
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
-    : errorMessage ?? (abnormalStop ? genericPause : null)
+    : errorMessage?.trim() || (abnormalStop ? genericPause : null)
+  const routineResume = Boolean(stoppedMessage && retryRun && isRoutineResumeNotice(errorCode, stoppedMessage))
 
   const handleCopyText = useCallback(async (id: string, text: string) => {
     if (await copyToClipboard(text)) {
@@ -2293,7 +2314,7 @@ export function AgentPanel({
           />
         )}
         {active && observingInterrupted && !stoppingCurrentRun && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
-        {stoppedMessage && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
+        {stoppedMessage && (!routineResume || Boolean(errorMessage?.trim())) && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
           code={errorCode} message={stoppedMessage} at={interruptionAt} runId={retryRunId}
           identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
       </div>
@@ -2393,7 +2414,7 @@ export function AgentPanel({
           voiceDisabled={voiceDisabled || sessionResolving}
           running={active}
           nextPrompt={nextPrompt?.text}
-          onContinue={abnormalStop ? undefined : retryRun}
+          onContinue={abnormalStop && !routineResume ? undefined : retryRun}
           disabled={composerScopePending || modelLabelPending || Boolean(modelPreference.loadError)}
           draftReadOnly={composerScopePending || (modelPreference.loading && (!voiceScopeKey || sessionResolving))}
           modelLoading={modelLabelPending}

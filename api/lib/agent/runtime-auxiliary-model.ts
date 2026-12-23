@@ -1,4 +1,5 @@
 
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { runtimeError, runtimeJson } from './runtime-common.js'
@@ -210,7 +211,9 @@ export async function prepareAuxiliaryModelOperation(token: RunLeaseToken, input
         ? 'quality_format_recovery' : contract.previous
       const previous = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: `aux:${parent.id}:${prerequisite}` } } })
       if (!previous || previous.parentOperationId !== parent.id || previous.status !== 'succeeded') return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '前一个独立模型步骤尚无确认结果，不能跳过或以新步骤重试。')
-      const result = await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: { operationId: previous.id, attemptKey: '1' } }, include: { usageReceipt: true } })
+      const attempts = effectiveProviderAttempts(await tx.agentProviderAttempt.findMany({ where: { operationId: previous.id }, include: { usageReceipt: true } }),
+        await tx.agentExecutionOutbox.findMany({ where: { operationId: previous.id, type: 'provider.not_dispatched' } }), previous.taskRootId)
+      const result = attempts.length === 1 ? attempts[0] : null
       const parsedResult = z.object({ outcome: z.literal('succeeded'), result: durableChatResultSchema }).strict().safeParse(result?.result)
       if (previous.kind !== 'provider' || previous.action !== prerequisite || runtimeJson(previous.inputSnapshot).hash !== previous.inputHash
         || !result || result.status !== 'succeeded' || !result.resultHash || runtimeJson(result.result).hash !== result.resultHash || !parsedResult.success) {

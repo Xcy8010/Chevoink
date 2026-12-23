@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import type { ChapterReviewReadScope } from './chapter-review-guard.js'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
@@ -412,8 +413,9 @@ export async function readNativeContinuityRevisionResult(db: Prisma.TransactionC
   const operation = await db.agentOperation.findFirst({ where: { parentOperationId: operationId, kind: 'provider',
     operationKey: `aux:${operationId}:continuity_coordinated_revision`, action: 'continuity_coordinated_revision', status: 'succeeded' },
     include: { attempts: { include: { usageReceipt: true } }, events: true } })
-  const attempt = operation?.attempts[0], usage = attempt?.usageReceipt
-  if (!operation || operation.attempts.length !== 1 || !attempt || attempt.attemptKey !== '1' || attempt.status !== 'succeeded'
+  const attempts = operation ? effectiveProviderAttempts(operation.attempts, operation.events, operation.taskRootId) : []
+  const attempt = attempts[0], usage = attempt?.usageReceipt
+  if (!operation || attempts.length !== 1 || !attempt || attempt.status !== 'succeeded'
     || !attempt.dispatchedAt || !attempt.completedAt || !attempt.resultHash || runtimeJson(attempt.result).hash !== attempt.resultHash
     || runtimeJson(attempt.requestSnapshot).hash !== attempt.requestHash || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash
     || !usage || usage.source !== 'reported' || usage.settlementStatus !== 'settled' || usage.promptTokens === null || usage.completionTokens === null

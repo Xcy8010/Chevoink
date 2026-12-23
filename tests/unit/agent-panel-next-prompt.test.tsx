@@ -283,6 +283,7 @@ it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] 
   render(<QueryClientProvider client={client}><ToastProvider>
     <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
   </ToastProvider></QueryClientProvider>)
+  act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
   expect(await screen.findByText('本期额度已用完')).toBeTruthy()
   expect(screen.queryByText('任务执行中断，请重试。')).toBeNull()
   expect(screen.queryByText(/你已达到使用上限/)).toBeNull()
@@ -296,7 +297,7 @@ it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] 
   summary = { ...summary, totalRemaining: 100, balance: 100 }
   await client.cancelQueries({ queryKey: ['credits', 'summary'] })
   act(() => { client.setQueryData(['credits', 'summary'], summary) })
-  expect(await screen.findByRole('button', { name: /^重试/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: code === 'needs_input' ? '继续运行' : /^重试/ })).toBeTruthy()
   expect(screen.queryByText('本期额度已用完')).toBeNull()
 })
 
@@ -450,38 +451,54 @@ it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('only sco
   client.clear()
 })
 
-it.each(['', '接着合并第二卷', '只检查，不要再合并'])('recovers a saved progress conflict via retry or a fresh prompt [%s]', async prompt => {
+it.each([['', 'queued'], ['接着合并第二卷', 'queued'], ['只检查，不要再合并', 'queued'], ['继续检查已保存的章节', 'completed']])('recovers a saved progress conflict via retry or a fresh prompt [%s, %s]', async (prompt, status) => {
   const sessionId = 'paused-merge-session', runId = 'paused-merge'
   const submitted = vi.fn()
-  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  const openedStream = vi.fn()
+  vi.stubGlobal('EventSource', class extends EventTarget { constructor(url: string) { super(); openedStream(url) }; close() {} })
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
   seedPanelModels(client, sessionId)
   const config = { sessionId, novelId: 'book', revision: 1, configuration: { creativeFreedom: 'balanced', model: null } }
   client.setQueryData(['agent', 'window-configuration', sessionId], config)
+  const originalMessage = { id: 'original-message', runId, role: 'assistant' as const, createdAt: '2026-12-24T00:00:00Z', parts: [{ type: 'text' as const, text: '已保存章节' }] }
+  const canonical = { id: 'continuation-message', runId: 'next', role: 'user' as const, createdAt: '2026-12-24T01:00:00Z', liveInput: true as const, parts: [{ type: 'text' as const, text: prompt }] }
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const run = url.endsWith('/continue') || url.endsWith('/api/agent/runs')
     if (run) submitted(url, JSON.parse(String(init?.body ?? '{}')))
-    return new Response(JSON.stringify({ success: true, data: run ? { runId: 'next', sessionId, status: 'queued' }
+    if (status === 'completed' && submitted.mock.calls.length && url.includes('/messages?')) {
+      return new Response(JSON.stringify({ success: true, data: { messages: [originalMessage, canonical], activeRunId: null } }))
+    }
+    return new Response(JSON.stringify({ success: true, data: run ? { runId: 'next', sessionId, status, ...(prompt ? { resumed: true, messageId: 'continuation-message', messageCreatedAt: '2026-12-24T01:00:00Z' } : {}) }
       : url.endsWith('/configuration') ? config : null }))
   })
-  useAgentStore.getState().restoreMessages([], sessionId)
+  useAgentStore.getState().restoreMessages([originalMessage], sessionId)
   useAgentStore.getState().noteResumeableRun(runId, { code: 'save_conflict', message: '保存进度时发生冲突', at: new Date().toISOString() })
   render(<QueryClientProvider client={client}><ToastProvider>
     <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
   </ToastProvider></QueryClientProvider>)
   act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
-  expect(screen.queryByText(/保存进度时发生冲突/)).toBeNull()
+  expect(screen.getByText(/保存进度时发生冲突/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试', exact: true })).toBeNull()
   if (prompt) {
     const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
     editor.textContent = prompt
     fireEvent.input(editor)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
-  } else fireEvent.click(screen.getByRole('button', { name: '重试' }))
-  await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
+  } else fireEvent.click(screen.getByRole('button', { name: '继续运行' }))
+  if (status === 'completed') {
+    await waitFor(() => expect(useAgentStore.getState().messages.some(message => message.id === 'continuation-message')).toBe(true))
+    expect(openedStream).not.toHaveBeenCalled()
+    expect(useAgentStore.getState().phase).not.toBe('starting')
+  } else await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
   expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(prompt ? '/api/agent/runs' : '/api/agent/runs/' + runId + '/continue'),
-    prompt ? expect.objectContaining({ prompt, sessionId }) : expect.anything())
+    prompt ? expect.objectContaining({ prompt, sessionId, resumeRunId: runId }) : expect.anything())
+  if (prompt) {
+    expect(useAgentStore.getState().messages.map(message => message.id)).toEqual(['original-message', 'continuation-message'])
+    expect(useAgentStore.getState().messages.at(-1)).toMatchObject({ role: 'user', runId: 'next', liveInput: true, parts: [{ type: 'text', text: prompt }] })
+    expect(screen.getAllByText(prompt)).toHaveLength(1)
+  }
   client.clear()
 })
 

@@ -9,7 +9,7 @@ import { AgentInterruptionNotice } from '../../src/features/studio/agent/compone
 
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear() })
 
-it.each(['model_receipt_pending', 'ai_provider_quota_exceeded', 'server_timeout'])('deduplicates only in flight for %s, ignoring old cooldowns', async code => {
+it.each(['model_receipt_pending', 'ai_provider_quota_exceeded'])('deduplicates only in flight for %s, ignoring old cooldowns', async code => {
   localStorage.setItem('chevoink:agent:retry:task-a', JSON.stringify({ attempts: 20, lastClick: Date.now() }))
   let finish!: () => void
   const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
@@ -115,40 +115,35 @@ it.each(['MODEL_CONFIGURATION_CHANGED', 'model_configuration_changed', 'CUSTOM_M
   expect(localStorage.length).toBe(0)
 })
 
-it.each(['save_conflict', 'server_timeout'])('resumes %s immediately without a warning or cooldown', async code => {
-  let finish!: () => void
-  const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
-  const row = <AgentInterruptionNotice code={code} message="旧版保存失败提示" at={new Date().toISOString()} identity="progress" retry={retry} />
-  const mounted = render(row)
-  expect(screen.queryByText('旧版保存失败提示')).toBeNull()
-  expect(screen.queryByRole('button', { name: '反馈' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '重试' }))
-  fireEvent.click(screen.getByRole('button', { name: '正在重试' }))
-  expect(retry).toHaveBeenCalledOnce()
-  await act(async () => finish())
-  mounted.unmount()
-  render(row)
-  fireEvent.click(screen.getByRole('button', { name: '重试' }))
-  expect(retry).toHaveBeenCalledTimes(2)
-  await act(async () => finish())
+it.each(['save_conflict', 'server_timeout'])('keeps the real %s explanation and leaves continuation to the composer', code => {
+  const retry = vi.fn(async () => {})
+  render(<AgentInterruptionNotice code={code} message="old save notice"
+    at={new Date().toISOString()} identity="progress" retry={retry} />)
+  expect(screen.getByText('old save notice')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+  expect(retry).not.toHaveBeenCalled()
 })
 
-it('keeps retry immediate when only a historical run_paused message survives', () => {
+it('keeps historical run_paused details without a standalone Retry', () => {
   render(<AgentInterruptionNotice code="run_paused" message="保存进度时发生冲突，已保留确认的结果。请重试以继续原任务。"
     identity="legacy-progress" at={new Date().toISOString()} retry={async () => {}} />)
-  expect(screen.queryByText(/保存进度时发生冲突/)).toBeNull()
-  expect(screen.getByRole('button', { name: '重试' })).toHaveProperty('disabled', false)
+  expect(screen.getByText(/保存进度时发生冲突/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
 })
 
-it.each(['needs_input', 'run_paused', null])('bypasses even a saved retry countdown for a resumable generic %s interruption', async code => {
+it.each(['needs_input', 'run_paused', null])('shows nonempty routine %s interruption without a separate Retry button', code => {
   const identity = 'interrupted-' + code
   localStorage.setItem('chevoink:agent:retry:' + identity, JSON.stringify({ attempts: 5, lastClick: Date.now() - 5000 }))
   const retry = vi.fn(async () => {})
   render(<AgentInterruptionNotice code={code} message="任务执行中断，请重试。" at={new Date().toISOString()} identity={identity} retry={retry} />)
-  expect(screen.queryByRole('status')).toBeNull()
-  expect(screen.queryByText('任务执行中断，请重试。')).toBeNull()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })))
-  expect(retry).toHaveBeenCalledOnce()
+  expect(screen.getByText('任务执行中断，请重试。')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+  expect(retry).not.toHaveBeenCalled()
+})
+
+it('does not render a blank unexplained interruption', () => {
+  const { container } = render(<AgentInterruptionNotice code={null} message="  " at={null} identity="blank" retry={async () => {}} />)
+  expect(container.firstChild).toBeNull()
 })
 
 it('keeps pending usage visible and does not treat a fresh timestamp or reload as progress', async () => {

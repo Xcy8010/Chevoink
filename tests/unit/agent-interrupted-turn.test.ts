@@ -161,3 +161,25 @@ it('keeps recovery history stable without expiring the original stream during a 
   expect(withinStreamWindow(1, 3600000)).toBe(true)
   expect(withinStreamWindow(2, 1)).toBe(false)
 })
+
+it('recognizes only the authenticated non-dispatch history of a replaced auxiliary attempt', async () => {
+  const { effectiveProviderAttempts } = await import('../../api/lib/agent/runtime-operations.js')
+  const requestSnapshot = { request: { model: 'fixture' } }
+  const requestHash = runtimeJsonHash(requestSnapshot)
+  const result = { outcome: 'cancelled', result: { code: 'RUNTIME_RECONCILIATION_REQUIRED', dispatched: false } }
+  const resultHash = runtimeJsonHash(result)
+  const prior = { id: 'old', operationId: 'child', runId: 'run', status: 'cancelled', attemptKey: '1', requestSnapshot, requestHash,
+    result, resultHash, dispatchedAt: null as Date | null, completedAt: new Date(), usageReceipt: null as unknown }
+  const next = { ...prior, id: 'new', attemptKey: '2', status: 'succeeded', dispatchedAt: new Date() }
+  const event = { eventKey: 'provider.not_dispatched:old', operationId: 'child', taskRootId: 'root', runId: 'run', type: 'provider.not_dispatched',
+    payload: { attemptId: prior.id, requestHash, code: result.result.code, resultHash } }
+  expect(effectiveProviderAttempts([next, prior], [event], 'root')).toEqual([next])
+  expect(effectiveProviderAttempts([next, prior], [{ ...event, runId: 'other' }], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, prior], [{ ...event, taskRootId: 'other' }], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, prior], [{ ...event, operationId: 'other' }], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, prior], [], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, { ...prior, dispatchedAt: new Date() }], [event], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, { ...prior, usageReceipt: {} }], [event], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next, { ...prior, requestHash: 'changed' }], [event], 'root')).toHaveLength(2)
+  expect(effectiveProviderAttempts([next], [event], 'root')).toHaveLength(0)
+})

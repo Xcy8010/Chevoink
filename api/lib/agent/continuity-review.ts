@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { planAlignmentSchema, readPlanAlignment, renderPlanAlignmentInstructions, type PlanAlignment } from './plan-alignment.js'
 import { assertWritingPlanContextCurrent, writingPlanContextHash } from './writing-plan-context.js'
@@ -338,12 +339,13 @@ export async function readContinuityRequestBilling(db: Prisma.TransactionClient,
     const charge = await db.creditLedgerEntry.findUnique({ where: { idempotencyKey: `operation:${operation.id}` } })
     // The native producer persists prepared work before admitting HTTP. Resume
     // that same owned operation; an unsent preparation has no unknown response.
-    if (operation.status === 'prepared' && !charge && (operation.attempts.length === 0 || operation.attempts.length === 1
-      && operation.attempts[0].status === 'prepared' && !operation.attempts[0].dispatchedAt
-      && !operation.attempts[0].resultHash && !operation.attempts[0].usageReceipt
-      && operation.attempts[0].requestSnapshot && runtimeJson(operation.attempts[0].requestSnapshot).hash === operation.attempts[0].requestHash)) continue
-    if (operation.attempts.length !== 1) { known = false; continue }
-    const attempt = operation.attempts[0], usage = attempt.usageReceipt
+    const attempts = effectiveProviderAttempts(operation.attempts, operation.events, operation.taskRootId)
+    if (operation.status === 'prepared' && !charge && (operation.attempts.length === 0 || attempts.length === 1
+      && attempts[0].status === 'prepared' && !attempts[0].dispatchedAt
+      && !attempts[0].resultHash && !attempts[0].usageReceipt
+      && attempts[0].requestSnapshot && runtimeJson(attempts[0].requestSnapshot).hash === attempts[0].requestHash)) continue
+    if (attempts.length !== 1) { known = false; continue }
+    const attempt = attempts[0], usage = attempt.usageReceipt
     if (!attempt.requestSnapshot || runtimeJson(attempt.requestSnapshot).hash !== attempt.requestHash
       || !attempt.resultHash || runtimeJson(attempt.result).hash !== attempt.resultHash) { known = false; continue }
     const failed = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number().int(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional() }).strict() }).strict().safeParse(attempt.result)

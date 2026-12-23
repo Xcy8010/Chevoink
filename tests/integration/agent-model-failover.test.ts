@@ -224,17 +224,19 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'cloud', rejection: null, unknown: 'stream_error' },
     { placement: 'cloud', rejection: null, unknown: 'aborted' },
     { placement: 'cloud', rejection: null, unknown: 'aborted', authorStop: true },
+    { placement: 'cloud', rejection: null, unknown: 'aborted', authorStop: true, typedPrompt: true },
     { placement: 'cloud', rejection: null },
     { placement: 'cloud', rejection: 503 },
     { placement: 'device', rejection: 503 },
     { placement: 'cloud', rejection: 402 },
     { placement: 'device', rejection: 402 },
-  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard, $unsent, $unknown, $authorStop)', async scenario => {
+  ] as const)('$placement handles retry after provider outcome $rejection ($automatic, $guard, $unsent, $unknown, $authorStop, $typedPrompt)', async scenario => {
     const { placement, rejection } = scenario
     const automatic = 'automatic' in scenario ? scenario.automatic : null
     const unsent = 'unsent' in scenario ? scenario.unsent : null
     const unknown = 'unknown' in scenario ? scenario.unknown : null
     const authorStop = 'authorStop' in scenario
+    const typedPrompt = 'typedPrompt' in scenario
     const unavailable = rejection === 503
     const quota = rejection === 402
     const setupRejected = rejection === 400
@@ -514,13 +516,25 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             resumeRunId: f.runId, interruption: { code: 'model_receipt_pending' },
           })
           serviceRecovered = true
-          const [retry, duplicate] = await Promise.all([continueLoopRun(f.userId, f.runId), continueLoopRun(f.userId, f.runId)])
+          const input = { sessionId: f.sessionId, novelId: f.novelId, mode: 'build' as const, resumeRunId: f.runId,
+            clientRequestId: randomUUID(), prompt: 'Please preserve the completed chapter and continue checking it.' }
+          const submit = () => typedPrompt ? startLoopRun(f.userId, input, { humanOrigin: 'http' }) : continueLoopRun(f.userId, f.runId)
+          const [retry, duplicate] = await Promise.all([submit(), submit()])
           expect(duplicate.runId).toBe(retry.runId)
+          if (typedPrompt) {
+            expect(retry).toMatchObject({ resumed: true, messageId: expect.any(String), messageCreatedAt: expect.any(String) })
+            expect(duplicate.messageId).toBe(retry.messageId)
+            expect(await prisma.agentMessage.count({ where: { id: retry.messageId, runId: retry.runId, role: 'user' } })).toBe(1)
+          }
           expect(retry.runId).not.toBe(f.runId)
           await vi.waitFor(async () => {
             expect(await prisma.agentRun.findUnique({ where: { id: retry.runId } })).toMatchObject({ taskRootId: f.rootId, status: 'completed' })
           }, { timeout: 15_000 })
           expect(fetcher).toHaveBeenCalledTimes(2)
+          if (typedPrompt) {
+            expect(await prisma.agentQueuedRequest.findUnique({ where: { id: input.clientRequestId } })).toMatchObject({ status: 'in_run_consumed' })
+            expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[1][1].body)).messages)).toContain(input.prompt)
+          }
           const after = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: retry.runId } })
           expect(after).toMatchObject({ status: 'succeeded' })
           expect(after.operationId).not.toBe(before.operationId)

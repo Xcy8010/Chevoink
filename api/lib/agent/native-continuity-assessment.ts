@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
 import { durableChatResultSchema, runtimeJson } from './runtime-common.js'
@@ -108,9 +109,10 @@ export async function readNativeContinuityAssessments(db: Prisma.TransactionClie
     if (children.some(child => !['continuity_critic', 'continuity_reassessment'].includes(child.action))
       || children.filter(child => child.action === 'continuity_critic').length !== 1 || children.filter(child => child.action === 'continuity_reassessment').length > 1) return null
     const read = (step: 'continuity_critic' | 'continuity_reassessment', expected: { system: string; content: string }) => {
-      const child = children.find(row => row.action === step), attempt = child?.attempts[0]
+      const child = children.find(row => row.action === step), attempts = child ? effectiveProviderAttempts(child.attempts, child.events, child.taskRootId) : []
+      const attempt = attempts[0]
       if (!child || child.parentOperationId !== operation.id || child.taskRootId !== taskId || child.kind !== 'provider' || child.operationKey !== `aux:${operation.id}:${step}`
-        || child.status !== 'succeeded' || child.attempts.length !== 1 || !attempt || attempt.attemptKey !== '1' || attempt.status !== 'succeeded'
+        || child.status !== 'succeeded' || attempts.length !== 1 || !attempt || attempt.status !== 'succeeded'
         || !runIds.includes(attempt.runId) || !attempt.dispatchedAt || !attempt.resultHash || !attempt.completedAt
         || runtimeJson(child.inputSnapshot).hash !== child.inputHash || runtimeJson(attempt.result).hash !== attempt.resultHash
         || runtimeJson(attempt.requestSnapshot).hash !== attempt.requestHash) return null

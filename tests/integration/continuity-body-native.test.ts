@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { randomUUID } from 'node:crypto'
+import { runtimeJsonHash } from '../../api/lib/agent/runtime-common.js'
+import { assertProviderBudget, readTaskBudgetInTransaction } from '../../api/lib/agent/runtime-budget.js'
 import type { Prisma } from '@prisma/client'
 import { available, claim, fixture, reported } from '../support/agent-durable-runtime-fixture.js'
-import { prisma } from '../../api/lib/prisma.js'
+import { DataAccessError, prisma } from '../../api/lib/prisma.js'
 import { initializeExecutionState, loadExecutionState, readExecutionStateInTransaction } from '../../api/lib/agent/runtime-state.js'
 import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
 import { modelRouteRevision, prepareModelCursorOperation, validateModelCursor } from '../../api/lib/agent/runtime-model-cursor.js'
@@ -35,7 +38,7 @@ const price: DurableTokenPrice = { version: 'credits-v2-itemized', modelTier: 's
 // All provider bytes are synthetic. The operation, attempt, price, wallet,
 // settlement, effect, source observation and final delivery remain real PG paths.
 describe.runIf(available)('ordinary native continuity review on an existing task', () => {
-  it.each(['complete-and-reenter', 'unknown-history', 'approval', 'approval-denied'] as const)('%s preserves physical receipts and current-version delivery', scenario => fixture(async f => {
+  it.each(['complete-and-reenter', 'unknown-history', 'approval', 'approval-denied', 'unsent-review', 'unsent-exhausted', 'continued-history'] as const)('%s preserves physical receipts and current-version delivery', scenario => fixture(async f => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     vi.spyOn(flags, 'isAgent2FeatureEnabled').mockReturnValue(true)
     const lease = await claim(f), signal = new AbortController().signal
@@ -133,6 +136,64 @@ describe.runIf(available)('ordinary native continuity review on an existing task
       expect(fetcher).not.toHaveBeenCalled()
       await resolveDurableApproval({ userId: f.userId, runId: f.runId, requestId: waiting.approvalId, callId: 'body-review', approved: scenario !== 'approval-denied', alwaysAllow: false })
     }
+    let continuedAttemptId: string | null = null
+    if (scenario === 'continued-history') {
+      // A durable historical manual-stop receipt from the same original task.
+      // No actual provider request is issued for this synthetic historical row.
+      const previousRunId = randomUUID(), previousOperationId = randomUUID(), attemptId = randomUUID(), pauseId = randomUUID()
+      const previous = await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })
+      await prisma.agentRun.create({ data: { id: previousRunId, userId: previous.userId, novelId: previous.novelId,
+        sessionId: previous.sessionId, chapterId: previous.chapterId, taskRootId: f.rootId, status: 'paused',
+        mode: previous.mode, action: previous.action, agentType: previous.agentType, engine: previous.engine,
+        runtimeProtocolVersion: previous.runtimeProtocolVersion, modelTier: 'speed', startRequest: {} } })
+      const requestSnapshot = { provider: 'fixture', model: 'fixture', request: { prompt: 'historical stopped turn' } }
+      const requestHash = runtimeJsonHash(requestSnapshot), inputSnapshot = { input: { billing: price, request: requestSnapshot.request } }
+      await prisma.agentOperation.create({ data: { id: previousOperationId, taskRootId: f.rootId,
+        originRunId: previousRunId, operationKey: 'historical-stopped-model', kind: 'provider', action: 'workspaceAgent',
+        status: 'unknown', inputSnapshot, inputHash: runtimeJsonHash(inputSnapshot) } })
+      const result = { outcome: 'unknown', result: { reason: 'aborted', content: '' } }
+      await prisma.agentProviderAttempt.create({ data: { id: attemptId, operationId: previousOperationId, attemptKey: '1',
+        runId: previousRunId, ownerEpoch: 1n, provider: 'fixture', model: 'fixture', status: 'unknown',
+        requestSnapshot, requestHash, result, resultHash: runtimeJsonHash(result), dispatchedAt: new Date() } })
+      await expect(prisma.$transaction(tx => assertProviderBudget(tx, f.rootId, true))).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
+      await prisma.agentExecutionOutbox.create({ data: { id: randomUUID(), eventKey: 'model-continue:' + attemptId,
+        taskRootId: f.rootId, operationId: previousOperationId, runId: f.runId, type: 'model.author_continued',
+        payload: { attemptId, requestHash, originalRunId: previousRunId, modelId: 'speed', pauseId } } })
+      await prisma.agentExecutionOutbox.create({ data: { id: randomUUID(), eventKey: 'resume:' + pauseId,
+        taskRootId: f.rootId, runId: f.runId, type: 'run.resume.queued', payload: {} } })
+      expect(await prisma.$transaction(tx => readTaskBudgetInTransaction(tx, f.rootId))).toMatchObject({
+        unresolvedAttempts: 1n, continuedOperations: [previousOperationId] })
+      await expect(prisma.$transaction(tx => assertProviderBudget(tx, f.rootId))).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
+      continuedAttemptId = attemptId
+    }
+    if (scenario === 'unsent-review' || scenario === 'unsent-exhausted') {
+      const operations = await import('../../api/lib/agent/runtime-operations.js')
+      const originalDispatch = operations.markProviderDispatched
+      const blocked = new Set<string>()
+      vi.spyOn(operations, 'markProviderDispatched').mockImplementation(async (...args) => {
+        const row = await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: args[1] }, include: { operation: true } })
+        if (['continuity_critic', 'quality_critic'].includes(row.operation.action) && (scenario === 'unsent-exhausted' || !blocked.has(row.operation.action))) {
+          blocked.add(row.operation.action)
+          throw new DataAccessError(409, 'RUNTIME_RECONCILIATION_REQUIRED', 'synthetic pre-dispatch admission failure')
+        }
+        return originalDispatch(...args)
+      })
+    }
+    if (scenario === 'unsent-exhausted') {
+      const { executeDurableStep } = await import('../../api/lib/agent/runtime-executor.js')
+      expect(await executeDurableStep(lease, signal)).toMatchObject({ kind: 'context' })
+      expect(fetcher).not.toHaveBeenCalled()
+      const parent = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'continuity_validate' }, include: { effectReceipt: true } })
+      expect(parent).toMatchObject({ status: 'failed', effectReceipt: { result: { outcome: 'failed', effectApplied: false } } })
+      const attempts = await prisma.agentProviderAttempt.findMany({ where: { operation: { parentOperationId: parent.id } }, include: { usageReceipt: true } })
+      expect(attempts).toHaveLength(3)
+      expect(attempts.every(row => row.status === 'cancelled' && !row.dispatchedAt && !row.usageReceipt)).toBe(true)
+      expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'running' })
+      expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(0)
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toEqual(chapter)
+      expect((await loadExecutionState(f.userId, f.runId)).frame.state.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'body-review' })
+      return
+    }
     let outcome = await step()
     expect(outcome.kind).toBe('tool')
     if (scenario === 'approval-denied') {
@@ -215,8 +276,17 @@ describe.runIf(available)('ordinary native continuity review on an existing task
     expect(jobs[0].diff).toMatchObject({ durableTaskRootId: f.rootId, durableOperationId: repair.id })
     const attempts = await prisma.agentProviderAttempt.findMany({ where: { operation: { taskRootId: f.rootId } }, include: { usageReceipt: true }, orderBy: { id: 'asc' } })
     const ledger = await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId }, orderBy: { id: 'asc' } })
-    expect(attempts.every(attempt => attempt.usageReceipt?.settlementStatus === 'settled')).toBe(true)
-    expect(ledger).toHaveLength(attempts.length)
+    const sent = attempts.filter(attempt => attempt.dispatchedAt && attempt.id !== continuedAttemptId)
+    const unsent = attempts.filter(attempt => !attempt.dispatchedAt)
+    expect(sent.every(attempt => attempt.usageReceipt?.settlementStatus === 'settled')).toBe(true)
+    expect(ledger).toHaveLength(sent.length)
+    if (continuedAttemptId) expect(attempts.find(attempt => attempt.id === continuedAttemptId)).toMatchObject({ status: 'unknown', usageReceipt: null, result: { outcome: 'unknown', result: { reason: 'aborted' } } })
+    expect(unsent).toHaveLength(scenario === 'unsent-review' ? 2 : 0)
+    for (const attempt of unsent) {
+      expect(attempt).toMatchObject({ status: 'cancelled', usageReceipt: null, result: { outcome: 'cancelled', result: { dispatched: false } } })
+      expect(sent.filter(row => row.operationId === attempt.operationId)).toHaveLength(1)
+      expect(await prisma.agentExecutionOutbox.findUnique({ where: { eventKey: 'provider.not_dispatched:' + attempt.id } })).toMatchObject({ type: 'provider.not_dispatched' })
+    }
     const count = fetcher.mock.calls.length
     await model([...(scenario === 'complete-and-reenter' ? [{ id: 'read-final-advice', name: 'chapter_bridge_get', arguments: JSON.stringify(args) }] : []), { id: 'reread-current', name: 'continuity_validate', arguments: JSON.stringify(args) }, { id: 'same-commit', name: 'chapter_bridge_commit', arguments: JSON.stringify(args) }])
     if (scenario === 'complete-and-reenter') {

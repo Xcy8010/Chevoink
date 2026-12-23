@@ -113,9 +113,33 @@ async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: 
   return { id, targetRunId, messageId, messageCreatedAt: message.createdAt.toISOString() }
 }
 
+/** Admission and the resumed owner's queued author input commit together. */
+export async function admitResumedLiveMessage(tx: Prisma.TransactionClient, userId: string, run: {
+  id: string; sessionId: string; novelId: string; status: string
+}, input: StartAgentLoopRunRequest) {
+  const id = input.clientRequestId
+  if (!id || input.sessionId !== run.sessionId || input.novelId !== run.novelId) throw conflict()
+  const prior = await tx.agentQueuedRequest.findUnique({ where: { id } })
+  if (prior) {
+    const saved = prior.payload as Record<string, unknown>
+    if (prior.userId !== userId || prior.sessionId !== run.sessionId || !liveInputStatuses.includes(prior.status)
+      || saved.targetRunId !== run.id || saved.prompt !== input.prompt || (saved.chapterId ?? null) !== (input.chapterId ?? null)
+      || runtimeJson([saved.selection ?? null, saved.attachments ?? [], saved.taskApprovalTools ?? []]).hash !== runtimeJson([
+        input.selection ?? null, input.attachments ?? [], input.taskApprovalTools ?? []]).hash) throw conflict()
+    const messageId = liveRunMessageId(id, input.clientRequestId)
+    const message = await tx.agentMessage.findFirst({ where: { id: messageId, sessionId: run.sessionId, runId: run.id, role: 'user' }, select: { createdAt: true } })
+    if (!message) throw conflict()
+    return { messageId, messageCreatedAt: message.createdAt.toISOString() }
+  }
+  if (!active.some(status => run.status === status)) throw endedInputTarget()
+  const { messageId, messageCreatedAt } = await addLiveMessage(tx, userId, id, input, run.id)
+  return { messageId, messageCreatedAt }
+}
+
 export async function enqueueRequest(userId: string, id: string, raw: StartAgentLoopRunRequest, humanOrigin?: 'http',
   targetRunId?: string, requireActiveOnly = false, clientPlacementProtocol?: 1): Promise<EnqueueAgentResult> {
   await assertGovernanceAllowed(userId, 'agent')
+  if (raw.resumeRunId) throw conflict()
   return withUserRunLock(userId, async () => {
     const input = startAgentLoopRunSchema.parse(raw)
     const session = await ownedSession(userId, input.sessionId)

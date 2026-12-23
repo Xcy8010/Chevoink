@@ -663,8 +663,10 @@ export interface StartAgentLoopRunRequest {
   predictNextPrompt?: true
   /** Allow one model request if this successful author turn omits its suggestion. */
   supplementNextPrompt?: true
-  /** UUID for matching this author message to local delivery UI, without idempotency semantics. */
+  /** UUID for matching this author message to local delivery UI, without idempotency semantics for fresh tasks. */
   clientRequestId?: string
+  /** Explicit paused-task target for a new author message, not a fresh task. */
+  resumeRunId?: EntityId
   publicWebQuestion?: string
   taskApprovalTools?: string[]
   sessionId: EntityId
@@ -726,8 +728,10 @@ export interface StartAgentLoopRunResponse {
   streamUrl: string
   /** Persisted journal cursor immediately before this continuation was admitted. */
   eventStartSeq?: number
-  /** This submission resumed an existing task without appending a user message. */
+  /** This submission resumed an existing task rather than creating a new task. */
   resumed?: true
+  messageId?: EntityId
+  messageCreatedAt?: string
 }
 
 export interface ResolveAgentApprovalRequest {

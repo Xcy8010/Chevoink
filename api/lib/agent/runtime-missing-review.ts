@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from './runtime-operations.js'
 import { REVIEW_RETRY_DECISION } from '../../../shared/agent-interruption.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -103,7 +104,7 @@ const requiresReview = (prompt: string | null, spec: z.infer<typeof taskSpecSche
 async function originalReview(tx: RuntimeTx, rootId: string, novelId: string, id: string) {
   const op = await tx.agentOperation.findFirst({ where: { id, taskRootId: rootId, kind: 'tool', status: 'prepared',
     action: { in: ['quality_analyze', 'continuity_validate'] }, parentOperationId: null }, include: {
-    effectReceipt: true, children: { include: { attempts: true } },
+    effectReceipt: true, children: { include: { attempts: { include: { usageReceipt: true } }, events: true } },
   } })
   if (!op || op.effectReceipt) return null
   const parsed = inputSchema.safeParse(op.inputSnapshot)
@@ -113,11 +114,11 @@ async function originalReview(tx: RuntimeTx, rootId: string, novelId: string, id
   if (toolName !== op.action) return null
   const unresolved = op.children.filter(child => ['prepared', 'dispatched', 'unknown'].includes(child.status))
   if (unresolved.length !== 1) return null
-  const [child] = unresolved, [attempt] = child.attempts
+  const [child] = unresolved, attempts = effectiveProviderAttempts(child.attempts, child.events, child.taskRootId), [attempt] = attempts
   if (child.kind !== 'provider' || child.status !== 'unknown' || child.originRunId !== op.originRunId
     || !child.action.startsWith(work.kind === 'check' ? 'quality_' : 'continuity_')
     || child.operationKey !== `aux:${op.id}:${child.action}` || runtimeJsonHash(child.inputSnapshot) !== child.inputHash
-    || child.attempts.length !== 1 || !attempt.dispatchedAt || attempt.status !== 'unknown'
+    || attempts.length !== 1 || !attempt.dispatchedAt || attempt.status !== 'unknown'
     || !attempt.requestSnapshot || runtimeJsonHash(attempt.requestSnapshot) !== attempt.requestHash
     || !attempt.resultHash || runtimeJsonHash(attempt.result) !== attempt.resultHash) return null
   const receipt = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `result:${attempt.id}:${attempt.resultHash}` } })

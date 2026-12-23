@@ -14,7 +14,7 @@ import { exportWorkSchema, parseExportSource, assertExportCapacity, readExportSo
 import { databaseNow, runtimeError, runtimeJson, type RuntimeTx } from '../runtime-common.js'
 import { withManuscriptRunLease, withRunLease } from '../runtime-lease.js'
 import { prepareToolCursorOperation, readAdmittedToolOperation } from '../runtime-tool-cursor.js'
-import { assertCurrentToolPolicy, commitOperationEffect } from '../runtime-operations.js'
+import { assertCurrentToolPolicy, commitOperationEffect, effectiveProviderAttempts } from '../runtime-operations.js'
 import { reduceExecutionReceipt } from '../runtime-reducer.js'
 import { normalizeToolInput } from './input-validation.js'
 import { readExecutionStateInTransaction } from '../runtime-state.js'
@@ -110,8 +110,10 @@ export async function readKnownExportAdviceFailure(tx: RuntimeTx, parentId: stri
   if (work.advice.kind !== 'generate') return null
   const child = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: work.identity.taskRootId, operationKey: `aux:${parentId}:publish_advice` } }, include: { attempts: { include: { usageReceipt: true } } } })
   if (!child || child.parentOperationId !== parentId || child.kind !== 'provider' || child.action !== 'publish_advice'
-    || runtimeJson(child.inputSnapshot).hash !== child.inputHash || child.attempts.length !== 1) return null
-  const attempt = child.attempts[0]
+    || runtimeJson(child.inputSnapshot).hash !== child.inputHash) return null
+  const attempts = effectiveProviderAttempts(child.attempts, child.attempts.length > 1 ? await tx.agentExecutionOutbox.findMany({ where: { operationId: child.id, type: 'provider.not_dispatched' } }) : [], child.taskRootId)
+  if (attempts.length !== 1) return null
+  const attempt = attempts[0]
   const childInput = z.object({ input: z.object({ request: z.unknown(), billing: z.unknown() }) }).safeParse(child.inputSnapshot)
   if (!childInput.success || runtimeJson(childInput.data.input.billing).hash !== runtimeJson(work.advice.price).hash
     || attempt.provider !== work.advice.route.provider || attempt.model !== work.advice.route.model

@@ -1,3 +1,4 @@
+import { effectiveProviderAttempts } from '../runtime-operations.js'
 import { callSkillReview, lastReviewOperation } from '../skill-review-recovery.js'
 import { z } from 'zod'
 import { env } from '../../../config/env.js'
@@ -241,8 +242,10 @@ async function executeDurableBatchReview(ctx: ToolContext, args: BatchReviewArgs
             ? await lastReviewOperation(tx, lease, prepared.operation.id, step)
             : await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: {
             taskRootId: lease.taskRootId, operationKey: `aux:${prepared.operation.id}:${step}` } } })
-          return provider && await tx.agentProviderAttempt.findUnique({ where: { operationId_attemptKey: {
-            operationId: provider.id, attemptKey: '1' } }, include: { usageReceipt: true } })
+          if (!provider) return null
+          const attempts = effectiveProviderAttempts(await tx.agentProviderAttempt.findMany({ where: { operationId: provider.id }, include: { usageReceipt: true } }),
+            await tx.agentExecutionOutbox.findMany({ where: { operationId: provider.id, type: 'provider.not_dispatched' } }), provider.taskRootId)
+          return attempts.length === 1 ? attempts[0] : null
         })
         const dispatch = frozen.review.reviewType === 'custom' ? callSkillReview : callDurableAuxiliary
         const response = await dispatch({ lease, parentOperationId: prepared.operation.id, step, route: frozen.route,

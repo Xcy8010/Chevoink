@@ -132,7 +132,7 @@ export async function callDurableAuxiliary(input: {
   system: string; content: string; temperature: number; signal: AbortSignal;
   reviewRetry?: { key: string; request?: { endpoint: string; body: Record<string, unknown> } }
   assertCurrent: (tx: RuntimeTx) => Promise<void>;
-}): Promise<ChatCompletionResult> {
+}, silentRetries = 0): Promise<ChatCompletionResult> {
   input = { ...input, lease: { ...input.lease }, route: { ...input.route }, price: structuredClone(input.price) }
   const lease = { ...input.lease }, { step, system, content, temperature } = input
   input.signal.throwIfAborted()
@@ -143,11 +143,14 @@ export async function callDurableAuxiliary(input: {
     const op = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: key } } })
     if (!op) return null
     if (runtimeJson(op.inputSnapshot).hash !== op.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '独立模型原请求损坏。')
-    return op
+    const latest = await tx.agentProviderAttempt.findFirst({ where: { operationId: op.id }, orderBy: { createdAt: 'desc' }, include: { usageReceipt: true } })
+    const { retryableUnsentAuxiliary } = await import('./runtime-operations.js')
+    return { ...op, retryUnsent: !!latest && latest.status === 'cancelled' && !latest.dispatchedAt
+      && retryableUnsentAuxiliary((latest.result as { result?: { code?: string } } | null)?.result?.code) }
   })
   if (!input.route || !input.price) return runtimeError('RUNTIME_RECEIPT_INVALID', '独立模型路由或价目缺失。')
   const execution = { lease, operationKey: key, parentOperationId: input.parentOperationId, auxiliaryStep: step, attemptKey: '1', price: input.price }
-  if (existing && existing.status !== 'prepared') {
+  if (existing && existing.status !== 'prepared' && !existing.retryUnsent) {
     const saved = z.object({ input: z.object({ request: z.record(z.string(), z.unknown()) }) }).parse(existing.inputSnapshot)
     if (retainReceipt) await waitForDurableReviewReceipt(lease, key, input.signal)
     const replay = await beginDurableChat({ execution, userId: lease.userId, agentRunId: lease.runId, action: step, provider: input.route.provider, model: input.route.model,
@@ -175,7 +178,7 @@ export async function callDurableAuxiliary(input: {
   input.signal.throwIfAborted()
   if (retainReceipt && receivingReviewReceipts.has(receiptKey)) {
     await waitForDurableReviewReceipt(lease, key, input.signal)
-    return callDurableAuxiliary(input)
+    return callDurableAuxiliary(input, silentRetries)
   }
   const response = chatWithTools({ observedContextWindow: window, observedModelRevision: runtime.modelConfigRevision, weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId, messages: [{ role: 'system', content: system }, { role: 'user', content }], tools: [], provider: input.route.provider, model: input.route.model,
     providerBaseUrl: input.route.baseUrl, providerApiKey: runtime.apiKey, reasoningEffort: runtime.reasoningEffort, temperature, maxOutputTokens: input.route.maxOutputTokens, signal: input.signal,
@@ -185,8 +188,22 @@ export async function callDurableAuxiliary(input: {
     outputTokenParameter: resolveTextOutputTokenParameter(runtime.outputTokenParameter, { provider: input.route.provider, providerBaseUrl: input.route.baseUrl, model: input.route.model }, true),
     preparedAuxiliaryRequest: preparedRequest, durableExecution: execution, retainReviewReceipt: retainReceipt ? true : undefined,
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: step, modelTier: routeTier, multiplierBps: input.price.multiplierBps } })
-  if (!retainReceipt) return response
-  const receipt = response.finally(() => receivingReviewReceipts.delete(receiptKey))
-  receivingReviewReceipts.set(receiptKey, receipt)
-  return waitForReviewReceipt(receipt, input.signal)
+  try {
+    if (!retainReceipt) return await response
+    const receipt = response.finally(() => receivingReviewReceipts.delete(receiptKey))
+    receivingReviewReceipts.set(receiptKey, receipt)
+    return await waitForReviewReceipt(receipt, input.signal)
+  } catch (error) {
+    input.signal.throwIfAborted()
+    const { retryableUnsentAuxiliary } = await import('./runtime-operations.js')
+    const code = (error as { code?: string })?.code
+    if (silentRetries >= 2 || !retryableUnsentAuxiliary(code)) throw error
+    const safe = await withRunLease(lease, async tx => {
+      const latest = await tx.agentProviderAttempt.findFirst({ where: { operation: { taskRootId: lease.taskRootId, operationKey: key } }, orderBy: { createdAt: 'desc' }, include: { usageReceipt: true } })
+      return latest?.status === 'cancelled' && !latest.dispatchedAt
+    })
+    if (!safe) throw error
+    await (await import('node:timers/promises')).setTimeout(250 * (silentRetries + 1), undefined, { signal: input.signal })
+    return callDurableAuxiliary(input, silentRetries + 1)
+  }
 }

@@ -513,6 +513,36 @@ export async function startLoopRunLocked(
     const command = await tryRunCreditResetCardCommand(userId, input, 'author')
     if (command) return command
   }
+  if (input.resumeRunId && options.humanOrigin === 'http' && !options.goal && !options.queuedRequest && !options.schedule && !options.completedQuestion) {
+    const source = await findOwnedLoopRun(userId, input.resumeRunId)
+    if (!input.clientRequestId || input.sessionId !== source.sessionId || input.novelId !== source.novelId || source.runtimeProtocolVersion !== 1 || !source.taskRootId)
+      throw new DataAccessError(409, 'STALE_RESUME_TARGET', '\u8fd9\u6761\u6d88\u606f\u4e0e\u5f53\u524d\u6682\u505c\u4efb\u52a1\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5237\u65b0\u540e\u518d\u8bd5\u3002')
+    if (input.publicWebQuestion || input.pinnedSkillIds?.length || input.pinnedSubagentId)
+      throw new DataAccessError(409, 'RESUME_SCOPE_CONFLICT', '\u72ec\u7acb\u8054\u7f51\u67e5\u8bc1\u6216\u6307\u5b9a\u65b0\u7684\u6280\u80fd\u3001\u5b50\u0020\u0041\u0067\u0065\u006e\u0074\u0020\u9700\u8981\u65b0\u4efb\u52a1\uff0c\u8bf7\u53e6\u884c\u53d1\u9001\uff0c\u539f\u6682\u505c\u4efb\u52a1\u53ca\u8fdb\u5ea6\u4ecd\u5728\u3002')
+    await assertManagedAttachmentsAccess(input.attachments, userId)
+    // A repeated network submission must return the previously admitted author
+    // message, even if its resumed run has subsequently paused or completed.
+    const existing = await prisma.$transaction(async tx => {
+      const prior = await tx.agentQueuedRequest.findUnique({ where: { id: input.clientRequestId! } })
+      if (!prior) return null
+      const saved = prior.payload as { targetRunId?: string; resumeRunId?: string }
+      if (saved.resumeRunId !== source.id || !saved.targetRunId || prior.userId !== userId || prior.sessionId !== source.sessionId)
+        throw new DataAccessError(409, 'STALE_RESUME_TARGET', '\u8fd9\u6761\u6d88\u606f\u4e0e\u5f53\u524d\u6682\u505c\u4efb\u52a1\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5237\u65b0\u540e\u518d\u8bd5\u3002')
+      const run = await tx.agentRun.findFirst({ where: { id: saved.targetRunId, userId, taskRootId: source.taskRootId } })
+      if (!run) throw new DataAccessError(409, 'STALE_RESUME_TARGET', '\u8fd9\u6761\u6d88\u606f\u4e0e\u5f53\u524d\u6682\u505c\u4efb\u52a1\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5237\u65b0\u540e\u518d\u8bd5\u3002')
+      const message = await (await import('./request-queue.js')).admitResumedLiveMessage(tx, userId, run, input)
+      return { run, message }
+    })
+    if (existing) {
+      const placement = await readRunExecutionPlacement(existing.run)
+      const executionLocation = isDeviceExecutionPlacement(placement) ? 'device' as const : isCloudExecutionPlacement(placement) ? 'cloud' as const : undefined
+      return { runId: existing.run.id, sessionId: source.sessionId, runGoalId: null, status: existing.run.status,
+        streamUrl: `/api/agent/runs/${existing.run.id}/stream`, resumed: true, ...existing.message,
+        ...(executionLocation ? { executionLocation, observerIndependent: true as const } : {}) }
+    }
+    const result = await continueLoopRunLocked(userId, source.id, undefined, undefined, input)
+    return { ...result, resumed: true }
+  }
   // Older clients can send a directory selection when no chapter is open.
   // Discard it for both engines, but retain the original rollout for this envelope.
   const orphanedSelection = !input.chapterId?.trim() && !!input.selection
@@ -1481,6 +1511,7 @@ async function continueLoopRunLocked(
   runId: string,
   model?: ContinueLoopRunModelSelection,
   activation?: { goalId: string; epoch: bigint },
+  authorInput?: StartAgentLoopRunRequest,
 ): Promise<StartAgentLoopRunResponse> {
   let run = await findOwnedLoopRun(userId, runId)
   await assertGovernanceAllowed(userId, 'agent')
@@ -1533,7 +1564,7 @@ async function continueLoopRunLocked(
     await assertManagedAttachmentsAccess(admitted?.attachments, userId)
     const currentSpec = taskSpecSchema.safeParse(run.taskSpec)
     const bootstrap = currentSpec.success && currentSpec.data.scope.capabilityCatalog
-      ? await (await import('./runtime-bootstrap.js')).resumeFreshBootstrap(userId, runId) : null
+      ? await (await import('./runtime-bootstrap.js')).resumeFreshBootstrap(userId, runId, authorInput) : null
     if (bootstrap) {
       // Project the real old pause before selecting this same unstarted run's
       // reconnect position, otherwise its old terminal event closes Continue.
@@ -1542,7 +1573,8 @@ async function continueLoopRunLocked(
       if (!executionLocation) ownScheduledConnection(runId)
       if (executionLocation !== 'device') void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
         .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
-      return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0, ...observer }
+      return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0, ...observer,
+        ...(bootstrap.messageId ? { messageId: bootstrap.messageId, messageCreatedAt: bootstrap.messageCreatedAt } : {}) }
     }
     // Resume may only need to deliver/settle an already-paid result. The
     // provider adapter checks credits before any genuinely new paid request.
@@ -1550,7 +1582,7 @@ async function continueLoopRunLocked(
       payload: { path: ['runIds'], array_contains: [runId] } }, orderBy: { sequence: 'desc' }, select: { id: true } })
     if (!pause) throw new DataAccessError(409, 'RESUME_PAUSE_MISSING', '这次暂停的记录不完整，暂时接不上。请在输入框写一下接下来要做什么。')
     const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id,
-      ...(activation ? { activation } : { refreshRejectedModel: true, retryModel: model }) })
+      ...(activation ? { activation } : { refreshRejectedModel: true, retryModel: model, authorInput }) })
     // The resume transaction verifies any route change against the original provider receipt.
     if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
       if (!executionLocation) ownScheduledConnection(resumed.run.id)
@@ -1561,7 +1593,8 @@ async function continueLoopRunLocked(
         }
       })
     }
-    return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream`, ...observer }
+    return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream`, ...observer,
+      ...(resumed.messageId ? { messageId: resumed.messageId, messageCreatedAt: resumed.messageCreatedAt } : {}) }
   }
   assertLegacyRuntimeCompatible(run)
 
