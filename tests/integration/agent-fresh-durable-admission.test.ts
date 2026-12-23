@@ -1164,8 +1164,10 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       select: { status: true, effectReceipt: { select: { result: true } } }, orderBy: { createdAt: 'asc' } })
     if (malformed) {
       expect(requests[2].tool_choice).toBe('required')
-      expect(requests[2].max_tokens).toBe(source === 'higher capacity' ? 12000 : env.aiTextMaxOutputTokens)
-      expect(requests.at(-1)?.max_tokens).toBe(env.aiTextMaxOutputTokens)
+      const admittedLimit = source === 'higher capacity' ? 12000 : env.aiTextMaxOutputTokens
+      expect(requests[0].max_tokens).toBe(admittedLimit)
+      expect(requests[2].max_tokens).toBe(admittedLimit)
+      expect(requests.at(-1)?.max_tokens).toBe(admittedLimit)
       if (source === 'read then stop') {
         expect(requests[4].tool_choice).toBe('required')
         expect(JSON.stringify(requests[4].messages)).toContain('执行器恢复提示')

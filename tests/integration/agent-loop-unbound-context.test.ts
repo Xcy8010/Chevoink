@@ -425,7 +425,8 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
     expect(await simulate(true)).toEqual(control)
   }), 60000)
 
-  it.each(['settled', 'pending_settlement'] as const)('%s empty response recovery uses the real request, reservation and settlement', async settlement => fixture(async f => {
+  it.each(['settled', 'stalled', 'pending_settlement'] as const)('%s empty response recovery uses the real request, reservation and settlement', async scenario => fixture(async f => {
+    const settlement = scenario === 'pending_settlement' ? 'pending_settlement' : 'settled'
     const novel = await prisma.novel.create({ data: { authorId: f.userId, title: '未命名作品', slug: randomUUID(), summary: '' } })
     const session = await prisma.agentSession.create({ data: { userId: f.userId, novelId: novel.id, title: '普通问候' } })
     const runId = randomUUID(), prompt = '你好'
@@ -461,8 +462,8 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
       expect(prepared).toMatchObject({ action: 'agentLoopTurn', providerName: 'deepseek', modelName: runtime.modelName,
         modelTier: 'speed', multiplierBps: 10000, usageSource: 'prepared', billingStatus: 'prepared', billingSnapshot: price })
       expect(prepared.reservedCreditMilli).toBeGreaterThan(0)
-      if (bodies.length > 4) throw new Error('unexpected extra provider request')
-      const truncated = bodies.length <= 3, completionTokens = truncated ? body.max_tokens as number : 4
+      if (bodies.length > 2) throw new Error('unexpected extra provider request')
+      const truncated = bodies.length === 1 || scenario === 'stalled', completionTokens = truncated ? body.max_tokens as number : 4
       const frame = { choices: [{ delta: truncated ? { reasoning_content: 'Synthetic unfinished reasoning.' } : { content: '你好。' },
         finish_reason: truncated ? 'length' : 'stop' }], usage: { prompt_tokens: 12, completion_tokens: completionTokens,
         total_tokens: 12 + completionTokens } }
@@ -472,20 +473,20 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
     expect(vi.isMockFunction(aiService.chatWithTools)).toBe(false)
     await executeAgentRun({ runId, sessionId: session.id, userId: f.userId, novelId: novel.id, chapterId: null,
       mode: 'build', prompt, modelTier: 'speed', reasoningEffort: 'high', qualityMode: 'premium' })
-    expect(fetcher).toHaveBeenCalledTimes(settlement === 'settled' ? 4 : 1)
-    expect(bodies.map(body => body.max_tokens)).toEqual(settlement === 'settled' ? [8192, 16384, 32768, 65536] : [8192])
+    expect(fetcher).toHaveBeenCalledTimes(settlement === 'settled' ? 2 : 1)
+    expect(bodies.map(body => body.max_tokens)).toEqual(settlement === 'settled' ? [4096, 4096] : [4096])
     const saved = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })
-    expect(saved).toMatchObject({ status: settlement === 'settled' ? 'completed' : 'failed', currentTurn: bodies.length,
+    expect(saved).toMatchObject({ status: scenario === 'settled' ? 'completed' : 'failed', currentTurn: bodies.length,
       runtimeProtocolVersion: 0, taskRootId: null, modelTier: 'speed', customModelId: null, reasoningEffort: 'high' })
     expect(saved.taskSpec).toMatchObject({ writingPacing: 'conversation_only', qualityMode: 'premium' })
     const payments = await prisma.aiUsageLog.findMany({ where: { agentRunId: runId }, orderBy: { turn: 'asc' } })
     expect(payments).toHaveLength(bodies.length)
-    expect(payments[0]).toMatchObject({ usageSource: 'reported', billingStatus: settlement, requestTokens: 12, responseTokens: 8192 })
+    expect(payments[0]).toMatchObject({ usageSource: 'reported', billingStatus: settlement, requestTokens: 12, responseTokens: 4096 })
     const ledger = await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId, kind: 'usage' } })
     const account = await prisma.creditAccount.findUniqueOrThrow({ where: { userId: f.userId } })
     if (settlement === 'settled') {
-      expect(payments.map(payment => payment.responseTokens)).toEqual([8192, 16384, 32768, 4])
-      expect(ledger).toHaveLength(4)
+      expect(payments.map(payment => payment.responseTokens)).toEqual([4096, scenario === 'stalled' ? 4096 : 4])
+      expect(ledger).toHaveLength(2)
       for (const payment of payments) {
         expect(payment).toMatchObject({ billingSnapshot: price, usageSource: 'reported', billingStatus: 'settled', requestTokens: 12, reservedCreditMilli: 0 })
         expect(payment.creditChargeMilli).toBe(credits.calculateTokenChargeMilli(payment.requestTokens!, payment.responseTokens!))
@@ -494,7 +495,11 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
       }
       expect(account.dailyUsedMilli).toBe(payments.reduce((total, payment) => total + payment.creditChargeMilli, 0))
       const messages = await prisma.agentMessage.findMany({ where: { runId, role: 'assistant' } })
-      expect(messages.flatMap(message => message.parts as Array<{ type: string; text?: string }>)).toContainEqual({ type: 'text', text: '你好。' })
+      const parts = messages.flatMap(message => message.parts as Array<{ type: string; text?: string }>)
+      if (scenario === 'stalled') {
+        expect(saved.errorMessage).toContain('连续两次未产生新内容')
+        expect(parts).not.toContainEqual({ type: 'text', text: '你好。' })
+      } else expect(parts).toContainEqual({ type: 'text', text: '你好。' })
     } else {
       expect(payments[0]).toMatchObject({ creditChargeMilli: 0, billingSnapshot: price })
       expect(payments[0].reservedCreditMilli).toBeGreaterThan(0)
