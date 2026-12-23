@@ -1,3 +1,4 @@
+import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
 import type { ChatCompletionResult, ChatMessage, ToolCallRequest } from '../ai-service.js'
 
 // A reasoning-only exhaustion has no public answer or native call to carry
@@ -8,8 +9,45 @@ function emptyContinuation(messages: ChatMessage[], index: number) {
     && !message.responsesContinuation && next?.role === 'system' && next.content.startsWith('[执行器恢复提示 ')
 }
 
+// Inspect saved turns, not a worker-local counter. Provider-bound reasoning is
+// counted here even though withoutEmptyContinuations must retain that pair.
+function previousRecoveryAnswer(before: ChatMessage[]) {
+  let recovery = false
+  for (let i = before.length - 1; i >= 0; i--) {
+    const message = before[i]
+    if (message.role === 'system') {
+      recovery ||= message.content.startsWith('[执行器恢复提示 ')
+      continue
+    }
+    if (recovery && message.role === 'assistant' && !message.toolCalls?.length) {
+      return stripAssistantHistoryTime(message.content ?? '').trim()
+    }
+    break
+  }
+}
+
+export const stalledOutputNotice = '模型连续两次未产生新内容，已停止自动重试，进度已保留。'
+
+// Both execution paths allow one correction. Never stop a genuine continuation
+// that adds new text, or a completed answer merely because it is short.
+export function repeatedOutput(previous: string | undefined, answer: string, finishReason?: string | null) {
+  const text = stripAssistantHistoryTime(answer).trim()
+  return (!text || finishReason === 'length') && previous === text
+}
+
+export function repeatedUnproductiveAnswer(before: ChatMessage[], answer: string, finishReason?: string | null) {
+  return repeatedOutput(previousRecoveryAnswer(before), answer, finishReason)
+}
+
+// Only a persisted executor cutoff paired with a genuinely empty answer.
+export function emptyOutputCutoff(messages: ChatMessage[]) {
+  const last = messages.at(-1)
+  return last?.role === 'system' && /^\[执行器恢复提示 [a-f0-9]{64}\] 原模型输出被截断。/u.test(last.content)
+    && emptyContinuation(messages, messages.length - 2)
+}
+
 export function recoveringEmptyTurn(messages: ChatMessage[]) {
-  return emptyContinuation(messages, messages.length - 2)
+  return previousRecoveryAnswer(messages) === ''
 }
 
 // Only a committed write to this chapter can move the next tool window
@@ -56,7 +94,7 @@ export function withArgumentRepair(messages: ChatMessage[], active: boolean): Ch
   if (!active) return messages
   const rejected = argumentRepairTools(messages)
   const plan = rejected.includes('plan_save')
-  const detail = plan ? '新建细纲时保留 planKind=detail、已读取的 parentPlanId 和原章节 target。先独立保存第一个完整小节，取得 planId 后把余下小节按顺序追加到同一份细纲，写全再交付。已有非空计划的整体替换仍须一次完整提交。' : ''
+  const detail = plan ? '新建细纲时保留 planKind=detail、已读取的 parentPlanId 和原章节 target。仅截断时按回执临时缩小本次提交，成功后恢复合并相邻小节，按顺序写全再交付。已有非空计划的整体替换仍须一次完整提交。' : ''
   const review = rejected.includes('chapter_review_batch')
     ? '批量检查要求至少两章，不要为凑数扩展范围。只有一章时，在授权范围内按原检查类型选 continuity_validate 或 quality_analyze；自定义检查保留原技能和要求。' : ''
   const memory = rejected.includes('memory_save')
@@ -110,6 +148,11 @@ export function pendingDraftRepair(messages: readonly ChatMessage[]) {
     if (!names.length) return
     return { names, truncated: batch.truncated, reminded: reminded || isRepairReminder(messages[end - 1]) }
   }
+}
+
+// A rejected, incomplete native call is distinct from a schema error.
+export function truncatedPlanRepair(repair: ReturnType<typeof pendingDraftRepair>) {
+  return repair?.truncated === true && repair.names.length === 1 && repair.names[0] === 'plan_save'
 }
 
 /** Keep the attempted definition reachable, including during a readback.

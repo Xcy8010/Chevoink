@@ -300,7 +300,7 @@ it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] 
   expect(screen.queryByText('本期额度已用完')).toBeNull()
 })
 
-it('shows thinking after a failed plan save only while the Agent is working', async () => {
+it.each([false, true])('shows thinking after a plan receipt only while the Agent is working (saved=%s)', async saved => {
   const sessionId = 'failed-plan-gap', runId = 'plan-gap-run', messageId = 'dm-' + 'f'.repeat(48)
   const ts = new Date().toISOString()
   vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
@@ -316,10 +316,11 @@ it('shows thinking after a failed plan save only while the Agent is working', as
   act(() => {
     const { applyEvent } = useAgentStore.getState()
     applyEvent({ type: 'tool.call', seq: 2, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', title: '保存计划', args: { title: '第二十一章细纲' } })
-    applyEvent({ type: 'tool.result', seq: 3, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', ok: false, summary: '合成保存失败' })
+    applyEvent({ type: 'tool.result', seq: 3, ts, runId, messageId, callId: 'plan', toolName: 'plan_save', ok: saved, summary: saved ? '已保存' : '合成保存失败',
+      ...(saved ? { display: { kind: 'planFile' as const, artifactId: 'plan-id', title: '第二十一章细纲', content: '第一场。' } } : {}) })
   })
-  const step = await screen.findByRole('button', { name: '保存《第二十一章细纲》' })
-  const thinking = await screen.findByText('正在思考')
+  const step = await screen.findByRole('button', { name: saved ? /已.*第二十一章细纲/ : '保存《第二十一章细纲》' })
+  const thinking = await screen.findByText('正在思考', {}, { timeout: 3000 })
   expect(thinking.classList.contains('agent-processing-shimmer')).toBe(true)
   act(() => useAgentStore.getState().applyEvent({ type: 'tool.call', seq: 4, ts, runId, messageId,
     callId: 'check', toolName: 'memory_search', title: '核对设定', args: {} }))

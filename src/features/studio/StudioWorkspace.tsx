@@ -1254,7 +1254,7 @@ export default function StudioWorkspace() {
     setLastSavedAt: setChapterLastSavedAt, setSaveMessage: setChapterSaveMessage })
   const bufferedEditor = useRef<() => boolean>(() => false)
   bufferedEditor.current = () => chapterDirtyRef.current || Boolean(chapterDraftChoice) || hasChapterBuffer(manuscriptKey)
-  const { accept: previewWrite, preview, close: closePreview } = useWritePreview(chapterStreamOwner, autoFollow && !bufferedEditor.current())
+  const { accept: previewWrite, preview, close: closePreview, browse, canFollow } = useWritePreview(chapterStreamOwner, autoFollow && !bufferedEditor.current())
   const previewKey = preview?.viewKey ?? preview?.key
   const chapterViewerLoading = StudioChapterViewer.usePendingImport()
   const previewingChapter = workDesktop && Boolean(preview?.chapter)
@@ -1273,7 +1273,7 @@ export default function StudioWorkspace() {
   // 自动追踪：Agent 写入章节时编辑器跟随跳转（用户正在手动编辑未保存时不打断）
   const agentFollowChapterRef = useRef<(chapterId: string) => void>(() => {})
   agentFollowChapterRef.current = (chapterId: string) => {
-    if (!useAgentStore.getState().autoFollow || bufferedEditor.current()) {
+    if (!useAgentStore.getState().autoFollow || !canFollow(useAgentStore.getState().runId) || bufferedEditor.current()) {
       return
     }
     // 自动追踪更新正文查看器；检查区页签由用户选择，不随正文增量重置。
@@ -1677,7 +1677,7 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        if (!journalReplay && live.autoFollow && !bufferedEditor.current()) {
+        if (!journalReplay && live.autoFollow && canFollow(event.runId) && !bufferedEditor.current()) {
           setWorkViewer('document')
           setActiveAgentArtifactId(planArtifact.id)
           setSelectedTreeItemId(`plan:server-${display.artifactId}`)
@@ -1749,7 +1749,7 @@ export default function StudioWorkspace() {
           const draft = current.find(artifact => artifact.backendArtifactId === display.artifactId && artifact.planLocalDraft)
           return [draft ?? planArtifact, ...current.filter(artifact => artifact.backendArtifactId !== display.artifactId)]
         })
-        if (!journalReplay && live.autoFollow && !bufferedEditor.current()) {
+        if (!journalReplay && live.autoFollow && canFollow(event.runId) && !bufferedEditor.current()) {
           setWorkViewer('document')
           setActiveAgentArtifactId(planArtifact.id)
           setSelectedTreeItemId(`plan:server-${display.artifactId}`)
@@ -1877,7 +1877,7 @@ export default function StudioWorkspace() {
         void refreshWorkspaceAfterAgentWrite()
       }
     },
-    [activeNovelId, taskUiUserId, chapterStreamOwner, captureAgentChapterReview, previewWrite, queryClient, refreshWorkspaceAfterAgentWrite, setWorkViewer],
+    [activeNovelId, taskUiUserId, chapterStreamOwner, captureAgentChapterReview, previewWrite, canFollow, queryClient, refreshWorkspaceAfterAgentWrite, setWorkViewer],
   )
 
   useEffect(
@@ -2098,7 +2098,7 @@ export default function StudioWorkspace() {
     }
     changeWorkspaceDocument(next)
   }
-  const handleSelectPlanFromTree = (planId: string) => { openWorkDocument(taskUiScope); selectPlanFromTree(planId) }
+  const handleSelectPlanFromTree = (planId: string) => { browse(agentRunId); openWorkDocument(taskUiScope); selectPlanFromTree(planId) }
   const selectPlanFromToolRef = useRef(handleSelectPlanFromTree)
   const selectAgentTaskWindowFromToolRef = useRef(handleSelectAgentTaskWindow)
   selectChapterFromToolRef.current = handleSelectChapter
@@ -3025,6 +3025,7 @@ export default function StudioWorkspace() {
   function handleSelectChapter(nextChapterId: string, options?: { openSettings?: boolean; showInWork?: boolean; reviewEvidence?: string }) {
     const openSettings = options?.openSettings ?? false
     const selectChapter = () => {
+      browse(agentRunId)
       setReviewEvidence(options?.reviewEvidence && taskUiScope ? { chapterId: nextChapterId, scope: taskUiScope, text: options.reviewEvidence } : undefined)
       setSelectedTreeItemId(`chapter:${nextChapterId}`)
       setEditorChapterSettingsOpen(openSettings)
@@ -4124,6 +4125,7 @@ export default function StudioWorkspace() {
   }
 
   function handleSelectCatalogFromTree() {
+    browse(agentRunId)
     openWorkDocument(taskUiScope)
     setSelectedTreeItemId('catalog')
     setWorkViewer('document')
@@ -4530,7 +4532,7 @@ export default function StudioWorkspace() {
     && workViewerMode === 'chapter' && !workChapterLoadError && preview.revision !== undefined
     && (chapterViewerLoading || !workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
   const writing = preview && !savedPlanFiles.some(plan => plan.localDraft && selectedTreeItemId === 'plan:' + plan.id)
-    ? <WritePreview key={previewKey} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
+    ? <WritePreview key={previewKey} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} onDismiss={() => browse(agentRunId)} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
 
   // Mobile and IDE use the same editing/review contract; only presentation differs.
   function renderEditor(presentation: Pick<ComponentProps<typeof EditorCanvas>, 'variant' | 'onSelectMobileChapter' | 'mobileScope'> = {}) {

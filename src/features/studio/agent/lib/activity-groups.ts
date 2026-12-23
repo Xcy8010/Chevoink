@@ -18,7 +18,6 @@ export type ActivityGroup = {
   childrenByCall: Map<string, ActivityCall[]>
   reportsAfterCall: Map<string, ActivityReport[]>
   writeSegments?: Map<string, string>
-  writeContinuesInNextStep?: boolean
   readLabel?: string
   title?: string
   authoredTitle?: string
@@ -157,6 +156,20 @@ function recoveredDurableCalls(groups: Array<{ group: ActivityGroup; scope: stri
       const failed = call.status === 'failed'
       if (!failed && (!pending.has(owner) || call.status !== 'success' || hasActivityFailure(call) || call.display?.kind === 'question')) continue
       const keys = [activityAttemptKey(call)]
+      // A rejected append can be resubmitted with corrected link metadata.
+      // Reconcile only the identical segment, revision and explicit file batch.
+      if (call.toolName === 'plan_save' && writeBatchId(call)) {
+        const input = call.args as Record<string, unknown>
+        const result = call.display
+        if (input.mode === 'append' && typeof input.planId === 'string' && input.planId
+          && typeof input.expectedContentHash === 'string' && input.expectedContentHash
+          && typeof input.content === 'string' && input.content.trim()
+          && (failed || result?.kind === 'planDiff' && result.artifactId === input.planId
+            && result.after.startsWith(result.before.trimEnd())
+            && result.after.slice(result.before.trimEnd().length).trim() === input.content.trim())) {
+          keys.push(JSON.stringify(['plan-append', writeBatchId(call), input.planId, input.expectedContentHash, input.content]))
+        }
+      }
       const args = call.args as { memoryId?: unknown; section?: unknown } | undefined
       // Invalid arguments never reached storage. A confirmed write to this
       // same card section supplies the missing outcome even after a correction.
@@ -312,7 +325,7 @@ export function presentWriteBatches(group: ActivityGroup, runActive: boolean): A
       const unresolved = group.unsettled && writes.includes(group.unsettled) ? group.unsettled : undefined
       const latest = unresolved ?? last
       const finished = !writeBatchId(last) || (last.args as { writeBatchFinal?: unknown } | null)?.writeBatchFinal === true
-      const pending = latest.status === 'running' || latest.status === 'success' && !finished && !group.writeContinuesInNextStep
+      const pending = latest.status === 'running' || latest.status === 'success' && !finished
       const showRunning = pending && runActive && !group.closed && !group.completed
       // Progress belongs to the active segment. The file detail keeps the
       // cumulative receipt until another segment actually succeeds.
@@ -350,6 +363,20 @@ function correctsInput(previous: ActivityCall, next: ActivityCall) {
   const before = previous.args as Record<string, unknown> | null
   const after = next.args as Record<string, unknown> | null
   return !Object.keys(before ?? {}).some(key => /Id$/u.test(key) && before?.[key] && after?.[key] && before[key] !== after[key])
+}
+
+// A concrete delivery keeps its receipt while the panel takes over the wait.
+// Reading a chapter returns a reference too, but the visible step is still a lookup.
+function keepsReceipt(call: ActivityCall) {
+  if (call.preparing || call.status !== 'success' || call.partialWrite) return false
+  if (writeBatchId(call) && (call.args as { writeBatchFinal?: boolean }).writeBatchFinal !== true) return false
+  const display = call.display
+  return call.toolName === 'ask_user' || display?.kind === 'question'
+    || display?.kind === 'chapterDiff' || display?.kind === 'chapterRef' && call.toolName !== 'chapter_read'
+    || display?.kind === 'qualityReport' || display?.kind === 'reviewBatch'
+    || display?.kind === 'storyCompiler' && display.phase === 'check'
+    || display?.kind === 'planDiff' || display?.kind === 'planFile' && call.toolName !== 'plan_read'
+    || display?.kind === 'exportReady'
 }
 
 export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'id' | 'role' | 'runId' | 'goalId' | 'parts' | 'runTiming' | 'completedAt' | 'goalContinuation' | 'liveInput'>[]) {
@@ -508,17 +535,14 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       const openBatch = openWrite?.owner.runId === sourceRunId ? openWrite : undefined
       const writeRelation = openBatch ? sectionWriteRelation(openBatch.call, part)
         : current && !current.closed && previousCall?.runId === sourceRunId ? sectionWriteRelation(current.calls.at(-1), part) : undefined
-      // A new public report separates presented steps even when the next
-      // operation continues writing to the same file in the same batch.
+      // A report is visible prose, not a new file. Keep the original write row
+      // for a verified append, even after an intervening read or correction.
       const serialStep = serial || current?.serial
-      const startsReportedStep = serialStep && publicTextSinceAction
-      if (writeRelation === 'continued' && openBatch && (startsReportedStep || serialStep && current !== openBatch.owner.group)) {
-        openBatch.owner.group.writeContinuesInNextStep = true
-      }
-      const batch = startsReportedStep ? undefined : openBatch
-      const relation = startsReportedStep ? undefined : writeRelation
+      const startsReportedStep = serialStep && publicTextSinceAction && writeRelation !== 'continued'
+      const batch = openBatch
+      const relation = writeRelation
       if (relation === 'unbound') continue
-      if (!serialStep && batch && relation === 'continued' && current !== batch.owner.group) {
+      if (batch && relation === 'continued' && current !== batch.owner.group) {
         // A version check between chunks stays a separate read. The next
         // explicit append updates the original file operation in place.
         if (current) current.closed = true
@@ -550,7 +574,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       const afterChapterChange = previousTool?.display?.kind === 'chapterDiff' && nextStage.phase === 'read'
       // A mixed search/save group otherwise shows only the last card's title.
       const memoryBoundary = previousTool?.toolName === 'memory_search' && part.toolName === 'memory_save'
-      const startsStep = serialStep ? startsReportedStep || reviewBoundary || afterChapterChange || memoryBoundary
+      const startsStep = serialStep ? relation === 'different' || startsReportedStep || reviewBoundary || afterChapterChange || memoryBoundary
         : leavingBatch || relation === 'different' || separatesReviewBatch || separate && (stageReports.some(report => !report.followingCallId) || !hasPublicReport && !hasActivityTitle)
       if (!current || current.closed || startsStep) {
         if (current && !(leavingBatch && nextStage.phase === 'read')) current.closed = true
@@ -637,7 +661,6 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
     group.unfinished = Boolean(group.unsettled) || group.calls.some(part => !part.preparing && part.status === 'running') || stageCalls.every(part => part.preparing)
     group.completed = completedRuns.has(sourceRunId)
     group.paused = pausedRuns.get(sourceRunId)
-    if (group.title && !group.closed && !group.completed) activeByRun.set(sourceRunId, group)
     for (const part of group.calls) {
       const reply = savedReply(part)
       if (reply) savedReplyByRun.set(group.runId, reply)
@@ -652,6 +675,7 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
     const runId = message.runTiming?.sourceRunId ?? message.runId
     if (message.role !== 'assistant') {
       if (!message.goalContinuation) {
+        if (!runningByRun.has(runId)) activeByRun.delete(runId)
         continuingByRun.delete(runId)
         waitingAfterFailureByRun.delete(runId)
       }
@@ -664,12 +688,16 @@ export function projectActivityGroups(messages: readonly Pick<AgentUIMessage, 'i
       if (part.type === 'tool-call' && !part.subagentCallId) {
         const group = messageGroups?.get(part.callId)
         if (!group) continue
+        if (!runningByRun.has(runId)) {
+          if (group.title && !group.closed && !group.completed && !keepsReceipt(part)) activeByRun.set(runId, group)
+          else activeByRun.delete(runId)
+        }
         if (!part.preparing && hasActivityFailure(part) && !runningByRun.has(runId) && !completedRuns.has(runId)) {
           waitingAfterFailureByRun.add(runId)
         } else waitingAfterFailureByRun.delete(runId)
         // Only the most recent visible action can carry the wait for the next
         // step. Keep failures and individual tool receipts in their real state.
-        if (part.toolName !== 'ask_user' && !group.closed && !group.completed && !group.unfinished
+        if (!keepsReceipt(part) && !group.closed && !group.completed && !group.unfinished
           && !runningByRun.has(runId) && part.status === 'success') continuingByRun.set(runId, group)
         else continuingByRun.delete(runId)
       } else if (part.type === 'context-compaction' || (part.type === 'text' && !hidden?.has(textIndex))) {

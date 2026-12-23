@@ -100,10 +100,10 @@ const LocalFirstTextarea = forwardRef<HTMLTextAreaElement, LocalFirstTextareaPro
     clearCommitTimer()
     if (localRef.current !== committedRef.current) {
       const author = authorCommitRef.current
-      if (author && author.key !== currentKeyRef.current) return
+      if (!author || author.key !== currentKeyRef.current) return
       committedRef.current = localRef.current
       // Preserve the revision that owned this input when another writer changed the chapter.
-      const commit = author && (readOnlyRef.current || (author.chapter && author.base !== externalValueRef.current))
+      const commit = (readOnlyRef.current || (author.chapter && author.base !== externalValueRef.current))
         ? author.commit : onCommitRef.current
       commit(localRef.current)
     }

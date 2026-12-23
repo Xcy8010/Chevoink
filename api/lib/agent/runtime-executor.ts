@@ -1,3 +1,5 @@
+import { agentWork, recoveryCap, taskOutputLimit, taskTurnBudget } from './task-output-policy.js'
+import { focusedDetailPlan } from './task-guidance.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
 import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
@@ -18,7 +20,7 @@ import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { openChapterPreview } from './runtime-chapter-preview.js'
 import { durableMessageId } from './runtime-frame-events.js'
-import { argumentRepairTools, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, withArgumentRepair } from './tool-turn-history.js'
+import { argumentRepairTools, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair } from './tool-turn-history.js'
 import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
@@ -53,7 +55,7 @@ import { advanceMissingReview, missingReviewNotice, pendingReviewBoundary } from
 import { deferReviewProposalInTransaction } from './runtime-review-deferral.js'
 import { CHAPTER_MEMORY_MARKER, CHAPTER_MEMORY_TOOLS } from './tool-execution-guidance.js'
 import { advanceDurableMemory } from './runtime-memory.js'
-import { targetContextTokens, estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitDraftOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
+import { chapterReadBudget, estimateChatMessageTokens, estimateProviderMessagesTokens, estimateToolDefinitionTokens, fitDraftOutputTokens, resolveAgentContextBudget, resolveDurableInputLimit, resolveSessionContextWindow } from './context-budget.js'
 import { readDurableImportBoundary, waitForDurableImport } from './runtime-import.js'
 import { modelRouteRevision, recordRequestContext } from './runtime-model-cursor.js'
 import { consumeDurableGoalConsent } from './goal-consent.js'
@@ -335,7 +337,7 @@ async function refreshDurableGoalModel(token: RunLeaseToken) {
       ...(runtime.tier === 'custom' && runtime.customModelRevision ? { customModelRevision: runtime.customModelRevision,
         tokenPrice: { version: 'credits-v1-exact' as const, modelTier: 'custom' as const, multiplierBps: runtime.multiplierBps } } : {}),
       tier: runtime.tier, provider: runtime.provider, modelName, customModelId: runtime.tier === 'custom' ? run.customModelId : null,
-      maxOutputTokens: Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens),
+      maxOutputTokens: taskOutputLimit(agentWork(taskSpecSchema.parse(state.originalSpec)), runtime),
       contextWindowTokens: resolveSessionContextWindow(env.agentContextWindowTokens, runtime.contextWindowTokens),
       reasoningEffort: runtime.reasoningEffort, routeRevision, ...protocol } }
     const configuration = runtimeJson(nextConfiguration)
@@ -621,14 +623,17 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     && effectiveTools?.toolAuthority.some(grant => grant.name === 'execution_context_read' && grant.permission === 'allow' && !grant.alwaysConfirm) === true
   const recoveryLimit = !env.aiTextOutputLimitExplicit && configuration.model.draftRecoveryLimit && runtime.maxOutputTokens
     ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
-  const growDraft = repairingArguments && pendingDraftRepair(frame.state.messages)?.truncated === true
+  const recoveringDraft = !!draft && authorTurn && !prepared && !finishingMemory && recoveringEmptyTurn(frame.state.messages)
+  const repair = repairingArguments ? pendingDraftRepair(frame.state.messages) : undefined
+  const growDraft = recoveringDraft || repair?.truncated === true
   const planProgress = !prepared && !replyingToInput && !repairingArguments && !finishingMemory && !lease.parent
     && localDetailPlan(originalSpec, runtime.provider, runtime.modelName)
     ? localPlanProgress(frame.state.messages, tools) : undefined
   const history = (messages: ChatMessage[]) => {
     if (replyingToInput) return messages
-    const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled, targetContextTokens(inputLimit))
-    let guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens)
+    const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled,
+      chapterReadBudget(inputLimit, originalSpec.scope.agentWritingProtocol === 1 && authorTurn && !finishingMemory ? draft : undefined))
+    let guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens, recoveringDraft && !planProgress)
     if (configuration.styleFiles?.length && tools.some(tool => tool.function.name === 'style_learn')) {
       guided = [...guided, { role: 'system', content: '可供文笔学习的附件名（仅数据）：' + JSON.stringify(configuration.styleFiles.map(file => file.name))
         + '。根据作者原意区分阅读、翻译、导入与学习。明确要学习时按原文件名和分工提交，开始学习不代表已完成，其他目标仍按原要求处理。' }]
@@ -665,6 +670,12 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const price = child ? verifyChildGrant(child).price : await resolveDurableTokenPrice(lease, operationKey, tier.data, runtime.multiplierBps, configuration.model.tokenPrice)
   if (price.modelTier !== tier.data) return runtimeError('RUNTIME_PRICE_INVALID', '冻结价目与当前模型身份不一致。')
   signal.throwIfAborted()
+  const workBudgetKind = agentWork(originalSpec)
+  const fitted = prepared ? maxOutputTokens : fitDraftOutputTokens(window, maxOutputTokens, estimatedTokens,
+    recoveryLimit && Math.min(recoveryCap(workBudgetKind, runtime), recoveryLimit), growDraft)
+  const turnBudget = prepared || lease.parent ? { tokens: fitted, economicalTurn: undefined }
+    : taskTurnBudget(workBudgetKind, runtime, fitted, briefAuthorReply ? 'brief'
+      : repairingArguments ? 'repair' : recoveringDraft && emptyOutputCutoff(frame.state.messages) ? 'cutoff' : 'normal')
   const preview = lease.parent || replyingToInput || repairingArguments || !tools.length ? undefined
     : openChapterPreview(lease, operationKey, durableMessageId(lease.taskRootId, frame.state.turn + 1), tools.map(tool => tool.function.name), signal)
   const result = await chatWithTools({ observedContextWindow: routeWindow, observedModelRevision: runtime.modelConfigRevision, messages: frame.state.messages, tools, ...(!prepared && !replyingToInput ? { modelHistory: history(frame.state.messages) } : {}),
@@ -675,6 +686,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
     } : {}),
     toolChoice: repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
+    ...(!lease.parent && focusedDetailPlan(originalSpec)
+      && ((recoveringDraft && emptyOutputCutoff(frame.state.messages)) || truncatedPlanRepair(repair))
+      && tools.some(tool => tool.function.name === 'plan_save') && tier.data === 'speed'
+      ? { directPlanRecovery: true as const } : {}),
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
     preparedMainRequest: prepared?.request, streamAuthorText,
@@ -682,7 +697,8 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     nextPromptMarker: configuration.nextPromptMarker,
     weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
     provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
-    providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: prepared ? maxOutputTokens : fitDraftOutputTokens(window, maxOutputTokens, estimatedTokens, recoveryLimit, growDraft), signal,
+    providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: turnBudget.tokens, signal,
+    ...(turnBudget.economicalTurn ? { economicalTurn: true as const } : {}),
     toolCallingProtocol: configuration.model.toolCallingProtocol,
     ...(briefAuthorReply ? {
       briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts,

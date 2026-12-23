@@ -12,6 +12,12 @@ export const SAVED_PLAN_CLOSING_GUIDANCE = '计划已有实际保存回执。原
 /** Short operating guidance for server-interpreted author requests. Tool
  * contracts and domain transactions own execution rules; this is neither an
  * authorization source nor a second workflow. Legacy durable frames stay saved. */
+export function focusedDetailPlan(task: TaskSpec) {
+  const effects = task.scope.authorEffects
+  return task.intent === 'plan' && task.scope.agentWritingProtocol === 1 && !!effects?.artifact
+    && !effects.manuscript && !effects.structure && task.goals.some(goal => goal.includes('细纲'))
+}
+
 export function taskOperatingGuidance(task: TaskSpec, mode: AgentExecutionMode): string | null {
   const reviewWorkflow = chapterReviewWorkflowEnabled(task)
   const sequential = sequentialWritingEnabled(task)
@@ -32,6 +38,8 @@ export function taskOperatingGuidance(task: TaskSpec, mode: AgentExecutionMode):
 本次是研究。搜索用于定位来源，网页读取用于获得原文；核对作品、作者、章节、范围与完整性。简介、目录、预览、乱码或受限页面不是完整正文，不凭它们补造情节。遇登录、付费墙、验证码或拒绝访问就说明限制，使用允许访问且身份可核实的来源。报告引用实际读到的内容，区分证据与推断；可分段保存研究报告，不顺带改小说。`
   if (mode !== 'build' && task.scope.authorEffects.manuscript) return `${shared}
 作者提出了创作或修订目标，本轮只完成当前模式允许的分析与规划。明确说明尚未执行的正文操作，不把建议、草稿或计划说成已写入；执行模式下再按原授权处理正文。`
+  if (focusedDetailPlan(task)) return `${shared}
+本次交付是章节细纲。长篇规划中的卷级要求仅作承接依据，沿用已确定的作品定位，不重新论证全书。先核实大纲、前文承接和作者指定的事实，再用人物当下掌握的信息安排场景。按真实进展简短汇报，计划中的事件尚未发生，不创建或改写章节正文。`
   const unboundWriter = mode === 'build' && task.scope.agentWritingProtocol === 1 && !task.scope.agentWritingBinding
   if (!unboundWriter && (task.writingPacing === 'proposal_only' || !task.scope.authorEffects.manuscript)) return `${shared}
 本次未授权作品正文写入。围绕作者要求在聊天交付正文、答复或规划；明确要求保存的产物使用真实对象，按实际范围处理。`

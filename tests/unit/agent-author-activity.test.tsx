@@ -1470,7 +1470,7 @@ it('settles a durable failed save from a later success for the same card section
   expect(row.closest('[data-author-activity]')?.textContent).not.toMatch(/未完成|暂停|参数校验失败/)
 })
 
-it('keeps a continued file write with its new report when an intervening read precedes the append', () => {
+it('keeps a continued file write in the original row across a report and intervening read', () => {
   const durable = (id: string, parts: AgentMessagePart[]) => message('dm-' + id.repeat(48), parts)
   const firstWrite = call('first', 'plan_save', { args: { writeBatchId: 'draft' },
     display: { kind: 'planFile', title: '细纲', artifactId: 'outline', content: '开场' } })
@@ -1481,9 +1481,9 @@ it('keeps a continued file write with its new report when an intervening read pr
   const result = projectActivityGroups([first, next])
   const start = result.byMessage.get(first.id)?.get('first')
   const end = result.byMessage.get(next.id)?.get('second')
-  expect(start?.calls.map(call => call.callId)).toEqual([firstWrite.callId])
-  expect(start?.writeContinuesInNextStep).toBe(true)
-  expect(end?.calls.map(p => p.callId)).toEqual(['read', 'second'])
+  expect(start?.calls.map(call => call.callId)).toEqual([firstWrite.callId, secondWrite.callId])
+  expect(end).toBe(start)
+  expect(result.byMessage.get(next.id)?.get('read')?.calls.map(p => p.callId)).toEqual(['read'])
 })
 
 it('uses the matching later tool result across two durable reports while retaining unrelated failures', () => {
@@ -1565,11 +1565,11 @@ it('updates one reading step as its tools run and starts a new save step after e
   view.rerender(<Transcript messages={completed([reads, firstSave, quietAppend, lastSave])} />)
   expect(screen.getByRole('button', { name: '已查看创作计划、加载创作技能 · 核对分场准备' })).toBe(row)
   const saves = screen.getAllByRole('button', { name: '已保存《细纲》' })
-  expect(saves).toHaveLength(2)
-  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(3)
+  expect(saves).toHaveLength(1)
+  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(2)
   const between = screen.getByText(endingReport.text)
   expect(saves[0].compareDocumentPosition(between) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(between.compareDocumentPosition(saves[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(saves[0].closest('[data-author-activity]')?.textContent).toContain('细纲')
   fireEvent.click(row)
   expect(row.closest('[data-author-activity]')?.querySelectorAll('[data-activity-tool]')).toHaveLength(2)
 })
@@ -2182,4 +2182,38 @@ it('completes only a matching live prefix when the preview overtakes journal del
   const later = [...prefix, call('read', 'chapter_read')]
   expect(previewPreface(later, full, true)).toEqual(later)
   expect(prefix[0].text).toBe('我先')
+})
+
+it.each(['plan_read', 'project_search'])('keeps the latest %s and chapter lookup moving across empty model turns', tool => {
+  const id = 'dm-' + 'f'.repeat(48)
+  const parts = [call('old', 'memory_search'), { type: 'text', text: '我再核对一下。' } as const,
+    call('source', tool), call('last', 'chapter_read', {
+      display: { kind: 'chapterRef', chapterId: 'c', title: '前一章', wordCount: 420, revision: 1 },
+    })]
+  const messages = [message(id, parts), message('dm-' + 'a'.repeat(48), [reasoning])]
+  const view = render(<Transcript active="r" messages={messages} />)
+  const moving = () => view.container.querySelectorAll('.agent-activity-label.agent-processing-shimmer')
+  expect(moving()).toHaveLength(1)
+  expect(moving()[0].textContent).toBe(tool === 'plan_read' ? '正在查看创作计划、查看章节' : '正在搜索前文、查看章节')
+  view.rerender(<Transcript active="r" messages={[...messages, message('update', [{ type: 'text', text: '线索对上了。' }])]} />)
+  expect(moving()).toHaveLength(0)
+  view.rerender(<Transcript messages={messages} />)
+  expect(moving()).toHaveLength(0)
+})
+
+it('keeps one plan row when the same append is corrected after a report without swallowing a different failed segment', () => {
+  const batch = { writeBatchId: 'p', title: '细纲' }
+  const first = call('create', 'plan_save', { args: batch, display: { kind: 'planFile', artifactId: 'doc', title: '细纲', content: '第一场' } })
+  const args = { ...batch, mode: 'append', planId: 'doc', expectedContentHash: 'version-1', content: '第二场' }
+  const failed = call('conflict', 'plan_save', { status: 'failed', args: { ...args, title: '场景二' } })
+  const next = call('append', 'plan_save', { args: { ...args, parentPlanId: 'outline', writeBatchFinal: true },
+    display: { kind: 'planDiff', title: '细纲', beforeTitle: '细纲', artifactId: 'doc', before: '第一场', after: '第一场\n\n第二场' } })
+  const transcript = (part: ActivityCall) => [message('dm-' + 'a'.repeat(48), [first, part]),
+    message('dm-' + 'b'.repeat(48), [{ type: 'text', text: '我补全关联信息后继续。' }, next])]
+  const view = render(<Transcript active="r" messages={transcript(failed)} />)
+  expect(view.container.querySelectorAll('.agent-activity-step')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: '已保存《细纲》' })).toBeTruthy()
+  expect(screen.getByText('我补全关联信息后继续。')).toBeTruthy()
+  const other = transcript({ ...failed, args: { ...args, content: '未保存的另一场' } })
+  expect(projectActivityGroups(other).byMessage.get(other[0].id)?.get('create')?.unsettled).toBeTruthy()
 })

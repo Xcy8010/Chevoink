@@ -1,3 +1,5 @@
+import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
+import { agentWork, taskOutputLimit } from './task-output-policy.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentOperation } from '@prisma/client'
 import { z } from 'zod'
@@ -307,7 +309,7 @@ export async function readCorrectedModelForRetry(tx: RuntimeTx, state: Execution
     ...(route.toolCallingProtocol ? { toolCallingProtocol: route.toolCallingProtocol } : {}),
     ...(route.weightedRoute ? { weightedRoute: route.weightedRoute } : {}),
     modelConfigRevision: current.revision,
-    maxOutputTokens: Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens),
+    maxOutputTokens: taskOutputLimit(agentWork(taskSpecSchema.parse(state.originalSpec)), runtime),
     contextWindowTokens: resolveSessionContextWindow(env.agentContextWindowTokens, runtime.contextWindowTokens),
     routeRevision: modelRouteRevision(route), tokenPrice: price } } }
 }

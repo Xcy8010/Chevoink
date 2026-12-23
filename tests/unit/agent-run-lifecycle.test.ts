@@ -4089,18 +4089,30 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
   })
   it('continues settled empty responses through an actual native tool without replaying their reasoning', async () => {
     const empty = { ...response(''), reasoning: '无效思考'.repeat(1000), finishReason: 'stop' as const }
-    queue(empty, empty, response('', [call('after-settled-empty')]), response('实际当前章节已读取，检查完成。'))
+    queue(empty, response('', [call('after-settled-empty')]), response('实际当前章节已读取，检查完成。'))
     await run()
-    expect(mocks.chat).toHaveBeenCalledTimes(4)
-    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 8192, 8192, 8192])
+    expect(mocks.chat).toHaveBeenCalledTimes(3)
+    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 8192, 8192])
     for (const [input] of mocks.chat.mock.calls.slice(1)) expect(JSON.stringify(input.messages)).not.toContain('无效思考')
     expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
     expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.result', callId: 'after-settled-empty', ok: true }))
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
-    expect(mocks.runs.get('run')).toMatchObject({ status: 'completed', currentTurn: 4, usage: { totalTokens: 40 } })
+    expect(mocks.runs.get('run')).toMatchObject({ status: 'completed', currentTurn: 3, usage: { totalTokens: 30 } })
     expect(mocks.fixtureBudgetExhaustions).toBe(0)
   })
 
+  it.each([['检查当前章节', 16384], ['写第二十七章细纲', 32768], ['查看第26章', 4096]] as const)(
+    'bounds consecutive empty cutoffs without a third call for %s', async (prompt, ceiling) => {
+      mocks.modelRuntime.mockResolvedValue({ tier: 'speed', provider: 'deepseek_YunShu', modelName: 'deepseek-flash',
+        baseUrl: 'https://yunshu.chevolink.com/v1', apiKey: 'fixture-only', reasoningEffort: 'high', thinkingEnabled: true,
+        multiplierBps: 10000, contextWindowTokens: 258000 })
+      const empty = { ...response(''), reasoning: 'Synthetic unfinished reasoning.', finishReason: 'length' as const }
+      queue(empty, { ...empty }, response('', [call('must-not-run')]))
+      await run(prompt)
+      expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([ceiling, ceiling])
+      expect(mocks.tools[0].execute).not.toHaveBeenCalled()
+      expect(mocks.runs.get('run')?.status).toBe('failed')
+    })
   it.each([undefined, 16000])('recovers the actual thinking-only ceiling with a viable output allowance, declared capacity=%s', async maxOutputTokens => {
     const runtime = { tier: 'speed', provider: 'deepseek', modelName: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'fixture-only',
       reasoningEffort: 'high', thinkingEnabled: true, multiplierBps: 10000, contextWindowTokens: 128000,
@@ -4118,7 +4130,7 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
       return response('', [call('actual-after-truncation')])
     })
     queue(response('检查已完成。'))
-    await run()
+    await run('概括当前章节的事件')
     expect(mocks.chat).toHaveBeenCalledTimes(3)
     expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, maxOutputTokens ?? 16384, maxOutputTokens ?? 16384])
     expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
@@ -4132,16 +4144,18 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(JSON.stringify(mocks.chat.mock.calls[1][0].messages)).not.toContain(empty.reasoning)
   })
 
-  it('recovers three thinking-only truncations with strictly larger requests and retains the viable budget after real tool progress', async () => {
+  it.each([undefined, 8192, 16384])('stops a second empty truncation before another paid request, ceiling=%s', async maxOutputTokens => {
     mocks.modelRuntime.mockResolvedValue({ tier: 'speed', provider: 'deepseek', modelName: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com/v1', apiKey: 'fixture-only', reasoningEffort: 'high', thinkingEnabled: true,
-      multiplierBps: 10000, contextWindowTokens: 128000 })
+      multiplierBps: 10000, contextWindowTokens: 128000, maxOutputTokens })
     const empty = { ...response(''), reasoning: 'Synthetic unfinished reasoning.', finishReason: 'length' as const }
-    queue(empty, { ...empty }, { ...empty }, response('', [call('actual-after-three-truncations')]), response('检查已完成。'))
-    await run()
-    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 16384, 32768, 65536, 65536])
-    expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
-    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    queue(empty, { ...empty }, response('', [call('must-not-run')]))
+    await run('概括当前章节的事件')
+    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, maxOutputTokens ?? 16384])
+    expect(mocks.tools[0].execute).not.toHaveBeenCalled()
+    expect(mocks.runs.get('run')).toMatchObject({ status: 'failed', currentTurn: 2, usage: { totalTokens: 20 } })
+    expect(String(mocks.runs.get('run')?.errorMessage)).toContain('停止自动重试')
+    expect(mocks.fixtureBudgetExhaustions).toBe(0)
     for (const [input] of mocks.chat.mock.calls) {
       expect(input).toMatchObject({ provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high', thinkingEnabled: true,
         usageLog: { modelTier: 'speed', multiplierBps: 10000 } })
@@ -4150,27 +4164,14 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     }
   })
 
-  it('continues a settled response at the actual per-request output ceiling through a necessary native step', async () => {
-    mocks.modelRuntime.mockResolvedValue({ tier: 'speed', multiplierBps: 10000, modelName: 'fixture-main',
-      contextWindowTokens: 128000, maxOutputTokens: 16384 })
-    const empty = { ...response(''), reasoning: 'Synthetic unfinished reasoning.', finishReason: 'length' as const }
-    queue(empty, { ...empty }, response('', [call('native-at-output-ceiling')]), response('已执行当前步骤并完成检查。'))
-    await run()
-    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 16384, 16384, 16384])
-    expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
-    expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.result', callId: 'native-at-output-ceiling', ok: true }))
-    expect(mocks.runs.get('run')).toMatchObject({ status: 'completed', currentTurn: 4, usage: { totalTokens: 40 } })
-    expect(mocks.fixtureBudgetExhaustions).toBe(0)
-  })
-
   it('requires the original settled proof again after earlier truncation recoveries', async () => {
     const empty = { ...response(''), reasoning: 'Synthetic unfinished reasoning.', finishReason: 'length' as const }
-    queue(empty, { ...empty })
+    queue(empty)
     mocks.chat.mockImplementationOnce(async () => ({ ...empty }))
     await run()
-    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 16384, 32768])
+    expect(mocks.chat.mock.calls.map(([input]) => input.maxOutputTokens)).toEqual([8192, 16384])
     expect(mocks.tools[0].execute).not.toHaveBeenCalled()
-    expect(mocks.runs.get('run')).toMatchObject({ status: 'failed', currentTurn: 3 })
+    expect(mocks.runs.get('run')).toMatchObject({ status: 'failed', currentTurn: 2 })
     expect(String(mocks.runs.get('run')?.errorMessage)).toContain('尚未确认')
   })
 
@@ -4218,8 +4219,8 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(events().filter(event => event.type === 'text.final' && event.text.includes('任务未完成'))).toHaveLength(0)
     expect(events().at(-1)).toMatchObject({ type: 'error', code: 'run_status_unconfirmed' })
     expect(mocks.update.mock.calls.filter(([input]) => input.data.status === 'failed')).toHaveLength(1)
-    expect(mocks.chat).toHaveBeenCalledTimes(3)
-    expect(mocks.fixtureBudgetExhaustions).toBe(1)
+    expect(mocks.chat).toHaveBeenCalledTimes(2)
+    expect(mocks.fixtureBudgetExhaustions).toBe(0)
     expect(mocks.dispose).toHaveBeenCalledOnce()
   })
 

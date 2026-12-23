@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { Chapter } from '../../../../shared/contracts/index.js'
 import { buildChapterDraft } from '../lib/form-state'
 import { formatDateTime } from '../lib/agent-session'
@@ -84,12 +84,26 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
     }
     showSaved(data)
   }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, dirty, bufferFlush, draftRef, dirtyRef, restore, showSaved])
-  if (!choices || choices.key !== key || !data || data.id !== selectedChapterId || data.novelId !== novelId || scope !== hydratedScope) return null
+  const synced = useMemo(() => data && choices ? buildChapterDraft(data) : undefined, [data, choices])
+  if (!synced || !choices || choices.key !== key || !data || data.id !== selectedChapterId || data.novelId !== novelId || scope !== hydratedScope) return null
   // Input committed by the editor blur can arrive while the choice opens.
   // A newer immutable copy of those edits must replace the old preview.
   const copies = choices.copies.map(copy => copy.slot === choices.activeSlot ? currentChapterCopy(key) ?? copy : copy)
   return {
     copies,
+    synced,
+    updatedAt: data.updatedAt,
+    discard(copy: ChapterCopy) {
+      if (!copies.some(item => item.slot === copy.slot) || !retireChapterCopy(choices.key, copy)) return false
+      const remaining = copies.filter(item => item.slot !== copy.slot)
+      if (remaining.length) setChoices({ ...choices, copies: remaining })
+      else {
+        checked.current = { key: choices.key }
+        setChoices(null)
+        showSaved(data)
+      }
+      return true
+    },
     conflict: copies.some(copy => copy.edits.revision !== data.revision),
     choose(copy: ChapterCopy | null) {
       checked.current = { key: choices.key }

@@ -10,7 +10,7 @@ import type { Preview } from './use-write-preview'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 import { useWritingText } from './use-streaming-text'
 
-export function WritePreview({ frame, close, position, layout = 'work' }: { frame: Preview; position?: WritePosition; layout?: 'work' | 'ide' | 'mobile'; close: (key: string) => void }) {
+export function WritePreview({ frame, close, onDismiss, position, layout = 'work' }: { frame: Preview; onDismiss?: () => void; position?: WritePosition; layout?: 'work' | 'ide' | 'mobile'; close: (key: string) => void }) {
   const appearance = useViewerAppearance()
   const work = layout === 'work'
   const viewKey = frame.viewKey ?? frame.key
@@ -48,9 +48,9 @@ export function WritePreview({ frame, close, position, layout = 'work' }: { fram
   return <section style={work ? appearance.style : undefined} data-hide-numbers={work && appearance.settings.hideNumbers} className="studio-chapter-viewer flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-default)]" aria-label="写入预览">
     <div className={(work ? 'studio-viewer-toolbar ' : '') + 'flex shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-3 text-xs ' + (layout === 'ide' ? 'h-12' : 'h-11')}>
       <span className="min-w-0 flex-1 truncate font-medium">{frame.title}</span>
-      <span className="text-[var(--text-secondary)]">{frame.interruptedRun ? '预览中断，未保存' : frame.saved ? '已保存' : '写入预览'}</span>
-      {work ? <ViewerControls appearance={appearance} writing disabled onClose={() => close(frame.key)} /> :
-      <button type="button" aria-label="关闭写入预览" onClick={() => close(frame.key)}><X className="h-4 w-4" /></button>}
+      <span className="text-[var(--text-secondary)]">{frame.interruptedRun ? '预览中断，未保存' : frame.saved ? '正在写入' : '写入预览'}</span>
+      {work ? <ViewerControls appearance={appearance} writing disabled onClose={onDismiss ?? (() => close(frame.key))} /> :
+      <button type="button" aria-label="关闭写入预览" onClick={onDismiss ?? (() => close(frame.key))}><X className="h-4 w-4" /></button>}
     </div>
     {frame.chapter && layout === 'ide' ? <div className="flex min-h-0 flex-1 flex-col px-4 xl:px-6">{manuscript}</div> : manuscript}
   </section>

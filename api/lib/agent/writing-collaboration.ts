@@ -33,18 +33,25 @@ export function writingCollaborationGuidance(reviewWorkflow: boolean, sequential
   return legacy + '\n' + forwardWriting
 }
 
-const outlineDraftGuidance = '材料齐就写。细纲按指定场次写清行动、冲突、结果，留下章末线索。长篇新细纲先存完整一场，按回执追加至写全。大纲按幕分配篇幅，三幕200字每幕约70字。写清人物动机、证据指向、误判的后果、转折和开头线索如何印证。篇幅不足时补情节，稿内不标字数。'
+const outlineDraftGuidance = '复用已读资料，只核对影响因果或作者要求的缺口，独立读取可并行。细纲从前章未决处起笔，让具体阻力促成人物选择，写清每场行动改变了什么、伏笔如何落地及章末留给下章的问题。大纲按作者指定范围组织主线和阶段转折。篇幅不足时补情节，稿内不标字数。保存按工具约定，同一文件的追加沿用原标题、计划编号、父大纲、目标章节、批次和最新版本。'
 const chapterDraftGuidance = '按原请求核对情节、篇幅和章末动作，写清行动完成及结果，不能停在打算或刚开始。独立的前文、计划和档案查询放同一轮。补记只查缺项，同卡合并更新，不同卡可同轮。依赖回执或新版本时分开。保存并核对后就交付，不为总结重读整章。'
 
-export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined, allowance?: number): ChatMessage[] {
+export function withDraftDeliveryGuidance(messages: ChatMessage[], intent: 'outline' | 'chapter' | undefined, allowance?: number, recovering = false): ChatMessage[] {
   if (!intent) return messages
   const firstConversation = messages.findIndex(message => message.role !== 'system')
   const position = firstConversation < 0 ? messages.length : firstConversation
   const policy = messages.some(message => message.role === 'system' && message.content.includes(forwardWriting))
-  const space = allowance ? `常规单次${allowance} token含推理和参数。别在推理中预写，留足收尾空间。能写全就一次提交，长稿按场景续写。\n` : ''
+  const space = intent === 'outline' ? `${allowance ? `本轮共${allowance} token，推理与工具参数共享，上限不是目标，尽快开始交付。` : ''}材料齐后只核对关键因果和伏笔，直接在交付内容中展开情节，不在思考中预写全文或反复计算字数。\n` : allowance ? `常规单次${allowance} token含推理和参数。别在推理中预写，留足收尾空间。能写全就一次提交，长稿按场景续写。\n` : ''
   const guidance: ChatMessage = { role: 'system', content: space + (intent === 'outline' ? outlineDraftGuidance
     : chapterDraftGuidance + (policy ? '' : forwardWriting)) }
-  return [...messages.slice(0, position), guidance, ...messages.slice(position)]
+  const guided = [...messages.slice(0, position), guidance, ...messages.slice(position)]
+  if (recovering) {
+    const next = intent === 'outline'
+      ? '上一轮没有交付。直接把已确定的情节写进本次交付，避免再次从头推演。'
+      : '上一轮没有交付。沿用已核实的素材，新稿可先提交一个完整场景，整稿替换必须完整。'
+    guided.push({ role: 'system', content: next + '沿用作者指定的交付方式和授权，已保存的内容不重复写。如果缺少不可替代的事实，只核对该缺口；需要作者决定时只问关键问题。' })
+  }
+  return guided
 }
 
 export const COLLABORATION_MARKER = '[系统/章节协作事实]'

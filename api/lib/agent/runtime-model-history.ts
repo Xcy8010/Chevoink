@@ -23,6 +23,8 @@ export function trackModelHistoryReceipt(action: string) {
   return draftWrites.has(action) || substantialReads.has(action)
 }
 
+const stableReads = new Set(['plan_read', 'skill_load', 'volume_list'])
+
 const substantialReads = new Set(['chapter_read', 'chapter_list_summaries', 'memory_search', 'plan_read', 'novel_get_context',
   'skill_load', 'volume_list'])
 
@@ -147,7 +149,7 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
         if (archived.length < output.content.length) compacted.set(output, [{ ...output, content: archived }])
         continue
       }
-      if (name === 'novel_get_context' || name === 'chapter_list_summaries') continue
+      if (stableReads.has(name) || name === 'novel_get_context' || name === 'chapter_list_summaries') continue
       if (!eligible || !substantialReads.has(name) || (!same && !superseded)) continue
       const content = formatDurableToolObservation(name, JSON.stringify({ archivedToolOutput: true, ...receipt(output),
         instruction: '历史读取结果，可用 execution_context_read 按 operationId、resultHash 回读。' }))
@@ -156,7 +158,7 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
   }
   // Preserve the first visible, revision-bound read and the full call pair.
   // Repeated reads still execute: the fetched response must match verbatim.
-  const chapterReads = new Map<string, string>()
+  const visibleReads = new Map<string, string>()
   for (const { assistant, outputs } of rounds) {
     if (assistant.responsesContinuation || assistant.reasoning) continue
     for (const output of outputs) {
@@ -164,17 +166,20 @@ export function projectDurableModelHistory(messages: ChatMessage[], canReadArchi
       const target = history?.target
       if (!history || compacted.has(output)) continue
       const call = assistant.toolCalls?.find(item => item.id === output.toolCallId)
-      const chapter = call?.name === 'chapter_read' && target?.kind === 'chapter'
-      if (!chapter && call?.name !== 'novel_get_context' && call?.name !== 'chapter_list_summaries') continue
-      // Different argument spellings may resolve to the identical page. The
-      // verified receipt and visible text, not the raw call syntax, decide.
-      const key = JSON.stringify([call.name, target?.id, target?.revision, history.resultHash])
-      if (chapterReads.get(key) === output.content) {
+      if (!call) continue
+      const chapter = call.name === 'chapter_read' && target?.kind === 'chapter'
+      const stable = stableReads.has(call.name)
+      if (!stable && !chapter && call.name !== 'novel_get_context' && call.name !== 'chapter_list_summaries') continue
+      // Chapter pages are bound to a revision. For plans, skills and volumes
+      // also require identical arguments, since scope can change their meaning.
+      const key = JSON.stringify([call.name, stable ? call.arguments : null, target?.id, target?.revision, history.resultHash])
+      if (visibleReads.get(key) === output.content) {
         const content = formatDurableToolObservation(call.name, JSON.stringify({ ...receipt(output),
           instruction: chapter ? '本次读取与上文同章同版本同范围的结果完全一致，原文仍在本轮上下文。请使用已有证据推进，缺少其他段落再调整范围。'
+            : stable ? '本次结果与上文相同参数的读取完全一致，按上文原文继续，勿重复读取。'
             : '本次目录或摘要与上文读取结果完全一致，沿用已有内容。' }))
         if (content.length < output.content.length) compacted.set(output, [{ ...output, content }])
-      } else chapterReads.set(key, output.content)
+      } else visibleReads.set(key, output.content)
     }
   }
   projectRepeatedCards(rounds, compacted)

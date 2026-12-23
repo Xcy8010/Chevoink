@@ -5,7 +5,7 @@ import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateW
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
-import { argumentRepairGuidance, argumentRepairTools, pendingDraftRepair } from './tool-turn-history.js'
+import { argumentRepairGuidance, argumentRepairTools, pendingDraftRepair, repeatedUnproductiveAnswer, stalledOutputNotice } from './tool-turn-history.js'
 import { promisesFurtherAction, unfinishedPlanAfterRead } from './completion-guard.js'
 import { readCurrentSavedTaskChapters } from './saved-chapter-work.js'
 import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
@@ -68,6 +68,24 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
     // immediately after a rejected call gets a continuation, never a replay.
     // The appended system message breaks adjacency on the next answer.
     const beforeAnswer = frame.state.messages.slice(0, -1)
+    const explicitlyResumed = async () => {
+      const resumed = operation.originRunId !== lease.runId && await tx.agentExecutionOutbox.findFirst({
+        where: { taskRootId: lease.taskRootId, runId: lease.runId, type: 'run.resume.queued' },
+      })
+      const resume = resumed && z.object({ runId: z.literal(lease.runId), sourceRunId: z.string().min(1), pauseEventId: z.string().min(1),
+        revision: z.literal(frame.revision), snapshotHash: z.literal(frame.snapshotHash) }).safeParse(resumed.payload)
+      // An intervening run may itself have been paused before dispatch.
+      // Bind to the immediate pause, not the original provider's run.
+      return resumed && resume && resume.success && resumed.eventKey === `resume:${resume.data.pauseEventId}`
+        && await tx.agentExecutionOutbox.findFirst({ where: { id: resume.data.pauseEventId, taskRootId: lease.taskRootId,
+          runId: resume.data.sourceRunId, type: 'run.paused', sequence: { lt: resumed.sequence } } })
+    }
+    // A settled, empty answer gets one targeted correction. A worker restart
+    // cannot purchase another attempt or treat the empty answer as success.
+    if (repeatedUnproductiveAnswer(beforeAnswer, result.content, result.finishReason) && !await explicitlyResumed()) {
+      return { kind: 'needs_attention' as const, frame,
+        reason: stalledOutputNotice }
+    }
     const pendingDraft = pendingDraftRepair(beforeAnswer)
     const repair = pendingDraft?.names ?? argumentRepairTools(beforeAnswer)
     if (repair.length) {
@@ -79,17 +97,7 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
         if (pendingDraft?.reminded) {
           // A new worker is not author consent. Only a resume bound to this
           // exact unanswered frame can issue a fresh correction.
-          const resumed = operation.originRunId !== lease.runId && await tx.agentExecutionOutbox.findFirst({
-            where: { taskRootId: lease.taskRootId, runId: lease.runId, type: 'run.resume.queued' },
-          })
-          const resume = resumed && z.object({ runId: z.literal(lease.runId), sourceRunId: z.string().min(1), pauseEventId: z.string().min(1),
-            revision: z.literal(frame.revision), snapshotHash: z.literal(frame.snapshotHash) }).safeParse(resumed.payload)
-          // An intervening run may itself have been paused before dispatch.
-          // Bind to the immediate pause, not the original provider's run.
-          const pause = resumed && resume && resume.success && resumed.eventKey === `resume:${resume.data.pauseEventId}`
-            && await tx.agentExecutionOutbox.findFirst({ where: { id: resume.data.pauseEventId, taskRootId: lease.taskRootId,
-              runId: resume.data.sourceRunId, type: 'run.paused', sequence: { lt: resumed.sequence } } })
-          if (!pause) return { kind: 'needs_attention' as const, frame,
+          if (!await explicitlyResumed()) return { kind: 'needs_attention' as const, frame,
             reason: '这次没能保存完整稿件。已经保存的内容仍在，可以从这里继续。' }
         }
         return appendContinuation(tx, lease, frame, 'argument_repair')
@@ -107,7 +115,7 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
         grant.permission !== 'deny' && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(grant.name))
       && !await tx.agentOperation.findFirst({ where: { taskRootId: lease.taskRootId, id: { not: operation.id },
         kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: 'succeeded' }, select: { id: true } })
-    const reason = !prose ? 'empty_response' : result.finishReason === 'length' ? 'truncated'
+    const reason = result.finishReason === 'length' ? 'truncated' : !prose ? 'empty_response'
       : missingFirstWrite || promisesFurtherAction(prose) ? 'promised_action' : todos.some(item => item.status === 'pending' || item.status === 'in_progress') ? 'unfinished_todos' : null
     // An isolated promise does not expand the author's scope. For a terse
     // post-write plan, ask the same agent to reconcile only after a real

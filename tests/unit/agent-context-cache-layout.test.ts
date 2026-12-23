@@ -371,6 +371,18 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(JSON.stringify(messages)).toContain(input.prompt)
   })
 
+  it('keeps the chapter outline focused on previous scenes without initializing a new book or running prose review', async () => {
+    const input = interpretedInput('请结合全书大纲和第25、26章的内容，写第二十七章细纲，约3000字，保存到全书大纲下并关联第27章。只写细纲，不写正文。')
+    input.taskSpec.scope.agentWritingProtocol = 1
+    vi.mocked(prisma.$transaction).mockResolvedValueOnce(input.taskSpec)
+    const { messages, skillRoute } = await assembleContext(input)
+    const system = String(messages[0].content)
+    expect(system).toContain('本次交付是章节细纲')
+    expect(system).not.toMatch(/正文协作以完整|生成封面|本轮完成作品初始化|创作计划优先一次保存完整稿/)
+    expect(skillRoute?.selected.map(s => s.id)).not.toContain('cn-project-positioning.v3')
+    expect(JSON.stringify(messages)).toContain(input.prompt)
+  })
+
   it('adds the native Qwen example only for local detail plan requests with progress', async () => {
     const prompt = '按全书大纲和上章结尾，写第二十二章细纲，保存到原大纲下。只写细纲，不改正文。'
     async function system(request: string, modelProvider: string) {
@@ -976,6 +988,30 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(result.inputEstimates!.history.tokens).toBeGreaterThan(20000)
     expect(estimateChatMessagesTokens([...result.messages, ...nextRound]) + input.toolDefinitionTokens).toBeLessThan(228000)
   })
+  it.each([['plan', 8000], ['write', 12000], ['revise', 12000]] as const)(
+    'trims optional %s history without dropping the author request or latest delivery', async (intent, limit) => {
+      const input = { ...buildInput(), attachments: [], contextWindowTokens: 258000 }
+      input.taskSpec.intent = intent
+      input.taskSpec.scope.agentWritingProtocol = 1
+      input.taskSpec.scope.capabilityCatalog = undefined
+      input.prompt = '继续处理当前章节'
+      const original = '保留这个人物的动机。'
+      const latest = '上一章已经交付。'
+      const rows = [latest, ...Array.from({ length: 16 }, (_, i) => '旧笔记'.repeat(450) + i), original].map((text, i) =>
+        ({ id: String(i), role: text === original ? 'user' : 'assistant', runId: 'old', parts: [{ type: 'text', text }] }))
+      vi.mocked(prisma.agentMessage.findMany).mockResolvedValue(rows as never)
+      vi.mocked(prisma.$transaction).mockResolvedValueOnce(input.taskSpec)
+      const result = await assembleContext(input)
+      expect(historyAndMaterialTokens(result)).toBeLessThanOrEqual(limit)
+      expect(result.messages.map(message => message.content)).toEqual(expect.arrayContaining([original, latest]))
+      vi.mocked(prisma.$transaction).mockResolvedValueOnce(input.taskSpec)
+      const attached = await assembleContext({ ...input, attachments: buildInput().attachments })
+      expect(historyAndMaterialTokens(attached)).toBeGreaterThan(limit)
+      expect(historyAndMaterialTokens(attached)).toBeLessThanOrEqual(20_000)
+      expect(JSON.stringify(result.messages)).toContain(input.prompt)
+      expect(compactSessionContext).not.toHaveBeenCalled()
+    })
+
   it('caps above-threshold archived prose before the first request while preserving author text and the latest delivery', async () => {
     const original = '作者要求。'.repeat(500) + '结尾人物动机必须保留。'
     const lastDelivery = '已保存，等待校对。'

@@ -130,6 +130,12 @@ export function fitDraftOutputTokens(window: number, current: number, inputToken
   return fitAgentOutputTokens(window, requested, inputTokens)
 }
 
+/** Soft budget for older chapter pages only. Current working chapters and
+ * explicitly supplied text remain intact, and a reader is required to archive. */
+export function chapterReadBudget(usableTokens: number, draft: 'outline' | 'chapter' | undefined) {
+  return Math.min(targetContextTokens(usableTokens), draft === 'outline' ? 24_000 : draft === 'chapter' ? 40_000 : Infinity)
+}
+
 export function targetContextTokens(usableTokens: number): number {
   return Math.floor(usableTokens * AGENT_CONTEXT_TARGET_TOKENS / AGENT_CONTEXT_USABLE_TOKENS)
 }

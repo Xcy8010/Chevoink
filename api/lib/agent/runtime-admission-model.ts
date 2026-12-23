@@ -1,3 +1,4 @@
+import { type AgentWork, taskOutputLimit } from './task-output-policy.js'
 import { modelReasoningEffortSchema } from '../../../shared/contracts/agent-model-assignments.js'
 import { env } from '../../config/env.js'
 import { getModelTierRuntime } from '../credits.js'
@@ -30,13 +31,13 @@ export function freezeExecutionModel(runtime: Runtime, customModelId: string | n
 /** Called only for a verified, undispatched main request. The original operation
  * keeps its price. A new selection may not silently authorize paid usage. */
 export async function resolveCreditRetryModel(tx: RuntimeTx, userId: string, previousTier: string,
-  code: string, selection: ContinueLoopRunModelSelection) {
+  code: string, selection: ContinueLoopRunModelSelection, work: AgentWork = 'normal') {
   const tier = selection.modelTier
   if (!tier || !['CREDITS_EXHAUSTED', 'CREDITS_RESERVED'].includes(code)) return null
-  return resolveInterruptedSelection(tx, userId, selection, previousTier)
+  return resolveInterruptedSelection(tx, userId, selection, previousTier, work)
 }
 
-export async function resolveInterruptedSelection(tx: RuntimeTx, userId: string, selection: ContinueLoopRunModelSelection, previousTier?: string) {
+export async function resolveInterruptedSelection(tx: RuntimeTx, userId: string, selection: ContinueLoopRunModelSelection, previousTier?: string, work: AgentWork = 'normal') {
   const tier = selection.modelTier
   if (!tier || tier === 'custom' && (!selection.customModelId || (!previousTier && !selection.customModelRevision)))
     return runtimeError('MODEL_SELECTION_REQUIRED', '请重新选择模型。')
@@ -58,7 +59,7 @@ export async function resolveInterruptedSelection(tx: RuntimeTx, userId: string,
     if (!rows.length) return runtimeError('MODEL_CONFIGURATION_CHANGED', '自定义模型配置已变化，请重新选择。')
   } else await assertAdmittedModelVersion(tx, runtime)
   return freezeExecutionModel(runtime, customId, runtime.customModelRevision, price,
-    Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens))
+    taskOutputLimit(work, runtime))
 }
 
 type FrozenModel = Awaited<ReturnType<typeof import('./runtime-state.js').readExecutionStateInTransaction>>['configuration']['model']

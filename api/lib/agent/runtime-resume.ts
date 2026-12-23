@@ -1,3 +1,4 @@
+import { agentWork } from './task-output-policy.js'
 import { interruptedTurn } from './runtime-interrupted-turn.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -193,13 +194,13 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   const switchTurn = (continuation || (explicitRetry && !custom && (reopen || unsent && !['CREDITS_RESERVED', 'CREDITS_EXHAUSTED'].includes(unsent.code))))
     && pick?.modelTier && !pick.creditRecoveryOnly
     && (pick.modelTier !== original.tier || original.tier !== 'custom' && pick.reasoningEffort && pick.reasoningEffort !== original.reasoningEffort)
-    ? await (await import('./runtime-admission-model.js')).resolveInterruptedSelection(tx, root.userId, pick) : null
+    ? await (await import('./runtime-admission-model.js')).resolveInterruptedSelection(tx, root.userId, pick, undefined, agentWork(spec.data)) : null
   const customResume = !switchTurn && custom && explicitRetry && (state.frame.state.phase === 'idle' || continuation || rejected || unsent || operation?.status === 'prepared')
     ? await (await import('./runtime-admission-model.js')).resolveCustomContinuation(tx, root.userId, configuration.model,
       captured.retryModel?.creditRecoveryOnly ? undefined : captured.retryModel, operation?.status === 'prepared')
     : null
   const replacement = switchTurn ?? customResume ?? (!custom && explicitRetry && unsent && captured.retryModel
-    ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel)
+    ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel, agentWork(spec.data))
     : null)
   if (replacement) configuration = { ...configuration, model: replacement }
   const model = configuration.model

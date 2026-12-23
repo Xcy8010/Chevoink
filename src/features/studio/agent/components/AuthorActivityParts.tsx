@@ -378,13 +378,9 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     ? new Set(stageCalls.map(activityChapterId)) : undefined
   const readLabel = group.readLabel
   const latestDisplay = observedReviewDisplay(part?.display, group.reviewChapterRevisions, chapters)
-  const written = latestDisplay?.kind === 'planFile' || latestDisplay?.kind === 'planDiff'
-    || group.writeSegments && latestDisplay?.kind === 'chapterDiff'
-  const chapterSettled = part?.status === 'success' && !part.partialWrite && !part.preparing
-    && (latestDisplay?.kind === 'chapterDiff' || latestDisplay?.kind === 'chapterRef'
-      || latestDisplay?.kind === 'qualityReport' || latestDisplay?.kind === 'reviewBatch'
-      || latestDisplay?.kind === 'storyCompiler' && latestDisplay.phase === 'check')
-  const continuingStatus = continuing && !chapterSettled && (group.serial || !(part?.status === 'success' && written))
+  const serialReads = group.serial && grouped && !group.unfinished
+    && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')
+  const readActions = serialReads ? [...new Set(stageCalls.map(call => actionNames[call.toolName] ?? getAgentToolPresentation(call.toolName).label))].join('、') : undefined
   const currentBatch = !running && !waiting && latestDisplay?.kind === 'reviewBatch' && latestDisplay.chapters.length ? latestDisplay : undefined
   let label: string | undefined
   if (runActive && !group.closed && !group.completed && part?.argumentRejected && part === calls.at(-1)) {
@@ -393,8 +389,9 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     label = activitySummary(part, runActive, chapters)
   } else if (currentBatch) {
     label = reviewBatchHeadline(currentBatch, paused)
-  } else if (runActive && continuingStatus && !running && !namedInProgress && !waiting && part) {
-    label = group.serial ? agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
+  } else if (runActive && continuing && !running && !namedInProgress && !waiting && part) {
+    label = readActions ? `正在${readActions}`
+      : group.serial ? agentRunningToolLabel(part.toolName, chapterTitle(part, chapters), actionNames[part.toolName])
       : group.readLabel === '查看创作资料' ? '核对创作资料' : getAgentToolPresentation(part.toolName).label
   } else if (group.title) {
     const title = group.title
@@ -409,9 +406,8 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
     else if (readChapterIds && readChapterIds.size > 1 && stageCalls.every(call => call.status === 'success' && !call.preparing)) label = `已查看 ${readChapterIds.size} 章正文`
     else if (grouped && !group.unfinished && stageCalls.every(call => call.status === 'success' && call.display?.kind === 'memoryCard' && call.toolName === 'memory_save')) {
       label = `已保存 ${stageCalls.length} 条记忆`
-    } else if (group.serial && grouped && !group.unfinished && stageCalls.every(call => getAgentToolPresentation(call.toolName).phase === 'read')) {
-      const actions = new Set(stageCalls.map(call => actionNames[call.toolName] ?? getAgentToolPresentation(call.toolName).label))
-      label = `已${[...actions].join('、')}`
+    } else if (readActions) {
+      label = `已${readActions}`
     } else if (readLabel) label = !group.unfinished ? `已${readLabel}`
       : paused && interruptedCall(part) ? `已暂停${readLabel}` : readLabel
     else if (grouped && !running && unresolved && group.staleReviewCalls?.has(unresolved)
@@ -425,7 +421,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   const settled = useRef<{ key: string; text: string }>()
   const successful = !waiting && !group.unfinished && !paused && !currentBatch && !group.staleReviewCalls?.size
     && part?.status === 'success' && !part.partialWrite && !namedInProgress && !running
-    && !(runActive && continuingStatus)
+    && !(runActive && continuing)
   const settledKey = successful ? JSON.stringify([group.runId, group.id, group.stageStart,
     stageCalls.map(call => [call.callId, call.toolName, call.status])]) : undefined
   if (!runActive && group.completed && settledKey && settled.current?.key === settledKey) label = settled.current.text
@@ -436,7 +432,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   // A static label still settles its ticket so the next reply can appear.
   const ownsMotion = !activityMotion?.groupId || activityMotion.groupId === group.id
   const motionAllowed = ownsMotion && !activityMotion?.suspended
-  const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuingStatus) && !waiting && !settledBatch
+  const shimmer = motionAllowed && runActive && Boolean(showingActivity || namedInProgress || continuing) && !waiting && !settledBatch
   // The presentation ticket may be gone by the time a title changes, e.g.
   // a pause or a final receipt. Only animate transitions of a painted live row.
   const paintedProgress = useRef<{ id: string; label: string; succeeded: boolean }>()
@@ -465,7 +461,7 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
         <span className="flex min-w-0 items-center">
           <span className="min-w-0 truncate" title={label}>
             <span aria-live={group.title || active || running ? 'polite' : undefined}
-              data-activity-continuing={runActive && continuingStatus && !waiting && !settledBatch || undefined}
+              data-activity-continuing={runActive && continuing && !waiting && !settledBatch || undefined}
               data-activity-preparing={showingActivity && running?.preparing || undefined}
               data-activity-running={showingActivity && !running?.preparing || undefined}
               className={cn('agent-activity-label', shimmer && 'agent-processing-shimmer')}>

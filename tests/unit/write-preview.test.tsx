@@ -7,7 +7,7 @@ import { WritePreview } from '../../src/features/studio/components/WritePreview'
 import { useWritingText } from '../../src/features/studio/components/use-streaming-text'
 
 const base = { runId: 'r', callId: 'c', messageId: 'm', seq: 1, ts: '', toolName: 'plan_save' }
-const start = { ...base, type: 'tool.call' as const, title: '保存', args: { title: '开场' } }
+const start = { ...base, type: 'tool.call' as const, title: '保存', args: { title: '开场', writeBatchId: 'draft' } }
 const content = '第一场从潮水退去开始。'.repeat(32)
 it('keeps the live chapter in place across arguments, call and saved receipt, without replaying a whole fallback', () => {
   const owner = {}
@@ -259,4 +259,24 @@ it('uses the viewer appearance on the live chapter and keeps the same ink when s
   } finally {
     localStorage.removeItem(key)
   }
+})
+
+it('releases the overlay when the reader switches files and leaves later runs enabled', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const { accept, browse, canFollow } = hook.result.current
+  act(() => { accept(start); accept(result) })
+  expect(hook.result.current.preview?.hold).toBe(true)
+  act(() => browse(base.runId))
+  expect(canFollow(base.runId)).toBe(false)
+  act(() => accept({ ...result, callId: 'later' }))
+  expect(hook.result.current.preview).toBeNull()
+  act(() => accept({ ...result, runId: 'new-run' }))
+  expect(hook.result.current.preview?.planId).toBe('p')
+  act(() => {
+    accept({ ...start, runId: 'new-run', callId: 'last', args: { planId: 'p', writeBatchId: 'b', writeBatchFinal: true } })
+    accept({ ...result, runId: 'new-run', callId: 'last', display: { kind: 'planDiff', artifactId: 'p',
+      title: '开场', beforeTitle: '开场', before: content, after: content + '收尾' } })
+  })
+  expect(hook.result.current.preview?.hold).toBe(false)
 })

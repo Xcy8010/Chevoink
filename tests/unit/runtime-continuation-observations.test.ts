@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
-import { advanceDurableToolStagnation } from '../../api/lib/agent/runtime-continuation.js'
+import { emptyOutputCutoff } from '../../api/lib/agent/tool-turn-history.js'
+import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
+import { advanceDurableContinuation, advanceDurableToolStagnation } from '../../api/lib/agent/runtime-continuation.js'
 import { DataAccessError } from '../../api/lib/prisma.js'
 import { formatDurableToolObservation, runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { incompleteWriteGuidance } from '../../api/lib/agent/write-sections.js'
@@ -10,18 +12,25 @@ import type { executionSnapshotSchema } from '../../api/lib/agent/runtime-state.
 type Snapshot = z.infer<typeof executionSnapshotSchema>
 type Frame = { revision: number; snapshotHash: string; previousHash: string | null; state: Snapshot }
 type Event = { taskRootId: string; runId: string; eventKey: string; type: string; payload: Record<string, unknown> }
-const mocks = vi.hoisted(() => ({ frames: new Map<number, Frame>(), current: 0, events: [] as Event[], progress: '0', tier: 'speed',
+const mocks = vi.hoisted(() => ({ attempts: vi.fn(), frames: new Map<number, Frame>(), current: 0, events: [] as Event[], progress: '0', tier: 'speed',
   denied: null as Error | null, budget: vi.fn(), children: [] as unknown[] }))
 vi.mock('../../api/lib/agent/runtime-lease.js', () => ({ withManuscriptRunLease: vi.fn(async (_token, work) => work({
+  agentTaskRoot: { findUniqueOrThrow: async () => ({ novelId: 'novel' }) },
+  agentOperation: { findFirst: async () => ({ id: 'provider', originRunId: 'run' }) },
+  agentProviderAttempt: { findMany: mocks.attempts },
   agentExecutionOutbox: { findFirst: async ({ where }: { where: { type: string; runId?: string } }) =>
     [...mocks.events].reverse().find(event => event.type === where.type && (!where.runId || event.runId === where.runId)) ?? null,
     create: async ({ data }: { data: Event }) => { mocks.events.push(data); return data } },
   agentChildExecutionGrant: { findMany: async () => mocks.children },
 })) }))
+vi.mock('../../api/lib/agent/writing-scope.js', () => ({ readCompletedWritingDelivery: async () => null }))
+vi.mock('../../api/lib/agent/writing-delivery-limitations.js', () => ({ readLimitedWritingDelivery: async () => null }))
+vi.mock('../../api/lib/agent/tools/durable-todo.js', () => ({ readDurableTodoItems: async () => [] }))
 vi.mock('../../api/lib/agent/runtime-budget.js', () => ({ assertProviderBudget: mocks.budget }))
 vi.mock('../../api/lib/agent/runtime-evidence.js', () => ({ collectDurableToolEvidence: vi.fn(async () => ({ progressSequence: mocks.progress, effects: [] })) }))
 vi.mock('../../api/lib/agent/runtime-state.js', () => ({
-  readExecutionStateInTransaction: vi.fn(async () => ({ frame: mocks.frames.get(mocks.current), configuration: { model: { tier: mocks.tier } } })),
+  readExecutionStateInTransaction: vi.fn(async () => ({ frame: mocks.frames.get(mocks.current),
+    originalSpec: buildTaskSpec({ runId: 'run', novelId: 'novel', chapterId: 'c', prompt: '写当前章节细纲' }), configuration: { model: { tier: mocks.tier } } })),
   readExecutionFrame: vi.fn(async (_tx, _root, revision: number) => mocks.frames.get(revision)),
   saveExecutionStateInTransaction: vi.fn(async (_tx, _token, input: { expectedRevision: number; expectedHash: string; snapshot: Snapshot }) => {
     const frame = mocks.frames.get(mocks.current)!
@@ -149,4 +158,22 @@ it('passes execution cancellation to the isolated progress-proof retry', async (
   observedBatch(1)
   await advanceDurableToolStagnation(lease, signal)
   expect(withManuscriptRunLease).toHaveBeenLastCalledWith(lease, expect.any(Function), { stagnationProof: true, signal })
+})
+
+it('replays two settled 8192-token empty turns with just one continuation and no automatic third request', async () => {
+  const result = { outcome: 'succeeded', result: { content: '', reasoning: 'x'.repeat(8192), finishReason: 'length', toolCalls: [],
+    usage: { promptTokens: 60000, completionTokens: 8192, totalTokens: 68192, promptCacheHitTokens: null, promptCacheMissTokens: null } } }
+  mocks.attempts.mockResolvedValue([{ result, resultHash: runtimeJson(result).hash }])
+  let current = observedBatch(1)
+  for (const expected of ['continued', 'needs_attention']) {
+    append({ ...current.state, phase: 'awaiting_operation', pendingOperationId: 'provider' })
+    current = append({ ...current.state, messages: [...current.state.messages, { role: 'assistant', content: null, reasoning: result.result.reasoning }] })
+    const step = await advanceDurableContinuation(lease)
+    expect(step?.kind).toBe(expected)
+    current = mocks.frames.get(mocks.current)!
+    expect(emptyOutputCutoff(current.state.messages)).toBe(expected === 'continued')
+  }
+  expect((await advanceDurableContinuation({ ...lease }))?.kind).toBe('needs_attention')
+  expect(mocks.events.map(event => event.type)).toEqual(['execution.continuation'])
+  expect(mocks.frames.get(mocks.current)).toBe(current)
 })

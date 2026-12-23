@@ -69,6 +69,14 @@ Open a project in Studio and tell the Agent what it may change. Here are three w
 | Draft a chapter | Read the end of Chapter 2 and save the confrontation in Chapter 3. Aim for 900 words. Let the apprentice win by using a skill we have already seen. |
 | Edit a selection | Revise only the selected exchange. Keep the facts and ending, but give each speaker a different reason to dodge the question. |
 
+### From outline to chapter
+
+Try “Read the book outline and the previous chapter. Save a scene outline for the next chapter under Plans. Leave the prose untouched.” Check the chapter link, turning points and ending in Plans before requesting a draft. You can switch chapters while the Agent works. Check the saved file to confirm what changed.
+
+On the built-in Speed route, High can allow up to 32,768 tokens per creative request, shared between reasoning and output. Simple lookups can use less reasoning. Model and context limits still apply. Charges depend on actual usage.
+
+If Studio finds a conflicting local draft, compare timestamps, lengths and changes. To keep both versions, download and open the Markdown copy before clearing the local draft.
+
 ### Check the result
 
 - **Skills and style** — Choose project skills for tasks such as dialogue or continuity. To learn from your own writing, open the style library and check which model will receive your samples. Review the active style before drafting.
@@ -79,7 +87,7 @@ Open a project in Studio and tell the Agent what it may change. Here are three w
 
 Use model assignments to select models and reasoning levels per task, either for this project or across projects. Options include built-in models, custom OpenAI-compatible endpoints and LM Studio or Ollama via the [local connector](./docs/LOCAL-MODELS.en.md). Keep the host computer online.
 
-If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 candidate notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
+If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 engineering notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
 
 <details>
 <summary>Explore the Agent workflow and system architecture</summary>

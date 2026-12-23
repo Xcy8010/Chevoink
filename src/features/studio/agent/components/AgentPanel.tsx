@@ -939,16 +939,16 @@ export function AgentPanel({
     }
   }, [presentation.messages, presentation.reports, working, runId, acceptedContinuation, recordedContinuation])
   const lastBlock = lastAssistantId ? blockInfoById.get(lastAssistantId) : undefined
+  const lastActivity = working && runId ? activityGroups.lastGroupByRun.get(runId) : undefined
   // Keep the existing tool animation in charge until it hands off. Only an
   // already visible, silent reply needs the same fallback as an opening wait.
   const silentReply = useProcessingHint(displayedMessages, livePresentationRun, panelPhase, !working,
-    Boolean(lastBlock?.hasAuthorOutput && livePresentationRun && lastBlock.runIds?.includes(livePresentationRun)
+    Boolean((lastActivity || lastBlock?.hasAuthorOutput && livePresentationRun && lastBlock.runIds?.includes(livePresentationRun))
       && !Object.keys(presentedRevealTargets ?? {}).length && !presentation.motion.groupId && !presentation.motion.ticket))
   const currentActivity = activityRunActive && runId ? activityGroups.activeByRun.get(runId) : undefined
   const continuingActivity = working && runId ? activityGroups.continuingByRun.get(runId) : undefined
   // The painted activity owns the loading indication, including gaps between calls.
   const waitReason = working && wait?.runId === runId ? wait.reason : null
-  const lastActivity = working && runId ? activityGroups.lastGroupByRun.get(runId) : undefined
   const correcting = lastActivity && !lastActivity.closed && !lastActivity.completed && lastActivity.calls.at(-1)?.argumentRejected
   const activityVisible = Boolean(waitReason || currentActivity || continuingActivity || correcting || presentation.motion.groupId)
   const resuming = showResumeThinking && goalView.ownedRun || working && lastUserRequest?.runId === runId
@@ -2161,7 +2161,7 @@ export function AgentPanel({
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
                     <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen} waiting={Boolean(waitReason)}
-                      openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
+                      openingPending={!showThinkingAfterRun && !activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
                   </div> : null}
                   {waitingForLiveReply ? <div className="agent-reading-column agent-live-input-thinking flex items-start gap-3">

@@ -848,6 +848,9 @@ export type ChatWithToolsParams = {
   boundedReview?: boolean
   /** A short tool-free answer inside an active run, before resuming its work. */
   briefAuthorReply?: true
+  /** One confirmed empty or incomplete plan_save cutoff on a detail plan. Does not change the frozen route. */
+  directPlanRecovery?: true
+  economicalTurn?: true
   /** Server-resolved offer; reevaluate only before a new provider operation. */
   freePromotion?: ModelPromotion | null
   /** Internal protocol correction only; never grants additional tool authority. */
@@ -1110,6 +1113,14 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const responsesEffort = useResponses && useReviewSetting && params.reviewReasoning?.protocol === 'responses'
     ? params.reviewReasoning.kind === 'off' ? 'none' : params.reviewReasoning.effort
     : params.reasoningParameterMode === 'omit' ? undefined : replyEffort
+  const directPlan = params.directPlanRecovery && !useResponses && !frozenRequest
+    && params.usageLog.modelTier === 'speed' && reasoningEffort === 'high' && model === 'deepseek-flash'
+    && supportsYunshuThinkingSwitch(baseUrl, model) && params.tools.some(tool => tool.function.name === 'plan_save')
+    ? { thinking: { type: 'disabled' } } : undefined
+  const economical = params.economicalTurn && !useResponses && !frozenRequest && params.reasoningParameterMode !== 'omit'
+    && params.usageLog.modelTier === 'speed' && reasoningEffort === 'high' && model === 'deepseek-flash'
+    && supportsYunshuThinkingSwitch(baseUrl, model)
+    ? { thinking: { type: 'enabled' }, reasoning_effort: 'low' } : undefined
   const replyWithoutReasoning = briefReply && replyEffort === 'none' && reasoningEffort !== 'none'
     ? buildReviewReasoningPayload({ ...params, model, providerBaseUrl: baseUrl, reasoningEffort: replyEffort }, false) : undefined
   const toolChoice = !frozenRequest && params.tools.length > 0 ? buildProviderToolChoice({
@@ -1137,7 +1148,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     ...(params.tools.length === 0 ? reviewResponseFormatPayload(params.responseFormat, params.providerBaseUrl ?? env.aiTextBaseUrl, model) : {}),
   }
 
-  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? replyWithoutReasoning ?? buildProviderReasoningPayload({
+  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? directPlan ?? replyWithoutReasoning ?? economical ?? buildProviderReasoningPayload({
     boundedReview: params.boundedReview,
     thinkingEnabled: params.thinkingEnabled,
     reasoningParameterMode: params.reasoningParameterMode,

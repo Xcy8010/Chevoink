@@ -71,11 +71,28 @@ function writeFrame(event: AgentStreamEvent, chapters?: readonly ChapterHint[], 
 export function useWritePreview(owner: object, enabled: boolean) {
   const [value, setValue] = useState<(Preview & { owner: object }) | null>(null)
   const dismissed = useRef<string>()
+  // Manual navigation wins until the next run. Receipts still reach the
+  // document store; only the temporary overlay and auto-selection stand down.
+  const manual = useRef<{ owner: object; runId: string }>()
+  const canFollow = useCallback((runId?: string | null) =>
+    manual.current?.owner !== owner || manual.current.runId !== runId, [owner])
+  const browse = useCallback((runId?: string | null) => {
+    if (runId) manual.current = { owner, runId }
+    setValue(null)
+  }, [owner])
+  const planCall = useRef<{ key: string; hold: boolean }>()
   const accept = useCallback((event: AgentStreamEvent, chapters?: readonly ChapterHint[], history = false, current?: CurrentDraft | null) => {
     if ('subagentCallId' in event && event.subagentCallId) return
+    if ('runId' in event && !canFollow(event.runId)) return
+    if (event.type === 'tool.call' && event.toolName === 'plan_save') {
+      const args = event.args as { writeBatchId?: unknown; writeBatchFinal?: unknown } | null
+      planCall.current = { key: JSON.stringify([event.runId, event.messageId, event.callId]),
+        hold: Boolean(args?.writeBatchId) && args?.writeBatchFinal !== true }
+    }
     // Replay receipts may finish a preview left open in the background. Only
     // an outstanding draft can create a viewer, already at its current length.
     const frame = history && event.type !== 'tool.delta' ? undefined : writeFrame(event, chapters, current)
+    if (frame?.planId && planCall.current?.key === frame.key) frame.hold = planCall.current.hold
     if (frame && frame.key !== dismissed.current) {
       setValue(old => {
         const previous = old?.owner === owner ? old : undefined
@@ -104,7 +121,7 @@ export function useWritePreview(owner: object, enabled: boolean) {
         // the same mounted viewer and the already revealed prefix.
         if (old?.owner === owner && old.hold && old.planId === frame.planId && frame.planId
           && frame.prefix === (old.prefix + old.content).trimEnd()) {
-          return { ...old, saved: frame.saved, revision: frame.revision, title: frame.title, content: (frame.prefix + frame.content).slice(old.prefix.length) }
+          return { ...old, hold: frame.hold, saved: frame.saved, revision: frame.revision, title: frame.title, content: (frame.prefix + frame.content).slice(old.prefix.length) }
         }
         return { ...frame, owner, ...(history ? {restored:true} : {}) }
       })
@@ -144,7 +161,7 @@ export function useWritePreview(owner: object, enabled: boolean) {
         return event.type === 'run.finished' && event.status === 'succeeded' && old.saved ? { ...old, hold: false } : null
       })
     }
-  }, [owner])
+  }, [owner, canFollow])
   useEffect(() => {
     if (!enabled || value && owner !== value.owner) setValue(null)
   }, [owner, enabled, value])
@@ -152,5 +169,5 @@ export function useWritePreview(owner: object, enabled: boolean) {
     dismissed.current = key
     setValue(old => old?.key === key ? null : old)
   }, [])
-  return { accept, close, preview: enabled && value?.owner === owner ? value : null }
+  return { accept, close, browse, canFollow, preview: enabled && value?.owner === owner ? value : null }
 }

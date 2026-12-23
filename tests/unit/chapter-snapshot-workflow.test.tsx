@@ -10,6 +10,7 @@ import { adoptChapterResult, cacheChapterResult } from '../../src/features/studi
 import { getChapterContent } from '../../src/features/studio/api'
 import { ApiClientError } from '../../src/app/api-client'
 import { chapterRecoveryKey, listChapterCopies, readChapterEdits, retireChapterCopy, storeChapterEdits, viewSyncedChapter } from '../../src/features/studio/lib/chapter-recovery'
+import * as delivery from '../../src/features/studio/lib/export-download'
 import ChapterDraftChoice from '../../src/features/studio/components/ChapterDraftChoice'
 import type { AgentStreamEvent, Chapter } from '../../shared/contracts/index.js'
 import type { ChapterDraftState, ChapterPendingReview, SaveState } from '../../src/features/studio/types'
@@ -356,4 +357,57 @@ it('clears inherited A dirty when B commits before its query, rejects old snapsh
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('B作者新输入')
   expect(screen.getByTestId('state').textContent).toContain('b:dirty')
   expect(api.update).toHaveBeenCalledExactlyOnceWith('novel', 'a', expect.objectContaining({ content: 'A待保存修改' }))
+})
+
+it('compares the two versions and requires confirmation before discarding only the local draft', async () => {
+  const userId = 'discard-test'
+  const key = chapterRecoveryKey(userId, 'novel', 'b')!
+  storeChapterEdits(key, { ...base, content: '旧稿' })
+  api.read.mockResolvedValue(saved('b', '新正文', 'novel', 2))
+  mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  fireEvent.click(await screen.findByRole('button', { name: '丢弃旧草稿' }))
+  expect(screen.getByText(/服务器 · .*3 字/)).toBeTruthy()
+  expect(screen.getByText(/本地 · .*2 字/)).toBeTruthy()
+  expect(screen.getByText('旧稿', { selector: 'span' }).parentElement?.className).toContain('emerald')
+  expect(screen.getByText('新正文', { selector: 'span' }).parentElement?.className).toContain('red')
+  expect(listChapterCopies(key)).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: '确认丢弃' }))
+  expect(listChapterCopies(key)).toHaveLength(0)
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('retains the recovery copy until the author confirms a successful download', async () => {
+  const userId = 'download-test'
+  const key = chapterRecoveryKey(userId, 'novel', 'b')!
+  storeChapterEdits(key, { ...base, content: '仅在本地' })
+  api.read.mockResolvedValue(saved('b', '已同步', 'novel', 2))
+  const download = vi.spyOn(delivery, 'triggerBlobDownload').mockImplementationOnce(() => { throw new Error('blocked') }).mockImplementation(() => {})
+  mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  fireEvent.click(await screen.findByRole('button', { name: /保留为独立副本/ }))
+  expect(screen.getByText(/操作未完成/)).toBeTruthy()
+  expect(listChapterCopies(key)).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /保留为独立副本/ }))
+  const reader = new FileReader()
+  const text = new Promise(resolve => { reader.onload = () => resolve(reader.result) })
+  reader.readAsText(download.mock.calls[1][0])
+  expect(await text).toBe('# 章\n\n\n\n仅在本地')
+  expect(download).toHaveBeenCalledWith(expect.any(Blob), expect.stringMatching(/\.md$/))
+  expect(listChapterCopies(key)).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: '已保存，清除这份草稿' }))
+  expect(listChapterCopies(key)).toHaveLength(0)
+  expect(api.update).not.toHaveBeenCalled()
+  download.mockRestore()
+})
+
+it('clears line-ending-only differences without restoring or resaving', async () => {
+  const userId = 'newline-test'
+  const key = chapterRecoveryKey(userId, 'novel', 'b')!
+  storeChapterEdits(key, { ...base, content: '甲\r\n乙' })
+  api.read.mockResolvedValue(saved('b', '甲\n乙', 'novel', 2))
+  mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  await waitFor(() => expect(listChapterCopies(key)).toHaveLength(0))
+  expect(api.update).not.toHaveBeenCalled()
 })

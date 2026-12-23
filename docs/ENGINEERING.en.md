@@ -2,9 +2,13 @@
 
 English | [简体中文](./ENGINEERING.md) · [Development standards](./DEVELOPMENT-STANDARDS.en.md)
 
-## Agent 5.0 in Studio · Local candidate, 2026-12-23
+## Studio Agent 5.0 · Output and recovery
 
-This section describes a local working tree. The release records below refer to earlier builds. No production or native release has been verified for this candidate.
+[Task policy](../api/lib/agent/task-output-policy.ts) applies at admission and model selection. For built-in High, the creative ceiling is 32,768 tokens, review 16,384 and simple lookups 4,096. Other tasks default to 8,192. A declared model limit, an explicit AI_TEXT_MAX_OUTPUT_TOKENS and available context can lower these values. Undeclared capacity retains the fallback except for Speed deepseek-flash. Existing prepared requests retain their original payloads. Custom models keep their configured limits.
+
+High stays active when the next step can write prose. Supported Flash chat routes can use Low for simple lookups or argument repair. A verified truncated detail plan can use a direct correction. Two consecutive empty results stop automatic retries. A partial save only confirms that fragment. Verify the remaining scenes and the target before resuming.
+
+The public launcher, API and stable frontend have separate identities. Verify the application revision, anonymous bootstrap selection and manifest asset hashes. Mocked requests validate limits and retry behavior. Latency, cost and writing quality require separate evidence.
 
 | Area | Behavior and verification points |
 | --- | --- |
@@ -13,7 +17,7 @@ This section describes a local working tree. The release records below refer to 
 | Preview and events | [Server stream](../api/lib/agent/runtime-stream.ts) and [client](../src/features/studio/agent/agent-stream-event-source.ts) negotiate heartbeats. Verify visible text, tool state, preview and saved revision separately. A rejected draft preview can remain visible as unsaved. Replaying events after reconnect does not verify live order. |
 | Style and review | Distinguish an enabled skill, its inclusion in a request, its effect on prose and an independent report. [Single-chapter review](../api/lib/agent/tools/durable-quality.ts) can supply up to three locations between quotations for comparison. These hints do not produce findings or change historical authorization or batch hashes. |
 
-### Local evidence and open issues
+### Earlier local evidence and open issues
 
 Before this documentation update, 17,098 tests across 983 files passed without skips or retries, including 3,348 integration tests across 206 files on isolated PostgreSQL. Coverage reached 72.89% for statements and lines, 86.07% for branches and 77.82% for functions. Type checking, lint and build passed. The deterministic skill router passed 24 of 24 cases. Both dependency audits had zero high or critical findings. Production dependencies had 4 low and 5 moderate findings, and the full tree had 4 low and 20 moderate findings.
 

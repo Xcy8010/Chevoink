@@ -1,3 +1,4 @@
+import { agentWork, recoveryCap, taskOutputLimit, taskTurnBudget } from './task-output-policy.js'
 import { requestsCurrentWorkImport } from '../../../shared/novel-import-intent.js'
 import { buildCoverSelectionQuestion } from '../../../shared/contracts/agent-cover-question.js'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -105,7 +106,7 @@ import { SAVED_PLAN_CLOSING_GUIDANCE } from './task-guidance.js'
 import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
-import { argumentRepairGuidance, argumentRepairTools, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
+import { argumentRepairGuidance, argumentRepairTools, repeatedOutput, stalledOutputNotice, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
 import { skippedSearchForCredits, isTextOnlyModel, mayAutoVerifyWeb, publicWebAnswerGuidance, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, recordedPublicWebStep, textOnlyWebQuestionGuidance, type PublicWebStep } from './public-web-verification.js'
 import { readPublicWebStepDisposition } from './tools/search-tools.js'
 import { emptyResponseRecoveryOutputTokens, isContinuationRequest, isExplicitAuthorEnd, hasAuthorEnded, promisesFurtherAction, requiresNextChapterDelivery } from './completion-guard.js'
@@ -1814,7 +1815,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           ? { type: 'array', items: {type:'string',enum:ALL_NOVEL_TAGS}, minItems:1,maxItems:MAX_NOVEL_TAGS } : key === 'content' && active.name.startsWith('chapter_')
             ? {type:'string',description:active.instruction,minLength:300} : {type:'string', minLength:1}])),
       } } }))
-    const configuredOutputTokens = () => Math.min(env.aiTextMaxOutputTokens, modelRuntime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
+    const workBudgetKind = agentWork(taskSpec)
+    const configuredOutputTokens = () => taskOutputLimit(workBudgetKind, modelRuntime)
+    const recoveryCeiling = () => Math.min(recoveryCap(workBudgetKind, modelRuntime), modelRuntime.maxOutputTokens ?? Infinity, configuredOutputTokens() * 2)
     let requestOutputTokens = configuredOutputTokens()
     let contextWindowTokens = resolveSessionContextWindow(env.agentContextWindowTokens, modelRuntime.contextWindowTokens)
     const assembledContext = await assembleContext({
@@ -1996,6 +1999,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         confidence: decision.confidence, estimatedTokens: decision.estimatedTokens })
     }
 
+    let previousIncomplete: string | undefined
     let outputRecoveryFrom: number | undefined
     const resolveRequestContextBudget = () => resolveAgentContextBudget(contextWindowTokens, requestOutputTokens)
     let contextBudget = resolveRequestContextBudget()
@@ -2520,6 +2524,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           toolContext.modelRuntime = modelRuntime
           contextWindowTokens = resolveSessionContextWindow(env.agentContextWindowTokens, modelRuntime.contextWindowTokens)
           requestOutputTokens = configuredOutputTokens()
+          previousIncomplete = undefined
           outputRecoveryFrom = undefined
           contextBudget = resolveRequestContextBudget()
         }
@@ -2705,7 +2710,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       if (requestBudget.configurationChanged) continue
       if (!bootstrapCall && outputRecoveryFrom !== undefined) {
-        const fittingOutput = emptyResponseRecoveryOutputTokens(outputRecoveryFrom, modelRuntime.maxOutputTokens, contextWindowTokens, requestBudget.afterTokens)
+        const fittingOutput = emptyResponseRecoveryOutputTokens(outputRecoveryFrom, recoveryCeiling(), contextWindowTokens, requestBudget.afterTokens)
         if (fittingOutput === null) {
           publishContextUsage(requestBudget.afterTokens)
           await finalizeFailedWithNotice('当前上下文空间不足，生成未完成，进度已保留。')
@@ -2716,8 +2721,13 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         requestBudget = { ...requestBudget, fits: requestBudget.afterTokens <= contextBudget.hardRequestTokens }
       }
       if (!bootstrapCall) publishContextUsage(requestBudget.afterTokens)
-      const dispatchOutputTokens = fitDraftOutputTokens(contextWindowTokens, requestOutputTokens, requestBudget.afterTokens,
-        env.aiTextOutputLimitExplicit ? undefined : modelRuntime.maxOutputTokens, repairingArguments && pendingDraftRepair(messages)?.truncated === true)
+      const fittedOutput = fitDraftOutputTokens(contextWindowTokens, requestOutputTokens, requestBudget.afterTokens,
+        env.aiTextOutputLimitExplicit || !modelRuntime.maxOutputTokens ? undefined : recoveryCeiling(),
+        repairingArguments && pendingDraftRepair(messages)?.truncated === true)
+      const turnBudget = taskTurnBudget(workBudgetKind, modelRuntime, fittedOutput,
+        briefAuthorReply || closingDelivery || forceWrapUpReason ? 'brief' : repairingArguments ? 'repair'
+          : previousIncomplete === '' ? 'cutoff' : 'normal')
+      const dispatchOutputTokens = turnBudget.tokens
       console.info('[agent-request-context]', {
         turn, messages: messages.length, tools: openAITools.length, toolTokens: toolDefinitionTokens,
         beforeTokens: requestBudget.beforeTokens, afterTokens: requestBudget.afterTokens,
@@ -2836,6 +2846,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         providerApiKey: modelRuntime.apiKey,
         provider: modelRuntime.provider,
         reasoningEffort: modelRuntime.reasoningEffort,
+        ...(turnBudget.economicalTurn ? { economicalTurn: true as const } : {}),
         reasoningParameterMode: modelRuntime.reasoningParameterMode,
         ...(briefAuthorReply
           ? { briefAuthorReply: true as const, reasoningEfforts: modelRuntime.reasoningEfforts } : {}),
@@ -3178,8 +3189,13 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           await finalizeFailedWithNotice('本次生成的用量或费用尚未确认，已停止重试，进度已保留。')
           return
         }
-        if (result.finishReason === 'length' && result.reasoning.trim()) {
-          const recoveryOutput = emptyResponseRecoveryOutputTokens(dispatchOutputTokens, modelRuntime.maxOutputTokens, contextWindowTokens)
+        if (repeatedOutput(previousIncomplete, cleanContent, result.finishReason)) {
+          await finalizeFailedWithNotice(stalledOutputNotice)
+          return
+        }
+        previousIncomplete = ''
+        if (result.finishReason === 'length' && !env.aiTextOutputLimitExplicit) {
+          const recoveryOutput = emptyResponseRecoveryOutputTokens(dispatchOutputTokens, recoveryCeiling(), contextWindowTokens)
           if (recoveryOutput === null) {
             // This response reached the model's real per-request ceiling. A
             // settled response can still continue with one current task step.
@@ -3194,6 +3210,8 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         messages.push({ role: 'user', content: '[系统] 上轮只返回思考或空响应，没有正文和工具调用，不构成任何已完成工作。请直接执行原授权范围内一个必要的工具步骤，或给出有效答复；如受内容限制或缺少必要信息，请明确说明，不要继续长篇空转思考。' })
         continue
       }
+      const repeatedCutoff = !effectiveToolCalls.length && repeatedOutput(previousIncomplete, cleanContent, result.finishReason)
+      previousIncomplete = !effectiveToolCalls.length && result.finishReason === 'length' ? cleanContent.trim() : undefined
       outputRecoveryFrom = undefined
 
       if (effectiveToolCalls.length === 0) {
@@ -3294,6 +3312,10 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           if (taskSpec.intent === 'research_analysis') researchCompletionReminders += 1
           await persistMessage(messageId, runId, params.sessionId, 'assistant', parts)
           bus.emit({ type: 'step.finish', turn, usage: result.usage })
+          if (repeatedCutoff) {
+            await finalizeFailedWithNotice(stalledOutputNotice)
+            return
+          }
           if (chapterIncomplete && resumedTargets.length && !completedWritingWrapUp.value) {
             chapterProgressHint = await resumedChapterProgress(observedSaved ?? []) ?? { role: 'user',
               content: `[系统] 原任务要写${resumedTargets.map(target => `第${target.orderIndex}章`).join('、')}。目标尚未全部保存。核对已有回执，用写作工具保存尚缺的正文，只处理未完成章节。` }

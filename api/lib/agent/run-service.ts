@@ -1,3 +1,4 @@
+import { agentWork, taskOutputLimit } from './task-output-policy.js'
 import { eligibleStyleFiles, requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
 import { currentImportFiles } from '../../../shared/novel-import-intent.js'
 import { historyFrame } from './stream-sync.js'
@@ -280,7 +281,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const initialToolView = applyDeviceModelToolWindow(toolDefinitions, modelWork ? chooseDeviceToolWindow(modelWork) : undefined, modelWork)
   const toolDefinitionTokens = textOnly ? 0 : estimateToolDefinitionTokens(initialToolView.tools)
     + (initialToolView.note ? estimateChatMessageTokens({ role: 'system', content: initialToolView.note }) : 0)
-  const maxOutputTokens = Math.min(env.aiTextMaxOutputTokens, runtime.maxOutputTokens ?? env.aiTextMaxOutputTokens)
+  const maxOutputTokens = taskOutputLimit(agentWork(spec), runtime)
   const assembled = await assembleContext({ agent, mode: input.mode, userId, sessionId: run.sessionId, runId, novelId: run.novelId, chapterId: run.chapterId,
     prompt: input.prompt, selection: input.selection, attachments: input.attachments, visionEnabled: runtime.visionEnabled, taskSpec: spec,
     modelTier: runtime.tier, modelName: runtime.modelName, modelProvider: runtime.provider, contextWindowTokens: runtime.contextWindowTokens,

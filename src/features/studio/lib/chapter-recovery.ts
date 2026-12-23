@@ -96,6 +96,12 @@ export function readChapterEdits(key: string | undefined) {
 }
 
 export function retireChapterCopy(key: string, copy: ChapterCopy) {
+  // Only retire the exact immutable slot, never a newer edit from another tab.
+  try {
+    localStorage.removeItem(copy.slot)
+  } catch {
+    if (volatile.get(key)?.slot !== copy.slot && !shelvedVolatile.has(copy.slot)) return false
+  }
   const pending = volatile.get(key)
   if (pending?.slot === copy.slot && pending.time === copy.time) {
     volatile.delete(key)
@@ -103,11 +109,10 @@ export function retireChapterCopy(key: string, copy: ChapterCopy) {
   shelvedVolatile.delete(copy.slot)
   if (!volatile.size && !shelvedVolatile.size) window.removeEventListener('beforeunload', preventLoss)
   if (adopted.get(key)?.slot === copy.slot) adopted.delete(key)
-  // A slot is immutable. Retiring it can never remove another tab's newer write.
   try {
-    localStorage.removeItem(copy.slot)
     localStorage.removeItem(copy.slot + ':position')
-  } catch { /* A future read reconciles the saved content. */ }
+  } catch { /* Position is optional. */ }
+  return true
 }
 
 export function storeChapterEdits(key: string | undefined, draft: Edits | null): boolean {
@@ -140,7 +145,11 @@ export function storeChapterEdits(key: string | undefined, draft: Edits | null):
   return true
 }
 
+function sameText(a: string, b: string) {
+  return a === b || a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n')
+}
+
 export function sameChapterEdits(a: Edits, b: Edits) {
-  return a.content === b.content && a.title === b.title && a.summary === b.summary
+  return sameText(a.content, b.content) && a.title === b.title && sameText(a.summary, b.summary)
     && a.status === b.status && a.visibility === b.visibility
 }

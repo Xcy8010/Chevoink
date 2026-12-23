@@ -1,3 +1,4 @@
+import { agentWork, taskOutputLimit, taskTurnBudget } from '../../api/lib/agent/task-output-policy.js'
 import { withAuthorUpdates } from './legacy-update-fixture.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SseDataDecoder } from '../../api/lib/ai-sse.js'
@@ -10,7 +11,7 @@ import { AGENT_CONTENT_POLICY, AGENT_PROVIDER_REFUSAL_MESSAGE } from '../../api/
 vi.mock('../../api/lib/credits.js', () => ({ assertCreditAccess: vi.fn(), reserveTokenCredits: vi.fn(), consumeTokenCredits: vi.fn(async () => ({ chargedMilli: 0 })) }))
 vi.mock('../../api/lib/agent/personalization.js', () => ({ getPersonalizationMemoryEpoch: vi.fn(async () => 2) }))
 vi.mock('../../api/lib/app-releases.js', () => ({ hasAgentPersonalizationCapability: vi.fn(async () => false) }))
-vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, aiUsageLog: { create: vi.fn(async () => ({ id: 'usage' })), findUnique: vi.fn(async () => null), update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })) }, agentGoalUsage: { findUnique: vi.fn(async () => null) },
+vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { aiModelConfig: { findFirst: async () => null }, user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, aiUsageLog: { create: vi.fn(async () => ({ id: 'usage' })), findUnique: vi.fn(async () => null), update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })) }, agentGoalUsage: { findUnique: vi.fn(async () => null) },
   agentGoalExecution: { findUnique: vi.fn(async () => null) } } }))
 vi.mock('../../api/lib/billing/resolve-token-price.js', async original => ({ ...await original<object>(),
   resolveTokenPrice: async () => ({ version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 }) }))
@@ -1118,4 +1119,64 @@ it('allows a completed gateway body to close naturally without processing traili
   await vi.waitFor(()=>expect(body.locked).toBe(false))
   expect(cancel).not.toHaveBeenCalled()
   expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it.each([
+  [false, 'plan_save', 'speed', 'enabled'],
+  [true, 'plan_save', 'speed', 'disabled'],
+  [true, 'chapter_write', 'speed', 'enabled'],
+  [true, 'plan_save', 'custom', 'enabled'],
+] as const)('scopes the direct detail-plan correction to the original gateway %s %s %s', async (recovery, name, tier, thinking) => {
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
+    'data: {"choices":[{"delta":{"content":"合成答复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\ndata: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetcher)
+  await chatWithTools({ messages: [{ role: 'user', content: '合成请求' }],
+    tools: [{ type: 'function', function: { name, description: '', parameters: { type: 'object' } } }],
+    directPlanRecovery: recovery || undefined, model: 'deepseek-flash', provider: 'deepseek_YunShu',
+    providerBaseUrl: 'https://yunshu.chevolink.com/v1', providerApiKey: 'fixture', reasoningEffort: 'high', maxOutputTokens: 8192,
+    usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: tier } })
+  const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(body).toMatchObject({ model: 'deepseek-flash', thinking: { type: thinking }, max_tokens: 8192 })
+  expect(body.reasoning_effort).toBe(thinking === 'enabled' ? 'high' : undefined)
+})
+
+const flashRoute = { tier: 'speed', modelName: 'deepseek-flash', reasoningEffort: 'high', contextWindowTokens: 258000 }
+const defaults = { ...env, aiTextOutputLimitExplicit: false, aiTextMaxOutputTokens: 8192 }
+it.each([
+  ['plan', '查看大纲再写一章细纲', 'creative', 32768],
+  ['write', '写第二章', 'creative', 32768],
+  ['revise', '重写结尾', 'creative', 32768],
+  ['review', '审查角色动机', 'review', 16384],
+  ['write', '查看第26章', 'simple', 4096],
+  ['write', '你好', 'simple', 4096],
+  ['write', '查看第26章，分析动机', 'normal', 8192],
+] as const)('sends one bounded request for %s %s', async (intent, goal, kind, expected) => {
+  const work = agentWork({ intent, goals: [goal], scope: {}, writingPacing: goal === '写第二章' ? 'explicit_writing' : undefined })
+  expect(work).toBe(kind)
+  const budget = taskTurnBudget(work, flashRoute, taskOutputLimit(work, flashRoute, defaults), 'normal')
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
+    'data: {"choices":[{"delta":{"content":"合成答复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\ndata: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetcher)
+  await chatWithTools({ messages: [{ role: 'user', content: goal }], tools: [],
+    model: flashRoute.modelName, provider: 'deepseek_YunShu', economicalTurn: budget.economicalTurn,
+    providerBaseUrl: 'https://yunshu.chevolink.com/v1', providerApiKey: 'fixture', reasoningEffort: 'high', maxOutputTokens: budget.tokens,
+    usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: 'speed' } })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+    max_tokens: expected, reasoning_effort: kind === 'simple' ? 'low' : 'high', thinking: { type: 'enabled' },
+  })
+})
+
+it('keeps model, window, operator and frozen limits independent of turn savings', () => {
+  expect(taskOutputLimit('creative', flashRoute, { ...defaults, aiTextOutputLimitExplicit: true })).toBe(8192)
+  expect(taskOutputLimit('creative', { ...flashRoute, maxOutputTokens: 12000 }, defaults)).toBe(12000)
+  expect(taskOutputLimit('creative', { ...flashRoute, contextWindowTokens: 32000 }, defaults)).toBe(8000)
+  expect(taskOutputLimit('creative', { ...flashRoute, tier: 'custom' }, defaults)).toBe(8192)
+  expect(taskOutputLimit('creative', { ...flashRoute, modelName: 'unknown' }, defaults)).toBe(8192)
+  expect(taskOutputLimit('creative', { ...flashRoute, reasoningEffort: 'low' }, defaults)).toBe(8192)
+  expect(taskTurnBudget('creative', flashRoute, 32768, 'brief')).toEqual({ tokens: 4096, economicalTurn: true })
+  expect(taskTurnBudget('creative', flashRoute, 32768, 'repair')).toEqual({ tokens: 16384, economicalTurn: true })
+  expect(taskTurnBudget('creative', flashRoute, 8192, 'cutoff')).toEqual({ tokens: 8192, economicalTurn: true })
+  expect(taskTurnBudget('creative', flashRoute, 32768, 'normal')).toEqual({ tokens: 32768 })
 })

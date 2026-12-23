@@ -1,3 +1,5 @@
+import { chapterReadBudget, estimateChatMessagesTokens } from '../../api/lib/agent/context-budget.js'
+import { repeatedUnproductiveAnswer } from '../../api/lib/agent/tool-turn-history.js'
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
 import { isInPlaceCorrection, lastTurnSavedDraft, recoveringEmptyTurn } from '../../api/lib/agent/tool-turn-history.js'
@@ -28,7 +30,7 @@ it('removes an echoed time only from the outbound assistant copy, preserving sou
 })
 
 import { fitDraftOutputTokens } from '../../api/lib/agent/context-budget.js'
-import { argumentRepairGuidance, argumentRepairTools, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
+import { argumentRepairGuidance, argumentRepairTools, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, truncatedPlanRepair, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
 import { COLLABORATION_MARKER, projectModelCollaborationFacts, withDraftDeliveryGuidance } from '../../api/lib/agent/writing-collaboration.js'
 
 it.each(['plan_save', 'chapter_append', 'todo_write', 'memory_search', 'web_read'])('regenerates only a confirmed unexecuted %s request without leaking broken arguments', name => {
@@ -66,6 +68,11 @@ it('carries a rejected draft through confirmed reads only and avoids resending f
   const read = round('read', 'plan_read')
   const mixed: ChatMessage[] = [{ ...partial, toolCalls: [cut, { id: 'read', name: 'plan_read', arguments: '{}' }] }, result, read[1]]
   expect(argumentRepairTools(mixed)).toEqual(['plan_save'])
+  expect(truncatedPlanRepair(pendingDraftRepair([partial, result]))).toBe(true)
+  expect(truncatedPlanRepair(pendingDraftRepair([{ ...partial, toolCalls: [{ ...cut, incomplete: false }] }, result]))).toBe(false)
+  expect(truncatedPlanRepair(pendingDraftRepair([{ ...partial, toolCalls: [{ ...cut, name: 'chapter_write' }] }, result]))).toBe(false)
+  expect(truncatedPlanRepair(pendingDraftRepair([partial, { ...result, toolCallId: 'other' }]))).toBe(false)
+  expect(truncatedPlanRepair(pendingDraftRepair([partial, result, ...round('saved', 'plan_save')]))).toBe(false)
   const plain: ChatMessage = { role: 'tool', toolCallId: 'read', content: '读取成功' }
   expect(pendingDraftRepair([partial, result, read[0], plain])).toBeUndefined()
   expect(pendingDraftRepair([partial, result, read[0], { ...plain, verifiedRead: true }])?.names).toEqual(['plan_save'])
@@ -230,16 +237,18 @@ it('places draft guidance once in the stable prefix and keeps the author prompt 
   expect(withDraftDeliveryGuidance(messages, undefined)).toBe(messages)
 })
 
-it.each(['skill_load', 'volume_list'])('only deduplicates confirmed repeat %s receipts with a usable reader', name => {
+it.each(['skill_load', 'volume_list', 'plan_read'])('only deduplicates confirmed repeat %s receipts with a usable reader', name => {
   const old = round('old', name)
   const middle = ['1', '2', '3', '4'].flatMap(id => round(id, 'other', undefined, undefined, id.repeat(64)))
   const original = [user, ...old, ...middle, ...round('new', name)]
   const projected = projectDurableModelHistory(original, true)
-  expect(projected[2].content).toContain('"operationId":"old"')
-  expect(projected.at(-1)?.content).toBe(raw)
+  expect(projected.slice(0, -2)).toEqual(original.slice(0, -2))
+  expect(projected.at(-1)?.content).toContain('"operationId":"new"')
+  expect(estimateChatMessagesTokens(projected)).toBeLessThan(estimateChatMessagesTokens(original))
+  expect(projectDurableModelHistory([user, ...old, ...round('later', name)], true).at(-1)?.content).toContain('完全一致')
   expect(projectDurableModelHistory(original, false)).toBe(original)
   const changed = [user, ...old, ...middle, ...round('new', name, undefined, undefined, 'f'.repeat(64))]
-  expect(projectDurableModelHistory(changed, true)[2].content).toBe(raw)
+  expect(projectDurableModelHistory(changed, true)).toEqual(changed)
 })
 
 it('retires a confirmed long plan body but keeps version, receipt, decision, recent work and archive evidence', () => {
@@ -375,4 +384,51 @@ it('keeps only the direct same-target retry silent and leaves a new report visib
   expect(isInPlaceCorrection(history, [{ ...call, name: 'chapter_read' }])).toBe(false)
   expect(isInPlaceCorrection(history, [])).toBe(false)
   expect(isInPlaceCorrection([...history, user], [call])).toBe(false)
+})
+
+it('narrows outline recovery only across consecutive empty executor turns', () => {
+  const pair = [{ role: 'assistant', content: '' }, { role: 'system', content: '[执行器恢复提示 abc] 继续' }] as const
+  const history = [...pair, ...pair]
+  expect(recoveringEmptyTurn(history)).toBe(true)
+  expect(recoveringEmptyTurn([...history, { role: 'user', content: '换个角度' }])).toBe(false)
+  for (const intent of ['outline', 'chapter'] as const) {
+    const recovered = withDraftDeliveryGuidance([user], intent, 8192, true)
+    expect(recovered.slice(0, -1)).toEqual(withDraftDeliveryGuidance([user], intent, 8192))
+    expect(recovered.at(-1)?.content).toContain('上一轮没有交付')
+  }
+})
+
+it('limits settled empty recovery across saved frames while allowing new author input and tool progress', () => {
+  const silent: ChatMessage = { role: 'assistant', content: '', reasoning: 'x'.repeat(8192) }
+  const prompt: ChatMessage = { role: 'system', content: '[执行器恢复提示 abc] 继续' }
+  const before = [user, silent, prompt]
+  expect(repeatedUnproductiveAnswer([user], '', 'length')).toBe(false)
+  expect(repeatedUnproductiveAnswer(structuredClone(before), ' ', 'length')).toBe(true)
+  expect(repeatedUnproductiveAnswer([...before, { role: 'system', content: '任务状态' }], '', 'stop')).toBe(true)
+  expect(repeatedUnproductiveAnswer([...before, user], '', 'length')).toBe(false)
+  expect(repeatedUnproductiveAnswer([...before, ...round('step', 'chapter_read')], '', 'length')).toBe(false)
+  expect(repeatedUnproductiveAnswer(before, '有效进展', 'length')).toBe(false)
+  const partial: ChatMessage[] = [user, { role: 'assistant', content: '第一段' }, prompt]
+  expect(repeatedUnproductiveAnswer(partial, '第一段', 'length')).toBe(true)
+  expect(repeatedUnproductiveAnswer(partial, '第二段', 'length')).toBe(false)
+  expect(repeatedUnproductiveAnswer(partial, '第一段', 'stop')).toBe(false)
+})
+
+it('gives chapter writing more backread space than planning without expanding small windows', () => {
+  expect(chapterReadBudget(228000, 'outline')).toBe(24000)
+  expect(chapterReadBudget(228000, 'chapter')).toBe(40000)
+  expect(chapterReadBudget(12000, 'outline')).toBe(chapterReadBudget(12000, undefined))
+})
+
+it('measures a stable request prefix and exact repeated read savings without touching the source', () => {
+  const first = [user, ...['plan_read', 'skill_load', 'volume_list'].flatMap(name => round(name, name))]
+  const all = [...first, ...['plan_read', 'skill_load', 'volume_list'].flatMap(name => round(name + '2', name))]
+  const original = structuredClone(all)
+  const projected = projectDurableModelHistory(all, true)
+  const before = estimateChatMessagesTokens(all), after = estimateChatMessagesTokens(projected)
+  console.info('synthetic-read-reuse', { before, after, prefix: estimateChatMessagesTokens(first) })
+  expect(after).toBeLessThan(before * 0.65)
+  expect(projected.slice(0, first.length)).toEqual(first)
+  expect(all).toEqual(original)
+  expect(projectDurableModelHistory(all, false)).toBe(all)
 })
