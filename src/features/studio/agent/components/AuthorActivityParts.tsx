@@ -238,11 +238,11 @@ const ActivityDetail = memo(function ActivityDetail({ part, runActive, paused, c
   const requestedMemoryType = (part.args as { memoryType?: unknown } | null)?.memoryType
   const chapterId = activityChapterId(part)
   const planId = part.toolName === 'plan_read' && !display ? (part.args as { planId?: unknown } | null)?.planId : undefined
-  const navigable = Boolean(chapterId) || typeof planId === 'string' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename'
+  const navigable = Boolean(chapterId) || typeof planId === 'string' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename' || display?.kind === 'changeSet'
   const openTarget = !readOnly && navigable ? () => navigate(part.toolName, chapterId ? { chapterId } : part.args, display) : undefined
   const label = savedReadDetail(part) ?? activitySummary(part, runActive, chapters, true, false, stale, false, paused)
   const memory = !readOnly && part.status === 'success' ? getMemorySpotlight(part.toolName, part.args, display) : null
-  const hasResultTarget = display?.kind === 'chapterDiff' || display?.kind === 'chapterRef' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename'
+  const hasResultTarget = display?.kind === 'chapterDiff' || display?.kind === 'chapterRef' || display?.kind === 'planFile' || display?.kind === 'planDiff' || display?.kind === 'planRename' || display?.kind === 'changeSet'
   const collapsible = display?.kind === 'projectSearch' && new Set(display.matches.map(hit => hit.chapterId)).size > 4
     || display?.kind === 'readSources' && display.items.length > 4
     || display?.kind === 'subagentReport' && (display.report.length > 180 || display.report.split('\n').length > 4)

@@ -32,7 +32,7 @@ router.post('/:changeSetId/apply', async (req: Request, res: Response): Promise<
     const userId = requireSessionUserId(req)
     requireAgent2Feature('changeSet', userId)
     const body = parseBody(applyChangeSetRequestSchema, req.body ?? {}, '应用参数不正确。')
-    const changeSet = await applyChangeSetData(userId, req.params.changeSetId, body)
+    const changeSet = await applyChangeSetData(userId, req.params.changeSetId, body, undefined, undefined, true)
     if (!changeSet) {
       res.status(404).json(buildError(requestId, 'CHANGESET_NOT_FOUND', '未找到变更集。'))
       return

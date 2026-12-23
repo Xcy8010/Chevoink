@@ -1,0 +1,108 @@
+/* Shared compact high-risk confirmation; uses the active creative workspace palette. */
+.studio-compact-confirm-panel {
+  --compact-neutral: #f2f2f2;
+  --compact-neutral-hover: #e9e9e9;
+  --compact-neutral-border: #dedede;
+  --compact-danger: #fbe7e5;
+  --compact-danger-hover: #f7d8d4;
+  --compact-danger-text: #b42318;
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  background: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)));
+  color: var(--text-primary);
+  padding: 22px;
+  box-shadow: 0 18px 56px rgb(0 0 0 / 22%);
+}
+.studio-compact-confirm-title { font-size: 18px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
+.studio-compact-confirm-description { margin-top: 9px; font-size: 14px; line-height: 1.65; color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.studio-compact-confirm-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.studio-compact-confirm-primary { background: var(--surface-contrast); color: var(--text-contrast); border-color: transparent; }
+.studio-compact-confirm-primary:hover:enabled { background: var(--surface-contrast-hover); }
+.studio-compact-confirm-close { color: var(--text-secondary); }
+/* The close glyph aligns with the heading's first line, not the body below it. */
+.studio-compact-confirm-panel .studio-compact-confirm-close,
+.studio-native-compact-confirm > header > button:last-child {
+  width: 36px;
+  height: 36px;
+  margin-block-start: -5px;
+  margin-inline-end: -8px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.studio-compact-confirm-panel .studio-compact-confirm-close svg,
+.studio-native-compact-confirm > header > button:last-child svg {
+  width: 18px;
+  height: 18px;
+}
+@media (max-width: 420px) {
+  .studio-compact-confirm-panel { padding: 18px; border-radius: 18px; }
+}
+
+/* Native dialog variants retain native focus, dismissal and action ownership. */
+.studio-native-compact-confirm:is(dialog,.studio-settings-dialog,.studio-library) {
+  width: min(440px,calc(100% - 24px));
+  max-width: 440px;
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle);
+  background: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)));
+  color: var(--text-primary);
+  box-shadow: 0 18px 56px rgb(0 0 0 / 22%);
+}
+.studio-native-compact-confirm > header,
+.studio-native-compact-confirm > footer { border: 0; }
+.studio-native-compact-confirm > header { padding: 18px 22px 4px; align-items: flex-start; }
+.studio-native-compact-confirm > header :is(h2,h3) { font-size: 18px; line-height: 1.45; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.studio-native-compact-confirm > :is(.studio-settings-dialog-body,.studio-library-body) { padding: 6px 22px 16px; color: var(--text-secondary); }
+.studio-native-compact-confirm > footer { padding: 8px 22px 20px; }
+
+/* Footer actions follow the same compact rounded-rectangle style on every surface. */
+.studio-native-compact-confirm {
+  --compact-neutral: #f2f2f2;
+  --compact-neutral-hover: #e9e9e9;
+  --compact-neutral-border: #dedede;
+  --compact-danger: #fbe7e5;
+  --compact-danger-hover: #f7d8d4;
+  --compact-danger-text: #b42318;
+}
+html.dark :is(.studio-compact-confirm-panel,.studio-native-compact-confirm) {
+  --compact-neutral: #323232;
+  --compact-neutral-hover: #3a3a3a;
+  --compact-neutral-border: #414141;
+  --compact-danger: #4c302e;
+  --compact-danger-hover: #5b3633;
+  --compact-danger-text: #ff453a;
+}
+:is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button) {
+  border-radius: 10px;
+  height: 34px;
+  min-height: 34px;
+  padding-block: 0;
+}
+@media (max-width: 640px) {
+  :is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button) {
+    height: 44px;
+    min-height: 44px;
+  }
+}
+:is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button):not(.studio-compact-confirm-danger,.studio-compact-confirm-primary,.danger) {
+  border: 1px solid var(--compact-neutral-border);
+  background: var(--compact-neutral);
+  color: var(--text-primary);
+}
+:is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button):not(.studio-compact-confirm-danger,.studio-compact-confirm-primary,.danger):hover:enabled {
+  background: var(--compact-neutral-hover);
+}
+:is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button):is(.studio-compact-confirm-danger,.danger) {
+  border: 1px solid transparent;
+  background: var(--compact-danger);
+  color: var(--compact-danger-text);
+}
+:is(.studio-compact-confirm-footer > button,.studio-native-compact-confirm > footer button):is(.studio-compact-confirm-danger,.danger):hover:enabled {
+  background: var(--compact-danger-hover);
+  color: var(--compact-danger-text);
+}

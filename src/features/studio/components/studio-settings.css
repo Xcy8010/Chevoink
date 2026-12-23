@@ -94,7 +94,7 @@ html.dark .studio-settings-style {
 .studio-settings-mobile-bar,
 .studio-settings-mobile-nav { display: none; }
 .studio-settings-popup { background: #0008; backdrop-filter: blur(3px); }
-.studio-settings-popup > section[role='dialog'] { border-radius: 20px; background: var(--studio-settings-card); }
+.studio-settings-popup > section[role='dialog'] { border-radius: 20px; background: var(--studio-modal-bg, var(--studio-settings-card)); }
 
 .studio-settings-main {
   width: min(748px, calc(100% - 96px));

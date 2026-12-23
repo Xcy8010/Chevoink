@@ -60,10 +60,8 @@ it('reads live textarea input and ignores selections outside the clicked line', 
   expect(onAdd).toHaveBeenLastCalledWith({ text: '丙', startLine: 3, endLine: 3, removed: false })
 })
 
-it('shows a new plan only in source mode with no phantom deleted row', () => {
+it('opens pending plan diff by default without a phantom deleted row', () => {
   const ui = render(<PlanMarkdownEditor documentId="outline" markdown={after} viewerActions={{ review: { ...review, before: '' }, onAdd }} />)
-  expect(screen.queryByText('采纳')).toBeNull()
-  fireEvent.click(screen.getByText('Markdown'))
   expect(ui.container.querySelectorAll('[data-kind="added"]')).toHaveLength(3)
   expect(ui.container.querySelectorAll('[data-kind="removed"]')).toHaveLength(0)
   fireEvent.click(screen.getByText('拒绝'))
@@ -82,4 +80,38 @@ it('counts nonblank paragraphs separately for the original and revised text', ()
   expect(open('removed', 2)).toBe('删除前 · 第 3 段 · 第 4 行')
   expect(open('added', 0)).toBe('第 2 段 · 第 2 行')
   expect(open('unchanged', 1)).toBe('第 3 段 · 第 3 行')
+})
+
+it('shows real latest deletion while cumulative review stays on its original baseline', () => {
+  const history = { id: 'edit', before: '序章\n旧稿\n末行', after, preferred: true }
+  const pending = { ...review, before: '' }
+  const ui = render(<ViewerLines value={after} actions={{ review: pending, history, onAdd }} className="font-serif"><textarea defaultValue={after}/></ViewerLines>)
+  expect(ui.container.querySelector('[data-kind="removed"] .vl-text')?.textContent).toBe('旧稿')
+  expect(screen.queryByText('采纳')).toBeNull()
+  expect(screen.getByText('仅查看，不改变当前稿件')).toBeTruthy()
+  fireEvent.click(screen.getByText('全部待审'))
+  expect(ui.container.querySelectorAll('[data-kind="removed"]')).toHaveLength(0)
+  fireEvent.click(screen.getByText('采纳'))
+  expect(pending.accept).toHaveBeenCalledOnce()
+})
+
+it('shows exact prior receipt read-only without an active review and returns to the current draft', () => {
+  const dismiss = vi.fn()
+  const ui = render(<ViewerLines value={after} actions={{ history: { id: 'old', before: '旧稿', after: '', preferred: true, dismiss }, onAdd }} className="font-serif"><textarea defaultValue={after}/></ViewerLines>)
+  expect(ui.container.querySelector('[data-kind="removed"] .vl-text')?.textContent).toBe('旧稿')
+  expect(ui.container.querySelectorAll('[data-kind="added"]')).toHaveLength(0)
+  expect(screen.queryByText('拒绝')).toBeNull()
+  fireEvent.click(screen.getByText('当前正文'))
+  expect(dismiss).toHaveBeenCalledOnce()
+  expect(ui.container.querySelectorAll('[data-kind="removed"]')).toHaveLength(0)
+})
+
+it('shows a plan text replacement by default and retains user-chosen rich preview', () => {
+  const ui = render(<PlanMarkdownEditor documentId="outline" markdown={after} viewerActions={{ review, onAdd }} />)
+  expect(ui.container.querySelector('[data-kind="removed"] .vl-text')?.textContent).toBe('旧稿')
+  expect(ui.container.querySelector('[data-kind="added"] .vl-text')?.textContent).toBe('新稿')
+  fireEvent.click(screen.getByText('预览'))
+  expect(ui.container.querySelector('[data-plan-reading-preview]')).toBeTruthy()
+  ui.rerender(<PlanMarkdownEditor documentId="outline" markdown={after} viewerActions={{ review: {...review}, onAdd }} />)
+  expect(ui.container.querySelector('[data-mode="preview"]')).toBeTruthy()
 })

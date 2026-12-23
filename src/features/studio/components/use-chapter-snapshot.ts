@@ -5,21 +5,22 @@ import { formatDateTime } from '../lib/agent-session'
 import type { ChapterDraftState, SaveState } from '../types'
 import { afterChapterBuffer, hasChapterBuffer } from '../lib/chapter-input-buffer'
 import { canApplyChapterSnapshot } from './chapter-stream-handoff'
-import { adoptChapterCopy, chapterRecoveryKey, currentChapterCopy, pendingChapterCopies, retireChapterCopy, sameChapterEdits, storeChapterEdits, viewSyncedChapter, type ChapterCopy } from '../lib/chapter-recovery'
+import { acknowledgeChapterCopies, adoptChapterCopy, archivedChapterCopies, chapterRecoveryKey, currentChapterCopy, pendingChapterCopies, reopenChapterCopy, retireChapterCopy, sameChapterEdits, sameChapterText, storeChapterEdits, type ChapterCopy } from '../lib/chapter-recovery'
 
 /** Adopt only the selected task's saved snapshot; outgoing chapter dirtiness cannot block incoming hydration. */
-export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, scope, hydratedScope, draftRef, dirtyRef,
+export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, scope, hydratedScope, acceptedChanges, historyRequest, recoveryVersion, draftRef, dirtyRef,
   setDraft, setDirty, setSaveState, setLastSavedAt, setSaveMessage }: {
-  data: Chapter | undefined; selectedChapterId: string | null; novelId: string; userId?: string; scope?: string; hydratedScope?: string
+  data: Chapter | undefined; selectedChapterId: string | null; novelId: string; userId?: string; scope?: string; hydratedScope?: string; historyRequest?: { key: string; nonce: number }; recoveryVersion?: number; acceptedChanges?: readonly { chapterId: string; title: string; revision: number; before: string; after: string }[]
   draftRef: MutableRefObject<ChapterDraftState | null>; dirtyRef: MutableRefObject<boolean>
   setDraft: Dispatch<SetStateAction<ChapterDraftState | null>>; setDirty: Dispatch<SetStateAction<boolean>>
   setSaveState: Dispatch<SetStateAction<SaveState>>; setLastSavedAt: Dispatch<SetStateAction<string | null>>
   setSaveMessage: Dispatch<SetStateAction<string>>
 }) {
   const key = selectedChapterId ? chapterRecoveryKey(userId, novelId, selectedChapterId) : undefined
-  const checked = useRef<{ key: string; choiceRevision?: number }>()
+  const checked = useRef<{ key: string; choiceRevision?: number; recoveryVersion?: number; acceptedChanges?: typeof acceptedChanges }>()
   const [choices, setChoices] = useState<{ key: string; copies: ChapterCopy[]; activeSlot?: string } | null>(null)
   const [bufferFlush, setBufferFlush] = useState(0)
+  const openedHistory = useRef<number>()
   const dirty = dirtyRef.current
   const draftRevision = draftRef.current?.revision
   useLayoutEffect(() => {
@@ -30,6 +31,7 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
     const restored = { ...incoming, ...copy.edits, revision: incoming.revision,
       ...(copy.edits.revision !== incoming.revision ? { status: incoming.status, visibility: incoming.visibility } : {}) }
     // A newer revision reaches here only after the author selected this copy.
+    reopenChapterCopy(key, copy)
     adoptChapterCopy(key, { ...copy, edits: restored })
     draftRef.current = restored
     dirtyRef.current = true
@@ -58,15 +60,25 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
     }
     const diverged = !!key && dirtyRef.current && active?.id === incoming.id && incoming.revision > active.revision
     if (!diverged && !canApplyChapterSnapshot(active, incoming, dirtyRef.current)) return
-    if (key && (checked.current?.key !== key || diverged
+    if (key && (checked.current?.key !== key || checked.current.recoveryVersion !== recoveryVersion || checked.current.acceptedChanges !== acceptedChanges || diverged
       || (checked.current.choiceRevision !== undefined && checked.current.choiceRevision !== incoming.revision))) {
-      checked.current = { key }
+      checked.current = { key, recoveryVersion, acceptedChanges }
       if (diverged && !sameChapterEdits(active, incoming)) {
         const local = currentChapterCopy(key)
         if (!local || !sameChapterEdits(local.edits, active)) storeChapterEdits(key, active)
       }
       const copies = pendingChapterCopies(key).filter(copy => {
-        if (!sameChapterEdits(copy.edits, incoming)) return true
+        if (!sameChapterEdits(copy.edits, incoming)) {
+          const acceptedBase = copy.edits.revision < incoming.revision && !dirtyRef.current
+            && acceptedChanges?.some(change => change.chapterId === selectedChapterId && change.revision === incoming.revision
+              && change.title === incoming.title && change.after === incoming.content && change.before === copy.edits.content
+              && copy.edits.title === incoming.title && copy.edits.summary === incoming.summary)
+          if (acceptedBase || (copy.edits.revision !== incoming.revision && sameChapterText(copy.edits, incoming))) {
+            acknowledgeChapterCopies(key, [copy])
+            return false
+          }
+          return true
+        }
         retireChapterCopy(key, copy)
         return false
       })
@@ -80,10 +92,18 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
       if (copies.length) checked.current.choiceRevision = incoming.revision
       // Display the saved revision underneath the recovery choice. A conflicting
       // author draft remains available in its own slot, never as an automatic write.
-      if (diverged && !copies.length && !sameChapterEdits(active, incoming)) return
+      if (diverged && !copies.length && !sameChapterText(active, incoming)) return
     }
     showSaved(data)
-  }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, dirty, bufferFlush, draftRef, dirtyRef, restore, showSaved])
+  }, [data, selectedChapterId, novelId, key, scope, hydratedScope, draftRevision, dirty, bufferFlush, recoveryVersion, acceptedChanges, draftRef, dirtyRef, restore, showSaved])
+  useLayoutEffect(() => {
+    if (!key || !data || historyRequest?.key !== key || openedHistory.current === historyRequest.nonce
+      || data.id !== selectedChapterId || data.novelId !== novelId || scope !== hydratedScope
+      || dirtyRef.current || hasChapterBuffer(key)) return
+    openedHistory.current = historyRequest.nonce
+    const copies = archivedChapterCopies(key)
+    if (copies.length) setChoices({ key, copies })
+  }, [key, data, historyRequest, selectedChapterId, novelId, scope, hydratedScope, dirtyRef])
   const synced = useMemo(() => data && choices ? buildChapterDraft(data) : undefined, [data, choices])
   if (!synced || !choices || choices.key !== key || !data || data.id !== selectedChapterId || data.novelId !== novelId || scope !== hydratedScope) return null
   // Input committed by the editor blur can arrive while the choice opens.
@@ -98,7 +118,7 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
       const remaining = copies.filter(item => item.slot !== copy.slot)
       if (remaining.length) setChoices({ ...choices, copies: remaining })
       else {
-        checked.current = { key: choices.key }
+        checked.current = { key: choices.key, recoveryVersion, acceptedChanges }
         setChoices(null)
         showSaved(data)
       }
@@ -106,11 +126,11 @@ export function useChapterSnapshot({ data, selectedChapterId, novelId, userId, s
     },
     conflict: copies.some(copy => copy.edits.revision !== data.revision),
     choose(copy: ChapterCopy | null) {
-      checked.current = { key: choices.key }
+      checked.current = { key: choices.key, recoveryVersion, acceptedChanges }
       setChoices(null)
       if (copy) restore(choices.key, buildChapterDraft(data), copy)
       else {
-        viewSyncedChapter(choices.key, copies)
+        acknowledgeChapterCopies(choices.key, copies)
         showSaved(data)
       }
     },

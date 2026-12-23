@@ -253,6 +253,12 @@ html.dark[data-desktop-frame='studio'] :is(body, .studio-workspace) {
   --studio-composer-bg: #363636;
 }
 
+/* Branded Windows app identity survives native fullscreen/caption detachment.
+   Keep this modal-only token scoped to the Studio route. */
+html.dark:is([data-boot-platform='windows'], [data-desktop-frame='studio']) body:has([data-studio-route]) {
+  --studio-modal-bg: #292929;
+}
+
 :is(.studio-canvas-frame, .studio-skeleton-work, [data-studio-skeleton='ide']) {
   border: 0;
   border-inline-start: 1px solid color-mix(in srgb, var(--border-subtle) 70%, var(--studio-sidebar-bg));

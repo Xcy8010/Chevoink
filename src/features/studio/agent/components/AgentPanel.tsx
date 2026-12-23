@@ -1842,7 +1842,7 @@ export function AgentPanel({
   const confirmDialogCopy = confirmAction
     ? confirmAction.kind === 'deleteSession'
       ? {
-          title: '删除任务对话',
+          title: '要删除聊天吗？',
           description: `将删除「${confirmAction.title}」及其全部对话记录，已写入作品的内容不受影响。`,
           confirmLabel: '删除',
         }

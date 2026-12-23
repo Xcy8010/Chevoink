@@ -2217,3 +2217,19 @@ it('keeps one plan row when the same append is corrected after a report without 
   const other = transcript({ ...failed, args: { ...args, content: '未保存的另一场' } })
   expect(projectActivityGroups(other).byMessage.get(other[0].id)?.get('create')?.unsettled).toBeTruthy()
 })
+
+it('can reopen the exact completed whole-book modification from Work activity without exposing internal status', () => {
+  const args = { changeSetId: 'private-change-set', selectedPatchIds: ['private-patch'] }
+  const display = { kind:'changeSet' as const, changeSetId:args.changeSetId, status:'applied' as const, patchCount: 2, selectedCount: 1, patches: [] }
+  const parts = [call('replace', 'changeset_apply', { args, display, summary:'已修改' })]
+  const view = render(<AuthorActivityParts parts={parts} messageId="whole-book" runActive={false} />)
+  expect(view.container.textContent).not.toMatch(/\bapplied\b|private-change-set|private-patch/)
+  fireEvent.click(screen.getByRole('button', {name:'已应用作品修改'}))
+  expect(screen.getAllByRole('button', {name:'查看修改'})).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name:'查看修改' }))
+  expect(useAgentStore.getState().toolNavigationRequest).toMatchObject({toolName:'changeset_apply', args, display})
+  act(() => useAgentStore.getState().clearToolNavigationRequest())
+  view.rerender(<AuthorActivityParts parts={parts} messageId="whole-book" runActive={false} readOnly />)
+  expect(screen.queryByRole('button', {name:'查看修改'})).toBeNull()
+  expect(useAgentStore.getState().toolNavigationRequest).toBeNull()
+})

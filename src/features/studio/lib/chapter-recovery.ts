@@ -16,6 +16,7 @@ let nextCopy = 0
 const adopted = new Map<string, ChapterCopy>()
 const volatile = new Map<string, ChapterCopy>()
 const shelvedVolatile = new Map<string, ChapterCopy>()
+const archivedInMemory = new Set<string>()
 function preventLoss(event: BeforeUnloadEvent) {
   event.preventDefault()
   event.returnValue = ''
@@ -42,7 +43,7 @@ export function listChapterCopies(key: string | undefined): ChapterCopy[] {
   try {
     for (let index = 0; index < localStorage.length; index++) {
       const slot = localStorage.key(index)
-      if (!slot?.startsWith(prefix) || slot.endsWith(':position')) continue
+      if (!slot?.startsWith(prefix) || (slot.endsWith(':position') || slot.endsWith(':acknowledged'))) continue
       const copy = readCopy(slot)
       if (copy) copies.set(slot, copy)
     }
@@ -72,11 +73,42 @@ function dismissedChapterCopies(key: string): string[] {
   return []
 }
 
+function acknowledged(slot: string) {
+  if (archivedInMemory.has(slot)) return true
+  try { return localStorage.getItem(slot + ':acknowledged') === '1' } catch { return false }
+}
+export function archivedChapterCopies(key: string | undefined): ChapterCopy[] {
+  return listChapterCopies(key).filter(copy => acknowledged(copy.slot))
+}
 export function pendingChapterCopies(key: string): ChapterCopy[] {
   const dismissed = dismissedChapterCopies(key)
-  return listChapterCopies(key).filter(copy => !dismissed.includes(copy.slot))
+  return listChapterCopies(key).filter(copy => !dismissed.includes(copy.slot) && !acknowledged(copy.slot))
 }
 
+// A choice applies only to these immutable copies, including across new tabs.
+// Acknowledging never deletes the manuscript and a later edit gets a new slot.
+export function acknowledgeChapterCopies(key: string, copies: ChapterCopy[]) {
+  const current = listChapterCopies(key)
+  const matching = copies.filter(copy => current.some(saved => saved.slot === copy.slot && saved.time === copy.time && saved.edits.revision === copy.edits.revision && sameChapterEdits(saved.edits, copy.edits)))
+  for (const copy of matching) {
+    try { localStorage.setItem(copy.slot + ':acknowledged', '1'); archivedInMemory.delete(copy.slot) } catch { archivedInMemory.add(copy.slot) }
+  }
+  viewSyncedChapter(key, matching)
+}
+
+export function acknowledgeAcceptedChapterBase(key: string | undefined, before: Pick<Edits, 'title' | 'summary' | 'content'>,
+  accepted: Pick<Edits, 'title' | 'summary' | 'content' | 'revision'>, server: Edits, protectSlot?: string) {
+  if (!key || accepted.revision !== server.revision || accepted.title !== server.title || !sameText(accepted.summary, server.summary) || !sameText(accepted.content, server.content)) return
+  const copies = listChapterCopies(key).filter(copy => copy.slot !== protectSlot && copy.edits.revision < server.revision
+    && sameChapterText(copy.edits, before))
+  acknowledgeChapterCopies(key, copies)
+}
+
+export function reopenChapterCopy(key: string, copy: ChapterCopy) {
+  archivedInMemory.delete(copy.slot)
+  try { sessionStorage.setItem(key + ':view-synced', JSON.stringify(dismissedChapterCopies(key).filter(slot => slot !== copy.slot))) } catch { /* Optional per-tab choice. */ }
+  try { localStorage.removeItem(copy.slot + ':acknowledged') } catch { /* The copy remains safe. */ }
+}
 export function viewSyncedChapter(key: string, copies: ChapterCopy[]) {
   // Keep bypassed copies on disk. A fresh tab can still recover their text.
   const ignored = new Set([...dismissedChapterCopies(key), ...copies.map(copy => copy.slot)])
@@ -107,10 +139,12 @@ export function retireChapterCopy(key: string, copy: ChapterCopy) {
     volatile.delete(key)
   }
   shelvedVolatile.delete(copy.slot)
+  archivedInMemory.delete(copy.slot)
   if (!volatile.size && !shelvedVolatile.size) window.removeEventListener('beforeunload', preventLoss)
   if (adopted.get(key)?.slot === copy.slot) adopted.delete(key)
   try {
     localStorage.removeItem(copy.slot + ':position')
+    localStorage.removeItem(copy.slot + ':acknowledged')
   } catch { /* Position is optional. */ }
   return true
 }
@@ -149,6 +183,9 @@ function sameText(a: string, b: string) {
   return a === b || a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n')
 }
 
+export function sameChapterText(a: Pick<Edits, 'title' | 'summary' | 'content'>, b: Pick<Edits, 'title' | 'summary' | 'content'>) {
+  return sameText(a.content, b.content) && a.title === b.title && sameText(a.summary, b.summary)
+}
 export function sameChapterEdits(a: Edits, b: Edits) {
   return sameText(a.content, b.content) && a.title === b.title && sameText(a.summary, b.summary)
     && a.status === b.status && a.visibility === b.visibility

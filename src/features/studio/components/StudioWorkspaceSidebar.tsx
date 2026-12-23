@@ -795,7 +795,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
   const taskCardNovel = taskCard ? novels.find((item) => item.id === taskCard.task.novelId) : undefined
   const dangerCopy = danger && danger.kind !== 'deleteNovel'
     ? danger.kind === 'deleteTask'
-      ? { title: '删除任务', description: `将删除任务「${danger.title}」及其全部对话记录，已写入作品的正文不受影响。`, bullets: ['任务里的对话、工具调用与产物记录会被清除', '任务已写入章节的正文保留在作品中'], confirmLabel: '删除任务', tone: 'danger' as const }
+      ? { title: '要删除聊天吗？', description: `将删除聊天「${danger.title}」的对话、工具调用及产物记录，已写入作品的正文不会改变。`, bullets: undefined, confirmLabel: '删除', tone: 'danger' as const }
       : { title: '创建任务分支', description: `将复制一份「${danger.title}」的副本（标题带角标区分），完整带上现有对话上下文，在分支里接着聊不会影响原任务。`, bullets: ['原任务的对话与已写入内容保持不变', '分支里的新对话不会回流到原任务'], confirmLabel: '创建分支', tone: 'default' as const }
     : null
 

@@ -228,6 +228,13 @@ export function buildReviewDiff(beforeText: string, afterText: string): {
   return { segments, hunkCount }
 }
 
+/** Display empty documents without inventing an added or removed blank row. */
+export function buildDisplayDiff(before: string, after: string): ReviewDiffSegment[] {
+  if (!before && after) return [{ kind: 'added', text: after, hunkIndex: 0 }]
+  if (before && !after) return [{ kind: 'removed', text: before, hunkIndex: 0 }]
+  return buildReviewDiff(before, after).segments
+}
+
 /** 审查视图单次渲染的行数上限：超过后默认截断并提供「展开完整对比」，避免单次渲染超大 DOM */
 export const REVIEW_DIFF_LINE_LIMIT = 2000
 

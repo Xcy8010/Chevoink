@@ -7,7 +7,7 @@
   background: var(--cover-panel);
 }
 .cover-workshop-desktop {
-  --cover-panel: var(--studio-canvas, var(--app-bg));
+  --cover-panel: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)));
 }
 
 .cover-workshop button { -webkit-tap-highlight-color: transparent; }

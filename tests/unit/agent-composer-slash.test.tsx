@@ -726,3 +726,22 @@ it('clears only excerpt cards and preserves inline references and typed text', (
   expect(useAgentStore.getState().composerDraft).toBe('草稿')
   expect(editor().querySelectorAll('[data-composer-reference]')).toHaveLength(1)
 })
+
+it('keeps the authored draft and three files when expanded references exceed the existing admission limit; sends corrected input only once', async () => {
+  const input = props()
+  const files = Array.from({ length: 3 }, (_, i) => ({ id: `file-${i}`, kind: 'file' as const, name: `fake-${i}.docx`, url: `/api/uploads/agent-attachments/owner/fake-${i}.docx` }))
+  const long = { ...reference, text: '字'.repeat(20_001) }
+  useAgentStore.setState({ composerDraft: '请阅读附件并参考计划', composerReferences: [long], composerAttachments: files })
+  render(<AgentComposer {...input} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name:'发送' })) })
+  expect(input.onSend).not.toHaveBeenCalled()
+  expect(screen.getByText(/消息和引用内容合计超过/)).toBeTruthy()
+  expect(useAgentStore.getState().composerDraft).toBe('请阅读附件并参考计划')
+  expect(useAgentStore.getState().composerReferences).toEqual([long])
+  expect(useAgentStore.getState().composerAttachments).toEqual(files)
+  act(() => useAgentStore.setState({ composerReferences: [reference] }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name:'发送' })) })
+  expect(input.onSend).toHaveBeenCalledOnce()
+  expect(vi.mocked(input.onSend).mock.calls[0][0]).toContain(reference.text)
+  expect(vi.mocked(input.onSend).mock.calls[0][1]).toEqual(files)
+})

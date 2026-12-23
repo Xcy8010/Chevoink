@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import { DataAccessError } from '../../prisma.js'
 import { activeChapterScope } from '../../data/internal.js'
+import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
 import { runtimeError, runtimeJson } from '../runtime-common.js'
 import { prepareToolCursorOperation } from '../runtime-tool-cursor.js'
 import { commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { reduceExecutionReceipt, failedToolResultSchema } from '../runtime-reducer.js'
 import { normalizeToolInput } from './input-validation.js'
 import { readObservedBaseline } from '../runtime-observed-baseline.js'
+import { readAuthorChangeSetObservation } from '../runtime-changeset-author-confirmation.js'
+import { changeSetDisplay } from './changeset-tools.js'
 import { changeSetFieldHash, changeSetBaselineHash, getChangeSetData } from '../../data/changeset.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 
@@ -28,6 +31,22 @@ export async function executeDurableChangeSet(ctx: ToolContext, tool: AgentTool,
   const receipt = await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
     ctx.signal.throwIfAborted()
     if (!preview) {
+      // Hold the existing novel write lock across observation, validation and
+      // mutation. Otherwise direct author confirmation can win between the
+      // baseline read and tool.execute, reporting a different selection as ours.
+      await lockNovelActiveScope(tx, ctx.novelId)
+      if (tool.name === 'changeset_apply') {
+        const authored = await readAuthorChangeSetObservation(tx, lease, cursor.expectedRevision, args)
+        if (authored) {
+          const changeSet = authored.changeSet
+          const count = changeSet.patches.filter(patch => patch.selected).length
+          return runtimeJson({ toolResult: { output: authored.authorChangedSelection
+            ? `作者已确认并完成自己选择的 ${count} 项修改；其他 ${changeSet.patches.length - count} 项未选中，未执行。此次仅核对已保存结果，不得重新请求或补做未选中的修改。`
+            : `作者已确认并完成 ChangeSet ${changeSet.id} 的 ${count} 项修改，本次仅核对已保存结果；没有重复写入。`,
+            summary: authored.authorChangedSelection ? `已应用作者所选修改 · ${count} 项` : `已应用变更集 · ${count} 项`, display: changeSetDisplay(changeSet),
+            observedState: { kind: 'changeset', id: changeSet.id, hash: changeSetBaselineHash(changeSet) } } }).value
+        }
+      }
       const baseline = await readObservedBaseline(tx, lease.taskRootId, cursor.expectedRevision, { kind: 'changeset', id: String(args.changeSetId) })
       const current = await getChangeSetData(ctx.userId, String(args.changeSetId), tx)
       if (!current || baseline?.kind !== 'changeset' || current.novelId !== ctx.novelId || changeSetBaselineHash(current) !== baseline.hash) {

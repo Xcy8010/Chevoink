@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, FileText, Upload, X } from 'lucide-react'
 import { studioInert, useStudioDismiss } from './use-studio-presence'
+import './compact-confirm.css'
 
-export function LibraryDialog({ title, busy, onClose, onBack, children, locked }: {
-  title: string; busy?: boolean; locked?: boolean; onBack?: () => void; onClose: () => void; children: (close: () => void) => ReactNode
+export function LibraryDialog({ title, busy, onClose, onBack, children, locked, compactConfirm = false }: {
+  title: string; busy?: boolean; locked?: boolean; compactConfirm?: boolean; onBack?: () => void; onClose: () => void; children: (close: () => void) => ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const { phase, dismiss } = useStudioDismiss(onClose)
@@ -22,7 +23,7 @@ export function LibraryDialog({ title, busy, onClose, onBack, children, locked }
   }, [])
   const backOrClose = onBack ?? (locked ? onClose : dismiss)
   return createPortal(<dialog ref={ref} data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')}
-    data-native-back-dismiss aria-label={title} className="studio-workspace studio-library"
+    data-native-back-dismiss aria-label={title} className={compactConfirm ? "studio-workspace studio-library studio-native-compact-confirm" : "studio-workspace studio-library"}
     onCancel={event => { event.preventDefault(); if (!busy) backOrClose() }}
     onClick={event => {
       if (busy || event.target !== event.currentTarget) return
@@ -30,7 +31,7 @@ export function LibraryDialog({ title, busy, onClose, onBack, children, locked }
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) backOrClose()
     }}>
     <header>
-      {onBack && <button type="button" aria-label="返回" disabled={busy} onClick={onBack} className="-ml-2 flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><ArrowLeft size={18}/></button>}
+      {onBack && !compactConfirm && <button type="button" aria-label="返回" disabled={busy} onClick={onBack} className="-ml-2 flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><ArrowLeft size={18}/></button>}
       <h2 className="min-w-0 flex-1 truncate">{title}</h2>
       {!locked && <button type="button" disabled={busy} onClick={dismiss} aria-label={'关闭' + title} className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><X size={19}/></button>}
     </header>

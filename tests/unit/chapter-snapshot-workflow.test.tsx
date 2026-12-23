@@ -9,7 +9,7 @@ import LocalFirstTextarea from '../../src/features/studio/components/LocalFirstT
 import { adoptChapterResult, cacheChapterResult } from '../../src/features/studio/components/chapter-stream-handoff'
 import { getChapterContent } from '../../src/features/studio/api'
 import { ApiClientError } from '../../src/app/api-client'
-import { chapterRecoveryKey, listChapterCopies, readChapterEdits, retireChapterCopy, storeChapterEdits, viewSyncedChapter } from '../../src/features/studio/lib/chapter-recovery'
+import { acknowledgeAcceptedChapterBase, archivedChapterCopies, chapterRecoveryKey, listChapterCopies, readChapterEdits, retireChapterCopy, storeChapterEdits, viewSyncedChapter } from '../../src/features/studio/lib/chapter-recovery'
 import * as delivery from '../../src/features/studio/lib/export-download'
 import ChapterDraftChoice from '../../src/features/studio/components/ChapterDraftChoice'
 import type { AgentStreamEvent, Chapter } from '../../shared/contracts/index.js'
@@ -60,7 +60,7 @@ it.each([false, true])('preserves chapter input against its original revision wh
   expect(newer).not.toHaveBeenCalled()
 })
 
-function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope = scope }: { novelId?: string; userId?: string; scope?: string; hydratedScope?: string }) {
+function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope = scope, acceptedChanges }: { novelId?: string; userId?: string; scope?: string; hydratedScope?: string; acceptedChanges?: readonly { chapterId: string; title: string; revision: number; before: string; after: string }[] }) {
   const [draft, setDraft] = useState<ChapterDraftState | null>({ ...base, id: 'a', content: 'A原文' })
   const [dirty, setDirty] = useState(false), [selected, setSelected] = useState<string | null>('a')
   const [saveState, setSaveState] = useState<SaveState>('idle'), [, setMessage] = useState(''), [, setSavedAt] = useState<string | null>(null)
@@ -68,7 +68,8 @@ function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope =
   draftRef.current = draft; dirtyRef.current = dirty; selectedRef.current = selected
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['studio-chapter', novelId, selected], queryFn: () => getChapterContent(novelId, selected!), enabled: Boolean(scope && scope === hydratedScope && selected === 'b'), retry: false })
-  const choice = useChapterSnapshot({ data: query.data, selectedChapterId: selected, novelId, userId, scope, hydratedScope, draftRef, dirtyRef,
+  const [historyRequest, setHistoryRequest] = useState<{ key: string; nonce: number }>()
+  const choice = useChapterSnapshot({ historyRequest, acceptedChanges, data: query.data, selectedChapterId: selected, novelId, userId, scope, hydratedScope, draftRef, dirtyRef,
     setDraft, setDirty, setSaveState, setLastSavedAt: setSavedAt, setSaveMessage: setMessage })
   const persist = useChapterPersistence({ activeNovelId: novelId, userId, chapterDraft: draft, chapterDirty: dirty,
     recoveryPending: Boolean(choice), syncSavedChapter: row => client.setQueryData(['studio-chapter', novelId, row.id], row),
@@ -85,6 +86,7 @@ function Workflow({ novelId = 'novel', userId, scope = 'task-a', hydratedScope =
         selectedChapterId: selectedRef.current, dirty: dirtyRef.current, draft: draftRef.current },
       { ...base, id: 'b', content: 'B工具已保存', revision: 2 }, { draftRef, dirtyRef, setDraft, setDirty, setSaveState })
     }}>B工具结果</button>
+    <button onClick={() => { const key = chapterRecoveryKey(userId, novelId, selected ?? 'b'); if (key) setHistoryRequest({ key, nonce: Date.now() }) }}>本地草稿记录</button>
     <span data-testid="state">{selected}:{dirty ? 'dirty' : 'clean'}:{saveState}</span>
     {choice && <ChapterDraftChoice {...choice} />}
     {draft ? <LocalFirstTextarea aria-label="正文" resetKey={`${scope}:${draft.id}`} recoveryKey={choice ? undefined : chapterRecoveryKey(userId, novelId, draft.id)} value={draft.content} onCommit={content => {
@@ -133,7 +135,8 @@ it('renders the saved replacement while preserving a conflicting unsynced author
   cacheChapterResult(client, 'novel', replacement)
   await screen.findByDisplayValue('“回家。”')
   expect(readChapterEdits(chapterRecoveryKey(userId, 'novel', 'b'))?.content).toBe('手动改过的对白')
-  fireEvent.click(screen.getByRole('button', { name: '恢复所选草稿' }))
+  fireEvent.click(screen.getByRole('radio', { name: /本地草稿/ }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复本地草稿' }))
   expect((screen.getByRole('textbox', { name: '正文' }) as HTMLTextAreaElement).value).toBe('手动改过的对白')
   expect(api.update).not.toHaveBeenCalled()
 })
@@ -167,7 +170,8 @@ it('captures typing and selection before debounce on expiry and resumes only the
   expect(resumed.input.value).toBe('服务端新版本')
   expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '所选草稿正文' })).value).toBe('仍未同步的最后输入')
   expect(api.update).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '恢复所选草稿' }))
+  fireEvent.click(screen.getByRole('radio', { name: /本地草稿/ }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复本地草稿' }))
   expect(resumed.input.value).toBe('仍未同步的最后输入')
   expect([resumed.input.selectionStart, resumed.input.selectionEnd, resumed.input.scrollTop]).toEqual([2, 6, 125])
   expect(document.activeElement).toBe(resumed.input)
@@ -197,7 +201,8 @@ it('reopens independent drafts from closed browser tabs and saves only the expli
   const first = listChapterCopies(key).find(copy => copy.edits.content === '第一份未同步正文')!
   fireEvent.change(selector, { target: { value: first.slot } })
   expect((screen.getByRole('textbox', { name: '所选草稿正文' }) as HTMLTextAreaElement).value).toBe('第一份未同步正文')
-  fireEvent.click(screen.getByRole('button', { name: '恢复所选草稿' }))
+  fireEvent.click(screen.getByRole('radio', { name: /本地草稿/ }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复本地草稿' }))
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('b:clean:saved'), { timeout: 2400 })
   expect(api.update).toHaveBeenCalledExactlyOnceWith('novel', 'b', expect.objectContaining({ content: '第一份未同步正文', expectedRevision: 1 }))
   expect(listChapterCopies(key).map(copy => copy.edits.content)).toEqual(['第二份未同步正文'])
@@ -253,17 +258,17 @@ it('reads a concurrent save once, lets the author view the server version, and k
   const input = await screen.findByDisplayValue('共同底稿')
   fireEvent.change(input, { target: { value: '本窗口未提交的修改' } })
   fireEvent.blur(input)
-  await waitFor(() => expect(screen.getByRole('button', { name: '查看已同步正文' })).toBeTruthy(), { timeout: 2400 })
+  await waitFor(() => expect(screen.getByRole('button', { name: '稍后处理' })).toBeTruthy(), { timeout: 2400 })
   expect(api.read).toHaveBeenCalledTimes(2)
   expect(api.update).toHaveBeenCalledTimes(1)
   expect(readChapterEdits(key)?.content).toBe('本窗口未提交的修改')
-  fireEvent.click(screen.getByRole('button', { name: '查看已同步正文' }))
+  fireEvent.click(screen.getByRole('button', { name: '稍后处理' }))
   expect(await screen.findByDisplayValue('另一个窗口的修订')).toBeTruthy()
   view.unmount()
   mount({ userId })
   open()
   expect(await screen.findByDisplayValue('另一个窗口的修订')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: '恢复所选草稿' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '恢复本地草稿' })).toBeNull()
   expect(listChapterCopies(key).map(copy => copy.edits.content)).toEqual(['本窗口未提交的修改'])
   const current = screen.getByRole('textbox', { name: '正文' })
   fireEvent.change(current, { target: { value: '接着同步稿编辑' } })
@@ -280,7 +285,8 @@ it('restores text against the selected current revision without publishing a pre
   api.update.mockResolvedValue(saved('b', '保留此正文', 'novel', 6))
   mount({ userId })
   fireEvent.click(screen.getByRole('button', { name: '打开B' }))
-  fireEvent.click(await screen.findByRole('button', { name: '恢复所选草稿' }))
+  fireEvent.click(await screen.findByRole('radio', { name: /本地草稿/ }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复本地草稿' }))
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('b:clean:saved'), { timeout: 2400 })
   expect(api.update).toHaveBeenCalledExactlyOnceWith('novel', 'b', expect.objectContaining({
     expectedRevision: 5, content: '保留此正文', status: 'draft', visibility: 'private',
@@ -298,7 +304,7 @@ it('accepts an identical conflict readback after a lost acknowledgement without 
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('b:clean:saved'), { timeout: 2400 })
   expect(api.update).toHaveBeenCalledTimes(1)
   expect(api.read).toHaveBeenCalledTimes(2)
-  expect(screen.queryByRole('button', { name: '恢复所选草稿' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '恢复本地草稿' })).toBeNull()
 })
 
 it('loads B through a null draft and inherited dirty while A saves, preserving A payload and newer B typing', async () => {
@@ -367,10 +373,10 @@ it('compares the two versions and requires confirmation before discarding only t
   mount({ userId })
   fireEvent.click(screen.getByRole('button', { name: '打开B' }))
   fireEvent.click(await screen.findByRole('button', { name: '丢弃旧草稿' }))
-  expect(screen.getByText(/服务器 · .*3 字/)).toBeTruthy()
-  expect(screen.getByText(/本地 · .*2 字/)).toBeTruthy()
-  expect(screen.getByText('旧稿', { selector: 'span' }).parentElement?.className).toContain('emerald')
-  expect(screen.getByText('新正文', { selector: 'span' }).parentElement?.className).toContain('red')
+  expect(screen.getByText(/ · 3 字/)).toBeTruthy()
+  expect(screen.getByText(/ · 2 字/)).toBeTruthy()
+  expect(screen.getByText('旧稿', { selector: 'span' }).closest('[data-kind]')?.getAttribute('data-kind')).toBe('added')
+  expect(screen.getByText('新正文', { selector: 'span' }).closest('[data-kind]')?.getAttribute('data-kind')).toBe('removed')
   expect(listChapterCopies(key)).toHaveLength(1)
   fireEvent.click(screen.getByRole('button', { name: '确认丢弃' }))
   expect(listChapterCopies(key)).toHaveLength(0)
@@ -385,17 +391,17 @@ it('retains the recovery copy until the author confirms a successful download', 
   const download = vi.spyOn(delivery, 'triggerBlobDownload').mockImplementationOnce(() => { throw new Error('blocked') }).mockImplementation(() => {})
   mount({ userId })
   fireEvent.click(screen.getByRole('button', { name: '打开B' }))
-  fireEvent.click(await screen.findByRole('button', { name: /保留为独立副本/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /下载本地草稿/ }))
   expect(screen.getByText(/操作未完成/)).toBeTruthy()
   expect(listChapterCopies(key)).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: /保留为独立副本/ }))
+  fireEvent.click(screen.getByRole('button', { name: /下载本地草稿/ }))
   const reader = new FileReader()
   const text = new Promise(resolve => { reader.onload = () => resolve(reader.result) })
   reader.readAsText(download.mock.calls[1][0])
   expect(await text).toBe('# 章\n\n\n\n仅在本地')
   expect(download).toHaveBeenCalledWith(expect.any(Blob), expect.stringMatching(/\.md$/))
   expect(listChapterCopies(key)).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: '已保存，清除这份草稿' }))
+  fireEvent.click(screen.getByRole('button', { name: '已保存，清理草稿' }))
   expect(listChapterCopies(key)).toHaveLength(0)
   expect(api.update).not.toHaveBeenCalled()
   download.mockRestore()
@@ -410,4 +416,140 @@ it('clears line-ending-only differences without restoring or resaving', async ()
   fireEvent.click(screen.getByRole('button', { name: '打开B' }))
   await waitFor(() => expect(listChapterCopies(key)).toHaveLength(0))
   expect(api.update).not.toHaveBeenCalled()
+})
+
+it('archives only a matching accepted original copy, retains independent edits and restores the archive after reopening', async () => {
+  const userId = 'accepted-agent-recovery'
+  const key = chapterRecoveryKey(userId, 'novel', 'b')!
+  const old = { ...base, content: 'before', revision: 1 }
+  storeChapterEdits(key, old)
+  const after = { ...old, content: 'after', revision: 2 }
+  acknowledgeAcceptedChapterBase(key, old, after, after)
+  expect(archivedChapterCopies(key).map(copy => copy.edits.content)).toEqual(['before'])
+  expect(listChapterCopies(key)).toHaveLength(1)
+  sessionStorage.clear()
+  api.read.mockResolvedValue(saved('b', 'after', 'novel', 2))
+  const view = mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  await screen.findByDisplayValue('after')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  view.unmount()
+  mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  await screen.findByDisplayValue('after')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '本地草稿记录' }))
+  expect((await screen.findByRole('radio', { name: /已同步版本/ })).getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(screen.getByRole('radio', { name: /本地草稿/ }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复本地草稿' }))
+  expect((screen.getByRole('textbox', { name: '正文' }) as HTMLTextAreaElement).value).toBe('before')
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('never acknowledges an unproven newer or independently edited local draft as an accepted Agent base', () => {
+  const key = chapterRecoveryKey('independent-accepted', 'novel', 'b')!
+  const before = { ...base, content: 'old', revision: 1 }
+  const after = { ...base, content: 'new', revision: 2 }
+  storeChapterEdits(key, { ...before, content: 'separate edit' })
+  acknowledgeAcceptedChapterBase(key, before, after, after)
+  expect(archivedChapterCopies(key)).toHaveLength(0)
+  expect(listChapterCopies(key)[0].edits.content).toBe('separate edit')
+  storeChapterEdits(key, { ...before, revision: 2 })
+  acknowledgeAcceptedChapterBase(key, before, after, after)
+  expect(archivedChapterCopies(key)).toHaveLength(0)
+})
+it('does not prompt again for an old recovered base once historical accepted Agent evidence matches the server', async () => {
+  const userId = 'historical-accepted-base'
+  const key = chapterRecoveryKey(userId, 'novel', 'b')!
+  storeChapterEdits(key, { ...base, content: 'before punctuation', revision: 1 })
+  const after = saved('b', 'after punctuation', 'novel', 2)
+  api.read.mockResolvedValue(after)
+  const view = mount({ userId })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  view.rerenderWorkflow({ userId, acceptedChanges: [{ chapterId: 'b', title: after.title, revision: 2, before: 'before punctuation', after: 'after punctuation' }] })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(archivedChapterCopies(key)).toHaveLength(1)
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('archives stale status-only differences while an actual punctuation edit remains a genuine conflict', async () => {
+  const key = chapterRecoveryKey('metadata-only', 'novel', 'b')!
+  storeChapterEdits(key, { ...base, content: 'body', status: 'published', visibility: 'public', revision: 1 })
+  api.read.mockResolvedValue(saved('b', 'body', 'novel', 2))
+  const view = mount({ userId: 'metadata-only' })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  await screen.findByDisplayValue('body')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(archivedChapterCopies(key)).toHaveLength(1)
+  view.unmount()
+  const diffKey = chapterRecoveryKey('punctuation-only', 'novel', 'b')!
+  storeChapterEdits(diffKey, { ...base, content: 'body!', revision: 1 })
+  mount({ userId: 'punctuation-only' })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect(archivedChapterCopies(diffKey)).toHaveLength(0)
+  expect(api.update).not.toHaveBeenCalled()
+})
+it('accepted body evidence cannot archive independently edited title or summary', async () => {
+  const key = chapterRecoveryKey('accepted-metadata', 'novel', 'b')!
+  const before = { ...base, content: 'old', revision: 1 }
+  const after = { ...base, content: 'new', revision: 2 }
+  storeChapterEdits(key, { ...before, title: 'independent title', summary: 'independent summary' })
+  acknowledgeAcceptedChapterBase(key, before, after, after)
+  expect(archivedChapterCopies(key)).toHaveLength(0)
+  api.read.mockResolvedValue(saved('b', 'new', 'novel', 2))
+  mount({ userId: 'accepted-metadata', acceptedChanges: [{ chapterId: 'b', title: after.title, revision: 2, before: 'old', after: 'new' }] })
+  fireEvent.click(screen.getByRole('button', { name: '打开B' }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect(archivedChapterCopies(key)).toHaveLength(0)
+})
+
+it('acknowledges only the selected immutable slot across tabs and stores future edits separately', async () => {
+  const key = chapterRecoveryKey('ack-other-tab', 'novel', 'b')!
+  vi.resetModules()
+  const first = await import('../../src/features/studio/lib/chapter-recovery')
+  vi.resetModules()
+  const second = await import('../../src/features/studio/lib/chapter-recovery')
+  first.storeChapterEdits(key, { ...base, content: 'old base', revision: 1 })
+  const old = first.listChapterCopies(key)[0]
+  second.storeChapterEdits(key, { ...base, content: 'independent newer edit', revision: 2 })
+  first.acknowledgeChapterCopies(key, [old])
+  sessionStorage.clear()
+  expect(second.pendingChapterCopies(key).map(copy => copy.edits.content)).toEqual(['independent newer edit'])
+  expect(second.archivedChapterCopies(key).map(copy => copy.edits.content)).toEqual(['old base'])
+  expect(second.listChapterCopies(key)).toHaveLength(2)
+})
+
+it('retains a draft if the persistent acknowledgement cannot be written', async () => {
+  const key = chapterRecoveryKey('failed-ack-storage', 'novel', 'b')!
+  vi.resetModules()
+  const recovery = await import('../../src/features/studio/lib/chapter-recovery')
+  recovery.storeChapterEdits(key, { ...base, content: 'retain me' })
+  const draft = recovery.listChapterCopies(key)[0]
+  const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+  try {
+    recovery.acknowledgeChapterCopies(key, [draft])
+    expect(recovery.listChapterCopies(key)).toEqual([draft])
+    expect(recovery.archivedChapterCopies(key)).toEqual([draft])
+    expect(recovery.pendingChapterCopies(key)).toHaveLength(0)
+  } finally { spy.mockRestore() }
+  vi.resetModules()
+  const reopened = await import('../../src/features/studio/lib/chapter-recovery')
+  expect(reopened.listChapterCopies(key)).toEqual([draft])
+  expect(reopened.pendingChapterCopies(key)).toEqual([draft])
+})
+it('reopens an acknowledged immutable copy in the same tab after reload before save', async () => {
+  const key = chapterRecoveryKey('reopen-same-tab', 'novel', 'b')!
+  vi.resetModules()
+  const recovery = await import('../../src/features/studio/lib/chapter-recovery')
+  recovery.storeChapterEdits(key, { ...base, content: 'local copy' })
+  const copy = recovery.listChapterCopies(key)[0]
+  recovery.acknowledgeChapterCopies(key, [copy])
+  expect(recovery.pendingChapterCopies(key)).toHaveLength(0)
+  recovery.reopenChapterCopy(key, copy)
+  vi.resetModules()
+  const reloaded = await import('../../src/features/studio/lib/chapter-recovery')
+  expect(reloaded.pendingChapterCopies(key)).toEqual([copy])
+  expect(reloaded.archivedChapterCopies(key)).toHaveLength(0)
 })

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { readFileSync } from 'node:fs'
 import { afterEach, expect, it } from 'vitest'
 import { AgentMessageParts, ToolDisplayRenderer } from '../../src/features/studio/agent/components/AgentMessageParts'
 import type { AgentMessagePart, AgentToolDisplayPayload } from '../../shared/contracts/index.js'
@@ -158,4 +159,48 @@ it('shows a proposed commit as preparation without claiming execution or saved s
   view.rerender(<AgentMessageParts parts={[tool(quality), { ...commit, preparing: false }]} streaming={false} runActive />)
   expect(screen.queryByText('准备中…')).toBeNull()
   expect(screen.getAllByText('执行中…')).toHaveLength(1)
+})
+
+it('shows chapter and plan replacement with the same theme-adaptive diff row classes', () => {
+  const chapter = { kind: 'chapterDiff' as const, chapterId: 'c', chapterTitle: '章', before: '旧稿', after: '新稿', appliedDirectly: true, revision: 2 }
+  const plan = { kind: 'planDiff' as const, artifactId: 'p', title: '计划', beforeTitle: '计划', before: '旧计划', after: '新计划' }
+  const ui = render(<><ToolDisplayRenderer display={chapter} authorActivity/><ToolDisplayRenderer display={plan} authorActivity/></>)
+  for (const button of screen.getAllByRole('button', { name: '查看修改' })) fireEvent.click(button)
+  const removed = [...ui.container.querySelectorAll('.agent-diff-row[data-kind="removed"]')]
+  const added = [...ui.container.querySelectorAll('.agent-diff-row[data-kind="added"]')]
+  expect(removed.map(row => row.textContent)).toEqual(['旧稿', '旧计划'])
+  expect(added.map(row => row.textContent)).toEqual(['新稿', '新计划'])
+  expect(removed.every(row => !row.className.includes('line-through') && !row.className.includes('rose-50'))).toBe(true)
+})
+
+it('preserves the old content beyond 300 lines of a tool change', () => {
+  const before = Array.from({length: 301}, (_, index) => 'old' + index).join('\n')
+  const after = Array.from({length: 301}, (_, index) => 'new' + index).join('\n')
+  const ui = render(<ToolDisplayRenderer display={{ kind: 'chapterDiff', chapterId: 'c', chapterTitle: '章', before, after, appliedDirectly: true }} authorActivity/>)
+  fireEvent.click(screen.getByRole('button', { name: '查看修改' }))
+  expect(ui.container.querySelector('.agent-diff-row[data-kind="removed"]')?.textContent).toBe('old0')
+  fireEvent.click(screen.getByText(/展开完整修改/))
+  expect(ui.container.querySelectorAll('.agent-diff-row[data-kind="removed"]')).toHaveLength(301)
+  expect(ui.container.querySelectorAll('.agent-diff-row[data-kind="added"]')).toHaveLength(301)
+  expect(screen.getByText('old300')).toBeTruthy()
+  expect(screen.getByText('new300')).toBeTruthy()
+})
+
+it.each([
+  ['light', '#ffe7e3', '#e3f6e9'],
+  ['dark', '#3a201a', '#203125'],
+])('uses the same real %s palette for viewer and tool-card changed lines', (theme, red, green) => {
+  const style = document.createElement('style')
+  const viewerCss = readFileSync('src/features/studio/components/viewer-lines.css', 'utf8')
+  style.textContent = viewerCss.split('\n').filter(line => line.includes(':is(.vl-row,.agent-diff-row)[data-kind=')).join('\n')
+  document.head.append(style)
+  try {
+    const ui = render(<div className={theme}>
+      <div className="vl-row" data-kind="removed" /><div className="vl-row" data-kind="added" />
+      <ToolDisplayRenderer display={{ kind: 'chapterDiff', chapterId: 'c', chapterTitle: '章', before: 'old', after: 'new', appliedDirectly: true }} authorActivity/>
+    </div>)
+    fireEvent.click(screen.getByRole('button', { name: '查看修改' }))
+    for (const row of ui.container.querySelectorAll('[data-kind="removed"]')) expect(getComputedStyle(row).getPropertyValue('--wash').trim()).toBe(red)
+    for (const row of ui.container.querySelectorAll('[data-kind="added"]')) expect(getComputedStyle(row).getPropertyValue('--wash').trim()).toBe(green)
+  } finally { style.remove() }
 })

@@ -1,5 +1,5 @@
 import type { WorkspaceActivity } from './agentStore'
-import { buildReviewDiff } from '../components/diff'
+import { buildDisplayDiff, buildReviewDiff } from '../components/diff'
 
 export type BodyChange = { key: string; title: string; added: number; removed: number; activity: WorkspaceActivity }
 function activityDocument(activity: WorkspaceActivity) {
@@ -61,4 +61,19 @@ export function workspaceBodyChanges(activities: WorkspaceActivity[]): BodyChang
       removed: (existing?.removed ?? 0) + delta.removed, activity })
   }
   return [...documents.values()]
+}
+
+/** Latest actual successful edit for the visible pending document; never a rollback baseline. */
+export function latestViewerHistory(activities: readonly WorkspaceActivity[], key: string, before: string, after: string) {
+  const latest = [...activities].reverse().find(activity => {
+    const d = activityDocument(activity)
+    const display = activity.display
+    const applied = display?.kind === 'chapterDiff' ? display.appliedDirectly || activity.accepted : display?.kind === 'planDiff'
+    return activity.status === 'done' && applied && d?.key === key && d.before !== d.after
+  })
+  const d = latest && activityDocument(latest)
+  if (!latest || !d || d.after !== after || d.before === before) return undefined
+  const removed = (oldText: string, newText: string) => buildDisplayDiff(oldText, newText).some(segment => segment.kind === 'removed')
+  return { id: latest.callId, before: d.before, after: d.after,
+    preferred: !removed(before, after) && removed(d.before, d.after) }
 }

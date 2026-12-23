@@ -119,9 +119,25 @@ function PlanMarkdownEditorDocument({
   positionScope,
 }: Props) {
   const positionKey = positionScope ? `${positionScope}:${documentId}` : undefined
-  const [mode, setMode] = useState<PlanEditorMode>('preview')
+  const reviewMarker = !viewerActions?.hideDiff && (viewerActions?.history?.preferred && viewerActions.history.dismiss
+    ? viewerActions.history.id : viewerActions?.review ? 'pending' : undefined)
+  const [mode, setMode] = useState<PlanEditorMode>(reviewMarker ? 'markdown' : 'preview')
+  const autoReviewMode = useRef(Boolean(reviewMarker))
   const [richReady, setRichReady] = useState(false)
   const [richFailed, setRichFailed] = useState(false)
+  useEffect(() => {
+    if (reviewMarker) {
+      autoReviewMode.current = true
+      setRichReady(false)
+      setRichFailed(false)
+      setMode('markdown')
+    } else if (autoReviewMode.current) {
+      autoReviewMode.current = false
+      setRichReady(false)
+      setRichFailed(false)
+      setMode('preview')
+    }
+  }, [reviewMarker])
   const [mountEditor, setMountEditor] = useState(false)
   useEffect(() => {
     // Let the selected plan paint before constructing the editable ProseMirror document.
@@ -218,6 +234,7 @@ function PlanMarkdownEditorDocument({
       <div className={`sticky top-0 z-20 flex shrink-0 justify-end bg-[var(--surface-default)]/95 pb-2 backdrop-blur-sm ${viewerActions ? 'px-3 pt-2' : ''}`}>
         <PlanEditorModeSwitch mode={mode} onChange={next => {
           if (next === mode) return
+          autoReviewMode.current = false
           setRichReady(false)
           setRichFailed(false)
           setMode(next)

@@ -20,6 +20,7 @@ import { plainChapterTitle } from '../../../shared/structure/chapter-title.js'
 type ChangeSetRecord = PrismaChangeSet & { patches: PrismaChangeSetPatch[] }
 
 const INTERNAL_REBASE_VALIDATION = 'INTERNAL_BULK_REPLACE_OPERATION'
+const INTERNAL_AUTHOR_APPLICATION = 'INTERNAL_AUTHOR_CHANGESET_APPLICATION'
 
 type BulkReplaceRebaseOperation = Pick<BulkReplacePreviewRequest, 'query' | 'replacement' | 'caseSensitive' | 'preserveQuotedText'>
 
@@ -54,7 +55,7 @@ export function changeSetBaselineHash(value: ChangeSet): string {
 
 function toChangeSet(record: ChangeSetRecord): ChangeSet {
   const validations = Array.isArray(record.validations)
-    ? record.validations.filter((item) => !(item && typeof item === 'object' && !Array.isArray(item) && item.code === INTERNAL_REBASE_VALIDATION))
+    ? record.validations.filter((item) => !(item && typeof item === 'object' && !Array.isArray(item) && (item.code === INTERNAL_REBASE_VALIDATION || item.code === INTERNAL_AUTHOR_APPLICATION)))
     : []
   return changeSetSchema.parse({
     id: record.id,
@@ -395,10 +396,16 @@ export async function applyChangeSetData(
   input: ApplyChangeSetRequest,
   assertTargets?: (tx: Prisma.TransactionClient, novelId: string, chapterIds: string[]) => Promise<void>,
   transaction?: Prisma.TransactionClient,
+  authorConfirmed = false,
 ): Promise<ChangeSet | null> {
   const existing = await loadOwnedChangeSet(userId, changeSetId, transaction)
   if (!existing) return null
-  if (existing.status === 'applied') return toChangeSet(existing)
+  const checkSelection = (patches: { id: string; selected: boolean }[]) => {
+    if (input.selectedPatchIds && !samePatchSelection(input.selectedPatchIds, patches.filter(patch => patch.selected).map(patch => patch.id))) {
+      throw new DataAccessError(409, 'CHANGESET_SELECTION_CONFLICT', '这次修改已经完成，不能再修改本次选择。')
+    }
+  }
+  if (existing.status === 'applied') { checkSelection(existing.patches); return toChangeSet(existing) }
   assertChangeSetManuscriptCurrent(existing.validations)
   if (!['draft', 'approved', 'conflicted', 'failed'].includes(existing.status)) {
     throw new DataAccessError(409, 'CHANGESET_STATE_CONFLICT', `当前变更集状态 ${existing.status} 不允许应用。`)
@@ -407,7 +414,11 @@ export async function applyChangeSetData(
   const selected = existing.patches.filter((patch) => selectedIds ? selectedIds.has(patch.id) : patch.selected)
   if (selected.length === 0) throw new DataAccessError(400, 'EMPTY_CHANGESET', '至少选择一个补丁后再应用。')
   const rebaseOperation = readRebaseOperation(existing.validations)
+  if (authorConfirmed && input.selectedPatchIds && !samePatchSelection(input.selectedPatchIds, selected.map(patch => patch.id))) {
+    throw new DataAccessError(400, 'CHANGESET_SELECTION_CONFLICT', '选择的修改已变化，请重新查看。')
+  }
   let rebasedPatchCount = 0
+  let exactPreview = true
 
   try {
     const apply = async (tx: Prisma.TransactionClient) => {
@@ -415,9 +426,13 @@ export async function applyChangeSetData(
       await assertTargets?.(tx, existing.novelId, [...new Set(selected.map(patch => patch.targetId))])
       // Re-read under the import lock: an outside-lock preview may have raced
       // an archive+restore cycle and must not erase its permanent invalidation.
-      const current = await tx.changeSet.findFirst({ where: { id: changeSetId, userId }, select: { validations: true } })
+      const current = await loadOwnedChangeSet(userId, changeSetId, tx)
       if (!current) throw new DataAccessError(409, 'CHANGESET_TARGET_MISSING', '变更集已不存在。')
       assertChangeSetManuscriptCurrent(current.validations)
+      if (current.status === 'applied') { checkSelection(current.patches); return }
+      if (authorConfirmed && changeSetBaselineHash(toChangeSet(current)) !== changeSetBaselineHash(toChangeSet(existing))) {
+        throw new DataAccessError(409, 'CHANGESET_PREVIEW_STALE', '修改预览已变化，请重新查看后确认。')
+      }
       await tx.changeSet.update({ where: { id: changeSetId }, data: { status: 'applying' } })
       if (selectedIds) {
         await tx.changeSetPatch.updateMany({ where: { changeSetId }, data: { selected: false } })
@@ -440,6 +455,7 @@ export async function applyChangeSetData(
           throw new DataAccessError(409, 'CHANGESET_REVISION_CONFLICT', `章节《${chapter.title}》的补丁基线不一致。`)
         }
         const writeRevision = chapter.revision
+        if (writeRevision !== expectedRevision) exactPreview = false
         const update: Prisma.ChapterUpdateManyMutationInput = { revision: { increment: 1 } }
         let hasMutation = false
         for (const patch of patches) {
@@ -473,6 +489,7 @@ export async function applyChangeSetData(
             }
           }
           if (baselineRebased) {
+            exactPreview = false
             // 回滚必须恢复“真正应用前”的最新内容，不能恢复预览时的旧快照而抹掉并发编辑。
             await tx.changeSetPatch.update({
               where: { id: patch.id },
@@ -511,11 +528,22 @@ export async function applyChangeSetData(
         where: { id: changeSetId },
         data: { status: 'applied', snapshotId: changeSetId, validations },
       })
+      // An authenticated direct confirmation can be observed by the originating
+      // Agent later. Never label a recalculated edit as that exact preview.
+      if (authorConfirmed && exactPreview) {
+        const applied = await loadOwnedChangeSet(userId, changeSetId, tx)
+        const confirmedAt = applied!.updatedAt.toISOString()
+        const evidence = { previewHash: changeSetBaselineHash(toChangeSet(current)), selectedPatchIds: selected.map(patch => patch.id).sort(),
+          previewDefaultSelectedIds: current.patches.filter(patch => patch.selected).map(patch => patch.id).sort(),
+          appliedHash: changeSetBaselineHash(toChangeSet(applied!)), confirmedAt }
+        await tx.changeSet.update({ where: { id: changeSetId }, data: { validations: [...validations,
+          { code: INTERNAL_AUTHOR_APPLICATION, status: 'passed', message: JSON.stringify(evidence), targetIds: [] }] } })
+      }
     }
     if (transaction) await apply(transaction)
     else await prisma.$transaction(apply)
   } catch (error) {
-    if (!transaction && error instanceof DataAccessError && error.status === 409 && !['AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE'].includes(error.code)) {
+    if (!transaction && error instanceof DataAccessError && error.status === 409 && !['AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHANGESET_SELECTION_CONFLICT', 'CHANGESET_PREVIEW_STALE'].includes(error.code)) {
       await prisma.changeSet.update({
         where: { id: changeSetId },
         data: {
@@ -585,7 +613,7 @@ export async function rollbackChangeSetData(userId: string, changeSetId: string,
     if (transaction) await rollback(transaction)
     else await prisma.$transaction(rollback)
   } catch (error) {
-    if (!transaction && error instanceof DataAccessError && error.status === 409 && !['AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE'].includes(error.code)) {
+    if (!transaction && error instanceof DataAccessError && error.status === 409 && !['AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHANGESET_SELECTION_CONFLICT', 'CHANGESET_PREVIEW_STALE'].includes(error.code)) {
       await prisma.changeSet.update({
         where: { id: changeSetId },
         data: { validations: [{ code: error.code, status: 'failed', message: error.message, targetIds: [] }] },
@@ -594,6 +622,46 @@ export async function rollbackChangeSetData(userId: string, changeSetId: string,
     throw error
   }
   return toChangeSet((await loadOwnedChangeSet(userId, changeSetId, transaction))!)
+}
+
+function samePatchSelection(left: string[], right: string[]) {
+  return left.length === right.length && new Set(left).size === left.length && left.every(id => right.includes(id))
+}
+
+/** The original preview, exact selected IDs, and current committed fields are
+ * all verified; an applied status alone does not prove author confirmation. */
+export async function readAuthorAppliedChangeSet(tx: Prisma.TransactionClient, subject: { userId: string; novelId: string },
+  changeSetId: string, previewHash: string, selectedPatchIds?: string[]) {
+  const candidate = await loadOwnedChangeSet(subject.userId, changeSetId, tx)
+  if (!candidate || candidate.novelId !== subject.novelId || candidate.status !== 'applied') return null
+  // Serialize the final observation against another apply or rollback.
+  await lockNovelActiveScope(tx, subject.novelId)
+  const record = await loadOwnedChangeSet(subject.userId, changeSetId, tx)
+  if (!record || record.novelId !== subject.novelId || record.status !== 'applied' || record.snapshotId !== changeSetId || !Array.isArray(record.validations)) return null
+  const marker = record.validations.find(item => item && typeof item === 'object' && !Array.isArray(item) && item.code === INTERNAL_AUTHOR_APPLICATION)
+  if (!marker || typeof marker !== 'object' || Array.isArray(marker) || marker.status !== 'passed' || typeof marker.message !== 'string') return null
+  let evidence: unknown
+  try { evidence = JSON.parse(marker.message) } catch { return null }
+  if (!evidence || typeof evidence !== 'object') return null
+  const proof = evidence as Record<string, unknown>
+  const changeSet = toChangeSet(record)
+  const selected = changeSet.patches.filter(patch => patch.selected)
+  if (proof.previewHash !== previewHash || proof.appliedHash !== changeSetBaselineHash(changeSet)
+    || typeof proof.confirmedAt !== 'string' || !Number.isFinite(Date.parse(proof.confirmedAt))
+    || !Array.isArray(proof.selectedPatchIds) || !proof.selectedPatchIds.every(id => typeof id === 'string') || !selected.length
+    || !Array.isArray(proof.previewDefaultSelectedIds) || !proof.previewDefaultSelectedIds.every(id => typeof id === 'string' && changeSet.patches.some(patch => patch.id === id))
+    || new Set(proof.previewDefaultSelectedIds).size !== proof.previewDefaultSelectedIds.length
+    || !samePatchSelection(proof.selectedPatchIds, selected.map(patch => patch.id))
+    || (selectedPatchIds && !samePatchSelection(selectedPatchIds, selected.map(patch => patch.id)))) return null
+  const current = await tx.chapter.findMany({ where: { id: { in: [...new Set(selected.map(patch => patch.targetId))] },
+    authorId: subject.userId, ...activeChapterScope(subject.novelId) } })
+  for (const patch of selected) {
+    const chapter = current.find(item => item.id === patch.targetId)
+    if (!chapter || patch.targetType !== 'chapter' || patch.appliedRevision !== chapter.revision || !['title','summary','content'].includes(patch.field)
+      || hashValue(fieldValue(chapter, patch.field)) !== hashValue(patch.after)) return null
+  }
+  return { changeSet, confirmedAt: proof.confirmedAt, receiptHash: hashValue(marker.message),
+    authorChangedSelection: !selectedPatchIds && !samePatchSelection(proof.previewDefaultSelectedIds, proof.selectedPatchIds) }
 }
 
 export async function getChangeSetData(userId: string, changeSetId: string, transaction?: Prisma.TransactionClient): Promise<ChangeSet | null> {

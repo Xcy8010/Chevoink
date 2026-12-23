@@ -398,6 +398,88 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     } finally { await releaseRunLease(lease) }
   }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
 
+  it('keeps all three owned document handles and their reader visible even without projected chat history', () => fixture(async f => {
+    await ready(f)
+    vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)
+    const { tokenVersion } = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+    const deviceId = 'file-window-' + randomUUID()
+    await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion,
+      deviceName: 'file window test', expiresAt: new Date(Date.now() + 3600_000) } })
+    const { storeAgentAttachment, resolveManagedAttachmentPath } = await import('../../api/lib/agent-attachment-storage.js')
+    const { docx, paragraph } = await import('../unit/novel-import-parser.fixtures.js')
+    const { unlink } = await import('node:fs/promises')
+    const attachments = []
+    for (let index = 0; index < 3; index++) {
+      const dataUrl = 'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,' + docx(paragraph('synthetic-document-' + index)).toString('base64')
+      const file = await storeAgentAttachment({ userId: f.userId, kind: 'file', name: 'fixture-' + index + '.docx', dataUrl })
+      attachments.push(file)
+      onTestFinished(() => unlink(resolveManagedAttachmentPath(file.url)!))
+    }
+    const requests: Array<{ tools: Array<{ function: { name: string } }>; messages: unknown[] }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)))
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: '已了解文件。' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 20, completion_tokens: 5 } }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    }))
+    async function dispatch(prompt: string, files?: typeof attachments) {
+      const admitted = await startLoopRun(f.userId, { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt,
+        attachments: files }, { humanOrigin: 'http', clientPlacementProtocol: 1 })
+      const lease = await acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId: admitted.runId, claimId: randomUUID() })
+      try {
+        await runService.activatePersistedDeviceRun(lease)
+        const cursor = await readDeviceEffectCursor(lease)
+        const work = await readDeviceModelToolWork(lease, cursor)
+        if (!work) throw Error('Expected normal bounded device catalog')
+        expect(work.requested).toContain('read_file')
+        expect(chooseDeviceToolWindow({ ...work, requested: work.requested.filter(name => name !== 'read_file') }).names).not.toContain('read_file')
+        const before = requests.length
+        for (let step = 0; step < 8 && requests.length === before; step++) {
+          const cursor = await readDeviceEffectCursor(lease)
+          const current = await readDeviceModelToolWork(lease, cursor)
+          await executor.advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), new AbortController().signal, undefined,
+            current ? chooseDeviceToolWindow(current) : undefined)
+        }
+        expect(requests.length).toBe(before + 1)
+        const actual = requests.at(-1)!
+        expect(actual.tools.map(tool => tool.function.name)).toContain('read_file')
+        for (const file of attachments) expect(JSON.stringify(actual.messages)).toContain(file.url)
+      } finally { await releaseRunLease(lease) }
+      await prisma.agentRun.update({ where: { id: admitted.runId }, data: { status: 'completed' } })
+      await prisma.agentTaskRoot.update({ where: { id: lease.taskRootId }, data: { status: 'completed' } })
+      return admitted.runId
+    }
+    const originalRunId = await dispatch('你好', attachments)
+    // The fixture intentionally assembles only the new author prompt: the old
+    // conversation (including all initial attachment parts) is absent from
+    // model history, as after a compacted history boundary.
+    await dispatch('这些文档有哪些？')
+    const { readSessionFileReferences } = await import('../../api/lib/agent/session-attachment-inventory.js')
+    expect(await readSessionFileReferences(prisma, { ...f, sessionId: randomUUID() })).toEqual([])
+    expect(await readSessionFileReferences(prisma, { ...f, userId: randomUUID() })).toEqual([])
+    const source = await prisma.agentMessage.findFirstOrThrow({ where: { runId: originalRunId, role: 'user' } })
+    // Old source remains discoverable even after the recent metadata limit.
+    for (let row = 0; row < 5; row++) {
+      await prisma.agentMessage.create({ data: { sessionId: f.sessionId, runId: originalRunId, role: 'user',
+        parts: Array.from({ length: 5 }, (_, index) => ({ type: 'attachment', kind: 'file', name: 'newer-' + row + '-' + index + '.docx',
+          url: '/api/uploads/agent-attachments/' + f.userId + '/' + randomUUID() + '.docx' })) } })
+    }
+    expect((await readSessionFileReferences(prisma, f)).map(file => file.url)).not.toContain(attachments[0].url)
+    expect((await readSessionFileReferences(prisma, f)).length).toBe(24)
+    const { readFileTool } = await import('../../api/lib/agent/tools/attachment-tools.js')
+    const readContext = { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId, runId: f.runId,
+      chapterId: f.chapterId, callId: 'fixture-file-read', mode: 'build' as const, creativeFreedom: 'balanced' as const,
+      qualityMode: 'premium' as const, emit: () => {}, signal: new AbortController().signal }
+    const { sessionMessageReadTool } = await import('../../api/lib/agent/tools/session-history-tools.js')
+    const historical = await sessionMessageReadTool.execute(readContext, { messageId: source.id, offset: 0, maxChars: 8000 })
+    for (const file of attachments) expect(historical.output).toContain(file.url)
+    expect(historical.output).not.toContain('newer-')
+    expect((await readFileTool.execute(readContext, { url: '/api/uploads/agent-attachments/invalid/../../bad.docx' })).outcome).toBe('failed')
+    for (const [index, file] of attachments.entries()) {
+      expect((await readFileTool.execute(readContext, { url: file.url })).output).toContain('synthetic-document-' + index)
+    }
+    await expect(readFileTool.execute({ ...readContext, userId: randomUUID() }, { url: attachments[0].url })).rejects.toMatchObject({ code: 'FORBIDDEN' })
+  }), DURABLE_FULL_CHAIN_TEST_TIMEOUT_MS)
+
   it('loads a normally authorized tool omitted from the first device model window without changing the original task', () => fixture(async f => {
     await ready(f)
     vi.spyOn(appReleases, 'hasAgentDeviceRuntimeCapability').mockResolvedValue(true)

@@ -23,7 +23,7 @@ function clip(value: string | null, max = 180) {
   return value.length <= max ? value : `${value.slice(0, max)}…`
 }
 
-function changeSetDisplay(changeSet: ChangeSet) {
+export function changeSetDisplay(changeSet: ChangeSet) {
   return {
     kind: 'changeSet' as const,
     changeSetId: changeSet.id,

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import './compact-confirm.css'
 
 export function PersonalizationGroup({ title, children }: { title: string; children: ReactNode }) {
   const id = useId()
@@ -71,13 +72,13 @@ export function PersonalizationDialog({ title, children, footer, kind, toolbar, 
         const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
         if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) onClose()
       }}
-      className={cn('studio-settings-style studio-settings-dialog', kind)}
+      className={cn('studio-settings-style studio-settings-dialog', kind, kind === 'confirm' && 'studio-native-compact-confirm')}
     >
       <header className="studio-settings-dialog-header">
         <h2 id={id}>{title}</h2>
-        {kind !== 'confirm' ? <button type="button" className="studio-settings-icon-button" aria-label={`关闭${title}`} onClick={onClose} disabled={busy}>
+        {<button type="button" className="studio-settings-icon-button" aria-label={`关闭${title}`} onClick={onClose} disabled={busy}>
           <X strokeWidth={1.6} aria-hidden="true" />
-        </button> : null}
+        </button>}
       </header>
       {toolbar ? <div className="studio-settings-toolbar">{toolbar}</div> : null}
       <div className="studio-settings-dialog-body">{children}</div>

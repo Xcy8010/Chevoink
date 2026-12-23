@@ -5,6 +5,7 @@ import type { Prisma } from '@prisma/client'
 import type { AgentMessagePart } from '../../../../shared/contracts/index.js'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { previousHistoryTask } from '../task-lineage.js'
+import { readSessionFileReferences, renderSessionFileReferences } from '../session-attachment-inventory.js'
 import { defineTool, type ToolContext } from './types.js'
 
 const READ_PERMISSION = { plan: 'allow', build: 'allow', review: 'allow' } as const
@@ -129,11 +130,14 @@ export const sessionMessageReadTool = defineTool({
       select: { id: true, role: true, parts: true, createdAt: true },
     })
     if (!record) return { output: args.scope === 'previous_task' ? '上一个任务中没有这条消息。' : '未找到该消息，可能已删除或不属于当前会话。', outcome: 'failed' as const }
-    const text = visibleTranscript(record.parts as unknown as AgentMessagePart[])
+    const parts = record.parts as unknown as AgentMessagePart[]
+    const text = visibleTranscript(parts)
+    const files = args.offset === 0 && record.role === 'user' && parts.some(part => part.type === 'attachment' && part.kind === 'file')
+      ? await readSessionFileReferences(db, ctx, undefined, record.id) : []
     const content = text.slice(args.offset, args.offset + args.maxChars)
     const nextOffset = args.offset + content.length < text.length ? args.offset + content.length : null
     return {
-      output: `${roleLabel(record.role)}原始消息 · ${formatAgentTime(record.createdAt, ctx.clientTimeZone)}\nmessageId=${record.id}\n字符范围=${args.offset}-${args.offset + content.length}/${text.length}${nextOffset == null ? '' : `\n下一页 offset=${nextOffset}`}\n\n${content}`,
+      output: `${roleLabel(record.role)}原始消息 · ${formatAgentTime(record.createdAt, ctx.clientTimeZone)}\nmessageId=${record.id}\n字符范围=${args.offset}-${args.offset + content.length}/${text.length}${nextOffset == null ? '' : `\n下一页 offset=${nextOffset}`}\n\n${content}${files.length ? '\n\n' + renderSessionFileReferences(files) : ''}`,
       summary: `读取了${roleLabel(record.role)}消息原文`,
     }
   },

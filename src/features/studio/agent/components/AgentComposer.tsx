@@ -35,6 +35,7 @@ import {
   AGENT_FILE_ACCEPT,
   MAX_AGENT_FILE_COUNT,
   MAX_AGENT_IMAGE_COUNT,
+  MAX_AGENT_RUN_PROMPT_CHARS,
   type AgentAttachmentMeta,
 } from '../../../../../shared/contracts/agent-attachments.js'
 import type {
@@ -851,6 +852,16 @@ export function AgentComposer({
     }
 
     const submitGoal = command.kind !== 'control' && canUseGoalEntry && (goalMode || command.kind === 'enable') ? onGoalSubmit : undefined
+    if (command.kind !== 'control' && !submitGoal) {
+      if (effectivePrompt.length > MAX_AGENT_RUN_PROMPT_CHARS) {
+        setAttachError(`消息和引用内容合计超过 ${MAX_AGENT_RUN_PROMPT_CHARS.toLocaleString('zh-CN')} 字，请拆成几条消息发送。原内容仍在草稿中。`)
+        return
+      }
+      if (imageCount > MAX_AGENT_IMAGE_COUNT || fileCount > MAX_AGENT_FILE_COUNT) {
+        setAttachError('本条消息的附件数量已超过上限，请分开发送。原附件仍在草稿中。')
+        return
+      }
+    }
     if (submitGoal && current.references.some(reference => reference.editRange)) {
       setAttachError('仅改选区请用普通消息发送，或移除选区后创建目标。')
       return

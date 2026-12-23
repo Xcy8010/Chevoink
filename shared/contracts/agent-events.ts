@@ -534,6 +534,7 @@ export type AgentStreamEventBody =
       /** 高危操作（发布/删除/下架）不允许"总是允许" */
       allowAlways: boolean
       taskApproved?: true
+      authorApplied?: true
       expiresAt: string
     }
   | { type: 'permission.resolved'; callId: string; approved: boolean; approvalId?: string }

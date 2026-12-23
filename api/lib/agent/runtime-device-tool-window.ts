@@ -1,4 +1,5 @@
 import { requestedRepairTools } from './tool-turn-history.js'
+import { readSessionFileReferences, type SessionFileReference } from './session-attachment-inventory.js'
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../shared/contracts/agent-device-tool-window.js'
@@ -168,8 +169,8 @@ async function readPreviousRequestedDeviceTools(tx: RuntimeTx, taskRootId: strin
   return [...new Set(names)]
 }
 
-export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope']): Promise<RequestedTools> {
-  const current = [...new Set([...requestedRepairTools(frame.state.messages), ...await readPreviousRequestedDeviceTools(tx, taskRootId, frame)])]
+export async function readRequestedDeviceTools(tx: RuntimeTx, taskRootId: string, frame: RuntimeExecution['frame'], scope: TaskSpec['scope'], files: readonly SessionFileReference[] = []): Promise<RequestedTools> {
+  const current = [...new Set([...(files.length ? ['read_file'] : []), ...requestedRepairTools(frame.state.messages), ...await readPreviousRequestedDeviceTools(tx, taskRootId, frame)])]
   if (!scope.cloudToolWindowProtocol && !scope.serverToolWindowProtocol && !agentReviewReadbackEnabled(scope)) return { current, recent: [] }
   // A verified catalog request stays useful after the next model turn. The
   // current grant still decides what can appear and what can execute.
@@ -204,7 +205,9 @@ export function readDeviceModelToolWork(lease: RunLeaseToken, cursor: { revision
     if (!original.scope.deviceToolWindowProtocol || frame.state.liveInputPhase === 'reply') return null
     const tooling = await readEffectiveNativeTooling(tx, lease, execution.configuration, original)
     const tools = await currentNativeToolViews(tooling.tools, original.scope)
-    return deviceToolWork(tools, tooling.toolAuthority, original, await readRequestedDeviceTools(tx, lease.taskRootId, frame, original.scope),
+    const files = !lease.parent && tools.some(tool => tool.function.name === 'read_file')
+      ? await readSessionFileReferences(tx, execution.root, frame.createdAt) : []
+    return deviceToolWork(tools, tooling.toolAuthority, original, await readRequestedDeviceTools(tx, lease.taskRootId, frame, original.scope, files),
       execution.configuration.model.contextWindowTokens)
   })
 }

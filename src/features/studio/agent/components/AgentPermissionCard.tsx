@@ -4,7 +4,8 @@ import { OptionTooltip } from './AgentQuestionCard'
 import { Info, LoaderCircle } from 'lucide-react'
 import { styleStudyApprovalSchema } from '../../../../../shared/contracts/style-learning'
 import { approvalLabel } from '../../../../../shared/agent-approval.js'
-import type { PendingApproval } from '../agentStore'
+import { useAgentStore, type PendingApproval } from '../agentStore'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { decisionCard, decisionRing } from './agent-decision-styles'
 
 type AgentPermissionCardProps = {
@@ -18,7 +19,80 @@ const deny = { label: '拒绝本次', shortcut: 'Esc', approved: false, task: fa
 const choices = [once, task, deny]
 const singleUse = [once, deny]
 
-export function AgentPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+export function AgentPermissionCard(props: AgentPermissionCardProps) {
+  return props.approval.toolName === 'changeset_apply' ? <ChangeSetPermissionCard {...props} /> : <StandardPermissionCard {...props} />
+}
+
+function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+  const title = useId()
+  const [confirm, setConfirm] = useState(false)
+  const card = useRef<HTMLElement>(null)
+  const [pending, setPending] = useState<'approve' | 'deny'>()
+  const locked = useRef(false)
+  const args = approval.args as { changeSetId?: unknown; selectedPatchIds?: unknown } | null
+  const valid = Boolean(args && typeof args.changeSetId === 'string' && args.changeSetId.length
+    && (args.selectedPatchIds === undefined || Array.isArray(args.selectedPatchIds)
+      && args.selectedPatchIds.every(id => typeof id === 'string' && id.length > 0)))
+  const viewChanges = useCallback(() => {
+    if (!valid || locked.current) return
+    setConfirm(false)
+    useAgentStore.getState().requestToolNavigation('changeset_apply', approval.args)
+  }, [approval.args, valid])
+  const resolve = useCallback(async (approved: boolean) => {
+    if (locked.current || (approved && !valid)) return
+    locked.current = true
+    setPending(approved ? 'approve' : 'deny')
+    try { await onResolve(approved, false) }
+    finally { locked.current = false; setPending(undefined); setConfirm(false) }
+  }, [onResolve, valid])
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const root = card.current
+      if (!root || confirm || locked.current || event.defaultPrevented || event.repeat || event.isComposing
+        || event.keyCode === 229 || event.altKey || event.metaKey
+        || root.closest('[inert], [aria-hidden="true"]')
+        || document.querySelector('[aria-modal="true"]:not([inert]), dialog[open], [role="menu"]')) return
+      const target = event.target
+      const focus = document.activeElement
+      if (target instanceof HTMLElement && target.closest('textarea,input,select,[contenteditable="true"],[role="textbox"]')) return
+      if (!(target instanceof Node && root.contains(target))
+        && (!(target === window || target === document || target === document.body) || focus !== document.body)) return
+      const view = event.ctrlKey && event.shiftKey && event.key === 'Enter'
+      const authorize = event.ctrlKey && !event.shiftKey && event.key === 'Enter'
+      const deny = !event.ctrlKey && !event.shiftKey && event.key === 'Escape'
+      if (!view && !authorize && !deny) return
+      event.preventDefault()
+      // Own these shortcuts only while the active approval card owns focus.
+      // In capture phase the unrelated manuscript Ctrl+Enter handler never runs.
+      event.stopPropagation()
+      if (deny) void resolve(false)
+      else if (valid) { if (view) viewChanges(); else setConfirm(true) }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [confirm, resolve, valid, viewChanges])
+  const rows = [
+    { label: '查看替换内容', key: 'view', action: viewChanges, disabled: !valid, shortcut: 'Ctrl+Shift+Enter', aria: 'Control+Shift+Enter' },
+    { label: '直接授权替换', key: 'approve', action: () => setConfirm(true), disabled: !valid, shortcut: 'Ctrl+Enter', aria: 'Control+Enter' },
+    { label: '拒绝本次替换', key: 'deny', action: () => void resolve(false), disabled: false, shortcut: 'Esc', aria: 'Escape' },
+  ] as const
+  return <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
+    <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">允许小墨执行本次替换？</h3>
+    {!valid && <p role="alert" className="px-4 pb-2 text-sm text-[var(--text-secondary)]">暂时无法读取本次替换内容，请拒绝本次替换后重新发起。</p>}
+    <div className="px-2 pb-2">
+      {rows.map(option => <button key={option.key} data-decision type="button" disabled={Boolean(pending) || option.disabled}
+        aria-keyshortcuts={option.aria} onClick={option.action} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium leading-5 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] disabled:opacity-60 ${decisionRing}`}>
+        {option.label}
+        {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{option.shortcut}</kbd>}
+      </button>)}
+    </div>
+    <ConfirmDialog open={confirm} compact title="确认替换？" description="确认后，小墨将执行本次请求中的替换，其他内容不会改变。"
+      confirmLabel="确认替换" cancelLabel="查看替换内容" busy={Boolean(pending)}
+      onCancel={viewChanges} onDismiss={() => setConfirm(false)} onConfirm={() => void resolve(true)} overlayClassName="z-[200]" />
+  </section>
+}
+
+function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
   const install = approval.toolName === 'skill_install_writing' ? approval.args as Record<string,unknown> : undefined
   const study = approval.toolName === 'style_learn' ? styleStudyApprovalSchema.safeParse(approval.args).data : undefined
   const title = useId()

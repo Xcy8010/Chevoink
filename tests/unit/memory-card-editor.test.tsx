@@ -5,6 +5,7 @@ import MemoryCardEditor, { MemoryCardDeleteDialog } from '../../src/features/stu
 import { updateStoryMemory, deleteStoryMemory } from '../../src/features/studio/agent/agentApi'
 import type { StoryMemoryCard } from '../../shared/contracts'
 import { flushDesktopSaves } from '../../src/lib/desktop-lifecycle'
+import { readFileSync } from 'node:fs'
 
 vi.mock('../../src/features/studio/agent/agentApi', () => ({ updateStoryMemory: vi.fn(), deleteStoryMemory: vi.fn() }))
 vi.mock('../../src/store/useShellStore', () => ({ useShellStore: (select: (s: unknown) => unknown) => select({ sessionUser: { id: 'u' } }) }))
@@ -134,4 +135,34 @@ it('delete requires explicit confirmation, cannot be repeated or dismissed while
   reject(new Error('服务器不可用'))
   await screen.findByText('服务器不可用')
   expect(onDeleted).not.toHaveBeenCalled()
+})
+
+it('applies the common compact action styles to the nested native memory-delete footer only', () => {
+  render(<MemoryCardDeleteDialog card={card} onClose={vi.fn()} onDeleted={vi.fn()} />)
+  const dialog = screen.getByRole('dialog')
+  const cancel = screen.getByRole('button', { name: '取消' })
+  const remove = screen.getByRole('button', { name: '确认删除' })
+  const close = dialog.querySelector('header button')!
+  expect(cancel.parentElement?.tagName).toBe('DIV')
+  const style = document.createElement('style')
+  style.textContent = readFileSync('src/features/studio/components/compact-confirm.css', 'utf8')
+  document.head.appendChild(style)
+  try {
+    const rules = Array.from(style.sheet!.cssRules).filter((rule): rule is CSSStyleRule => rule.type === 1)
+    const shape = rules.find(rule => rule.style.getPropertyValue('border-radius') === '10px')!
+    const neutral = rules.find(rule => rule.style.getPropertyValue('background') === 'var(--compact-neutral)')!
+    const danger = rules.find(rule => rule.style.getPropertyValue('background') === 'var(--compact-danger)')!
+    expect(cancel.matches(shape.selectorText)).toBe(true)
+    expect(remove.matches(shape.selectorText)).toBe(true)
+    expect(close.matches(shape.selectorText)).toBe(false)
+    const canvas = rules.find(rule => rule.style.getPropertyValue('background') === 'var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)))' && dialog.matches(rule.selectorText))
+    expect(canvas).toBeTruthy()
+    const closeAlignment = rules.find(rule => rule.style.getPropertyValue('margin-block-start') === '-5px')!
+    expect(close.matches(closeAlignment.selectorText)).toBe(true)
+    expect(cancel.matches(closeAlignment.selectorText)).toBe(false)
+    expect(cancel.matches(neutral.selectorText)).toBe(true)
+    expect(remove.matches(neutral.selectorText)).toBe(false)
+    expect(remove.matches(danger.selectorText)).toBe(true)
+    expect(cancel.matches(danger.selectorText)).toBe(false)
+  } finally { style.remove() }
 })

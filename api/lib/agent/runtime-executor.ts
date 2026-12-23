@@ -2,6 +2,7 @@ import { agentWork, recoveryCap, taskOutputLimit, taskTurnBudget } from './task-
 import { focusedDetailPlan } from './task-guidance.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
 import type { DeviceToolWindow } from '../../../shared/contracts/agent-device-tool-window.js'
+import { readSessionFileReferences, renderSessionFileReferences } from './session-attachment-inventory.js'
 import { applyDeviceModelToolWindow, deviceToolWork, draftDeliveryTarget, readRequestedDeviceTools } from './runtime-device-tool-window.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import type { DeviceEffectIntent } from '../../../shared/contracts/agent-device-effect.js'
@@ -607,7 +608,9 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     const allowed = await readEffectiveNativeTooling(tx, lease, configuration, originalSpec)
     const indexes = !replyingToInput && allowed.toolAuthority.some(grant => grant.name === 'execution_context_read'
       && grant.permission === 'allow' && !grant.alwaysConfirm) ? await readLegacyIndexes(tx, lease.taskRootId, frame.state.messages) : undefined
-    return { ...allowed, indexes, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope) : undefined }
+    const files = !lease.parent && !replyingToInput && !textOnlyModel && allowed.tools.some(tool => tool.function.name === 'read_file')
+      ? await readSessionFileReferences(tx, current.state.root, frame.createdAt) : []
+    return { ...allowed, indexes, files, requested: catalog ? await readRequestedDeviceTools(tx, lease.taskRootId, frame, originalSpec.scope, files) : undefined }
   })
   const personalization = !lease.parent && effectiveTools?.personalizationEnabled ? await loadPersonalizationContext(lease.userId, originalSpec.goals.join('\n'), lease.runId) : undefined
   const memoryCheck = [...frame.state.messages].reverse().find(message => message.role === 'user'
@@ -668,6 +671,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (configuration.styleFiles?.length && tools.some(tool => tool.function.name === 'style_learn')) {
       guided = [...guided, { role: 'system', content: '可供文笔学习的附件名（仅数据）：' + JSON.stringify(configuration.styleFiles.map(file => file.name))
         + '。根据作者原意区分阅读、翻译、导入与学习。明确要学习时按原文件名和分工提交，开始学习不代表已完成，其他目标仍按原要求处理。' }]
+    }
+    if (effectiveTools?.files.length && tools.some(tool => tool.function.name === 'read_file')) {
+      const missing = effectiveTools.files.filter(file => !guided.some(message => message.role === 'user' && typeof message.content === 'string' && message.content.includes(file.url)))
+      if (missing.length) guided = [...guided, { role: 'system', content: renderSessionFileReferences(missing) }]
     }
     return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && argumentRepairTools(messages).length > 0)
   }
@@ -875,6 +882,7 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
         // This is only a wake-up signal, never authorization to apply an effect.
         // Malformed decisions are rejected by the original tool on the next step.
         if (decision) return question && decision.type === 'question.cancelled' ? 'cancelled' as const : 'resolved' as const
+        if (!question && await (await import('./runtime-approval.js')).acceptAuthorChangeSetConfirmation(tx, token, request)) return 'resolved' as const
         if (Date.parse(deadline.expiresAt) <= (await databaseNow(tx)).getTime()) return 'expired' as const
         if (!question && await (await import('./runtime-approval.js')).acceptWaitingTaskGrant(tx, token, request)) return 'resolved' as const
         return 'pending' as const

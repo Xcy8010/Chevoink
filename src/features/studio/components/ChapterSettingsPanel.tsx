@@ -48,6 +48,7 @@ type ChapterSettingsPanelProps = {
   /** 切换可见范围：由调用方弹确认框并执行 */
   onRequestVisibilityAction: (next: ChapterVisibility) => void
   onRequestDelete: () => void
+  onOpenDraftHistory?: () => void
   onClose: () => void
   overlayClassName?: string
 }
@@ -58,6 +59,7 @@ export default function ChapterSettingsPanel({
   onRequestStatusAction,
   onRequestVisibilityAction,
   onRequestDelete,
+  onOpenDraftHistory,
   onClose,
   overlayClassName,
 }: ChapterSettingsPanelProps) {
@@ -74,7 +76,7 @@ export default function ChapterSettingsPanel({
       onClose={onClose}
       overlayClassName={overlayClassName}
       deleteAction={{ label: '删除章节', description: '删除章节后正文与摘要无法恢复。', onClick: onRequestDelete }}
-      footer={<Button onClick={onClose} variant="primary" className="rounded-lg">完成</Button>}
+      footer={<>{onOpenDraftHistory && <Button onClick={onOpenDraftHistory} variant="ghost">本地草稿记录</Button>}<Button onClick={onClose} variant="primary" className="rounded-lg">完成</Button></>}
     >
       <div className="document-settings-field">
         <label htmlFor={titleId} className="document-settings-label">章节标题</label>

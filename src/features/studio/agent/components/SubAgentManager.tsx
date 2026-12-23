@@ -1,3 +1,4 @@
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
@@ -126,19 +127,11 @@ function SubAgentEditorDialog({
   )
 }
 
-function DeleteDialog({ item: currentItem, busy, onClose, onConfirm }: { item: AgentSubtaskView | null; busy: boolean; onClose: () => void; onConfirm: () => void }) {
-  const { rendered: item, phase } = useStudioPresence(currentItem)
-  if (!item) return null
-  return createPortal(
-    <div data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')} className="studio-workspace fixed inset-0 z-[275] flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section data-studio-motion-panel role="alertdialog" aria-modal="true" aria-label="删除子 Agent" className="w-full max-w-md rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 shadow-[0_24px_70px_rgba(15,23,42,.2)]">
-        <h3 className="text-base font-semibold">删除“{item.name}”？</h3>
-        <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">此操作会同时删除它的调用记录，主 Agent 之后也无法再调用它。</p>
-        <div className="mt-6 flex justify-end gap-2"><Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" className="bg-rose-700 hover:bg-rose-800" onClick={onConfirm} disabled={busy}>{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}删除</Button></div>
-      </section>
-    </div>,
-    document.body,
-  )
+function DeleteDialog({ item, busy, onClose, onConfirm }: { item: AgentSubtaskView | null; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  return <ConfirmDialog open={Boolean(item)} title={item ? `删除“${item.name}”？` : '删除子 Agent'}
+    description="此操作会同时删除它的调用记录，主 Agent 之后也无法再调用它。"
+    tone="danger" confirmLabel={busy ? '删除中…' : '删除'} busy={busy}
+    onCancel={onClose} onConfirm={onConfirm} overlayClassName="z-[275]" />
 }
 
 function LogsDialog({ logs: currentLogs, onClose }: { logs: AgentSubtaskLogsView | null; onClose: () => void }) {

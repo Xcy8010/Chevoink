@@ -79,3 +79,15 @@ describe('Agent 3.0 技能区跨端入口', () => {
     expect(parts).not.toContain("'rounded-[10px] border bg-[var(--surface-muted)]/28'")
   })
 })
+
+it('keeps the gray modal theme scoped to the branded Windows Studio even without attached window chrome', () => {
+  const css = read('src/index.css')
+  const modal = read('src/features/studio/components/studio-modal.css')
+  const boot = read('public/boot-theme.js')
+  expect(boot).toContain("root.dataset.bootPlatform = 'windows'")
+  expect(css.match(/--studio-modal-bg\s*:/g)).toHaveLength(1)
+  expect(css).toMatch(/html\.dark:is\(\[data-boot-platform='windows'\], \[data-desktop-frame='studio'\]\) body:has\(\[data-studio-route\]\)\s*\{\s*--studio-modal-bg: #292929;/)
+  expect(modal).toContain('background-color: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)))')
+  expect(read('src/features/studio/components/studio-settings.css')).toContain("section[role='dialog'] { border-radius: 20px; background: var(--studio-modal-bg, var(--studio-settings-card))")
+  expect(read('src/features/studio/components/cover-workshop.css')).toContain('--cover-panel: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)))')
+})

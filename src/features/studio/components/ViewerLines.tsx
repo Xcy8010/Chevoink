@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Ellipsis, Plus } from 'lucide-react'
 import { copyToClipboard } from '@/lib/clipboard'
-import { buildReviewDiff } from './diff'
+import { buildDisplayDiff } from './diff'
 import './viewer-lines.css'
 
 export type ViewerRange = { text: string; startLine: number; endLine: number; removed: boolean; partial?: boolean }
@@ -13,7 +13,9 @@ export type ViewerReview = {
   accept: () => void
   reject: () => void
 }
+export type ViewerHistory = { id: string; before: string; after: string; preferred: boolean; dismiss?: () => void }
 export type ViewerActions = {
+  history?: ViewerHistory
   summary?: HTMLSpanElement | null
   hideDiff?: boolean
   hideBar?: boolean
@@ -23,10 +25,7 @@ export type ViewerActions = {
 }
 
 function makeRows(before: string | undefined, text: string) {
-  const segments = before === '' && text ? [{ kind: 'added' as const, text, hunkIndex: 0 }]
-    : before && !text ? [{ kind: 'removed' as const, text: before, hunkIndex: 0 }]
-    : before === undefined ? [{ kind: 'unchanged' as const, text, hunkIndex: null }]
-    : buildReviewDiff(before, text).segments
+  const segments = before === undefined ? [{ kind: 'unchanged' as const, text, hunkIndex: null }] : buildDisplayDiff(before, text)
   let oldLine = 0, newLine = 0, oldParagraph = 0, newParagraph = 0
   return segments.flatMap(({ kind, text: part, hunkIndex }) => {
     return part.split('\n').map(line => {
@@ -52,7 +51,12 @@ export default function ViewerLines({ value, actions, children, className }: {
   value: string; actions: ViewerActions; children: ReactNode; className: string
 }) {
   const { onAdd, disabled } = actions
-  const review = actions.hideDiff ? undefined : actions.review
+  const history = actions.hideDiff ? undefined : actions.history
+  const [choice, setChoice] = useState<{ id: string; history: boolean }>()
+  const viewingHistory = Boolean(history && (choice?.id === history.id ? choice.history : history.preferred))
+  const pendingReview = actions.hideDiff ? undefined : actions.review
+  const review = viewingHistory ? history : pendingReview
+  const actionableReview = viewingHistory ? undefined : pendingReview
   const root = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLDivElement>(null)
   const [local, setLocal] = useState(value)
@@ -115,19 +119,19 @@ export default function ViewerLines({ value, actions, children, className }: {
     return () => window.clearTimeout(timer)
   }, [notice])
   useEffect(() => {
-    if (!review || actions.hideBar || disabled || review.busy) return
+    if (!actionableReview || actions.hideBar || disabled || actionableReview.busy) return
     const key = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.repeat || e.isComposing || e.defaultPrevented || e.altKey || e.shiftKey
         || document.querySelector('[aria-modal="true"], [data-composer-tray] [role="region"]') || !root.current?.getClientRects().length
         || (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('textarea,input,select')))) return
       if (e.key !== 'Enter' && e.key !== 'Backspace') return
       e.preventDefault()
-      if (e.key === 'Enter') review.accept()
-      else review.reject()
+      if (e.key === 'Enter') actionableReview.accept()
+      else actionableReview.reject()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [actions.hideBar, disabled, review])
+  }, [actions.hideBar, disabled, actionableReview])
 
   function selectionRange() {
     const input = root.current?.querySelector('textarea')
@@ -220,6 +224,11 @@ export default function ViewerLines({ value, actions, children, className }: {
       <span>+{rows.filter(row => row.kind === 'added').length}</span>
       <span>-{rows.filter(row => row.kind === 'removed').length}</span>
     </>, actions.summary)}
+    {history && <div className="vl-diff-switch" role="group" aria-label="变更查看方式">
+      <button type="button" aria-pressed={!viewingHistory} onClick={() => { setChoice({ id: history.id, history: false }); if (!pendingReview) history.dismiss?.() }}>{pendingReview ? '全部待审' : '当前正文'}</button>
+      <button type="button" aria-pressed={viewingHistory} onClick={() => setChoice({ id: history.id, history: true })}>本次修改</button>
+      {viewingHistory && <span>仅查看，不改变当前稿件</span>}
+    </div>}
     <div className="vl-body">
       {children}
       <div ref={layer} className={'vl-lines ' + className} onScroll={e => { if (review) remember(e.currentTarget) }}>
@@ -247,7 +256,7 @@ export default function ViewerLines({ value, actions, children, className }: {
         </div>)}
       </div>
       <hr />
-      <button type="button" disabled={!snippet.trim() || !onAdd} onClick={() => {
+      <button type="button" disabled={viewingHistory || !snippet.trim() || !onAdd} onClick={() => {
         onAdd?.({ text: snippet, startLine: selected[0].number, endLine: Math.max(selected[0].number, selected.at(-1)!.number),
           removed: selected.some(row => row.kind === 'removed'), ...(menu.excerpt ? { partial: true } : {}) })
         setMenu(undefined)
@@ -265,10 +274,10 @@ export default function ViewerLines({ value, actions, children, className }: {
         {counter(changes)}
         <button type="button" aria-label="下一处变更" onClick={() => navigate(changes, 1)}><ArrowDown /></button>
       </div>}
-      <div>
-        <button type="button" disabled={disabled || review.busy} onClick={review.reject}>拒绝<kbd>Ctrl+Backspace</kbd></button>
-        <button type="button" disabled={disabled || review.busy} className="vl-accept" onClick={review.accept}>采纳<kbd>Ctrl+Enter</kbd></button>
-      </div>
+      {actionableReview && <div>
+        <button type="button" disabled={disabled || actionableReview.busy} onClick={actionableReview.reject}>拒绝<kbd>Ctrl+Backspace</kbd></button>
+        <button type="button" disabled={disabled || actionableReview.busy} className="vl-accept" onClick={actionableReview.accept}>采纳<kbd>Ctrl+Enter</kbd></button>
+      </div>}
       {paragraphs.length > 0 && <div>
         <button type="button" aria-label="上一段" onClick={() => navigate(paragraphs, -1)}><ChevronLeft /></button>
         段落 {counter(paragraphs)}

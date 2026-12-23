@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { workspaceBodyChanges } from '../../src/features/studio/agent/workspace-body-changes'
+import { latestViewerHistory, workspaceBodyChanges } from '../../src/features/studio/agent/workspace-body-changes'
 import { AgentActivityBar } from '../../src/features/studio/agent/components/AgentActivityBar'
 import { useAgentStore, type WorkspaceActivity } from '../../src/features/studio/agent/agentStore'
 const chapter = (id: string, before: string, after: string): WorkspaceActivity => ({ callId: id, toolName: 'chapter_write', label: '章节', chapterId: 'c', before, after, deltaChars: after.length - before.length, status: 'done', display: { kind: 'chapterDiff', chapterId: 'c', chapterTitle: '第十九章', before, after, appliedDirectly: true } })
@@ -153,4 +153,16 @@ it('has no extra expand button, never auto-opens updates, and supports deliberat
   expect(screen.getByRole('dialog')).toBeTruthy()
   act(() => fireEvent.keyDown(window, { key: 'Escape' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('selects a genuine latest edit compare without replacing cumulative baseline or using stale/failed receipts', () => {
+  const create = chapter('create', '', 'first')
+  const edit = chapter('edit', 'first', 'final')
+  const stale = chapter('stale', 'old', 'different')
+  expect(latestViewerHistory([create, edit], 'chapter:c', '', 'final')).toEqual({ id: 'edit', before: 'first', after: 'final', preferred: true })
+  expect(latestViewerHistory([create, edit, stale], 'chapter:c', '', 'final')).toBeUndefined()
+  expect(latestViewerHistory([create, {...edit, status: 'failed'}], 'chapter:c', '', 'final')).toBeUndefined()
+  expect(latestViewerHistory([create, edit], 'chapter:other', '', 'final')).toBeUndefined()
+  expect(latestViewerHistory([create, edit], 'chapter:c', 'first', 'final')).toBeUndefined()
+  expect(latestViewerHistory([create, edit], 'chapter:c', 'original', 'final')?.preferred).toBe(false)
 })

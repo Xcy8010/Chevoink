@@ -5,7 +5,9 @@ import { prisma, DataAccessError } from '../../api/lib/prisma.js'
 import * as attachments from '../../api/lib/agent-attachment-storage.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { executeDurableToolStep } from '../../api/lib/agent/runtime-tool-step.js'
-import { resolveDurableApproval } from '../../api/lib/agent/runtime-approval.js'
+import { projectApprovalEvent, resolveDurableApproval } from '../../api/lib/agent/runtime-approval.js'
+import { applyChangeSetData } from '../../api/lib/data/changeset.js'
+import * as novelLock from '../../api/lib/data/novel-write-lock.js'
 import * as reducer from '../../api/lib/agent/runtime-reducer.js'
 import * as operations from '../../api/lib/agent/runtime-operations.js'
 import { pauseDurableTask } from '../../api/lib/agent/runtime-lifecycle.js'
@@ -43,6 +45,76 @@ async function approve(lease: Awaited<ReturnType<typeof start>>, name: string) {
 }
 
 describe.runIf(available)('durable workspace changes', () => {
+  it.each(['before-request', 'after-request', 'partial', 'mismatch', 'metadata-edited'] as const)('recognizes only author-confirmed direct changesets: %s', scenario => fixture(async f => {
+    if (scenario === 'partial' || scenario === 'mismatch') {
+      await prisma.chapter.update({ where: { id: f.chapterId }, data: { title: '原文标题' } })
+    }
+    const lease = await start(f, 'bulk_replace_preview', { query: '原文', replacement: '新文',
+      fields: scenario === 'partial' || scenario === 'mismatch' ? ['title', 'content'] : ['content'] })
+    await executeDurableToolStep(lease, signal())
+    const set = await prisma.changeSet.findFirstOrThrow({ where: { userId: f.userId }, include: { patches: true } })
+    const selected = scenario === 'partial' || scenario === 'mismatch' ? [set.patches.find(patch => patch.field === 'content')!.id] : set.patches.map(patch => patch.id)
+    await next(lease, 'changeset_apply', { changeSetId: set.id, ...(scenario === 'mismatch' ? { selectedPatchIds: [set.patches.find(patch => patch.field === 'title')!.id] } : {}) })
+    if (scenario === 'after-request') expect(await executeDurableToolStep(lease, signal())).toMatchObject({ kind: 'waiting_approval' })
+    if (scenario === 'metadata-edited') await prisma.chapter.update({ where: { id: f.chapterId }, data: { summary: '作者另存简介', revision: { increment: 1 } } })
+    await applyChangeSetData(f.userId, set.id, { selectedPatchIds: selected }, undefined, undefined, true)
+    const committed = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+    const step = await executeDurableToolStep(lease, signal())
+    if (scenario === 'mismatch' || scenario === 'metadata-edited') {
+      expect(step.kind).toBe('waiting_approval')
+      expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'approval.resolved' } })).toBe(0)
+    } else {
+      expect(step).toMatchObject({ kind: 'tool', result: { summary: expect.stringContaining(scenario === 'partial' ? '作者所选' : '已应用') } })
+      expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'approval.requested' } })).toBe(1)
+      const request = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'approval.requested' } })
+      const decision = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'approval.resolved' } })
+      expect(decision.payload).toMatchObject({ approved: true, userId: f.userId, authorChangeSetReceipt: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(await projectApprovalEvent(prisma, request, f.userId)).toMatchObject({ type: 'permission.ask', authorApplied: true })
+      if (scenario === 'partial') expect(committed.title).toBe('原文标题')
+      expect(await prisma.agentEffectReceipt.count({ where: { operation: { taskRootId: f.rootId, action: 'changeset_apply' } } })).toBe(1)
+    }
+    const final = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+    expect(final).toMatchObject({ content: '新文', revision: committed.revision, title: committed.title })
+    expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } } })).toBe(0)
+  }))
+
+  it('serializes a competing direct apply and explicit Agent selection under the novel lock', () => fixture(async f => {
+    await prisma.chapter.update({ where: { id: f.chapterId }, data: { title: '原文标题' } })
+    const lease = await start(f, 'bulk_replace_preview', { query: '原文', replacement: '替换', fields: ['title', 'content'] })
+    await executeDurableToolStep(lease, signal())
+    const set = await prisma.changeSet.findFirstOrThrow({ where:{ userId:f.userId }, include:{ patches:true } })
+    const title = set.patches.find(patch => patch.field === 'title')!
+    const content = set.patches.find(patch => patch.field === 'content')!
+    await next(lease, 'changeset_apply', { changeSetId:set.id, selectedPatchIds:[title.id] })
+    await approve(lease, 'changeset_apply')
+    let unblockAuthor!: () => void, authorReady!: () => void, durableWaiting!: () => void
+    const authorGate = new Promise<void>(resolve => { unblockAuthor = resolve })
+    const directApplied = new Promise<void>(resolve => { authorReady = resolve })
+    const agentLockCalled = new Promise<void>(resolve => { durableWaiting = resolve })
+    const direct = prisma.$transaction(async tx => {
+      await applyChangeSetData(f.userId, set.id, { selectedPatchIds:[content.id] }, undefined, tx, true)
+      authorReady()
+      await authorGate
+    })
+    await directApplied
+    const acquire = novelLock.lockNovelActiveScope
+    const observing = vi.spyOn(novelLock, 'lockNovelActiveScope').mockImplementation(async (tx, novelId) => {
+      durableWaiting()
+      return acquire(tx, novelId)
+    })
+    const running = executeDurableToolStep(lease, signal())
+    try {
+      await agentLockCalled
+    } finally {
+      unblockAuthor()
+      await direct
+      observing.mockRestore()
+    }
+    expect(await running).toMatchObject({ kind:'tool', result:{ outcome:'failed', failureCode:'CHANGESET_PREVIEW_STALE' } })
+    const applied = await prisma.changeSet.findUniqueOrThrow({ where:{ id:set.id }, include:{ patches:true } })
+    expect(applied.patches.filter(patch => patch.selected).map(patch => patch.id)).toEqual([content.id])
+    expect(await prisma.chapter.findUniqueOrThrow({ where:{ id:f.chapterId } })).toMatchObject({ title:'原文标题', content:'替换' })
+  }))
   it.each(['approved', 'narrowed'] as const)('recovers alwaysConfirm prepared work before its first effect: %s', scenario => fixture(async f => {
     const firstLease = await start(f, 'bulk_replace_preview', { query: '原文', replacement: '新文' })
     await executeDurableToolStep(firstLease, signal())

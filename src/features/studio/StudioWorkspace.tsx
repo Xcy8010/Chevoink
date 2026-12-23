@@ -10,10 +10,10 @@ import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
 import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './agent/composer-drafts'
-import { workspaceBodyChanges } from './agent/workspace-body-changes'
+import { latestViewerHistory, workspaceBodyChanges } from './agent/workspace-body-changes'
 import { observePlanFolderWrites } from './lib/plan-folder-writes'
 import { shouldRetainAgentTaskWindow } from './lib/agent-session'
-import { chapterRecoveryKey, storeChapterEdits } from './lib/chapter-recovery'
+import { acknowledgeAcceptedChapterBase, archivedChapterCopies, chapterRecoveryKey, currentChapterCopy, storeChapterEdits } from './lib/chapter-recovery'
 import ChapterDraftChoice from './components/ChapterDraftChoice'
 import { useShellStore } from '@/store/useShellStore'
 import { BookOpen, BookOpenText, Brain, Bug, FileText, Flag, FolderDown, ImagePlus, Lightbulb, LogOut, MessageSquareText, Network, PanelRightOpen, PenLine, Settings, Trash2, Upload, Wrench } from 'lucide-react'
@@ -256,6 +256,7 @@ export default function StudioWorkspace() {
     setImportRequest((request) => request?.novelId === activeNovelId && request.userId === taskUiUserId ? request : null)
   }, [activeNovelId, taskUiUserId])
   const [activeChangeSetId, setActiveChangeSetId] = useState<string | null>(null)
+  const [activeChangeSetSelection, setActiveChangeSetSelection] = useState<string[] | undefined>()
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null)
   const [selectedTreeItemId, setSelectedTreeItemId] = useState<string | null>(null)
   const [catalogDocument, setCatalogDocument] = useState<{
@@ -266,6 +267,8 @@ export default function StudioWorkspace() {
   } | null>(null)
   const [chapterDraft, setChapterDraft] = useState<ChapterDraftState | null>(null)
   const [chapterDirty, setChapterDirty] = useState(false)
+  const [chapterRecoveryVersion, bumpChapterRecoveryVersion] = useState(0)
+  const [chapterDraftHistory, setChapterDraftHistory] = useState<{ key: string; nonce: number }>()
   const [chapterSaveState, setChapterSaveState] = useState<SaveState>('idle')
   const [chapterSaveMessage, setChapterSaveMessage] = useState('内容会在停止输入后自动保存。')
   const [chapterLastSavedAt, setChapterLastSavedAt] = useState<string | null>(null)
@@ -311,6 +314,7 @@ export default function StudioWorkspace() {
   const autoFollow = useAgentStore((state) => state.autoFollow)
   const setAutoFollow = useAgentStore((state) => state.setAutoFollow)
   const toolNavigationRequest = useAgentStore((state) => state.toolNavigationRequest)
+  const [viewerReceipt, setViewerReceipt] = useState<{ scope: string | undefined; key: string; id: string; before: string; after: string }>()
   const clearToolNavigationRequest = useAgentStore((state) => state.clearToolNavigationRequest)
   const memorySpotlight = useAgentStore((state) => state.memorySpotlight)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
@@ -1248,8 +1252,14 @@ export default function StudioWorkspace() {
   chapterDraftStateRef.current = chapterDraft
   const chapterDirtyRef = useRef(chapterDirty)
   chapterDirtyRef.current = chapterDirty
+  const acceptedChapterChanges = useMemo(() => workspaceActivities.flatMap(activity => {
+    const display = activity.display
+    return activity.accepted && activity.status === 'done' && display?.kind === 'chapterDiff' && display.appliedDirectly
+      && typeof display.revision === 'number' ? [{ chapterId: display.chapterId, title: display.chapterTitle,
+        revision: display.revision, before: display.before, after: display.after }] : []
+  }), [workspaceActivities])
   const chapterDraftChoice = useChapterSnapshot({ data: chapterQuery.data, selectedChapterId, novelId: activeNovelId, userId: taskUiUserId, scope: taskUiScope,
-    hydratedScope: workPanelScope, draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef,
+    hydratedScope: workPanelScope, acceptedChanges: acceptedChapterChanges, recoveryVersion: chapterRecoveryVersion, historyRequest: chapterDraftHistory, draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef,
     setDraft: setChapterDraft, setDirty: setChapterDirty, setSaveState: setChapterSaveState,
     setLastSavedAt: setChapterLastSavedAt, setSaveMessage: setChapterSaveMessage })
   const bufferedEditor = useRef<() => boolean>(() => false)
@@ -1836,9 +1846,6 @@ export default function StudioWorkspace() {
         return
       }
 
-      if (event.type === 'tool.result' && event.ok && event.display?.kind === 'changeSet') {
-        setActiveChangeSetId(event.display.changeSetId)
-      }
 
       if (event.type === 'tool.result' && event.ok && (WORKSPACE_WRITE_TOOLS.has(event.toolName)
         || (event.display?.kind === 'chapterDiff' && event.display.appliedDirectly))) {
@@ -2114,12 +2121,21 @@ export default function StudioWorkspace() {
     const chapterId = display?.kind === 'chapterDiff' || display?.kind === 'chapterRef'
       ? display.chapterId
       : typeof args.chapterId === 'string' ? args.chapterId : null
-    if (chapterId) {
+    if (toolNavigationRequest.toolName === 'changeset_apply' && typeof args.changeSetId === 'string' && args.changeSetId) {
+      setActiveChangeSetSelection(Array.isArray(args.selectedPatchIds) && args.selectedPatchIds.every(id => typeof id === 'string') ? args.selectedPatchIds : undefined)
+      setActiveChangeSetId(args.changeSetId)
+    } else if (display?.kind === 'changeSet') {
+      setActiveChangeSetSelection(undefined)
+      setActiveChangeSetId(display.changeSetId)
+    } else if (chapterId) {
       if (!chapters.some((chapter) => chapter.id === chapterId)) {
         toast.error('目标章节尚未载入或已删除，请刷新作品后重试。')
         clearToolNavigationRequest()
         return
       }
+      setViewerReceipt(display?.kind === 'chapterDiff' && display.before !== display.after
+        ? { scope: taskUiScope, key: 'chapter:' + chapterId, id: String(toolNavigationRequest.nonce), before: display.before, after: display.after }
+        : undefined)
       selectChapterFromToolRef.current(chapterId, {
         showInWork: workspacePerspective === 'work',
         reviewEvidence: typeof args.evidence === 'string' ? args.evidence : undefined,
@@ -2138,6 +2154,9 @@ export default function StudioWorkspace() {
       const target = savedPlanFiles.find((plan) => plan.id === artifactId || plan.backendArtifactId === artifactId)
       if (target) {
         openWorkDocument(taskUiScope)
+        setViewerReceipt(display?.kind === 'planDiff' && display.before !== display.after
+          ? { scope: taskUiScope, key: 'plan:' + display.artifactId, id: String(toolNavigationRequest.nonce), before: display.before, after: display.after }
+          : undefined)
         selectPlanFromToolRef.current(target.id)
         if (workspacePerspective === 'work') {
           setWorkInspectorTab('work')
@@ -3477,6 +3496,26 @@ export default function StudioWorkspace() {
     }
   }
 
+  function acknowledgeAcceptedReviewDraft(review: ChapterPendingReview) {
+    const recoveryKey = chapterRecoveryKey(taskUiUserId, activeNovelId, review.chapterId)
+    const owner = workspaceOwnerRef.current
+    const original = review.rollbackSnapshot.kind === 'restore_chapter' ? review.rollbackSnapshot.chapter : null
+    if (recoveryKey && original) {
+      const accepted = { title: review.after.title, summary: review.after.summary, content: review.after.content, revision: review.after.revision }
+      const protectSlot = chapterDraftStateRef.current?.id === review.chapterId && chapterDirtyRef.current ? currentChapterCopy(recoveryKey)?.slot : undefined
+      void getChapterContent(activeNovelId, review.chapterId).then(chapter => {
+        if (workspaceOwnerRef.current !== owner || chapter.id !== review.chapterId || chapter.novelId !== activeNovelId) return
+        if (hasChapterBuffer(recoveryKey) || (chapterDraftStateRef.current?.id === review.chapterId && chapterDirtyRef.current)) return
+        // The review's displayed before may have an inferred revision. Keep
+        // matching old copies archived, never delete them, only after the
+        // authoritative server confirms the accepted revision and text.
+        acknowledgeAcceptedChapterBase(recoveryKey, { title: original.title, summary: original.summary ?? '', content: original.content },
+          accepted, buildChapterDraft(chapter), protectSlot)
+        bumpChapterRecoveryVersion(version => version + 1)
+      }).catch(() => { /* Acceptance is already recorded; retain all recovery files if readback fails. */ })
+    }
+  }
+
   function handleKeepPendingChapterReview(review: ChapterPendingReview) {
     if (pendingChapterReviewBusy) {
       return
@@ -3485,6 +3524,7 @@ export default function StudioWorkspace() {
     setPendingChapterReviewBusy(true)
     try {
       useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId })
+      acknowledgeAcceptedReviewDraft(review)
       setPendingChapterReviews((current) => current.filter((item) => item.id !== review.id))
       // 本章定夺完毕：若还有其它章待审，在当前章底部给出「下一个文件」流转入口
       setReviewHandoffChapterId(review.chapterId)
@@ -3693,6 +3733,7 @@ export default function StudioWorkspace() {
 
     for (const review of pendingChapterReviewsRef.current) {
       useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId })
+      acknowledgeAcceptedReviewDraft(review)
       if (review.artifactId) {
         updateAgentArtifact(review.artifactId, (current) => ({
           ...current,
@@ -3747,6 +3788,21 @@ export default function StudioWorkspace() {
 
   // IDE 式审查条「文件 x/y」：按待审数组顺序给出当前章节位置（1 基）
   const reviewFileCount = pendingChapterReviews.length
+  const viewerDocumentKey = workViewerMode === 'chapter' && workChapterDraft
+    ? 'chapter:' + workChapterDraft.id
+    : workViewerMode === 'document' && activeWorkspaceDocument?.kind === 'plan'
+      ? 'plan:' + savedPlanFiles.find(plan => plan.id === activeWorkspaceDocument.id)?.backendArtifactId : undefined
+  const viewerPendingContent = workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
+    && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
+    ? { before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content }
+    : workViewerMode === 'document' && activePlanPendingReview && activeWorkspaceDocument?.content === activePlanPendingReview.after
+      ? { before: activePlanPendingReview.before, after: activePlanPendingReview.after } : undefined
+  const viewerBefore = viewerPendingContent?.before, viewerAfter = viewerPendingContent?.after
+  const viewerHistory = useMemo(() => viewerDocumentKey && taskUiScope && viewerReceipt && viewerReceipt.scope === taskUiScope && viewerReceipt.key === viewerDocumentKey
+    ? { ...viewerReceipt, preferred: true, dismiss: () => setViewerReceipt(undefined) }
+    : viewerDocumentKey && viewerBefore !== undefined && viewerAfter !== undefined
+      ? latestViewerHistory(workspaceActivities, viewerDocumentKey, viewerBefore, viewerAfter) : undefined,
+  [viewerDocumentKey, taskUiScope, viewerReceipt, workspaceActivities, viewerBefore, viewerAfter])
   const activeReviewFileIndex = activeChapterPendingReview
     ? pendingChapterReviews.findIndex((item) => item.id === activeChapterPendingReview.id) + 1
     : 0
@@ -5047,6 +5103,7 @@ export default function StudioWorkspace() {
                   }}
                   lineActions={{
                     onAdd: range => handleAddViewerSelectionToAgent(false, range),
+                    history: viewerHistory,
                     review: workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
                       && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
                       ? {
@@ -5266,6 +5323,10 @@ export default function StudioWorkspace() {
           onRequestStatusAction={handleRequestChapterStatusAction}
           onRequestVisibilityAction={handleRequestChapterVisibilityAction}
           onRequestDelete={handleRequestDeleteChapterFromEditor}
+          onOpenDraftHistory={!chapterDirty && manuscriptKey && archivedChapterCopies(manuscriptKey).length ? () => {
+            setEditorChapterSettingsOpen(false)
+            setChapterDraftHistory({ key: manuscriptKey, nonce: Date.now() })
+          } : undefined}
           onClose={() => setEditorChapterSettingsOpen(false)}
         />
       ) : null}</StudioPresence>
@@ -5453,6 +5514,7 @@ export default function StudioWorkspace() {
       />
       {featureFlags.changeSet ? <ChangeSetDrawer
         changeSetId={activeChangeSetId}
+        requestedPatchIds={activeChangeSetSelection}
         novelId={currentNovel.id}
         chapters={chapters}
         onClose={() => setActiveChangeSetId(null)}

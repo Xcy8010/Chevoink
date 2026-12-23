@@ -136,7 +136,7 @@ describe.skipIf(!dbAvailable)('P0 路由 400 文案对照（需 DB）', () => {
           .post('/api/agent/runs')
           .set('Cookie', cookie)
           .send({ sessionId: 's', novelId: 'n', mode: 'build' }),
-      message: '请完整填写运行参数。',
+      message: '请输入想让小墨完成的内容后再发送。',
     },
     {
       name: 'agent 起 run：mode 非法枚举',
@@ -145,7 +145,19 @@ describe.skipIf(!dbAvailable)('P0 路由 400 文案对照（需 DB）', () => {
           .post('/api/agent/runs')
           .set('Cookie', cookie)
           .send({ sessionId: 's', novelId: 'n', mode: 'bogus', prompt: 'p' }),
-      message: '请完整填写运行参数。',
+      message: '暂时无法处理这条消息的设置，请刷新创作区后重试。原内容仍在草稿中。',
+    },
+    {
+      name: 'agent 开 run：超长消息保留明确的拆分建议',
+      req: () => request(app).post('/api/agent/runs').set('Cookie', cookie)
+        .send({ sessionId:'s', novelId:'n', mode:'build', prompt:'字'.repeat(20_001) }),
+      message:'消息和引用内容合计超过 20,000 字，请拆成几条消息发送。原内容仍在草稿中。',
+    },
+    {
+      name: 'agent 开 run：无效附件地址不暴露原始值',
+      req: () => request(app).post('/api/agent/runs').set('Cookie', cookie)
+        .send({ sessionId:'s', novelId:'n', mode:'build', prompt:'阅读', attachments:[{id:'fake',kind:'file',name:'fake.docx',url:'https://example.test/private'}] }),
+      message:'第 1 个附件的信息无法识别，请重新添加该附件后发送。其余内容仍在草稿中。',
     },
     {
       name: 'agent 审批：缺 approved',

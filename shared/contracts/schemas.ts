@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   MAX_AGENT_FILE_BYTES_PDF,
   MAX_AGENT_FILE_COUNT,
+  MAX_AGENT_RUN_PROMPT_CHARS,
   MAX_AGENT_IMAGE_COUNT,
 } from './agent-attachments.js'
 
@@ -143,7 +144,7 @@ export const startAgentLoopRunSchema = z.object({
   novelId: z.string().min(1),
   chapterId: z.string().nullable().optional(),
   mode: z.enum(['plan', 'build', 'review']),
-  prompt: nonEmptyText.and(z.string().max(20_000)),
+  prompt: nonEmptyText.and(z.string().max(MAX_AGENT_RUN_PROMPT_CHARS)),
   selection: z
     .object({
       text: z.string().max(200_000),

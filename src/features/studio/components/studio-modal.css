@@ -1,4 +1,4 @@
-/* Use the cover workshop canvas for both top-layer and portal dialogs.
+/* Use the shared Studio modal surface for both top-layer and portal dialogs.
    Keep anchored menus, the editor, side navigation and full-screen images intact. */
 body:has([data-studio-route]) :is(
   .fixed:has(> [data-studio-motion-panel]), .studio-tool-overlay, .studio-settings-popup,
@@ -14,7 +14,7 @@ body:has([data-studio-route]) :is(
   .studio-tool-overlay > [role="dialog"], .studio-import-status > div,
   .studio-modal-mask > [role="dialog"]
 ) {
-  background-color: var(--studio-canvas, var(--app-bg));
+  background-color: var(--studio-modal-bg, var(--studio-canvas, var(--app-bg)));
   color: var(--text-primary);
   border-color: var(--border-subtle);
   box-shadow: var(--shadow-modal);
@@ -327,7 +327,7 @@ body:has([data-studio-route]) dialog:modal > :is(section, form):only-child {
 
 .studio-merge-sources, .studio-merge-questions { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .studio-merge-sources { max-height: clamp(9rem, calc(100dvh - 26rem), 25rem); }
-.studio-merge-sources h3 { position:sticky; top:0; z-index:1; background:var(--studio-canvas, var(--app-bg)); font-size: 13px; color: var(--text-secondary); padding: 4px 0; }
+.studio-merge-sources h3 { position:sticky; top:0; z-index:1; background:var(--studio-modal-bg, var(--studio-canvas, var(--app-bg))); font-size: 13px; color: var(--text-secondary); padding: 4px 0; }
 .studio-merge-sources h3:not(:first-child) { border-top: 1px solid var(--border-subtle); padding-top: 12px; margin-top: 8px; }
 .studio-merge-sources p { font-size: 13px; color: var(--text-secondary); padding: 10px 0; }
 .studio-merge-source { display: flex; align-items: center; min-height: 42px; scroll-margin-block-start: 42px; gap: 10px; cursor: pointer; }

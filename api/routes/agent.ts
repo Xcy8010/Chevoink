@@ -23,6 +23,7 @@ import {
   uploadAgentAttachmentSchema,
 } from '../../shared/contracts/index.js'
 import { storeAgentAttachment } from '../lib/agent-attachment-storage.js'
+import { parseAgentStartRequest } from '../lib/agent/start-request-validation.js'
 import { requireSessionUserId } from '../lib/auth-session.js'
 import { getStoredExport } from '../lib/export-store.js'
 import { getDurableExport } from '../lib/agent/runtime-export-download.js'
@@ -974,10 +975,11 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
 
   try {
     const userId = requireSessionUserId(req)
-    const body = parseBody(startAgentLoopRunSchema, req.body, '请完整填写运行参数。')
+    const body = parseAgentStartRequest(req.body, requestId)
 
     const payload = await withConnectionOwner(userId, () => startLoopRun(userId, {
       clientRequestId: body.clientRequestId,
+      resumeRunId: body.resumeRunId,
       clientTimeZone: body.clientTimeZone,
       sessionId: body.sessionId,
       novelId: body.novelId,

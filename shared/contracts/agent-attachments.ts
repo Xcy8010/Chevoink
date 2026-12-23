@@ -9,6 +9,8 @@ export const MAX_AGENT_IMAGE_COUNT = 6
 export const MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
 /** 单条消息最多附带文件数 */
 export const MAX_AGENT_FILE_COUNT = 3
+/** Maximum expanded author prompt, including inlined composer references. */
+export const MAX_AGENT_RUN_PROMPT_CHARS = 20_000
 /** 单个 PDF 文件大小上限 10MB */
 export const MAX_AGENT_FILE_BYTES_PDF = 10 * 1024 * 1024
 /** 单个非 PDF 文件（含导入专用 ZIP/DOC）大小上限 5MB */

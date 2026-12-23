@@ -12,11 +12,12 @@ import { coerceToolArgumentEnvelope } from './tools/argument-coercion.js'
 import type { AgentStreamEventBody } from '../../../shared/contracts/index.js'
 import type { AgentExecutionOutbox } from '@prisma/client'
 import { writingServiceManifestSchema } from './coordinated-writing-input.js'
+import { readAuthorChangeSetObservation } from './runtime-changeset-author-confirmation.js'
 
 const requestSchema = z.object({ version: z.literal(1), callId: z.string(), toolName: z.string(), sourceRevision: z.number().int().nonnegative(),
   sourceHash: z.string(), rawArguments: z.string(), args: z.unknown(), argsHash: z.string(), expiresAt: z.string().datetime(),
   taskEligible: z.literal(true).optional(), taskGrantId: z.string().optional(), writingServices: writingServiceManifestSchema.optional() }).strict()
-const decisionSchema = z.object({ version: z.literal(1), requestId: z.string(), requestHash: z.string(), approved: z.boolean(), userId: z.string(), taskScope: z.literal(true).optional(), automaticGrantId: z.string().optional(), timedOut: z.literal(true).optional() }).strict()
+const decisionSchema = z.object({ version: z.literal(1), requestId: z.string(), requestHash: z.string(), approved: z.boolean(), userId: z.string(), taskScope: z.literal(true).optional(), automaticGrantId: z.string().optional(), timedOut: z.literal(true).optional(), authorChangeSetReceipt: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict()
 // Historical readers validate already saved facts without invoking the active
 // reader below, whose timeout observation can create a new refusal event.
 export { requestSchema as recordedToolApprovalRequestSchema, decisionSchema as recordedToolApprovalDecisionSchema }
@@ -38,8 +39,13 @@ export async function projectApprovalEvent(tx: RuntimeTx, source: AgentExecution
     const parsed = requestSchema.safeParse(source.payload)
     if (!parsed.success || source.eventKey !== requestKey(source.taskRootId, parsed.data.sourceHash, parsed.data.callId)
       || runtimeJson(parsed.data.args).hash !== parsed.data.argsHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '审批事件源损坏。')
+    const committed = parsed.data.toolName === 'changeset_apply' && await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `approval-decision:${source.id}` } })
+    const answer = committed && decisionSchema.safeParse(committed.payload)
+    const authorApplied = !!(committed && answer && answer.success && committed.taskRootId === source.taskRootId
+      && committed.type === 'approval.resolved' && answer.data.requestId === source.id && answer.data.approved
+      && answer.data.userId === userId && answer.data.requestHash === runtimeJson(source.payload).hash && answer.data.authorChangeSetReceipt)
     return { type: 'permission.ask', approvalId: source.id, callId: parsed.data.callId, toolName: parsed.data.toolName,
-      title: parsed.data.toolName, args: displayedApprovalArgs(parsed.data), expiresAt: parsed.data.expiresAt, allowAlways: Boolean(parsed.data.taskEligible), ...(parsed.data.taskGrantId ? { taskApproved: true as const } : {}) }
+      title: parsed.data.toolName, args: displayedApprovalArgs(parsed.data), expiresAt: parsed.data.expiresAt, allowAlways: Boolean(parsed.data.taskEligible), ...(parsed.data.taskGrantId ? { taskApproved: true as const } : {}), ...(authorApplied ? { authorApplied: true as const } : {}) }
   }
   const decision = decisionSchema.safeParse(source.payload)
   if (source.type !== 'approval.resolved' || !decision.success || decision.data.userId !== userId
@@ -147,6 +153,7 @@ export async function requestToolApproval(token: RunLeaseToken, input: { expecte
       eventKey: key, type: 'approval.requested', payload: { version: 1, ...(taskEligible ? { taskEligible: true } : {}), ...(taskGrantId ? { taskGrantId } : {}), callId: call.id, toolName: call.name, sourceRevision: frame.revision,
         sourceHash: frame.snapshotHash, rawArguments: call.arguments, args: args.value, argsHash: args.hash, expiresAt: new Date(now.getTime() + input.timeoutMs).toISOString(), ...(writingServices ? { writingServices } : {}) } } })
     if (taskGrantId) await recordTaskApproval(tx, token, request, taskGrantId)
+    if (!taskGrantId && call.name === 'changeset_apply') await acceptAuthorChangeSetConfirmation(tx, token, request)
     return request
   })
 }
@@ -178,6 +185,22 @@ export async function acceptWaitingTaskGrant(tx: RuntimeTx, token: RunLeaseToken
   return true
 }
 
+/** The direct dialog already committed this exact application. Record the
+ * equivalent decision for the original call, without widening any grant. */
+export async function acceptAuthorChangeSetConfirmation(tx: RuntimeTx, token: RunLeaseToken, request: AgentExecutionOutbox) {
+  const parsed = requestSchema.parse(request.payload)
+  if (parsed.toolName !== 'changeset_apply' || request.taskRootId !== token.taskRootId
+    || request.eventKey !== requestKey(token.taskRootId, parsed.sourceHash, parsed.callId)
+    || runtimeJson(parsed.args).hash !== parsed.argsHash) return null
+  const current = await readExecutionStateInTransaction(tx, token.taskRootId)
+  if (current.frame.snapshotHash !== parsed.sourceHash || current.frame.revision !== parsed.sourceRevision || current.frame.state.phase !== 'idle') return null
+  const proof = await readAuthorChangeSetObservation(tx, token, parsed.sourceRevision, parsed.args)
+  if (!proof || Date.parse(proof.confirmedAt) >= Date.parse(parsed.expiresAt)) return null
+  return tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
+    eventKey: `approval-decision:${request.id}`, type: 'approval.resolved', payload: { version: 1, requestId: request.id,
+      requestHash: runtimeJson(request.payload).hash, approved: true, userId: token.userId, authorChangeSetReceipt: proof.receiptHash } } })
+}
+
 /** Authenticated user decision, not a worker lease. Root/run lock serializes stop. */
 export async function resolveDurableApproval(input: { userId: string; runId: string; requestId: string; callId: string; approved: boolean; alwaysAllow: boolean }) {
   input = { ...input }
@@ -199,6 +222,10 @@ export async function resolveDurableApproval(input: { userId: string; runId: str
     const decision = { version: 1, requestId: request.id, requestHash, approved: input.approved, userId: input.userId, ...(input.alwaysAllow ? { taskScope: true } : {}) }
     const old = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `approval-decision:${request.id}` } })
     if (old) {
+      const recorded = decisionSchema.safeParse(old.payload)
+      if (old.taskRootId === root.id && old.type === 'approval.resolved' && recorded.success && recorded.data.authorChangeSetReceipt
+        && payload.toolName === 'changeset_apply' && recorded.data.approved && input.approved && !input.alwaysAllow
+        && recorded.data.requestId === request.id && recorded.data.requestHash === requestHash && recorded.data.userId === input.userId) return { resolved: true }
       if (old.taskRootId !== root.id || old.type !== 'approval.resolved' || runtimeJson(old.payload).hash !== runtimeJson(decision).hash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '审批已有不同决定，不能覆盖。')
       return { resolved: true }
     }
@@ -278,6 +305,7 @@ export async function readToolApprovalOutcome(tx: RuntimeTx, token: RunLeaseToke
     || parsed.data.callId !== callId || parsed.data.toolName !== toolName || parsed.data.rawArguments !== rawArguments
     || runtimeJson(parsed.data.args).hash !== parsed.data.argsHash) runtimeError('RUNTIME_RECEIPT_INVALID', '审批不匹配原调用或实际参数。')
   let decision = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `approval-decision:${request.id}` } })
+  if (!decision && toolName === 'changeset_apply') decision = await acceptAuthorChangeSetConfirmation(tx, token, request)
   if (!decision && (await databaseNow(tx)).getTime() >= Date.parse(parsed.data.expiresAt)) {
     decision = await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
       eventKey: `approval-decision:${request.id}`, type: 'approval.resolved', payload: { version: 1, requestId: request.id,
@@ -291,6 +319,8 @@ export async function readToolApprovalOutcome(tx: RuntimeTx, token: RunLeaseToke
   if (resolved.data.automaticGrantId && (!resolved.data.approved || !parsed.data.taskEligible || parsed.data.writingServices
     || resolved.data.automaticGrantId !== await taskToolGrant(tx, token, toolName)))
     return runtimeError('RUNTIME_RECEIPT_INVALID', '当前任务的操作授权不匹配。')
+  if (resolved.data.authorChangeSetReceipt && (toolName !== 'changeset_apply' || !resolved.data.approved || resolved.data.taskScope || resolved.data.automaticGrantId || resolved.data.timedOut))
+    return runtimeError('RUNTIME_RECEIPT_INVALID', '全书修改确认不匹配原操作。')
   if (resolved.data.timedOut && resolved.data.approved) runtimeError('RUNTIME_RECEIPT_INVALID', '超时决定不能批准操作。')
   return { status: resolved.data.approved ? 'approved' as const : resolved.data.timedOut ? 'expired' as const : 'denied' as const,
     request, requestData: parsed.data, decision }

@@ -20,6 +20,8 @@ import {
 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { buildDisplayDiff } from '../../components/diff'
+import '../../components/viewer-lines.css'
 import { ProcessDuration } from './ProcessDuration'
 import { ResearchCard } from './ResearchCard'
 import { projectAnalysisGroups, type MessageAnalysisGroups } from '../lib/process-groups'
@@ -51,13 +53,6 @@ import { presentStoryCompilerDetails } from '../../../../../shared/agent-story-t
  * - part 级组件全部 memo：store 保证未变更 part 引用稳定，流式期间只有正在输出的最后一个 part 重渲染
  */
 
-type DiffLine = {
-  type: 'same' | 'add' | 'del'
-  text: string
-}
-
-const DIFF_LINE_LIMIT = 300
-
 function ToolTargetLink({
   title,
   onNavigate,
@@ -81,56 +76,6 @@ function ToolTargetLink({
   )
 }
 
-/** 轻量行级 diff（LCS）；超长内容直接降级为仅展示新内容 */
-function computeLineDiff(before: string, after: string): DiffLine[] | null {
-  const beforeLines = before.split('\n')
-  const afterLines = after.split('\n')
-
-  if (beforeLines.length > DIFF_LINE_LIMIT || afterLines.length > DIFF_LINE_LIMIT) {
-    return null
-  }
-
-  const m = beforeLines.length
-  const n = afterLines.length
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
-
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      dp[i][j] =
-        beforeLines[i] === afterLines[j]
-          ? dp[i + 1][j + 1] + 1
-          : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-
-  const lines: DiffLine[] = []
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (beforeLines[i] === afterLines[j]) {
-      lines.push({ type: 'same', text: beforeLines[i] })
-      i += 1
-      j += 1
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      lines.push({ type: 'del', text: beforeLines[i] })
-      i += 1
-    } else {
-      lines.push({ type: 'add', text: afterLines[j] })
-      j += 1
-    }
-  }
-  while (i < m) {
-    lines.push({ type: 'del', text: beforeLines[i] })
-    i += 1
-  }
-  while (j < n) {
-    lines.push({ type: 'add', text: afterLines[j] })
-    j += 1
-  }
-
-  return lines
-}
-
 function ToolResultDetails({ open, id, authorActivity, children }: { open: boolean; id: string; authorActivity: boolean; children: ReactNode }) {
   return <AgentProcessRegion open={open} id={id}>
     {authorActivity ? <ActivityScrollArea detail>{children}</ActivityScrollArea> : children}
@@ -142,14 +87,15 @@ type ToolDetailCardProps<Kind extends AgentToolDisplayPayload['kind']> = {
   authorActivity: boolean
 }
 
-function ChapterDiffBody({ display }: { display: Extract<AgentToolDisplayPayload, { kind: 'chapterDiff' }> }) {
-  const diffLines = useMemo(() => computeLineDiff(display.before, display.after), [display.before, display.after])
-  if (!diffLines) return <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-6 text-[var(--text-primary)]">{display.after}</pre>
-  return <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-6">
-    {diffLines.map((line, index) => <span key={index} className={cn('block', {
-      same: 'text-[var(--text-secondary)]', add: 'bg-emerald-50 text-emerald-700', del: 'bg-rose-50 text-rose-600 line-through',
-    }[line.type])}>{line.text || ' '}</span>)}
-  </pre>
+function ChapterDiffBody({ display }: { display: Extract<AgentToolDisplayPayload, { kind: 'chapterDiff' | 'planDiff' }> }) {
+  const rows = useMemo(() => buildDisplayDiff(display.before, display.after).flatMap(segment =>
+    segment.text.split('\n').map(text => ({ kind: segment.kind, text }))), [display.before, display.after])
+  const [expanded, setExpanded] = useState(false)
+  const limit = 300
+  return <div className="whitespace-pre-wrap break-words font-sans text-xs leading-6">
+    {(expanded ? rows : rows.slice(0, limit)).map((row, index) => <div key={index} className="agent-diff-row" data-kind={row.kind}>{row.text || '\u00a0'}</div>)}
+    {!expanded && rows.length > limit && <button type="button" className="mt-2 text-[var(--text-secondary)] underline underline-offset-4" onClick={() => setExpanded(true)}>展开完整修改（共 {rows.length} 行）</button>}
+  </div>
 }
 
 function DiffCard({
@@ -157,7 +103,7 @@ function DiffCard({
   onNavigateTarget,
   authorActivity = false,
 }: {
-  display: Extract<AgentToolDisplayPayload, { kind: 'chapterDiff' }>
+  display: Extract<AgentToolDisplayPayload, { kind: 'chapterDiff' | 'planDiff' }>
   onNavigateTarget?: () => void
   authorActivity?: boolean
 }) {
@@ -165,6 +111,8 @@ function DiffCard({
   const detailsId = useId()
 
   const addedChars = display.after.length - display.before.length
+  const targetTitle = display.kind === 'chapterDiff' ? display.chapterTitle : display.title
+  const applied = display.kind === 'planDiff' || display.appliedDirectly
 
   return (
     <div className="border-t border-[var(--border-subtle)]">
@@ -172,7 +120,7 @@ function DiffCard({
         <button
           type="button"
           onClick={() => setExpanded((value) => !value)}
-          aria-label={expanded ? '收起章节变更' : authorActivity ? '查看修改' : '展开章节变更'}
+          aria-label={expanded ? (display.kind === 'chapterDiff' ? '收起章节变更' : '收起计划变更') : authorActivity ? '查看修改' : (display.kind === 'chapterDiff' ? '展开章节变更' : '展开计划变更')}
           aria-controls={detailsId}
           aria-expanded={expanded}
           className="absolute inset-0 z-0"
@@ -184,14 +132,14 @@ function DiffCard({
               event.stopPropagation()
               onNavigateTarget()
             }}
-            title={`打开《${display.chapterTitle}》`}
+            title={`打开《${targetTitle}》`}
             className="relative z-10 min-w-0 truncate text-xs font-medium text-[var(--text-primary)] underline-offset-[3px] hover:underline focus-visible:underline focus-visible:outline-none"
           >
-            {display.chapterTitle}
+            {targetTitle}
           </button>
         ) : (
           <span className="pointer-events-none relative z-10 min-w-0 truncate text-xs font-medium text-[var(--text-primary)]">
-            {display.chapterTitle}
+            {targetTitle}
           </span>
         )}
         <span className="pointer-events-none relative z-10 flex shrink-0 items-center gap-2 text-[11px] text-[var(--text-secondary)]">
@@ -199,7 +147,7 @@ function DiffCard({
             {addedChars === 0 ? display.before === display.after ? '正文未变化' : '等长修改' : `${addedChars >= 0 ? '+' : ''}${addedChars} 字`}
           </span>
           {authorActivity ? <span>{expanded ? '收起修改' : '查看修改'}</span>
-            : display.appliedDirectly && display.before !== display.after ? <span>已写入</span> : null}
+            : applied && display.before !== display.after ? <span>已写入</span> : null}
           <span className="relative inline-flex h-4 w-4 items-center justify-center">
             <FileText className={cn('h-3.5 w-3.5 transition-opacity', !expanded && 'group-hover:opacity-0')} />
             <ChevronDown className={cn('absolute h-3.5 w-3.5 transition-[opacity,transform]', expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover:opacity-100')} />
@@ -784,15 +732,8 @@ export function ToolDisplayRenderer({
             : `已写入计划文件夹 · ${display.content.length} 字，可在左侧作品树直接编辑`}
         </p>
       )
-    case 'planDiff': {
-      const delta = display.after.length - display.before.length
-      const change = delta >= 0 ? `+${delta}` : String(delta)
-      return (
-        <p className="border-t border-[var(--border-subtle)] py-1.5 text-[11px] text-[var(--text-secondary)]">
-          计划「<ToolTargetLink title={display.title} onNavigate={onNavigateTarget} />」 · {change} 字
-        </p>
-      )
-    }
+    case 'planDiff':
+      return <DiffCard display={display} onNavigateTarget={onNavigateTarget} authorActivity={authorActivity} />
     case 'planRename':
       return (
         <p className="text-[11px] text-[var(--text-secondary)]">
@@ -851,15 +792,19 @@ export function ToolDisplayRenderer({
         </p>
       )
     }
-    case 'changeSet':
+    case 'changeSet': {
+      const statuses = { draft: '等待确认', approved: '等待确认', applying: '正在修改', applied: '已修改',
+        conflicted: '内容有变化', failed: '修改失败', rolled_back: '已撤销' } as const
       return (
         <div className="border-l-2 border-[var(--border-strong)] pl-3 text-[11px] leading-5 text-[var(--text-secondary)]">
           <p className="font-medium text-[var(--text-primary)]">
-            全书变更 · {display.selectedCount}/{display.patchCount} 项{authorActivity ? '' : ` · ${display.status}`}
+            全书修改 · {display.selectedCount}/{display.patchCount} 项{authorActivity ? '' : ` · ${statuses[display.status]}`}
           </p>
-          <p>作品变更已同步到审查抽屉。</p>
+          {onNavigateTarget && <button type="button" className="min-h-8 text-sm font-medium text-[var(--text-primary)] hover:underline"
+            onClick={event => { event.stopPropagation(); onNavigateTarget() }}>查看修改</button>}
         </div>
       )
+    }
     default:
       return null
   }
@@ -940,7 +885,7 @@ const ToolCallCard = memo(function ToolCallCard({
   const toolResult = part.display && workflowDisplayHasBody ? (
     <div className={cn(workflowDisplay ? 'pb-2' : 'pb-3 pt-1 pl-[22px]')}>
       <ToolDisplayRenderer display={part.display}
-        onNavigateTarget={targetTitle ? () => requestToolNavigation(part.toolName, part.args, part.display) : undefined}
+        onNavigateTarget={targetTitle || part.display?.kind === 'changeSet' ? () => requestToolNavigation(part.toolName, part.args, part.display) : undefined}
         onOpenReviewedChapter={(chapterId, evidence) => requestToolNavigation(part.toolName, { chapterId, evidence })} />
     </div>
   ) : null

@@ -35,11 +35,11 @@
 .vl-root[data-review=false] .vl-text { visibility: hidden }
 .vl-row { display: grid; grid-template-columns: var(--rail) minmax(0,1fr); color: var(--ink); background: var(--wash); box-shadow: inset 4px 0 var(--edge,transparent) }
 .vl-text { padding-inline: 11px 12px; user-select: text }
-.vl-row[data-kind=added] { --wash: #e3f6e9; --gutter: #d0efda; --edge: #34b973; --number: #137044 }
-.vl-row[data-kind=removed] { --wash: #ffe7e3; --gutter: #ffd8d3; --edge: #ed5149; --number: #b22923 }
+:is(.vl-row,.agent-diff-row)[data-kind=added] { --wash: #e3f6e9; --gutter: #d0efda; --edge: #34b973; --number: #137044 }
+:is(.vl-row,.agent-diff-row)[data-kind=removed] { --wash: #ffe7e3; --gutter: #ffd8d3; --edge: #ed5149; --number: #b22923 }
 .dark .vl-root { --line: #151515; --gutter: #1c1c1c; --ink: #f1f1f1 }
-.dark .vl-row[data-kind=added] { --wash: #203125; --gutter: #132019; --edge: #46c77b; --number: #42dc84 }
-.dark .vl-row[data-kind=removed] { --wash: #3a201a; --gutter: #281410; --edge: #ff4038; --number: #ff6254 }
+.dark :is(.vl-row,.agent-diff-row)[data-kind=added] { --wash: #203125; --gutter: #132019; --edge: #46c77b; --number: #42dc84 }
+.dark :is(.vl-row,.agent-diff-row)[data-kind=removed] { --wash: #3a201a; --gutter: #281410; --edge: #ff4038; --number: #ff6254 }
 .vl-number {
   margin-left: 4px;
   position: relative;
@@ -272,3 +272,8 @@
   pointer-events: none;
 }
 .vl-writing .agent-reply-ink { font: inherit; letter-spacing: inherit; color: inherit }
+
+.agent-diff-row { display: block; color: var(--text-primary); background: var(--wash,transparent); box-shadow: inset 3px 0 var(--edge,transparent); padding-inline: 9px 7px }
+.vl-diff-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary) }
+.vl-diff-switch button { padding: 4px 8px }
+.vl-diff-switch button[aria-pressed=true] { background: var(--surface-muted); color: var(--text-primary) }

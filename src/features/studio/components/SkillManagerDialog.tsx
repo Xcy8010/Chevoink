@@ -137,7 +137,7 @@ export default function SkillManagerDialog({ novelId, skill, importMode, onClose
     setView(view === 'preview' ? 'history' : 'main')
   }
   const title = view === 'history' ? '版本历史' : showExamples ? '模板示例' : view === 'delete' ? '删除技能' : view === 'share' ? '分享技能' : view === 'edit' ? '编辑技能' : skill?.name ?? (importMode ? '导入技能' : '新建技能')
-  return <LibraryDialog title={title} onClose={onClose} onBack={showExamples || view !== 'main' ? back : undefined} busy={busy}>{close => <>
+  return <LibraryDialog title={title} compactConfirm={view === 'delete'} onClose={onClose} onBack={showExamples || view !== 'main' ? back : undefined} busy={busy}>{close => <>
     {showExamples ? <WritingSkillPreview example={example} onChange={setExample} append={Boolean(instructions.trim())}
       canUse={withExample.length <= 12000} onUse={() => {
         if (!name.trim()) setName(template.name)
@@ -174,7 +174,7 @@ export default function SkillManagerDialog({ novelId, skill, importMode, onClose
       </>}
     </form> : view === 'delete' ? <>
       <p>确定删除「{skill.name}」？</p>
-      <div className="studio-library-actions"><button className="studio-library-plain" onClick={close}>取消</button><button disabled={busy} className="studio-library-primary" onClick={() => save.mutate(() => deleteNovelSkillApi(novelId, skill.id))}>删除</button></div>
+      <div className="studio-compact-confirm-footer"><button className="studio-library-plain studio-compact-confirm-outline" disabled={busy} onClick={close}>取消</button><button disabled={busy} className="studio-library-primary studio-compact-confirm-danger" onClick={() => save.mutate(() => deleteNovelSkillApi(novelId, skill.id))}>删除</button></div>
     </> : view === 'share' ? <div className="space-y-3">
       <input placeholder="用户 ID、邮箱或手机号" aria-label="接收账号" value={recipient} onChange={e => setRecipient(e.target.value)}/>
       <input placeholder="附言（选填）" aria-label="附言" value={message} onChange={e => setMessage(e.target.value)} maxLength={500}/>
