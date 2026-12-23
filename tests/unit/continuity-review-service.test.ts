@@ -123,12 +123,13 @@ function nativeFee(status: 'succeeded' | 'failed' | 'unknown' | 'cancelled' = 's
       : status === 'failed' ? { outcome: 'failed', result: { httpStatus } } : { outcome: 'unknown', result: { reason: 'transport_error' } }
   const receipt = { attemptId: 'attempt', revision: 1, ...measurement, observationHash: runtimeJson(measurement).hash, settlementStatus: 'settled' }
   const inputSnapshot = { kind: 'provider', action: 'continuity_critic', input: { request: requestSnapshot.request } }
-  const attempt = { id: 'attempt', requestSnapshot, requestHash: runtimeJson(requestSnapshot).hash, result, resultHash: runtimeJson(result).hash, status,
+  const attempt = { id: 'attempt', operationId: 'op', runId: 'r', attemptKey: '1', completedAt: status === 'unknown' ? null : new Date(), requestSnapshot, requestHash: runtimeJson(requestSnapshot).hash, result, resultHash: runtimeJson(result).hash, status,
     dispatchedAt: status === 'cancelled' ? null : new Date(), usageReceipt: status === 'unknown' || status === 'cancelled' ? null : receipt }
   const events = status === 'cancelled' ? [{ eventKey: 'provider.not_dispatched:attempt', type: 'provider.not_dispatched', payload: { attemptId: 'attempt', requestHash: attempt.requestHash,
     code: 'RUNTIME_PARENT_LEASE_LOST', resultHash: attempt.resultHash } }] : [{ eventKey: `result:attempt:${attempt.resultHash}`, type: 'provider.result.recorded', payload: {
     attemptId: 'attempt', status, resultHash: attempt.resultHash } }, { eventKey: 'settlement:op', type: 'credit.settled', payload: {} }]
-  return { id: 'op', status, inputSnapshot, inputHash: runtimeJson(inputSnapshot).hash, attempts: [attempt], events }
+  return { id: 'op', taskRootId: 'root', status, inputSnapshot, inputHash: runtimeJson(inputSnapshot).hash, attempts: [attempt],
+    events: events.map(event => ({ ...event, operationId: 'op', runId: 'r', taskRootId: 'root' })) }
 }
 
 describe('continuity accounting stays native when legacy usage is empty', () => {
@@ -157,6 +158,15 @@ describe('continuity accounting stays native when legacy usage is empty', () => 
     expect(await billing('c45', 5)).toEqual({ known: true, hasRequest: false, usageIds: [], nativeReceiptIds: [] })
     parent.inputHash = 'a'.repeat(64)
     expect(await billing('c46', 1)).toMatchObject({ known: false, hasRequest: true })
+  })
+  it('does not equate a malformed lone later attempt with an empty operation', async () => {
+    const operation = nativeFee('unknown') as unknown as { status: string; attempts: Array<Record<string, unknown>>; events: unknown[] }
+    operation.status = 'prepared'; operation.events = []
+    Object.assign(operation.attempts[0], { attemptKey: '2', status: 'prepared', dispatchedAt: null, completedAt: null,
+      result: null, resultHash: null, usageReceipt: null })
+    const store = db(operation as unknown as ReturnType<typeof nativeFee>, null)
+    expect(await readContinuityRequestBilling(store, { userId: 'u', novelId: 'n', runId: 'r' }, { runIds: ['r'], chapter: { id: 'c' } }))
+      .toMatchObject({ known: false, hasRequest: true })
   })
   it('does not infer zero charge from no AiUsageLog when native transport remains unknown', async () => {
     expect(await readContinuityRequestBilling(db(nativeFee('unknown'), null), { userId: 'u', novelId: 'n', runId: 'r' }, { runIds: ['r'], chapter: { id: 'c' } })).toMatchObject({ known: false, hasRequest: true })

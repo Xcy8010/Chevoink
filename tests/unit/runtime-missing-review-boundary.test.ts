@@ -34,9 +34,9 @@ function fixture(required = false, late = false) {
   const charged = { attemptId: 'one', status: 'unknown', resultHash }
   const originalCheck = {
     id: 'review-45', taskRootId: spec.id, originRunId: 'run', action: 'continuity_validate', inputSnapshot, inputHash: runtimeJsonHash(inputSnapshot),
-    children: [{ id: 'critic', originRunId: 'run', action: 'continuity_critic', kind: 'provider', status: late ? 'succeeded' : 'unknown',
+    children: [{ id: 'critic', taskRootId: spec.id, originRunId: 'run', events: [], action: 'continuity_critic', kind: 'provider', status: late ? 'succeeded' : 'unknown',
       operationKey: 'aux:review-45:continuity_critic', inputSnapshot: body, inputHash: runtimeJsonHash(body),
-      attempts: [{ id: 'one', status: 'unknown', dispatchedAt: new Date(1), requestSnapshot: body, requestHash: runtimeJsonHash(body), result, resultHash }] }],
+      attempts: [{ id: 'one', operationId: 'critic', runId: 'run', attemptKey: '1', completedAt: null, usageReceipt: null, status: 'unknown', dispatchedAt: new Date(1), requestSnapshot: body, requestHash: runtimeJsonHash(body), result, resultHash }] }],
   }
   const tx = {
     agentExecutionOutbox: {

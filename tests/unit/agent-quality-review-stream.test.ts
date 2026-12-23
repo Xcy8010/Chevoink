@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => {
   const tx = {
     agentEffectReceipt: { findUnique: async () => null },
     agentOperation: { findUnique: findOperation },
-    agentProviderAttempt: { findFirst: findDispatched, findUnique: async () => ({ status: 'succeeded',
+    agentExecutionOutbox: { findMany: async () => [] },
+    agentProviderAttempt: { findFirst: findDispatched, findMany: async () => [{ id: 'original-attempt', attemptKey: '1', operationId: 'child', runId: 'run', status: 'succeeded', dispatchedAt: new Date(), completedAt: new Date(), usageReceipt: { source: 'reported', settlementStatus: 'settled', promptTokens: 20, completionTokens: 4 } }], findUnique: async () => ({ status: 'succeeded',
       usageReceipt: { source: 'reported', settlementStatus: 'settled', promptTokens: 20, completionTokens: 4 } }) },
   }
   return { read: vi.fn(), call: vi.fn(), commit: vi.fn(), fail: vi.fn(), findOperation, findDispatched, tx }
@@ -61,7 +62,7 @@ const runReview = (signal = new AbortController().signal) => executePreparedQual
 
 beforeEach(() => {
   vi.resetAllMocks()
-  mocks.findOperation.mockResolvedValue({ status: 'succeeded' })
+  mocks.findOperation.mockResolvedValue({ id: 'child', taskRootId: 'root', status: 'succeeded' })
   mocks.findDispatched.mockResolvedValue({ id: 'original-attempt' })
   mocks.call.mockResolvedValue(response)
   mocks.commit.mockResolvedValue({ result: {}, resultHash: runtimeJson({}).hash })
@@ -106,7 +107,7 @@ describe('prepared chapter review keeps the original model attempt and cancellat
   it('applies the historical admission deadline at the actual dispatch boundary only', async () => {
     const stored = runtimeJson({ input: { work: { kind: 'check', deadlineAt: 2_000 } } })
     const parent = { action: 'quality_analyze', inputSnapshot: stored.value, inputHash: stored.hash }
-    const provider = { action: 'quality_critic', parentOperationId: 'quality', inputSnapshot: stored.value, inputHash: stored.hash }
+    const provider = { id: 'child', kind: 'provider', taskRootId: 'root', operationKey: 'aux:quality:quality_critic', action: 'quality_critic', parentOperationId: 'quality', inputSnapshot: stored.value, inputHash: stored.hash }
     const attempt = { id: 'attempt', status: 'prepared', operationId: 'child', runId: lease.runId,
       ownerEpoch: lease.epoch, requestSnapshot: stored.value, requestHash: stored.hash }
     const update = vi.fn()

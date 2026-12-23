@@ -18,7 +18,7 @@ vi.mock('../../api/lib/agent/runtime-heartbeat.js', () => ({
   withLeaseHeartbeat: (_lease: unknown, signal: AbortSignal, work: (signal: AbortSignal) => unknown) => work(signal),
 }))
 vi.mock('../../api/lib/agent/runtime-lease.js', () => ({
-  withRunLease: (_lease: unknown, work: (tx: RuntimeTx) => unknown) => work({ agentOperation: { findUnique: async () => mocks.existing } } as unknown as RuntimeTx),
+  withRunLease: (_lease: unknown, work: (tx: RuntimeTx) => unknown) => work({ agentOperation: { findUnique: async () => mocks.existing ? { id: 'aux-operation', ...mocks.existing } : null }, agentProviderAttempt: { findFirst: async () => mocks.existing && mocks.existing.status !== 'prepared' ? { id: 'historical-attempt', attemptKey: '1', operationId: 'aux-operation', runId: 'run', status: mocks.existing.status, dispatchedAt: new Date(), usageReceipt: null } : null } } as unknown as RuntimeTx),
   withManuscriptRunLease: (_lease: unknown, work: (tx: RuntimeTx) => unknown, options?: { timeoutMs?: number }) => { mocks.manuscriptBudget(options); return work({} as RuntimeTx) },
 }))
 

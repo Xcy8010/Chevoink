@@ -37,7 +37,7 @@ function sending(overrides: Record<string, unknown> = {}) {
     ensureSession: vi.fn().mockResolvedValue('session-a'), viewScope: { current: 'u:a:local-task' }, viewSession: { current: null as string | null }, lazySessionRef: { current: null },
     chapterId: null, selection: null, queueRetry: { current: null }, queueQuery: { data: { items: [] }, refetch: vi.fn() },
     enqueueAgentRequest: vi.fn().mockResolvedValue({ id: 'queue' }), isRunActive: (phase: string) => ['starting','running','awaiting_approval','awaiting_input'].includes(phase), useAgentStore,
-    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'run-a', runGoalId: null }), connect: vi.fn(), onNewSession: vi.fn(),
+    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'run-a', runGoalId: null }), connect: vi.fn(), refreshHistory: vi.fn(), onNewSession: vi.fn(),
     resumedAttempt: { current: null as { sessionId: string; previousRunId: string; runId: string; eventStartSeq?: number } | null },
     AgentApiError: class extends Error {}, setAdmissionCreditBlock: vi.fn(), reportExhausted: vi.fn(), refetchCredits: vi.fn(), ...overrides,
   }
@@ -79,9 +79,11 @@ it('attaches a typed Continue receipt at the server cursor without duplicating t
   store.applyEvent({ type: 'run.paused', runId: 'current', seq: 9, ts: '2026-12-01T12:00:00Z', reason: 'review_receipt_pending' })
   const { context, send } = sending({
     sessionId: 'session-a', viewSession: { current: 'session-a' },
-    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'current', runGoalId: null, resumed: true, eventStartSeq: 9, connectionStopToken: 'owner', observerIndependent: true }),
+    startAgentLoopRun: vi.fn().mockResolvedValue({ runId: 'current', runGoalId: null, status: 'queued', resumed: true, eventStartSeq: 9, connectionStopToken: 'owner', observerIndependent: true }),
   })
   await send('继续任务')
+  expect(context.startAgentLoopRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeRunId: 'current' }))
+  expect(context.refreshHistory).not.toHaveBeenCalled()
   expect(context.connect).toHaveBeenCalledExactlyOnceWith('current', 9, 'owner', true)
   expect(context.resumedAttempt.current).toEqual({ sessionId: 'session-a', previousRunId: 'current', runId: 'current', eventStartSeq: 9 })
   expect(useAgentStore.getState().messages.filter(message => message.role === 'user').map(message => message.parts[0]))

@@ -330,6 +330,35 @@ describe.runIf(available)('ordinary native continuity review on an existing task
     expect(await prisma.agentOperation.findUniqueOrThrow({ where: { id: parent.id }, include: { effectReceipt: true } })).toEqual(parent)
     expect(await prisma.chapterQualityReport.findUniqueOrThrow({ where: { id: finalQuality.id }, include: { findings: true } })).toEqual(finalQuality)
     expect((await loadExecutionState(f.userId, f.runId)).head.configurationHash).toBe(originalConfigHash)
+    if (continuedAttemptId) {
+      const historical = await prisma.agentProviderAttempt.findUniqueOrThrow({ where: { id: continuedAttemptId } })
+      const identity = { userId: f.userId, attemptId: historical.id, requestHash: historical.requestHash }
+      const beforeLate = await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })
+      const beforePause = await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })
+      const beforeLateCalls = fetcher.mock.calls.length
+      const late = { ...identity, outcome: 'succeeded' as const, result: { content: 'historical late response, not a new author turn',
+        reasoning: '', finishReason: 'stop', toolCalls: [], usage: { promptTokens: 10, completionTokens: 2,
+          totalTokens: 12, promptCacheHitTokens: null, promptCacheMissTokens: null } } }
+      const observation = { ...identity, revision: 1, usage: { source: 'reported' as const,
+        promptTokens: 10, completionTokens: 2, cacheHitTokens: null, cacheMissTokens: null } }
+      await recordProviderUsage(observation)
+      expect(await settleProviderOperation(identity)).toMatchObject({ status: 'pending', reason: 'result_not_confirmed' })
+      await recordProviderResult(late)
+      expect(await settleProviderOperation(identity)).toMatchObject({ status: 'settled' })
+      await recordProviderUsage(observation)
+      await recordProviderResult(late)
+      expect(await settleProviderOperation(identity)).toMatchObject({ status: 'settled' })
+      expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + historical.operationId } })).toBe(1)
+      expect(await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId }, orderBy: { id: 'asc' } }))
+        .toEqual(expect.arrayContaining(refreshedLedger))
+      expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(refreshedLedger.length + 1)
+      expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: f.rootId } } })).toBe(refreshedAttempts.length)
+      expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(beforePause)
+      expect(fetcher).toHaveBeenCalledTimes(beforeLateCalls)
+      expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toEqual(beforeLate)
+      expect(await prisma.chapterQualityReport.findUniqueOrThrow({ where: { id: finalQuality.id }, include: { findings: true } })).toEqual(finalQuality)
+      expect((await prisma.agentProviderUsageReceipt.findUniqueOrThrow({ where: { attemptId: historical.id } })).settlementStatus).toBe('settled')
+    }
     expect(reentered).toBe(true)
   }, undefined, '检查并修复第一章，再提交，最后简短说明。', { freezeWriting: true, reviewProtocol: 1, continuityReportProtocol: 5 }), 45000)
 })

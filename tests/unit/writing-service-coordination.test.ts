@@ -14,7 +14,7 @@ vi.mock('../../api/lib/agent/runtime-lease.js', async original => ({ ...await or
 vi.mock('../../api/lib/agent/runtime-tool-cursor.js', async original => ({ ...await original<object>(), readAdmittedToolOperation: mocks.admitted }))
 vi.mock('../../api/lib/agent/runtime-writing-service.js', () => ({ readAdmittedWritingServiceStep: mocks.readService, prepareWritingServiceStep: mocks.prepare,
   writingServiceOperationKey: (parentId: string, step: string) => `writing:${parentId}:${step}` }))
-vi.mock('../../api/lib/agent/runtime-operations.js', () => ({ commitOperationEffect: mocks.effect, recordToolFailure: mocks.failure }))
+vi.mock('../../api/lib/agent/runtime-operations.js', async original => ({ ...await original<object>(), commitOperationEffect: mocks.effect, recordToolFailure: mocks.failure }))
 vi.mock('../../api/lib/agent/runtime-compiler-observation.js', async original => ({ ...await original<object>(), compilerStateHash: mocks.compilerHash }))
 vi.mock('../../api/lib/agent/original-request.js', async original => ({ ...await original<object>(), readOriginalTaskRequest: mocks.original,
   originalTaskRunIds: async () => ['run'] }))
@@ -165,8 +165,8 @@ describe('historical one-parent writing service coordination', () => {
     const request = runtimeJson({ provider: 'fixture', model: 'fixture', request: { body: { messages: [] } } })
     const snapshot = runtimeJson({ kind: 'provider', action: 'continuity_critic', parentOperationId: 'continuity', input: {
       request: request.value, billing: { version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 } } })
-    const physical = { id: 'original-provider', kind: 'provider', status: 'unknown', inputSnapshot: snapshot.value, inputHash: snapshot.hash,
-      attempts: [{ id: 'original-attempt', status: 'unknown', requestSnapshot: request.value, requestHash: request.hash,
+    const physical = { id: 'original-provider', taskRootId: 'root', kind: 'provider', status: 'unknown', inputSnapshot: snapshot.value, inputHash: snapshot.hash,
+      attempts: [{ id: 'original-attempt', operationId: 'original-provider', runId: 'run', attemptKey: '1', status: 'unknown', dispatchedAt: new Date(), completedAt: null, requestSnapshot: request.value, requestHash: request.hash,
         result: null, resultHash: null, usageReceipt: null }], events: [] }
     const original = structuredClone(physical)
     mocks.tx.agentOperation.findMany.mockResolvedValue([physical])
