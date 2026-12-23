@@ -627,9 +627,7 @@ export function matchingReviewSkills(task: ReviewTask, catalog: readonly AgentSk
   return [...requested, ...automatic]
 }
 
-function reviewGuide(options: SkillDigestOptions): string | null {
-  if (!options.reviewTask || !options.availableSkills) return null
-  const matches = matchingReviewSkills(options.reviewTask, options.availableSkills, options.pinnedSkillIds)
+function reviewGuide(options: SkillDigestOptions, matches: ReturnType<typeof matchingReviewSkills>): string | null {
   if (!matches.length) return null
   const skills = matches.map(s => JSON.stringify({ id:s.id, name:s.name, when:s.triggerLabels?.slice(0, 6) })).join('\n')
   return [
@@ -661,11 +659,11 @@ function skillOwnerLabel(skill: AgentSkill): string {
  * 作者自建、尤其是导入的技能，如果本轮没被路由命中，模型对它们零感知，
  * 也就永远不知道什么时候应该用。这里把它们以元数据形式公开，并给出加载判断规则。
  */
-function buildUnloadedSkillGuide(decision: SkillRouteDecision, options: SkillDigestOptions): string | null {
+function buildUnloadedSkillGuide(decision: SkillRouteDecision, options: SkillDigestOptions, listed: ReadonlySet<string>): string | null {
   const available = options.availableSkills
   if (!available || available.length === 0) return null
   const loadedIds = new Set(decision.selected.map((skill) => skill.id))
-  const rest = available.filter((skill) => !loadedIds.has(skill.id) && skill.status === 'active')
+  const rest = available.filter((skill) => !loadedIds.has(skill.id) && !listed.has(skill.id) && skill.status === 'active')
   if (rest.length === 0) return null
 
   const lines = [...rest]
@@ -685,8 +683,11 @@ ${lines.join('\n')}
 }
 
 export function buildSkillExecutionDigest(decision: SkillRouteDecision, freedom: CreativeFreedom, options: SkillDigestOptions = {}): string {
-  const unloadedGuide = buildUnloadedSkillGuide(decision, options)
-  const review = reviewGuide(options)
+  // A review skill already has its trigger and ID in the review guide.
+  const matches = options.reviewTask && options.availableSkills
+    ? matchingReviewSkills(options.reviewTask, options.availableSkills, options.pinnedSkillIds) : []
+  const unloadedGuide = buildUnloadedSkillGuide(decision, options, new Set(matches.filter(skill => !isAuthorSkill(skill)).map(skill => skill.id)))
+  const review = reviewGuide(options, matches)
   if (decision.selected.length === 0) {
     return [
       '本轮没有自动加载创作 Skill；目录仅供按需发现，不增加正文、检查或提交义务，不得为了展示能力强行套用写作模板。',

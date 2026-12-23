@@ -80,7 +80,7 @@ describe.skipIf(!dbAvailable)('Agent 2.0 章节 revision 乐观锁（需 DB）',
     const updates = path + '/updates'
     const phone = '+861396' + randomInt(0, 10_000_000).toString().padStart(7, '0')
     const other = await request(app).post('/api/auth/register')
-      .send({ ...await integrationSmsRegistration(phone), phone, nickname: '同步测试读者', password: 'Revision-Test-123!' })
+      .send({ ...await integrationSmsRegistration(phone), phone, nickname: '同步测试读者' + phone.slice(-7), password: 'Revision-Test-123!' })
     expect(other.status).toBe(201)
     const cookies = other.headers['set-cookie']
     const foreign = (Array.isArray(cookies) ? cookies : [cookies]).find(line => line?.startsWith('chevoink_session='))

@@ -51,15 +51,13 @@ export function taskOutputLimit(work: AgentWork, route: Route, config = env) {
     config.aiTextOutputLimitExplicit ? base : Infinity, Math.max(1, Math.floor(window / 4)))
 }
 
-// Per-turn wire overrides never change the admitted model, pricing or route.
+// Per-turn token limits never change the admitted model, pricing or route.
 // Keep High on mixed reading/writing and open-ended author requests.
 export function taskTurnBudget(work: AgentWork, route: Route, ceiling: number,
   phase: 'normal' | 'brief' | 'repair' | 'cutoff') {
   if (route.tier !== 'speed' || route.reasoningEffort !== 'high'
     || (route.modelName ?? env.aiTextModel) !== 'deepseek-flash') return { tokens: ceiling }
-  if (phase === 'brief' || work === 'simple') return { tokens: Math.min(4096, ceiling), economicalTurn: true as const }
-  if (phase === 'repair' || phase === 'cutoff' && work === 'creative') {
-    return { tokens: Math.min(phase === 'repair' ? 16384 : 32768, ceiling), economicalTurn: true as const }
-  }
+  if (phase === 'brief' || work === 'simple') return { tokens: Math.min(4096, ceiling) }
+  if (phase === 'repair') return { tokens: Math.min(16384, ceiling) }
   return { tokens: ceiling }
 }

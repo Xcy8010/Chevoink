@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-vi.mock('../../api/lib/prisma.js', () => ({ prisma: { chapter: { findFirst: vi.fn() } } }))
+vi.mock('../../api/lib/prisma.js', () => ({ prisma: { agentArtifact: { findMany: vi.fn() }, chapter: { findFirst: vi.fn() } } }))
 import { prisma } from '../../api/lib/prisma.js'
-import { readWritingLocalContext } from '../../api/lib/agent/writing-local-context.js'
+import { novelPlanHash } from '../../api/lib/agent/novel-plan-contract.js'
+import { namedDraftSources, readWritingLocalContext } from '../../api/lib/agent/writing-local-context.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 
 function spec(chapterId: string | null = 'target') {
@@ -68,5 +69,38 @@ describe('bounded writing reading aid', () => {
     if (kind === 'review') value.intent = 'review'
     expect(await readWritingLocalContext('owner', 'novel', value)).toBeNull()
     expect(prisma.chapter.findFirst).not.toHaveBeenCalled()
+  })
+})
+
+describe('explicit detail-plan reading aid', () => {
+  const parent = { id: 'parent', title: '卷纲', content: '大纲', metadata: { savedAsPlan: true, planKind: 'outline' } }
+  const plan = { id: 'plan', title: '细纲', content: '下一幕原文', metadata: { savedAsPlan: true, planKind: 'detail',
+    parentPlanId: parent.id, parentPlanHash: novelPlanHash(parent), target: { kind: 'future', targetOrderIndex: 27 } } }
+  const read = (budget = 8000, tools = ['chapter_read', 'plan_read']) => namedDraftSources('owner', 'book', '细纲', tools, budget)
+  it('prefetches exact current source and only the adjacent tail within scope and budget', async () => {
+    vi.mocked(prisma.agentArtifact.findMany).mockResolvedValueOnce([plan] as never).mockResolvedValueOnce([parent] as never)
+    vi.mocked(prisma.chapter.findFirst).mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: 'previous', title: '前章', orderIndex: 26, revision: 2, content: '旧起点' + '字'.repeat(3000) + '尾声',
+    } as never)
+    const result = await read()
+    expect(result).toHaveLength(2)
+    expect(result[0].content).toContain(plan.content)
+    expect(result[1].content).toContain('尾声')
+    expect(result[1].content).not.toContain('旧起点')
+    expect(prisma.agentArtifact.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ title: '细纲', run: { userId: 'owner', novelId: 'book' } }), take: 2 }))
+    expect(prisma.chapter.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ authorId: 'owner', novelId: 'book', orderIndex: 26 }) }))
+  })
+  it('skips unapproved, ambiguous, stale and oversized sources', async () => {
+    expect(await read(900, ['chapter_read'])).toEqual([])
+    expect(prisma.agentArtifact.findMany).not.toHaveBeenCalled()
+    vi.mocked(prisma.chapter.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.agentArtifact.findMany).mockResolvedValueOnce([plan, plan] as never)
+      .mockResolvedValueOnce([plan] as never).mockResolvedValueOnce([{ ...parent, content: '变更' }] as never)
+      .mockResolvedValueOnce([plan] as never).mockResolvedValueOnce([parent] as never)
+    expect(await read()).toEqual([])
+    expect(await read()).toEqual([])
+    expect(await read(1)).toEqual([])
   })
 })

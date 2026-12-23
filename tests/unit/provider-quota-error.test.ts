@@ -347,3 +347,35 @@ it.each(['workspaceAgent', 'creative_critique', 'chapter_review_batch'])('keeps 
     expect(fetcher).toHaveBeenCalledOnce()
   }
 })
+
+it('drains long reasoning streams with one unknown and one reported observation', async () => {
+  const observe = vi.fn()
+  mocks.begin.mockResolvedValueOnce({ observe, finish: (result: unknown) => result, interrupted: vi.fn() })
+  const encoder = new TextEncoder()
+  const packet = encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"推演"}}]}\n\n')
+  const tail = encoder.encode('data: {"choices":[{"delta":{"content":"结果"},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":10002}}\n\ndata: [DONE]\n\n')
+  const fetcher = vi.fn(async () => new Response(new ReadableStream({
+    start(controller) {
+      for (let n = 0; n < 10000; n++) controller.enqueue(packet)
+      for (const byte of tail) controller.enqueue(Uint8Array.of(byte))
+      controller.close()
+    },
+  })))
+  vi.stubGlobal('fetch', fetcher)
+  const info = vi.spyOn(console, 'info')
+  try {
+    const result = await chatWithTools({ messages: [], tools: [], providerApiKey: 'fixture-key', maxOutputTokens: 32768,
+      usageLog: { userId: 'owner', action: 'workspaceAgent', modelTier: 'custom' }, durableExecution: {
+        operationKey: 'operation', attemptKey: '1', lease: { userId: 'owner', runId: 'run', taskRootId: 'task', epoch: 1, leaseToken: 'lease' },
+        price: { modelTier: 'custom' },
+      } as NonNullable<Parameters<typeof chatWithTools>[0]['durableExecution']> })
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(result.content).toBe('结果')
+    expect(result.reasoning).toBe('推演'.repeat(10000))
+    expect(observe).toHaveBeenCalledTimes(2)
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'reported', completionTokens: 10002 }))
+    expect(info).toHaveBeenCalledWith('[agent-model-usage]', expect.objectContaining({
+      streamTiming: expect.objectContaining({ reads: 10000 + tail.length, bytes: 10000 * packet.length + tail.length }),
+    }))
+  } finally { info.mockRestore() }
+})

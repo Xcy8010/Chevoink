@@ -110,8 +110,8 @@ it('reports a real HTTP 503 distinctly for a legacy main model turn', async () =
 })
 
 it.each([
-  ['native', ['low', 'high'], true, 'low'],
-  ['native', ['medium', 'high'], true, 'medium'],
+  ['native', ['low', 'high'], true, 'high'],
+  ['native', ['medium', 'high'], true, 'high'],
   ['native', ['high'], true, 'high'],
   ['omit', ['low', 'high'], true, undefined],
   ['native', ['low', 'high'], false, 'high'],
@@ -1122,23 +1122,22 @@ it('allows a completed gateway body to close naturally without processing traili
 })
 
 it.each([
-  [false, 'plan_save', 'speed', 'enabled'],
-  [true, 'plan_save', 'speed', 'disabled'],
-  [true, 'chapter_write', 'speed', 'enabled'],
-  [true, 'plan_save', 'custom', 'enabled'],
-] as const)('scopes the direct detail-plan correction to the original gateway %s %s %s', async (recovery, name, tier, thinking) => {
+  ['plan_save', 'speed'],
+  ['chapter_write', 'speed'],
+  ['plan_save', 'custom'],
+] as const)('retains selected effort for %s on %s', async (name, tier) => {
   const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(
     'data: {"choices":[{"delta":{"content":"合成答复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\ndata: [DONE]\n\n'))
   vi.stubGlobal('fetch', fetcher)
   await chatWithTools({ messages: [{ role: 'user', content: '合成请求' }],
     tools: [{ type: 'function', function: { name, description: '', parameters: { type: 'object' } } }],
-    directPlanRecovery: recovery || undefined, model: 'deepseek-flash', provider: 'deepseek_YunShu',
+    model: 'deepseek-flash', provider: 'deepseek_YunShu',
     providerBaseUrl: 'https://yunshu.chevolink.com/v1', providerApiKey: 'fixture', reasoningEffort: 'high', maxOutputTokens: 8192,
     usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: tier } })
   const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
   expect(fetcher).toHaveBeenCalledTimes(1)
-  expect(body).toMatchObject({ model: 'deepseek-flash', thinking: { type: thinking }, max_tokens: 8192 })
-  expect(body.reasoning_effort).toBe(thinking === 'enabled' ? 'high' : undefined)
+  expect(body).toMatchObject({ model: 'deepseek-flash', thinking: { type: 'enabled' }, max_tokens: 8192 })
+  expect(body.reasoning_effort).toBe('high')
 })
 
 const flashRoute = { tier: 'speed', modelName: 'deepseek-flash', reasoningEffort: 'high', contextWindowTokens: 258000 }
@@ -1159,12 +1158,12 @@ it.each([
     'data: {"choices":[{"delta":{"content":"合成答复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\ndata: [DONE]\n\n'))
   vi.stubGlobal('fetch', fetcher)
   await chatWithTools({ messages: [{ role: 'user', content: goal }], tools: [],
-    model: flashRoute.modelName, provider: 'deepseek_YunShu', economicalTurn: budget.economicalTurn,
+    model: flashRoute.modelName, provider: 'deepseek_YunShu',
     providerBaseUrl: 'https://yunshu.chevolink.com/v1', providerApiKey: 'fixture', reasoningEffort: 'high', maxOutputTokens: budget.tokens,
     usageLog: { userId: 'test', action: 'agentLoopTurn', modelTier: 'speed' } })
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
-    max_tokens: expected, reasoning_effort: kind === 'simple' ? 'low' : 'high', thinking: { type: 'enabled' },
+    max_tokens: expected, reasoning_effort: 'high', thinking: { type: 'enabled' },
   })
 })
 
@@ -1175,8 +1174,8 @@ it('keeps model, window, operator and frozen limits independent of turn savings'
   expect(taskOutputLimit('creative', { ...flashRoute, tier: 'custom' }, defaults)).toBe(8192)
   expect(taskOutputLimit('creative', { ...flashRoute, modelName: 'unknown' }, defaults)).toBe(8192)
   expect(taskOutputLimit('creative', { ...flashRoute, reasoningEffort: 'low' }, defaults)).toBe(8192)
-  expect(taskTurnBudget('creative', flashRoute, 32768, 'brief')).toEqual({ tokens: 4096, economicalTurn: true })
-  expect(taskTurnBudget('creative', flashRoute, 32768, 'repair')).toEqual({ tokens: 16384, economicalTurn: true })
-  expect(taskTurnBudget('creative', flashRoute, 8192, 'cutoff')).toEqual({ tokens: 8192, economicalTurn: true })
+  expect(taskTurnBudget('creative', flashRoute, 32768, 'brief')).toEqual({ tokens: 4096 })
+  expect(taskTurnBudget('creative', flashRoute, 32768, 'repair')).toEqual({ tokens: 16384 })
+  expect(taskTurnBudget('creative', flashRoute, 8192, 'cutoff')).toEqual({ tokens: 8192 })
   expect(taskTurnBudget('creative', flashRoute, 32768, 'normal')).toEqual({ tokens: 32768 })
 })

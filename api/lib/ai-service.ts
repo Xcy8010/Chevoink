@@ -848,9 +848,6 @@ export type ChatWithToolsParams = {
   boundedReview?: boolean
   /** A short tool-free answer inside an active run, before resuming its work. */
   briefAuthorReply?: true
-  /** One confirmed empty or incomplete plan_save cutoff on a detail plan. Does not change the frozen route. */
-  directPlanRecovery?: true
-  economicalTurn?: true
   /** Server-resolved offer; reevaluate only before a new provider operation. */
   freePromotion?: ModelPromotion | null
   /** Internal protocol correction only; never grants additional tool authority. */
@@ -1033,11 +1030,6 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     !(effort === 'none' && isGlmThinkingOnly(model)) && params.reasoningEfforts?.includes(effort))
   const reasoningEffort = lowest || params.reasoningEffort || env.aiReasoningEffort
   const briefReply = params.briefAuthorReply && !params.tools.length
-  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-  const replyEffort = briefReply && params.reasoningParameterMode !== 'omit'
-    ? effortOrder.find((effort, index) => index < effortOrder.indexOf(reasoningEffort)
-      && !(effort === 'none' && isGlmThinkingOnly(model)) && params.reasoningEfforts?.includes(effort)) ?? reasoningEffort
-    : reasoningEffort
   const frozenAuxiliary = params.preparedAuxiliaryRequest
   const frozenMain = params.preparedMainRequest
   const route = { model, baseUrl, reasoningEffort, reasoningParameterMode: params.reasoningParameterMode }
@@ -1112,17 +1104,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     providerBaseUrl: params.providerBaseUrl ?? env.aiTextBaseUrl, reasoningEffort }, useReviewSetting) : undefined
   const responsesEffort = useResponses && useReviewSetting && params.reviewReasoning?.protocol === 'responses'
     ? params.reviewReasoning.kind === 'off' ? 'none' : params.reviewReasoning.effort
-    : params.reasoningParameterMode === 'omit' ? undefined : replyEffort
-  const directPlan = params.directPlanRecovery && !useResponses && !frozenRequest
-    && params.usageLog.modelTier === 'speed' && reasoningEffort === 'high' && model === 'deepseek-flash'
-    && supportsYunshuThinkingSwitch(baseUrl, model) && params.tools.some(tool => tool.function.name === 'plan_save')
-    ? { thinking: { type: 'disabled' } } : undefined
-  const economical = params.economicalTurn && !useResponses && !frozenRequest && params.reasoningParameterMode !== 'omit'
-    && params.usageLog.modelTier === 'speed' && reasoningEffort === 'high' && model === 'deepseek-flash'
-    && supportsYunshuThinkingSwitch(baseUrl, model)
-    ? { thinking: { type: 'enabled' }, reasoning_effort: 'low' } : undefined
-  const replyWithoutReasoning = briefReply && replyEffort === 'none' && reasoningEffort !== 'none'
-    ? buildReviewReasoningPayload({ ...params, model, providerBaseUrl: baseUrl, reasoningEffort: replyEffort }, false) : undefined
+    : params.reasoningParameterMode === 'omit' ? undefined : reasoningEffort
   const toolChoice = !frozenRequest && params.tools.length > 0 ? buildProviderToolChoice({
     provider: params.provider ?? env.aiTextProvider, providerBaseUrl: baseUrl, model, reasoningEffort,
   }, params.toolChoice) : {}
@@ -1148,14 +1130,14 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     ...(params.tools.length === 0 ? reviewResponseFormatPayload(params.responseFormat, params.providerBaseUrl ?? env.aiTextBaseUrl, model) : {}),
   }
 
-  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? directPlan ?? replyWithoutReasoning ?? economical ?? buildProviderReasoningPayload({
+  if (!frozenRequest && !useResponses) Object.assign(body, reviewReasoning ?? buildProviderReasoningPayload({
     boundedReview: params.boundedReview,
     thinkingEnabled: params.thinkingEnabled,
     reasoningParameterMode: params.reasoningParameterMode,
     provider: params.provider,
     providerBaseUrl: params.providerBaseUrl,
     model,
-    reasoningEffort: replyEffort,
+    reasoningEffort,
   }))
 
   // Loopback chat servers can emit unbounded free text before a required tool.
@@ -1435,6 +1417,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   let argumentFragments = 0, largestFragmentChars = 0, lastArgumentsMs: number | undefined
   let firstChunkMs: number | undefined, firstReasoningMs: number | undefined, lastReasoningMs: number | undefined
   let usageFrames = 0, firstToolMs: number | undefined, firstTextMs: number | undefined, firstArgumentsMs: number | undefined
+  const streamTiming = { reads: 0, bytes: 0, readMs: 0, maxReadMs: 0, decodeMs: 0, observeMs: 0, previewMs: 0, maxProcessMs: 0 }
   const reportTransport = (interrupted: boolean) => {
     const runId = params.usageLog.agentRunId
     const action = params.usageLog.action
@@ -1446,7 +1429,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       const metrics = { ...profile, runId, action, attemptId: durable?.attemptId, model, provider: params.provider,
         route: params.physicalRouteId, effort: reasoningEffort, protocol: useResponses ? 'responses' : 'chat',
         revision: params.observedModelRevision, gatewayLinked: tier !== 'custom' && !!yunshuResponseId(response), firstUsage,
-        interrupted, dispatchMs, headersMs, firstChunkMs, firstReasoningMs, lastReasoningMs, firstToolMs, firstTextMs, firstArgumentsMs, lastArgumentsMs, argumentFragments, largestFragmentChars,
+        interrupted, streamTiming, dispatchMs, headersMs, firstChunkMs, firstReasoningMs, lastReasoningMs, firstToolMs, firstTextMs, firstArgumentsMs, lastArgumentsMs, argumentFragments, largestFragmentChars,
         durationMs: Date.now() - startedAt, usageFrames,
         reportedOutput: completionUsageObserved ? usage.completionTokens : null }
       if (profile.anomaly) console.warn('[ai-input-usage-anomaly]', { ...metrics, estimatedInput: estimateTokenCount(encodedBody) })
@@ -1467,6 +1450,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     modelTier: params.usageLog.modelTier ?? 'speed', multiplierBps: params.usageLog.multiplierBps ?? 10000,
   })
   let lastEvidenceSave = 0
+  let savedUsageFrame = -1
   const persistObservation = async (force = false) => {
     if (!durable) {
       if (prepared && !params.semanticCompaction && (force || Date.now() - lastEvidenceSave >= 1000)) {
@@ -1476,12 +1460,15 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       }
       return
     }
+    // Persist initial unknown evidence once. Retry failed writes on flush.
+    if (savedUsageFrame === usageFrames) return
     await durable.observe({
       source: promptUsageObserved && completionUsageObserved ? 'reported' : 'unknown',
       promptTokens: promptUsageObserved ? usage.promptTokens : null,
       completionTokens: completionUsageObserved ? usage.completionTokens : null,
       cacheHitTokens: usage.promptCacheHitTokens, cacheMissTokens: usage.promptCacheMissTokens,
     })
+    savedUsageFrame = usageFrames
   }
   let previewedUpdate: string | undefined
   const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
@@ -1671,6 +1658,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   })
   try {
     for (;;) {
+      const beforeRead = performance.now()
       const { done, value } = await (reviewTransport
         ? readWithIdleTimeout(reader, env.aiTextStreamIdleMs, () => new DataAccessError(504, 'AI_PROVIDER_TIMEOUT',
           '模型响应长时间没有新内容，已中止本次请求；检查未完成。'))
@@ -1684,14 +1672,24 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         }
         throw error
       })
-      if (done) {
-        break
-      }
-
+      const received = performance.now()
+      const wait = received - beforeRead
+      streamTiming.reads++
+      streamTiming.readMs += wait
+      streamTiming.maxReadMs = Math.max(streamTiming.maxReadMs, wait)
+      if (done) break
+      streamTiming.bytes += value.byteLength
       firstChunkMs ??= Date.now() - startedAt
       frames.push(decoder.decode(value, { stream: true }))
-      await persistObservation()
+      const decoded = performance.now()
+      streamTiming.decodeMs += decoded - received
+      if (!durable || savedUsageFrame !== usageFrames) await persistObservation()
+      const observed = performance.now()
+      streamTiming.observeMs += observed - decoded
       if (previewText) await flushPreview(firstToolMs !== undefined)
+      const processed = performance.now()
+      streamTiming.previewMs += processed - observed
+      streamTiming.maxProcessMs = Math.max(streamTiming.maxProcessMs, processed - received)
       // The SSE terminator closes the response even if the gateway keeps the socket open.
       if (receivedDone) break
     }

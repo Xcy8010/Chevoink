@@ -360,6 +360,36 @@ describe('assembleContext 缓存友好布局（阶段二：动态上下文后移
     expect(tail).not.toMatch(/用 style_learn 一次提交原件|直接导入原附件|必须先调用 read_file/)
   })
 
+  it('keeps a named detail plan and adjacent prose outside the optional history allowance', async () => {
+    const input = interpretedInput('按《渡口细纲》写第二十七章正文')
+    input.taskSpec.scope.agentWritingProtocol = 1
+    input.taskSpec.scope.capabilityCatalog = undefined
+    input.sessionMaterialReads = async () => ['plan_read', 'chapter_read']
+    input.chapterId = null
+    const { novelPlanHash } = await import('../../api/lib/agent/novel-plan-contract.js')
+    const parent = { id: 'outline', title: '大纲', content: '根', metadata: { savedAsPlan: true, planKind: 'outline' } }
+    const plan = { id: 'detail', title: '渡口细纲', content: '指定事实'.repeat(1100), metadata: { savedAsPlan: true,
+      planKind: 'detail', parentPlanId: parent.id, parentPlanHash: novelPlanHash(parent), target: { kind: 'future', targetOrderIndex: 27 } } }
+    vi.mocked(prisma.agentArtifact.findMany).mockImplementation((async ({ where }: { where: { id?: unknown } }) =>
+      where.id ? [parent] : [plan]) as never)
+    vi.mocked(prisma.chapter.findFirst).mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: 'previous', title: '上章', orderIndex: 26, revision: 1, content: '紧接这句',
+    } as never)
+    const rows = ['最新答复', '保留人物口音', ...Array.from({ length: 100 }, (_, i) => '旧讨论'.repeat(120) + i)]
+      .map((text, i) => ({ id: String(i), role: i === 1 ? 'user' : 'assistant', runId: 'prior', parts: [{ type: 'text', text }] }))
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue(rows as never)
+    vi.mocked(prisma.$transaction).mockResolvedValueOnce(input.taskSpec)
+    const result = await assembleContext(input)
+    const sent = result.messages.map(message => message.content).join('\n')
+    expect(sent).toContain('信息充分就执行')
+    expect(sent).toContain('保留人物口音')
+    expect(sent).toContain('最新答复')
+    expect(sent).toContain('紧接这句')
+    expect(sent.split(plan.content)).toHaveLength(2)
+    expect(result.inputEstimates!.history.tokens).toBeLessThanOrEqual(4000)
+    expect(compactSessionContext).not.toHaveBeenCalled()
+  })
+
   it('keeps the original chapter request without setup or publishing rules', async () => {
     const input = interpretedInput('写第一章，约两千字，保存在当前作品。')
     input.taskSpec.scope.agentWritingProtocol = 1

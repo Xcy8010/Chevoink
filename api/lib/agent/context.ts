@@ -48,7 +48,7 @@ import { buildStoryCompilerDigest } from './story-compiler.js'
 import { getLearnedStyleDigest } from './style-learning.js'
 import { attachmentHistoryUrl, estimateChatMessageTokens, estimateChatMessagesTokens, resolveAgentContextBudget, resolveSessionContextWindow, targetContextTokens } from './context-budget.js'
 import { COMPLETED_WORK_FOLLOWUP_GUIDANCE, SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance, focusedDetailPlan, taskOperatingGuidance } from './task-guidance.js'
-import { readWritingLocalContext } from './writing-local-context.js'
+import { namedDraftSources, readWritingLocalContext } from './writing-local-context.js'
 import { readSessionReadingMaterial } from './session-reading-material.js'
 import type { ContextCheckpoint } from '../../../shared/contracts/context-compaction-contracts.js'
 import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
@@ -724,7 +724,7 @@ function fitSessionHistory({ plain, hasEarlier, missingRequest, pausedRequestId,
     }
   }
   for (const item of newestFirst) {
-    if (!fresh && item.inExchange && item.role === 'user' && item.speech) include(item.speech)
+    if (item.inExchange && item.role === 'user' && item.speech) include(item.speech)
     if (item.pinned && item.receipt && item.group.includes(item.receipt)) include(item.receipt)
   }
   for (const { group } of newestFirst) for (const message of group) include(message)
@@ -1031,6 +1031,8 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     bootstrapPrompt,
     focused ? '操作对象以本任务冻结目标及真实工具回执为准；编辑器当前章节只是界面位置，不能替代目标。'
       : '作者当前编辑的章节以尾部快照为准；未指明章节时优先针对该章节操作，但“写下一章”要求准备新章，不能默认操作编辑器中的旧章。',
+    input.taskSpec.scope.agentWritingProtocol === 1 && '信息充分就执行。常规查找与决策要简短，复用已核实且版本未变的材料，遇到缺口或冲突再补读，必要的版本核验照常进行。沿用作者已定方向，不反复规划。',
+    (nativeDraft || detailPlan) && '把精力留给情节、人物声口与表达，详细审查留到成稿后。单轮创作以约 8192 token 为参考，复杂内容可超出，不为节省推理而缩短正文。',
     authorOpeningGuidance(localDetailPlan(input.taskSpec, input.modelProvider, input.modelName)),
     studio ? ('提问、选项、进度、汇报和下一步建议都用作者熟悉的创作语言。章节、设定、记忆、大纲和封面的查找、版本核对、工具选择、保存与用量核算由你处理，不让作者提供内部编号、查价、选工具或排查报错。确有歧义时用名称或原文片段提问。遇到真实阻碍，简述哪些内容已保存、还差什么，仅在需要作者决定时提问。给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。') : ('给作者的回复和汇报用作品、章节或计划的实际名称，引用原文时可指出章节和段落。工具参数、对象编号、字符偏移（content@、@数字）、内容哈希和 revision 只供工具核对。已有标题时用《标题》，缺少标题时用「该章节」或「该计划」，不要猜测名称。'),
   ]
@@ -1200,23 +1202,31 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
   // Keep required author inputs, explicit references and recovery evidence in
   // fitSessionHistory. A new outline needs less optional chat backscroll.
   const titles = new Set(Array.from(input.prompt.matchAll(/《([^《》\r\n]{1,240})》/g), match => match[1]))
-  const canTrimHistory = input.taskSpec.scope.agentWritingProtocol === 1
+  const canTrimHistory = fresh && input.taskSpec.scope.agentWritingProtocol === 1
     && hasCapability('session_history_search') && hasCapability('session_message_read')
-    && !input.attachments?.length && !titles.size
-  const historyLimit = !canTrimHistory ? 20_000 : intent === 'plan' ? 8_000
-    : intent === 'write' || intent === 'revise' ? 12_000 : 20_000
-  const historyBudget = fresh ? Math.min(room, historyLimit, Math.floor(contextWindowTokens * 0.18)) : room
-  // Only explicit document mentions can carry previous read excerpts across a
-  // turn. Ordinary references can be resolved through the existing read tools.
+    && !input.attachments?.length && !activeHistory.pausedRequestId && !input.selection
+  const historyBudget = fresh ? Math.min(room, 20_000, Math.floor(contextWindowTokens * 0.18)) : room
+  // Explicit source material has its own allocation. A quoted title must not
+  // expand optional chat history or shrink the author's requested source text.
   if (fresh && titles.size && input.sessionMaterialReads && historyBudget > 0) {
     const parts = activeHistory.plain.flatMap(item => item.materialParts)
-    if (parts.length) sections.readingMaterial = await readSessionReadingMaterial({ parts, titles,
-      tokenBudget: Math.min(8_000, Math.floor(historyBudget / 2)), userId: input.userId, novelId: input.novelId,
-      allowedReads: await input.sessionMaterialReads() })
+    const tokenBudget = Math.min(8_000, Math.floor(historyBudget / 2))
+    const prepare = nativeDraft && titles.size === 1 && !localWritingContext && !input.attachments?.length
+      && !input.selection && !input.taskSpec.scope.selection && !input.taskSpec.scope.localEditBoundary
+      && !writingTargets.length && hasCapability('plan_read') && hasCapability('chapter_read')
+    if (prepare || parts.length) {
+      const allowedReads = await input.sessionMaterialReads()
+      if (prepare) sections.readingMaterial = await namedDraftSources(input.userId, input.novelId, [...titles][0], allowedReads, tokenBudget)
+      if (!sections.readingMaterial.length && parts.length) sections.readingMaterial = await readSessionReadingMaterial({
+        parts, titles, tokenBudget, userId: input.userId, novelId: input.novelId, allowedReads })
+    }
   }
+  const focusedHistory = canTrimHistory && (!titles.size || sections.readingMaterial.length > 0)
+  const historyLimit = !focusedHistory ? historyBudget : nativeDraft || detailPlan ? 4_000
+    : intent === 'plan' || intent === 'write' || intent === 'revise' ? 8_000 : historyBudget
   const checkpoint = priorCheckpoint ? priorCheckpointHistory(priorCheckpoint, Math.min(2000, Math.floor(historyBudget / 5))) : []
   const remaining = historyBudget - estimateChatMessagesTokens(sections.readingMaterial) - estimateChatMessagesTokens(checkpoint)
-  sections.history = [...checkpoint, ...fitSessionHistory(activeHistory, remaining, fresh)]
+  sections.history = [...checkpoint, ...fitSessionHistory(activeHistory, Math.min(historyLimit, remaining), fresh)]
   const inputEstimates = Object.fromEntries(Object.entries(sections).map(([category, items]) =>
     [category, { messages: items.length, tokens: estimateChatMessagesTokens(items) }]))
   timings.totalMs = performance.now() - started

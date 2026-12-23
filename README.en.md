@@ -61,19 +61,25 @@
 
 ## Writing with Chevoink Agent
 
-Open a project in Studio and tell the Agent what it may change. Here are three ways to work on the same scene.
+Switch views in the upper-left corner of the writing workspace. Use **Studio** to brainstorm with the Agent, follow tasks and review changes. Use **Editor** to organize volumes and chapters, edit prose and preview the manuscript. Both views open the same project.
+
+Tell the Agent what you want, which sources to use and whether to answer in chat or save changes. Adapt these examples to your genre and stage of writing.
 
 | Goal | Example request |
 | --- | --- |
-| Explore an idea in chat | Give me two plausible reasons for the merchant to withdraw his claim. Leave the manuscript untouched. |
-| Draft a chapter | Read the end of Chapter 2 and save the confrontation in Chapter 3. Aim for 900 words. Let the apprentice win by using a skill we have already seen. |
-| Edit a selection | Revise only the selected exchange. Keep the facts and ending, but give each speaker a different reason to dodge the question. |
+| Explore a premise | I want to write about a reunion. Pitch an opening for a mystery, a contemporary drama and a fantasy. Compare how long each story could sustain interest. Keep this in chat. |
+| Structure a book | Use the existing characters and setting to outline the book by volume. Identify the protagonist’s goal, pivotal choice and consequences in each volume. Save the outline under Plans. |
+| Draft the next chapter | Follow the scene outline I selected and pick up the emotional thread from the previous ending. Keep the same point of view. Save a new chapter and leave earlier chapters intact. |
+| Edit a selection | Revise only the selected dialogue. Let each speaker’s background and interests shape their phrasing. Preserve the facts and the outcome. |
+| Check continuity | Compare the last few chapters for timeline conflicts and things characters know too early. Quote each passage, name its chapter and suggest a fix. Leave the draft unchanged. |
 
 ### From outline to chapter
 
 Try “Read the book outline and the previous chapter. Save a scene outline for the next chapter under Plans. Leave the prose untouched.” Check the chapter link, turning points and ending in Plans before requesting a draft. You can switch chapters while the Agent works. Check the saved file to confirm what changed.
 
-On the built-in Speed route, High can allow up to 32,768 tokens per creative request, shared between reasoning and output. Simple lookups can use less reasoning. Model and context limits still apply. Charges depend on actual usage.
+In Studio, select text from an Agent reply or progress update to add it to your prompt. In the chapter viewer, select text or open the line-number menu to quote or copy a passage. For book and scene outlines, switch from Preview to **Markdown** to use line actions and review changes. Green marks additions and red marks deletions by default. Open **More settings** to adjust type size, weight and colors, or hide line numbers, changes or the floating toolbar.
+
+The main Agent keeps your selected reasoning level. On the built-in Speed route with High selected, about 8,192 tokens is a guideline for a drafting turn. Generation can continue past that point. Reasoning and output together can use up to 32,768 tokens, subject to model limits, configuration and available context. Charges depend on actual usage.
 
 If Studio finds a conflicting local draft, compare timestamps, lengths and changes. To keep both versions, download and open the Markdown copy before clearing the local draft.
 
@@ -119,7 +125,7 @@ You can discuss a plot point, research a detail or plan a chapter without drafti
 ```mermaid
 flowchart LR
   subgraph Client[Clients]
-    WEB[React Web<br/>Work / IDE / Reader]
+    WEB[React Web<br/>Studio / Editor / Reader]
     APP[Android Capacitor]
     WIN[Windows Tauri / WebView2]
   end
@@ -130,7 +136,7 @@ flowchart LR
     API[Express API<br/>auth·works·community·usage]
     LOOP[Agent Runtime<br/>research·planning·writing·revision]
     SKILL[Skill OS<br/>creative skills·on-demand loading]
-    STORY[Story Compiler<br/>Memory·Quality Gate·Craft Retrieval]
+    STORY[Story Compiler<br/>Memory·Quality Review·Craft Retrieval]
     SSE[SSE Event Stream<br/>persistence·resume·replay]
   end
   subgraph Data[Data]
@@ -169,7 +175,7 @@ flowchart LR
 
 | Area | What you can do |
 | --- | --- |
-| Writing | Manage chapters, project skills and tasks in Work, IDE or mobile layouts. Compare revisions. |
+| Writing | Manage conversations, tasks and project skills in Studio. Organize chapters, edit and preview prose in Editor. Switch panels on mobile. |
 | Reading | Browse by genre, adjust fonts and page turns, listen with text-to-speech and sync your library and progress across devices. |
 | Community | Comment on stories, join discussions, follow authors and send private messages. |
 | Account | Sign in with an email address or phone number. Review active devices and sign out a specific device. |
@@ -191,7 +197,7 @@ The current Windows installers are distributed unsigned for manual installation.
 ### Authors
 
 1. Verify your phone number and open **Studio**. Create a project or import a project ZIP. Choose writing skills for the project.
-2. Draft in the chapter editor or send reference material to the Agent. Each message accepts up to six images and three files. Use TXT, Markdown, PDF or DOCX. Legacy DOC files require a conversion service, or you can save them as DOCX first.
+2. Draft in Editor or send reference material to the Agent in Studio. Each message accepts up to six images and three files. Use TXT, Markdown, PDF or DOCX. Legacy DOC files require a conversion service, or you can save them as DOCX first.
 3. Find, pin or archive tasks in the **Agent Operations Center**. Review chapters and versions in the project. Generate a cover or upload a PNG, JPEG or WebP image up to 10 MiB.
 4. Publish or schedule chapters from chapter management. To back up your work, choose **Export** and select the plans, table of contents, chapters and project details to include.
 
@@ -298,14 +304,23 @@ This project is open-sourced under the [GNU AGPL-3.0 License](LICENSE): free to 
 
 ## Special Thanks
 
-Chevoink is independently designed and implemented. The following open-source projects provided important references during the evolution of Agent 4.0, the novel domain model, and the Studio experience:
+Thank you to the maintainers, contributors and documentation authors behind these projects.
 
-| Open-source project | Referenced area in Chevoink | What we learned from it |
-| --- | --- | --- |
-| [OpenAI Codex](https://github.com/openai/codex) | Writing Agent Loop, Work mode, task/tool execution, context organization | Agent-first workflows, traceable tool calls, continuous long-running tasks, context compaction, restrained workspace hierarchy, and collapsible sidebars |
-| [OpenFic](https://github.com/syrizelink/OpenFic) | IDE mode, work tree, volume/chapter structure, novel retrieval, and writing Skills | Novel-focused IDE information architecture, the `Volume → Chapter` domain model, persisted panel layouts, chapter retrieval flows, and open-ended writing capabilities |
-| [TencentDB Agent Memory](https://github.com/TencentCloud/TencentDB-Agent-Memory) | Long-form Agent story memory, character relationships, events, and conflict review | Layered memory, provenance and revision tracking, hybrid retrieval, memory updates, and conflict-governance patterns |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Reasoning and tool-activity UI in Work / IDE | Progressive disclosure of reasoning, execution-state communication, and compact visual hierarchy for tool-call history |
-| [React Flow / xyflow](https://github.com/xyflow/xyflow) | Story-memory relationship graph | Chevoink directly uses `@xyflow/react` for viewport panning, zooming, fit-to-view, controls, and minimap navigation |
+### Product and engineering references
 
-These projects primarily informed architecture research, product interaction, and engineering principles. Except for third-party software explicitly declared in the dependency manifests, Chevoink's business code is redesigned and implemented for its own stack and novel-writing use cases. Our sincere thanks go to their maintainers and contributors for advancing the open-source Agent and creative-tool ecosystem.
+| Project or documentation | Where it applies |
+| --- | --- |
+| [OpenAI Codex](https://github.com/openai/codex) | Tool progress in chat, collapsible panels, color-coded diffs and paragraph review. See [writing intent](./docs/AGENT-WRITING-INTENT.md) and [writing collaboration](./docs/AGENT-WRITING-COLLABORATION.md) for tool routing and Skill catalog references. |
+| [Claude Code](https://github.com/anthropics/claude-code) | The [Skills guide](https://code.claude.com/docs/en/skills) informed the distinction between a discoverable catalog and detailed instructions loaded for a task. |
+| [OpenCode](https://github.com/anomalyco/opencode) | The [compaction design](https://opencode.ai/docs/compaction/) helped us compare ways to retain summaries, recent text and long tool results. |
+| [ZCode](https://zcode.z.ai/cn/docs/qa) | The public documentation helped us compare how model windows, tool results and reserved output space affect compaction. |
+
+### Open-source components used in the workspace
+
+| Project or documentation | Where it applies |
+| --- | --- |
+| [React Flow / xyflow](https://github.com/xyflow/xyflow) | The [memory graph](./src/features/studio/components/MemoryGraphCanvas.tsx) uses `@xyflow/react` for nodes, edges, zoom, pan and minimap navigation. |
+| [react-markdown](https://github.com/remarkjs/react-markdown) | Renders Markdown in [Agent replies](./src/features/studio/agent/components/AgentMarkdownText.tsx) and [plan previews](./src/features/studio/components/PlanMarkdownEditor.tsx). |
+| [Lucide](https://github.com/lucide-icons/lucide) | The workspace uses `lucide-react` icons for toolbar, sidebar and task controls. |
+
+See [package.json](./package.json) for the full dependency list and version ranges.

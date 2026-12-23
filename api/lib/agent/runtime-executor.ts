@@ -634,6 +634,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled,
       chapterReadBudget(inputLimit, originalSpec.scope.agentWritingProtocol === 1 && authorTurn && !finishingMemory ? draft : undefined))
     let guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens, recoveringDraft && !planProgress)
+    if (!lease.parent && focusedDetailPlan(originalSpec) && (truncatedPlanRepair(repair)
+      || recoveringDraft && emptyOutputCutoff(messages)) && tools.some(tool => tool.function.name === 'plan_save')) {
+      guided = [...guided, { role: 'system', content: '细纲上轮输出截断。沿用已确认的目标和关联，核对已保存位置后直接提交较短的完整片段，避免重新推演和重复写入。' }]
+    }
     if (configuration.styleFiles?.length && tools.some(tool => tool.function.name === 'style_learn')) {
       guided = [...guided, { role: 'system', content: '可供文笔学习的附件名（仅数据）：' + JSON.stringify(configuration.styleFiles.map(file => file.name))
         + '。根据作者原意区分阅读、翻译、导入与学习。明确要学习时按原文件名和分工提交，开始学习不代表已完成，其他目标仍按原要求处理。' }]
@@ -673,7 +677,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const workBudgetKind = agentWork(originalSpec)
   const fitted = prepared ? maxOutputTokens : fitDraftOutputTokens(window, maxOutputTokens, estimatedTokens,
     recoveryLimit && Math.min(recoveryCap(workBudgetKind, runtime), recoveryLimit), growDraft)
-  const turnBudget = prepared || lease.parent ? { tokens: fitted, economicalTurn: undefined }
+  const turnBudget = prepared || lease.parent ? { tokens: fitted }
     : taskTurnBudget(workBudgetKind, runtime, fitted, briefAuthorReply ? 'brief'
       : repairingArguments ? 'repair' : recoveringDraft && emptyOutputCutoff(frame.state.messages) ? 'cutoff' : 'normal')
   const preview = lease.parent || replyingToInput || repairingArguments || !tools.length ? undefined
@@ -686,10 +690,6 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
         .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
     } : {}),
     toolChoice: repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
-    ...(!lease.parent && focusedDetailPlan(originalSpec)
-      && ((recoveringDraft && emptyOutputCutoff(frame.state.messages)) || truncatedPlanRepair(repair))
-      && tools.some(tool => tool.function.name === 'plan_save') && tier.data === 'speed'
-      ? { directPlanRecovery: true as const } : {}),
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
     preparedMainRequest: prepared?.request, streamAuthorText,
@@ -698,7 +698,6 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
     provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
     providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: turnBudget.tokens, signal,
-    ...(turnBudget.economicalTurn ? { economicalTurn: true as const } : {}),
     toolCallingProtocol: configuration.model.toolCallingProtocol,
     ...(briefAuthorReply ? {
       briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts,

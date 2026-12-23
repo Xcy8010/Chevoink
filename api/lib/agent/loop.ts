@@ -2846,7 +2846,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         providerApiKey: modelRuntime.apiKey,
         provider: modelRuntime.provider,
         reasoningEffort: modelRuntime.reasoningEffort,
-        ...(turnBudget.economicalTurn ? { economicalTurn: true as const } : {}),
         reasoningParameterMode: modelRuntime.reasoningParameterMode,
         ...(briefAuthorReply
           ? { briefAuthorReply: true as const, reasoningEfforts: modelRuntime.reasoningEfforts } : {}),
