@@ -84,7 +84,7 @@ export default function ComposerTray({ excerpts, locked, onChange, children }: P
           <div className="flex">
             {edit?.id === item.id ? <>
               <button type="button" aria-label="保存选文" className={icon} disabled={!edit.text.trim()} onClick={() => {
-                onChange(excerpts.map(ref => ref.id === item.id ? { ...ref, text: edit.text } : ref))
+                onChange(excerpts.map(ref => ref.id === item.id && ref.text !== edit.text ? { ...ref, text: edit.text, excerptEdited: true } : ref))
                 setEdit(undefined)
               }}><Check size={16} /></button>
               <button type="button" aria-label="取消编辑选文" className={icon} onClick={() => setEdit(undefined)}><X size={16} /></button>

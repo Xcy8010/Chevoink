@@ -32,7 +32,7 @@ it('selects review evidence only when it uniquely matches the visible chapter te
   const textarea = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '审阅正文' })
   expect(textarea.selectionStart).toBe(0)
   expect(textarea.selectionEnd).toBe(7)
-  expect(onSelectionChange).toHaveBeenLastCalledWith({ start: 0, end: 7, text: '钥匙交给老陈。' })
+  expect(onSelectionChange).toHaveBeenLastCalledWith({ start: 0, end: 7, text: '钥匙交给老陈。', startLine: 1, endLine: 1 })
   textarea.setSelectionRange(2, 2)
   view.rerender(update('钥匙'))
   view.rerender(update('没有这句原文。'))

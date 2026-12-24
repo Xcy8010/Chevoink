@@ -414,7 +414,7 @@ it.each([true, false])('hands the resumed thinking animation to a visible tool (
   client.clear()
 })
 
-it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('only scopes a request to an explicit, present edit chip (%s)', async mode => {
+it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('sends viewer quotes to the real HTTP entrypoint without implicit edit scope (%s)', async mode => {
   const sessionId = 'selection-' + mode
   const submitted = vi.fn()
   vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
@@ -427,7 +427,7 @@ it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('only sco
     const url = String(input)
     if (url.endsWith('/api/agent/runs')) {
       submitted(JSON.parse(String(init?.body)))
-      if (mode === 'deleted') return new Response(JSON.stringify({ success: false, error: { code: 'CHAPTER_NOT_FOUND', message: '原章节已删除' } }), { status: 404 })
+      if (mode === 'deleted' && submitted.mock.calls.length === 1) return new Response(JSON.stringify({ success: false, error: { code: 'CHAPTER_NOT_FOUND', message: '原章节已删除' } }), { status: 404 })
     }
     return new Response(JSON.stringify({ success: true, data: url.endsWith('/api/agent/runs') ? { runId: 'next', sessionId, status: 'queued' }
       : url.endsWith('/configuration') ? config : null }))
@@ -435,18 +435,42 @@ it.each(['plain', 'reference', 'edit', 'removed', 'deleted'] as const)('only sco
   useAgentStore.getState().restoreMessages([], sessionId)
   const editRange = { chapterId: 'original', start: 287, end: 288 }
   const chip = { id: 'chip', kind: 'chapter' as const, name: '旧章', startLine: 1, endLine: 1, text: '「', offset: 0,
-    ...(mode === 'reference' ? {} : { editRange }) }
+    ...(mode === 'reference' ? { excerpt: true, source: { id: 'original', spans: [
+      { side: 'current' as const, startLine: 1, endLine: 1, startOffset: 287, endOffset: 288 },
+    ] } } : { editRange }) }
   render(<QueryClientProvider client={client}><ToastProvider>
     <AgentPanel novelId="book" novelName="合成作品" chapterId="current" sessionId={sessionId} ensureSession={async () => sessionId} />
   </ToastProvider></QueryClientProvider>)
-  act(() => useAgentStore.setState({ composerDraft: '写下一章，别用「」', composerReferences: mode === 'plain' ? [] : [chip], composerAttachments: [] }))
-  if (mode === 'removed') fireEvent.click(screen.getByLabelText('移除引用 旧章'))
+  const second = { id: 'other-quote', kind: 'chapter' as const, name: '乙章', startLine: 3, endLine: 3, text: '引文二', offset: 0, excerpt: true,
+    source: { id: 'chapter-b', spans: [{ side: 'current' as const, startLine: 3, endLine: 3, startOffset: 18, endOffset: 21 }] } }
+  const withQuote = mode !== 'plain' && mode !== 'removed'
+  const draft = withQuote ? '第一个引用替换标点，第二个引用只参考' : '写下一章，别用「」'
+  act(() => useAgentStore.setState({ composerDraft: draft,
+    composerReferences: mode === 'plain' ? [] : mode === 'removed' ? [chip] : [chip, second], composerAttachments: [] }))
+  if (mode === 'removed') fireEvent.click(screen.getByLabelText('移除选文 旧章'))
+  expect(document.querySelector('[data-composer-reference]')).toBeNull()
+  expect(screen.queryByText('仅改选区')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '发送' }))
-  if (mode === 'deleted') await screen.findAllByText(/原章节已删除/)
-  else await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
-  const scoped = mode === 'edit' || mode === 'deleted'
-  expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    chapterId: scoped ? 'original' : 'current', selection: scoped ? { start: 287, end: 288, text: '「' } : null,
+  await waitFor(() => expect(useAgentStore.getState().runId).toBe('next'))
+  expect(submitted).toHaveBeenCalledTimes(mode === 'deleted' ? 2 : 1)
+  expect(submitted).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    chapterId: 'current', selection: null, agentWritingProtocol: 1,
+  }))
+  const sentPrompt = submitted.mock.calls[0][0].prompt as string
+  if (withQuote) {
+    expect(sentPrompt).toContain('[用户引用 1｜章节：旧章；来源ID：original；位置：当前稿 L1 字符偏移[287,288)')
+    expect(sentPrompt).toContain('[用户引用 2｜章节：乙章；来源ID：chapter-b；位置：当前稿 L3 字符偏移[18,21)')
+    expect(sentPrompt.indexOf('[/用户引用 1]')).toBeLessThan(sentPrompt.indexOf('[用户引用 2｜'))
+    expect(sentPrompt.endsWith(draft)).toBe(true)
+    const visible = document.querySelector('[data-agent-author-turn]')?.textContent ?? ''
+    expect(visible).toContain('[引用 1｜章节：旧章]')
+    expect(visible).toContain('[引用 2｜章节：乙章]')
+    expect(visible).not.toContain('来源ID')
+    expect(visible).not.toContain('字符偏移')
+    expect(visible).not.toContain('[/用户引用')
+  } else expect(sentPrompt).toBe(draft)
+  if (mode === 'deleted') expect(submitted).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    chapterId: null, selection: null, prompt: sentPrompt,
   }))
   client.clear()
 })

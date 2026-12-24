@@ -59,3 +59,21 @@ it('treats lazy-session promotion as one send owner while keeping another window
   expect(sameComposerDraftScope('pending-local-identity', 'pending-session-identity')).toBe(true)
   expect(sameComposerDraftScope('pending-local-identity', 'different-task')).toBe(false)
 })
+
+it('restores quote order and converts the old edit-only chip without giving a new task its scope', () => {
+  const legacy = { id: 'legacy', kind: 'chapter', name: '甲章', text: '旧选文', startLine: 2, endLine: 2, offset: 6,
+    editRange: { chapterId: 'chapter-a', start: 4, end: 7 } }
+  const next = { id: 'next', kind: 'chapter', name: '乙章', text: '另一段', startLine: 3, endLine: 3, offset: 0, excerpt: true,
+    source: { id: 'chapter-b', spans: [{ side: 'current', startLine: 3, endLine: 3, startOffset: 12, endOffset: 15 }] } }
+  localStorage.setItem('chevoink:task-draft:v1:quote-order-test', JSON.stringify({ composerDraft: '依次处理', composerReferences: [legacy, next], composerAttachments: [], composerSkillIds: [] }))
+  activateComposerDraft('quote-order-test')
+  const refs = useAgentStore.getState().composerReferences
+  expect(refs[0]).toMatchObject({ id: 'legacy', excerpt: true, offset: 0, source: { id: 'chapter-a', spans: [
+    { side: 'current', startLine: 2, endLine: 2, startOffset: 4, endOffset: 7 },
+  ] } })
+  expect(refs[0]).not.toHaveProperty('editRange')
+  expect(refs[1]).toEqual(next)
+  activateComposerDraft('quote-other-test')
+  activateComposerDraft('quote-order-test')
+  expect(useAgentStore.getState().composerReferences).toEqual(refs)
+})

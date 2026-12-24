@@ -14,6 +14,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -59,6 +60,7 @@ import {
   buildComposerPrompt,
   COMPOSER_REFERENCE_MIME,
   formatReferenceLineLabel,
+  normalizeComposerReferences,
   parseComposerReferenceTransfer,
   referenceKindLabel,
 } from '../composer-content'
@@ -205,7 +207,7 @@ function createReferenceNode(reference: ComposerReference): HTMLSpanElement {
   name.textContent = reference.name
   const lines = document.createElement('span')
   lines.className = 'ml-1 shrink-0 text-[var(--text-tertiary)]'
-  lines.textContent = reference.editRange ? '仅改选区' : reference.kind === 'memory' ? '卡片' : referenceLineLabel(reference)
+  lines.textContent = reference.kind === 'memory' ? '卡片' : referenceLineLabel(reference)
   chip.setAttribute('aria-label', reference.kind === 'memory'
     ? `记忆引用：${reference.name}`
     : `${referenceKindLabel(reference)}引用：${reference.name}，第 ${referenceLineLabel(reference)} 行`)
@@ -326,7 +328,8 @@ export function AgentComposer({
   const attachments = useAgentStore((state) => state.composerAttachments)
   const addAttachment = useAgentStore((state) => state.addComposerAttachment)
   const removeAttachment = useAgentStore((state) => state.removeComposerAttachment)
-  const references = useAgentStore((state) => state.composerReferences)
+  const storedReferences = useAgentStore((state) => state.composerReferences)
+  const references = useMemo(() => normalizeComposerReferences(storedReferences), [storedReferences])
   const setComposerContent = useAgentStore((state) => state.setComposerContent)
   const addComposerReference = useAgentStore((state) => state.addComposerReference)
   const uploading = useAgentStore((state) => state.composerUploading)
@@ -863,15 +866,15 @@ export function AgentComposer({
         return
       }
     }
-    if (submitGoal && current.references.some(reference => reference.editRange)) {
-      setAttachError('仅改选区请用普通消息发送，或移除选区后创建目标。')
-      return
-    }
     if (publicSearch && (!publicSearch.query.trim() || submitGoal || command.kind === 'control' || goalActive || pinnedSubagent)) {
       setAttachError('联网查证需要填写公开检索词，并作为普通主 Agent 请求发送。')
       return
     }
-    const objective = submitGoal && (command.kind === 'enable' ? command.body.trim() : effectivePrompt.trim())
+    const objective = submitGoal && (command.kind === 'enable'
+      ? command.body.trim() && buildComposerPrompt(command.body, current.references.map(reference => ({
+        ...reference, offset: Math.max(0, reference.offset - (current.draft.length - command.body.length)),
+      }))).trim()
+      : effectivePrompt.trim())
     if (objective === '') {
       onGoalOpen?.()
       setGoalMode(true)

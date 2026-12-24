@@ -5,7 +5,7 @@ import ViewerLines, { type ViewerActions } from './ViewerLines'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import StudioPaneSkeleton from './StudioPaneSkeleton'
-import { FilePlus2, FolderPlus, LoaderCircle, PencilLine } from 'lucide-react'
+import { FilePlus2, FolderPlus, LoaderCircle } from 'lucide-react'
 
 import type { ChapterDraftState, EditorSelectionState, WorkspaceDocumentView } from '../types'
 import LocalFirstTextarea from './LocalFirstTextarea'
@@ -33,7 +33,6 @@ type Props = {
   onWorkspaceDocumentChange?: (next: { title: string; content: string }) => void
   onSelectionChange: (selection: EditorSelectionState) => void
   onAddSelection: () => void
-  onEditSelection?: () => void
   onCreateVolume?: () => void
   onCreateChapter?: () => void
   onClose: () => void
@@ -66,7 +65,7 @@ export default function StudioChapterViewer(props: Props) {
   return <ViewerContent {...props} />
 }
 
-function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewRecoveryScope, reviewEvidence, selection, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onEditSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
+function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewRecoveryScope, reviewEvidence, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
   const streaming = receivedContent !== undefined
   const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming && !restoredDraft, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
   const streamingContent = streaming ? visibleContent : undefined
@@ -90,11 +89,6 @@ function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, 
       {retained ? <span role="status" className="sr-only">{pendingChapterTitle ? `正在打开《${pendingChapterTitle}》` : '正在打开文档'}</span> : writeLocked ? <span title="Agent 写入中 · 暂停编辑" aria-label="Agent 写入中 · 暂停编辑" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-tertiary)]"><LoaderCircle className="h-3 w-3 shrink-0 animate-spin" /><span className="studio-viewer-action-label">Agent 写入中 · 暂停编辑</span></span> : null}
       {workspaceDocument?.kind === 'catalog' && onCreateVolume ? <button type="button" title="新建卷" aria-label="新建卷" onClick={onCreateVolume} className="studio-viewer-action inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"><FolderPlus className="h-3.5 w-3.5 shrink-0" /><span className="studio-viewer-action-label">新建卷</span></button> : null}
       {workspaceDocument?.kind === 'catalog' && onCreateChapter ? <button type="button" title="新建章节" aria-label="新建章节" onClick={onCreateChapter} className="studio-viewer-action inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"><FilePlus2 className="h-3.5 w-3.5 shrink-0" /><span className="studio-viewer-action-label">新建章节</span></button> : null}
-      {!hasDocument && !readOnly && !streaming && draft && selection.text.trim() && onEditSelection ? (
-        <button type="button" title="仅改选区" aria-label="仅改选区" onClick={onEditSelection} className="studio-viewer-action inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]">
-          <PencilLine className="h-3.5 w-3.5" /><span className="studio-viewer-action-label">仅改选区</span>
-        </button>
-      ) : null}
       <span className="vl-stats" ref={setSummary} />
       <ViewerControls appearance={appearance} refresh={onRefresh} disabled={retained || writeLocked || streaming} onClose={onClose} />
     </div>

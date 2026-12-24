@@ -54,7 +54,7 @@ it('does not bind a copied glyph or an ordinary quote as an edit range', () => {
   const props = { draft: { id: 'c', title: '甲章', content: '「你好」', summary: '', orderIndex: 1,
     revision: 1, localOnly: false, status: 'draft' as const, visibility: 'private' as const },
     selection: { start: 0, end: 1, text: '「' }, onSelectionChange: vi.fn(), onAddSelection: vi.fn(),
-    onEditSelection: vi.fn(), onClose: vi.fn(), onChange: vi.fn(), onBlur: vi.fn() }
+    onClose: vi.fn(), onChange: vi.fn(), onBlur: vi.fn() }
   const view = render(<StudioChapterViewer {...props} />)
   const input = screen.getByRole('textbox') as HTMLTextAreaElement
   input.setSelectionRange(0, 1)
@@ -63,9 +63,7 @@ it('does not bind a copied glyph or an ordinary quote as an edit range', () => {
   fireEvent.click(screen.getByLabelText('第 1 行操作'))
   fireEvent.click(screen.getByRole('button', { name: '添加到输入框' }))
   expect(props.onAddSelection).toHaveBeenCalledOnce()
-  expect(props.onEditSelection).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '仅改选区' }))
-  expect(props.onEditSelection).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: '仅改选区' })).toBeNull()
   view.rerender(<StudioChapterViewer {...props} streamingContent="新正文" />)
   expect(screen.queryByRole('button', { name: '仅改选区' })).toBeNull()
 })

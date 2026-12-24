@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Check, X, Copy, Ellipsis, Plus } from 'lucide-react'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
 import { readInlineReviewDraft, writeInlineReviewDraft, discardInlineReviewDraft, type InlineReviewDraft } from '../lib/inline-review-draft'
@@ -8,10 +8,13 @@ import { alignedReviewRows, createReviewAlignment, editAlignedReview, editAligne
 import { reviewDocumentEdits, reviewLineStarts, reviewRangeEdit, type ReviewTextEdit } from './review-text-selection'
 import { buildDisplayDiff, buildParagraphReviewRows, resolveParagraphReview, editParagraphReview, removeInlineBoundary } from './diff'
 import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
+import { visibleSelectionAnchor } from './viewer-selection-anchor'
 import './viewer-lines.css'
 import { useShortcuts, shortcutChord, shortcutLabel, shortcutAria, scopedShortcutEvent, type Command } from '../studio-shortcuts'
 
-export type ViewerRange = { text: string; startLine: number; endLine: number; removed: boolean; partial?: boolean }
+import type { QuoteSourceSpan } from '../types'
+
+export type ViewerRange = { text: string; startLine: number; endLine: number; removed: boolean; partial?: boolean; sourceSpans?: QuoteSourceSpan[] }
 export type ViewerReview = {
   before: string
   after: string
@@ -94,7 +97,13 @@ function rowMapper(previous: Row[], next: Row[]) {
   return (index: number) => previous[index]?.kind === 'removed' ? before.get(index) : after.get(index) ?? before.get(index)
 }
 
-type Menu = { first: number; last: number; excerpt?: string; index: number; left: number; top: number; above: boolean }
+type Menu = { first: number; last: number; excerpt?: string; sourceSpans?: QuoteSourceSpan[]; index: number; left: number; top: number; above: boolean }
+
+function quoteSpan(text: string, startOffset: number, endOffset: number): QuoteSourceSpan {
+  return { side: 'current', startOffset, endOffset,
+    startLine: text.slice(0, startOffset).split('\n').length,
+    endLine: text.slice(0, Math.max(startOffset, endOffset - 1)).split('\n').length }
+}
 type DocumentInput = { before: string; after: string; text: string; start: number; end: number; caret: number; edits?: ReviewTextEdit[] }
 type InlineInput = { index: number; line: number; original: string; text: string; caret: number; before: string; after: string }
 
@@ -153,7 +162,12 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const initialProxyValue = useRef('')
   const proxyEditBefore = useRef<{ value: string; start: number; end: number }>()
   const highlight = useRef<Highlight>()
+  const highlightedEndpoints = useRef<{ first: Node; last: Node; start: number; end: number }>()
   const selectionFrame = useRef<number>()
+  const scheduleSelectionPaintRef = useRef<() => void>(() => undefined)
+  const selectionStartHandle = useRef<HTMLSpanElement>(null)
+  const selectionEndHandle = useRef<HTMLSpanElement>(null)
+  const selectionHandleDrag = useRef<{ pointerId: number; other: number }>()
   const previewFrame = useRef<number>()
   const proxyCommitTimer = useRef<number>()
   const documentDirty = Boolean(documentInput && documentInput.text !== documentInput.after.replace(/\r\n/g, '\n'))
@@ -168,6 +182,9 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const text = (documentPreview?.after ?? review?.after ?? currentValue).replace(/\r\n/g, '\n')
   const rows = useMemo(() => makeRows(documentPreview?.before ?? review?.before, text, paragraphReview, documentPreview?.alignment ?? actionableReview?.alignment),
     [documentPreview, review?.before, text, paragraphReview, actionableReview?.alignment])
+  // Current-side line positions are stable until the displayed text/rows change.
+  const currentLineStarts = useMemo(() => reviewLineStarts(text), [text])
+  const currentRowIndices = useMemo(() => rows.flatMap((row, index) => row.kind === 'removed' ? [] : [index]), [rows])
   const changes = useMemo(() => rows.flatMap((row, i) =>
     row.hunkIndex !== null && (paragraphReview ? row.unitAnchor : row.hunkIndex !== rows[i - 1]?.hunkIndex) ? [i] : []), [rows, paragraphReview])
   const paragraphs = useMemo(() => rows.flatMap((row, i) =>
@@ -346,24 +363,30 @@ export default function ViewerLines({ value, actions, children, className, onRev
       const first = rows.findIndex(row => row.kind !== 'removed' && (starts[row.newLine] ?? active.text.length + 1) > proxy.selectionStart)
       let last = rows.length - 1
       while (last >= 0 && (rows[last].kind === 'removed' || (starts[rows[last].newLine - 1] ?? 0) >= proxy.selectionEnd)) last--
-      if (first >= 0 && last >= first) return { first, last, excerpt: active.text.slice(proxy.selectionStart, proxy.selectionEnd) }
+      if (first >= 0 && last >= first) return { first, last, excerpt: active.text.slice(proxy.selectionStart, proxy.selectionEnd),
+        sourceSpans: [quoteSpan(active.text, proxy.selectionStart, proxy.selectionEnd)] }
     }
     const input = root.current?.querySelector('textarea')
     if (!review && input && input.selectionStart !== input.selectionEnd) {
       const first = input.value.slice(0, input.selectionStart).split('\n').length - 1
       const last = input.value.slice(0, input.selectionEnd - 1).split('\n').length - 1
-      return { first, last, excerpt: input.value.slice(input.selectionStart, input.selectionEnd) }
+      return { first, last, excerpt: input.value.slice(input.selectionStart, input.selectionEnd),
+        sourceSpans: [quoteSpan(input.value, input.selectionStart, input.selectionEnd)] }
     }
     const selection = window.getSelection()
     if (!review || !selection?.rangeCount || selection.isCollapsed || !layer.current?.contains(selection.anchorNode)
       || !layer.current.contains(selection.focusNode)) return
     const range = selection.getRangeAt(0)
-    const parts: string[] = []
+    const parts: string[] = [], sourceSpans: QuoteSourceSpan[] = []
+    const position = quoteRowPosition()
     let first = -1, last = -1
     layer.current.querySelectorAll('.vl-text').forEach((node, i) => {
-      if (!range.intersectsNode(node)) return
+      // Match the original text node only, not accept/reject controls or
+      // line-number labels. Blank rows retain their selected line break.
+      const body = node.firstChild
+      if (!body || body.nodeType !== Node.TEXT_NODE || !range.intersectsNode(body)) return
       const part = document.createRange()
-      part.selectNodeContents(node)
+      part.selectNodeContents(body)
       if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset)
       if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset)
       const content = part.toString()
@@ -371,8 +394,39 @@ export default function ViewerLines({ value, actions, children, className, onRev
       if (first < 0) first = i
       last = i
       parts.push(rows[i].line ? content : '')
+      appendQuoteSpan(sourceSpans, position(rows[i], part.startOffset, part.endOffset))
     })
-    if (first >= 0) return { first, last, excerpt: parts.join('\n') }
+    if (first >= 0) return { first, last, excerpt: parts.join('\n'), sourceSpans }
+  }
+
+  function quoteRowPosition() {
+    const oldStarts = reviewLineStarts((documentPreview?.before ?? review?.before ?? '').replace(/\r\n/g, '\n'))
+    const newStarts = reviewLineStarts(text)
+    return (row: Row, localStart: number, localEnd: number): QuoteSourceSpan => {
+      const removed = row.kind === 'removed'
+      const line = removed ? row.oldLine : row.newLine
+      const offset = (removed ? oldStarts : newStarts)[line - 1] ?? 0
+      return { side: removed ? 'before' : 'current', startLine: line, endLine: line,
+        startOffset: offset + Math.min(row.line.length, localStart), endOffset: offset + Math.min(row.line.length, localEnd) }
+    }
+  }
+
+  function appendQuoteSpan(spans: QuoteSourceSpan[], next: QuoteSourceSpan) {
+    const last = spans.at(-1)
+    if (last && last.side === next.side && next.startLine === last.endLine + 1)
+      spans[spans.length - 1] = { ...last, endLine: next.endLine, endOffset: next.endOffset }
+    else spans.push(next)
+  }
+
+  function quotedMenuRange(menu: Menu, selected: Row[], snippet: string): ViewerRange {
+    const sourceSpans = menu.sourceSpans ?? []
+    if (!menu.sourceSpans) {
+      const position = quoteRowPosition()
+      for (const row of selected) appendQuoteSpan(sourceSpans, position(row, 0, row.line.length))
+    }
+    const first = sourceSpans[0], last = sourceSpans.at(-1)!
+    return { text: snippet, startLine: first.startLine, endLine: Math.max(first.startLine, last.endLine),
+      removed: sourceSpans.some(span => span.side === 'before'), ...(menu.excerpt !== undefined ? { partial: true } : {}), sourceSpans }
   }
 
   function open(index: number, button: HTMLElement) {
@@ -574,6 +628,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
   function clearSelectionPaint() {
     if (highlight.current && typeof CSS !== 'undefined' && CSS.highlights?.get('studio-document-selection') === highlight.current) CSS.highlights.delete('studio-document-selection')
     highlight.current = undefined
+    highlightedEndpoints.current = undefined
   }
   useEffect(() => () => {
     if (highlight.current && typeof CSS !== 'undefined' && CSS.highlights?.get('studio-document-selection') === highlight.current) CSS.highlights.delete('studio-document-selection')
@@ -582,57 +637,82 @@ export default function ViewerLines({ value, actions, children, className, onRev
     if (proxyCommitTimer.current !== undefined) window.clearTimeout(proxyCommitTimer.current)
   }, [])
 
-  function sourcePoint(offset: number, source: string) {
-    const starts = reviewLineStarts(source)
-    let line = 0
-    while (line + 1 < starts.length && starts[line + 1] <= offset) line++
-    const index = rows.findIndex(row => row.kind !== 'removed' && row.newLine === line + 1)
-    const node = index >= 0 ? rowAt(index)?.querySelector('.vl-text')?.firstChild : undefined
-    if (!node || node.nodeType !== Node.TEXT_NODE) return
-    return { node, offset: Math.min(rows[index].line.length, Math.max(0, offset - starts[line])), index }
-  }
-  function paintDocumentSelection() {
-    const proxy = documentProxy.current, active = documentInputRef.current
-    if (!proxy || !active || proxy.value !== active.text || text !== active.text) return
-    clearSelectionPaint()
-    const start = proxy.selectionStart, end = proxy.selectionEnd
-    documentSelection.current = proxy.selectionDirection === 'backward' ? { anchor: end, focus: start } : { anchor: start, focus: end }
-    const starts = reviewLineStarts(active.text), ranges: Range[] = []
-    const view = layer.current
-    const top = view?.scrollTop ?? 0, bottom = top + (view?.clientHeight ?? 0)
-    let lo = 0, hi = rows.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      const node = rowAt(mid)
-      if (node && node.offsetTop + node.offsetHeight < top) lo = mid + 1
+  function sourcePoint(offset: number) {
+    let line = 0, hi = currentLineStarts.length
+    while (line + 1 < hi) {
+      const mid = (line + hi) >> 1
+      if (currentLineStarts[mid] <= offset) line = mid
       else hi = mid
     }
-    for (let index = lo; index < rows.length; index++) {
-      const element = rowAt(index), row = rows[index]
-      if (element && element.offsetTop > bottom) break
-      if (row.kind === 'removed') continue
-      const offset = starts[row.newLine - 1] ?? 0
-      const first = Math.max(0, start - offset), last = Math.min(row.line.length, end - offset)
-      const node = rowAt(index)?.querySelector('.vl-text')?.firstChild
-      if (!node || node.nodeType !== Node.TEXT_NODE || first >= last) continue
-      const range = document.createRange(); range.setStart(node, first); range.setEnd(node, last); ranges.push(range)
+    const index = currentRowIndices[line]
+    const node = index !== undefined ? rowAt(index)?.querySelector('.vl-text')?.firstChild : undefined
+    if (!node || node.nodeType !== Node.TEXT_NODE) return
+    return { node, offset: Math.min(rows[index].line.length, Math.max(0, offset - currentLineStarts[line])), index }
+  }
+  function hideSelectionHandles() {
+    if (selectionStartHandle.current) selectionStartHandle.current.hidden = true
+    if (selectionEndHandle.current) selectionEndHandle.current.hidden = true
+  }
+
+  function paintSelectionHandle(handle: HTMLSpanElement | null, point: ReturnType<typeof sourcePoint>, end: boolean) {
+    const view = layer.current
+    if (!handle || !view) return
+    const element = point && rowAt(point.index)
+    if (!point || !element || element.offsetTop + element.offsetHeight < view.scrollTop || element.offsetTop > view.scrollTop + view.clientHeight) {
+      handle.hidden = true; return
     }
+    const range = document.createRange(); range.setStart(point.node, point.offset); range.collapse(true)
+    const box = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : undefined
+    const bounds = view.getBoundingClientRect()
+    const location = box && visibleSelectionAnchor(box, { left: bounds.left, top: bounds.top, right: bounds.left + view.clientWidth, bottom: bounds.top + view.clientHeight }, end)
+    if (!location) { handle.hidden = true; return }
+    handle.style.left = (location.x + view.scrollLeft) + 'px'
+    handle.style.top = (location.y + view.scrollTop) + 'px'
+    handle.hidden = false
+  }
+
+  function paintDocumentSelection() {
+    const proxy = documentProxy.current, active = documentInputRef.current
+    if (!proxy || !active || proxy.value !== active.text || text !== active.text) { hideSelectionHandles(); return }
+    const start = proxy.selectionStart, end = proxy.selectionEnd
+    proxy.dataset.rangeSelected = String(start !== end && !composing.current)
+    documentSelection.current = proxy.selectionDirection === 'backward' ? { anchor: end, focus: start } : { anchor: start, focus: end }
+    const first = sourcePoint(start), last = start === end ? first : sourcePoint(end)
     if (typeof Highlight !== 'undefined' && typeof CSS !== 'undefined' && CSS.highlights) {
-      const selection = new Highlight(...ranges)
-      highlight.current = selection
-      CSS.highlights.set('studio-document-selection', selection)
+      // Register one document range at once, including offscreen text. The
+      // highlight style applies only to current-side text (never red rows,
+      // numbers or controls). Scrolling only relocates the two handles; it
+      // must not discard and repopulate the highlighted selection.
+      if (first && last && start !== end) {
+        const previous = highlightedEndpoints.current
+        if (previous?.first !== first.node || previous.last !== last.node || previous.start !== first.offset
+          || previous.end !== last.offset || CSS.highlights.get('studio-document-selection') !== highlight.current) {
+          const range = document.createRange()
+          range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset)
+          const selection = new Highlight(range)
+          highlight.current = selection
+          highlightedEndpoints.current = { first: first.node, last: last.node, start: first.offset, end: last.offset }
+          CSS.highlights.set('studio-document-selection', selection)
+        }
+        paintSelectionHandle(selectionStartHandle.current, first, false)
+        paintSelectionHandle(selectionEndHandle.current, last, true)
+      } else {
+        clearSelectionPaint()
+        hideSelectionHandles()
+      }
       // Never clear native Selection after focusing the proxy: Chromium also
       // collapses the actual textarea selection, which breaks Ctrl+A/copy.
     } else {
-      const first = sourcePoint(start, active.text), last = sourcePoint(end, active.text)
+      clearSelectionPaint()
+      hideSelectionHandles()
       if (first && last && start !== end) {
         const range = document.createRange(); range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset)
         const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range)
       }
     }
     const caret = root.current?.querySelector<HTMLElement>('.vl-document-caret')
-    const point = sourcePoint(documentSelection.current.focus, active.text)
-    if (caret && layer.current && point && start === end) {
+    const point = start === end ? first : undefined
+    if (caret && layer.current && point) {
       const range = document.createRange(); range.setStart(point.node, point.offset); range.collapse(true)
       const box = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : undefined
       const view = layer.current.getBoundingClientRect()
@@ -647,14 +727,59 @@ export default function ViewerLines({ value, actions, children, className, onRev
     if (selectionFrame.current !== undefined) cancelAnimationFrame(selectionFrame.current)
     selectionFrame.current = requestAnimationFrame(() => { selectionFrame.current = undefined; paintDocumentSelection() })
   }
+  scheduleSelectionPaintRef.current = scheduleSelectionPaint
   function setDocumentRange(anchorOffset: number, focusOffset: number) {
     const proxy = documentProxy.current
     if (!proxy) return
     const start = Math.min(anchorOffset, focusOffset), end = Math.max(anchorOffset, focusOffset), direction = anchorOffset > focusOffset ? 'backward' : 'forward'
+    proxy.dataset.rangeSelected = String(start !== end && !composing.current)
     if (proxy.selectionStart !== start || proxy.selectionEnd !== end || proxy.selectionDirection !== direction) proxy.setSelectionRange(start, end, direction)
     documentSelection.current = { anchor: anchorOffset, focus: focusOffset }
     paintDocumentSelection()
   }
+  function beginSelectionHandle(event: ReactPointerEvent<HTMLSpanElement>, end: boolean) {
+    const proxy = documentProxy.current
+    if (!proxy || event.button !== 0 || proxy.selectionStart === proxy.selectionEnd) return
+    event.preventDefault(); event.stopPropagation()
+    selectionHandleDrag.current = { pointerId: event.pointerId, other: end ? proxy.selectionStart : proxy.selectionEnd }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function moveSelectionHandle(event: ReactPointerEvent<HTMLSpanElement>) {
+    const drag = selectionHandleDrag.current, active = documentInputRef.current, view = layer.current
+    if (!drag || drag.pointerId !== event.pointerId || !active || !view) return
+    event.preventDefault(); event.stopPropagation()
+    const bounds = view.getBoundingClientRect()
+    const x = Math.max(bounds.left + 1, Math.min(bounds.left + view.clientWidth - 1, event.clientX))
+    const y = Math.max(bounds.top + 1, Math.min(bounds.top + view.clientHeight - 1, event.clientY))
+    const handles = [selectionStartHandle.current, selectionEndHandle.current]
+    handles.forEach(handle => { if (handle) handle.style.pointerEvents = 'none' })
+    let position: { node: Node; offset: number } | undefined
+    try {
+      const range = document.caretRangeFromPoint?.(x, y)
+      if (range) position = { node: range.startContainer, offset: range.startOffset }
+      else {
+        const caret = (document as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }).caretPositionFromPoint?.(x, y)
+        if (caret) position = { node: caret.offsetNode, offset: caret.offset }
+      }
+    } finally { handles.forEach(handle => { if (handle) handle.style.pointerEvents = '' }) }
+    if (!position) return
+    const node = position.node
+    const row = node.parentElement?.closest<HTMLElement>('[data-row-index]')
+    const index = Number(row?.dataset.rowIndex)
+    const selectedRow = rows[index]
+    if (!row || !view.contains(row) || !selectedRow || selectedRow.kind === 'removed' || row.querySelector('.vl-text')?.firstChild !== node) return
+    const offset = (reviewLineStarts(active.text)[selectedRow.newLine - 1] ?? 0) + Math.min(selectedRow.line.length, position.offset)
+    if (offset === drag.other) return
+    setDocumentRange(drag.other, offset)
+  }
+
+  function endSelectionHandle(event: ReactPointerEvent<HTMLSpanElement>) {
+    if (selectionHandleDrag.current?.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    selectionHandleDrag.current = undefined
+  }
+
   function activateDocumentSelection(anchorOffset: number, focusOffset: number) {
     if (!canEdit || !actionableReview?.editRange || editingBusy.current) return false
     const source = actionableReview.after
@@ -670,11 +795,16 @@ export default function ViewerLines({ value, actions, children, className, onRev
     documentInputRef.current = active; setDocumentInput(active)
     return true
   }
-  function requestDocumentSelection(anchorOffset: number, focusOffset: number) {
+  function requestDocumentSelection(anchorOffset: number, focusOffset: number, knownLatest?: string) {
     const editing = editingRef.current
     if (!editing) return activateDocumentSelection(anchorOffset, focusOffset)
-    if (composing.current || editingBusy.current) return false
-    const latest = editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
+    if (composing.current || editingBusy.current || !canEdit || !actionableReview?.editRange) return false
+    if (editing.text === editing.original) {
+      clearSavedInput()
+      setEditing(undefined)
+      return activateDocumentSelection(anchorOffset, focusOffset)
+    }
+    const latest = knownLatest ?? editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
     if (editing.text !== editing.original && anchorOffset === 0 && latest !== undefined && focusOffset === latest.length) {
       // Ctrl+A includes characters still in the native inline draft immediately;
       // no network round-trip is required merely to select/copy them.
@@ -696,8 +826,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
       return true
     }
     pendingSelection.current = { anchor: anchorOffset, focus: focusOffset }
-    if (editing.text === editing.original) { clearSavedInput(); setEditing(undefined) }
-    else void commitEditing().then(ok => { if (!ok) pendingSelection.current = undefined })
+    void commitEditing().then(ok => { if (!ok) pendingSelection.current = undefined })
     return true
   }
   const documentSelecting = Boolean(documentInput)
@@ -714,6 +843,12 @@ export default function ViewerLines({ value, actions, children, className, onRev
     // Redrawn rows need fresh range endpoints, not the prior DOM nodes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, documentInput])
+  useLayoutEffect(() => {
+    if (!documentSelecting || !layer.current || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => scheduleSelectionPaintRef.current())
+    observer.observe(layer.current)
+    return () => observer.disconnect()
+  }, [documentSelecting])
   useLayoutEffect(() => {
     const selected = pendingSelection.current
     if (!selected || editing || savingInline || !actionableReview) return
@@ -799,8 +934,19 @@ export default function ViewerLines({ value, actions, children, className, onRev
   function selectAllDocument() {
     if (documentInputRef.current) { setDocumentRange(0, documentInputRef.current.text.length); return true }
     const editing = editingRef.current
-    const source = editing ? editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after : actionableReview?.after
-    return source !== undefined && requestDocumentSelection(0, source.length)
+    if (!editing || editing.text === editing.original) {
+      const source = editing?.after ?? actionableReview?.after
+      return source !== undefined && requestDocumentSelection(0, source.length)
+    }
+    // The inline textarea owns exactly one current-side line. Splice that
+    // live change into the normalized source without diffing the chapter.
+    const previous = editing.after.replace(/\r\n/g, '\n')
+    const starts = reviewLineStarts(previous)
+    const begin = starts[editing.line], end = (starts[editing.line + 1] ?? previous.length + 1) - 1
+    const latest = begin !== undefined && previous.slice(begin, end) === editing.original
+      ? previous.slice(0, begin) + editing.text + previous.slice(end)
+      : editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
+    return latest !== undefined && requestDocumentSelection(0, latest.length, latest)
   }
   function finishInlineDrag(clientX: number, clientY: number) {
     const editing = editingRef.current
@@ -1095,12 +1241,20 @@ export default function ViewerLines({ value, actions, children, className, onRev
                 event.preventDefault(); event.stopPropagation(); void deleteBoundary(event.key === 'Backspace')
               }
             }} /> : undefined} />)}
-        {documentInput && <span className="vl-document-caret" aria-hidden="true" hidden />}
+        {documentInput && <>
+          <span className="vl-document-caret" aria-hidden="true" hidden />
+          <span ref={selectionStartHandle} className="vl-selection-anchor" data-edge="start" aria-hidden="true" hidden
+            onPointerDown={event => beginSelectionHandle(event, false)} onPointerMove={moveSelectionHandle} onPointerUp={endSelectionHandle}
+            onPointerCancel={endSelectionHandle} onLostPointerCapture={endSelectionHandle} />
+          <span ref={selectionEndHandle} className="vl-selection-anchor" data-edge="end" aria-hidden="true" hidden
+            onPointerDown={event => beginSelectionHandle(event, true)} onPointerMove={moveSelectionHandle} onPointerUp={endSelectionHandle}
+            onPointerCancel={endSelectionHandle} onLostPointerCapture={endSelectionHandle} />
+        </>}
       </div>
       {documentInput && <textarea ref={documentProxy} className="vl-document-proxy" aria-label="编辑整篇正文" tabIndex={-1} wrap="off" defaultValue={initialProxyValue.current} readOnly={savingInline}
         onBeforeInput={event => captureProxyEditRange(event.currentTarget)} onPaste={event => captureProxyEditRange(event.currentTarget)} onCut={event => captureProxyEditRange(event.currentTarget)}
         onChange={event => updateDocumentInput(event.currentTarget)} onSelect={scheduleSelectionPaint}
-        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false; scheduleDocumentCommit() }}
+        onCompositionStart={event => { composing.current = true; event.currentTarget.dataset.rangeSelected = 'false' }} onCompositionEnd={() => { composing.current = false; scheduleSelectionPaint(); scheduleDocumentCommit() }}
         onBlur={() => { if (!editingBusy.current) void commitDocumentInput() }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || composing.current) return
@@ -1121,8 +1275,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
       </div>
       <hr />
       <button type="button" disabled={viewingHistory || !snippet.trim() || !onAdd} onClick={() => {
-        onAdd?.({ text: snippet, startLine: selected[0].number, endLine: Math.max(selected[0].number, selected.at(-1)!.number),
-          removed: selected.some(row => row.kind === 'removed'), ...(menu.excerpt ? { partial: true } : {}) })
+        onAdd?.(quotedMenuRange(menu, selected, snippet))
         setMenu(undefined)
       }}><Plus size={17} />添加到输入框</button>
       <hr />

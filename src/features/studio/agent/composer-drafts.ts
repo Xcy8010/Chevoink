@@ -1,4 +1,5 @@
 import { useAgentStore } from './agentStore'
+import { normalizeComposerReferences } from './composer-content'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
 
 type State = ReturnType<typeof useAgentStore.getState>
@@ -38,7 +39,7 @@ function read(scope: string): Draft {
       const pin = value.composerSubagent
       const composerSubagent = pin && typeof pin.id === 'string' && typeof pin.name === 'string' && typeof pin.novelId === 'string'
         ? { id: pin.id, name: pin.name, novelId: pin.novelId } : null
-      return { composerDraft: value.composerDraft, composerReferences: value.composerReferences, composerAttachments: value.composerAttachments,
+      return { composerDraft: value.composerDraft, composerReferences: normalizeComposerReferences(value.composerReferences), composerAttachments: value.composerAttachments,
         composerSkillIds: value.composerSkillIds, composerSubagent, composerUploading: 0, goalMode: value.goalMode === true }
     }
   } catch { /* Unavailable/corrupt storage must not prevent typing. */ }

@@ -202,10 +202,22 @@ export type PlanPendingReview = {
   alignment?: ReviewAlignment
 }
 
+/** User quotation positions refer to the LF-normalized source snapshot (UTF-16, end exclusive). */
+export type QuoteSourceSpan = {
+  side: 'current' | 'before'
+  startLine: number
+  endLine: number
+  startOffset: number
+  endOffset: number
+}
+
 export type EditorSelectionState = {
   start: number
   end: number
   text: string
+  /** Native textarea line positions from its live value, not an older saved draft. */
+  startLine?: number
+  endLine?: number
 }
 
 export type CoverFormState = {

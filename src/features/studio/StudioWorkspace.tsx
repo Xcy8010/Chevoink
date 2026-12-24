@@ -2097,7 +2097,7 @@ export default function StudioWorkspace() {
   const selectionSource = selectionDocument ? `${activeNovelId}:${selectionDocument.kind}:${selectionDocument.id}`
     : selectionChapter ? `${activeNovelId}:chapter:${selectionChapter.id}` : null
   if (capturedSelection && capturedSelection.source !== selectionSource) setCapturedSelection(null)
-  const editorSelection = capturedSelection?.range ?? { start: 0, end: 0, text: '' }
+  const editorSelection: EditorSelectionState = capturedSelection?.range ?? { start: 0, end: 0, text: '' }
   const handleEditorSelection = useCallback((range: EditorSelectionState) => {
     setCapturedSelection(selectionSource && range.text ? { source: selectionSource, range } : null)
   }, [selectionSource])
@@ -4586,30 +4586,38 @@ export default function StudioWorkspace() {
     handleSelectChapter(chapterId, { showInWork: true })
   }
 
-  function handleAddViewerSelectionToAgent(editOnly = false, range?: ViewerRange) {
+  function handleAddViewerSelectionToAgent(range?: ViewerRange) {
     const text = range?.text ?? editorSelection.text
     if (!text.trim()) return
-    const volumeTitle = volumes.find((volume) => volume.id === activeChapterListItem?.volumeId)?.title
-    const sourceTitle = selectionDocument?.title ?? (selectionChapter ? `${volumeTitle ? `${volumeTitle} / ` : ''}${selectionChapter.title || `第 ${selectionChapter.orderIndex} 章`}` : '')
-    if (!sourceTitle) return
-    const sourceContent = selectionDocument?.content ?? selectionChapter?.content ?? ''
-    const startLine = range?.startLine ?? sourceContent.slice(0, editorSelection.start).split('\n').length
-    const endLine = range?.endLine ?? startLine + Math.max(0, text.split('\n').length - 1)
     const referenceKind = selectionDocument?.kind ?? 'chapter'
+    const sourceId = selectionDocument?.id ?? selectionChapter?.id
+    const selectedChapter = chapters.find(chapter => chapter.id === selectionChapter?.id)
+    const volumeTitle = volumes.find(volume => volume.id === selectedChapter?.volumeId)?.title
+    const sourceTitle = selectionDocument?.title ?? (selectionChapter
+      ? (volumeTitle ? volumeTitle + ' / ' : '') + (selectionChapter.title || '第 ' + selectionChapter.orderIndex + ' 章') : '')
+    if (!sourceId || !sourceTitle) return
+    const sourceContent = (selectionDocument?.content ?? selectionChapter?.content ?? '').replace(/\r\n/g, '\n')
+    const startLine = range?.startLine ?? editorSelection.startLine ?? sourceContent.slice(0, editorSelection.start).split('\n').length
+    const endLine = range?.endLine ?? editorSelection.endLine ?? startLine + Math.max(0, text.split('\n').length - 1)
     const name = sourceTitle.trim().replace(/\.md$/i, '') || (referenceKind === 'catalog' ? '目录' : referenceKind === 'plan' ? '创作计划' : '章节正文')
-    const span = range?.partial ? crypto.randomUUID() : range ? `lines:${startLine}:${endLine}:${range.removed ? 'diff' : 'source'}` : `${editorSelection.start}:${editorSelection.end}${editOnly ? ':edit' : ''}`
+    // A native selection carries live LF-normalized positions; rich Markdown
+    // only supplies plain-text positions when it can actually match the source.
+    const spans = range?.sourceSpans ?? (!range && (editorSelection.startLine !== undefined
+      || sourceContent.slice(editorSelection.start, editorSelection.end) === text)
+      ? [{ side: 'current' as const, startLine, endLine, startOffset: editorSelection.start, endOffset: editorSelection.end }]
+      : undefined)
     useAgentStore.getState().addComposerReference({
-      id: `${activeNovelId}:${selectedTreeItemId ?? selectedChapterId ?? 'document'}:${span}`,
-      ...(editOnly && selectionChapter ? { editRange: { chapterId: selectionChapter.id, start: editorSelection.start, end: editorSelection.end } } : {}),
+      id: activeNovelId + ':' + referenceKind + ':' + sourceId + ':' + crypto.randomUUID(),
       kind: referenceKind,
-      excerpt: !editOnly,
-      name: range?.removed ? `${name}（含删除行）` : name,
+      excerpt: true,
+      name: range?.removed && !spans?.some(span => span.side === 'current') ? name + '（已删除行）' : name,
       startLine,
       endLine,
       text,
-      offset: editOnly ? useAgentStore.getState().composerDraft.length : 0,
+      source: { id: sourceId, spans },
+      offset: 0,
     })
-    toast.success('已把选中内容添加到输入框。')
+    toast.success('已把选中内容添加到对话')
   }
 
   /** 目标模式可由无会话的本地窗口直接原子创建；先提升草稿作用域，再切换到服务端 session。 */
@@ -4869,7 +4877,7 @@ export default function StudioWorkspace() {
       onSelectionChange={handleEditorSelection}
       selection={editorSelection}
       onAddSelection={() => handleAddViewerSelectionToAgent()}
-      onEditSelection={selectionChapter && !selectionChapter.id.startsWith('local-') ? () => handleAddViewerSelectionToAgent(true) : undefined}
+      onAddViewerRange={handleAddViewerSelectionToAgent}
       onSave={() => void persistChapter('manual')}
       onRetryLoad={() => chapterQuery.refetch()}
       onCreateChapter={handleRequestCreateChapter}
@@ -5372,7 +5380,7 @@ export default function StudioWorkspace() {
                     }
                   }}
                   lineActions={{
-                    onAdd: range => handleAddViewerSelectionToAgent(false, range),
+                    onAdd: handleAddViewerSelectionToAgent,
                     history: viewerHistory,
                     editHistory: workViewerMode === 'chapter' ? chapterEditHistoryActions : workViewerMode === 'document' && activeWorkspaceDocument?.kind === 'plan' ? planEditHistoryActions : undefined,
                     review: workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
@@ -5413,7 +5421,6 @@ export default function StudioWorkspace() {
                   onChange={handleChapterDraftChange} onSelectionChange={handleEditorSelection}
                   onWorkspaceDocumentChange={handleWorkspaceDocumentChange}
                   onAddSelection={() => handleAddViewerSelectionToAgent()}
-                  onEditSelection={selectionChapter && !selectionChapter.id.startsWith('local-') ? () => handleAddViewerSelectionToAgent(true) : undefined}
                   onCreateVolume={handleRequestCreateVolume} onCreateChapter={handleRequestCreateChapter}
                   onClose={() => setWorkViewer(null)}
                   onBlur={handleEditorBlurFlush}

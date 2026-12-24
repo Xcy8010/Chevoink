@@ -8,6 +8,8 @@ import { advanceRunTiming, settleRunTiming, timestamp } from '../../../../shared
 import { qualityAppliedBodyChange } from '../../../../shared/agent-applied-body-change.js'
 import { agentQuestionPromptsSchema } from '../../../../shared/contracts/schemas.js'
 import { useOutgoingMessages } from './outgoing-messages'
+import type { QuoteSourceSpan } from '../types'
+import { normalizeComposerReference, normalizeComposerReferences } from './composer-content'
 
 import type {
   AgentAttachmentMeta,
@@ -141,8 +143,11 @@ export type ComposerReference = {
   id: string
   /** 查看器选文在附件栏显示，不参与可编辑文字的光标定位。 */
   excerpt?: boolean
-  /** Only the explicit chapter edit action sets this. Plain references are context. */
+  /** Persisted legacy drafts only: hydrate as a quote, not a new execution grant. */
   editRange?: { chapterId: string; start: number; end: number }
+  source?: { id: string; spans?: QuoteSourceSpan[] }
+  /** Editing the chip changes the cited copy, not the original source position. */
+  excerptEdited?: boolean
   kind: 'chapter' | 'catalog' | 'plan' | 'memory' | 'agent'
   name: string
   startLine: number
@@ -1325,8 +1330,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   addComposerReference: (reference) =>
     set((state) => ({
       composerReferences: [
-        ...state.composerReferences.filter((item) => item.id !== reference.id && !(reference.editRange && item.editRange)),
-        reference,
+        ...state.composerReferences.filter((item) => item.id !== reference.id),
+        normalizeComposerReference(reference),
       ],
     })),
 
@@ -1335,7 +1340,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   clearComposerReferences: () => set({ composerReferences: [] }),
 
-  setComposerContent: (draft, references) => set({ composerDraft: draft, composerReferences: references }),
+  setComposerContent: (draft, references) => set({ composerDraft: draft, composerReferences: normalizeComposerReferences(references) }),
 
   bumpComposerUploading: (delta) =>
     set((state) => ({ composerUploading: Math.max(0, state.composerUploading + delta) })),

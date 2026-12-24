@@ -221,7 +221,10 @@ const LocalFirstTextarea = forwardRef<HTMLTextAreaElement, LocalFirstTextareaPro
     // 选中文字或从选中回到折叠时上报一次，驱动「添加到输入框」按钮状态。
     if (collapsed && lastSelectionCollapsedRef.current !== false) return
     lastSelectionCollapsedRef.current = collapsed
-    onSelectionChangeRef.current?.({ start, end, text: target.value.slice(start, end) })
+    onSelectionChangeRef.current?.({ start, end, text: target.value.slice(start, end),
+      ...(!collapsed ? { startLine: target.value.slice(0, start).split('\n').length,
+        endLine: target.value.slice(0, Math.max(start, end - 1)).split('\n').length } : {}),
+    })
   }, [])
 
   const revealedEvidence = useRef<typeof reviewEvidence>()
@@ -286,6 +289,10 @@ const LocalFirstTextarea = forwardRef<HTMLTextAreaElement, LocalFirstTextareaPro
       start: target.selectionStart ?? 0,
       end: target.selectionEnd ?? 0,
       text: target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0),
+      ...(target.selectionStart !== target.selectionEnd ? {
+        startLine: target.value.slice(0, target.selectionStart).split('\n').length,
+        endLine: target.value.slice(0, Math.max(target.selectionStart, target.selectionEnd - 1)).split('\n').length,
+      } : {}),
     })
     flushPending()
     onBlur?.(event)

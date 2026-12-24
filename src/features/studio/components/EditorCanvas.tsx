@@ -12,7 +12,7 @@ import PlanChangeReview from './PlanChangeReview'
 import PlanMarkdownEditor from './PlanMarkdownEditor'
 import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import LocalFirstTextarea from './LocalFirstTextarea'
-import ViewerLines, { type ViewerReview } from './ViewerLines'
+import ViewerLines, { type ViewerReview, type ViewerRange } from './ViewerLines'
 import type { ReviewEditHistoryActions } from '../lib/review-edit-history'
 import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
@@ -33,7 +33,7 @@ type EditorCanvasProps = {
   onSelectionChange?: (next: { start: number; end: number; text: string }) => void
   selection?: { start: number; end: number; text: string }
   onAddSelection?: () => void
-  onEditSelection?: () => void
+  onAddViewerRange?: (range: ViewerRange) => void
   onSave: () => void
   onRetryLoad: () => void
   onCreateChapter: () => void
@@ -104,7 +104,7 @@ export default function EditorCanvas({
   onSelectionChange,
   selection,
   onAddSelection,
-  onEditSelection,
+  onAddViewerRange,
   onSave: _onSave,
   onRetryLoad,
   onCreateChapter,
@@ -231,7 +231,6 @@ export default function EditorCanvas({
     ? { before: pendingPlanReview.before, after: pendingPlanReview.after, alignment: pendingPlanReview.alignment, ...planEditHistory, undo: planEditHistory ? () => runHistory(planEditHistory, false) : undefined, redo: planEditHistory ? () => runHistory(planEditHistory, true) : undefined, busy: pendingPlanReviewBusy,
         accept: onKeepPendingPlanReview, reject: onRevertPendingPlanReview, acceptUnit: onAcceptPlanReviewUnit, rejectUnit: onRejectPlanReviewUnit, editLine: onEditPlanReviewLine, editRange: onEditPlanReviewRange }
     : undefined
-  const canEditSelection = Boolean(selection?.text.trim() && !reviewingChapter && !writeLocked && !streaming)
   const mobileChapterEditor = isMobile && !workspaceDocument && Boolean(chapterDraft)
   const rememberMobileReviewScroll = useCallback((top: number) => {
     mobileReviewScroll.current = { scope: mobileChapterScope, top }
@@ -308,7 +307,7 @@ export default function EditorCanvas({
           </div>
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="mb-3 text-sm text-[rgb(153,27,27)]">{chapterSaveMessage}</p> : null}
           {workspaceDocument.kind === 'plan' && planUnitReview ? (
-            <div className="min-h-[55vh] flex-1"><ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" /></div>
+            <div className="min-h-[55vh] flex-1"><ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" /></div>
           ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               review={pendingPlanReview}
@@ -399,7 +398,7 @@ export default function EditorCanvas({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="px-4 py-2 text-sm text-[rgb(153,27,27)] xl:px-6">{chapterSaveMessage}</p> : null}
           {workspaceDocument.kind === 'plan' && planUnitReview ? (
-            <ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" />
+            <ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" />
           ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               inline
@@ -556,9 +555,6 @@ export default function EditorCanvas({
                   {selection?.text.trim() && onAddSelection ? (
                     <button type="button" onClick={() => runMenuAction(onAddSelection)} className={menuItemClassName}>添加到输入框</button>
                   ) : null}
-                  {canEditSelection && onEditSelection ? (
-                    <button type="button" onClick={() => runMenuAction(onEditSelection)} className={menuItemClassName}>仅改选区</button>
-                  ) : null}
                   <button type="button" onClick={() => runMenuAction(onOpenChapterSettings)} className={menuItemClassName}>
                     <Settings2 aria-hidden="true" className="h-4 w-4" />
                     章节设置
@@ -576,7 +572,7 @@ export default function EditorCanvas({
         </div>
         {chapterUnitReview ? (
           <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
-            actions={{ review: chapterUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass}
+            actions={{ review: chapterUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass}
             onReviewScroll={rememberMobileReviewScroll} />
         ) : pendingChapterReview ? (
           <ChapterChangeReview
@@ -630,9 +626,6 @@ export default function EditorCanvas({
               添加到输入框
             </Button>
           ) : null}
-          {canEditSelection && onEditSelection ? (
-            <Button onClick={onEditSelection} variant="ghost" size="sm">仅改选区</Button>
-          ) : null}
           {onPublishNovel ? (
             <Button
               onClick={onPublishNovel}
@@ -664,7 +657,7 @@ export default function EditorCanvas({
               <button type="button" aria-label="下一待审章节" className="rounded-md p-1 hover:bg-[var(--surface-muted)]" onClick={() => onNavigateReviewFile(1)}><ChevronRight size={16} /></button>
             </div>}
             <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
-              actions={{ review: chapterUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass} />
+              actions={{ review: chapterUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass} />
           </>
         ) : pendingChapterReview ? (
           <ChapterChangeReview

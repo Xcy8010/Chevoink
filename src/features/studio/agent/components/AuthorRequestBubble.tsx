@@ -1,5 +1,6 @@
 import { newTabTarget } from '@/lib/web-client'
 import { FileText } from 'lucide-react'
+import { displayComposerPrompt } from '../composer-content'
 import type { AgentMessagePart } from '../../../../../shared/contracts/index.js'
 
 export function AuthorRequestBubble({ parts, onPreview }: {
@@ -28,7 +29,7 @@ export function AuthorRequestBubble({ parts, onPreview }: {
         </div>
       ) : null}
       <div className="whitespace-pre-wrap break-words rounded-[20px] bg-[var(--studio-user-bubble,var(--surface-muted))] px-4 py-3 text-sm leading-7 text-[var(--text-primary)]">
-        {parts.map(part => part.type === 'text' ? part.text : '').join('')}
+        {displayComposerPrompt(parts.map(part => part.type === 'text' ? part.text : '').join(''))}
       </div>
     </div>
   )

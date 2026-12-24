@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { projectOutgoingMessages, useOutgoingMessages } from '../../src/features/studio/agent/outgoing-messages'
 import { useAgentStore, readSessionMessagesCache } from '../../src/features/studio/agent/agentStore'
 import { activateComposerDraft } from '../../src/features/studio/agent/composer-drafts'
+import { buildComposerPrompt } from '../../src/features/studio/agent/composer-content'
 import type { AgentUIMessage } from '../../shared/contracts/index'
 import { runElapsedMs } from '../../shared/agent-timing'
 import { projectBlockTimings, projectMessages } from '../../src/features/studio/agent/lib/message-projection'
@@ -162,25 +163,28 @@ it.each([null, 'chapter-a'])('ignores a passive viewer selection even with an op
   }))
 })
 
-it.each([true, false])('never broadens explicit edit permission when a chapter disappears (explicit=%s)', async explicit => {
+it('sends old draft and new quotations as ordered context, not an implicit edit permission or the opened chapter', async () => {
   class ApiError extends Error {
     status = 404
     code = 'CHAPTER_NOT_FOUND'
   }
   const selection = { start: 2, end: 4, text: '选文' }
+  const references = [
+    { id: 'legacy', kind: 'chapter' as const, name: '甲章', startLine: 1, endLine: 1, text: selection.text, offset: 0,
+      editRange: { chapterId: 'chapter-a', start: selection.start, end: selection.end } },
+    { id: 'second', kind: 'chapter' as const, name: '乙章', startLine: 2, endLine: 2, text: '另一段', offset: 0, excerpt: true,
+      source: { id: 'chapter-b', spans: [{ side: 'current' as const, startLine: 2, endLine: 2, startOffset: 5, endOffset: 8 }] } },
+  ]
+  useAgentStore.setState({ composerReferences: references })
+  const prompt = buildComposerPrompt('第一个引用改标点，第二个引用仅参考', references)
   const startAgentLoopRun = vi.fn().mockRejectedValueOnce(new ApiError()).mockResolvedValueOnce({ runId: 'run-a', runGoalId: null })
-  if (explicit) useAgentStore.setState({ composerReferences: [{
-    id: 'edit', kind: 'chapter', name: '选段', startLine: 1, endLine: 1, text: selection.text, offset: 0,
-    editRange: { chapterId: 'chapter-a', start: selection.start, end: selection.end },
-  }] })
-  const { send } = sending({ chapterId: explicit ? 'other' : 'chapter-a', selection, AgentApiError: ApiError, startAgentLoopRun })
-
-  if (explicit) await expect(send()).rejects.toBeInstanceOf(ApiError)
-  else await send()
-
-  expect(startAgentLoopRun).toHaveBeenNthCalledWith(1, expect.objectContaining({ chapterId: 'chapter-a', selection: explicit ? selection : null }))
-  if (explicit) expect(startAgentLoopRun).toHaveBeenCalledTimes(1)
-  else expect(startAgentLoopRun).toHaveBeenNthCalledWith(2, expect.objectContaining({ chapterId: null, selection: null }))
+  const { send } = sending({ chapterId: 'open-chapter', selection, AgentApiError: ApiError, startAgentLoopRun })
+  await send(prompt)
+  expect(startAgentLoopRun).toHaveBeenNthCalledWith(1, expect.objectContaining({ chapterId: 'open-chapter', selection: null, prompt }))
+  expect(startAgentLoopRun).toHaveBeenNthCalledWith(2, expect.objectContaining({ chapterId: null, selection: null, prompt }))
+  expect(prompt).toContain('[用户引用 1｜章节：甲章；来源ID：chapter-a；位置：当前稿 L1 字符偏移[2,4)')
+  expect(prompt).toContain('[用户引用 2｜章节：乙章；来源ID：chapter-b；位置：当前稿 L2 字符偏移[5,8)')
+  expect(prompt).not.toContain('仅改选区')
 })
 
 it('keeps preparation uncounted before configuration, ensureSession and HTTP, retaining its original task ownership', async () => {

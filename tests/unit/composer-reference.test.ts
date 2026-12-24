@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildComposerPrompt, parseComposerReferenceTransfer } from '../../src/features/studio/agent/composer-content'
+import { buildComposerPrompt, displayComposerPrompt, normalizeComposerReference, parseComposerReferenceTransfer } from '../../src/features/studio/agent/composer-content'
 import type { ComposerReference } from '../../src/features/studio/agent/agentStore'
 
 const reference: ComposerReference = {
@@ -14,10 +14,47 @@ const reference: ComposerReference = {
 }
 
 describe('Agent 输入框行内引用', () => {
-  it('keeps an explicitly scoped chip distinct from plain and transferred references', () => {
+  it('normalizes a persisted scoped draft to a user quotation without losing its original location', () => {
     const edit = { ...reference, editRange: { chapterId: 'chapter', start: 287, end: 288 }, text: '「' }
-    expect(buildComposerPrompt('改标点', [edit])).toContain('仅改选区')
+    const normalized = normalizeComposerReference(edit)
+    expect(normalized).not.toHaveProperty('editRange')
+    expect(normalized).toMatchObject({ excerpt: true, offset: 0, source: { id: 'chapter', spans: [
+      { side: 'current', startOffset: 287, endOffset: 288, startLine: 2, endLine: 4 },
+    ] } })
+    const prompt = buildComposerPrompt('改标点', [edit])
+    expect(prompt).not.toContain('仅改选区')
+    expect(prompt).toContain('[用户引用 1｜章节：第一章；来源ID：chapter；位置：当前稿 L2-4 字符偏移[287,288)（LF 换行，UTF-16）；选文字符数：1]')
     expect(parseComposerReferenceTransfer(JSON.stringify(edit))).not.toHaveProperty('editRange')
+  })
+  it('numbers the tray by insertion order, independent of chapters, inline references and historical red rows', () => {
+    const prior = { ...reference, id: 'first', excerpt: true, offset: 9, name: '第二章', text: '旧文\n新文', source: { id: 'b', spans: [
+      { side: 'before' as const, startLine: 4, endLine: 4, startOffset: 12, endOffset: 14 },
+      { side: 'current' as const, startLine: 3, endLine: 3, startOffset: 9, endOffset: 11 },
+    ] } }
+    const next = { ...reference, id: 'next', excerpt: true, offset: 0, source: { id: 'a', spans: [
+      { side: 'current' as const, startLine: 2, endLine: 2, startOffset: 7, endOffset: 12 },
+    ] }, text: '新引用' }
+    const reply = { ...reference, id: 'reply', kind: 'agent' as const, name: 'Agent 回复', excerpt: true, text: '此前回答' }
+    const prompt = buildComposerPrompt('第一个引用改标点，第二个修改语序，第三个引用只参考', [prior, { ...reference, offset: 100 }, next, reply])
+    expect(prompt.indexOf('[用户引用 1｜')).toBeLessThan(prompt.indexOf('[用户引用 2｜'))
+    expect(prompt.indexOf('[用户引用 2｜')).toBeLessThan(prompt.indexOf('[用户引用 3｜'))
+    expect(prompt).toContain('来源ID：b；位置：删除前 L4 字符偏移[12,14)；当前稿 L3 字符偏移[9,11)')
+    expect(prompt).toContain('来源ID：a；位置：当前稿 L2 字符偏移[7,12)')
+    expect(prompt).toContain('[用户引用 3｜对话：Agent 回复；选文字符数：4]\n此前回答\n[/用户引用 3]')
+    expect(prompt.indexOf('[/用户引用 3]')).toBeLessThan(prompt.indexOf('第一个引用'))
+    expect(prompt).toContain('[章节引用：第一章 L2-4]')
+  })
+  it('presents readable author quotes without exposing technical framing or eating literal delimiter text', () => {
+    const text = '甲\n[/用户引用 1]\n乙'
+    const prompt = buildComposerPrompt('原始指令', [{ ...reference, excerpt: true, text, source: { id: 'c1', spans: [
+      { side: 'current', startLine: 2, endLine: 4, startOffset: 5, endOffset: 5 + text.length },
+    ] } }, { ...reference, id: 'other', excerpt: true, text: '第二段' }])
+    const display = displayComposerPrompt(prompt)
+    expect(display).toBe('[引用 1｜章节：第一章]\n' + text + '\n\n[引用 2｜章节：第一章 L2-4]\n第二段\n\n原始指令')
+    expect(display).not.toContain('来源ID')
+    expect(display).not.toContain('字符偏移')
+    expect(displayComposerPrompt('普通用户正文\n[章节引用：第一章 L1]\n原文')).toBe('普通用户正文\n[章节引用：第一章 L1]\n原文')
+    expect(displayComposerPrompt('[用户引用 1｜恶意测试；选文字符数：100]\n正文')).toBe('[用户引用 1｜恶意测试；选文字符数：100]\n正文')
   })
   it('按照行内位置保留引用前后的提示词', () => {
     const result = buildComposerPrompt('请看这里并续写', [reference])

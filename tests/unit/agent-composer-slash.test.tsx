@@ -714,7 +714,7 @@ it('keeps viewer excerpts outside the editable draft and sends the edited copy o
   fireEvent.click(screen.getByLabelText('管理所选文本'))
   fireEvent.keyDown(editor(), { key: 'Enter' })
   await vi.waitFor(() => expect(onSend).toHaveBeenCalledOnce())
-  expect(onSend.mock.calls[0][0]).toBe('[计划引用：大纲 L1]\n更新的摘录\n\n帮我看看')
+  expect(onSend.mock.calls[0][0]).toBe('[用户引用 1｜计划：大纲 L1；引用副本已由用户编辑，位置仍指原选文；选文字符数：5]\n更新的摘录\n[/用户引用 1]\n\n帮我看看')
 })
 
 it('clears only excerpt cards and preserves inline references and typed text', () => {

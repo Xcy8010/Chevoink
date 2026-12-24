@@ -1370,26 +1370,24 @@ export function AgentPanel({
       // 用户主动发言视为回到对话最新处，重新开启自动跟随
       pinnedToBottomRef.current = true
       const sendingState = useAgentStore.getState()
-      // AgentComposer has just synced the visible chips. Freeze their target
-      // before any await, independent of focus, selectionchange or the viewer.
-      const edit = sendingState.composerReferences.find(reference => reference.editRange)
-      const selection = edit?.editRange ? { start: edit.editRange.start, end: edit.editRange.end, text: edit.text } : null
-      const requestChapterId = edit?.editRange?.chapterId ?? chapterId ?? null
+      // Quoted passages (including old draft chips) are serialized in the
+      // author prompt. The open chapter is context, never a new edit binding.
+      const requestChapterId = chapterId ?? null
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
-      if (!targetRunId && goalView.goal?.status === 'paused' && !selection && !attachments.length
+      if (!targetRunId && goalView.goal?.status === 'paused' && !attachments.length
         && !pinnedSubagentId && !pinnedSkillIds.length && !publicWebQuestion && !taskApprovalTools?.length
         && isContinuationRequest(prompt)) {
         if (!await handleGoalResume()) throw new Error('未能继续原目标，已保留输入。')
         return
       }
-      const cardCommand = !targetRunId && !selection && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
+      const cardCommand = !targetRunId && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
       const resumeRunId = !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
         ? sendingState.resumeableRunId ?? (sendingState.activeSessionId === sessionId && ['paused', 'failed'].includes(sendingState.phase) ? previousRunId : null)
         : null
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, novelId, requestChapterId, selection, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
+      const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, novelId, requestChapterId, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
       const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
       let ensuredSessionId = sessionId
@@ -1420,7 +1418,7 @@ export function AgentPanel({
             predictNextPrompt: true as const,
             supplementNextPrompt: true as const,
             agentQuestionProtocol: 2 as const,
-            selection: targetChapterId ? selection ?? null : null,
+            selection: null,
             attachments: attachments.length > 0 ? attachments : undefined,
             creativeFreedom: freedom,
             qualityMode: selectedQualityMode,
@@ -1451,7 +1449,7 @@ export function AgentPanel({
             return null
           }
           const current = useAgentStore.getState()
-          if (!resumeRunId && (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase))) return enqueue(!selection)
+          if (!resumeRunId && (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase))) return enqueue(true)
           const latestStatus = queueQuery.data?.latestRunStatus
           const stopped = current.activeSessionId === resolvedSessionId && (current.phase === 'paused' || current.phase === 'failed')
             || current.loadedSessionId === resolvedSessionId && Boolean(current.resumeableRunId || current.authorEnded)
@@ -1460,7 +1458,7 @@ export function AgentPanel({
           try { return await startAgentLoopRun(input) }
           catch (error) {
             // Another tab/worker may start between the UI check and this request.
-            if (!resumeRunId && error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(!selection)
+            if (!resumeRunId && error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(true)
             throw error
           }
         }
@@ -1472,7 +1470,7 @@ export function AgentPanel({
           // 与会话删除严格区分（此前两者共用 404 NOT_FOUND，章节 404 会被误判成
           // 「会话已被删除」而清空整段对话并新建会话——P0 数据丢失事故根因）
           if (
-            !selection && chapterId &&
+            chapterId &&
             error instanceof AgentApiError &&
             error.status === 404 &&
             error.code === 'CHAPTER_NOT_FOUND'

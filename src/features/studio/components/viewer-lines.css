@@ -364,9 +364,10 @@ html[data-studio-reduced-motion=true] .vl-row[data-paragraph-flash]::after { ani
 .vl-draft-recovery button { padding:4px 6px; border-radius:5px; background:var(--surface-muted); color:var(--text-primary) }
 
 /* The selection/editor belongs to the actual body scrollport, never its title or toolbar. */
-.vl-body { overflow: hidden; isolation: isolate }
+.vl-body { overflow: hidden; isolation: isolate; contain: paint; clip-path: inset(0) }
+.vl-root[data-review=false] .vl-body > textarea { clip-path: inset(0) }
 .vl-root[data-paragraph-review=true] .vl-row[data-kind=removed] .vl-text::selection { background: transparent; color: inherit }
-.vl-root ::highlight(studio-document-selection) { background: #3475b7; color: #fff }
+.vl-root .vl-row:not([data-kind=removed]) > .vl-text::highlight(studio-document-selection) { background: #3475b7; color: #fff }
 .vl-root[data-review=true] .vl-body > textarea.vl-document-proxy {
   position: absolute;
   inset: auto;
@@ -390,3 +391,28 @@ html[data-studio-reduced-motion=true] .vl-row[data-paragraph-flash]::after { ani
   background: var(--text-primary);
   pointer-events: none;
 }
+
+/* The invisible editable proxy is not a displayed text node. Native selection
+ * handles placed on it are unrelated to the visible diff and may remain pinned
+ * to the title. The proxy retains focus/range/keyboard editing; its visible
+ * selection endpoints are drawn on the actual scrolling author rows instead. */
+.vl-root[data-review=true] .vl-body > textarea.vl-document-proxy[data-range-selected=true] {
+  left: calc(-100vw - 100%);
+}
+.vl-selection-anchor {
+  position: absolute;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #2475e8;
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+@media (pointer: coarse) {
+  .vl-selection-anchor::before { content: ''; position: absolute; inset: -12px }
+}
+.vl-selection-anchor:active { cursor: grabbing }
+.vl-selection-anchor[hidden] { display: none }

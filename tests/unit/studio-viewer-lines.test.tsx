@@ -25,7 +25,9 @@ it('keeps old and new line numbers and quotes removed text without an edit targe
   fireEvent.click(buttons[0])
   expect(ui.container.querySelector('.vl-excerpt')?.textContent).toContain('删除前 · 第 2 段 · 第 2 行旧稿')
   fireEvent.click(screen.getByText('添加到输入框'))
-  expect(onAdd).toHaveBeenCalledWith({ text: '旧稿', startLine: 2, endLine: 2, removed: true })
+  expect(onAdd).toHaveBeenCalledWith({ text: '旧稿', startLine: 2, endLine: 2, removed: true, sourceSpans: [
+    { side: 'before', startLine: 2, endLine: 2, startOffset: 3, endOffset: 5 },
+  ] })
   const original = ui.container.querySelector('textarea')
   fireEvent.click(screen.getByText('采纳'))
   expect(review.accept).toHaveBeenCalledOnce()
@@ -48,6 +50,25 @@ it('copies exact endpoints without numbers or the next unselected line', () => {
   expect(copyToClipboard).toHaveBeenCalledWith('稿\n新稿')
 })
 
+it('preserves the exact separate old and current ranges when quoting a mixed selection', () => {
+  const ui = render(lines(review))
+  const nodes = ui.container.querySelectorAll('.vl-text')
+  const range = document.createRange()
+  range.setStart(nodes[1].firstChild!, 1)
+  range.setEnd(nodes[3].firstChild!, 0)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  fireEvent.click(screen.getAllByLabelText('第 2 行操作')[1])
+  fireEvent.click(screen.getByText('添加到输入框'))
+  expect(onAdd).toHaveBeenCalledExactlyOnceWith({ text: '稿\n新稿', startLine: 2, endLine: 2, removed: true, partial: true,
+    sourceSpans: [
+      { side: 'before', startLine: 2, endLine: 2, startOffset: 4, endOffset: 5 },
+      { side: 'current', startLine: 2, endLine: 2, startOffset: 3, endOffset: 5 },
+    ],
+  })
+  window.getSelection()!.removeAllRanges()
+})
+
 it('reads live textarea input and ignores selections outside the clicked line', () => {
   render(lines())
   const input = screen.getByRole('textbox') as HTMLTextAreaElement
@@ -55,10 +76,14 @@ it('reads live textarea input and ignores selections outside the clicked line', 
   input.setSelectionRange(0, 3)
   fireEvent.click(screen.getByLabelText('第 2 行操作'))
   fireEvent.click(screen.getByText('添加到输入框'))
-  expect(onAdd).toHaveBeenCalledWith({ text: '甲\n乙', startLine: 1, endLine: 2, removed: false, partial: true })
+  expect(onAdd).toHaveBeenCalledWith({ text: '甲\n乙', startLine: 1, endLine: 2, removed: false, partial: true, sourceSpans: [
+    { side: 'current', startLine: 1, endLine: 2, startOffset: 0, endOffset: 3 },
+  ] })
   fireEvent.click(screen.getByLabelText('第 3 行操作'))
   fireEvent.click(screen.getByText('添加到输入框'))
-  expect(onAdd).toHaveBeenLastCalledWith({ text: '丙', startLine: 3, endLine: 3, removed: false })
+  expect(onAdd).toHaveBeenLastCalledWith({ text: '丙', startLine: 3, endLine: 3, removed: false, sourceSpans: [
+    { side: 'current', startLine: 3, endLine: 3, startOffset: 4, endOffset: 5 },
+  ] })
 })
 
 it('opens pending plan diff by default without a phantom deleted row', () => {
