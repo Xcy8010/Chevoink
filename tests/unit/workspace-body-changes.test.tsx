@@ -87,6 +87,13 @@ it('counts deletions after an empty create and deduplicates live/history snapsho
   expect(changes).toHaveLength(1)
   expect(changes[0]).toMatchObject({ added: 5, removed: 3, key: 'chapter:c', activity: edit })
 })
+it('counts separate assistant writes that reuse the provider call ID, but not replayed snapshots', () => {
+  const first = { ...chapter('same-id', '', '甲乙丙'), messageId: 'message-a' }
+  const second = { ...chapter('same-id', '甲乙丙', '甲丁'), messageId: 'message-b' }
+  const changes = workspaceBodyChanges([first, first, second, second])
+  expect(changes).toMatchObject([{ added: 5, removed: 3, key: 'chapter:c', activity: second }])
+  expect(latestViewerHistory([first, second], 'chapter:c', '', '甲丁')?.id).toBe(JSON.stringify(['message-b', 'same-id']))
+})
 it('shows the same cumulative Unicode additions/removals in the capsule and document row', () => {
   const activities = [chapter('create', '', '甲😀乙'), chapter('edit', '甲😀乙', '甲丁')]
   render(<AgentActivityBar {...props} activities={activities} />)

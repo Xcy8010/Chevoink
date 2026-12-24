@@ -190,8 +190,19 @@ it('observes two runs that reuse the same provider call ID for the same plan', (
     useAgentStore.getState().applyEvent(planResult('run-b', 'message-b'))
     expect(refresh).toHaveBeenCalledTimes(2)
     const { messages, workspaceActivities } = useAgentStore.getState()
-    expect(workspaceActivities).toHaveLength(1)
+    expect(workspaceActivities).toMatchObject([
+      { messageId: 'message-a', callId: 'provider-call-0', status: 'done', display: { after: 'run-a' } },
+      { messageId: 'message-b', callId: 'provider-call-0', status: 'done', display: { after: 'run-b' } },
+    ])
+    expect(useAgentStore.getState().planFolderWriteReceipts.size).toBe(2)
+    // Duplicate delivery from the current run and stale delivery from its predecessor
+    // cannot create a third activity, receipt or refresh.
+    useAgentStore.getState().applyEvent(planResult('run-b', 'message-b'))
+    useAgentStore.getState().applyEvent(planResult('run-a', 'message-a'))
+    expect(useAgentStore.getState().workspaceActivities).toEqual(workspaceActivities)
     useAgentStore.getState().restoreMessages(messages, 'session-a')
+    expect(useAgentStore.getState().workspaceActivities).toEqual(workspaceActivities.map(activity => ({ ...activity, accepted: false })))
+    expect(useAgentStore.getState().planFolderWriteReceipts.size).toBe(2)
     expect(refresh).toHaveBeenCalledTimes(2)
   } finally { unsubscribe() }
 })

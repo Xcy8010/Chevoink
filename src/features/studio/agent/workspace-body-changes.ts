@@ -2,6 +2,10 @@ import type { WorkspaceActivity } from './agentStore'
 import { buildDisplayDiff, buildReviewDiff } from '../components/diff'
 
 export type BodyChange = { key: string; title: string; added: number; removed: number; activity: WorkspaceActivity }
+/** Provider call IDs may recur in independent assistant messages/runs. */
+export function workspaceActivityKey(activity: Pick<WorkspaceActivity, 'messageId' | 'callId'>) {
+  return activity.messageId === undefined ? activity.callId : JSON.stringify([activity.messageId, activity.callId])
+}
 function activityDocument(activity: WorkspaceActivity) {
   const display = activity.display
   if (display?.kind === 'chapterDiff') return { key: `chapter:${display.chapterId}`, title: display.chapterTitle, before: display.before, after: display.after }
@@ -49,7 +53,7 @@ export function workspaceGroupDelta(activities: WorkspaceActivity[]) {
 /** One row per document; successful edit additions and removals never cancel.
  * Replayed call snapshots contribute once, using their final successful body. */
 export function workspaceBodyChanges(activities: WorkspaceActivity[]): BodyChange[] {
-  const completed = new Map(activities.filter(activity => activity.status === 'done').map(activity => [activity.callId, activity]))
+  const completed = new Map(activities.filter(activity => activity.status === 'done').map(activity => [workspaceActivityKey(activity), activity]))
   const documents = new Map<string, BodyChange>()
   for (const activity of completed.values()) {
     const document = activityDocument(activity)
@@ -74,6 +78,6 @@ export function latestViewerHistory(activities: readonly WorkspaceActivity[], ke
   const d = latest && activityDocument(latest)
   if (!latest || !d || d.after !== after || d.before === before) return undefined
   const removed = (oldText: string, newText: string) => buildDisplayDiff(oldText, newText).some(segment => segment.kind === 'removed')
-  return { id: latest.callId, before: d.before, after: d.after,
+  return { id: workspaceActivityKey(latest), before: d.before, after: d.after,
     preferred: !removed(before, after) && removed(d.before, d.after) }
 }

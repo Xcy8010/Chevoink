@@ -37,6 +37,25 @@ it('retains a safe exact-title lookup for legacy memory summaries without args',
   fireEvent.click(screen.getByRole('button', { name: '查看记忆：四卷结构规划' }))
   expect(useAgentStore.getState().memorySpotlight).toMatchObject({ memoryType: '', title: '四卷结构规划' })
 })
+it('expands and navigates independent receipts even when the provider reuses a call ID', () => {
+  const items = ['message-a', 'message-b'].map(messageId => activity({ messageId, summary: '记忆已更新' }))
+  useAgentStore.setState({ messages: items.map(({ messageId }, index) => ({
+    id: messageId!, runId: `run-${index}`, role: 'assistant', createdAt: '', parts: [
+      part({ args: { title: `记忆${index}`, memoryType: 'worldRule' } }),
+    ],
+  })) })
+  render(<WorkInspector tab="changes" onTabChange={() => {}} workTree={null} contextPanel={null}
+    novelTitle="作品" chapterTitle="章节" chapterCount={2} wordCount="0" pendingReviewCount={0} activities={items} />)
+  const rows = screen.getAllByRole('button', { name: /memory_save/ })
+  fireEvent.click(rows[0])
+  expect(screen.getByRole('button', { name: '查看记忆：记忆0' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '查看记忆：记忆1' })).toBeNull()
+  fireEvent.click(rows[1])
+  fireEvent.click(screen.getByRole('button', { name: '查看记忆：记忆1' }))
+  expect(useAgentStore.getState().memorySpotlight).toMatchObject({ title: '记忆1' })
+  fireEvent.click(screen.getByRole('button', { name: '查看记忆：记忆0' }))
+  expect(useAgentStore.getState().memorySpotlight).toMatchObject({ title: '记忆0' })
+})
 it('opens the exact saved card from its receipt even if the model supplied a scene as its title', () => {
   mount([activity({ summary: '更新记忆「老周」' })], [part({
     args: { memoryId: 'zhou-a', memoryType: 'characterCard', title: '十七号上午，在他的住处' },

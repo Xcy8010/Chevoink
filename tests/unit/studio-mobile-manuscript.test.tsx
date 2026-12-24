@@ -183,8 +183,17 @@ it('makes a blank-line deletion a visible and actionable mobile hunk', () => {
     before: { ...before, content: '甲\n\n乙' },
     after: { ...after, content: '甲\n乙' },
   }
-  render(<EditorCanvas {...props} pendingChapterReview={blankLineReview} />)
+  render(<EditorCanvas {...props} chapterDraft={blankLineReview.after} pendingChapterReview={blankLineReview} />)
   expect(screen.getByText('删除空行').closest('[aria-current="true"]')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '保留此处' }))
   expect(props.onAcceptReviewHunk).toHaveBeenCalledWith(0)
+})
+
+it('keeps a stale review out of the mobile editor when the current manuscript differs', () => {
+  const props = mobileProps()
+  const current = { ...after, content: '作者当前未待审的正文' }
+  render(<EditorCanvas {...props} chapterDraft={current} pendingChapterReview={review} />)
+  expect(screen.getByRole('textbox', { name: '章节正文' })).toHaveProperty('value', current.content)
+  expect(screen.queryByRole('button', { name: '采纳此处' })).toBeNull()
+  expect(props.onAcceptReviewHunk).not.toHaveBeenCalled()
 })
