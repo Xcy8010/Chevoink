@@ -52,6 +52,12 @@
 }
 .site-announcement-inbox--rail { --inbox-shift: -4px 0; transform-origin: left top; }
 .site-announcement-inbox::backdrop { opacity: 1; background: transparent; transition: opacity 150ms ease-out; }
+.site-announcement-inbox:is(.site-announcement-inbox--rail,.site-announcement-inbox--mobile)::backdrop {
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .site-announcement-inbox:is(.site-announcement-inbox--rail,.site-announcement-inbox--mobile)::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
 .site-announcement-inbox--history::backdrop { background: #0006; }
 .site-announcement-inbox--mobile::backdrop { background: #0004; }
 .site-announcement-inbox[open]:is([data-covered], [data-phase='closing']) {

@@ -5,6 +5,7 @@ import { Info, LoaderCircle } from 'lucide-react'
 import { styleStudyApprovalSchema } from '../../../../../shared/contracts/style-learning'
 import { approvalLabel } from '../../../../../shared/agent-approval.js'
 import { useAgentStore, type PendingApproval } from '../agentStore'
+import { useShortcuts, shortcutChord, shortcutLabel, shortcutAria, scopedShortcutEvent } from '../../studio-shortcuts'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { decisionCard, decisionRing } from './agent-decision-styles'
 
@@ -24,6 +25,7 @@ export function AgentPermissionCard(props: AgentPermissionCardProps) {
 }
 
 function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+  const bindings = useShortcuts()
   const title = useId()
   const [confirm, setConfirm] = useState(false)
   const card = useRef<HTMLElement>(null)
@@ -49,7 +51,7 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
     const onKey = (event: KeyboardEvent) => {
       const root = card.current
       if (!root || confirm || locked.current || event.defaultPrevented || event.repeat || event.isComposing
-        || event.keyCode === 229 || event.altKey || event.metaKey
+        || event.keyCode === 229 || !scopedShortcutEvent(event)
         || root.closest('[inert], [aria-hidden="true"]')
         || document.querySelector('[aria-modal="true"]:not([inert]), dialog[open], [role="menu"]')) return
       const target = event.target
@@ -57,9 +59,11 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
       if (target instanceof HTMLElement && target.closest('textarea,input,select,[contenteditable="true"],[role="textbox"]')) return
       if (!(target instanceof Node && root.contains(target))
         && (!(target === window || target === document || target === document.body) || focus !== document.body)) return
-      const view = event.ctrlKey && event.shiftKey && event.key === 'Enter'
-      const authorize = event.ctrlKey && !event.shiftKey && event.key === 'Enter'
-      const deny = !event.ctrlKey && !event.shiftKey && event.key === 'Escape'
+      const chord = shortcutChord(event)
+      if (!chord) return
+      const view = chord===bindings.key('replaceView')
+      const authorize = chord===bindings.key('replaceApprove')
+      const deny = chord===bindings.key('replaceDeny')
       if (!view && !authorize && !deny) return
       event.preventDefault()
       // Own these shortcuts only while the active approval card owns focus.
@@ -70,20 +74,20 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [confirm, resolve, valid, viewChanges])
+  }, [confirm, resolve, valid, viewChanges, bindings])
   const rows = [
-    { label: '查看替换内容', key: 'view', action: viewChanges, disabled: !valid, shortcut: 'Ctrl+Shift+Enter', aria: 'Control+Shift+Enter' },
-    { label: '直接授权替换', key: 'approve', action: () => setConfirm(true), disabled: !valid, shortcut: 'Ctrl+Enter', aria: 'Control+Enter' },
-    { label: '拒绝本次替换', key: 'deny', action: () => void resolve(false), disabled: false, shortcut: 'Esc', aria: 'Escape' },
+    { label: '查看替换内容', key: 'view', action: viewChanges, disabled: !valid, shortcut: bindings.key('replaceView') },
+    { label: '直接授权替换', key: 'approve', action: () => setConfirm(true), disabled: !valid, shortcut: bindings.key('replaceApprove') },
+    { label: '拒绝本次替换', key: 'deny', action: () => void resolve(false), disabled: false, shortcut: bindings.key('replaceDeny') },
   ] as const
   return <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
     <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">允许小墨执行本次替换？</h3>
     {!valid && <p role="alert" className="px-4 pb-2 text-sm text-[var(--text-secondary)]">暂时无法读取本次替换内容，请拒绝本次替换后重新发起。</p>}
     <div className="px-2 pb-2">
       {rows.map(option => <button key={option.key} data-decision type="button" disabled={Boolean(pending) || option.disabled}
-        aria-keyshortcuts={option.aria} onClick={option.action} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium leading-5 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] disabled:opacity-60 ${decisionRing}`}>
+        aria-keyshortcuts={shortcutAria(option.shortcut)} onClick={option.action} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium leading-5 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] disabled:opacity-60 ${decisionRing}`}>
         {option.label}
-        {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{option.shortcut}</kbd>}
+        {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : option.shortcut && <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
       </button>)}
     </div>
     <ConfirmDialog open={confirm} compact title="确认替换？" description="确认后，小墨将执行本次请求中的替换，其他内容不会改变。"
@@ -93,6 +97,7 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
 }
 
 function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
+  const bindings = useShortcuts()
   const install = approval.toolName === 'skill_install_writing' ? approval.args as Record<string,unknown> : undefined
   const study = approval.toolName === 'style_learn' ? styleStudyApprovalSchema.safeParse(approval.args).data : undefined
   const title = useId()
@@ -103,7 +108,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
   const card = useRef<HTMLElement>(null)
   const [pending, setPending] = useState<string>()
   const locked = useRef(false)
-  const options = approval.allowAlways ? choices : singleUse
+  const options = (approval.allowAlways ? choices : singleUse).map(option=>({...option,shortcut:bindings.key(option.task?'permissionAlways':option.approved?'permissionOnce':'permissionDeny')}))
 
   const decide = useCallback(async (option: typeof once) => {
     if (locked.current) return
@@ -119,16 +124,19 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
     const release = () => { aHeld = false }
     const isA = (event: KeyboardEvent) => event.code === 'KeyA' || event.key.toLowerCase() === 'a'
     function onRelease(event: KeyboardEvent) {
-      if (isA(event) || event.key === 'Control') release()
+      if (isA(event) || (event.key === 'Control' || event.key === 'Meta')) release()
     }
     function onKey(event: KeyboardEvent) {
       const root = card.current
       if (!root || locked.current || event.defaultPrevented || event.isComposing || event.keyCode === 229
-        || event.altKey || event.metaKey || event.shiftKey) return
-      const hold = event.ctrlKey && isA(event)
+        || !scopedShortcutEvent(event, true)) return
+      const chord = shortcutChord(event)
+      const hold = bindings.key('permissionAlways')==='Ctrl+A+Enter' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && isA(event)
       if (event.repeat && !hold) return
-      const authorize = event.ctrlKey && event.key === 'Enter'
-      if (event.ctrlKey && !authorize && !hold) return
+      const authorize = Boolean(chord && chord===bindings.key('permissionOnce'))
+      const always = Boolean(approval.allowAlways && chord && (chord===bindings.key('permissionAlways') || (aHeld && chord==='Ctrl+Enter' && bindings.key('permissionAlways')==='Ctrl+A+Enter')))
+      const reject = Boolean(chord && chord===bindings.key('permissionDeny'))
+      if (!authorize && !always && !reject && !hold && !['ArrowUp','ArrowDown','Escape'].includes(event.key)) return
       if (anchor && event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -146,7 +154,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
         if (approval.allowAlways) event.preventDefault()
         return
       }
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
         const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-decision]'))
         const current = buttons.findIndex(button => button === document.activeElement)
         const next = event.key === 'ArrowDown' ? current + 1 : (current < 0 ? 0 : current) - 1
@@ -156,7 +164,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
           event.preventDefault()
           return
         }
-        const option = event.key === 'Escape' ? deny : authorize ? (aHeld ? task : once) : undefined
+        const option = reject ? deny : always ? task : authorize ? once : undefined
         if (!option) return
         void decide(option)
       }
@@ -171,7 +179,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
       window.removeEventListener('keyup', onRelease, true)
       window.removeEventListener('blur', release)
     }
-  }, [approval.allowAlways, decide, anchor, closeDetail])
+  }, [approval.allowAlways, decide, anchor, closeDetail, bindings])
 
   return (
     <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
@@ -195,7 +203,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
           <div key={option.label} className="relative flex min-h-11 items-center gap-1 rounded-lg px-2 hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]">
             <button data-decision type="button" disabled={Boolean(pending)}
               aria-description={option.task ? option.shortcut : undefined}
-              aria-keyshortcuts={option.task ? undefined : option.approved ? option.shortcut.replace('Ctrl', 'Control') : 'Escape'}
+              aria-keyshortcuts={shortcutAria(option.shortcut)}
               onClick={() => void decide(option)}
               className="min-h-11 shrink-0 text-left text-sm font-medium leading-5 text-[var(--text-primary)] after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-1 focus-visible:after:-outline-offset-1 focus-visible:after:outline-[var(--text-secondary)] disabled:opacity-60">
               {option.label}
@@ -209,7 +217,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
               </button>
             )}
             {pending === option.label ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" />
-              : <kbd aria-hidden className="pointer-events-none ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{option.shortcut}</kbd>}
+              : option.shortcut && <kbd aria-hidden className="pointer-events-none ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
           </div>
         ))}
         {tooltip.rendered && <OptionTooltip phase={tooltip.phase} id={detailId} anchor={tooltip.rendered}

@@ -190,6 +190,7 @@ export type PlanPendingReview = {
   description: string
   /** 新建计划（空基线）：撤销时直接从计划夹移除而非回写空内容 */
   isCreate?: boolean
+  partialAccepted?: boolean
   runId?: string | null
   createdAt: string
   lastAppliedEvent?: { runId: string; seq: number }

@@ -115,3 +115,56 @@ it('shows a plan text replacement by default and retains user-chosen rich previe
   ui.rerender(<PlanMarkdownEditor documentId="outline" markdown={after} viewerActions={{ review: {...review}, onAdd }} />)
   expect(ui.container.querySelector('[data-mode="preview"]')).toBeTruthy()
 })
+
+
+it('provides isolated paragraph, all, hover and scoped keyboard decision controls', () => {
+  const unit = { ...review, before: 'head\nold1\nold2\nend', after: 'head\nnew1\nnew2\nend', acceptUnit: vi.fn(), rejectUnit: vi.fn() }
+  const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif" />)
+  expect(ui.container.querySelectorAll('.vl-row-actions')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button',{name:'采纳当前段'}))
+  expect(unit.acceptUnit).toHaveBeenCalledWith(0)
+  fireEvent.click(screen.getByLabelText('拒绝第 3 行对应修改'))
+  expect(unit.rejectUnit).toHaveBeenCalledWith(1)
+  fireEvent.click(screen.getByText('全部采纳'))
+  expect(unit.accept).toHaveBeenCalledOnce()
+  const root = ui.container.querySelector('.vl-root')!
+  fireEvent.keyDown(root,{key:'R',altKey:true,shiftKey:true})
+  expect(unit.reject).toHaveBeenCalledOnce()
+  fireEvent.keyDown(document.body,{key:'a',altKey:true})
+  expect(unit.acceptUnit).toHaveBeenCalledTimes(1)
+})
+
+it('flashes only the latest paragraph on rapid left/right navigation', () => {
+  vi.useFakeTimers()
+  try {
+    const unit = { ...review, before:'a\nold1\nold2\nz',after:'a\nnew1\nnew2\nz',acceptUnit:vi.fn(),rejectUnit:vi.fn() }
+    const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif"/>)
+    fireEvent.click(screen.getByLabelText('下一段'))
+    const first = ui.container.querySelector('[data-paragraph-flash]')
+    expect(first).not.toBeNull()
+    fireEvent.click(screen.getByLabelText('下一段'))
+    expect(ui.container.querySelectorAll('[data-paragraph-flash]')).toHaveLength(1)
+    expect(ui.container.querySelector('[data-paragraph-flash]')).not.toBe(first)
+    fireEvent.click(screen.getByLabelText('上一段'))
+    expect(ui.container.querySelectorAll('[data-paragraph-flash]')).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})
+
+
+it('interleaves change and paragraph navigation while pulsing only the latest logical target', () => {
+  const unit = { ...review, before:'a\nold1\nold2\nremove\nz',after:'a\nnew1\nnew2\nz',acceptUnit:vi.fn(),rejectUnit:vi.fn() }
+  const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif"/>)
+  fireEvent.click(screen.getByLabelText('下一处变更'))
+  const selected = [...ui.container.querySelectorAll('[data-paragraph-flash]')]
+  expect(selected).toHaveLength(2)
+  expect(new Set(selected.map(x=>x.getAttribute('data-review-unit'))).size).toBe(1)
+  fireEvent.click(screen.getByLabelText('下一处变更'))
+  expect(ui.container.querySelectorAll('[data-paragraph-flash]')).toHaveLength(1)
+  expect(ui.container.querySelector('[data-paragraph-flash]')?.getAttribute('data-kind')).toBe('removed')
+  fireEvent.click(screen.getByLabelText('下一段'))
+  expect(ui.container.querySelectorAll('[data-paragraph-flash]')).toHaveLength(1)
+  const root = ui.container.querySelector('.vl-root')!
+  fireEvent.keyDown(root,{key:'ArrowDown',ctrlKey:true})
+  const all = [...ui.container.querySelectorAll('[data-paragraph-flash]')]
+  expect(new Set(all.map(x=>x.getAttribute('data-review-unit'))).size).toBe(1)
+})

@@ -384,6 +384,7 @@ model User {
   testerEntitlement TesterEntitlement?
   legalConsents UserLegalConsent[]
   announcementReads SiteAnnouncementRead[]
+  releaseReads       AppReleaseRead[]
   notifications     UserNotification[]
   modelAssignments AgentModelAssignment[]
   novelImportJobs NovelImportJob[]
@@ -3859,6 +3860,15 @@ model SiteAnnouncementRead {
   @@id([userId, versionId])
   @@index([versionId])
   @@map("site_announcement_reads")
+}
+
+model AppReleaseRead {
+  userId        String @map("user_id") @db.VarChar(64)
+  activationKey String @map("activation_key") @db.VarChar(24)
+  user          User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, activationKey])
+  @@map("app_release_reads")
 }
 
 model UserNotification {

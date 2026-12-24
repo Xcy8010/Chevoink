@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { Pencil, Search, Trash2 } from 'lucide-react'
-import { commands, commandIds, reserved, shortcutChord, shortcutLabel, useShortcuts, type Command } from '../studio-shortcuts'
+import { Pencil, Search, Trash2, RotateCcw } from 'lucide-react'
+import { commands, commandIds, shortcutAllowed, shortcutConflict, shortcutScope, shortcutChord, shortcutLabel, useShortcuts, type Command } from '../studio-shortcuts'
 
 const groups = [...new Set(commandIds.map(id=>commands[id][0]))]
 
 export default function StudioShortcutSettings() {
-  const { key, save, modEnter } = useShortcuts()
+  const { key, save, reset, modEnter } = useShortcuts()
   const [filter,setFilter] = useState('')
   const [group,setGroup] = useState('全部')
   const [editing,setEditing] = useState<Command>()
@@ -37,17 +37,18 @@ export default function StudioShortcutSettings() {
               onKeyDown={e=>{
                 e.preventDefault()
                 e.stopPropagation()
-                if(e.key==='Escape'){setEditing(undefined);setError('');return}
+                if(e.key==='Escape' && !['replace','permission'].includes(shortcutScope(id))){setEditing(undefined);setError('');return}
                 if(['Alt','Meta','Control','Shift'].includes(e.key)) return
                 const value=shortcutChord(e.nativeEvent)
-                if(!value || e.getModifierState('AltGraph'))return setError('请用 Ctrl 或 Alt 搭配字母、数字、逗号或句号。')
-                if(reserved.has(value)) return setError('这个组合键用于浏览器或编辑操作，请换一个。')
-                const conflict=commandIds.find(other=>other!==id && key(other)===value)
+                if(!value || e.getModifierState('AltGraph'))return setError('请使用 Ctrl 或 Alt 组合键；授权操作也可使用 Esc。')
+                if(!shortcutAllowed(id,value)) return setError('这个组合键用于浏览器或编辑操作，请换一个。')
+                const conflict=shortcutConflict(id,value,key)
                 if(conflict) return setError('已用于「'+commands[conflict][1]+'」，请换一个。')
                 update({[id]:value})
               }} /> : <button className="inline-flex min-h-9 items-center gap-2 px-2" type="button" aria-label={'修改'+label+'快捷键'} onClick={()=>{setError('');setEditing(id)}}>
                 {key(id) ? <kbd>{shortcutLabel(key(id))}</kbd> : <span className="text-[var(--text-secondary)]">未分配</span>}<Pencil size={14}/>
               </button>}
+            <button type="button" className="rounded-lg p-2 enabled:hover:bg-[var(--surface-muted)] disabled:invisible" disabled={key(id)===commands[id][2]} aria-label={'恢复'+label+'默认快捷键'} onClick={()=>{const conflict=shortcutConflict(id,commands[id][2],key);if(commands[id][2]&&conflict){setError('已用于「'+commands[conflict][1]+'」，请先调整该快捷键');return}setError(reset(id)?'':'无法保存')}}><RotateCcw size={14}/></button>
             <button type="button" className="rounded-lg p-2 enabled:hover:bg-[var(--surface-muted)] disabled:invisible" disabled={!key(id)} aria-label={'移除'+label+'快捷键'} onClick={()=>update({[id]:''})}><Trash2 size={15}/></button>
           </div>
         </div>

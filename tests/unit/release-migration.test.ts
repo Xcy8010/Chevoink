@@ -159,7 +159,24 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const workbenchSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const releaseReadsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const workbenchSchema = () => releaseReadsSchema()
+    .replace(/^ {2}releaseReads[^\n]*\n/gm, '')
+    .replace(/^model AppReleaseRead \{\n[\s\S]*?^\}\n\n/gm, '')
+  it('permits only the exact additive release inbox receipt migration through API-only deployment',()=>{
+    const f=fixture()
+    const name='20261224080000_app_release_reads'
+    const sql='prisma/migrations/'+name+'/migration.sql'
+    writeFileSync(path.join(f.baseline,'prisma/schema.prisma'),workbenchSchema())
+    writeFileSync(path.join(f.candidate,'prisma/schema.prisma'),releaseReadsSchema())
+    const target=path.join(f.candidate,sql)
+    mkdirSync(path.dirname(target),{recursive:true})
+    writeFileSync(target,readFileSync(sql))
+    expect(releaseMigrationPlan(f.candidate,f.baseline)).toBe(name)
+    expect(readFileSync('deploy/deploy-production.sh','utf8')).toContain('app release reads migration requires API-only deployment')
+    writeFileSync(target,'SELECT 1;')
+    expect(()=>releaseMigrationPlan(f.candidate,f.baseline)).toThrow()
+  })
   const resetCardsSchema = () => workbenchSchema().split('\nmodel AdminShortcuts {')[0]
   it('allows only the reviewed workbench addition and preserves prior migration checksums', () => {
     const f = fixture()

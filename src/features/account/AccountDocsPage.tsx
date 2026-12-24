@@ -17,7 +17,7 @@ import { getAccountDocs, DOC_GROUPS, type DocEntry } from './docs-content'
 import { requestJson } from '@/app/api-client'
 import { useShellStore } from '@/store/useShellStore'
 import { formatAppReleaseTime } from '../../../shared/app-release-periods'
-import type { PublicAppReleaseActivation, PublicAppReleaseChangelog } from '../../../shared/contracts/app-release'
+import { releaseActivationKey, type PublicAppReleaseActivation, type PublicAppReleaseChangelog } from '../../../shared/contracts/app-release'
 
 type PageSection = DocEntry['sections'][number] & { release?: PublicAppReleaseActivation; earlyUpdates?: true }
 type PageDoc = Omit<DocEntry, 'sections'> & { sections: PageSection[] }
@@ -43,7 +43,7 @@ function changelogSection(release: PublicAppReleaseActivation): PageSection {
   const test = release.action === 'assign_test'
   const heading = test ? `${release.label} · 测试版`
     : release.action === 'rollback' ? `${release.label} · 恢复稳定版` : release.label
-  return { id: (test ? 'test-' : 'stable-') + release.revision, heading, release }
+  return { id: releaseActivationKey(release), heading, release }
 }
 
 const releaseNoteGroups = [['features', '新增功能'], ['fixes', '修复'], ['changes', '改进']] as const

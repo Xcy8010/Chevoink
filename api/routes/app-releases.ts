@@ -2,7 +2,8 @@ import { Router } from 'express'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { appReleaseExecuteSchema, appReleaseIdSchema, appReleasePreviewSchema } from '../../shared/contracts/app-release.js'
+import { appReleaseExecuteSchema, appReleaseIdSchema, appReleasePreviewSchema, releaseInboxReadSchema } from '../../shared/contracts/app-release.js'
+import { readReleaseInbox, markReleaseInboxRead } from '../lib/app-release-inbox.js'
 import { canonicalAppRoute } from '../../shared/app-release-route.js'
 import { requireAdmin, getRequestIp } from '../lib/admin-auth.js'
 import { bridgeSessionCookies, clearSession, getSessionUserId } from '../lib/auth-session.js'
@@ -80,6 +81,16 @@ publicAppReleaseRouter.get('/changelog', async (req, res) => {
  } catch (error) {
   sendRouteError(res, id, error)
  }
+})
+publicAppReleaseRouter.get('/changelog/inbox',async(req,res)=>{
+  const id=createRequestId()
+  res.setHeader('Cache-Control','private, no-store');res.vary('Cookie').vary('Authorization')
+  try {res.json(buildSuccess(id,await readReleaseInbox(req)))} catch(error){sendRouteError(res,id,error)}
+})
+publicAppReleaseRouter.post('/changelog/read',async(req,res)=>{
+  const id=createRequestId()
+  res.setHeader('Cache-Control','private, no-store')
+  try {const input=parseBody(releaseInboxReadSchema,req.body,'请选择要标记已读的更新日志。');res.json(buildSuccess(id,await markReleaseInboxRead(req,input)))} catch(error){sendRouteError(res,id,error)}
 })
 const router=Router()
 router.get('/',async(req,res)=>{const id=createRequestId();try{const actor=await requireAdmin(req);res.json(buildSuccess(id,await listAppReleases(actor.id)))}catch(error){sendRouteError(res,id,error)}})

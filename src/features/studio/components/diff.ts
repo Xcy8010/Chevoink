@@ -305,3 +305,191 @@ export function resolveReviewHunk(
 
   return { before: beforeLines.join('\n'), after: afterLines.join('\n') }
 }
+
+
+/** Paragraph review units are distinct from the contiguous line hunks used by
+ * legacy review receipts. Each nonblank changed paragraph owns its surrounding
+ * blank separator lines, and old/new paragraphs in an unmatched block pair by
+ * ordinal. Excess old/new paragraphs and blank-only edits remain reviewable. */
+export type ParagraphReviewRow = {
+  kind: 'unchanged' | 'added' | 'removed'
+  text: string
+  unitIndex: number | null
+  unitAnchor: boolean
+}
+
+type ParagraphReviewPart = { before: string[]; after: string[]; changed: boolean }
+
+function paragraphPieces(lines: string[]): string[][] {
+  const pieces: string[][] = []
+  let pending: string[] = []
+  for (const line of lines) {
+    pending.push(line)
+    if (line.trim()) {
+      pieces.push(pending)
+      pending = []
+    }
+  }
+  if (pending.length) {
+    if (pieces.length) pieces[pieces.length - 1].push(...pending)
+    else pieces.push(pending)
+  }
+  return pieces
+}
+
+// Exact LCS in bounded memory. Myers traces stay small for ordinary manuscript
+// edits; highly divergent chapters use the linear-space Hirschberg recurrence.
+function exactLargeParagraphOps(a: string[], b: string[]): DiffOp[] {
+  const limit = Math.min(a.length + b.length, 512)
+  const offset = limit + 1
+  let frontier = new Int32Array(2 * limit + 3).fill(-1)
+  frontier[offset + 1] = 0
+  const trace: Int32Array[] = []
+  for (let d = 0; d <= limit; d++) {
+    const current = frontier.slice()
+    for (let k = -d; k <= d; k += 2) {
+      const index = offset + k
+      let x = k === -d || (k !== d && frontier[index - 1] < frontier[index + 1]) ? frontier[index + 1] : frontier[index - 1] + 1
+      let y = x - k
+      while (x < a.length && y < b.length && a[x] === b[y]) { x++; y++ }
+      current[index] = x
+      if (x >= a.length && y >= b.length) {
+        const ops: DiffOp[] = []
+        for (let step = d; step > 0; step--) {
+          const prev = trace[step - 1], diagonal = x - y
+          const prevK = diagonal === -step || (diagonal !== step && prev[offset + diagonal - 1] < prev[offset + diagonal + 1]) ? diagonal + 1 : diagonal - 1
+          const prevX = prev[offset + prevK], prevY = prevX - prevK
+          while (x > prevX && y > prevY) { ops.push({ kind: 'unchanged', line: a[--x] }); y-- }
+          if (x === prevX) ops.push({ kind: 'added', line: b[--y] })
+          else ops.push({ kind: 'removed', line: a[--x] })
+        }
+        while (x > 0 && y > 0) { ops.push({ kind: 'unchanged', line: a[--x] }); y-- }
+        return ops.reverse()
+      }
+    }
+    trace.push(current)
+    frontier = current
+  }
+
+  const ops: DiffOp[] = []
+  function scores(alo: number, ahi: number, blo: number, bhi: number, reverse: boolean) {
+    const n = bhi - blo
+    const row = new Uint32Array(n + 1)
+    for (let i = 0; i < ahi - alo; i++) {
+      let diagonal = 0
+      const line = a[reverse ? ahi - 1 - i : alo + i]
+      for (let j = 1; j <= n; j++) {
+        const previous = row[j]
+        row[j] = line === b[reverse ? bhi - j : blo + j - 1] ? diagonal + 1 : Math.max(previous, row[j - 1])
+        diagonal = previous
+      }
+    }
+    return row
+  }
+  function split(alo: number, ahi: number, blo: number, bhi: number): number {
+    const middle = (alo + ahi) >> 1
+    const forward = scores(alo, middle, blo, bhi, false)
+    const backward = scores(middle, ahi, blo, bhi, true)
+    let best = -1, at = 0
+    for (let j = 0; j <= bhi - blo; j++) {
+      const score = forward[j] + backward[bhi - blo - j]
+      if (score > best) { best = score; at = j }
+    }
+    return blo + at
+  }
+  function walk(alo: number, ahi: number, blo: number, bhi: number) {
+    if (alo === ahi) { for (let j = blo; j < bhi; j++) ops.push({ kind: 'added', line: b[j] }); return }
+    if (blo === bhi) { for (let i = alo; i < ahi; i++) ops.push({ kind: 'removed', line: a[i] }); return }
+    if (ahi - alo === 1) {
+      let match = blo
+      while (match < bhi && b[match] !== a[alo]) match++
+      if (match === bhi) { ops.push({ kind: 'removed', line: a[alo] }); walk(ahi, ahi, blo, bhi); return }
+      walk(ahi, ahi, blo, match)
+      ops.push({ kind: 'unchanged', line: a[alo] })
+      walk(ahi, ahi, match + 1, bhi)
+      return
+    }
+    const middle = (alo + ahi) >> 1
+    const at = split(alo, ahi, blo, bhi)
+    walk(alo, middle, blo, at)
+    walk(middle, ahi, at, bhi)
+  }
+  // Disjoint lines need no quadratic recurrence.
+  const candidates = new Set(b)
+  if (!a.some(line => candidates.has(line))) return [...a.map(line => ({ kind: 'removed' as const, line })), ...b.map(line => ({ kind: 'added' as const, line }))]
+  walk(0, a.length, 0, b.length)
+  return ops
+}
+
+function paragraphReviewOps(before: string, after: string): DiffOp[] {
+  const old = before ? splitLines(before) : []
+  const next = after ? splitLines(after) : []
+  let prefix = 0, suffix = 0
+  while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++
+  while (suffix < old.length - prefix && suffix < next.length - prefix &&
+    old[old.length - suffix - 1] === next[next.length - suffix - 1]) suffix++
+  const a = old.slice(prefix, old.length - suffix), b = next.slice(prefix, next.length - suffix)
+  const identical = (line: string): DiffOp => ({ kind: 'unchanged', line })
+  const removed = (line: string): DiffOp => ({ kind: 'removed', line })
+  const added = (line: string): DiffOp => ({ kind: 'added', line })
+  let middle: DiffOp[]
+  if (!a.length) middle = b.map(added)
+  else if (!b.length) middle = a.map(removed)
+  else if (a.length * b.length <= 120000) middle = buildDiffOps(a.join('\n'), b.join('\n'))
+  else middle = exactLargeParagraphOps(a, b)
+
+  return [...old.slice(0, prefix).map(identical), ...middle, ...old.slice(old.length - suffix).map(identical)]
+}
+
+function paragraphReviewParts(before: string, after: string): ParagraphReviewPart[] {
+  const ops = paragraphReviewOps(before, after)
+  const parts: ParagraphReviewPart[] = []
+  let old: string[] = [], next: string[] = []
+  const flush = () => {
+    if (!old.length && !next.length) return
+    const removed = paragraphPieces(old), added = paragraphPieces(next)
+    for (let index = 0; index < Math.max(removed.length, added.length); index++) {
+      parts.push({ before: removed[index] ?? [], after: added[index] ?? [], changed: true })
+    }
+    old = []
+    next = []
+  }
+  for (const op of ops) {
+    if (op.kind === 'unchanged') {
+      flush()
+      parts.push({ before: [op.line], after: [op.line], changed: false })
+    } else if (op.kind === 'removed') old.push(op.line)
+    else next.push(op.line)
+  }
+  flush()
+  return parts
+}
+
+function reviewUnitAnchor(lines: string[]) {
+  const index = lines.findIndex(line => Boolean(line.trim()))
+  return index < 0 ? 0 : index
+}
+
+export function buildParagraphReviewRows(before: string, after: string): ParagraphReviewRow[] {
+  let unitIndex = 0
+  return paragraphReviewParts(before, after).flatMap<ParagraphReviewRow>(part => {
+    if (!part.changed) return part.after.map(text => ({ kind: 'unchanged' as const, text, unitIndex: null, unitAnchor: false }))
+    const unit = unitIndex++
+    const oldAnchor = reviewUnitAnchor(part.before), newAnchor = reviewUnitAnchor(part.after)
+    return [
+      ...part.before.map((text, index) => ({ kind: 'removed' as const, text, unitIndex: unit, unitAnchor: index === oldAnchor && !part.after.length })),
+      ...part.after.map((text, index) => ({ kind: 'added' as const, text, unitIndex: unit, unitAnchor: index === newAnchor })),
+    ]
+  })
+}
+
+export function resolveParagraphReview(before: string, after: string, unitIndex: number, decision: 'accept' | 'reject') {
+  const original: string[] = [], revised: string[] = []
+  let current = 0
+  for (const part of paragraphReviewParts(before, after)) {
+    const selected = part.changed && current++ === unitIndex
+    original.push(...(selected && decision === 'accept' ? part.after : part.before))
+    revised.push(...(selected && decision === 'reject' ? part.before : part.after))
+  }
+  return { before: original.join('\n'), after: revised.join('\n') }
+}

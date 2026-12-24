@@ -55,7 +55,7 @@ import { useImportCapabilities } from './components/use-import-capabilities'
 import { importDirectly } from './import-api'
 import { liveImportHandoff, readImportHandoff, readImportJobId, clearImportHandoff, type ImportAgentAttachment } from './lib/import-handoff'
 import type { NovelImportModelSelection } from '../../../shared/contracts/novel-import.js'
-import { buildReviewDiff, resolveReviewHunk } from './components/diff'
+import { buildReviewDiff, resolveReviewHunk, resolveParagraphReview } from './components/diff'
 import MetaPanel from './components/MetaPanel'
 import NovelCoverCropDialog from './components/NovelCoverCropDialog'
 import PublishMetadataDialog from './components/PublishMetadataDialog'
@@ -3543,33 +3543,38 @@ export default function StudioWorkspace() {
   }
 
   async function handleRevertPendingChapterReview(review: ChapterPendingReview) {
-    if (pendingChapterReviewBusy) {
-      return
-    }
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) return
+    const keepsCreatedChapter = review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before !== null
+    const keepsAcceptedText = keepsCreatedChapter || (review.rollbackSnapshot.kind === 'restore_chapter' && review.before?.content !== review.rollbackSnapshot.chapter.content)
 
+    const owner = workspaceOwnerRef.current
+    const stillCurrent = () => workspaceOwnerRef.current === owner && isCurrentChapterReview(review)
     setPendingChapterReviewBusy(true)
     try {
-      if (review.rollbackSnapshot.kind === 'restore_chapter') {
-        const restoredChapter = await updateChapterDraft(activeNovelId, review.rollbackSnapshot.chapter.id, {
-          title: review.rollbackSnapshot.chapter.title,
-          summary: review.rollbackSnapshot.chapter.summary.trim() || undefined,
-          content: review.rollbackSnapshot.chapter.content,
-          status: review.rollbackSnapshot.chapter.status,
-          visibility: review.rollbackSnapshot.chapter.visibility,
+      if (review.rollbackSnapshot.kind === 'restore_chapter' || keepsCreatedChapter) {
+        const restored = review.rollbackSnapshot.kind === 'restore_chapter' ? review.rollbackSnapshot.chapter : (review.before ?? review.after)
+        const restoredChapter = await updateChapterDraft(activeNovelId, restored.id, {
+          title: restored.title,
+          summary: restored.summary.trim() || undefined,
+          content: review.before?.content ?? restored.content,
+          status: restored.status,
+          visibility: restored.visibility,
           expectedRevision: review.after.revision,
         })
 
+        if (!stillCurrent()) return
         syncSavedChapterState(restoredChapter, {
           message: '已撤销本次正文变更。',
           wordCountDelta: restoredChapter.wordCount - review.after.content.length,
         })
       } else {
         await deleteChapterDraft(activeNovelId, review.after.id, review.after.revision)
+        if (!stillCurrent()) return
         syncLocalRollbackSnapshot(review.rollbackSnapshot)
       }
 
       setPendingChapterReviews((current) => current.filter((item) => item.id !== review.id))
-      if (review.rollbackSnapshot.kind === 'restore_chapter') {
+      if (review.rollbackSnapshot.kind === 'restore_chapter' || keepsCreatedChapter) {
         // 整章撤销后同样给出流转入口（删除新建章的分支会切章，由切章 effect 清空）
         setReviewHandoffChapterId(review.chapterId)
       }
@@ -3577,46 +3582,53 @@ export default function StudioWorkspace() {
         updateAgentArtifact(review.artifactId, (current) => ({
           ...current,
           pendingChapterReview: null,
-          replacedChapterContent: false,
-          appendedToChapter: false,
+          ...(keepsAcceptedText ? {} : { replacedChapterContent: false, appendedToChapter: false }),
         }))
       }
     } catch (error) {
+      if (!stillCurrent()) return
       setChapterSaveState('error')
       setChapterSaveMessage(error instanceof Error ? error.message : '撤销本次正文变更失败，请稍后重试。')
     } finally {
-      setPendingChapterReviewBusy(false)
+      if (workspaceOwnerRef.current === owner) setPendingChapterReviewBusy(false)
     }
+  }
+
+  function isCurrentChapterReview(review: ChapterPendingReview) {
+    const current = pendingChapterReviewsRef.current.find(item => item.id === review.id)
+    const sameDraft = (a: ChapterDraftState | null, b: ChapterDraftState | null) => a === b || Boolean(a && b &&
+      a.id === b.id && a.revision === b.revision && a.content === b.content && a.title === b.title && a.summary === b.summary &&
+      a.status === b.status && a.visibility === b.visibility && a.orderIndex === b.orderIndex && a.localOnly === b.localOnly)
+    return Boolean(current && current.chapterId === review.chapterId && sameDraft(current.before, review.before) && sameDraft(current.after, review.after) &&
+      current.lastAppliedEvent?.runId === review.lastAppliedEvent?.runId && current.lastAppliedEvent?.seq === review.lastAppliedEvent?.seq)
   }
 
   // Agent 面板✕图标的拒绝入口：先弹自定义确认框，确认后才真正撤销
   function handleRequestRejectPendingChapterReview(review: ChapterPendingReview) {
-    if (pendingChapterReviewBusy) {
-      return
-    }
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) return
 
     const chapterTitle = review.after.title.trim() || '当前章节'
     setWorkspaceDialog({
-      title: '撤销本次正文变更？',
+      title: '拒绝全部待审正文修改？',
       description:
-        review.rollbackSnapshot.kind === 'remove_created_chapter'
+        review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null
           ? `将删除本轮新建的《${chapterTitle}》并回到写入前的状态，删除后不可恢复。`
-          : `《${chapterTitle}》将恢复到本次写入前的内容，AI 新写的这部分正文会被移除。`,
-      confirmLabel: '撤销变更',
-      cancelLabel: '再想想',
+          : `《${chapterTitle}》将撤回仍待审的正文修改，已采纳的内容不会被撤回。`,
+      confirmLabel: '全部拒绝',
+      cancelLabel: '取消',
       tone: 'danger',
       onConfirm: () => handleRevertPendingChapterReview(review),
     })
   }
 
   // 块级采纳（片段右下角✓）：把该变更块写进审查基线；全部块定夺完毕即视为整章保留
-  function handleAcceptReviewHunk(review: ChapterPendingReview, hunkIndex: number) {
-    if (pendingChapterReviewBusy) {
+  function handleAcceptReviewHunk(review: ChapterPendingReview, hunkIndex: number, paragraph = false) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) {
       return
     }
 
     const beforeContent = review.before?.content ?? ''
-    const resolved = resolveReviewHunk(beforeContent, review.after.content, hunkIndex, 'accept')
+    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(beforeContent, review.after.content, hunkIndex, 'accept')
     if (buildReviewDiff(resolved.before, review.after.content).hunkCount === 0) {
       handleKeepPendingChapterReview(review)
       return
@@ -3632,20 +3644,23 @@ export default function StudioWorkspace() {
   }
 
   // 块级撤回：把该变更块从章节结果中还原并落库；全部块定夺完毕即结束审查
-  async function handleRejectReviewHunk(review: ChapterPendingReview, hunkIndex: number) {
-    if (pendingChapterReviewBusy) {
+  async function handleRejectReviewHunk(review: ChapterPendingReview, hunkIndex: number, paragraph = false) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) {
       return
     }
 
     const beforeContent = review.before?.content ?? ''
-    const { hunkCount } = buildReviewDiff(beforeContent, review.after.content)
-    // 本轮新建的章节只剩这一个变更块时，撤回等价于整章撤销（删除新建章节）
-    if (review.rollbackSnapshot.kind === 'remove_created_chapter' && hunkCount <= 1) {
+    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(beforeContent, review.after.content, hunkIndex, 'reject')
+    // Delete the new chapter only when no paragraph was accepted and this
+    // decision removes all of the pending content.
+    if (review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null && !resolved.after) {
       await handleRevertPendingChapterReview(review)
       return
     }
 
-    const resolved = resolveReviewHunk(beforeContent, review.after.content, hunkIndex, 'reject')
+    if (resolved.after === review.after.content) return
+    const owner = workspaceOwnerRef.current
+    const stillCurrent = () => workspaceOwnerRef.current === owner && isCurrentChapterReview(review)
     setPendingChapterReviewBusy(true)
     try {
       const savedChapter = await updateChapterDraft(activeNovelId, review.after.id, {
@@ -3657,6 +3672,7 @@ export default function StudioWorkspace() {
         expectedRevision: review.after.revision,
       })
 
+      if (!stillCurrent()) return
       syncSavedChapterState(savedChapter, {
         message: '已撤回该处变更。',
         wordCountDelta: savedChapter.wordCount - review.after.content.length,
@@ -3689,38 +3705,37 @@ export default function StudioWorkspace() {
         )
       }
     } catch (error) {
+      if (!stillCurrent()) return
       setChapterSaveState('error')
       setChapterSaveMessage(error instanceof Error ? error.message : '撤回该处变更失败，请稍后重试。')
     } finally {
-      setPendingChapterReviewBusy(false)
+      if (workspaceOwnerRef.current === owner) setPendingChapterReviewBusy(false)
     }
   }
 
   // 块级✕撤回入口：自定义弹窗确认后才真正回滚该处片段
-  function handleRequestRejectReviewHunk(review: ChapterPendingReview, hunkIndex: number) {
-    if (pendingChapterReviewBusy) {
+  function handleRequestRejectReviewHunk(review: ChapterPendingReview, hunkIndex: number, paragraph = false) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) {
       return
     }
 
-    if (review.rollbackSnapshot.kind === 'remove_created_chapter' &&
-      buildReviewDiff(review.before?.content ?? '', review.after.content).hunkCount <= 1) {
-      handleRequestRejectPendingChapterReview(review)
-      return
-    }
+    const deletesChapter = review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null &&
+      !(paragraph ? resolveParagraphReview : resolveReviewHunk)('', review.after.content, hunkIndex, 'reject').after
+    if (deletesChapter && !paragraph) { handleRequestRejectPendingChapterReview(review); return }
 
     setWorkspaceDialog({
-      title: '撤回这一处变更？',
-      description: '此处正文将恢复为 AI 写入前的内容，撤回后不可恢复。',
-      confirmLabel: '撤回',
-      cancelLabel: '再想想',
+      title: paragraph ? '拒绝这一段修改？' : '撤回这一处变更？',
+      description: paragraph ? (deletesChapter ? '这是本次新建章节最后一段待审内容，拒绝后将移除该章节。' : '仅撤回该段修改，其他待审内容及已采纳的内容不会受到影响。') : '此处正文将恢复为 AI 写入前的内容，撤回后不可恢复。',
+      confirmLabel: paragraph ? '拒绝' : '撤回',
+      cancelLabel: '取消',
       tone: 'danger',
-      onConfirm: () => handleRejectReviewHunk(review, hunkIndex),
+      onConfirm: () => handleRejectReviewHunk(review, hunkIndex, paragraph),
     })
   }
 
   // 计划审查条（plan/14 方案F）：✓保留仅清审查态；✕撤销把云端计划回写到本次修订前
   const { handleKeepPendingPlanReview, handleRevertPendingPlanReview, handleRequestRejectPendingPlanReview, handleAcceptPlanReviewHunk, handleRequestRejectPlanReviewHunk } = createPlanReviewActions({
-    savedPlanFiles, isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
+    readCurrentPlan: async id => (await listNovelPlanFiles(activeNovelId)).find(plan => plan.id === id), getCurrentReview: () => pendingPlanReviewRef.current, isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
     onSaved: refreshPlanLinks,
     pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
   })
@@ -3756,17 +3771,20 @@ export default function StudioWorkspace() {
       return
     }
 
+    const owner = workspaceOwnerRef.current
+    const reviews = [...pendingChapterReviews]
     setWorkspaceDialog({
       title: '撤销全部变更？',
-      description: '本轮全部正文变更与计划修订都会恢复到 AI 写入前的状态，撤销后不可恢复。',
+      description: '所有仍待审的正文修改和计划修订都将撤回，已采纳的内容不会受到影响。',
       confirmLabel: '全部撤销',
       cancelLabel: '再想想',
       tone: 'danger',
       onConfirm: async () => {
-        for (const review of [...pendingChapterReviewsRef.current]) {
+        for (const review of reviews) {
+          if (workspaceOwnerRef.current !== owner) return
           await handleRevertPendingChapterReview(review)
         }
-        await handleRevertPendingPlanReview()
+        if (workspaceOwnerRef.current === owner) await handleRevertPendingPlanReview()
       },
     })
   }
@@ -4649,6 +4667,8 @@ export default function StudioWorkspace() {
           handleRequestRejectReviewHunk(activeChapterPendingReview, hunkIndex)
         }
       }}
+      onAcceptReviewUnit={unit => { if (activeChapterPendingReview) handleAcceptReviewHunk(activeChapterPendingReview, unit, true) }}
+      onRejectReviewUnit={unit => { if (activeChapterPendingReview) handleRequestRejectReviewHunk(activeChapterPendingReview, unit, true) }}
       reviewFileIndex={activeReviewFileIndex}
       reviewFileCount={reviewFileCount}
       onNavigateReviewFile={handleNavigateReviewFile}
@@ -4662,6 +4682,8 @@ export default function StudioWorkspace() {
       onRevertPendingPlanReview={handleRequestRejectPendingPlanReview}
       onAcceptPlanReviewHunk={handleAcceptPlanReviewHunk}
       onRejectPlanReviewHunk={handleRequestRejectPlanReviewHunk}
+      onAcceptPlanReviewUnit={unit => handleAcceptPlanReviewHunk(unit, true)}
+      onRejectPlanReviewUnit={unit => handleRequestRejectPlanReviewHunk(unit, true)}
     />
     )
   }
@@ -5110,10 +5132,14 @@ export default function StudioWorkspace() {
                         before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content,
                         busy: pendingChapterReviewBusy, accept: () => handleKeepPendingChapterReview(activeChapterPendingReview),
                         reject: () => handleRequestRejectPendingChapterReview(activeChapterPendingReview),
+                        acceptUnit: unit => handleAcceptReviewHunk(activeChapterPendingReview, unit, true),
+                        rejectUnit: unit => handleRequestRejectReviewHunk(activeChapterPendingReview, unit, true),
                       } : workViewerMode === 'document' && activePlanPendingReview && activeWorkspaceDocument?.content === activePlanPendingReview.after
                         ? {
                           before: activePlanPendingReview.before, after: activePlanPendingReview.after, busy: pendingPlanReviewBusy,
                           accept: handleKeepPendingPlanReview, reject: handleRequestRejectPendingPlanReview,
+                          acceptUnit: unit => handleAcceptPlanReviewHunk(unit, true),
+                          rejectUnit: unit => handleRequestRejectPlanReviewHunk(unit, true),
                         } : undefined,
                   }}
                   covered={Boolean(writing)}

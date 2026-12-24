@@ -203,6 +203,8 @@ const updateAgentPlanSchema = z
     content: z.string().optional(),
     saved: z.boolean().optional(),
     position: z.number().int().positive().optional(),
+    expectedUpdatedAt: z.iso.datetime().optional(),
+    expectedTitle: z.string().max(160).optional(),
     ...planMetadataPatchSchema.shape,
   })
   .refine((patch) => patch.planKind !== undefined || patch.parentPlanId !== undefined || patch.target !== undefined || patch.expectedParentPlanHash !== undefined || patch.title !== undefined || patch.content !== undefined || patch.saved !== undefined || patch.position !== undefined)

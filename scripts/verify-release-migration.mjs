@@ -130,6 +130,12 @@ fullHistoryPlans.add(verifiedCreditMigrationName)
 fullHistoryPlans.add(governancePlan)
 reviewed.set(resetCardsMigrationName, resetCardsMigrationChecksum)
 fullHistoryPlans.add(resetCardsMigrationName)
+export const appReleaseReadsMigrationName = '20261224080000_app_release_reads'
+export const appReleaseReadsMigrationChecksum = '8847d932d9c375c4726f7a9966033aaafc74630b5a0c5772298fda0806ab5836'
+const appReleaseReadsBaselineSchema = '0891e60e1c44654e90586dc97a9d1cbef3fbc548394d3283aa5e8709ea2c9e1f'
+const appReleaseReadsCandidateSchema = '24744fa6fcfc095aa9117796cb2c6d7334b26f2b2a011a6e063840cfc3e9e6f3'
+reviewed.set(appReleaseReadsMigrationName, appReleaseReadsMigrationChecksum)
+fullHistoryPlans.add(appReleaseReadsMigrationName)
 const workbench = '20261220000100_admin_workbench'
 reviewed.set(workbench, 'd24127df0ee2c5d8f6a28edea59194f07a60d738f965062399c5e77b9ac31bb8')
 fullHistoryPlans.add(workbench)
@@ -160,6 +166,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const releaseReadsTarget = appReleaseReadsMigrationName + '/migration.sql'
+  if (digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsBaselineSchema
+    && digest(next.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
+    && !oldFiles.some(([name]) => name === releaseReadsTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== releaseReadsTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === releaseReadsTarget)?.[1] === appReleaseReadsMigrationChecksum) return appReleaseReadsMigrationName
   const resetCardsTarget = `${resetCardsMigrationName}/migration.sql`
   const workbenchTarget = `${workbench}/migration.sql`
   if (digest(previous.replaceAll('\r\n', '\n')) === resetCardsCandidateSchema
@@ -557,6 +569,27 @@ const userNotificationsState = {
     { name: 'user_notifications_user_id_fkey', kind: 'f', definition: 'FOREIGN KEY (user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE', valid: true },
   ],
   rowCount: 0,
+}
+const appReleaseReadsState = {
+  tables: [{ name: 'app_release_reads', kind: 'r' }],
+  columns: [
+    { name: 'user_id', type: 'character varying(64)', required: true, defaultValue: null },
+    { name: 'activation_key', type: 'character varying(24)', required: true, defaultValue: null },
+  ],
+  indexes: [{ name:'app_release_reads_pkey', unique:true, columns:['user_id','activation_key'],
+    definition:'CREATE UNIQUE INDEX app_release_reads_pkey ON public.app_release_reads USING btree (user_id, activation_key)',
+    valid:true,ready:true,partial:false,expression:false }],
+  constraints: [
+    {name:'app_release_reads_pkey',kind:'p',definition:'PRIMARY KEY (user_id, activation_key)',valid:true},
+    {name:'app_release_reads_user_id_fkey',kind:'f',definition:'FOREIGN KEY (user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE',valid:true},
+  ],
+  rowCount:0,
+}
+export function assertAppReleaseReadsState(state,phase,before) {
+  assertAddedTableState(state,phase,before,appReleaseReadsState,'App release reads')
+}
+export function readAppReleaseReadsState(tx,phase) {
+  return readAddedTableState(tx,phase,'app_release_reads')
 }
 function assertAddedTableState(state, phase, before, expected, label) {
   if (!['before', 'after'].includes(phase)) throw Error(`Invalid ${label.toLowerCase()} phase`)
@@ -1701,6 +1734,11 @@ async function main() {
       if (plan === emailAccountMigrationName) {
         const emailAccounts = await readEmailAccountMigrationState(tx, phase, before?.emailAccounts)
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, emailAccounts }
+      }
+      if (plan === appReleaseReadsMigrationName) {
+        const appReleaseReads = await readAppReleaseReadsState(tx, phase)
+        assertAppReleaseReadsState(appReleaseReads, phase, before?.appReleaseReads)
+        return { migration:plan, checksum:reviewed.get(plan), phase, checkedAt:new Date().toISOString(), database, migrations:rows, appReleaseReads }
       }
       if (plan === userNotificationsMigrationName) {
         const userNotifications = await readUserNotificationsState(tx, phase)

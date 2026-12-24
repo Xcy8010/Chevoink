@@ -96,6 +96,19 @@ html[data-desktop-page-leaving] :is(.desktop-caption, .desktop-window-outline) {
   pointer-events: none;
   transition: opacity 150ms ease-out;
 }
+.desktop-notice-layer:has(> .site-announcement-inbox:is(.site-announcement-inbox--rail,.site-announcement-inbox--mobile)[open])::before {
+  content: ''; position: absolute; inset: var(--caption-height, 0px) 0 0; background: transparent;
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); pointer-events: none;
+  transition: opacity 150ms ease-out;
+}
+.desktop-notice-layer:has(> .site-announcement-inbox--mobile[open])::before { background: #0004; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .desktop-notice-layer:has(> .site-announcement-inbox:is(.site-announcement-inbox--rail,.site-announcement-inbox--mobile)[open])::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-notice-layer:has(> .site-announcement-inbox[open])::before { transition: none; }
+}
+html[data-studio-reduced-motion=true] .desktop-notice-layer:has(> .site-announcement-inbox[open])::before { transition: none; }
 .desktop-notice-layer:has(> [data-phase='closing'])::before { opacity: 0; }
 body:has(.desktop-notice-layer > dialog[open]) .desktop-caption { pointer-events: none; }
 body:has(.desktop-notice-layer > dialog[open]) .desktop-caption :is(.desktop-drag, .desktop-window-controls) { pointer-events: auto; }

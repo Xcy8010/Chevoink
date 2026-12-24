@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { CirclePlus, Search, Settings, X } from 'lucide-react'
+import { CirclePlus, NotebookText, Search, Settings, X } from 'lucide-react'
 import AnnouncementBell from '@/features/site-content/AnnouncementBell'
+import { ReleaseInboxControl } from '@/features/site-content/ReleaseInbox'
 
 type Props = {
   open: boolean
@@ -162,6 +163,9 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
           {accountCard}
           <div className="ml-auto flex shrink-0 items-center">
             <AnnouncementBell placement="studio-mobile" />
+            <ReleaseInboxControl placement="studio-mobile">{release=><button type="button" aria-label="更新日志" title="更新日志" aria-haspopup="dialog" aria-expanded={release.expanded} aria-controls={release.expanded?release.dialogId:undefined} aria-description={release.hasUnread?'有未读更新日志':undefined} className={iconButton} onClick={event=>release.open(event.currentTarget)}>
+              <span className="relative inline-flex"><NotebookText aria-hidden="true" size={18}/>{release.hasUnread&&<span aria-hidden="true" className="site-announcement-bell-dot"/>}</span>
+            </button>}</ReleaseInboxControl>
             <button type="button" aria-label="创作区设置" title="创作区设置" className={iconButton} onClick={() => { onClose(); onOpenSettings() }}>
               <Settings aria-hidden="true" className="h-[21px] w-[21px]" />
             </button>

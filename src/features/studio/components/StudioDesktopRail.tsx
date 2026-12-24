@@ -1,8 +1,9 @@
 import { useShortcuts, shortcutLabel } from '../studio-shortcuts'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
-import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, Settings, Sparkles, UserRound } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, NotebookText, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
+import { ReleaseInboxControl } from '@/features/site-content/ReleaseInbox'
 import { StudioRailContext } from '@/components/layout/studio-rail-context'
 import { DesktopDestinationLinks } from '@/components/layout/DesktopNavigation'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
@@ -93,7 +94,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
 
   const hintBox = hint?.getBoundingClientRect()
   const creditHint = hint?.classList.contains('studio-credit-button')
-  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <aside ref={railRef} className="studio-desktop-rail" aria-label="创作区活动栏"
+  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <ReleaseInboxControl>{releases => <aside ref={railRef} className="studio-desktop-rail" aria-label="创作区活动栏"
     onMouseOver={event => showHint(event.target)}
     onMouseOut={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
     onFocus={event => showHint(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
@@ -109,10 +110,10 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
       {ide && <IdeNavigationRail {...ide} onSelect={tab => { navigateFromRail(); ide.onSelect(tab) }}
         onToggle={() => { navigateFromRail(); ide.onToggle() }} />}
       <button type="button" className="studio-rail-button" aria-label="更多入口"
-        aria-description={inbox.hasUnread ? '有未读站内通知' : undefined}
+        aria-description={inbox.hasUnread && releases.hasUnread ? '有未读站内通知和更新日志' : inbox.hasUnread ? '有未读站内通知' : releases.hasUnread ? '有未读更新日志' : undefined}
         aria-expanded={panel === 'more'} aria-controls={panel === 'more' ? cardId + '-more' : undefined}
         onClick={event => toggle('more', event.currentTarget)}><Ellipsis />
-        {inbox.hasUnread && <span aria-hidden="true" className="studio-more-unread" />}
+        {(inbox.hasUnread || releases.hasUnread) && <span aria-hidden="true" className="studio-more-unread" />}
       </button>
       <RailCard open={panel === 'more'} alignTop id={cardId + '-more'} label="更多入口" className="studio-rail-menu">
         <button type="button" aria-haspopup="dialog" aria-description={inbox.hasUnread ? '有未读通知' : undefined}
@@ -122,6 +123,11 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
             setPanel(null)
             setHint(null)
           }}><Bell />站内通知{inbox.hasUnread && <span aria-hidden="true" className="studio-inbox-item-dot" />}</button>
+        <button type="button" aria-haspopup="dialog" aria-description={releases.hasUnread?'有未读更新日志':undefined} onClick={()=>{
+          if(!activeTrigger.current)return
+          releases.open(activeTrigger.current)
+          setPanel(null);setHint(null)
+        }}><NotebookText/>更新日志{releases.hasUnread&&<span aria-hidden="true" className="studio-inbox-item-dot"/>}</button>
         <button type="button" role="switch" aria-label="正文追踪" aria-checked={autoFollow}
           onClick={() => setAutoFollow(!autoFollow)}><Crosshair />正文追踪
           <span aria-hidden="true" className="ml-auto text-xs text-[var(--text-tertiary)]">{autoFollow ? '已开启' : '已关闭'}</span>
@@ -153,7 +159,7 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
         <button type="button" onClick={() => { setPanel(null); onInvite() }}><Gift />邀请好友</button>
         <StudioAccountLinks onOpen={() => setPanel(null)} onFeedback={setFeedbackKind} />
     </RailAccount>
-  </aside>}</AnnouncementInboxControl>
+  </aside>}</ReleaseInboxControl>}</AnnouncementInboxControl>
     {feedbackKind && <FeedbackDialog open kind={feedbackKind} source={ide ? 'studio-ide' : 'studio-work'}
       onClose={() => { setFeedbackKind(null); activeTrigger.current?.focus() }} />}
   </>

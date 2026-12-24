@@ -277,3 +277,82 @@
 .vl-diff-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary) }
 .vl-diff-switch button { padding: 4px 8px }
 .vl-diff-switch button[aria-pressed=true] { background: var(--surface-muted); color: var(--text-primary) }
+
+
+/* One review toolbar across Work and Editor. Tips disappear before the
+   control groups wrap; the compact layout keeps every action reachable. */
+.vl-root[data-paragraph-review=true]:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px }
+.vl-root[data-paragraph-review=true] .vl-bar { z-index: 4; gap: 4px; padding-inline: 7px; flex-wrap: nowrap }
+.vl-root[data-paragraph-review=true] .vl-bar > div { min-width: 0; gap: 4px }
+.vl-root[data-paragraph-review=true] .vl-bar button { min-height: 32px; flex-shrink: 0; gap: 5px; white-space: nowrap }
+.vl-root[data-paragraph-review=true] .vl-bar kbd { font-size: 10px; letter-spacing: -.04em; color: inherit; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.vl-root[data-paragraph-review=true] .vl-bar .vl-all-decisions button { color: var(--text-secondary) }
+.vl-root[data-paragraph-review=true] .vl-bar .vl-all-decisions button:last-child { color: var(--text-primary) }
+.vl-root[data-paragraph-review=true] .vl-row { position: relative }
+.vl-row-actions { display: inline-flex; margin-inline-start: 8px; vertical-align: middle; align-items: center;
+  white-space: nowrap; user-select: none; gap: 2px; padding: 1px 2px; position: relative; z-index: 1;
+  border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-default); box-shadow: 0 2px 10px #0002;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease }
+.vl-row:hover .vl-row-actions, .vl-row:focus-within .vl-row-actions { opacity: 1; pointer-events: auto }
+.vl-row-actions button { width: 26px; height: 22px; border-radius: 5px }
+.vl-row-actions button:hover { background: var(--surface-hover) }
+.vl-row-accept { color: #168347 }
+.vl-row-reject { color: #dc342e }
+.dark .vl-row-accept { color: #49d887 }
+.dark .vl-row-reject { color: #ff6254 }
+@media (hover:none) { .vl-row-actions { opacity: 1; pointer-events: auto } }
+@media (prefers-reduced-motion: reduce) { .vl-row-actions { transition: none } }
+
+@container (max-width: 900px) {
+  .vl-root[data-paragraph-review=true] .vl-bar kbd { display: none }
+  .vl-root[data-paragraph-review=true] .vl-bar { gap: 3px; font-size: 12px }
+  .vl-root[data-paragraph-review=true] .vl-bar > div { gap: 3px }
+  .vl-root[data-paragraph-review=true] .vl-bar button { padding-inline: 6px }
+}
+@container (max-width: 560px) {
+  .vl-root[data-paragraph-review=true] .vl-bar {
+    display: grid; grid-template-columns: max-content max-content;
+    grid-template-areas: "changes paragraphs" "single all";
+    align-items: center; justify-content: center; gap: 3px 8px;
+    max-width: calc(100% - 12px); width: max-content; padding: 5px; bottom: 8px;
+  }
+  .vl-root[data-paragraph-review=true] .vl-bar > div { border: 0; padding: 0; gap: 2px; justify-content: center }
+  .vl-root[data-paragraph-review=true] .vl-bar > .vl-change-nav { grid-area: changes }
+  .vl-root[data-paragraph-review=true] .vl-bar > .vl-paragraph-nav { grid-area: paragraphs }
+  .vl-root[data-paragraph-review=true] .vl-bar > .vl-unit-decisions { grid-area: single }
+  .vl-root[data-paragraph-review=true] .vl-bar > .vl-all-decisions { grid-area: all }
+  .vl-root[data-paragraph-review=true] .vl-bar button { padding-inline: 5px }
+  .vl-root[data-paragraph-review=true] .vl-lines { padding-bottom: 116px }
+}
+@container (max-width: 385px) {
+  .vl-root[data-paragraph-review=true] .vl-bar { gap: 3px 4px }
+  .vl-root[data-paragraph-review=true] .vl-bar button { min-height: 36px }
+  .vl-row-actions { margin-inline-start: 5px; gap: 1px }
+  .vl-row-actions button { width: 25px }
+}
+
+.vl-row { position: relative }
+.vl-row[data-paragraph-flash]::after {
+  content: ""; position: absolute; inset: 0 0 0 var(--rail);
+  pointer-events: none; background: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  opacity: 0; animation: vl-paragraph-pulse-odd 1600ms ease-in-out;
+}
+.vl-row[data-paragraph-flash=even]::after { animation-name: vl-paragraph-pulse-even }
+@keyframes vl-paragraph-pulse-odd { 0%, 50%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } }
+@keyframes vl-paragraph-pulse-even { 0%, 50%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } }
+@media (prefers-reduced-motion: reduce) {
+  .vl-row[data-paragraph-flash]::after { animation: none; opacity: .85 }
+}
+html[data-studio-reduced-motion=true] .vl-row[data-paragraph-flash]::after { animation: none; opacity: .85 }
+
+@container (max-width: 285px) {
+  .vl-root[data-paragraph-review=true] .vl-bar { font-size: 10px; padding: 3px; gap: 2px }
+  .vl-root[data-paragraph-review=true] .vl-bar > div { gap: 0; font-size: 10px }
+  .vl-root[data-paragraph-review=true] .vl-bar button { padding-inline: 3px; min-height: 31px; gap: 0 }
+  .vl-root[data-paragraph-review=true] .vl-bar button.vl-accept { padding-inline: 5px }
+}
+@media (pointer: coarse) {
+  .vl-root[data-paragraph-review=true] .vl-bar button { min-height: 44px }
+  .vl-root[data-paragraph-review=true] .vl-row[data-unit-action=true] { min-height: 44px }
+  .vl-row-actions button { width: 36px; height: 36px }
+}

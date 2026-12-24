@@ -105,6 +105,27 @@ describe('actual release and admin routers on isolated PostgreSQL',()=>{
    const json = JSON.stringify(tester.body.data)
    expect(json).not.toMatch(/Unpublished draft title|operationId|actorId|artifactSha256|grant/)
    expect(json).not.toContain(adminId)
+   const authors = await Promise.all(['A','B'].map(suffix=>prisma.user.create({data:{nickname:'Synthetic inbox '+suffix,passwordHash:'unusable',createdAt:new Date('2026-12-01T00:00:00Z')}})))
+   try {
+    const response={append:()=>response} as unknown as Response
+    const tokens=await Promise.all(authors.map(async author=>(await createSession(author.id,response)).accessToken))
+    const getInbox=(i:number)=>request(app).get('/api/app-releases/changelog/inbox').set('Authorization','Bearer '+tokens[i])
+    const mark=(i:number,viewerId:string,keys:string[])=>request(app).post('/api/app-releases/changelog/read').set('Authorization','Bearer '+tokens[i]).send({viewerId,keys})
+    await request(app).get('/api/app-releases/changelog/inbox').expect(401)
+    const normal=(await getInbox(0).expect(200)).body.data
+    expect(normal.unreadKeys).toEqual(expect.arrayContaining(['stable-60','stable-61']))
+    expect(normal.test).toBeNull()
+    expect(normal.unreadKeys).not.toContain('test-41')
+    await mark(0,authors[1].id,['stable-60']).expect(409)
+    const receipt=await mark(0,authors[0].id,['stable-60','test-41','stable-62','stable-60']).expect(200)
+    expect(receipt.body.data.readKeys).toEqual(['stable-60'])
+    expect((await getInbox(0).expect(200)).body.data.unreadKeys).not.toContain('stable-60')
+    expect((await getInbox(1).expect(200)).body.data.unreadKeys).toContain('stable-60')
+    await mark(0,authors[0].id,['stable-61']).expect(200)
+    expect((await getInbox(0).expect(200)).body.data.unreadKeys).not.toContain('stable-61')
+   } finally {
+    await prisma.user.deleteMany({where:{id:{in:authors.map(author=>author.id)}}})
+   }
    await prisma.appReleaseChannel.update({ where: { channel: 'test' }, data: { enabled: false, revision: 42 } })
    expect((await read().set('Authorization', 'Bearer ' + token).expect(200)).body.data.test).toBeNull()
   } finally {

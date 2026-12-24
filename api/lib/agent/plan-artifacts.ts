@@ -5,7 +5,7 @@ import { DataAccessError, prisma } from '../prisma.js'
 import { activeChapterScope } from '../data/internal.js'
 import { orderPlanFiles } from '../../../shared/plan-order.js'
 import type { PlanLinkFields, PlanMetadataPatch } from '../../../shared/contracts/novel-plans.js'
-import { applyPlanMetadataPatch, planKind, planLinkFields, type PlanRow } from './novel-plan-contract.js'
+import { applyPlanMetadataPatch, planKind, planLinkFields, planMetadata, type PlanRow } from './novel-plan-contract.js'
 import { chapterPlanOrderingEnabled } from './sequential-writing-rollout.js'
 
 /**
@@ -203,7 +203,7 @@ export async function createNovelPlanArtifact(
 export async function updateNovelPlanArtifact(
   userId: string,
   artifactId: string,
-  patch: { title?: string; content?: string; saved?: boolean; position?: number } & PlanMetadataPatch,
+  patch: { title?: string; content?: string; saved?: boolean; position?: number; expectedUpdatedAt?: string; expectedTitle?: string } & PlanMetadataPatch,
   transaction?: Prisma.TransactionClient,
 ): Promise<{ item: NovelPlanArtifact }> {
   if (!transaction) return prisma.$transaction(tx => updateNovelPlanArtifact(userId, artifactId, patch, tx))
@@ -220,6 +220,10 @@ export async function updateNovelPlanArtifact(
     throw new DataAccessError(404, 'NOT_FOUND', '计划不存在或无权访问。')
   }
 
+  if ((patch.expectedUpdatedAt !== undefined && (artifact.updatedAt.toISOString() !== patch.expectedUpdatedAt || !planMetadata(artifact.metadata).savedAsPlan)) ||
+      (patch.expectedTitle !== undefined && artifact.title !== patch.expectedTitle)) {
+    throw new DataAccessError(409, 'PLAN_REVISION_CONFLICT', '计划已发生变化，未覆盖最新内容。')
+  }
   const byChapter = await chapterPlanOrderingEnabled(userId, db)
   const metadata = await applyPlanMetadataPatch(db, userId, artifact.run.novelId!, artifact, patch, patch.content ?? artifact.content)
 

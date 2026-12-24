@@ -103,6 +103,9 @@ export async function resolveDetailPlanWrite(db: Prisma.TransactionClient, userI
 
 export async function applyPlanMetadataPatch(db: Prisma.TransactionClient, userId: string, novelId: string,
   existing: PlanRow | null, patch: PlanMetadataPatch, content: string) {
+  if (existing && patch.expectedPlanHash !== undefined && patch.expectedPlanHash !== novelPlanHash(existing)) {
+    throw new DataAccessError(409, 'PLAN_REVISION_CONFLICT', '计划内容或关联已变化，请读取当前版本后再保存。')
+  }
   const before = existing ? planMetadata(existing.metadata) : {}
   const metadata: Record<string, unknown> = { ...before, savedAsPlan: before.savedAsPlan ?? true }
   const kind = patch.planKind ?? planKind(before)

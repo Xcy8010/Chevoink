@@ -3,7 +3,7 @@ import { sidebarGesture } from '../../src/features/studio/sidebar-gesture'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import StudioShortcutSettings from '../../src/features/studio/components/StudioShortcutSettings'
-import { commandIds, commands, shortcutChord, canDispatch } from '../../src/features/studio/studio-shortcuts'
+import { commandIds, globalCommandIds, commands, shortcutChord, canDispatch, shortcutConflict } from '../../src/features/studio/studio-shortcuts'
 
 afterEach(()=>{ cleanup(); localStorage.clear() })
 const button=(name:string)=>screen.getByRole('button',{name})
@@ -18,7 +18,7 @@ it('only binds modified keys and ignores input composition, modal dialogs and re
   expect(canDispatch(ctrl)).toBe(true)
   render(<div aria-modal="true"/>)
   expect(canDispatch(ctrl)).toBe(false)
-  const bound = commandIds.map(id=>commands[id][2]).filter(Boolean)
+  const bound = globalCommandIds.map(id=>commands[id][2]).filter(Boolean)
   expect(new Set(bound).size).toBe(bound.length)
 })
 
@@ -48,4 +48,20 @@ it('reopens at the point of reversal after dragging beyond the fold threshold an
 })
 it('all top menu operations have default chords except document pickers and help',()=>{
   expect(commandIds.filter(id=>!commands[id][2])).toEqual(['chapters','plans','suggestion','bug','docs'])
+})
+
+it('registers contextual review and authorization commands, checks conflicts and restores defaults',()=>{
+  render(<StudioShortcutSettings/>)
+  fireEvent.click(button('修改下一处变更快捷键'))
+  fireEvent.keyDown(screen.getByLabelText('录入下一处变更快捷键'),{ctrlKey:true,key:'ArrowUp'})
+  expect(screen.getByRole('alert').textContent).toContain('上一处变更')
+  fireEvent.keyDown(screen.getByLabelText('录入下一处变更快捷键'),{altKey:true,key:'j'})
+  expect(button('修改下一处变更快捷键').textContent).toBe('Alt+J')
+  fireEvent.click(button('移除下一处变更快捷键'))
+  expect(button('修改下一处变更快捷键').textContent).toBe('未分配')
+  fireEvent.click(button('恢复下一处变更默认快捷键'))
+  expect(button('修改下一处变更快捷键').textContent).toBe('Ctrl+↓')
+  expect(shortcutConflict('replaceApprove','Ctrl+Enter',id=>commands[id][2])).toBeUndefined()
+  expect(commandIds.filter(id=>id.startsWith('review'))).toHaveLength(8)
+  expect(commandIds.filter(id=>id.startsWith('permission')||id.startsWith('replace'))).toHaveLength(6)
 })

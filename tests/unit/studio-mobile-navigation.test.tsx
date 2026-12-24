@@ -9,6 +9,7 @@ import InviteCreditsDialog from '@/features/account/InviteCreditsDialog'
 import type { MobileView } from '@/features/studio/types'
 import { mockNativeDialog } from '../helpers/test-native-dialog'
 
+vi.mock('@/features/site-content/ReleaseInbox',()=>({ReleaseInboxControl:({children}:{children:(control:{hasUnread:boolean;open:()=>void;dialogId:string;expanded:boolean})=>ReactNode})=>children({hasUnread:false,open:vi.fn(),dialogId:'release-inbox',expanded:false})}))
 vi.mock('@/features/site-content/announcement-inbox-api', () => ({
   useAnnouncementInbox: () => ({
     query: { data: { items: [] }, refetch: vi.fn() },
@@ -122,7 +123,8 @@ describe('controlled mobile workspace navigation', () => {
     const navigation = screen.getByRole('dialog', { name: '创作区导航' })
     const settings = screen.getByRole('button', { name: '创作区设置' })
     const scroll = navigation.querySelector('[data-studio-mobile-navigation-scroll]')
-    expect(bell.nextElementSibling).toBe(settings)
+    expect(bell.nextElementSibling).toBe(screen.getByRole('button',{name:'更新日志'}))
+    expect(bell.nextElementSibling?.nextElementSibling).toBe(settings)
     expect(bell.classList.contains('site-announcement-bell--plain')).toBe(true)
     expect(bell.closest('footer')?.contains(screen.getByText('作者信息'))).toBe(true)
     expect(scroll?.contains(bell)).toBe(false)

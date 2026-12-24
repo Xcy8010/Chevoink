@@ -1,7 +1,7 @@
 import { StudioPresence } from './StudioPresence'
 import StudioPaneSkeleton from './StudioPaneSkeleton'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, FilePenLine, FolderPlus, MessageSquarePlus, MoreHorizontal, RefreshCcw, Settings2, Upload } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FilePenLine, FolderPlus, MessageSquarePlus, MoreHorizontal, RefreshCcw, Settings2, Upload } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
 import type { ChapterStatus } from '../../../../shared/contracts/index.js'
@@ -10,8 +10,9 @@ import { type ChapterDraftState, type ChapterPendingReview, type PlanPendingRevi
 import ChapterChangeReview, { NextReviewFilePill } from './ChapterChangeReview'
 import PlanChangeReview from './PlanChangeReview'
 import PlanMarkdownEditor from './PlanMarkdownEditor'
-import { useWritePosition, type WritePosition } from './chapter-viewer-layout'
+import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import LocalFirstTextarea from './LocalFirstTextarea'
+import ViewerLines, { type ViewerReview } from './ViewerLines'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 
 type EditorCanvasProps = {
@@ -49,6 +50,8 @@ type EditorCanvasProps = {
   onRevertPendingReview?: () => void
   onAcceptReviewHunk?: (hunkIndex: number) => void
   onRejectReviewHunk?: (hunkIndex: number) => void
+  onAcceptReviewUnit?: (unitIndex: number) => void
+  onRejectReviewUnit?: (unitIndex: number) => void
   /** 待审文件序号（1 基）与总数：审查条「文件 x/y」多章导航 */
   reviewFileIndex?: number
   reviewFileCount?: number
@@ -62,6 +65,8 @@ type EditorCanvasProps = {
   onRevertPendingPlanReview?: () => void
   onAcceptPlanReviewHunk?: (hunkIndex: number) => void
   onRejectPlanReviewHunk?: (hunkIndex: number) => void
+  onAcceptPlanReviewUnit?: (unitIndex: number) => void
+  onRejectPlanReviewUnit?: (unitIndex: number) => void
   /** Mobile and desktop use distinct toolbars over the same document. */
   variant?: 'default' | 'mobile'
   onSelectMobileChapter?: () => void
@@ -107,6 +112,8 @@ export default function EditorCanvas({
   onRevertPendingReview,
   onAcceptReviewHunk,
   onRejectReviewHunk,
+  onAcceptReviewUnit,
+  onRejectReviewUnit,
   reviewFileIndex = 1,
   reviewFileCount = 1,
   onNavigateReviewFile,
@@ -118,6 +125,8 @@ export default function EditorCanvas({
   onRevertPendingPlanReview,
   onAcceptPlanReviewHunk,
   onRejectPlanReviewHunk,
+  onAcceptPlanReviewUnit,
+  onRejectPlanReviewUnit,
   variant = 'default',
   onSelectMobileChapter,
   mobileScope,
@@ -141,6 +150,14 @@ export default function EditorCanvas({
   const mobileChapterScope = JSON.stringify([mobileScope, chapterDraft?.id])
   const mobileReviewScroll = useRef<{ scope: string; top: number } | null>(null)
   const reviewingChapter = Boolean(pendingChapterReview)
+  const chapterUnitReview: ViewerReview | undefined = pendingChapterReview && onAcceptReviewUnit && onRejectReviewUnit && onKeepPendingReview && onRevertPendingReview
+    ? { before: pendingChapterReview.before?.content ?? '', after: pendingChapterReview.after.content, busy: pendingChapterReviewBusy,
+        accept: onKeepPendingReview, reject: onRevertPendingReview, acceptUnit: onAcceptReviewUnit, rejectUnit: onRejectReviewUnit }
+    : undefined
+  const planUnitReview: ViewerReview | undefined = pendingPlanReview && onAcceptPlanReviewUnit && onRejectPlanReviewUnit && onKeepPendingPlanReview && onRevertPendingPlanReview
+    ? { before: pendingPlanReview.before, after: pendingPlanReview.after, busy: pendingPlanReviewBusy,
+        accept: onKeepPendingPlanReview, reject: onRevertPendingPlanReview, acceptUnit: onAcceptPlanReviewUnit, rejectUnit: onRejectPlanReviewUnit }
+    : undefined
   const canEditSelection = Boolean(selection?.text.trim() && !reviewingChapter && !writeLocked && !streaming)
   const mobileChapterEditor = isMobile && !workspaceDocument && Boolean(chapterDraft)
   const rememberMobileReviewScroll = useCallback((top: number) => {
@@ -201,7 +218,9 @@ export default function EditorCanvas({
             )}
           </div>
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="mb-3 text-sm text-[rgb(153,27,27)]">{chapterSaveMessage}</p> : null}
-          {workspaceDocument.kind === 'plan' && pendingPlanReview ? (
+          {workspaceDocument.kind === 'plan' && planUnitReview ? (
+            <div className="min-h-[55vh] flex-1"><ViewerLines key={pendingPlanReview?.id} value={planUnitReview.after} actions={{ review: planUnitReview, disabled: writeLocked || streaming }} className="font-mono text-[13px] leading-7" /></div>
+          ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               review={pendingPlanReview}
               busy={pendingPlanReviewBusy}
@@ -288,7 +307,9 @@ export default function EditorCanvas({
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="px-4 py-2 text-sm text-[rgb(153,27,27)] xl:px-6">{chapterSaveMessage}</p> : null}
-          {workspaceDocument.kind === 'plan' && pendingPlanReview ? (
+          {workspaceDocument.kind === 'plan' && planUnitReview ? (
+            <ViewerLines key={pendingPlanReview?.id} value={planUnitReview.after} actions={{ review: planUnitReview, disabled: writeLocked || streaming }} className="font-mono text-[13px] leading-7" />
+          ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               inline
               review={pendingPlanReview}
@@ -460,7 +481,11 @@ export default function EditorCanvas({
             ) : null}</StudioPresence>
           </div>
         </div>
-        {pendingChapterReview ? (
+        {chapterUnitReview ? (
+          <ViewerLines key={pendingChapterReview?.id} value={chapterUnitReview.after}
+            actions={{ review: chapterUnitReview, disabled: writeLocked || streaming }} className={chapterBodyClass}
+            onReviewScroll={rememberMobileReviewScroll} />
+        ) : pendingChapterReview ? (
           <ChapterChangeReview
             key={JSON.stringify([mobileChapterScope, pendingChapterReview.id])}
             mobile
@@ -538,7 +563,17 @@ export default function EditorCanvas({
       </header>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {pendingChapterReview ? (
+        {chapterUnitReview ? (
+          <>
+            {reviewFileCount > 1 && onNavigateReviewFile && <div className="flex shrink-0 items-center justify-end gap-1 px-4 py-1 text-xs text-[var(--text-secondary)]">
+              <button type="button" aria-label="上一待审章节" className="rounded-md p-1 hover:bg-[var(--surface-muted)]" onClick={() => onNavigateReviewFile(-1)}><ChevronLeft size={16} /></button>
+              <span>待审文件 {reviewFileIndex} / {reviewFileCount}</span>
+              <button type="button" aria-label="下一待审章节" className="rounded-md p-1 hover:bg-[var(--surface-muted)]" onClick={() => onNavigateReviewFile(1)}><ChevronRight size={16} /></button>
+            </div>}
+            <ViewerLines key={pendingChapterReview?.id} value={chapterUnitReview.after}
+              actions={{ review: chapterUnitReview, disabled: writeLocked || streaming }} className={chapterBodyClass} />
+          </>
+        ) : pendingChapterReview ? (
           <ChapterChangeReview
             inline
             review={pendingChapterReview}

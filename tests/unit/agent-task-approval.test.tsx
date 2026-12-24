@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AgentPermissionCard } from '../../src/features/studio/agent/components/AgentPermissionCard'
 import { composerTaskApprovals } from '../../shared/agent-approval.js'
@@ -7,7 +7,7 @@ import { grantAlwaysAllow, grantLiveRunTools, waitForApproval, hasAlwaysAllow, r
 import { grantTaskTools, taskToolGrant } from '../../api/lib/agent/task-tool-grants.js'
 import type { RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 
-afterEach(cleanup)
+afterEach(()=>{cleanup();localStorage.clear()})
 const approval = { callId: 'merge', toolName: 'chapter_merge', title: 'raw', args: {}, expiresAt: 'future', allowAlways: true }
 it.each([['允许一次', true, false], ['始终允许', true, true], ['拒绝本次', false, false]] as const)('submits only one %s decision', (label, approved, task) => {
   const send = vi.fn(() => new Promise<void>(() => {}))
@@ -115,4 +115,28 @@ it('opens and dismisses scope details without making an approval decision', () =
   fireEvent.pointerDown(document.body)
   expect(screen.queryByRole('tooltip')).toBeNull()
   expect(send).not.toHaveBeenCalled()
+})
+
+it('updates authorization shortcut display immediately and blocks disabled approval keys',()=>{
+  const send=vi.fn()
+  render(<AgentPermissionCard approval={{...approval,toolName:'changeset_apply',args:{changeSetId:'preview'}}} onResolve={send}/>)
+  act(()=>{localStorage.setItem('chevoink:studio:shortcuts:undefined',JSON.stringify({replaceApprove:'Alt+J',replaceDeny:''}));window.dispatchEvent(new Event('studio-shortcut-change'))})
+  expect(screen.getByText('Alt+J')).toBeTruthy()
+  expect(screen.queryByText('Esc')).toBeNull()
+  fireEvent.keyDown(document.body,{key:'Escape'})
+  fireEvent.keyDown(document.body,{key:'Enter',ctrlKey:true})
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.keyDown(document.body,{key:'j',altKey:true})
+  expect(screen.getByRole('button',{name:'确认替换'})).toBeTruthy()
+  expect(send).not.toHaveBeenCalled()
+})
+it('updates normal approval binding immediately without bypassing focus',()=>{
+  const send=vi.fn()
+  render(<AgentPermissionCard approval={approval} onResolve={send}/>)
+  act(()=>{localStorage.setItem('chevoink:studio:shortcuts:undefined',JSON.stringify({permissionOnce:'Alt+J'}));window.dispatchEvent(new Event('studio-shortcut-change'))})
+  expect(screen.getByText('Alt+J')).toBeTruthy()
+  fireEvent.keyDown(document.body,{key:'Enter',ctrlKey:true})
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.keyDown(document.body,{key:'j',altKey:true})
+  expect(send).toHaveBeenCalledExactlyOnceWith(true,false)
 })

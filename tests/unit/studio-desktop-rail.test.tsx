@@ -20,6 +20,7 @@ const inboxState = vi.hoisted(() => ({
   query: { data: undefined as AnnouncementInbox | undefined, refetch: vi.fn() },
   read: { reset: vi.fn(), mutate: vi.fn() }, viewerId: 'writer',
 }))
+vi.mock('../../src/features/site-content/ReleaseInbox',()=>({ReleaseInboxControl:({children}:{children:(control:{hasUnread:boolean;open:()=>void;dialogId:string;expanded:boolean})=>React.ReactNode})=>children({hasUnread:false,open:vi.fn(),dialogId:'release-inbox',expanded:false})}))
 vi.mock('../../src/features/site-content/announcement-inbox-api', () => ({ useAnnouncementInbox: () => inboxState }))
 beforeEach(() => {
   inboxState.query.data = undefined
@@ -207,7 +208,8 @@ it.each(['studio', 'editor'])('places the shared tracking switch immediately aft
   fireEvent.click(screen.getByRole('button', { name: '更多入口' }))
   const menu = within(screen.getByRole('region', { name: '更多入口' }))
   const toggle = menu.getByRole('switch', { name: '正文追踪' })
-  expect(toggle.previousElementSibling).toBe(menu.getByRole('button', { name: '站内通知' }))
+  expect(toggle.previousElementSibling).toBe(menu.getByRole('button', { name: '更新日志' }))
+  expect(toggle.previousElementSibling?.previousElementSibling).toBe(menu.getByRole('button', { name: '站内通知' }))
   const initial = useAgentStore.getState().autoFollow
   fireEvent.click(toggle)
   expect(toggle.getAttribute('aria-checked')).toBe(String(!initial))

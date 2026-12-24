@@ -36,6 +36,21 @@ async function fixture(work: (data: { userId: string; novelId: string; runId: st
 }
 
 describe.skipIf(!available)('outline/detail metadata persistence and compiler dependencies (PostgreSQL)', () => {
+  it('rejects stale review CAS for legacy and structured plan writes including un-save and title-only edits',()=>fixture(async f=>{
+    for(const kind of ['legacy','outline'] as const){
+      const created=(await createNovelPlanArtifact(f.userId,f.novelId,'Review '+kind,{planKind:'outline'})).item
+      if(kind==='legacy') await prisma.agentArtifact.update({where:{id:created.id},data:{metadata:{savedAsPlan:true}}})
+      const current=(await listNovelPlanArtifacts(f.userId,f.novelId)).items.find(plan=>plan.id===created.id)!
+      const revision={expectedPlanHash:current.planHash,expectedTitle:current.title,expectedUpdatedAt:current.updatedAt}
+      await updateNovelPlanArtifact(f.userId,current.id,{title:'New author title '+kind})
+      await expect(updateNovelPlanArtifact(f.userId,current.id,{saved:false,...revision})).rejects.toMatchObject({code:'PLAN_REVISION_CONFLICT'})
+      const latest=(await listNovelPlanArtifacts(f.userId,f.novelId)).items.find(plan=>plan.id===created.id)!
+      await updateNovelPlanArtifact(f.userId,current.id,{content:'New author body',expectedPlanHash:latest.planHash})
+      await expect(updateNovelPlanArtifact(f.userId,current.id,{content:'stale rollback',expectedPlanHash:latest.planHash})).rejects.toMatchObject({code:'PLAN_REVISION_CONFLICT'})
+      expect((await listNovelPlanArtifacts(f.userId,f.novelId)).items.find(plan=>plan.id===current.id)?.content).toBe('New author body')
+    }
+  }))
+
   it('orders details by chapter until an author moves them, using the displayed order for that move', () => fixture(async f => {
     const parent = (await createNovelPlanArtifact(f.userId, f.novelId, '三章合成大纲', { planKind: 'outline' })).item
     await prisma.chapter.update({ where: { id: f.chapterId }, data: { orderIndex: 16 } })

@@ -33,6 +33,10 @@ export type PublicAppReleaseActivation = {
   notes: PublicReleaseNotes
 }
 export type PublicAppReleaseChangelog = { stable: PublicAppReleaseActivation[]; test: PublicAppReleaseActivation | null }
+export const releaseActivationKey = (release:PublicAppReleaseActivation) => (release.action === 'assign_test' ? 'test-' : 'stable-') + release.revision
+export const releaseInboxReadSchema = z.object({ viewerId:z.string().min(1).max(64), keys:z.array(z.string().regex(/^(stable|test)-[1-9]\d{0,9}$/)).min(1).max(500) }).strict()
+export type ReleaseInboxRead = z.infer<typeof releaseInboxReadSchema>
+export type ReleaseInbox = PublicAppReleaseChangelog & {viewerId:string; unreadKeys:string[]}
 export const appReleaseActions=['assign_test','full_release','rollback','withdraw_test','discard_candidate'] as const
 export type AppReleaseAction=typeof appReleaseActions[number]
 export const appReleasePreviewSchema=z.object({action:z.enum(appReleaseActions),releaseId:appReleaseIdSchema})

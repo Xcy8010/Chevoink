@@ -1,13 +1,15 @@
 import type { Dispatch, SetStateAction } from 'react'
-import { updateNovelPlanFile } from '../api'
+import { updateNovelPlanFile, type NovelPlanFileItem } from '../api'
 import { useAgentStore } from '../agent/agentStore'
-import { buildReviewDiff, resolveReviewHunk } from './diff'
+import { buildReviewDiff, resolveReviewHunk, resolveParagraphReview } from './diff'
 import type { AgentArtifact, PlanPendingReview, SaveState, WorkspaceConfirmation, WorkspacePlanFile } from '../types'
 
 type PlanReviewActions = {
+  readCurrentPlan: (id:string) => Promise<NovelPlanFileItem | undefined>
   savedPlanFiles?: WorkspacePlanFile[]
   isCurrentNovel?: () => boolean
   onSaved?: () => void
+  getCurrentReview?: () => PlanPendingReview | null
   pendingPlanReview: PlanPendingReview | null
   pendingPlanReviewBusy: boolean
   setPendingPlanReview: Dispatch<SetStateAction<PlanPendingReview | null>>
@@ -22,10 +24,27 @@ type PlanReviewActions = {
 
 /** Plan review decisions, preserving confirmation and server-write ordering. */
 export function createPlanReviewActions({
-  savedPlanFiles = [], isCurrentNovel = () => true, onSaved, pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
+  readCurrentPlan, isCurrentNovel = () => true, onSaved, pendingPlanReview, getCurrentReview = () => pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
 }: PlanReviewActions) {
+  function currentReviewMatches(review: PlanPendingReview) {
+    const current = getCurrentReview()
+    return isCurrentNovel() && current?.id === review.id && current.before === review.before && current.after === review.after &&
+      current.backendArtifactId === review.backendArtifactId && current.title === review.title &&
+      current.beforeTitle === review.beforeTitle && current.isCreate === review.isCreate && current.partialAccepted === review.partialAccepted &&
+      current.lastAppliedEvent?.runId === review.lastAppliedEvent?.runId && current.lastAppliedEvent?.seq === review.lastAppliedEvent?.seq
+  }
+
+  async function reviewVersion(review:PlanPendingReview) {
+    const current = await readCurrentPlan(review.backendArtifactId)
+    if (!currentReviewMatches(review)) return null
+    if (!current || current.title !== review.title || current.content !== review.after || !current.planHash || !current.updatedAt) {
+      throw new Error('计划已发生变化，请查看最新内容后再拒绝修改。')
+    }
+    return {expectedPlanHash:current.planHash,expectedTitle:current.title,expectedUpdatedAt:current.updatedAt}
+  }
+
   function handleKeepPendingPlanReview() {
-    if (!pendingPlanReview || pendingPlanReviewBusy) {
+    if (!pendingPlanReview || pendingPlanReviewBusy || !currentReviewMatches(pendingPlanReview)) {
       return
     }
     useAgentStore.getState().markWorkspaceActivitiesAccepted({ toolNames: ['plan_save'] })
@@ -35,7 +54,7 @@ export function createPlanReviewActions({
   }
 
   async function handleRevertPendingPlanReview() {
-    if (!pendingPlanReview || pendingPlanReviewBusy) {
+    if (!pendingPlanReview || pendingPlanReviewBusy || !currentReviewMatches(pendingPlanReview)) {
       return
     }
 
@@ -43,10 +62,12 @@ export function createPlanReviewActions({
     setPendingPlanReviewBusy(true)
     try {
       // 新建计划的撤销：直接从计划夹移除，而非回写空内容
-      if (review.isCreate) {
-        await updateNovelPlanFile(review.backendArtifactId, { saved: false })
+      const version = await reviewVersion(review)
+      if (!version) return
+      if (review.isCreate && !review.partialAccepted) {
+        await updateNovelPlanFile(review.backendArtifactId, { saved: false, ...version })
 
-        if (!isCurrentNovel()) return
+        if (!currentReviewMatches(review)) return
         onSaved?.()
         setServerPlanFiles((current) =>
           current.filter((plan) => plan.backendArtifactId !== review.backendArtifactId),
@@ -68,13 +89,12 @@ export function createPlanReviewActions({
         return
       }
 
-      const planHash = savedPlanFiles.find(plan => plan.backendArtifactId === review.backendArtifactId)?.planHash
       const item = await updateNovelPlanFile(review.backendArtifactId, {
         title: review.beforeTitle,
         content: review.before,
-        ...(planHash ? { expectedPlanHash: planHash } : {}),
+        ...version,
       })
-      if (!isCurrentNovel()) return
+      if (!currentReviewMatches(review)) return
       onSaved?.()
 
       // 本地计划夹/产物列表同步回修订前的内容
@@ -105,7 +125,7 @@ export function createPlanReviewActions({
       setChapterSaveState('saved')
       setChapterSaveMessage(`计划《${review.beforeTitle}》已恢复到本次修订前。`)
     } catch (error) {
-      if (!isCurrentNovel()) return
+      if (!currentReviewMatches(review)) return
       setChapterSaveState('error')
       setChapterSaveMessage(
         error instanceof Error ? error.message : '撤销计划修订失败，请稍后重试。',
@@ -116,58 +136,58 @@ export function createPlanReviewActions({
   }
 
   function handleRequestRejectPendingPlanReview() {
-    if (!pendingPlanReview || pendingPlanReviewBusy) {
+    if (!pendingPlanReview || pendingPlanReviewBusy || !currentReviewMatches(pendingPlanReview)) {
       return
     }
 
     setWorkspaceDialog({
-      title: pendingPlanReview.isCreate ? '撤销这份新建的计划？' : '撤销本次计划修订？',
-      description: pendingPlanReview.isCreate
+      title: pendingPlanReview.isCreate && !pendingPlanReview.partialAccepted ? '撤销这份新建的计划？' : '拒绝全部待审计划修改？',
+      description: pendingPlanReview.isCreate && !pendingPlanReview.partialAccepted
         ? `《${pendingPlanReview.title}》是 AI 本次新建的计划，撤销后会从计划文件夹移除。`
-        : `《${pendingPlanReview.title}》将恢复到本次修订前的内容，AI 新写的这部分计划会被移除。`,
-      confirmLabel: '撤销修订',
-      cancelLabel: '再想想',
+        : `《${pendingPlanReview.title}》将撤回仍待审的修改，已采纳的内容不会被撤回。`,
+      confirmLabel: '全部拒绝',
+      cancelLabel: '取消',
       tone: 'danger',
       onConfirm: () => handleRevertPendingPlanReview(),
     })
   }
 
   // 计划块级采纳（片段右下角✓）：把该变更块写进审查基线；全部块定夺完毕即视为整份保留
-  function handleAcceptPlanReviewHunk(hunkIndex: number) {
+  function handleAcceptPlanReviewHunk(hunkIndex: number, paragraph = false) {
     const review = pendingPlanReview
-    if (!review || pendingPlanReviewBusy) {
+    if (!review || pendingPlanReviewBusy || !currentReviewMatches(review)) {
       return
     }
 
-    const resolved = resolveReviewHunk(review.before, review.after, hunkIndex, 'accept')
+    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(review.before, review.after, hunkIndex, 'accept')
     if (buildReviewDiff(resolved.before, review.after).hunkCount === 0) {
       handleKeepPendingPlanReview()
       return
     }
 
-    setPendingPlanReview({ ...review, before: resolved.before })
+    setPendingPlanReview({ ...review, before: resolved.before, partialAccepted: true })
   }
 
   // 计划块级撤回：把该变更块从计划内容中还原并回写云端；全部块定夺完毕即结束审查
-  async function handleRejectPlanReviewHunk(hunkIndex: number) {
+  async function handleRejectPlanReviewHunk(hunkIndex: number, paragraph = false) {
     const review = pendingPlanReview
-    if (!review || pendingPlanReviewBusy) {
+    if (!review || pendingPlanReviewBusy || !currentReviewMatches(review)) {
       return
     }
 
-    const { hunkCount } = buildReviewDiff(review.before, review.after)
-    // 新建计划只剩这一个变更块时，撤回等价于撤销整份新建计划
-    if (review.isCreate && hunkCount <= 1) {
+    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(review.before, review.after, hunkIndex, 'reject')
+    if (review.isCreate && !review.partialAccepted && !resolved.after) {
       await handleRevertPendingPlanReview()
       return
     }
 
-    const resolved = resolveReviewHunk(review.before, review.after, hunkIndex, 'reject')
+    if (resolved.after === review.after) return
     setPendingPlanReviewBusy(true)
     try {
-      const planHash = savedPlanFiles.find(plan => plan.backendArtifactId === review.backendArtifactId)?.planHash
-      const item = await updateNovelPlanFile(review.backendArtifactId, { content: resolved.after, ...(planHash ? { expectedPlanHash: planHash } : {}) })
-      if (!isCurrentNovel()) return
+      const version = await reviewVersion(review)
+      if (!version) return
+      const item = await updateNovelPlanFile(review.backendArtifactId, { content: resolved.after, ...version })
+      if (!currentReviewMatches(review)) return
       onSaved?.()
 
       // 本地计划夹/产物列表同步到撤回后的内容
@@ -198,7 +218,7 @@ export function createPlanReviewActions({
         setChapterSaveMessage('已撤回该处计划变更。')
       }
     } catch (error) {
-      if (!isCurrentNovel()) return
+      if (!currentReviewMatches(review)) return
       setChapterSaveState('error')
       setChapterSaveMessage(error instanceof Error ? error.message : '撤回该处计划变更失败，请稍后重试。')
     } finally {
@@ -207,18 +227,20 @@ export function createPlanReviewActions({
   }
 
   // 计划块级✕撤回入口：自定义弹窗确认后才真正回滚该处片段
-  function handleRequestRejectPlanReviewHunk(hunkIndex: number) {
-    if (!pendingPlanReview || pendingPlanReviewBusy) {
+  function handleRequestRejectPlanReviewHunk(hunkIndex: number, paragraph = false) {
+    if (!pendingPlanReview || pendingPlanReviewBusy || !currentReviewMatches(pendingPlanReview)) {
       return
     }
 
+    const deletesPlan = pendingPlanReview.isCreate && !pendingPlanReview.partialAccepted &&
+      !(paragraph ? resolveParagraphReview : resolveReviewHunk)(pendingPlanReview.before, pendingPlanReview.after, hunkIndex, 'reject').after
     setWorkspaceDialog({
-      title: '撤回这一处计划变更？',
-      description: '这一处绿色/红色片段将恢复为 AI 修订前的内容，撤回后不可恢复。',
-      confirmLabel: '撤回',
-      cancelLabel: '再想想',
+      title: paragraph ? '拒绝这一段计划修改？' : '撤回这一处计划变更？',
+      description: paragraph ? (deletesPlan ? '这是本次新建计划最后一段待审内容，拒绝后将移除该计划。' : '仅撤回该段修改，其他待审内容及已采纳的内容不会受到影响。') : '这一处绿色/红色片段将恢复为 AI 修订前的内容，撤回后不可恢复。',
+      confirmLabel: paragraph ? '拒绝' : '撤回',
+      cancelLabel: '取消',
       tone: 'danger',
-      onConfirm: () => handleRejectPlanReviewHunk(hunkIndex),
+      onConfirm: () => handleRejectPlanReviewHunk(hunkIndex, paragraph),
     })
   }
   return { handleKeepPendingPlanReview, handleRevertPendingPlanReview, handleRequestRejectPendingPlanReview, handleAcceptPlanReviewHunk, handleRequestRejectPlanReviewHunk }

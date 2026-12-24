@@ -5,7 +5,7 @@ import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
-import { commands, commandIds, canDispatch, shortcutChord, shortcutLabel, useShortcuts, type Command } from '../studio-shortcuts'
+import { commands, globalCommandIds, canDispatch, shortcutChord, shortcutLabel, useShortcuts, type Command } from '../studio-shortcuts'
 import { useNavigate } from 'react-router-dom'
 
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
@@ -191,7 +191,7 @@ export default function StudioCommandBar(props: Props) {
       }
       if(props.switchingWork || props.surfaceOpen || feedbackKind || !canDispatch(event)) return
       const chord=shortcutChord(event)
-      const id=chord && commandIds.find(id=>bindings.key(id)===chord)
+      const id=chord && globalCommandIds.find(id=>bindings.key(id)===chord)
       if(!id || id==='search') return
       if(id.endsWith('Menu') && id!=='importMenu'){
         event.preventDefault()

@@ -255,7 +255,7 @@ export async function createNovelPlanFile(
 /** 计划文件夹：同步改名/改正文，saved=false 从云端文件夹移除 */
 export async function updateNovelPlanFile(
   artifactId: string,
-  patch: PlanMetadataPatch & { title?: string; content?: string; saved?: boolean; position?: number },
+  patch: PlanMetadataPatch & { title?: string; content?: string; saved?: boolean; position?: number; expectedUpdatedAt?: string; expectedTitle?: string },
 ): Promise<NovelPlanFileItem> {
   const data = await requestData<{ item: NovelPlanFileItem }>(`/api/agent/plans/${artifactId}`, {
     method: 'PATCH',
