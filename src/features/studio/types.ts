@@ -220,11 +220,12 @@ export type CoverFormState = {
   count: number
 }
 
-export type PlanSavedSnapshot = { title: string; content: string; planHash: string }
+export type PlanSavedSnapshot = { title: string; content: string; planHash: string; updatedAt?: string }
 
 export type WorkspacePlanFile = Partial<PlanLinkFields> & {
   /** Author edits keep the version observed before typing, independently of remote refreshes. */
   localDraft?: { basePlanHash?: string }
+  updatedAt?: string
   savedSnapshot?: PlanSavedSnapshot
   hasRemoteConflict?: boolean
   id: string

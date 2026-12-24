@@ -31,7 +31,7 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('durable worker orchestration', () => {
-  it('keeps a delivered chapter open for the authorized adjustment and rejects an unsolicited write during its reply', async () => {
+  it.each(['native-unoffered', 'serialized-pseudo'] as const)('keeps a delivered chapter open for the authorized adjustment and handles %s during its reply', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await fixture(async f => {
       const lease = await claim(f), window = getCreditWindow()
@@ -55,27 +55,32 @@ describe.runIf(available)('durable worker orchestration', () => {
           ? { chapters: [], text: '旧稿已交付。', titleAndBodyOnly: false, presentation: null, presentationKind: 'auto' } : null)
       await enqueueRequest(f.userId, randomUUID(), { sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt: '请把本章结尾改成雨停。' }, 'http', f.runId)
       let turns = 0
+      const replyTurns = scenario === 'serialized-pseudo' ? 1 : 2
+      const fake = '会按你的补充改结尾。\n\n```tool_call\n'+ JSON.stringify({name: 'chapter_write', arguments: {chapterId: f.chapterId, content: '无效的伪调用'}}) + '\n```'
       vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
         const body = JSON.parse(String(init.body))
-        if (++turns > 4) throw new Error('unexpected model dispatch')
+        if (++turns > replyTurns + 2) throw new Error('unexpected model dispatch')
         const write = (id: string, content: string, index = 0) => ({ index, id, type: 'function', function: { name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content }) } })
-        if (turns <= 2) expect(body.tools ?? []).toEqual([])
-        if (turns === 3) {
+        if (turns <= replyTurns) expect(body.tools ?? []).toEqual([])
+        if (turns === replyTurns + 1) {
+          if (scenario === 'serialized-pseudo') expect(JSON.stringify(body.messages)).not.toContain('无效的伪调用')
           expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe(before.content)
           expect(body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'chapter_write' }) }))
         }
-        const calls = turns === 1 ? [write('unoffered-side-write', '不得执行的插话副作用')] : turns === 3 ? [
+        const calls = turns === 1 && scenario === 'native-unoffered' ? [write('unoffered-side-write', '不得执行的插话副作用')] : turns === replyTurns + 1 ? [
           { index: 0, id: 'apply-read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }, write('apply-write', revised, 1)] : []
-        const delta = calls.length ? { tool_calls: calls } : { content: turns === 2 ? '会按你的补充改结尾。' : '结尾已修改并保存。' }
+        const delta = calls.length ? { tool_calls: calls } : { content: turns === replyTurns ? scenario === 'serialized-pseudo' ? fake : '会按你的补充改结尾。' : '结尾已修改并保存。' }
         return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
       }))
       const step = await runDurableExecution(lease, new AbortController().signal)
       expect(step.kind).toBe('completion_review')
-      expect(turns).toBe(4)
+      expect(turns).toBe(replyTurns + 2)
       expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ content: revised, revision: before.revision + 1 })
       await publishDurableEvents(f.userId, f.runId)
       const reply = await prisma.agentMessage.findFirstOrThrow({ where: { runId: f.runId, role: 'assistant', id: { startsWith: 'live-reply-' }, parts: { array_contains: [{ type: 'text', text: '会按你的补充改结尾。' }] } } })
       expect(reply.runId).toBe(f.runId)
+      expect(JSON.stringify(reply.parts)).not.toContain('无效的伪调用')
+      expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_write', status: 'succeeded' } })).toBe(1)
     }, undefined, '修改本章。')
   }, 30000)
   it.each(['tool-in-flight', 'plain continue', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {

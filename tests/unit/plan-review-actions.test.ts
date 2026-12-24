@@ -194,3 +194,24 @@ it('refuses rollback against a current server revision which contains different 
   expect(mocks.update).not.toHaveBeenCalled()
   expect(options.setChapterSaveState).toHaveBeenCalledWith('error')
 })
+
+it('records only a successful author write and preserves its exact prior and resulting review metadata', async () => {
+  const onAuthorEdit = vi.fn()
+  const { options, actions } = fixture({ onAuthorEdit })
+  mocks.update.mockResolvedValue({ id: 'server', title: 'New', content: 'new-author', planHash: 'new-hash', updatedAt: '2026-12-24T00:01:00.000Z' })
+  await expect(actions.handleEditPlanReviewRange('after', 'new-author', { start: 0, end: 5, replacement: 'new-author' })).resolves.toBe(true)
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith('server', { content: 'new-author', ...expectedVersion })
+  expect(onAuthorEdit).toHaveBeenCalledExactlyOnceWith(
+    { content: 'after', review: options.pendingPlanReview, version: JSON.stringify(['observed-hash', expectedVersion.expectedUpdatedAt, 'New']) },
+    { content: 'new-author', review: expect.objectContaining({ after: 'new-author', alignment: expect.any(Array) }), version: JSON.stringify(['new-hash', '2026-12-24T00:01:00.000Z', 'New']) },
+  )
+  expect(mocks.accept).not.toHaveBeenCalled()
+})
+
+it('does not record failed or unconfirmed plan history writes', async () => {
+  const onAuthorEdit = vi.fn()
+  const { actions } = fixture({ onAuthorEdit })
+  mocks.update.mockRejectedValue(new Error('offline'))
+  await expect(actions.handleEditPlanReviewRange('after', 'new-author')).resolves.toBe(false)
+  expect(onAuthorEdit).not.toHaveBeenCalled()
+})

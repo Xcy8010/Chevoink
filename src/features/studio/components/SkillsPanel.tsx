@@ -109,7 +109,7 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
       {styles.isPending ? <StudioPaneSkeleton label="正在读取文笔库"/> : styles.error ?
         <button className={action} onClick={() => void styles.refetch()}>读取失败，重新加载</button> : <>
           <MyStyles workspace={styles.data} select={select}/>
-          <PublicStyles novelId={novelId} enabled={styles.data.privateStyleEnabled} applied={styles.data.applied} currentName={currentStyleName(styles.data)}/>
+          <PublicStyles novelId={novelId} workspace={styles.data} currentName={currentStyleName(styles.data)}/>
         </>}
     </div> : <>
       <label className="mx-3 mb-1 mt-1 flex h-9 shrink-0 items-center gap-2 rounded-[10px] bg-[var(--studio-inset-bg)] px-3 text-[var(--text-secondary)]">

@@ -139,10 +139,10 @@ function exactEditParts(previous: string, next: string, edit: ExactReviewEdit): 
     ...old.slice(old.length - suffix).map(equal)]
 }
 
-/** Apply a new author revision to the current side of an existing alignment.
- * Only units whose actual current text the edit touched are rebased to author
- * baseline; true insertions between units remain independent additions.
- * Existing author units retain their own original comparison baseline.
+/** Apply a revision to the current side of an existing alignment. Touched
+ * units compare with their previous current text; true insertions between
+ * units remain independent additions. Only continuous author input coalesces
+ * with its existing author baseline, so typing does not create per-key diffs.
  */
 function updateAlignment(alignment: ReviewAlignment, previousAfter: string, nextAfter: string,
   editRows: ParagraphReviewRow[], author: boolean, exact?: ExactReviewEdit): AlignedReviewResult | null {
@@ -212,7 +212,7 @@ function updateAlignment(alignment: ReviewAlignment, previousAfter: string, next
       output.push(copyPart(part))
       continue
     }
-    const baseline = Boolean(part.author) === author ? part.before : part.after
+    const baseline = author && part.author ? part.before : part.after
     if (mergeId !== undefined) {
       if (mergeGroup?.id !== mergeId) { flushMerge(); mergeGroup = { id: mergeId, before: [], after: [] } }
       mergeGroup.before.push(...baseline)
@@ -229,13 +229,75 @@ function updateAlignment(alignment: ReviewAlignment, previousAfter: string, next
   return rebuilt.after === normalize(nextAfter) ? rebuilt : null
 }
 
+/** Native input can visit separate ranges before one save. Keep original
+ * source offsets through the exact sequential edits, so an unchanged middle
+ * unit (including repeated text) is not mistaken for a selected replacement.
+ * The net edits compare against the original source and discard exact reversals. */
+type SourcePiece = {start: number; end: number} | {text: string}
+function pieceLength(piece: SourcePiece) { return 'text' in piece ? piece.text.length : piece.end - piece.start }
+function slicePieces(pieces: SourcePiece[], start: number, end: number): SourcePiece[] {
+  let offset = 0
+  const slice: SourcePiece[] = []
+  for (const piece of pieces) {
+    const length = pieceLength(piece), from = Math.max(0, start - offset), to = Math.min(length, end - offset)
+    if (to > from) slice.push('text' in piece ? { text: piece.text.slice(from, to) } : { start: piece.start + from, end: piece.start + to })
+    offset += length
+    if (offset >= end) break
+  }
+  return slice
+}
+function netReviewEdits(previous: string, next: string, edits: readonly ExactReviewEdit[]): ExactReviewEdit[] | null {
+  let pieces: SourcePiece[] = previous.length ? [{ start: 0, end: previous.length }] : []
+  let length = previous.length
+  for (const edit of edits) {
+    if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end) || edit.start < 0 || edit.end < edit.start || edit.end > length || typeof edit.replacement !== 'string') return null
+    pieces = [...slicePieces(pieces, 0, edit.start), ...(edit.replacement ? [{ text: edit.replacement }] : []), ...slicePieces(pieces, edit.end, length)]
+    length += edit.replacement.length - (edit.end - edit.start)
+  }
+  if (pieces.map(piece => 'text' in piece ? piece.text : previous.slice(piece.start, piece.end)).join('') !== next) return null
+  const net: ExactReviewEdit[] = []
+  let position = 0, inserted: string[] = []
+  const flush = (end: number) => {
+    const replacement = inserted.join('')
+    if (previous.slice(position, end) !== replacement) net.push({ start: position, end, replacement })
+    inserted = []
+  }
+  for (const piece of pieces) {
+    if ('text' in piece) inserted.push(piece.text)
+    else { flush(piece.start); position = piece.end }
+  }
+  flush(previous.length)
+  return net
+}
+
+export type ExactReviewEdits = ExactReviewEdit | readonly ExactReviewEdit[]
 export function editAlignedReview(alignment: ReviewAlignment, previousAfter: string, nextAfter: string,
-  editRows: ParagraphReviewRow[], exact?: ExactReviewEdit): AlignedReviewResult | null {
+  editRows: ParagraphReviewRow[], exact?: ExactReviewEdits): AlignedReviewResult | null {
+  if (exact && !('start' in exact)) {
+    const edits = netReviewEdits(previousAfter, nextAfter, exact)
+    if (!edits || result(alignment).after !== normalize(previousAfter)) return null
+    let current = previousAfter
+    let updated = result(alignment.map(copyPart))
+    for (const edit of edits.reverse()) {
+      const next = current.slice(0, edit.start) + edit.replacement + current.slice(edit.end)
+      const applied = updateAlignment(updated.alignment, current, next, [], true, edit)
+      if (!applied) return null
+      current = next
+      updated = applied
+    }
+    return current === nextAfter ? updated : null
+  }
   return updateAlignment(alignment, previousAfter, nextAfter, editRows, true, exact)
 }
 
-/** A later Agent receipt never absorbs an untouched author unit. For a touched
- * author unit, compare against the text the author had actually written. */
+/** Preview and persisted write share precisely the same verified net edit. */
+export function editAlignedReviewSequence(alignment: ReviewAlignment, previousAfter: string, nextAfter: string,
+  exactEdits: readonly ExactReviewEdit[]): AlignedReviewResult | null {
+  return editAlignedReview(alignment, previousAfter, nextAfter, [], exactEdits)
+}
+
+/** Each new Agent receipt replaces only the review units it actually touches,
+ * comparing against the immediately previous current text (Agent or author). */
 export function advanceAgentAlignedReview(alignment: ReviewAlignment, previousAfter: string, nextAfter: string,
   editRows: ParagraphReviewRow[]): AlignedReviewResult | null {
   return updateAlignment(alignment, previousAfter, nextAfter, editRows, false)

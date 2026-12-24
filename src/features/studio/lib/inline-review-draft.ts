@@ -6,6 +6,11 @@ export type InlineReviewDraft = {
   original: string
   text: string
   caret: number
+  document?: true
+  /** Normalized current-side UTF-16 offsets for an exact document edit. */
+  span?: { start: number; end: number }
+  /** Sequential native text changes, each relative to its preceding value. */
+  edits?: Array<{ start: number; end: number; replacement: string }>
   time: number
 }
 
@@ -25,7 +30,7 @@ function parse(raw: string | null, slot: string): InlineReviewDraft | undefined 
   try {
     const d = JSON.parse(raw)
     if (typeof d.before === 'string' && typeof d.after === 'string' && typeof d.original === 'string' &&
-      typeof d.text === 'string' && Number.isInteger(d.line) && d.line >= 0 && Number.isInteger(d.caret) && Number.isFinite(d.time)) return { ...d, slot }
+      typeof d.text === 'string' && (d.document === undefined || d.document === true && d.original === d.after) && Number.isInteger(d.line) && d.line >= 0 && Number.isInteger(d.caret) && Number.isFinite(d.time)) return { ...d, slot }
   } catch { /* A damaged local copy must never be replayed. */ }
 }
 export function readInlineReviewDraft(scope: string): { draft: InlineReviewDraft; sameTab: boolean } | undefined {

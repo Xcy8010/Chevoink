@@ -1,3 +1,4 @@
+import { stripSerializedAgentToolCalls } from '../../../shared/agent-output.js'
 import { stripAssistantHistoryTime } from '../../../shared/agent-author-view.js'
 import type { ChatCompletionResult, ChatMessage, ToolCallRequest } from '../ai-service.js'
 
@@ -229,9 +230,14 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
       // The server continued this non-delivery. Preserve the receipt in the
       // ledger without teaching the next attempt to repeat a false outcome.
       if (!message.toolCalls?.length && isRepairReminder(messages[index + 1])) continue
+      const raw = message.content ?? ''
+      const content = stripSerializedAgentToolCalls(raw)
+      // A failed plain-text invocation is not an assistant example. The
+      // raw response still lives in the durable receipt/frame for audit.
+      if (!message.toolCalls?.length && raw !== content && !content) continue
       const payload: Record<string, unknown> = {
         role: 'assistant',
-        content: message.content ?? '',
+        content,
       }
 
       if (message.toolCalls?.length) {

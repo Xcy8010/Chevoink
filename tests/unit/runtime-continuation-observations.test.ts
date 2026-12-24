@@ -177,3 +177,26 @@ it('replays two settled 8192-token empty turns with just one continuation and no
   expect(mocks.events.map(event => event.type)).toEqual(['execution.continuation'])
   expect(mocks.frames.get(mocks.current)).toBe(current)
 })
+
+it('continues a settled serialized tool attempt without creating a fake operation or replaying it', async () => {
+  const content = '我会继续。\n\n```tool_call\n{"name":"chapter_create","arguments":{"title":"下一章"}}\n```'
+  const result = { outcome: 'succeeded', result: { content, reasoning: '', finishReason: 'stop', toolCalls: [],
+    usage: { promptTokens: 20, completionTokens: 3, totalTokens: 23, promptCacheHitTokens: null, promptCacheMissTokens: null } } }
+  mocks.attempts.mockResolvedValue([{ result, resultHash: runtimeJson(result).hash }])
+  let current = observedBatch(1)
+  for (const expected of ['continued', 'needs_attention']) {
+    const candidate = expected === 'continued' ? content : content.replace('下一章', '第十章')
+    const receipt = { ...result, result: { ...result.result, content: candidate } }
+    mocks.attempts.mockResolvedValue([{ result: receipt, resultHash: runtimeJson(receipt).hash }])
+    append({ ...current.state, phase: 'awaiting_operation', pendingOperationId: 'provider' })
+    current = append({ ...current.state, messages: [...current.state.messages, { role: 'assistant', content: candidate }] })
+    const step = await advanceDurableContinuation(lease)
+    expect(step?.kind).toBe(expected)
+    current = mocks.frames.get(mocks.current)!
+  }
+  expect(mocks.events).toHaveLength(1)
+  expect(mocks.events[0].payload.reason).toBe('protocol_invocation')
+  expect(mocks.frames.get(3)?.state.messages.at(-1)?.content).toContain('尚未执行')
+  expect(mocks.frames.get(2)?.state.messages.at(-1)?.content).toBe(content)
+  expect(current.state.messages.filter(message => message.role === 'assistant' && message.toolCalls?.some(call => call.name === 'chapter_create'))).toEqual([])
+})

@@ -8,7 +8,7 @@ import { handleTestDatabaseUnavailable } from '../support/database-availability'
 // Real database state/locks; synthetic provider only. Never send test samples to a paid provider.
 vi.mock('../../api/lib/credits', () => ({ getModelTierRuntime: vi.fn(async () => ({ tier: 'custom', multiplierBps: 0, provider: 'test', modelName: 'fixture', baseUrl: 'https://fixture.invalid/v1', apiKey: 'test-only', reasoningEffort: 'high', reasoningEfforts: ['high'], visionEnabled: false, contextWindowTokens: 128000 })) }))
 vi.mock('../../api/lib/ai-service', () => ({ generateTextCompletion: vi.fn() }))
-import { changePublication, browseStyles } from '../../api/lib/agent/style-publication'
+import { changePublication, browseStyles, readPublishedRules } from '../../api/lib/agent/style-publication'
 import { generateTextCompletion } from '../../api/lib/ai-service'
 import { extractAuthorStyleProfile, revokeCorpusSource } from '../../api/lib/agent/craft-library'
 import { saveStyleSamples, changeStyleLearning, getLearnedStyleDigest, getStyleLearningWorkspace, previewStyleSamples, processStyleChunk, startStyleLearning } from '../../api/lib/agent/style-learning'
@@ -138,10 +138,16 @@ describe.skipIf(!dbAvailable)('Style learning ownership, durable progress and ap
       expect(shared).toEqual({id:expect.any(String),title:'对白简练',author:'Style学习测试',rules:[{dimension:'对白',rule:'使用短促的对白推进动作'}]})
       const id = shared!.id
       expect((await browseStyles(user.id,reader.id)).items).toContainEqual(shared)
-      expect((await browseStyles(userId,novelId)).items).not.toContainEqual(shared)
+      const ownShared = { ...shared!, mine: { sourceId } }
+      expect((await browseStyles(userId,novelId)).items).toContainEqual(ownShared)
+      expect((await browseStyles(userId,otherNovelId)).items).toContainEqual(ownShared)
+      expect(Array.from((await readPublishedRules(prisma,userId,[id])).keys())).toEqual([])
+      expect(Array.from((await readPublishedRules(prisma,user.id,[id])).keys())).toEqual([id])
       await expect(previewStyleSamples(user.id,reader.id,profileId)).rejects.toMatchObject({status:404})
       await expect(changePublication(user.id,reader.id,{action:'withdraw',id})).rejects.toMatchObject({status:404})
       await expect(changePublication(user.id,novelId,{action:'apply',id})).rejects.toMatchObject({status:404})
+      await expect(changePublication(userId,novelId,{action:'apply',id})).rejects.toMatchObject({status:404})
+      await expect(changePublication(userId,otherNovelId,{action:'apply',id})).rejects.toMatchObject({status:404})
       await changePublication(user.id,reader.id,{action:'apply',id})
       const applied = await getStyleLearningWorkspace(user.id,reader.id)
       expect(applied).toMatchObject({samples:[],jobs:[],applied:shared})
@@ -161,6 +167,8 @@ describe.skipIf(!dbAvailable)('Style learning ownership, durable progress and ap
       await changePublication(user.id,reader.id,{action:'apply',id})
       await changePublication(userId,novelId,{action:'withdraw',id})
       expect(await getLearnedStyleDigest(user.id,reader.id)).toBe('')
+      expect((await browseStyles(userId,novelId)).items.some(item=>item.id===id)).toBe(false)
+      expect((await browseStyles(user.id,reader.id)).items.some(item=>item.id===id)).toBe(false)
       await expect(changePublication(user.id,reader.id,{action:'apply',id})).rejects.toMatchObject({status:404})
     } finally {
       await prisma.novel.deleteMany({where:{authorId:user.id}})

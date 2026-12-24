@@ -1,10 +1,11 @@
 import { createPortal } from 'react-dom'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Check, X, Copy, Ellipsis, Plus } from 'lucide-react'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
 import { readInlineReviewDraft, writeInlineReviewDraft, discardInlineReviewDraft, type InlineReviewDraft } from '../lib/inline-review-draft'
 import { copyToClipboard } from '@/lib/clipboard'
-import { alignedReviewRows, resolveAlignedReview, validateReviewAlignment, type ReviewAlignment } from './review-alignment'
+import { alignedReviewRows, createReviewAlignment, editAlignedReview, editAlignedReviewSequence, resolveAlignedReview, validateReviewAlignment, type ReviewAlignment } from './review-alignment'
+import { reviewDocumentEdits, reviewLineStarts, reviewRangeEdit, type ReviewTextEdit } from './review-text-selection'
 import { buildDisplayDiff, buildParagraphReviewRows, resolveParagraphReview, editParagraphReview, removeInlineBoundary } from './diff'
 import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 import './viewer-lines.css'
@@ -20,8 +21,12 @@ export type ViewerReview = {
   acceptUnit?: (unitIndex: number) => void
   rejectUnit?: (unitIndex: number) => void
   editLine?: (line: number, expected: string, replacement: string) => Promise<boolean>
-  editRange?: (expected: string, content: string, exact?: { start: number; end: number; replacement: string }) => Promise<boolean>
+  editRange?: (expected: string, content: string, exact?: ReviewTextEdit | readonly ReviewTextEdit[]) => Promise<boolean>
   alignment?: ReviewAlignment
+  undo?: () => Promise<boolean>
+  redo?: () => Promise<boolean>
+  canUndo?: boolean
+  canRedo?: boolean
 }
 export type ViewerHistory = { id: string; before: string; after: string; preferred: boolean; dismiss?: () => void }
 export type ViewerActions = {
@@ -33,6 +38,7 @@ export type ViewerActions = {
   onAdd?: (range: ViewerRange) => void
   disabled?: boolean
   recoveryScope?: string
+  editHistory?: Pick<ViewerReview, 'undo' | 'redo' | 'canUndo' | 'canRedo'>
 }
 
 function makeRows(before: string | undefined, text: string, paragraphReview: boolean, alignment?: ReviewAlignment) {
@@ -89,6 +95,34 @@ function rowMapper(previous: Row[], next: Row[]) {
 }
 
 type Menu = { first: number; last: number; excerpt?: string; index: number; left: number; top: number; above: boolean }
+type DocumentInput = { before: string; after: string; text: string; start: number; end: number; caret: number; edits?: ReviewTextEdit[] }
+type InlineInput = { index: number; line: number; original: string; text: string; caret: number; before: string; after: string }
+
+type RowDispatch = { open: (index: number, button: HTMLElement) => void; wheel: (delta: number) => void; decide: (index: number, unit: number, accept: boolean) => void }
+type ReviewRowProps = {
+  row: Row; index: number; reviewing: boolean; editable: boolean; disabled?: boolean; menuOpen: boolean
+  picked: boolean; flash?: string; unitAction: boolean; unitCurrent: boolean; canDecide: boolean
+  editor?: ReactNode; dispatch: { current: RowDispatch }
+}
+// Keep the untouched rows stable during ordinary native textarea typing.
+const ReviewRow = memo(function ReviewRow({ row, index, reviewing, editable, disabled, menuOpen, picked, flash, unitAction, unitCurrent, canDecide, editor, dispatch }: ReviewRowProps) {
+  const { line, number, kind, hunkIndex } = row
+  return <div className="vl-row" data-kind={kind} data-review-unit={hunkIndex ?? undefined} data-paragraph-flash={flash} data-row-index={index}
+    data-unit-action={unitAction || undefined} data-unit-current={unitCurrent || undefined} data-active={menuOpen || undefined} data-picked={picked || undefined}>
+    <div className="vl-number" data-number={number} onWheel={e => dispatch.current.wheel(e.deltaY)}>
+      {!disabled && <button type="button" aria-label={'第 ' + number + ' 行操作'} aria-expanded={menuOpen}
+        onMouseDown={e => e.preventDefault()} onClick={e => dispatch.current.open(index, e.currentTarget)}><Ellipsis size={17} /></button>}
+    </div>
+    <div className="vl-text" data-inline-editable={editable && kind !== 'removed' || undefined} aria-hidden={!reviewing}>{editor ?? (line || '\u200b')}
+      {unitAction && hunkIndex !== null && !editor && <span className="vl-row-actions" role="group" aria-label={'第 ' + number + ' 行变更操作'}>
+        <button type="button" className="vl-row-accept" title="采纳此段" aria-label={'采纳第 ' + number + ' 行对应修改'} disabled={!canDecide} onMouseDown={e => e.preventDefault()} onClick={() => dispatch.current.decide(index, hunkIndex, true)}><Check size={16} /></button>
+        <button type="button" className="vl-row-reject" title="拒绝此段" aria-label={'拒绝第 ' + number + ' 行对应修改'} disabled={!canDecide} onMouseDown={e => e.preventDefault()} onClick={() => dispatch.current.decide(index, hunkIndex, false)}><X size={16} /></button>
+      </span>}
+    </div>
+  </div>
+}, (a, b) => a.row.line === b.row.line && a.row.number === b.row.number && a.row.kind === b.row.kind && a.row.hunkIndex === b.row.hunkIndex &&
+  a.index === b.index && a.reviewing === b.reviewing && a.editable === b.editable && a.disabled === b.disabled && a.menuOpen === b.menuOpen &&
+  a.picked === b.picked && a.flash === b.flash && a.unitAction === b.unitAction && a.unitCurrent === b.unitCurrent && a.canDecide === b.canDecide && a.editor === b.editor && a.dispatch === b.dispatch)
 
 export default function ViewerLines({ value, actions, children, className, onReviewScroll, onReviewPosition }: {
   value: string; actions: ViewerActions; children?: ReactNode; className: string; onReviewScroll?: (top: number) => void; onReviewPosition?: (position: ReviewPosition) => void
@@ -98,12 +132,14 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const tip = (id:Command) => bindings.key(id) ? <kbd>{shortcutLabel(bindings.key(id))}</kbd> : null
   const title = (label:string,id:Command) => bindings.key(id) ? label + "（" + shortcutLabel(bindings.key(id)) + "）" : label
   const [plainFocused, setPlainFocused] = useState(false)
-  const history = actions.hideDiff || plainFocused ? undefined : actions.history
-  const [choice, setChoice] = useState<{ id: string; history: boolean }>()
-  const viewingHistory = Boolean(history && (choice?.id === history.id ? choice.history : history.preferred))
   const pendingReview = actions.hideDiff || plainFocused ? undefined : actions.review
-  const review = viewingHistory ? history : pendingReview
-  const actionableReview = viewingHistory ? undefined : pendingReview
+  // A pending document always shows the full actionable accumulated review.
+  // Explicit historical receipts remain read-only when no review is pending.
+  const history = actions.hideDiff || plainFocused || pendingReview ? undefined : actions.history
+  const [dismissedHistory, setDismissedHistory] = useState<string>()
+  const viewingHistory = Boolean(history && history.id !== dismissedHistory && history.preferred)
+  const review = pendingReview ?? (viewingHistory ? history : undefined)
+  const actionableReview = pendingReview
   const paragraphReview = Boolean(actionableReview?.acceptUnit && actionableReview.rejectUnit)
   const root = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLDivElement>(null)
@@ -111,14 +147,35 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const lastValue = useRef(value)
   const currentValue = lastValue.current === value ? local : value
   useLayoutEffect(() => { lastValue.current = value; setLocal(value) }, [value])
-  const text = (review?.after ?? currentValue).replace(/\r\n/g, '\n')
-  const rows = useMemo(() => makeRows(review?.before, text, paragraphReview, actionableReview?.alignment), [review?.before, text, paragraphReview, actionableReview?.alignment])
+  const [documentInput, setDocumentInput] = useState<DocumentInput>()
+  const documentInputRef = useRef<DocumentInput>()
+  const documentProxy = useRef<HTMLTextAreaElement>(null)
+  const initialProxyValue = useRef('')
+  const proxyEditBefore = useRef<{ value: string; start: number; end: number }>()
+  const highlight = useRef<Highlight>()
+  const selectionFrame = useRef<number>()
+  const previewFrame = useRef<number>()
+  const proxyCommitTimer = useRef<number>()
+  const documentDirty = Boolean(documentInput && documentInput.text !== documentInput.after.replace(/\r\n/g, '\n'))
+  const baseAlignment = useMemo(() => actionableReview && (validateReviewAlignment(actionableReview.alignment, actionableReview.before, actionableReview.after)
+    ? actionableReview.alignment : createReviewAlignment(buildParagraphReviewRows(actionableReview.before, actionableReview.after))), [actionableReview])
+  const documentPreview = useMemo(() => {
+    if (!documentDirty || !documentInput || !actionableReview || !baseAlignment || actionableReview.after !== documentInput.after || actionableReview.before !== documentInput.before) return undefined
+    const edit = reviewDocumentEdits(documentInput.after, documentInput.text, documentInput.edits, documentInput)
+    return edit ? (edit.edits.length === 1 ? editAlignedReview(baseAlignment, documentInput.after, edit.content, [], edit.edits[0])
+      : editAlignedReviewSequence(baseAlignment, documentInput.after, edit.content, edit.edits)) : undefined
+  }, [documentDirty, documentInput, actionableReview, baseAlignment])
+  const text = (documentPreview?.after ?? review?.after ?? currentValue).replace(/\r\n/g, '\n')
+  const rows = useMemo(() => makeRows(documentPreview?.before ?? review?.before, text, paragraphReview, documentPreview?.alignment ?? actionableReview?.alignment),
+    [documentPreview, review?.before, text, paragraphReview, actionableReview?.alignment])
   const changes = useMemo(() => rows.flatMap((row, i) =>
     row.hunkIndex !== null && (paragraphReview ? row.unitAnchor : row.hunkIndex !== rows[i - 1]?.hunkIndex) ? [i] : []), [rows, paragraphReview])
   const paragraphs = useMemo(() => rows.flatMap((row, i) =>
     row.kind !== 'removed' && row.paragraph !== null ? [i] : []), [rows])
   const [current, setCurrent] = useState(0)
-  const [editing, setEditing] = useState<{ index: number; line: number; original: string; text: string; caret: number; before: string; after: string }>()
+  const [editing, setEditingState] = useState<InlineInput>()
+  const editingRef = useRef<InlineInput>()
+  function setEditing(next: InlineInput | undefined) { editingRef.current = next; setEditingState(next) }
   const inlineEditor = useRef<HTMLTextAreaElement>(null)
   const storedDraft = useRef<{ scope: string; draft: InlineReviewDraft }>()
   const [recoverableDraft, setRecoverableDraft] = useState<InlineReviewDraft>()
@@ -127,6 +184,14 @@ export default function ViewerLines({ value, actions, children, className, onRev
   useEffect(() => registerDesktopSave(() => desktopSave.current()), [])
   const editingBusy = useRef(false)
   const pendingCaret = useRef<{ content: string; caret: number }>()
+  const pendingSelection = useRef<{ anchor: number; focus: number }>()
+  const queuedHistory = useRef<{ redo: boolean; after: string }>()
+  const documentSelection = useRef<{ anchor: number; focus: number }>()
+  const nativeInlineChanged = useRef(false)
+  const inlinePointer = useRef<{ x: number; y: number }>()
+  const focusAfterTouch = useRef(false)
+  const nativeDocumentChanged = useRef(false)
+  const transferredInline = useRef<{ original: string; text: string; undone: boolean }>()
   const [savingInline, setSavingInline] = useState(false)
   const queuedDecision = useRef<{ rows: Row[]; row?: number; accept: boolean; expectedAfter: string }>()
   const composing = useRef(false)
@@ -134,7 +199,15 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const inlineAuthor = useRef<ViewerReview['editLine']>()
   useLayoutEffect(() => {
     const node = inlineEditor.current
-    if (node && editing) { node.focus({ preventScroll: true }); node.setSelectionRange(editing.caret, editing.caret) }
+    if (node && editing) {
+      node.focus({ preventScroll: true }); node.setSelectionRange(editing.caret, editing.caret)
+      if (focusAfterTouch.current) {
+        focusAfterTouch.current = false
+        requestAnimationFrame(() => {
+          if (inlineEditor.current === node && (document.activeElement === document.body || document.activeElement === root.current)) node.focus({ preventScroll: true })
+        })
+      }
+    }
     // Only an explicit click starts an editor; typing must not move its caret.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing?.index])
@@ -267,6 +340,14 @@ export default function ViewerLines({ value, actions, children, className, onRev
   }, [actions.hideBar, disabled, actionableReview, paragraphReview])
 
   function selectionRange() {
+    const proxy = documentProxy.current, active = documentInputRef.current
+    if (active && proxy && proxy.selectionStart !== proxy.selectionEnd) {
+      const starts = reviewLineStarts(active.text)
+      const first = rows.findIndex(row => row.kind !== 'removed' && (starts[row.newLine] ?? active.text.length + 1) > proxy.selectionStart)
+      let last = rows.length - 1
+      while (last >= 0 && (rows[last].kind === 'removed' || (starts[rows[last].newLine - 1] ?? 0) >= proxy.selectionEnd)) last--
+      if (first >= 0 && last >= first) return { first, last, excerpt: active.text.slice(proxy.selectionStart, proxy.selectionEnd) }
+    }
     const input = root.current?.querySelector('textarea')
     if (!review && input && input.selectionStart !== input.selectionEnd) {
       const first = input.value.slice(0, input.selectionStart).split('\n').length - 1
@@ -367,6 +448,19 @@ export default function ViewerLines({ value, actions, children, className, onRev
   }
   function restoreInput(draft: InlineReviewDraft) {
     if (!recoveryScope || !canEdit || !actionableReview || draft.before !== actionableReview.before || draft.after !== actionableReview.after) return false
+    if (draft.document) {
+      const fallback = reviewRangeEdit(draft.after.replace(/\r\n/g, '\n'), draft.text, draft.span)
+      const edits = draft.edits ?? [fallback]
+      if (!reviewDocumentEdits(draft.after, draft.text, edits)) return false
+      const next = { before: draft.before, after: draft.after, text: draft.text, start: fallback.start, end: fallback.end, caret: Math.min(draft.caret, draft.text.length), edits }
+      storedDraft.current = { scope: recoveryScope, draft }
+      nativeDocumentChanged.current = true
+      initialProxyValue.current = next.text
+      documentInputRef.current = next
+      documentSelection.current = { anchor: next.caret, focus: next.caret }
+      setDocumentInput(next); setRecoverableDraft(undefined)
+      return true
+    }
     const index = rows.findIndex(row => row.kind !== 'removed' && row.newLine === draft.line + 1 && row.line === draft.original)
     if (index < 0) return false
     storedDraft.current = { scope: recoveryScope, draft }
@@ -379,28 +473,30 @@ export default function ViewerLines({ value, actions, children, className, onRev
     return true
   }
   useEffect(() => {
-    if (!recoveryScope || editing || savingInline || storedDraft.current) return
+    if (!recoveryScope || editing || documentInput || savingInline || storedDraft.current) return
     const recovered = readInlineReviewDraft(recoveryScope)
     if (!recovered) { setRecoverableDraft(undefined); return }
     const { draft } = recovered
-    const committed = editParagraphReview(draft.before, draft.after, draft.line, draft.original, draft.text)
+    const committed = draft.document ? { after: reviewDocumentEdits(draft.after, draft.text, draft.edits, draft.span)?.content } : editParagraphReview(draft.before, draft.after, draft.line, draft.original, draft.text)
     if (committed && (actionableReview?.after ?? currentValue) === committed.after) { discardInlineReviewDraft(recoveryScope, draft); setRecoverableDraft(undefined); return }
     if (recovered.sameTab && restoreInput(recovered.draft)) return
     setRecoverableDraft(recovered.draft)
     // Restoration is tied only to the exact approved before/after snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recoveryScope, rows, actionableReview, editing, savingInline])
+  }, [recoveryScope, rows, actionableReview, editing, documentInput, savingInline])
   function startEditing(index: number, clientX: number, clientY: number) {
     const row = rows[index]
-    if (!canEdit || editing || row.kind === 'removed' || !actionableReview?.editLine) return
+    if (!canEdit || editing || documentInputRef.current || row.kind === 'removed' || !actionableReview?.editLine) return
     const range = document.caretRangeFromPoint?.(clientX, clientY)
     const text = rowAt(index)?.querySelector('.vl-text')?.firstChild
     const caret = range && range.startContainer === text ? Math.min(row.line.length, range.startOffset) : row.line.length
     inlineAuthor.current = actionableReview.editLine
     editCancelled.current = false
+    nativeInlineChanged.current = false
     setEditing({ index, line: row.newLine - 1, original: row.line, text: row.line, caret, before: actionableReview.before, after: actionableReview.after })
   }
   async function commitEditing() {
+    const editing = editingRef.current
     if (!editing || editCancelled.current || composing.current || editingBusy.current) return false
     if (editing.text === editing.original) { clearSavedInput(); setEditing(undefined); return true }
     if (!inlineAuthor.current) return false
@@ -411,13 +507,15 @@ export default function ViewerLines({ value, actions, children, className, onRev
       const save = inlineAuthor.current(editing.line, editing.original, editing.text)
       pendingSave.current = save
       if (await save) { clearSavedInput(); setEditing(undefined); return true }
+      queuedHistory.current = undefined
       setNotice('保存未完成，输入仍保留。请重试或复制后取消。')
       return false
     } catch { setNotice('保存未完成，输入仍保留。请重试。'); return false }
     finally { pendingSave.current = undefined; editingBusy.current = false; setSavingInline(false) }
   }
-  desktopSave.current = async () => composing.current ? false : pendingSave.current ? await pendingSave.current : editing ? await commitEditing() : true
+  desktopSave.current = async () => composing.current ? false : pendingSave.current ? await pendingSave.current : documentInputRef.current ? await commitDocumentInput() : editing ? await commitEditing() : true
   async function deleteBoundary(backward: boolean) {
+    const editing = editingRef.current
     if (!editing || !actionableReview?.editRange || editingBusy.current || composing.current) return
     const next = removeInlineBoundary(editing.after, editing.line, editing.original, editing.text, backward)
     if (!next) return
@@ -454,7 +552,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
     setEditing({ index, line, original: rows[index].line, text: rows[index].line, caret: prefix.length - (prefix.lastIndexOf('\n') + 1), before: actionableReview.before, after: actionableReview.after })
   }, [rows, actionableReview, currentValue, editing, savingInline])
   async function editSelectedText(start: number, end: number, replacement: string) {
-    if (!actionableReview?.editRange || !canEdit || editing || editingBusy.current || start === end && !replacement) return false
+    if (!actionableReview?.editRange || !canEdit || editing || documentInputRef.current || editingBusy.current || start === end && !replacement) return false
     const expected = actionableReview.after
     const next = expected.slice(0, start) + replacement + expected.slice(end)
     if (layer.current) anchor.current = capture(layer.current)
@@ -462,6 +560,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
     setSavingInline(true)
     try {
       if (await actionableReview.editRange(expected, next, { start, end, replacement })) {
+        pendingCaret.current = { content: next, caret: start + replacement.length }
         window.getSelection()?.removeAllRanges()
         setPicked(undefined)
         return true
@@ -471,13 +570,341 @@ export default function ViewerLines({ value, actions, children, className, onRev
     } finally { editingBusy.current = false; setSavingInline(false) }
   }
 
+
+  function clearSelectionPaint() {
+    if (highlight.current && typeof CSS !== 'undefined' && CSS.highlights?.get('studio-document-selection') === highlight.current) CSS.highlights.delete('studio-document-selection')
+    highlight.current = undefined
+  }
+  useEffect(() => () => {
+    if (highlight.current && typeof CSS !== 'undefined' && CSS.highlights?.get('studio-document-selection') === highlight.current) CSS.highlights.delete('studio-document-selection')
+    if (selectionFrame.current !== undefined) cancelAnimationFrame(selectionFrame.current)
+    if (previewFrame.current !== undefined) cancelAnimationFrame(previewFrame.current)
+    if (proxyCommitTimer.current !== undefined) window.clearTimeout(proxyCommitTimer.current)
+  }, [])
+
+  function sourcePoint(offset: number, source: string) {
+    const starts = reviewLineStarts(source)
+    let line = 0
+    while (line + 1 < starts.length && starts[line + 1] <= offset) line++
+    const index = rows.findIndex(row => row.kind !== 'removed' && row.newLine === line + 1)
+    const node = index >= 0 ? rowAt(index)?.querySelector('.vl-text')?.firstChild : undefined
+    if (!node || node.nodeType !== Node.TEXT_NODE) return
+    return { node, offset: Math.min(rows[index].line.length, Math.max(0, offset - starts[line])), index }
+  }
+  function paintDocumentSelection() {
+    const proxy = documentProxy.current, active = documentInputRef.current
+    if (!proxy || !active || proxy.value !== active.text || text !== active.text) return
+    clearSelectionPaint()
+    const start = proxy.selectionStart, end = proxy.selectionEnd
+    documentSelection.current = proxy.selectionDirection === 'backward' ? { anchor: end, focus: start } : { anchor: start, focus: end }
+    const starts = reviewLineStarts(active.text), ranges: Range[] = []
+    const view = layer.current
+    const top = view?.scrollTop ?? 0, bottom = top + (view?.clientHeight ?? 0)
+    let lo = 0, hi = rows.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      const node = rowAt(mid)
+      if (node && node.offsetTop + node.offsetHeight < top) lo = mid + 1
+      else hi = mid
+    }
+    for (let index = lo; index < rows.length; index++) {
+      const element = rowAt(index), row = rows[index]
+      if (element && element.offsetTop > bottom) break
+      if (row.kind === 'removed') continue
+      const offset = starts[row.newLine - 1] ?? 0
+      const first = Math.max(0, start - offset), last = Math.min(row.line.length, end - offset)
+      const node = rowAt(index)?.querySelector('.vl-text')?.firstChild
+      if (!node || node.nodeType !== Node.TEXT_NODE || first >= last) continue
+      const range = document.createRange(); range.setStart(node, first); range.setEnd(node, last); ranges.push(range)
+    }
+    if (typeof Highlight !== 'undefined' && typeof CSS !== 'undefined' && CSS.highlights) {
+      const selection = new Highlight(...ranges)
+      highlight.current = selection
+      CSS.highlights.set('studio-document-selection', selection)
+      // Never clear native Selection after focusing the proxy: Chromium also
+      // collapses the actual textarea selection, which breaks Ctrl+A/copy.
+    } else {
+      const first = sourcePoint(start, active.text), last = sourcePoint(end, active.text)
+      if (first && last && start !== end) {
+        const range = document.createRange(); range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset)
+        const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range)
+      }
+    }
+    const caret = root.current?.querySelector<HTMLElement>('.vl-document-caret')
+    const point = sourcePoint(documentSelection.current.focus, active.text)
+    if (caret && layer.current && point && start === end) {
+      const range = document.createRange(); range.setStart(point.node, point.offset); range.collapse(true)
+      const box = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : undefined
+      const view = layer.current.getBoundingClientRect()
+      if (box && box.height && box.bottom > view.top && box.top < view.bottom) {
+        caret.style.left = (box.left - view.left + layer.current.scrollLeft) + 'px'
+        caret.style.top = (box.top - view.top + layer.current.scrollTop) + 'px'
+        caret.style.height = box.height + 'px'; caret.hidden = false
+      } else caret.hidden = true
+    } else if (caret) caret.hidden = true
+  }
+  function scheduleSelectionPaint() {
+    if (selectionFrame.current !== undefined) cancelAnimationFrame(selectionFrame.current)
+    selectionFrame.current = requestAnimationFrame(() => { selectionFrame.current = undefined; paintDocumentSelection() })
+  }
+  function setDocumentRange(anchorOffset: number, focusOffset: number) {
+    const proxy = documentProxy.current
+    if (!proxy) return
+    const start = Math.min(anchorOffset, focusOffset), end = Math.max(anchorOffset, focusOffset), direction = anchorOffset > focusOffset ? 'backward' : 'forward'
+    if (proxy.selectionStart !== start || proxy.selectionEnd !== end || proxy.selectionDirection !== direction) proxy.setSelectionRange(start, end, direction)
+    documentSelection.current = { anchor: anchorOffset, focus: focusOffset }
+    paintDocumentSelection()
+  }
+  function activateDocumentSelection(anchorOffset: number, focusOffset: number) {
+    if (!canEdit || !actionableReview?.editRange || editingBusy.current) return false
+    const source = actionableReview.after
+    if (documentInputRef.current) { setDocumentRange(anchorOffset, focusOffset); return true }
+    const normalized = source.replace(/\r\n/g, '\n')
+    anchorOffset = Math.min(normalized.length, source.slice(0, anchorOffset).replace(/\r\n/g, '\n').length)
+    focusOffset = Math.min(normalized.length, source.slice(0, focusOffset).replace(/\r\n/g, '\n').length)
+    const active = { before: actionableReview.before, after: source, text: normalized, start: Math.min(anchorOffset, focusOffset), end: Math.max(anchorOffset, focusOffset), caret: focusOffset }
+    if (typeof Highlight !== 'undefined') window.getSelection()?.removeAllRanges()
+    documentSelection.current = { anchor: anchorOffset, focus: focusOffset }
+    nativeDocumentChanged.current = false
+    initialProxyValue.current = active.text
+    documentInputRef.current = active; setDocumentInput(active)
+    return true
+  }
+  function requestDocumentSelection(anchorOffset: number, focusOffset: number) {
+    const editing = editingRef.current
+    if (!editing) return activateDocumentSelection(anchorOffset, focusOffset)
+    if (composing.current || editingBusy.current) return false
+    const latest = editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
+    if (editing.text !== editing.original && anchorOffset === 0 && latest !== undefined && focusOffset === latest.length) {
+      // Ctrl+A includes characters still in the native inline draft immediately;
+      // no network round-trip is required merely to select/copy them.
+      const text = latest.replace(/\r\n/g, '\n')
+      const previous = editing.after.replace(/\r\n/g, '\n')
+      const start = reviewLineStarts(previous)[editing.line] ?? 0
+      const next = { before: editing.before, after: editing.after, text, start, end: start + editing.original.length, caret: text.length, edits: [{ start, end: start + editing.original.length, replacement: editing.text }] }
+      if (recoveryScope) {
+        const slot = storedDraft.current?.scope === recoveryScope ? storedDraft.current.draft.slot : undefined
+        storedDraft.current = { scope: recoveryScope, draft: writeInlineReviewDraft(recoveryScope, { before: next.before, after: next.after,
+          line: 0, original: next.after, text, caret: text.length, document: true, span: { start: next.start, end: next.end }, edits: next.edits }, slot) }
+      }
+      editCancelled.current = true; setEditing(undefined)
+      nativeDocumentChanged.current = true
+      transferredInline.current = { original: previous, text, undone: false }
+      documentSelection.current = { anchor: 0, focus: text.length }
+      initialProxyValue.current = next.text
+      documentInputRef.current = next; setDocumentInput(next)
+      return true
+    }
+    pendingSelection.current = { anchor: anchorOffset, focus: focusOffset }
+    if (editing.text === editing.original) { clearSavedInput(); setEditing(undefined) }
+    else void commitEditing().then(ok => { if (!ok) pendingSelection.current = undefined })
+    return true
+  }
+  const documentSelecting = Boolean(documentInput)
+  useLayoutEffect(() => {
+    if (!documentSelecting || !documentProxy.current) return
+    const selection = documentSelection.current
+    documentProxy.current.focus({ preventScroll: true })
+    if (selection) setDocumentRange(selection.anchor, selection.focus)
+    // Only opening the selection sets native focus and range.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentSelecting])
+  useLayoutEffect(() => {
+    if (documentInput) scheduleSelectionPaint()
+    // Redrawn rows need fresh range endpoints, not the prior DOM nodes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, documentInput])
+  useLayoutEffect(() => {
+    const selected = pendingSelection.current
+    if (!selected || editing || savingInline || !actionableReview) return
+    pendingSelection.current = undefined
+    activateDocumentSelection(Math.min(selected.anchor, actionableReview.after.length), Math.min(selected.focus, actionableReview.after.length))
+    // The selection is queued after exact inline save completes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, savingInline, actionableReview])
+
+  function closeDocumentInput() {
+    clearSelectionPaint()
+    if (previewFrame.current !== undefined) { cancelAnimationFrame(previewFrame.current); previewFrame.current = undefined }
+    if (proxyCommitTimer.current !== undefined) { window.clearTimeout(proxyCommitTimer.current); proxyCommitTimer.current = undefined }
+    documentInputRef.current = undefined; documentSelection.current = undefined; transferredInline.current = undefined; proxyEditBefore.current = undefined; setDocumentInput(undefined)
+    window.getSelection()?.removeAllRanges()
+  }
+  function captureProxyEditRange(input: HTMLTextAreaElement) {
+    const active = documentInputRef.current
+    if (active) proxyEditBefore.current = { value: input.value, start: input.selectionStart, end: input.selectionEnd }
+  }
+  function updateDocumentInput(input: HTMLTextAreaElement) {
+    const previous = documentInputRef.current
+    if (!previous) return
+    const captured = proxyEditBefore.current
+    proxyEditBefore.current = undefined
+    let selection = captured?.value === previous.text ? captured : undefined
+    // Native Backspace/Delete with a collapsed selection removes characters
+    // around the caret (including multi-unit graphemes). Verify that exact
+    // deletion instead of choosing the wrong duplicate via a text-only diff.
+    const removed = previous.text.length - input.value.length
+    if (removed > 0 && (!selection || selection.start === selection.end)) {
+      const caret = input.selectionStart
+      if (previous.text.slice(0, caret) + previous.text.slice(caret + removed) === input.value)
+        selection = { value: previous.text, start: caret, end: caret + removed }
+    }
+    const inserted = input.value.length - previous.text.length
+    if (inserted > 0 && (!selection || selection.start === selection.end)) {
+      const start = input.selectionStart - inserted
+      if (start >= 0 && previous.text.slice(0, start) + input.value.slice(start, start + inserted) + previous.text.slice(start) === input.value)
+        selection = { value: previous.text, start, end: start }
+    }
+    const step = reviewRangeEdit(previous.text, input.value, selection)
+    const prior = previous.edits ?? (previous.text === previous.after.replace(/\r\n/g, '\n') ? [] :
+      [reviewRangeEdit(previous.after.replace(/\r\n/g, '\n'), previous.text, previous)])
+    const edits = previous.text === input.value ? prior : [...prior, step]
+    const next = { ...previous, text: input.value, caret: input.selectionEnd, edits }
+    nativeDocumentChanged.current = true
+    documentInputRef.current = next
+    if (recoveryScope && next.text !== next.after.replace(/\r\n/g, '\n')) {
+      const slot = storedDraft.current?.scope === recoveryScope ? storedDraft.current.draft.slot : undefined
+      storedDraft.current = { scope: recoveryScope, draft: writeInlineReviewDraft(recoveryScope, { before: next.before, after: next.after,
+        line: 0, original: next.after, text: next.text, caret: next.caret, document: true, span: { start: next.start, end: next.end }, edits: next.edits }, slot) }
+    } else if (next.text === next.after.replace(/\r\n/g, '\n')) clearSavedInput()
+    if (previewFrame.current === undefined) previewFrame.current = requestAnimationFrame(() => { previewFrame.current = undefined; setDocumentInput(documentInputRef.current) })
+    scheduleDocumentCommit()
+  }
+  const documentCommitRef = useRef<() => Promise<boolean>>(async () => false)
+  documentCommitRef.current = () => commitDocumentInput(true)
+  function scheduleDocumentCommit() {
+    if (proxyCommitTimer.current !== undefined) window.clearTimeout(proxyCommitTimer.current)
+    if (!composing.current) proxyCommitTimer.current = window.setTimeout(() => { proxyCommitTimer.current = undefined; void documentCommitRef.current() }, 650)
+  }
+  async function commitDocumentInput(restoreCaret = false) {
+    const active = documentInputRef.current
+    if (!active || composing.current || editingBusy.current) return false
+    if (active.text === active.after.replace(/\r\n/g, '\n')) { if (!restoreCaret) closeDocumentInput(); return true }
+    if (!actionableReview?.editRange || actionableReview.after !== active.after || actionableReview.before !== active.before) {
+      setNotice('正文已变化，未覆盖原文。输入仍保留。'); return false
+    }
+    editingBusy.current = true; setSavingInline(true)
+    if (layer.current) anchor.current = capture(layer.current)
+    try {
+      const edit = reviewDocumentEdits(active.after, active.text, active.edits, active)
+      if (!edit) { setNotice('输入仍保留。请复制后重试。'); return false }
+      const save = actionableReview.editRange(active.after, edit.content, edit.edits.length === 1 ? edit.edits[0] : edit.edits)
+      pendingSave.current = save
+      if (!await save) { queuedHistory.current = undefined; setNotice('保存未完成，输入仍保留。请重试。'); return false }
+      if (restoreCaret) pendingCaret.current = { content: edit.content, caret: active.caret }
+      clearSavedInput(); closeDocumentInput(); return true
+    } catch { queuedHistory.current = undefined; setNotice('保存未完成，输入仍保留。请重试。'); return false }
+    finally { pendingSave.current = undefined; editingBusy.current = false; setSavingInline(false) }
+  }
+  function selectAllDocument() {
+    if (documentInputRef.current) { setDocumentRange(0, documentInputRef.current.text.length); return true }
+    const editing = editingRef.current
+    const source = editing ? editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after : actionableReview?.after
+    return source !== undefined && requestDocumentSelection(0, source.length)
+  }
+  function finishInlineDrag(clientX: number, clientY: number) {
+    const editing = editingRef.current
+    const initial = inlinePointer.current
+    inlinePointer.current = undefined
+    const input = inlineEditor.current
+    if (!initial || !editing || !input || Math.hypot(clientX - initial.x, clientY - initial.y) < 5) return false
+    const target = document.elementFromPoint?.(clientX, clientY)?.closest<HTMLElement>('[data-row-index]')
+    const index = Number(target?.dataset.rowIndex)
+    if (!Number.isInteger(index) || index === editing.index || !rows[index] || rows[index].kind === 'removed') return false
+    const actual = editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
+    if (actual === undefined) return false
+    const starts = reviewLineStarts(actual)
+    const anchorLocal = input.selectionDirection === 'backward' ? input.selectionEnd : input.selectionStart
+    const anchor = (starts[editing.line] ?? 0) + anchorLocal
+    const addedLines = editing.text.split('\n').length - 1
+    const line = rows[index].newLine - 1 + (index > editing.index ? addedLines : 0)
+    const range = document.caretRangeFromPoint?.(clientX, clientY)
+    const textNode = rowAt(index)?.querySelector('.vl-text')?.firstChild
+    const local = range && range.startContainer === textNode ? Math.min(rows[index].line.length, range.startOffset) : 0
+    return requestDocumentSelection(anchor, (starts[line] ?? 0) + local)
+  }
+  function shiftInlineRange(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    const editing = editingRef.current
+    if (!editing || !event.shiftKey || event.altKey || event.nativeEvent.isComposing || composing.current) return false
+    const input = event.currentTarget, start = input.selectionStart, end = input.selectionEnd
+    const anchorLocal = input.selectionDirection === 'backward' ? end : start
+    const focusLocal = input.selectionDirection === 'backward' ? start : end
+    const expected = editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after
+    if (expected === undefined) return false
+    const offset = reviewLineStarts(expected)[editing.line] ?? 0
+    let focus: number | undefined
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key === 'Home') focus = 0
+      else if (event.key === 'End') focus = expected.length
+    } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowUp') && focusLocal === 0 && offset > 0) focus = offset - 1
+    else if ((event.key === 'ArrowRight' || event.key === 'ArrowDown') && focusLocal === input.value.length && offset + focusLocal < expected.length) focus = offset + focusLocal + 1
+    if (focus === undefined) return false
+    if (!requestDocumentSelection(offset + anchorLocal, focus)) return false
+    event.preventDefault(); event.stopPropagation(); return true
+  }
+  function historyShortcut(event: ReactKeyboardEvent) {
+    const editing = editingRef.current
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.nativeEvent.isComposing || composing.current || event.keyCode === 229 || event.repeat) return false
+    const key = event.key.toLowerCase(), redo = key === 'y' || (key === 'z' && event.shiftKey)
+    if (key !== 'z' && key !== 'y') return false
+    const transfer = transferredInline.current, proxy = documentProxy.current
+    if (transfer && proxy && event.target === proxy && !editingBusy.current &&
+      (redo && transfer.undone && proxy.value === transfer.original || !redo && !transfer.undone && proxy.value === transfer.text)) {
+      event.preventDefault(); event.stopPropagation()
+      proxy.value = redo ? transfer.text : transfer.original
+      transfer.undone = !redo
+      proxy.setSelectionRange(0, proxy.value.length)
+      updateDocumentInput(proxy); return true
+    }
+    const h = actionableReview ?? actions.editHistory
+    const callback = redo ? h?.redo : h?.undo
+    if (editingBusy.current && !redo) {
+      const active = documentInputRef.current
+      const after = active ? reviewDocumentEdits(active.after, active.text, active.edits, active)?.content : editing ? editParagraphReview(editing.before, editing.after, editing.line, editing.original, editing.text)?.after : undefined
+      if (after !== undefined) { event.preventDefault(); event.stopPropagation(); queuedHistory.current = { redo, after }; return true }
+    }
+    if (!(redo ? h?.canRedo : h?.canUndo) || !callback || editingBusy.current || disabled || actionableReview?.busy) return false
+    const input = event.target instanceof HTMLTextAreaElement ? event.target : undefined
+    if (input === inlineEditor.current && editing && (editing.text !== editing.original || redo && nativeInlineChanged.current)) return false
+    if (input === documentProxy.current && documentInputRef.current && (documentInputRef.current.text !== documentInputRef.current.after.replace(/\r\n/g, '\n') || redo && nativeDocumentChanged.current)) return false
+    if (input && input !== inlineEditor.current && input !== documentProxy.current && input.value !== value.replace(/\r\n/g, '\n')) return false
+    event.preventDefault(); event.stopPropagation()
+    if (editing) { editCancelled.current = true; setEditing(undefined) }
+    if (documentInputRef.current) closeDocumentInput()
+    if (!review && input && input !== inlineEditor.current && input !== documentProxy.current) { setPlainFocused(false); input.blur() }
+    if (root.current?.tabIndex === 0) root.current.focus({ preventScroll: true })
+    if (review && layer.current) anchor.current = capture(layer.current)
+    void callback().then(ok => {
+      if (ok && root.current && (document.activeElement === root.current || document.activeElement === document.body)) {
+        const input = root.current.querySelector<HTMLTextAreaElement>('.vl-body > textarea:not(.vl-document-proxy)')
+        if (input && !root.current.dataset.review?.includes('true')) input.focus({ preventScroll: true })
+      }
+    })
+    return true
+  }
+
+  useEffect(() => {
+    const queued = queuedHistory.current
+    if (!queued || savingInline || documentInput || actionableReview?.busy) return
+    const latest = actionableReview?.after ?? currentValue
+    if (latest !== queued.after) { queuedHistory.current = undefined; return }
+    const h = actionableReview ?? actions.editHistory
+    const callback = queued.redo ? h?.redo : h?.undo
+    if (!callback || !(queued.redo ? h?.canRedo : h?.canUndo)) return
+    queuedHistory.current = undefined; pendingCaret.current = undefined
+    if (editing) { editCancelled.current = true; setEditing(undefined) }
+    root.current?.focus({ preventScroll: true })
+    void callback()
+    // A key pressed while saving applies only after that exact receipt.
+  }, [savingInline, documentInput, actionableReview, actions.editHistory, currentValue, editing])
+
   function selectedAuthorOffsets() {
+    if (documentInputRef.current && documentProxy.current && documentProxy.current.selectionStart !== documentProxy.current.selectionEnd) return { start: documentProxy.current.selectionStart, end: documentProxy.current.selectionEnd }
     const selection = window.getSelection()
     if (!selection || selection.isCollapsed || !selection.rangeCount || !layer.current?.contains(selection.anchorNode) ||
       !layer.current.contains(selection.focusNode)) return
     const range = selection.getRangeAt(0)
-    const starts = [0]
-    for (const match of actionableReview?.after.matchAll(/\r?\n/g) ?? []) starts.push(match.index! + match[0].length)
+    const starts = reviewLineStarts(actionableReview?.after ?? '')
     let start: number | undefined, end: number | undefined
     for (const [i, row] of rows.entries()) {
       if (row.kind === 'removed') continue
@@ -490,11 +917,11 @@ export default function ViewerLines({ value, actions, children, className, onRev
         end = offset + last
       }
     }
-    if (start !== undefined && end !== undefined && end > start) return { start, end }
+    if (start !== undefined && end !== undefined && end > start) return { start, end, backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset }
   }
 
   useEffect(() => {
-    if (!canEdit || !actionableReview?.editRange || editing) return
+    if (!canEdit || !actionableReview?.editRange || editing || documentInput) return
     function deleteSelection(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
         !['Backspace', 'Delete'].includes(event.key) || document.querySelector('[aria-modal="true"]') ||
@@ -508,7 +935,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
     return () => window.removeEventListener('keydown', deleteSelection)
     // The row mapping and callback are bound to the exact current review.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, actionableReview, canEdit, editing])
+  }, [rows, actionableReview, canEdit, editing, documentInput])
   function prepareDecision(accept: boolean, unit?: number) {
     if (!actionableReview || !layer.current) return
     anchor.current = capture(layer.current)
@@ -521,6 +948,18 @@ export default function ViewerLines({ value, actions, children, className, onRev
     publishFinalPosition(anchor.current)
   }
   function queueAfterAuthorSave(accept: boolean, unit?: number) {
+    const editing = editingRef.current
+    const document = documentInputRef.current
+    if (document) {
+      if (editingBusy.current || composing.current) return true
+      if (document.text === document.after.replace(/\r\n/g, '\n')) { closeDocumentInput(); return false }
+      const row = unit === undefined ? undefined : rows.findIndex(item => item.hunkIndex === unit && item.unitAnchor)
+      const resolved = reviewDocumentEdits(document.after, document.text, document.edits, document)
+      if (!resolved) { setNotice('输入仍保留。请复制后重试。'); return true }
+      queuedDecision.current = { rows, row, accept, expectedAfter: resolved.content }
+      void commitDocumentInput().then(ok => { if (!ok) queuedDecision.current = undefined })
+      return true
+    }
     if (!editing) return false
     if (editingBusy.current) return true
     if (editing.text === editing.original) { clearSavedInput(); setEditing(undefined); return false }
@@ -547,7 +986,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
   }
   useEffect(() => {
     const queued = queuedDecision.current
-    if (!queued || editing || savingInline || actionableReview?.busy) return
+    if (!queued || editing || documentInput || savingInline || actionableReview?.busy) return
     queuedDecision.current = undefined
     if (!actionableReview) return
     if (actionableReview.after !== queued.expectedAfter) {
@@ -561,8 +1000,12 @@ export default function ViewerLines({ value, actions, children, className, onRev
     decide(unit, queued.accept)
     // Only complete the queued decision against the newly confirmed version.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, actionableReview, editing, savingInline])
+  }, [rows, actionableReview, editing, documentInput, savingInline])
   function reviewKey(e: ReactKeyboardEvent) {
+    if (historyShortcut(e)) return
+    if (review && canEdit && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && !e.nativeEvent.isComposing && !composing.current) {
+      if (selectAllDocument()) { e.preventDefault(); e.stopPropagation(); return }
+    }
     if (!review || actions.hideBar || menu || !scopedShortcutEvent(e.nativeEvent)) return
     const chord=shortcutChord(e.nativeEvent)
     if (!chord) return
@@ -576,67 +1019,95 @@ export default function ViewerLines({ value, actions, children, className, onRev
     else if(canDecideUnit && activeUnit!==null) decide(activeUnit,id==='reviewAccept')
 
   }
+  const rowDispatch = useRef<RowDispatch>({ open, wheel: () => undefined, decide: () => undefined })
+  rowDispatch.current = {
+    open,
+    wheel: delta => { const input = root.current?.querySelector('textarea'); if (!review && input) input.scrollTop += delta },
+    decide: (index, unit, accept) => { setCurrent(index); decide(unit, accept) },
+  }
   return <div className="vl-root" ref={root} tabIndex={review ? 0 : undefined} onKeyDown={reviewKey} data-paragraph-review={paragraphReview || undefined} data-menu-open={Boolean(menu)} aria-busy={savingInline || actionableReview?.busy || undefined}
     onFocusCapture={event => { if (event.target instanceof HTMLTextAreaElement && !review && event.target !== inlineEditor.current) setPlainFocused(true) }}
     onBlurCapture={event => { if (event.target instanceof HTMLTextAreaElement && event.target !== inlineEditor.current) setPlainFocused(false) }}
+    onPointerOver={e => {
+      const target = e.target as Element, row = target.closest<HTMLElement>('.vl-row')
+      if (row && root.current) {
+        root.current.dataset.rowHover = 'true'
+        if (target.closest('.vl-number')) row.dataset.numberHover = 'true'
+      }
+    }}
+    onPointerOut={e => {
+      const target = e.target as Element, next = e.relatedTarget instanceof Element ? e.relatedTarget : null
+      const row = target.closest<HTMLElement>('.vl-row')
+      if (row && (next?.closest('.vl-row') !== row || !next?.closest('.vl-number'))) delete row.dataset.numberHover
+      if (root.current && (!next || !root.current.contains(next) || !next.closest('.vl-row'))) delete root.current.dataset.rowHover
+    }}
     onPointerUp={e => {
-      if (!(e.target as Element).closest('button,.vl-menu')) {
+      if (finishInlineDrag(e.clientX, e.clientY)) return
+      if (!(e.target as Element).closest('button,.vl-menu,.vl-document-proxy')) {
+        const selection = selectedAuthorOffsets()
+        if (review && canEdit && selection && !editing && !documentInputRef.current) {
+          activateDocumentSelection('backward' in selection && selection.backward ? selection.end : selection.start, 'backward' in selection && selection.backward ? selection.start : selection.end)
+          return
+        }
         setPicked(selectionRange()?.last)
         const row = (e.target as Element).closest<HTMLElement>('[data-row-index]')
         if (review && row && !selectionRange() && !(e.target as Element).closest('textarea')) {
           const index = Number(row.dataset.rowIndex)
           setCurrent(index)
-          if (canEdit && (e.target as Element).closest('.vl-text') && rows[index]?.kind !== 'removed') startEditing(index, e.clientX, e.clientY)
+          if (canEdit && (e.target as Element).closest('.vl-text') && rows[index]?.kind !== 'removed') { focusAfterTouch.current = e.pointerType === 'touch'; startEditing(index, e.clientX, e.clientY) }
           else root.current?.focus({ preventScroll: true })
         }
       }
     }}
     onKeyUp={e => { if (e.target instanceof HTMLTextAreaElement) setPicked(selectionRange()?.last) }} data-review={reviewing} onInput={e => {
-    if (e.target instanceof HTMLTextAreaElement && e.target !== inlineEditor.current) { setLocal(e.target.value); setMenu(undefined) }
+    if (e.target instanceof HTMLTextAreaElement && e.target !== inlineEditor.current && e.target !== documentProxy.current) { setLocal(e.target.value); setMenu(undefined) }
   }} onScrollCapture={e => {
     if (e.target === layer.current || e.target instanceof HTMLTextAreaElement) setMenu(undefined)
-    if (e.target instanceof HTMLTextAreaElement && layer.current && !review) layer.current.scrollTop = e.target.scrollTop
+    if (e.target instanceof HTMLTextAreaElement && e.target !== documentProxy.current && layer.current && !review) layer.current.scrollTop = e.target.scrollTop
   }}>
     {review && actions.summary && createPortal(<>
       <span>+{rows.filter(row => row.kind === 'added').length}</span>
       <span>-{rows.filter(row => row.kind === 'removed').length}</span>
     </>, actions.summary)}
-    {history && <div className="vl-diff-switch" role="group" aria-label="变更查看方式">
-      <button type="button" aria-pressed={!viewingHistory} onClick={() => { setChoice({ id: history.id, history: false }); if (!pendingReview) history.dismiss?.() }}>{pendingReview ? '全部待审' : '当前正文'}</button>
-      <button type="button" aria-pressed={viewingHistory} onClick={() => setChoice({ id: history.id, history: true })}>本次修改</button>
-      {viewingHistory && <span>仅查看，不改变当前稿件</span>}
+    {viewingHistory && history && <div className="vl-diff-switch">
+      <button type="button" onClick={() => { setDismissedHistory(history.id); history.dismiss?.() }}>当前正文</button>
+      <span>仅查看，不改变当前稿件</span>
     </div>}
     <div className="vl-body">
       {children}
-      <div ref={layer} className={'vl-lines ' + className} data-mobile-manuscript={onReviewScroll ? true : undefined} onScroll={e => { if (review) { remember(e.currentTarget); onReviewScroll?.(e.currentTarget.scrollTop) } }}>
-        {rows.map(({ line, number, kind, hunkIndex, unitAnchor }, index) => <div key={index} className="vl-row" data-kind={kind} data-review-unit={hunkIndex ?? undefined} data-paragraph-flash={pulse && (pulse.unit !== undefined ? hunkIndex === pulse.unit : pulse.row === index) ? pulse.turn % 2 ? "odd" : "even" : undefined} data-row-index={index} data-unit-action={paragraphReview && unitAnchor && hunkIndex !== null || undefined} data-unit-current={paragraphReview && activeUnit !== null && hunkIndex === activeUnit || undefined}
-          data-active={menu?.index === index || undefined} data-picked={!menu && picked === index || undefined}>
-          <div className="vl-number" data-number={number} onWheel={e => {
-            const input = root.current?.querySelector('textarea')
-            if (!review && input) input.scrollTop += e.deltaY
-          }}>
-            {!disabled && <button type="button" aria-label={'第 ' + number + ' 行操作'} aria-expanded={menu?.index === index}
-              onMouseDown={e => e.preventDefault()} onClick={e => open(index, e.currentTarget)}><Ellipsis size={17} /></button>}
-          </div>
-          <div className="vl-text" data-inline-editable={canEdit && kind !== 'removed' || undefined} aria-hidden={!review}>{editing?.index === index ? <textarea
-            ref={inlineEditor} aria-label={'编辑第 ' + number + ' 行'} className="vl-inline-editor" value={editing.text} readOnly={savingInline} aria-busy={savingInline || undefined}
-            onChange={event => { const next = { ...editing, text: event.target.value, caret: event.target.selectionStart }; preserveInput(next); setEditing(next) }}
+      <div ref={layer} className={'vl-lines ' + className} data-mobile-manuscript={onReviewScroll ? true : undefined} onScroll={e => { if (review) { remember(e.currentTarget); onReviewScroll?.(e.currentTarget.scrollTop); if (documentInputRef.current) scheduleSelectionPaint() } }}>
+        {rows.map((row, index) => <ReviewRow key={index} row={row} index={index} reviewing={reviewing} editable={canEdit} disabled={disabled}
+          menuOpen={menu?.index === index} picked={!menu && picked === index}
+          flash={pulse && (pulse.unit !== undefined ? row.hunkIndex === pulse.unit : pulse.row === index) ? pulse.turn % 2 ? "odd" : "even" : undefined}
+          unitAction={paragraphReview && row.unitAnchor && row.hunkIndex !== null} unitCurrent={paragraphReview && activeUnit !== null && row.hunkIndex === activeUnit}
+          canDecide={canDecideAll} dispatch={rowDispatch}
+          editor={editing?.index === index ? <textarea
+            ref={inlineEditor} aria-label={'编辑第 ' + row.number + ' 行'} className="vl-inline-editor" defaultValue={editing.text} readOnly={savingInline} aria-busy={savingInline || undefined}
+            onPointerDown={event => { inlinePointer.current = { x: event.clientX, y: event.clientY } }}
+            onChange={event => { nativeInlineChanged.current = true; const next = { ...(editingRef.current ?? editing), text: event.target.value, caret: event.target.selectionStart }; editingRef.current = next; preserveInput(next) }}
             onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
             onBlur={() => void commitEditing()} onKeyDown={event => {
               if (event.nativeEvent.isComposing || composing.current) return
+              if (shiftInlineRange(event)) return
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); editCancelled.current = true; clearSavedInput(); setEditing(undefined); root.current?.focus({ preventScroll: true }) }
               else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commitEditing() }
-              else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.currentTarget.selectionStart === event.currentTarget.selectionEnd && ((event.key === 'Backspace' && event.currentTarget.selectionStart === 0) || (event.key === 'Delete' && event.currentTarget.selectionEnd === editing.text.length))) {
+              else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.currentTarget.selectionStart === event.currentTarget.selectionEnd && ((event.key === 'Backspace' && event.currentTarget.selectionStart === 0) || (event.key === 'Delete' && event.currentTarget.selectionEnd === event.currentTarget.value.length))) {
                 event.preventDefault(); event.stopPropagation(); void deleteBoundary(event.key === 'Backspace')
               }
-            }} /> : line || '\u200b'}
-          {paragraphReview && unitAnchor && hunkIndex !== null && editing?.index !== index && <span className="vl-row-actions" role="group" aria-label={'第 ' + number + ' 行变更操作'}>
-            <button type="button" className="vl-row-accept" title="采纳此段" aria-label={'采纳第 ' + number + ' 行对应修改'} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => { setCurrent(index); decide(hunkIndex, true) }}><Check size={16} /></button>
-            <button type="button" className="vl-row-reject" title="拒绝此段" aria-label={'拒绝第 ' + number + ' 行对应修改'} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => { setCurrent(index); decide(hunkIndex, false) }}><X size={16} /></button>
-          </span>}
-          </div>
-        </div>)}
+            }} /> : undefined} />)}
+        {documentInput && <span className="vl-document-caret" aria-hidden="true" hidden />}
       </div>
+      {documentInput && <textarea ref={documentProxy} className="vl-document-proxy" aria-label="编辑整篇正文" tabIndex={-1} wrap="off" defaultValue={initialProxyValue.current} readOnly={savingInline}
+        onBeforeInput={event => captureProxyEditRange(event.currentTarget)} onPaste={event => captureProxyEditRange(event.currentTarget)} onCut={event => captureProxyEditRange(event.currentTarget)}
+        onChange={event => updateDocumentInput(event.currentTarget)} onSelect={scheduleSelectionPaint}
+        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false; scheduleDocumentCommit() }}
+        onBlur={() => { if (!editingBusy.current) void commitDocumentInput() }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || composing.current) return
+          if (event.key === 'Backspace' || event.key === 'Delete') captureProxyEditRange(event.currentTarget)
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); clearSavedInput(); closeDocumentInput(); root.current?.focus({ preventScroll: true }) }
+          else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commitDocumentInput(true) }
+        }} />}
     </div>
     {menu && selected.length > 0 && !disabled && <div className="vl-menu studio-popover-glass" style={{
       top: menu.top, left: menu.left, transform: menu.above ? 'translateY(-100%)' : undefined,

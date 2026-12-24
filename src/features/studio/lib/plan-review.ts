@@ -93,6 +93,7 @@ export function buildServerPlanFile(item: NovelPlanFileItem): WorkspacePlanFile 
     title: item.title.trim() || '创作计划',
     content: item.content,
     createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
     artifactId: `server-${item.id}`,
     backendArtifactId: item.id,
     orderIndex: item.orderIndex,
@@ -318,7 +319,7 @@ export function removeChapterAndCompact(
 /** The text shown for a parent confirmation must belong to the submitted saved hash. */
 export function getSavedPlanSnapshot(plan: WorkspacePlanFile): PlanSavedSnapshot | null {
   if (plan.savedSnapshot) return plan.savedSnapshot
-  return !plan.localDraft && plan.planHash ? { title: plan.title, content: plan.content, planHash: plan.planHash } : null
+  return !plan.localDraft && plan.planHash ? { title: plan.title, content: plan.content, planHash: plan.planHash, updatedAt: plan.updatedAt } : null
 }
 
 /** List refreshes never grant a remote version to an unsaved local body. */

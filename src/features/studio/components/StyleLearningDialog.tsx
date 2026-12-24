@@ -92,6 +92,7 @@ export default function StyleLearningDialog({ novelId, chapters, model, initialI
     confirmLabel="删除文笔库" onCancel={() => setDeleteConfirm(false)} onConfirm={() => mutation.mutate(async () => {
       await revokeAuthorStyleSourceApi(novelId,sample.sourceId,'作者删除文笔库')
       queryClient.removeQueries({queryKey:['studio',novelId,'style-samples',sample.id]})
+      if (shared) await queryClient.invalidateQueries({predicate: query => query.queryKey[0] === 'studio' && query.queryKey[2] === 'public-styles'})
       onClose()
     })}/>
   const originals = sample && <>

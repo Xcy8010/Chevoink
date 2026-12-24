@@ -64,7 +64,7 @@ export async function listOtherStyles(db: Db, userId: string, novelId: string): 
   const [profiles, applied] = await Promise.all([
     db.styleProfile.findMany({
       where: otherBooks(userId, novelId), orderBy: { createdAt: 'desc' },
-      select: { id: true, name: true, documentId: true, novel: { select: { id: true, title: true } },
+      select: { id: true, sourceId: true, name: true, documentId: true, novel: { select: { id: true, title: true } },
         learningJobs: { where: ready, orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, revision: true } } },
     }),
     appliedPersonalStyle(db, userId, novelId),
@@ -84,7 +84,7 @@ export async function listOtherStyles(db: Db, userId: string, novelId: string): 
     const withdrawn = !selected && !!job && missing.has(job.id)
     const result = selected ? { jobId: selected.jobId, revision: selected.revision }
       : job && !withdrawn ? { jobId: job.id, revision: job.revision } : undefined
-    return [{ id, name, novelId: profile.novel.id, novelTitle: profile.novel.title, enabled: !!selected, withdrawn, result }]
+    return [{ id, name, ...(profile.sourceId ? { sourceId: profile.sourceId } : {}), novelId: profile.novel.id, novelTitle: profile.novel.title, enabled: !!selected, withdrawn, result }]
   })
 }
 

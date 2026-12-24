@@ -74,6 +74,7 @@ type Props = {
   streaming?: boolean
   positionScope?: string
   initialReviewPosition?: ReviewPosition
+  initialMarkdown?: boolean
 }
 
 function PlanEditorModeSwitch({ mode, onChange }: { mode: PlanEditorMode; onChange: (mode: PlanEditorMode) => void }) {
@@ -120,12 +121,13 @@ function PlanMarkdownEditorDocument({
   streaming = false,
   positionScope,
   initialReviewPosition,
+  initialMarkdown = false,
 }: Props) {
   const positionKey = positionScope ? `${positionScope}:${documentId}` : undefined
   const [plainFocused, setPlainFocused] = useState(false)
   const reviewMarker = !plainFocused && !viewerActions?.hideDiff && (viewerActions?.history?.preferred && viewerActions.history.dismiss
     ? viewerActions.history.id : viewerActions?.review ? 'pending' : undefined)
-  const [mode, setMode] = useState<PlanEditorMode>(reviewMarker || initialReviewPosition ? 'markdown' : 'preview')
+  const [mode, setMode] = useState<PlanEditorMode>(reviewMarker || initialReviewPosition || initialMarkdown ? 'markdown' : 'preview')
   const finishPosition = useRef(initialReviewPosition)
   const wasParagraphReview = useRef(Boolean(viewerActions?.review?.acceptUnit && viewerActions.review.rejectUnit))
   const autoReviewMode = useRef(Boolean(reviewMarker))

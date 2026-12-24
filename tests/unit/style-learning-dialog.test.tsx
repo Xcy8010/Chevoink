@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MyStyles } from '../../src/features/studio/components/StyleShelf'
 import StyleLearningDialog from '../../src/features/studio/components/StyleLearningDialog'
-import { getPublicStyles, startStyleMergeApi, getStyleWorkspace, getStyleSamples, startStyleLearningApi, changeStyleLearningApi } from '../../src/features/studio/style-learning-api'
+import { getPublicStyles, startStyleMergeApi, getStyleWorkspace, getStyleSamples, startStyleLearningApi, changeStyleLearningApi, changePublicationApi, changePersonalStyleApi } from '../../src/features/studio/style-learning-api'
+import { PublicStyles } from '../../src/features/studio/components/PublicStyles'
 import type { StyleLearningWorkspace, StyleModelSelection } from '../../shared/contracts/style-learning'
 
-vi.mock('../../src/features/studio/style-learning-api', () => ({ getPublicStyles:vi.fn(), startStyleMergeApi:vi.fn(), getStyleWorkspace: vi.fn(), getStyleSamples: vi.fn(), startStyleLearningApi: vi.fn(), changeStyleLearningApi: vi.fn() }))
+vi.mock('../../src/features/studio/style-learning-api', () => ({ getPublicStyles:vi.fn(), startStyleMergeApi:vi.fn(), getStyleWorkspace: vi.fn(), getStyleSamples: vi.fn(), startStyleLearningApi: vi.fn(), changeStyleLearningApi: vi.fn(), changePublicationApi: vi.fn(), changePersonalStyleApi: vi.fn() }))
 const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
 let state: StyleLearningWorkspace
@@ -31,6 +32,69 @@ function setup() {
   const { rerender } = render(view({ modelTier: 'speed', customModelId: null, reasoningEffort: 'high' }))
   return { onClose, updateSelection: (model?: StyleModelSelection) => rerender(view(model)) }
 }
+function StyleShelves() {
+  const workspace = useQuery({queryKey:['studio','n','style-learning'],queryFn:()=>getStyleWorkspace('n')})
+  return workspace.data ? <>
+    <MyStyles workspace={workspace.data} select={()=>{}}/>
+    <PublicStyles workspace={workspace.data} novelId="n"/>
+  </> : null
+}
+it('shows the author’s published rules and reuses the exact live personal record to stop and enable', async () => {
+  state.published = [{ sourceId:'s', id:'own-public', title:'我的公开版本' }]
+  state.jobs = [{ id: 'j', profileId: 'p', status: 'ready', revision: 4, enabled: true, processed: 1, total: 1, pauseRequested: false, modelLabel: 'fixture', rules: [{ dimension: '对白', rule: '当前规则', evidence: '甲：走。' }], reports: [], error: null, updatedAt: '2026-09-11T00:00:00Z' }]
+  vi.mocked(getPublicStyles).mockResolvedValue({items:[
+    {id:'own-public',title:'我的公开版本',author:'作者',mine:{sourceId:'s'},rules:[{dimension:'对白',rule:'已公开规则'}]},
+    {id:'other-public',title:'另一作者的公开版本',author:'其他作者',rules:[{dimension:'对白',rule:'公开对白'}]},
+  ],next:null})
+  vi.mocked(changeStyleLearningApi).mockImplementation(async (_novel,id,input) => {
+    const job = state.jobs.find(job=>job.id===id)!
+    job.enabled = input.action==='enable'; job.revision++
+    return structuredClone(job)
+  })
+  const client = new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})
+  render(<QueryClientProvider client={client}><StyleShelves/></QueryClientProvider>)
+  const publicRow = await screen.findByRole('button',{name:/我的公开版本/})
+  const privateRow = screen.getByRole('button',{name:/剧本/})
+  expect(within(publicRow).getByText('使用中')).toBeTruthy()
+  expect(within(privateRow).getByText('使用中')).toBeTruthy()
+  fireEvent.click(publicRow)
+  expect(screen.getByText('已公开规则')).toBeTruthy()
+  expect(screen.queryByText('甲：走。')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'停止使用'}))
+  await waitFor(()=>expect(changeStyleLearningApi).toHaveBeenCalledWith('n','j',{action:'disable',revision:4}))
+  await waitFor(()=>expect(within(publicRow).queryByText('使用中')).toBeNull())
+  expect(within(privateRow).queryByText('使用中')).toBeNull()
+  fireEvent.click(publicRow)
+  fireEvent.click(screen.getByRole('button',{name:'用于本作品'}))
+  await waitFor(()=>expect(changeStyleLearningApi).toHaveBeenCalledWith('n','j',{action:'enable',revision:5,rules:state.jobs[0].rules}))
+  await waitFor(()=>expect(within(publicRow).getByText('使用中')).toBeTruthy())
+  expect(within(privateRow).getByText('使用中')).toBeTruthy()
+  expect(changePublicationApi).not.toHaveBeenCalled()
+  expect(changePersonalStyleApi).not.toHaveBeenCalled()
+  expect(startStyleLearningApi).not.toHaveBeenCalled()
+})
+it('uses a cross-book personal reference when an owned publication belongs to another work', async () => {
+  state.otherStyles = [{id:'other-profile',sourceId:'source-b',name:'其他作品文笔',novelId:'b',novelTitle:'另一本书',enabled:true,result:{jobId:'b-job',revision:6}}]
+  vi.mocked(getPublicStyles).mockResolvedValue({items:[{id:'own-b',mine:{sourceId:'source-b'},title:'跨作品公开版本',author:'作者',rules:[{dimension:'对白',rule:'公开对白'}]}],next:null})
+  vi.mocked(changePersonalStyleApi).mockImplementation(async (_novel,input) => {
+    state.otherStyles![0].enabled = input.action==='apply'
+    return {ok:true}
+  })
+  const client = new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})
+  render(<QueryClientProvider client={client}><StyleShelves/></QueryClientProvider>)
+  const row=await screen.findByRole('button',{name:/跨作品公开版本/})
+  expect(within(row).getByText('使用中')).toBeTruthy()
+  fireEvent.click(row)
+  fireEvent.click(screen.getByRole('button',{name:'停止使用'}))
+  await waitFor(()=>expect(changePersonalStyleApi).toHaveBeenCalledWith('n',{action:'remove',jobId:'b-job',revision:6}))
+  await waitFor(()=>expect(within(row).queryByText('使用中')).toBeNull())
+  fireEvent.click(row)
+  fireEvent.click(screen.getByRole('button',{name:'用于本作品'}))
+  await waitFor(()=>expect(changePersonalStyleApi).toHaveBeenCalledWith('n',{action:'apply',jobId:'b-job',revision:6}))
+  await waitFor(()=>expect(within(row).getByText('使用中')).toBeTruthy())
+  expect(changePublicationApi).not.toHaveBeenCalled()
+  expect(changeStyleLearningApi).not.toHaveBeenCalled()
+})
 it('does not analyze on upload/list; previews only on explicit action and requires consent', async () => {
   setup()
   await screen.findByText('剧本.md')
@@ -299,7 +363,10 @@ it('selects public and private rules, requires consent for this model, keeps the
   const rule={dimension:'对白' as const,rule:'多用短句',evidence:'原文'}
   state.jobs=[{id:'job',profileId:'p',status:'ready',revision:2,processed:1,total:1,enabled:true,error:null,
     pauseRequested:false,modelLabel:'sample',reports:[],rules:[rule],updatedAt:'2026-12-21'}]
-  vi.mocked(getPublicStyles).mockResolvedValue({items:[{id:'pub',author:'小乔',title:'雨巷',rules:[rule]}],next:null})
+  vi.mocked(getPublicStyles).mockResolvedValue({items:[
+    {id:'my-pub',author:'自己',title:'自己的公开副本',mine:{sourceId:'s'},rules:[rule]},
+    {id:'pub',author:'小乔',title:'雨巷',rules:[rule]},
+  ],next:null})
   vi.mocked(startStyleMergeApi).mockResolvedValue({profileId:'new-result'})
   const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}})
   const view=(tier:'standard'|'speed')=><QueryClientProvider client={client}><StyleLearningDialog novelId="n" initialId="new"
@@ -310,6 +377,7 @@ it('selects public and private rules, requires consent for this model, keeps the
   const start=screen.getByRole('button',{name:'开始整合'}) as HTMLButtonElement
   expect(start.disabled).toBe(true)
   fireEvent.click(await screen.findByText('雨巷'))
+  expect(screen.queryByText('自己的公开副本')).toBeNull()
   const consent=screen.getByRole('checkbox',{name:'同意使用当前模型整合文笔'}) as HTMLInputElement
   fireEvent.click(consent)
   expect(start.disabled).toBe(false)

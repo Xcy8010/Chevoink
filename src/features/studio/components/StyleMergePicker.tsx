@@ -11,7 +11,9 @@ export default function StyleMergePicker({ novelId, workspace, selected, disable
     const job=history.find(item=>item.enabled) ?? history[0]
     return job ? [{name:sample.name,job}] : []
   })
-  const items=catalog.data?.pages.flatMap(page=>page.items)??[]
+  // An author's published snapshot is listed in the library but must not be
+  // selected a second time as a public merge source.
+  const items=catalog.data?.pages.flatMap(page=>page.items).filter(item=>!item.mine)??[]
   const others = workspace.otherStyles?.filter(item => item.result) ?? []
   const row=(item:MergeSource,title:string,detail:string)=>{
     const checked=selected.some(s=>s.id===item.id)
@@ -33,7 +35,7 @@ export default function StyleMergePicker({ novelId, workspace, selected, disable
       <h3>公开文笔</h3>
       {items.map(item=>row({kind:'public',id:item.id},item.title,item.author))}
       {catalog.isError ? <button type="button" className="studio-library-plain" onClick={()=>void catalog.refetch()}>重新加载公开文笔</button> :
-        !items.length && <p>{catalog.isPending?'正在读取…':'暂无公开文笔'}</p>}
+        !items.length && !catalog.hasNextPage && <p>{catalog.isPending?'正在读取…':'暂无公开文笔'}</p>}
       {catalog.hasNextPage && <button type="button" className="studio-library-plain" disabled={catalog.isFetchingNextPage}
         onClick={()=>void catalog.fetchNextPage()}>查看更多</button>}
     </div>

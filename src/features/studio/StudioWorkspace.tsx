@@ -10,7 +10,7 @@ import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
 import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './agent/composer-drafts'
-import { latestViewerHistory, workspaceBodyChanges } from './agent/workspace-body-changes'
+import { workspaceBodyChanges } from './agent/workspace-body-changes'
 import { observePlanFolderWrites } from './lib/plan-folder-writes'
 import { shouldRetainAgentTaskWindow } from './lib/agent-session'
 import { acknowledgeAcceptedChapterBase, archivedChapterCopies, chapterRecoveryKey, currentChapterCopy, storeChapterEdits } from './lib/chapter-recovery'
@@ -37,7 +37,7 @@ import { cn } from '@/lib/utils'
 import { DEFAULT_AGENT2_FEATURE_FLAGS } from '../../../shared/contracts/index.js'
 import type { AgentSession, AgentStreamEvent, AgentUIMessage, Chapter, CoverAsset, FeedbackKind, Novel, StudioPayload, UserMePayload, Visibility } from '../../../shared/contracts/index.js'
 import { getMissingNovelPublishFields, isNovelPublicationTransition, NOVEL_PUBLISH_FIELDS, NOVEL_PUBLISH_METADATA_REQUIRED, type NovelPublishField } from '../../../shared/contracts/novel-publish.js'
-import { createWritingAgentSession, createNovelWorkspace, createChapterDraft, deleteNovelWorkspace, deleteChapterDraft, getChapterContent, getStudioPayload, getWritingAgentSessionHistory, listNovelPlanFiles, listWritingAgentSessions, publishNovelWorkspace, updateChapterDraft, updateWritingAgentSession, updateNovelMeta } from './api'
+import { createWritingAgentSession, createNovelWorkspace, createChapterDraft, deleteNovelWorkspace, deleteChapterDraft, getChapterContent, getStudioPayload, getWritingAgentSessionHistory, listNovelPlanFiles, updateNovelPlanFile, listWritingAgentSessions, publishNovelWorkspace, updateChapterDraft, updateWritingAgentSession, updateNovelMeta } from './api'
 import { coverDownloadError, downloadCoverAssetImage } from './cover-image'
 import { getMe } from '../community/api'
 import ChapterSettingsPanel from './components/ChapterSettingsPanel'
@@ -58,6 +58,7 @@ import type { NovelImportModelSelection } from '../../../shared/contracts/novel-
 import { buildReviewDiff, resolveReviewHunk } from './components/diff'
 import { recordAuthorChapterSave, recordAuthorPlanSave, authorReviewEdit, advanceAgentReview, chapterReviewHasChanges, planReviewHasChanges, reviewAlignment, reviewLineEdit, type ReviewEditSpan } from './lib/manual-review'
 import { resolveAlignedReview, type ReviewAlignment } from './components/review-alignment'
+import { ReviewEditHistory, planEditVersion, sameReviewEditPoint, type ReviewEditDirection } from './lib/review-edit-history'
 import MetaPanel from './components/MetaPanel'
 import NovelCoverCropDialog from './components/NovelCoverCropDialog'
 import PublishMetadataDialog from './components/PublishMetadataDialog'
@@ -100,7 +101,7 @@ import type { AgentArtifact, AgentLocalRollbackSnapshot, AgentRunState, ChapterD
 import { buildArtifactsFromHistory, mergeHydratedArtifactsWithCurrentSnapshot, mergeRestoredArtifactsWithSnapshot, createWorkspaceSnapshotWriter, readStoredAgentWorkspace } from './lib/agent-persistence.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, BOOTSTRAP_NOVEL_TITLE, DEFAULT_NOVEL_ID, STUDIO_LAST_NOVEL_STORAGE_KEY, buildAgentTaskWindowFromSession, createLocalAgentTaskWindow, dedupeAgentTaskWindows, formatDateTime, formatWordCount, isBootstrapNovel, pickFallbackAgentTaskWindow, resolveNovelTitleState, shouldDisplayListedAgentSession, shouldShowWorkspaceNovel } from './lib/agent-session.js'
 import { buildChapterDraft, buildLocalChapterCreateInput, buildCoverForm, buildNovelFormState, buildNovelUpdatePayload, buildProjectNotes, createIdleAgentRunState, isNovelFormDirty } from './lib/form-state.js'
-import { buildCatalogPreview, buildChapterReviewDescription, buildPendingChapterReview, buildServerPlanFile, mergeServerPlanFile, buildWorkspacePlanFiles, mergeWorkspacePlanFiles, mergeCatalogContentWithChapters, removeChapterAndCompact, replaceChapterItem, toChapterListItem, upsertChapterItem } from './lib/plan-review.js'
+import { buildCatalogPreview, buildChapterReviewDescription, buildPendingChapterReview, buildServerPlanFile, getSavedPlanSnapshot, mergeServerPlanFile, buildWorkspacePlanFiles, mergeWorkspacePlanFiles, mergeCatalogContentWithChapters, removeChapterAndCompact, replaceChapterItem, toChapterListItem, upsertChapterItem } from './lib/plan-review.js'
 import { usePendingReviewStorage } from './components/use-pending-review-storage'
 import type { AgentTaskWindowState, StoredAgentWorkspaceSnapshot } from './lib/workspace-types.js'
 import { getPlatformCapabilities, subscribePlatformLifecycle } from './platform-capabilities.js'
@@ -482,7 +483,7 @@ export default function StudioWorkspace() {
       if (workspaceOwnerRef.current === owner) refreshPlanLinks()
     })
   }, [activeNovelId, taskScopeOwner, agentSessionId, refreshPlanLinks])
-  const authorPlanBaselines = useRef(new Map<string, { scope: string; title: string; content: string }>())
+  const authorPlanBaselines = useRef(new Map<string, { scope: string; title: string; content: string; version?: string }>())
   const { flushPlanServerSync, schedulePlanServerSync, awaitPlanServerSync, savePlanMetadata } = usePlanSync((item, novelId, savedContent) => {
     if (novelId !== `${workspaceOwnerRef.current.novelId}:${workspaceOwnerRef.current.epoch}`) return
     setServerPlanFiles(current => current.map(plan => plan.backendArtifactId === item.id
@@ -491,15 +492,23 @@ export default function StudioWorkspace() {
       const prior = authorPlanBaselines.current.get(item.id)
       if (prior?.scope === novelId) {
         const existing = pendingPlanReviewsRef.current.find(review => review.backendArtifactId === item.id) ?? null
-        if (prior.content !== item.content || (existing && prior.title !== item.title)) replacePlanReview(item.id, recordAuthorPlanSave(existing, prior, item))
-        authorPlanBaselines.current.set(item.id, { scope: novelId, title: item.title, content: item.content })
+        if (prior.content !== item.content || (existing && prior.title !== item.title)) {
+          const updated = recordAuthorPlanSave(existing, prior, item)
+          replacePlanReview(item.id, updated)
+          if (prior.content !== item.content && prior.title === item.title && (!updated || updated.after === item.content)) {
+            planEditHistory.record(reviewHistoryScope('plan', item.id), { content: prior.content, review: existing, version: prior.version ?? '' },
+              { content: item.content, review: updated, version: planEditVersion(item) })
+            refreshReviewHistory(value => value + 1)
+          }
+        }
+        authorPlanBaselines.current.set(item.id, { scope: novelId, title: item.title, content: item.content, version: planEditVersion(item) })
       }
     }
     if (savedContent === undefined) {
       const existing = pendingPlanReviewsRef.current.find(review => review.backendArtifactId === item.id)
       if (existing && existing.after === item.content && existing.title !== item.title) replacePlanReview(item.id, recordAuthorPlanSave(existing, { title: existing.title, content: existing.after }, item))
       const prior = authorPlanBaselines.current.get(item.id)
-      if (prior?.scope === novelId && prior.content === item.content) authorPlanBaselines.current.set(item.id, { ...prior, title: item.title })
+      if (prior?.scope === novelId && prior.content === item.content) authorPlanBaselines.current.set(item.id, { ...prior, title: item.title, version: planEditVersion(item) })
     }
     if (savedContent !== undefined) setAgentArtifacts(current => current.map(artifact => {
       if (artifact.backendArtifactId !== item.id || !artifact.planLocalDraft) return artifact
@@ -525,6 +534,10 @@ export default function StudioWorkspace() {
   // 章节审查改为数组：Agent 连续写多章时各章审查态并存，互不覆盖（fix：新章写入导致旧审查被自动采纳）
   const [pendingChapterReviews, setPendingChapterReviews] = useState<ChapterPendingReview[]>([])
   const [pendingChapterReviewBusy, setPendingChapterReviewBusy] = useState(false)
+  const chapterEditHistory = useRef(new ReviewEditHistory<ChapterPendingReview>()).current
+  const planEditHistory = useRef(new ReviewEditHistory<PlanPendingReview>()).current
+  const [, refreshReviewHistory] = useState(0)
+  const reviewHistoryScope = (kind: 'chapter' | 'plan', id: string) => JSON.stringify([taskScopeOwner, activeNovelId, workspaceOwnerRef.current.epoch, kind, id])
     // 刚在哪一章完成全部定夺：仅该章展示「下一个文件」浮标，避免浏览其它未修改章节时误出现（fix）
     const [reviewHandoffChapterId, setReviewHandoffChapterId] = useState<string | null>(null)
   // 切章后收回流转浮标：只在定夺发生的那一章短暂展示
@@ -1380,7 +1393,7 @@ export default function StudioWorkspace() {
       afterState, { draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef, setDraft: setChapterDraft,
         setDirty: setChapterDirty, setSaveState: setChapterSaveState })
 
-      // 同一章节连续写入（如 chapter_write 后再 append）：保留最早的 before/回滚快照，仅推进 after；
+      // 同一章节连续写入：新回执仅覆盖实际修改的段落，未触及的待审单元保留；
       // 其他章节的审查态不受影响（fix：新章写入不再覆盖旧章未定夺的审查）
       if (currentReview) {
         const previousBefore = currentReview.before?.content ?? ''
@@ -1815,7 +1828,7 @@ export default function StudioWorkspace() {
           },
           ...current.filter((plan) => plan.backendArtifactId !== display.artifactId),
         ]})
-        // 同一份计划连续修订：保留最早的 before，仅推进 after
+        // 同一份计划连续修订：新回执覆盖实际改动的待审单元，保留其他单元
         const advanced = existing ? advanceAgentReview(existing.before, existing.after, display.after, existing.alignment, !existing.runId) : null
         const review: PlanPendingReview = existing && advanced
             ? {
@@ -2046,6 +2059,9 @@ export default function StudioWorkspace() {
     return null
   }, [catalogDocument, catalogPreview, savedPlanFiles, selectedTreeItemId])
 
+  const selectedPlanForReviewHistory = activeWorkspaceDocument?.kind === 'plan' ? savedPlanFiles.find(plan => plan.id === activeWorkspaceDocument.id) : undefined
+  const selectedPlanForReviewHistoryRef = useRef(selectedPlanForReviewHistory)
+  selectedPlanForReviewHistoryRef.current = selectedPlanForReviewHistory
   const chapterUnavailable = chapterQuery.error instanceof ApiClientError && [401, 403, 404].includes(chapterQuery.error.status)
   const workChapterDraft = workViewerMode === 'chapter' && chapterDraft?.id === viewerChapterId
     && !(chapterUnavailable && viewerChapterId === selectedChapterId) ? chapterDraft : null
@@ -2141,8 +2157,8 @@ export default function StudioWorkspace() {
       const target = savedPlanFiles.find(plan => plan.id === selectedTreeItemId.slice('plan:'.length))
       const scope = `${workspaceOwnerRef.current.novelId}:${workspaceOwnerRef.current.epoch}`
       if (target?.backendArtifactId && target.content !== next.content) {
-        const prior = target.savedSnapshot ?? (!target.localDraft ? {title: target.title, content: target.content} : undefined)
-        if (prior && (!target.localDraft || authorPlanBaselines.current.get(target.backendArtifactId)?.scope !== scope)) authorPlanBaselines.current.set(target.backendArtifactId, { scope, title: prior.title, content: prior.content })
+        const savedSnapshot = getSavedPlanSnapshot(target); const prior = savedSnapshot ?? (!target.localDraft ? {title: target.title, content: target.content} : undefined)
+        if (prior && (!target.localDraft || authorPlanBaselines.current.get(target.backendArtifactId)?.scope !== scope)) authorPlanBaselines.current.set(target.backendArtifactId, { scope, title: prior.title, content: prior.content, version: savedSnapshot ? planEditVersion(savedSnapshot) : undefined })
       }
     }
     if (selectedTreeItemId === 'catalog' || selectedTreeItemId?.startsWith('plan:')) {
@@ -2414,20 +2430,23 @@ export default function StudioWorkspace() {
       localDraftId?: string | null
       chapterCountDelta?: number
       wordCountDelta?: number
+      preserveSelection?: boolean
     },
   ) {
     const chapterCountDelta = options.chapterCountDelta ?? 0
     const wordCountDelta = options.wordCountDelta ?? 0
 
-    agentExecutionChapterTargetRef.current = savedChapter.id
     setChapters((current) => replaceChapterItem(current, options.localDraftId ?? null, toChapterListItem(savedChapter)))
-    setSelectedChapterId(savedChapter.id)
-    setSelectedTreeItemId(`chapter:${savedChapter.id}`)
-    setChapterDraft(buildChapterDraft(savedChapter))
-    setChapterDirty(false)
-    setChapterSaveState('saved')
-    setChapterLastSavedAt(savedChapter.updatedAt)
-    setChapterSaveMessage(options.message)
+    if (!options.preserveSelection) {
+      agentExecutionChapterTargetRef.current = savedChapter.id
+      setSelectedChapterId(savedChapter.id)
+      setSelectedTreeItemId(`chapter:${savedChapter.id}`)
+      setChapterDraft(buildChapterDraft(savedChapter))
+      setChapterDirty(false)
+      setChapterSaveState('saved')
+      setChapterLastSavedAt(savedChapter.updatedAt)
+      setChapterSaveMessage(options.message)
+    }
     queryClient.setQueryData<Chapter>(['studio-chapter', activeNovelId, savedChapter.id], savedChapter)
     setCurrentNovel((current) =>
       current
@@ -2969,7 +2988,13 @@ export default function StudioWorkspace() {
     getSavedChapter: id => { const saved = queryClient.getQueryData<Chapter>(['studio-chapter', activeNovelId, id]); return saved ? buildChapterDraft(saved) : null },
     onAuthorSaved: (draft, saved, prior) => {
       const existing = pendingChapterReviewsRef.current.find(item => item.chapterId === draft.id || item.chapterId === saved.id)
-      const updated = recordAuthorChapterSave(existing, prior, buildChapterDraft(saved))
+      const savedDraft = buildChapterDraft(saved)
+      const updated = recordAuthorChapterSave(existing, prior, savedDraft)
+      if (prior && prior.id === saved.id && prior.content !== saved.content && prior.title === savedDraft.title && prior.summary === savedDraft.summary && prior.status === savedDraft.status && prior.visibility === savedDraft.visibility && prior.orderIndex === savedDraft.orderIndex && (!updated || updated.after.content === saved.content && updated.after.revision === saved.revision)) {
+        chapterEditHistory.record(reviewHistoryScope('chapter', saved.id), { content: prior.content, review: existing ?? null, version: String(prior.revision) },
+          { content: saved.content, review: updated, version: String(saved.revision) })
+        refreshReviewHistory(value => value + 1)
+      }
       const reviews = pendingChapterReviewsRef.current.filter(item => item.chapterId !== draft.id && item.chapterId !== saved.id)
       if (updated) reviews.push(updated)
       pendingChapterReviewsRef.current = reviews
@@ -3756,7 +3781,13 @@ export default function StudioWorkspace() {
         wordCountDelta: savedChapter.wordCount - review.after.content.length,
       })
 
-      if (buildReviewDiff(resolved.before, resolved.after).hunkCount === 0) {
+      const nextReview: ChapterPendingReview | null = buildReviewDiff(resolved.before, resolved.after).hunkCount === 0 ? null : {
+        ...review,
+        before: authorEdit ? { ...(review.before ?? review.after), content: resolved.before } : review.before,
+        alignment: resolved.alignment,
+        after: { ...review.after, content: resolved.after, revision: savedChapter.revision },
+      }
+      if (!nextReview) {
         setPendingChapterReviews((current) => current.filter((item) => item.id !== review.id))
         // 逐块撤回至全部定夺完毕：同样给出「下一个文件」流转入口
         setReviewHandoffChapterId(review.chapterId)
@@ -3767,22 +3798,13 @@ export default function StudioWorkspace() {
           }))
         }
       } else {
-        setPendingChapterReviews((current) =>
-          current.map((item) =>
-            item.id === review.id
-              ? {
-                  ...item,
-                  before: authorEdit ? { ...(item.before ?? item.after), content: resolved.before } : item.before,
-                  alignment: resolved.alignment,
-                  after: {
-                    ...item.after,
-                    content: resolved.after,
-                    revision: savedChapter.revision,
-                  },
-                }
-              : item,
-          ),
-        )
+        setPendingChapterReviews((current) => current.map(item => item.id === review.id ? nextReview : item))
+      }
+      if (authorEdit && savedChapter.content === resolved.after) {
+        chapterEditHistory.record(reviewHistoryScope('chapter', review.chapterId),
+          { content: review.after.content, review, version: String(review.after.revision) },
+          { content: resolved.after, review: nextReview, version: String(savedChapter.revision) })
+        refreshReviewHistory(value => value + 1)
       }
       return true
     } catch (error) {
@@ -3817,9 +3839,146 @@ export default function StudioWorkspace() {
   }
 
   // 计划审查条（plan/14 方案F）：✓保留仅清审查态；✕撤销把云端计划回写到本次修订前
+  // Undo/redo restores only a confirmed author edit and its exact pending
+  // comparison state. Never reinterpret a later Agent receipt as that edit.
+  async function restoreChapterAuthorEdit(id: string, direction: ReviewEditDirection) {
+    const scope = reviewHistoryScope('chapter', id)
+    const draft = chapterDraftStateRef.current
+    if (pendingReviewBusyRef.current || !draft || draft.id !== id || selectedChapterIdStateRef.current !== id || bufferedEditor.current()) return false
+    const review = pendingChapterReviewsRef.current.find(item => item.chapterId === id) ?? null
+    const current = { content: draft.content, version: String(draft.revision), review }
+    const request = chapterEditHistory.begin(scope, current, direction)
+    if (!request) return false
+    const owner = workspaceOwnerRef.current
+    const user = taskUiUserId
+    const owned = () => workspaceOwnerRef.current === owner && useShellStore.getState().sessionUser?.id === user
+    pendingReviewBusyRef.current = true
+    setPendingChapterReviewBusy(true)
+    try {
+      const saved = await updateChapterDraft(activeNovelId, id, {
+        title: draft.title, summary: draft.summary.trim() || undefined,
+        content: request.target.content, status: draft.status, visibility: draft.visibility,
+        expectedRevision: draft.revision,
+      })
+      if (!owned()) { chapterEditHistory.invalidate(scope); return false }
+      const currentReview = pendingChapterReviewsRef.current.find(item => item.chapterId === id) ?? null
+      const cached = queryClient.getQueryData<Chapter>(['studio-chapter', activeNovelId, id])
+      if (saved.content !== request.target.content || saved.revision <= draft.revision ||
+          (cached && cached.revision > saved.revision) ||
+          !sameReviewEditPoint(current, { ...current, review: currentReview })) {
+        chapterEditHistory.invalidate(scope)
+        if (!cached || cached.revision < saved.revision) queryClient.setQueryData(['studio-chapter', activeNovelId, id], saved)
+        return false
+      }
+      const nextReview = request.target.review ? { ...request.target.review, after: buildChapterDraft(saved) } : null
+      const reviews = pendingChapterReviewsRef.current.filter(item => item.chapterId !== id)
+      if (nextReview) reviews.push(nextReview)
+      pendingChapterReviewsRef.current = reviews
+      setPendingChapterReviews(reviews)
+      if (review?.artifactId || nextReview?.artifactId) {
+        const artifactId = nextReview?.artifactId ?? review?.artifactId
+        if (artifactId) updateAgentArtifact(artifactId, artifact => ({ ...artifact, pendingChapterReview: nextReview }))
+      }
+      const stillSelected = selectedChapterIdStateRef.current === id && chapterDraftStateRef.current?.id === id &&
+        chapterDraftStateRef.current.revision === draft.revision && !bufferedEditor.current()
+      syncSavedChapterState(saved, { message: direction === 'undo' ? '已撤销编辑。' : '已重做编辑。',
+        wordCountDelta: saved.wordCount - draft.content.length, preserveSelection: !stillSelected })
+      if (stillSelected) chapterDraftStateRef.current = buildChapterDraft(saved)
+      chapterEditHistory.complete(request, { content: saved.content, version: String(saved.revision), review: nextReview })
+      if (stillSelected) setReviewHandoffChapterId(null)
+      return true
+    } catch (error) {
+      chapterEditHistory.invalidate(scope)
+      if (owned() && selectedChapterIdStateRef.current === id) {
+        setChapterSaveState('error')
+        setChapterSaveMessage(error instanceof Error ? error.message : '编辑历史无法恢复，请查看当前版本。')
+      }
+      return false
+    } finally {
+      if (owned()) { pendingReviewBusyRef.current = false; setPendingChapterReviewBusy(false); refreshReviewHistory(value => value + 1) }
+    }
+  }
+
+  async function restorePlanAuthorEdit(id: string, direction: ReviewEditDirection) {
+    const scope = reviewHistoryScope('plan', id)
+    const selected = selectedPlanForReviewHistoryRef.current
+    if (pendingReviewBusyRef.current || selected?.backendArtifactId !== id || selected.localDraft || selected.hasRemoteConflict) return false
+    const owner = workspaceOwnerRef.current
+    const user = taskUiUserId
+    const owned = () => workspaceOwnerRef.current === owner && useShellStore.getState().sessionUser?.id === user
+    const review = pendingPlanReviewsRef.current.find(item => item.backendArtifactId === id) ?? null
+    pendingReviewBusyRef.current = true
+    setPendingPlanReviewBusy(true)
+    try {
+      await awaitPlanServerSync()
+      if (!owned() || selectedPlanForReviewHistoryRef.current?.backendArtifactId !== id || selectedPlanForReviewHistoryRef.current.localDraft) return false
+      const item = (await listNovelPlanFiles(activeNovelId)).find(plan => plan.id === id)
+      if (!owned() || selectedPlanForReviewHistoryRef.current?.backendArtifactId !== id || !item?.planHash || !item.updatedAt ||
+          selectedPlanForReviewHistoryRef.current.content !== item.content || selectedPlanForReviewHistoryRef.current.title !== item.title ||
+          selectedPlanForReviewHistoryRef.current.localDraft) {
+        planEditHistory.invalidate(scope)
+        return false
+      }
+      const current = { content: item.content, version: planEditVersion(item), review: pendingPlanReviewsRef.current.find(entry => entry.backendArtifactId === id) ?? null }
+      if (!sameReviewEditPoint(current, { ...current, review })) { planEditHistory.invalidate(scope); return false }
+      const request = planEditHistory.begin(scope, current, direction)
+      if (!request) { planEditHistory.invalidate(scope); return false }
+      const saved = await updateNovelPlanFile(id, { content: request.target.content,
+        expectedPlanHash: item.planHash, expectedTitle: item.title, expectedUpdatedAt: item.updatedAt })
+      if (!owned()) { planEditHistory.invalidate(scope); return false }
+      const latestReview = pendingPlanReviewsRef.current.find(entry => entry.backendArtifactId === id) ?? null
+      if (saved.content !== request.target.content || !planEditVersion(saved) || !sameReviewEditPoint(current, { ...current, review: latestReview })) {
+        planEditHistory.invalidate(scope); refreshPlanLinks(); return false
+      }
+      const nextReview = request.target.review
+      replacePlanReview(id, nextReview)
+      setServerPlanFiles(currentFiles => currentFiles.map(plan => plan.backendArtifactId === id && !plan.localDraft
+        ? { ...plan, planHash: saved.planHash, content: saved.content, hasRemoteConflict: false,
+            updatedAt: saved.updatedAt, savedSnapshot: { title: saved.title, content: saved.content, planHash: saved.planHash, updatedAt: saved.updatedAt } } : plan))
+      setAgentArtifacts(artifacts => artifacts.map(artifact => artifact.backendArtifactId === id && !artifact.planLocalDraft
+        ? { ...artifact, content: saved.content, rawContent: saved.content } : artifact))
+      if (!selectedPlanForReviewHistoryRef.current?.localDraft) authorPlanBaselines.current.set(id, { scope: `${activeNovelId}:${owner.epoch}`, title: saved.title, content: saved.content, version: planEditVersion(saved) })
+      planEditHistory.complete(request, { content: saved.content, version: planEditVersion(saved), review: nextReview })
+      refreshPlanLinks()
+      setChapterSaveState('saved')
+      setChapterSaveMessage(direction === 'undo' ? '已撤销编辑。' : '已重做编辑。')
+      return true
+    } catch (error) {
+      planEditHistory.invalidate(scope)
+      if (owned() && selectedPlanForReviewHistoryRef.current?.backendArtifactId === id) {
+        setChapterSaveState('error')
+        setChapterSaveMessage(error instanceof Error ? error.message : '编辑历史无法恢复，请查看当前版本。')
+      }
+      return false
+    } finally {
+      if (owned()) { pendingReviewBusyRef.current = false; setPendingPlanReviewBusy(false); refreshReviewHistory(value => value + 1) }
+    }
+  }
+
+  const chapterHistoryId = chapterDraft?.id
+  const chapterHistoryReview = pendingChapterReviews.find(item => item.chapterId === chapterHistoryId) ?? null
+  const chapterHistoryAvailability = chapterHistoryId && chapterDraft && !chapterDirty && !pendingChapterReviewBusy
+    ? chapterEditHistory.available(reviewHistoryScope('chapter', chapterHistoryId), chapterDraft.content, chapterHistoryReview, String(chapterDraft.revision))
+    : { canUndo: false, canRedo: false }
+  const chapterEditHistoryActions = {
+    ...chapterHistoryAvailability,
+    undo: () => chapterHistoryId ? restoreChapterAuthorEdit(chapterHistoryId, 'undo') : Promise.resolve(false),
+    redo: () => chapterHistoryId ? restoreChapterAuthorEdit(chapterHistoryId, 'redo') : Promise.resolve(false),
+  }
+  const planHistoryId = selectedPlanForReviewHistory?.backendArtifactId
+  const planHistoryAvailability = planHistoryId && selectedPlanForReviewHistory && !selectedPlanForReviewHistory.localDraft && !selectedPlanForReviewHistory.hasRemoteConflict && !pendingPlanReviewBusy
+    ? planEditHistory.available(reviewHistoryScope('plan', planHistoryId), selectedPlanForReviewHistory.content, activePlanPendingReview, planEditVersion(selectedPlanForReviewHistory) || undefined)
+    : { canUndo: false, canRedo: false }
+  const planEditHistoryActions = {
+    ...planHistoryAvailability,
+    undo: () => planHistoryId ? restorePlanAuthorEdit(planHistoryId, 'undo') : Promise.resolve(false),
+    redo: () => planHistoryId ? restorePlanAuthorEdit(planHistoryId, 'redo') : Promise.resolve(false),
+  }
+
   const planReviewActions = (target: PlanPendingReview | null) => createPlanReviewActions({
     readCurrentPlan: async id => (await listNovelPlanFiles(activeNovelId)).find(plan => plan.id === id), getCurrentReview: () => pendingPlanReviewsRef.current.find(item => item.backendArtifactId === target?.backendArtifactId) ?? null, isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
     onSaved: refreshPlanLinks,
+    onAuthorEdit: (before, after) => { if (target) { planEditHistory.record(reviewHistoryScope('plan', target.backendArtifactId), before, after); refreshReviewHistory(value => value + 1) } },
     pendingPlanReview: target, pendingPlanReviewBusy, setPendingPlanReview: next => { if (target) { const current = pendingPlanReviewsRef.current.find(item => item.backendArtifactId === target.backendArtifactId) ?? null; replacePlanReview(target.backendArtifactId, typeof next === 'function' ? next(current) : next) } }, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
   })
   const { handleKeepPendingPlanReview, handleRequestRejectPendingPlanReview, handleAcceptPlanReviewHunk, handleRequestRejectPlanReviewHunk, handleEditPlanReviewLine, handleEditPlanReviewRange } = planReviewActions(activePlanPendingReview ?? pendingPlanReview)
@@ -3898,17 +4057,10 @@ export default function StudioWorkspace() {
     ? 'chapter:' + workChapterDraft.id
     : workViewerMode === 'document' && activeWorkspaceDocument?.kind === 'plan'
       ? 'plan:' + savedPlanFiles.find(plan => plan.id === activeWorkspaceDocument.id)?.backendArtifactId : undefined
-  const viewerPendingContent = workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
-    && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
-    ? { before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content }
-    : workViewerMode === 'document' && activePlanPendingReview && activeWorkspaceDocument?.content === activePlanPendingReview.after
-      ? { before: activePlanPendingReview.before, after: activePlanPendingReview.after } : undefined
-  const viewerBefore = viewerPendingContent?.before, viewerAfter = viewerPendingContent?.after
+  // Only explicitly opened historical receipts remain available when no review is pending.
   const viewerHistory = useMemo(() => viewerDocumentKey && taskUiScope && viewerReceipt && viewerReceipt.scope === taskUiScope && viewerReceipt.key === viewerDocumentKey
-    ? { ...viewerReceipt, preferred: true, dismiss: () => setViewerReceipt(undefined) }
-    : viewerDocumentKey && viewerBefore !== undefined && viewerAfter !== undefined
-      ? latestViewerHistory(workspaceActivities, viewerDocumentKey, viewerBefore, viewerAfter) : undefined,
-  [viewerDocumentKey, taskUiScope, viewerReceipt, workspaceActivities, viewerBefore, viewerAfter])
+    ? { ...viewerReceipt, preferred: true, dismiss: () => setViewerReceipt(undefined) } : undefined,
+  [viewerDocumentKey, taskUiScope, viewerReceipt])
   const activeReviewFileIndex = activeChapterPendingReview
     ? pendingChapterReviews.findIndex((item) => item.id === activeChapterPendingReview.id) + 1
     : 0
@@ -4760,6 +4912,7 @@ export default function StudioWorkspace() {
       onRejectReviewUnit={unit => { if (activeChapterPendingReview) handleRequestRejectReviewHunk(activeChapterPendingReview, unit, true) }}
       onEditReviewLine={(line, expected, replacement) => activeChapterPendingReview ? handleEditChapterReviewLine(activeChapterPendingReview, line, expected, replacement) : Promise.resolve(false)}
       onEditReviewRange={(expected, content, exact) => activeChapterPendingReview ? handleEditChapterReviewRange(activeChapterPendingReview, expected, content, exact) : Promise.resolve(false)}
+      chapterEditHistory={chapterEditHistoryActions}
       reviewFileIndex={activeReviewFileIndex}
       reviewFileCount={reviewFileCount}
       onNavigateReviewFile={handleNavigateReviewFile}
@@ -4777,6 +4930,7 @@ export default function StudioWorkspace() {
       onRejectPlanReviewUnit={unit => handleRequestRejectPlanReviewHunk(unit, true)}
       onEditPlanReviewLine={handleEditPlanReviewLine}
       onEditPlanReviewRange={handleEditPlanReviewRange}
+      planEditHistory={planEditHistoryActions}
     />
     )
   }
@@ -5220,11 +5374,13 @@ export default function StudioWorkspace() {
                   lineActions={{
                     onAdd: range => handleAddViewerSelectionToAgent(false, range),
                     history: viewerHistory,
+                    editHistory: workViewerMode === 'chapter' ? chapterEditHistoryActions : workViewerMode === 'document' && activeWorkspaceDocument?.kind === 'plan' ? planEditHistoryActions : undefined,
                     review: workViewerMode === 'chapter' && activeChapterPendingReview && workChapterDraft?.id === activeChapterPendingReview.chapterId
                       && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
                       ? {
                         before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content,
                         alignment: activeChapterPendingReview.alignment,
+                        ...chapterEditHistoryActions,
                         busy: pendingChapterReviewBusy, accept: () => handleKeepPendingChapterReview(activeChapterPendingReview),
                         reject: () => handleRequestRejectPendingChapterReview(activeChapterPendingReview),
                         acceptUnit: unit => handleAcceptReviewHunk(activeChapterPendingReview, unit, true),
@@ -5235,6 +5391,7 @@ export default function StudioWorkspace() {
                         ? {
                           before: activePlanPendingReview.before, after: activePlanPendingReview.after, busy: pendingPlanReviewBusy,
                           alignment: activePlanPendingReview.alignment,
+                          ...planEditHistoryActions,
                           accept: handleKeepPendingPlanReview, reject: handleRequestRejectPendingPlanReview,
                           acceptUnit: unit => handleAcceptPlanReviewHunk(unit, true),
                           rejectUnit: unit => handleRequestRejectPlanReviewHunk(unit, true),

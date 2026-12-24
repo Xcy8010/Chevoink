@@ -64,6 +64,7 @@ import {
 } from '../composer-content'
 import { parseGoalCommand } from '../goal-command'
 import { findComposerSlashToken, type ComposerSlashToken } from './composer-slash'
+import { revealComposerCaret } from './composer-caret'
 
 /**
  * Agent 输入区：
@@ -1213,6 +1214,32 @@ export function AgentComposer({
 
   const compact = centered && !expanded && (!hardBreak && (blankDraft || !draftWraps)) && !attachments.length && !references.length && !pinnedSkills.length && !pinnedSubagent && !goalMode && !publicSearch && !attachError && !voiceActive && !pendingVoice && !uploading
   const composerRef = useComposerHeight<HTMLDivElement>(expanded ? 'expanded' : compact ? 'inline' : multiline ? 'multiline' : 'standard')
+  // A manually inserted newline/paste does not trigger the native caret-scroll
+  // behavior. Measure after React has committed the new field size, and track
+  // native selection movements too, not just the end of the draft.
+  useLayoutEffect(() => {
+    if (editorRef.current) revealComposerCaret(editorRef.current)
+  }, [prompt, references, expanded, compact, composing])
+  useEffect(() => {
+    const editor = editorRef.current
+    if (!editor) return
+    let frame = 0
+    const reveal = () => {
+      if (document.activeElement !== editor || frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        revealComposerCaret(editor)
+      })
+    }
+    document.addEventListener('selectionchange', reveal)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal)
+    observer?.observe(editor)
+    return () => {
+      document.removeEventListener('selectionchange', reveal)
+      observer?.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [])
   useLayoutEffect(() => {
     const menu = attachmentMenuRef.current
     const body = menu?.closest('[data-agent-body]')

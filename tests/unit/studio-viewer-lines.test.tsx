@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { writeInlineReviewDraft } from '../../src/features/studio/lib/inline-review-draft'
 import ViewerLines, { type ViewerReview } from '../../src/features/studio/components/ViewerLines'
 import PlanMarkdownEditor from '../../src/features/studio/components/PlanMarkdownEditor'
 import { copyToClipboard } from '../../src/lib/clipboard'
@@ -82,16 +83,20 @@ it('counts nonblank paragraphs separately for the original and revised text', ()
   expect(open('unchanged', 1)).toBe('第 3 段 · 第 3 行')
 })
 
-it('shows real latest deletion while cumulative review stays on its original baseline', () => {
+it.each(['chapter', 'plan'])('shows all actionable waiting changes instead of preferred latest history in %s', (kind) => {
   const history = { id: 'edit', before: '序章\n旧稿\n末行', after, preferred: true }
-  const pending = { ...review, before: '' }
-  const ui = render(<ViewerLines value={after} actions={{ review: pending, history, onAdd }} className="font-serif"><textarea defaultValue={after}/></ViewerLines>)
-  expect(ui.container.querySelector('[data-kind="removed"] .vl-text')?.textContent).toBe('旧稿')
-  expect(screen.queryByText('采纳')).toBeNull()
-  expect(screen.getByText('仅查看，不改变当前稿件')).toBeTruthy()
-  fireEvent.click(screen.getByText('全部待审'))
+  const pending = { ...review, before: '', acceptUnit: vi.fn(), rejectUnit: vi.fn() }
+  const actions = { review: pending, history, onAdd }
+  const ui = render(kind === 'plan' ? <PlanMarkdownEditor documentId="outline" markdown={after} viewerActions={actions} /> : <ViewerLines value={after} actions={actions} className="font-serif"><textarea defaultValue={after}/></ViewerLines>)
+  expect(ui.container.querySelector('.vl-diff-switch')).toBeNull()
+  expect(ui.container.querySelectorAll('[data-kind="added"]')).toHaveLength(3)
   expect(ui.container.querySelectorAll('[data-kind="removed"]')).toHaveLength(0)
-  fireEvent.click(screen.getByText('采纳'))
+  expect(screen.queryByText('全部待审')).toBeNull()
+  expect(screen.queryByText('本次修改')).toBeNull()
+  expect(screen.queryByText('仅查看，不改变当前稿件')).toBeNull()
+  fireEvent.click(screen.getByLabelText('采纳第 2 行对应修改'))
+  expect(pending.acceptUnit).toHaveBeenCalledWith(1)
+  fireEvent.click(screen.getByText('全部采纳'))
   expect(pending.accept).toHaveBeenCalledOnce()
 })
 
@@ -273,4 +278,77 @@ it('rehydrates same-tab unsaved text only for the exact current review snapshot'
   expect(unit.editLine).not.toHaveBeenCalled()
   stale.unmount()
   localStorage.clear(); sessionStorage.clear()
+})
+
+it('selects the entire current document from an inline editor, not only the edited paragraph or red history', () => {
+  const unit = { ...review, before:'deleted one\nunchanged\ndeleted two', after:'current one\nunchanged\ncurrent two',acceptUnit:vi.fn(),rejectUnit:vi.fn(),
+    editLine: vi.fn(async () => true), editRange: vi.fn(async () => true) }
+  const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif" />)
+  fireEvent.pointerUp(ui.container.querySelector('.vl-row[data-kind="added"] .vl-text')!)
+  fireEvent.keyDown(screen.getByLabelText('编辑第 1 行'), {key:'a',ctrlKey:true})
+  const input = screen.getByLabelText('编辑整篇正文') as HTMLTextAreaElement
+  expect(input.value).toBe(unit.after)
+  expect(input.selectionStart).toBe(0)
+  expect(input.selectionEnd).toBe(unit.after.length)
+  expect(input.value).not.toContain('deleted')
+})
+
+it('edits a selected current document with a single exact range save and ignores red history', async () => {
+  vi.useFakeTimers()
+  try {
+    const unit = { ...review, before:'old\nunchanged', after:'new\nunchanged',acceptUnit:vi.fn(),rejectUnit:vi.fn(),
+      editLine: vi.fn(async () => true), editRange: vi.fn(async () => true) }
+    const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif" />)
+    fireEvent.pointerUp(ui.container.querySelector('.vl-row[data-kind="added"] .vl-text')!)
+    fireEvent.keyDown(screen.getByLabelText('编辑第 1 行'), {key:'a',ctrlKey:true})
+    const input = screen.getByLabelText('编辑整篇正文') as HTMLTextAreaElement
+    fireEvent.change(input,{target:{value:'全文替换'}})
+    await act(async()=>{ await vi.advanceTimersByTimeAsync(800) })
+    expect(unit.editRange).toHaveBeenCalledOnce()
+    expect(unit.editRange).toHaveBeenCalledWith(unit.after,'全文替换',{start:0,end:unit.after.length,replacement:'全文替换'})
+  } finally { vi.useRealTimers() }
+})
+
+it('includes an uncommitted native paragraph edit immediately when selecting all without a save round-trip', () => {
+  const unit = { ...review, before:'old\nsecond', after:'new\nsecond',acceptUnit:vi.fn(),rejectUnit:vi.fn(),
+    editLine: vi.fn(async () => true), editRange: vi.fn(async () => true) }
+  const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif" />)
+  fireEvent.pointerUp(ui.container.querySelector('.vl-row[data-kind="added"] .vl-text')!)
+  const native = screen.getByLabelText('编辑第 1 行') as HTMLTextAreaElement
+  fireEvent.change(native,{target:{value:'new author text'}})
+  fireEvent.keyDown(native,{key:'a',ctrlKey:true})
+  const input = screen.getByLabelText('编辑整篇正文') as HTMLTextAreaElement
+  expect(input.value).toBe('new author text\nsecond')
+  expect(input.selectionEnd).toBe(input.value.length)
+  expect(unit.editLine).not.toHaveBeenCalled()
+  expect(unit.editRange).not.toHaveBeenCalled()
+})
+
+it('restores an exact multi-location document draft without absorbing an untouched review paragraph', async () => {
+  const unit = { ...review, before:'A\nB\nC', after:'X\nY\nZ', acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine:vi.fn(async()=>true),editRange:vi.fn(async()=>true) }
+  const scope = 'reload-isolated-sequence'
+  const edits = [{start:1,end:1,replacement:'!'},{start:6,end:6,replacement:'?'}]
+  writeInlineReviewDraft(scope,{before:unit.before,after:unit.after,original:unit.after,text:'X!\nY\nZ?',caret:7,line:0,document:true,edits})
+  const ui = render(<ViewerLines value={unit.after} className="font-serif" actions={{review:unit,recoveryScope:scope}}/>)
+  const input = await screen.findByLabelText('编辑整篇正文')
+  const removed = [...ui.container.querySelectorAll('.vl-row[data-kind="removed"] .vl-text')].map(r=>r.firstChild?.textContent)
+  expect(removed).toContain('B')
+  expect(removed).not.toContain('Y')
+  fireEvent.keyDown(input,{key:'Enter',ctrlKey:true})
+  await act(async()=>{})
+  expect(unit.editRange).toHaveBeenCalledWith(unit.after,'X!\nY\nZ?',edits)
+})
+
+it('restores a legacy document draft using the minimum changed range instead of all paragraphs', async () => {
+  const unit = { ...review, before:'A\nB\nC', after:'X\nY\nZ', acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine:vi.fn(async()=>true),editRange:vi.fn(async()=>true) }
+  const scope = 'reload-isolated-legacy'
+  writeInlineReviewDraft(scope,{before:unit.before,after:unit.after,original:unit.after,text:'X!\nY\nZ',caret:2,line:0,document:true})
+  const ui = render(<ViewerLines value={unit.after} className="font-serif" actions={{review:unit,recoveryScope:scope}}/>)
+  const input = await screen.findByLabelText('编辑整篇正文')
+  const removed = [...ui.container.querySelectorAll('.vl-row[data-kind="removed"] .vl-text')].map(r=>r.firstChild?.textContent)
+  expect(removed).toContain('B')
+  expect(removed).not.toContain('Y')
+  fireEvent.keyDown(input,{key:'Enter',ctrlKey:true})
+  await act(async()=>{})
+  expect(unit.editRange).toHaveBeenCalledWith(unit.after,'X!\nY\nZ',{start:1,end:1,replacement:'!'})
 })

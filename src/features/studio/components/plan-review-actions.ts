@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
+import { planEditVersion, type ReviewEditPoint } from '../lib/review-edit-history'
 import { updateNovelPlanFile, type NovelPlanFileItem } from '../api'
 import { useAgentStore } from '../agent/agentStore'
 import { authorReviewEdit, reviewAlignment, reviewLineEdit, type ReviewEditSpan } from '../lib/manual-review'
@@ -11,6 +12,7 @@ type PlanReviewActions = {
   savedPlanFiles?: WorkspacePlanFile[]
   isCurrentNovel?: () => boolean
   onSaved?: () => void
+  onAuthorEdit?: (before: ReviewEditPoint<PlanPendingReview>, after: ReviewEditPoint<PlanPendingReview>) => void
   getCurrentReview?: () => PlanPendingReview | null
   pendingPlanReview: PlanPendingReview | null
   pendingPlanReviewBusy: boolean
@@ -26,7 +28,7 @@ type PlanReviewActions = {
 
 /** Plan review decisions, preserving confirmation and server-write ordering. */
 export function createPlanReviewActions({
-  readCurrentPlan, isCurrentNovel = () => true, onSaved, pendingPlanReview, getCurrentReview = () => pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
+  readCurrentPlan, isCurrentNovel = () => true, onSaved, onAuthorEdit, pendingPlanReview, getCurrentReview = () => pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
 }: PlanReviewActions) {
   function currentReviewMatches(review: PlanPendingReview) {
     const current = getCurrentReview()
@@ -111,7 +113,7 @@ export function createPlanReviewActions({
         current.map((plan) =>
           plan.backendArtifactId === review.backendArtifactId
             ? { ...plan, planHash: item?.planHash ?? plan.planHash, localDraft: undefined, hasRemoteConflict: false,
-                savedSnapshot: item?.planHash ? { title: review.beforeTitle, content: review.before, planHash: item.planHash } : undefined,
+                updatedAt: item?.updatedAt, savedSnapshot: item?.planHash ? { title: review.beforeTitle, content: review.before, planHash: item.planHash, updatedAt: item.updatedAt } : undefined,
                 title: review.beforeTitle, content: review.before }
             : plan,
         ),
@@ -224,7 +226,7 @@ export function createPlanReviewActions({
         current.map((plan) =>
           plan.backendArtifactId === review.backendArtifactId
             ? { ...plan, planHash: item?.planHash ?? plan.planHash, localDraft: undefined, hasRemoteConflict: false,
-                savedSnapshot: item?.planHash ? { title: plan.title, content: resolved.after, planHash: item.planHash } : undefined,
+                updatedAt: item?.updatedAt, savedSnapshot: item?.planHash ? { title: plan.title, content: resolved.after, planHash: item.planHash, updatedAt: item.updatedAt } : undefined,
                 content: resolved.after }
             : plan,
         ),
@@ -237,15 +239,20 @@ export function createPlanReviewActions({
         ),
       )
 
-      if (buildReviewDiff(resolved.before, resolved.after).hunkCount === 0) {
+      const nextReview = buildReviewDiff(resolved.before, resolved.after).hunkCount === 0 ? null : { ...review, before: resolved.before, after: resolved.after, alignment: resolved.alignment, partialAccepted: authorEdit || review.partialAccepted }
+      if (!nextReview) {
         setPendingPlanReview(null)
         setChapterSaveState('saved')
         setChapterSaveMessage(authorEdit ? `已保存作者修改，计划《${review.title}》审查完成。` : `已撤回该处变更，计划《${review.title}》审查完成。`)
       } else {
-        setPendingPlanReview({ ...review, before: resolved.before, after: resolved.after, alignment: resolved.alignment, partialAccepted: authorEdit || review.partialAccepted })
+        setPendingPlanReview(nextReview)
         setChapterSaveState('saved')
         setChapterSaveMessage(authorEdit ? '已保存作者修改。' : '已撤回该处计划变更。')
       }
+      if (authorEdit && item?.content === resolved.after) onAuthorEdit?.(
+        { content: review.after, review, version: planEditVersion({ planHash: version.expectedPlanHash, updatedAt: version.expectedUpdatedAt, title: version.expectedTitle }) },
+        { content: resolved.after, review: nextReview, version: planEditVersion(item) },
+      )
       return true
     } catch (error) {
       if (!currentReviewMatches(review)) return false

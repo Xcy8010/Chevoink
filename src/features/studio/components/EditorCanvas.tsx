@@ -13,6 +13,7 @@ import PlanMarkdownEditor from './PlanMarkdownEditor'
 import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import LocalFirstTextarea from './LocalFirstTextarea'
 import ViewerLines, { type ViewerReview } from './ViewerLines'
+import type { ReviewEditHistoryActions } from '../lib/review-edit-history'
 import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 import { useViewerAppearance } from './viewer-appearance'
@@ -57,6 +58,7 @@ type EditorCanvasProps = {
   onRejectReviewUnit?: (unitIndex: number) => void
   onEditReviewLine?: ViewerReview['editLine']
   onEditReviewRange?: ViewerReview['editRange']
+  chapterEditHistory?: ReviewEditHistoryActions
   /** 待审文件序号（1 基）与总数：审查条「文件 x/y」多章导航 */
   reviewFileIndex?: number
   reviewFileCount?: number
@@ -74,6 +76,7 @@ type EditorCanvasProps = {
   onRejectPlanReviewUnit?: (unitIndex: number) => void
   onEditPlanReviewLine?: ViewerReview['editLine']
   onEditPlanReviewRange?: ViewerReview['editRange']
+  planEditHistory?: ReviewEditHistoryActions
   /** Mobile and desktop use distinct toolbars over the same document. */
   variant?: 'default' | 'mobile'
   onSelectMobileChapter?: () => void
@@ -124,6 +127,7 @@ export default function EditorCanvas({
   onRejectReviewUnit,
   onEditReviewLine,
   onEditReviewRange,
+  chapterEditHistory,
   reviewFileIndex = 1,
   reviewFileCount = 1,
   onNavigateReviewFile,
@@ -139,6 +143,7 @@ export default function EditorCanvas({
   onRejectPlanReviewUnit,
   onEditPlanReviewLine,
   onEditPlanReviewRange,
+  planEditHistory,
   variant = 'default',
   onSelectMobileChapter,
   mobileScope,
@@ -168,7 +173,46 @@ export default function EditorCanvas({
   const pendingChapterReview = !hideDiff && !plainFocused && sourcePendingChapterReview?.after.content === chapterDraft?.content ? sourcePendingChapterReview : null
   const pendingPlanReview = !hideDiff && !plainFocused && sourcePendingPlanReview?.after === workspaceDocument?.content ? sourcePendingPlanReview : null
   const reviewingChapter = Boolean(pendingChapterReview)
+  const historyFocus = useRef<{ scope: string; root: HTMLElement | null; origin: Element | null; reviewing: boolean }>()
+  const runHistory = async (history: ReviewEditHistoryActions, redo: boolean) => {
+    const active = document.activeElement
+    const intent = { scope: reviewDocumentScope, root: active instanceof HTMLElement ? active.closest('section') : null, origin: active,
+      reviewing: Boolean(pendingChapterReview || pendingPlanReview) }
+    historyFocus.current = intent
+    if (!intent.reviewing) setPlainFocusScope(undefined)
+    const success = await (redo ? history.redo() : history.undo())
+    if (!success && historyFocus.current === intent) historyFocus.current = undefined
+    else if (success) window.setTimeout(() => { if (historyFocus.current === intent) historyFocus.current = undefined }, 1200)
+    return success
+  }
+  useLayoutEffect(() => {
+    const intent = historyFocus.current
+    if (!intent) return
+    if (intent.scope !== reviewDocumentScope || !intent.root?.isConnected) { historyFocus.current = undefined; return }
+    const reviewing = Boolean(pendingChapterReview || pendingPlanReview)
+    if (reviewing === intent.reviewing) return
+    historyFocus.current = undefined
+    // Do not steal focus from another document or control during an async save.
+    const active = document.activeElement
+    if (active && active !== document.body && active !== intent.origin) return
+    const selector = reviewing ? '.vl-root[tabindex="0"]' : 'textarea:not([readonly])'
+    intent.root.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
+  }, [reviewDocumentScope, pendingChapterReview, pendingPlanReview])
   const plainFocusHandlers = {
+    onKeyDownCapture: (event: React.KeyboardEvent<HTMLElement>) => {
+      if (pendingChapterReview || pendingPlanReview || writeLocked || streaming || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      const redo = key === 'y' || key === 'z' && event.shiftKey
+      if (key !== 'z' && key !== 'y') return
+      const input = event.target
+      const content = workspaceDocument?.content ?? chapterDraft?.content
+      const history = workspaceDocument?.kind === 'plan' ? planEditHistory : workspaceDocument ? undefined : chapterEditHistory
+      // Unsaved editing keeps native undo; confirmed saves use their CAS history.
+      if (!(input instanceof HTMLTextAreaElement) || input.readOnly || input.value !== content || !(redo ? history?.canRedo : history?.canUndo)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (history) void runHistory(history, redo)
+    },
     onFocusCapture: (event: React.FocusEvent<HTMLElement>) => {
       if (!pendingChapterReview && !pendingPlanReview && (event.target instanceof HTMLTextAreaElement || (event.target as HTMLElement).isContentEditable)) setPlainFocusScope(reviewDocumentScope)
     },
@@ -180,11 +224,11 @@ export default function EditorCanvas({
   const storeReviewPosition = (position: ReviewPosition) => { finalReviewPosition.current = { scope: reviewDocumentScope, position } }
   const savedReviewPosition = finalReviewPosition.current?.scope === reviewDocumentScope ? finalReviewPosition.current.position : undefined
   const chapterUnitReview: ViewerReview | undefined = pendingChapterReview && onAcceptReviewUnit && onRejectReviewUnit && onKeepPendingReview && onRevertPendingReview
-    ? { before: pendingChapterReview.before?.content ?? '', after: pendingChapterReview.after.content, alignment: pendingChapterReview.alignment, busy: pendingChapterReviewBusy,
+    ? { before: pendingChapterReview.before?.content ?? '', after: pendingChapterReview.after.content, alignment: pendingChapterReview.alignment, ...chapterEditHistory, undo: chapterEditHistory ? () => runHistory(chapterEditHistory, false) : undefined, redo: chapterEditHistory ? () => runHistory(chapterEditHistory, true) : undefined, busy: pendingChapterReviewBusy,
         accept: onKeepPendingReview, reject: onRevertPendingReview, acceptUnit: onAcceptReviewUnit, rejectUnit: onRejectReviewUnit, editLine: onEditReviewLine, editRange: onEditReviewRange }
     : undefined
   const planUnitReview: ViewerReview | undefined = pendingPlanReview && onAcceptPlanReviewUnit && onRejectPlanReviewUnit && onKeepPendingPlanReview && onRevertPendingPlanReview
-    ? { before: pendingPlanReview.before, after: pendingPlanReview.after, alignment: pendingPlanReview.alignment, busy: pendingPlanReviewBusy,
+    ? { before: pendingPlanReview.before, after: pendingPlanReview.after, alignment: pendingPlanReview.alignment, ...planEditHistory, undo: planEditHistory ? () => runHistory(planEditHistory, false) : undefined, redo: planEditHistory ? () => runHistory(planEditHistory, true) : undefined, busy: pendingPlanReviewBusy,
         accept: onKeepPendingPlanReview, reject: onRevertPendingPlanReview, acceptUnit: onAcceptPlanReviewUnit, rejectUnit: onRejectPlanReviewUnit, editLine: onEditPlanReviewLine, editRange: onEditPlanReviewRange }
     : undefined
   const canEditSelection = Boolean(selection?.text.trim() && !reviewingChapter && !writeLocked && !streaming)
@@ -279,6 +323,7 @@ export default function EditorCanvas({
             <PlanMarkdownEditor
               documentId={workspaceDocument.id}
               initialReviewPosition={savedReviewPosition?.content === workspaceDocument.content ? savedReviewPosition : undefined}
+                initialMarkdown={historyFocus.current?.scope === reviewDocumentScope && historyFocus.current.reviewing}
               markdown={workspaceDocument.content}
               editable={workspaceDocument.editableContent}
               mobile
@@ -372,6 +417,7 @@ export default function EditorCanvas({
               <PlanMarkdownEditor
                 documentId={workspaceDocument.id}
                 initialReviewPosition={savedReviewPosition?.content === workspaceDocument.content ? savedReviewPosition : undefined}
+                initialMarkdown={historyFocus.current?.scope === reviewDocumentScope && historyFocus.current.reviewing}
                 markdown={workspaceDocument.content}
                 editable={workspaceDocument.editableContent}
                 onChange={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })}

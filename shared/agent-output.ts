@@ -1,4 +1,5 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import { hasAgentToolPresentation } from './agent-tool-presentation.js'
 
 /** Report length only: Han characters in visible prose, excluding code, URLs,
  * image descriptions and duplicate blocks. This is not a quality certificate. */
@@ -170,8 +171,69 @@ function recoverProtocolSegment(text: string): RecoveredAgentToolCall[] {
   return calls
 }
 
+/** A model can serialize a tool call as ordinary Markdown instead of sending
+ * native tool_calls. Never interpret this text as executable arguments.
+ * Only top-level protocol fences or exact registered-call envelopes qualify;
+ * explicit examples, quotations, ordinary JSON and nested source code remain. */
+function serializedToolCallRanges(text: string, precedingParagraph = ''): Array<{ start: number; end: number }> {
+  if (!/arguments|tool[_-]?calls?|function[_-]?calls?/i.test(text)) return []
+  const ranges: Array<{ start: number; end: number }> = []
+  const exampleCue = /示例|例子|举例|代码样例|(?:引用|原文)(?:如下|是|[：:])|JSON\s*(?:格式|结构|代码|对象|样例|说明|文本|输出)|(?:输出|返回|展示|给出|打印|构造|生成)[^\r\n]{0,20}(?:JSON|代码块|代码片段)|\b(?:example|quotation|sample|tutorial)\b/i
+  const operationCue = /(?:我(?:这就|将|会|先|现在|要|准备)|接下来|现在|正在|马上|立即|好的)[^\r\n]{0,200}(?:创建|生成|保存|读取|修改|替换|写入|删除|调用|执行|更新|续写|检查|查询|核对|建立|打开|检索|搜索)|\b(?:I|We)\s+(?:will|am going to|need to)\b[^\r\n]*(?:create|read|write|save|call|invoke|edit|delete|update)/iu
+  function exactEnvelope(value: string): boolean {
+    try {
+      const item: unknown = JSON.parse(value)
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+      const obj = item as Record<string, unknown>
+      return Object.keys(obj).length === 2 && typeof obj.name === 'string' && hasAgentToolPresentation(obj.name)
+        && (typeof obj.arguments === 'string' || Boolean(obj.arguments && typeof obj.arguments === 'object' && !Array.isArray(obj.arguments)))
+    } catch { return false }
+  }
+  for (const node of fromMarkdown(text).children) {
+    const start = node.position?.start.offset, end = node.position?.end.offset
+    if (start === undefined || end === undefined) continue
+    const previous = serializedAgentToolContext(text.slice(0, start), precedingParagraph)
+    if (exampleCue.test(previous)) continue
+    const operation = operationCue.test(previous)
+    if (node.type === 'code') {
+      const explicit = /^(?:tool|function)[_-]?calls?$/i.test(node.lang ?? '')
+      // Only a registered tool envelope qualifies, including an explicitly
+      // marked truncated envelope. An arbitrary tool_call-labelled code
+      // block is not evidence of an attempted tool operation.
+      const partial = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(node.value)
+      const closed = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(text.slice(start, end).split(/\r?\n/).at(-1) ?? '')
+      let truncated = false
+      if (explicit && !closed && partial && hasAgentToolPresentation(partial[1])) {
+        try { JSON.parse(node.value) } catch { truncated = true }
+      }
+      if (explicit && (exactEnvelope(node.value) || truncated)
+        || operation && /^(?:json)?$/i.test(node.lang ?? '') && exactEnvelope(node.value)) ranges.push({ start, end })
+    } else if (operation && node.type === 'paragraph' && exactEnvelope(text.slice(start, end))) ranges.push({ start, end })
+  }
+  return ranges
+}
+
+/** A heading between an explanation and its code does not turn an example
+ * into progress. Stream and final presentation retain the same context. */
+export function serializedAgentToolContext(prefix: string, previous = ''): string {
+  const paragraphs = [previous, prefix].filter(Boolean).join('\n\n').trimEnd().split(/\n\s*\n/)
+  const last = paragraphs.at(-1) ?? ''
+  return /^\s*#{1,6}\s/.test(last) ? paragraphs.slice(-2).join('\n\n') : last
+}
+
+export function containsSerializedAgentToolCall(text: string): boolean {
+  return serializedToolCallRanges(text).length > 0
+}
+
+export function stripSerializedAgentToolCalls(text: string, precedingParagraph = ''): string {
+  const ranges = serializedToolCallRanges(text, precedingParagraph)
+  if (!ranges.length) return text
+  for (const { start, end } of ranges.reverse()) text = text.slice(0, start) + text.slice(end)
+  return text.trim()
+}
+
 export function containsAgentProtocolArtifact(text: string): boolean {
-  return outputSegments(text).some(segment => !segment.code && containsProtocolSegment(segment.text))
+  return containsSerializedAgentToolCall(text) || outputSegments(text).some(segment => !segment.code && containsProtocolSegment(segment.text))
 }
 
 function containsProtocolSegment(text: string): boolean {
@@ -190,7 +252,7 @@ function containsProtocolSegment(text: string): boolean {
  * 例如供应商偶发附加的 `</invoke>` 只需清洗；若因此重跑工具，反而可能重复写入。
  */
 export function containsAgentProtocolInvocation(text: string): boolean {
-  return outputSegments(text).some(segment => !segment.code && (
+  return containsSerializedAgentToolCall(text) || outputSegments(text).some(segment => !segment.code && (
     PROTOCOL_INVOCATION_PATTERNS.some(pattern => pattern.test(segment.text)) ||
     /^[\t ]*(?:历史工具记录[\t ]*[（(](?:success|failed|running)[）)]\s*[：:]|\[调用\s*(?:工具|tool))/im.test(segment.text)
   ))
@@ -204,7 +266,7 @@ export function stripAgentHistoryEchoes(text: string): string {
 }
 
 export function stripAgentProtocolArtifacts(text: string): string {
-  const segments = outputSegments(text)
+  const segments = outputSegments(stripSerializedAgentToolCalls(text))
   return segments.map((segment, index) => {
     if (segment.code) return segment.text
     let clean = stripProtocolSegment(segment.text)

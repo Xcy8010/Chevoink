@@ -85,7 +85,11 @@ describe('author save review receipts', () => {
       chapter: { ...previous, wordCount: previous.content.length, updatedAt: null },
     } })
     const advanced = advanceAgentReview(previous.content, generated.content, previous.content)
-    expect(chapterReviewHasChanges({ ...review, before: { ...previous, content: advanced.before }, after: draft(advanced.after, 3) })).toBe(false)
+    // A new Agent receipt reverting to an old version is itself new reviewable
+    // work: reject it to restore the preceding generated version.
+    expect(advanced.before).toBe(generated.content)
+    expect(chapterReviewHasChanges({ ...review, before: { ...previous, content: advanced.before }, after: draft(advanced.after, 3) })).toBe(true)
+    expect(chapterReviewHasChanges({ ...review, before: previous, after: draft(previous.content, 3) })).toBe(false)
     expect(chapterReviewHasChanges({ ...review, before: previous, after: draft(previous.content, 3, '新标题') })).toBe(true)
     expect(chapterReviewHasChanges({ ...review, before: null, after: draft('', 3) })).toBe(true)
     const plan: PlanPendingReview = { id: 'r', backendArtifactId: 'p', title: '计划', beforeTitle: '计划', before: '', after: '', description: '', createdAt: '' }

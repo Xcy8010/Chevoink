@@ -1,5 +1,5 @@
 import { buildParagraphReviewRows } from '../components/diff'
-import { advanceAgentAlignedReview, createReviewAlignment, editAlignedReview, validateReviewAlignment, type ReviewAlignment } from '../components/review-alignment'
+import { advanceAgentAlignedReview, createReviewAlignment, editAlignedReview, validateReviewAlignment, type ReviewAlignment, type ExactReviewEdits } from '../components/review-alignment'
 import type { AgentLocalRollbackSnapshot, ChapterDraftState, ChapterPendingReview, PlanPendingReview } from '../types'
 import { buildPendingChapterReview } from './plan-review'
 
@@ -17,7 +17,7 @@ export function planReviewHasChanges(review: PlanPendingReview) {
   return (review.isCreate && !review.partialAccepted) || review.before !== review.after || review.beforeTitle !== review.title
 }
 
-export type ReviewEditSpan = { start: number; end: number; replacement: string }
+export type ReviewEditSpan = ExactReviewEdits
 
 export function reviewAlignment(before: string, after: string, alignment?: ReviewAlignment, author = false): ReviewAlignment {
   return validateReviewAlignment(alignment, before, after) ? alignment : createReviewAlignment(buildParagraphReviewRows(before, after), author)

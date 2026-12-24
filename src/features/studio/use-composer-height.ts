@@ -130,6 +130,13 @@ export function useComposerHeight<T extends HTMLElement>(layout: string) {
       const from = painted
       painted = end
       if (!previous || !from?.height || !end.height || !changed || motion?.matches) return
+      // An editing field grows in whole lines immediately. Animating the outer
+      // box to a smaller intermediate height lets live text and the caret
+      // escape the surface or collide with the toolbar. Use natural layout
+      // while editing; retain the existing reflow motion when unfocused.
+      const active = document.activeElement
+      if (active instanceof HTMLElement && surface.contains(active) &&
+        active.matches('[data-agent-composer-editor], .gs-draft-field textarea')) return
 
       const resized = Math.abs(previous.box.width - end.width) >= .5
       let reflow = continuingReflow

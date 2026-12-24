@@ -66,3 +66,39 @@ describe('Agent 输出协议防泄漏', () => {
     expect(stripAgentProtocolArtifacts('卷二核���已完成')).toBe('卷二核已完成')
   })
 })
+
+describe('serialized tool calls in literal assistant content', () => {
+  const progress = '好的，我这就创建下一章并写入正文。'
+  const json = '{"name":"chapter_create","arguments":{"title":"下一章"}}'
+  it.each(['tool_call', 'json', 'function_call', ''])('never executes or publishes a %s fence', lang => {
+    const source = progress + '\n\n' + '```' + lang + '\n' + json + '\n```'
+    expect(containsAgentProtocolInvocation(source)).toBe(true)
+    expect(containsAgentProtocolArtifact(source)).toBe(true)
+    expect(stripAgentProtocolArtifacts(source)).toBe(progress)
+    expect(recoverAgentProtocolToolCalls(source)).toEqual([])
+  })
+  it('recognizes a raw exact envelope but not ordinary JSON or quoted examples', () => {
+    expect(stripAgentProtocolArtifacts(progress + '\n\n' + json)).toBe(progress)
+    for (const source of [
+      'JSON 示例：\n\n```json\n' + json + '\n```',
+      '> ```tool_call\n> ' + json + '\n> ```',
+      '```json\n{"name":"fictional","arguments":{"title":"下一章"}}\n```',
+      '```json\n{"name":"chapter_create","description":"只是元数据"}\n```',
+      '```json\n' + json + '\n```',
+      '```tool_call\n普通说明\n```',
+      '这里是原文：\n\n```tool_call\n' + json + '\n```',
+      'JSON example:\n\n## Output\n\n```tool_call\n' + json + '\n```',
+      '现在我将创建一个 JSON 格式说明。\n\n```json\n' + json + '\n```',
+      '```tool_call\n{"name":"chapter_create","arguments":{},"notes":"literal metadata"}\n```',
+    ]) {
+      expect(containsAgentProtocolInvocation(source)).toBe(false)
+      expect(stripAgentProtocolArtifacts(source)).toBe(source)
+      expect(recoverAgentProtocolToolCalls(source)).toEqual([])
+    }
+  })
+  it('removes a truncated explicit tool fence without repairing or executing it', () => {
+    const source = progress + '\n\n```tool_call\n{"name":"chapter_create","arguments":'
+    expect(stripAgentProtocolArtifacts(source)).toBe(progress)
+    expect(recoverAgentProtocolToolCalls(source)).toEqual([])
+  })
+})

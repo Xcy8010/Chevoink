@@ -88,13 +88,14 @@ export const publicationSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['withdraw', 'apply', 'remove']), id: z.string().uuid() }).strict(),
 ])
 export type PublicationAction = z.infer<typeof publicationSchema>
-export type PublishedStyle = { id: string; title: string; author: string; rules: Pick<StyleRule, 'dimension' | 'rule'>[] }
+export type PublishedStyle = { id: string; title: string; author: string; rules: Pick<StyleRule, 'dimension' | 'rule'>[]; mine?: { sourceId: string } }
 export const personalStyleSchema = z.object({
   action: z.enum(['apply','remove']), jobId: z.string().min(1).max(64), revision: z.number().int().nonnegative(),
 }).strict()
 export type PersonalStyleAction = z.infer<typeof personalStyleSchema>
 export type PersonalStyle = {
   id: string; name: string; novelId: string; novelTitle: string; enabled: boolean
+  sourceId?: string
   result?: { jobId: string; revision: number }
   withdrawn?: boolean
 }

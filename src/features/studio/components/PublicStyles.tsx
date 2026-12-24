@@ -3,17 +3,21 @@ import { UserRound } from 'lucide-react'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { StyleGroup, StyleRow } from './StyleShelf'
-import type { PersonalStyle, PublicationAction, PublishedStyle, StyleLearningView } from '../../../../shared/contracts/style-learning'
-import { changePersonalStyleApi, changePublicationApi, getPersonalStyleRules } from '../style-learning-api'
+import type { PersonalStyle, PublicationAction, PublishedStyle, StyleLearningView, StyleLearningWorkspace } from '../../../../shared/contracts/style-learning'
+import { changePersonalStyleApi, changePublicationApi, changeStyleLearningApi, getPersonalStyleRules } from '../style-learning-api'
 import { LibraryDialog } from './LibraryDialog'
 
 function usePublication(novelId: string, done: () => void) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (input: PublicationAction) => changePublicationApi(novelId, input),
-    onSuccess: async () => {
-      await Promise.all(['style-learning', 'public-styles'].map(key =>
-        client.invalidateQueries({queryKey: ['studio', novelId, key]})))
+    onSuccess: async (_result, input) => {
+      await Promise.all([
+        client.invalidateQueries({queryKey: ['studio', novelId, 'style-learning']}),
+        input.action === 'publish' || input.action === 'withdraw'
+          ? client.invalidateQueries({predicate: query => query.queryKey[0] === 'studio' && query.queryKey[2] === 'public-styles'})
+          : client.invalidateQueries({queryKey: ['studio', novelId, 'public-styles']}),
+      ])
       done()
     },
   })
@@ -95,38 +99,66 @@ export function PersonalStyleDialog({ novelId, item, enabled, currentName, close
   </>}</LibraryDialog>
 }
 
-export function PublicStyles({novelId, enabled, applied, currentName}: {
-  novelId: string; enabled: boolean; applied?: PublishedStyle | null; currentName?: string
+export function PublicStyles({novelId, workspace, currentName}: {
+  novelId: string; workspace: StyleLearningWorkspace; currentName?: string
 }) {
+  const { privateStyleEnabled: enabled, applied } = workspace
+  const client = useQueryClient()
   const [selected, setSelected] = useState<string>()
   const feed = usePublicStyles(novelId)
   const change = usePublication(novelId, () => setSelected(undefined))
   const all = feed.data?.pages.flatMap(page => page.items) ?? []
   const items = applied ? [applied, ...all.filter(s => s.id !== applied.id)] : all
   const detail = items.find(s => s.id === selected)
-  const using = applied?.id === selected
-  const close = () => { setSelected(undefined); change.reset() }
+  const ownStyle = (item: PublishedStyle | undefined) => {
+    const sourceId = item?.mine?.sourceId
+    if (!sourceId) return
+    const sample = workspace.samples.find(sample => sample.sourceId === sourceId)
+    if (sample) {
+      const jobs = workspace.jobs.filter(job => job.profileId === sample.id && job.status === 'ready' && job.rules.length > 0)
+      const job = jobs.find(job => job.enabled) ?? jobs[0]
+      if (job) return { kind: 'local' as const, job, enabled: job.enabled }
+    }
+    const personal = workspace.otherStyles?.find(style => style.sourceId === sourceId)
+    if (personal?.result) return { kind: 'personal' as const, job: personal.result, enabled: personal.enabled }
+  }
+  const own = ownStyle(detail)
+  const using = detail?.mine ? !!own?.enabled : applied?.id === selected
+  const ownChange = useMutation({
+    mutationFn: async (target: NonNullable<ReturnType<typeof ownStyle>>) => {
+      if (target.kind === 'local') await changeStyleLearningApi(novelId, target.job.id, target.enabled
+        ? { action: 'disable', revision: target.job.revision }
+        : { action: 'enable', revision: target.job.revision, rules: target.job.rules })
+      else await changePersonalStyleApi(novelId, { action: target.enabled ? 'remove' : 'apply', jobId: target.job.jobId, revision: target.job.revision })
+    },
+    onSuccess: () => setSelected(undefined),
+    onSettled: () => client.invalidateQueries({queryKey: ['studio', novelId, 'style-learning']}),
+  })
+  const close = () => { setSelected(undefined); change.reset(); ownChange.reset() }
+  const busy = change.isPending || ownChange.isPending
   return <StyleGroup title="公开文笔" count={feed.isSuccess && !feed.hasNextPage ? items.length : undefined}>
     {items.map(item => <StyleRow key={item.id} title={item.title} onOpen={() => setSelected(item.id)}
-      active={enabled && item.id === applied?.id} info={<>
+      active={enabled && (item.mine ? !!ownStyle(item)?.enabled : item.id === applied?.id)} info={<>
         <Byline author={item.author}/>
+        {item.mine && <span className="shrink-0">· 我的文笔 · 已公开</span>}
         <span className="shrink-0">· {item.rules.length} 条规则</span>
       </>}/>)}
     {feed.isError ? <button className="studio-library-plain" onClick={() => void feed.refetch()}>重新加载文笔</button> :
       !items.length && <p className="studio-style-empty">{feed.isPending ? '正在读取…' : '暂无公开文笔'}</p>}
     {feed.hasNextPage && <button className="studio-library-plain" disabled={feed.isFetchingNextPage}
       onClick={() => void feed.fetchNextPage()}>查看更多</button>}
-    {detail && <LibraryDialog title={detail.title} onClose={close} busy={change.isPending}>{dismiss => <>
-      <p className="mb-3 flex text-[13px] text-[var(--text-secondary)]"><Byline author={detail.author}/></p>
+    {detail && <LibraryDialog title={detail.title} onClose={close} busy={busy}>{dismiss => <>
+      <p className="mb-3 flex gap-1 text-[13px] text-[var(--text-secondary)]"><Byline author={detail.author}/>{detail.mine && <span>· 我的文笔 · 已公开</span>}</p>
       <RuleList rules={detail.rules}/>
       {!enabled && <p>请在更多设置中开启文笔库。</p>}
       {change.error && <p role="alert">{change.error.message}</p>}
+      {ownChange.error && <p role="alert">{ownChange.error.message}</p>}
       <div className="studio-library-actions">
-        <button className="studio-library-plain" disabled={change.isPending} onClick={dismiss}>取消</button>
+        <button className="studio-library-plain" disabled={busy} onClick={dismiss}>取消</button>
         <button className={using ? 'studio-library-plain bg-[var(--surface-muted)]' : 'studio-library-primary'}
           title={!using && currentName ? '替换当前使用的「' + currentName + '」' : undefined}
-          disabled={change.isPending || !using && !enabled}
-          onClick={() => change.mutate({action:using ? 'remove' : 'apply', id:detail.id})}>
+          disabled={busy || !using && !enabled || Boolean(detail.mine && !own)}
+          onClick={() => detail.mine ? own && ownChange.mutate(own) : change.mutate({action:using ? 'remove' : 'apply', id:detail.id})}>
           {using ? '停止使用' : currentName ? '改用此文笔' : '用于本作品'}
         </button>
       </div>

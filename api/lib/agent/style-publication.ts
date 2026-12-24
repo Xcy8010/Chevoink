@@ -42,10 +42,12 @@ export async function browseStyles(userId: string, novelId: string, cursor?: str
   await assertAccess(userId, novelId)
   // Opaque public ids provide stable keyset pagination even if an item is withdrawn.
   const items = await prisma.styleProfile.findMany({
-    where: { ...visible, NOT: { userId }, ...(cursor ? { id: { gt: cursor } } : {}) },
-    orderBy: { id: 'asc' }, take: 21, select: projection,
+    where: { ...visible, ...(cursor ? { id: { gt: cursor } } : {}) },
+    orderBy: { id: 'asc' }, take: 21, select: { ...projection, userId: true, sourceId: true },
   })
-  return { items: items.slice(0, 20).map(project), next: items.length > 20 ? items[19].id : null }
+  return { items: items.slice(0, 20).map(row => ({ ...project(row),
+    ...(row.userId === userId && row.sourceId ? { mine: { sourceId: row.sourceId } } : {}),
+  })), next: items.length > 20 ? items[19].id : null }
 }
 
 export async function myPublications(userId: string, novelId: string) {

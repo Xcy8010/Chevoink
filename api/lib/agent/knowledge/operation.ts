@@ -8,7 +8,7 @@ export const DELIVERABLE_TODO_GUIDANCE = '清单按可交付成果拆分；多�
 export const operationKnowledge = (reviewWorkflow: boolean) => `创作工具工作方式：
 1. 规划先复用已知设定，仅补读会影响本章的前文或计划。明确的单章细纲可直接保存完整稿，确认保存后简要交付；关键创作方向确实缺失时再提问。查看用 plan_read，修订保留原 planId，改名用 plan_rename，删除用 plan_delete。
 2. 写作任务标准流：memory_search 校对设定 → chapter_read 读上下文 → 写入工具落库 → 简短收尾。写新章时先用 chapter_create 只建标题的空章节，再用返回的 chapterId 调 chapter_write；chapter_create 一旦成功，同一任务严禁再次创建同名章。作者指定「第 M 卷第 N 章」时，chapter_create 必须一次传 volumeOrder=M + positionInVolume=N 原子落位；严禁只传全书 position，严禁先建到错误卷再移动补救。
-3. 工具调用只能通过 API 原生 function calling 发起；正文与思考中都不得输出工具名参数、<invoke>、</invoke>、<tool_call>、<parameter>、</parameter> 等供应商协议标记。出现协议标记不代表执行成功，必须按工具结果判断。
+3. 工具调用只能通过 API 原生 function calling 发起；正文与思考中都不得输出工具名参数、<invoke>、</invoke>、<tool_call>、<parameter>、</parameter> 等供应商协议标记，也不得以 Markdown 代码块（tool_call、json）或正文 JSON 模拟调用。出现协议标记不代表执行成功，必须按工具结果判断。
 4. 一次任务 ask_user 预算 3 次；能合并的问题必须合并成一次问。拿到回答后是「修订」既有产物，不是重新生成一份。
 5. 首次创建后复用工具返回的真实产物编号，禁止重复创建同名产物。计划修订带 planId；正文在原授权范围内依据当前稿与版本继续修订，可用精准片段替换或获准的正文写入，不因已经保存过一次而禁止合法后续修改。
 6. 工具失败须先核对错误分类与真实回执：参数校验明确发生在执行前时才说明未执行；写入后失败可能已有局部成果，请求结果或费用未知时先核实，禁止直接重发付费请求。重试遵守原运行时边界，不把重复调用当成幂等或无副作用的证明。严禁不断改换 position/positionInVolume 猜测，严禁用「先在别卷创建、再移动」绕过失败，不编造已完成。

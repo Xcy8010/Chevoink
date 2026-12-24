@@ -432,3 +432,21 @@ it('measures a stable request prefix and exact repeated read savings without tou
   expect(all).toEqual(original)
   expect(projectDurableModelHistory(all, false)).toBe(all)
 })
+
+it('does not send serialized pseudo-calls back to the provider and preserves genuine tool pairs', () => {
+  const reply = '我会继续。'
+  const fake = reply + '\n\n```tool_call\n{"name":"chapter_create","arguments":{"title":"下一章"}}\n```'
+  const messages: ChatMessage[] = [
+    { role: 'user', content: fake },
+    { role: 'assistant', content: fake },
+    { role: 'system', content: '仅用真实工具继续。' },
+    { role: 'assistant', content: fake, toolCalls: [{ id: 'real', name: 'chapter_read', arguments: '{"chapterId":"existing"}' }] },
+    { role: 'tool', toolCallId: 'real', content: '真实回执' },
+  ]
+  const sent = toProviderMessages(messages)
+  expect(sent[0].content).toBe(fake)
+  expect(sent[1].content).toBe(reply)
+  expect(sent[3]).toMatchObject({ content: reply, tool_calls: [{ id: 'real', function: { name: 'chapter_read' } }] })
+  expect(sent[4]).toMatchObject({ role: 'tool', tool_call_id: 'real', content: '真实回执' })
+  expect(messages[1].content).toBe(fake)
+})

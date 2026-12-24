@@ -266,3 +266,31 @@ it('removes full-width DSML calls and parameters throughout the stream but keeps
   expect(projectAgentAuthorText('。')).toBe('')
   expect(projectAgentAuthorText('正文。')).toBe('正文。')
 })
+
+it.each(['tool_call', 'json'])('keeps serialized %s invocations off the live, final, history and copy surfaces', lang => {
+  const progress = '好的，我这就创建下一章并写入正文。'
+  const body = progress + '\n\n```' + lang + '\n{"name":"chapter_create","arguments":{"title":"下一章"}}\n```'
+  expect(projectAgentAuthorText(body, true)).toBe(progress)
+  expect(projectAgentAuthorText(body, false)).toBe(progress)
+  for (let index = 0; index <= body.length; index++) {
+    const streamer = createAgentAuthorTextStream()
+    const first = streamer.push(body.slice(0, index))
+    const second = streamer.push(body.slice(index))
+    const final = streamer.finish()
+    expect(first + second + final).not.toMatch(/chapter_create|arguments|```/)
+    expect((first + second + final).trim()).toBe(progress)
+  }
+  const original: AgentUIMessage = { ...history, parts: [{ type: 'text', text: body }] }
+  useAgentStore.getState().restoreMessages([original], 'A')
+  expect(getMessageText(useAgentStore.getState().messages[0].parts)).toBe(progress)
+  expect(getMessageText(original.parts, 'user')).toBe(body)
+  expect(original.parts).toEqual([{ type: 'text', text: body }])
+})
+it('preserves documented tool-call code beneath a Markdown heading in stream and saved answers', () => {
+  const source = 'JSON example:\n\n## Output\n\n```tool_call\n{"name":"chapter_create","arguments":{"title":"示例"}}\n```'
+  expect(projectAgentAuthorText(source)).toBe(source)
+  for (let i = 0; i <= source.length; i++) {
+    const stream = createAgentAuthorTextStream()
+    expect(stream.push(source.slice(0, i)) + stream.push(source.slice(i)) + stream.finish()).toBe(source)
+  }
+})

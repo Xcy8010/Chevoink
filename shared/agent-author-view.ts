@@ -1,5 +1,5 @@
 import type { AgentMessagePart, AgentUIMessage } from './contracts/index.js'
-import { containsAgentProtocolArtifact, mapAgentVisibleProse, normalizeAgentCitationLinks, stripAgentProtocolArtifacts } from './agent-output.js'
+import { containsAgentProtocolArtifact, mapAgentVisibleProse, normalizeAgentCitationLinks, stripAgentProtocolArtifacts, stripSerializedAgentToolCalls, serializedAgentToolContext } from './agent-output.js'
 import { getAgentToolPresentation, hasAgentToolPresentation } from './agent-tool-presentation.js'
 import { publicAgentProgressPart, normalizeAgentProgressText } from './agent-progress.js'
 import { createAgentActivityTextStream, normalizeAgentFinalText } from './agent-activity-title.js'
@@ -150,8 +150,8 @@ export function stripAssistantHistoryTime(text: string): string {
   return text.replace(/^(?:\s*\[服务端历史发言时间[：:]\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z(?:\s*[（(]UTC[）)])?| GMT(?:[+-]\d{2}:\d{2})?)\s*\]\s*)+/u, '')
 }
 
-export function projectAgentAuthorText(text: string, studio = defaultStudio): string {
-  text = stripAssistantHistoryTime(text)
+export function projectAgentAuthorText(text: string, studio = defaultStudio, precedingParagraph = ''): string {
+  text = stripSerializedAgentToolCalls(stripAssistantHistoryTime(text), precedingParagraph)
   if (/^[\s。]+$/u.test(text)) return ''
   if (studio && isToolTemplateDraft(text)) return ''
   if (studio) text = stripLeakedToolNarration(text)
@@ -198,6 +198,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
   const activityText = options?.filterLegacyActivityHeader ? createAgentActivityTextStream() : undefined
   let pending = ''
   let published = 0
+  let precedingParagraph = ''
   function ordinaryIncrement(): string {
     if (/^[\s。]+$/u.test(pending)) return ''
     const start = pending.trimStart().replace(/^(?:(?:[-*+] |\d+[.)、] |#{1,6} )\s*)+/, '')
@@ -217,7 +218,7 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
     // A trailing ASCII token may still become a tool name or identifier.
     const metadata = pending.search(authorMetadataStart)
     const stable = (metadata < 0 ? pending : pending.slice(0, metadata)).replace(/[A-Za-z0-9_]+$/, '').trimEnd()
-    const visible = projectAgentAuthorText(stable, studio)
+    const visible = projectAgentAuthorText(stable, studio, precedingParagraph)
     const increment = visible.slice(published)
     published = visible.length
     return increment
@@ -251,14 +252,16 @@ export function createAgentAuthorTextStream(options?: { filterLegacyActivityHead
         || /<[^>]*$/.test(complete)
         || /^(?: {0,3})(?:`{3,}|~{3,})/m.test(complete)) return ''
       pending = pending.slice(end)
-      const increment = projectAgentAuthorText(complete, studio).slice(published)
+      const increment = projectAgentAuthorText(complete, studio, precedingParagraph).slice(published)
+      precedingParagraph = serializedAgentToolContext(complete, precedingParagraph)
       published = 0
       return increment + ordinaryIncrement()
     },
     finish(): string {
       if (activityText) pending += activityText.finish(false)
-      const text = projectAgentAuthorText(pending, studio).slice(published)
+      const text = projectAgentAuthorText(pending, studio, precedingParagraph).slice(published)
       pending = ''
+      precedingParagraph = ''
       published = 0
       return text
     },

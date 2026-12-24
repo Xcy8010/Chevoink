@@ -77,6 +77,9 @@
 }
 .agent-composer-glass [data-agent-composer-editor] {
   scrollbar-width: none;
+  max-height: max(3rem, min(10rem, 36dvh));
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 .agent-composer-glass [data-agent-composer-editor]::-webkit-scrollbar { display: none; }
 .agent-composer-glass [data-composer-reflow] [data-agent-composer-editor] { white-space: pre; }
