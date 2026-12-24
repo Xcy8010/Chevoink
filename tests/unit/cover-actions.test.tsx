@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastContext } from '../../src/components/ui/toast-context'
 import { buildCoverForm, buildProjectNotes } from '../../src/features/studio/lib/form-state'
+import { ApiClientError } from '../../src/app/api-client'
 import { useCoverActions } from '../../src/features/studio/components/use-cover-actions'
 import type { CoverAsset, Novel, StudioPayload } from '../../shared/contracts/index'
 
@@ -81,7 +82,7 @@ it('keeps the fixed image size and clears generation state after a failed reques
   api.images.mockRejectedValue(new Error('provider unavailable'))
   const { result, state } = fixture()
   await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('provider unavailable') })
-  expect(api.images).toHaveBeenCalledWith({ prompt: '专用设计稿', size: '768x1024', count: 1, novelId: 'novel' })
+  expect(api.images).toHaveBeenCalledWith({ prompt: '专用设计稿', size: '768x1024', count: 1, novelId: 'novel', operationId: expect.any(String) })
   expect(result.current.coverImageMutation.isPending).toBe(false)
   expect(state.setCoverAssets).not.toHaveBeenCalled()
 })
@@ -316,4 +317,16 @@ it('does not submit a guessed model while the current selection is unresolved', 
   await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('请先选择模型')
   expect(api.prompt).not.toHaveBeenCalled()
   expect(api.images).not.toHaveBeenCalled()
+})
+
+
+it('retries storage with the exact frozen image request without re-generating the design or buying another image', async () => {
+  api.images.mockRejectedValueOnce(new ApiClientError('pending', 503, undefined, 'COVER_STORAGE_PENDING')).mockResolvedValue({ images: [asset] })
+  const { result } = fixture()
+  await act(async () => { await expect(result.current.coverImageMutation.mutateAsync(request)).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' }) })
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
+  expect(api.images.mock.calls[1][0]).toEqual(api.images.mock.calls[0][0])
+  expect(api.prompt).toHaveBeenCalledOnce()
+  await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
+  expect(api.images.mock.calls[2][0].operationId).not.toBe(api.images.mock.calls[0][0].operationId)
 })

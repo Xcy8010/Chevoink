@@ -1,16 +1,18 @@
 import { withGoalExecutionContext, type GoalExecutionContext } from '../../api/lib/agent/goal-context.js'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { executeImageOperation } from '../../api/lib/image-operation.js'
+import { reconcileYunshuImageResults } from '../../api/lib/yunshu-image-maintenance.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { contentPolicyEnabledForUser } from '../../api/lib/generative-content-policy.js'
 
 const m = vi.hoisted(() => ({ operation: null as Record<string, unknown> | null, runtime: {} as Record<string, unknown>, rows: new Map<string, Record<string, unknown>>(), responses: new Map<string, unknown>(),
-  vision: vi.fn(), dispatch: vi.fn(), resolve: vi.fn(), reference: vi.fn(), readReference: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
+  vision: vi.fn(), dispatch: vi.fn(), gatewayFetch: vi.fn(), resolve: vi.fn(), reference: vi.fn(), readReference: vi.fn(), debit: vi.fn(), intent: vi.fn(), reconcile: vi.fn(), assets: vi.fn(), recover: vi.fn(), storage: vi.fn(), goalAdmission: vi.fn(), reserveGoal: vi.fn(), syncGoal: vi.fn(), goalFence: vi.fn(), logs: new Map<string, Record<string, unknown>>(), goalUsages: new Map<string, string>(), goalStopped: false, goalStopCode: 'GOAL_EXECUTION_FENCED', nextId: 0, tx: {} as Record<string, unknown> }))
+vi.mock('undici', async original => ({ ...await original<object>(), fetch: (...args: unknown[]) => m.gatewayFetch(...args) }))
 vi.mock('../../api/lib/vision-service.js', () => ({ describeImageWithVision: (...args: unknown[]) => m.vision(...args) }))
 vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object>(), prisma: new Proxy({}, { get: (_, property) => m.tx[String(property)] }) }))
 vi.mock('../../api/lib/credit-policy.js', () => ({ creditTransaction: async (work: (tx: unknown) => Promise<unknown>) => work(m.tx) }))
 vi.mock('../../api/lib/credits.js', () => ({ consumeCreditsInTransaction: (...args: unknown[]) => m.debit(...args), recordImageRefundIntentInTransaction: (...args: unknown[]) => m.intent(...args), reconcileCreditRefunds: (...args: unknown[]) => m.reconcile(...args) }))
-vi.mock('../../api/lib/data-access.js', () => ({ createCoverAssetsInTransaction: (...args: unknown[]) => m.assets(...args), recoverCoverAssetStorageData: async (_user: string, id: string) => ({ id, imageUrl: 'https://owned.invalid/' + id, modelName: '图片生成' }) }))
+vi.mock('../../api/lib/data-access.js', () => ({ createCoverAssetsInTransaction: (...args: unknown[]) => m.assets(...args), recoverCoverAssetStorageData: (...args: unknown[]) => m.recover(...args) }))
 vi.mock('../../api/lib/ai-service.js', async original => ({ ...await original<object>(), resolveCoverImageRuntime: (...args: unknown[]) => m.resolve(...args), requestCoverImages: (...args: unknown[]) => m.dispatch(...args), prepareCoverProviderRequest: (...args: unknown[]) => m.reference(...args), readCoverReference: (...args: unknown[]) => m.readReference(...args) }))
 vi.mock('../../api/lib/generative-content-policy.js', async original => ({ ...await original<object>(), contentPolicyEnabledForUser: vi.fn() }))
 vi.mock('../../api/lib/agent/goal-budget.js', async original => ({ ...await original<object>(), assertGoalProviderAdmission: (...args: unknown[]) => m.goalAdmission(...args), reserveGoalUsageInTransaction: (...args: unknown[]) => m.reserveGoal(...args), syncGoalLegacyUsage: (...args: unknown[]) => m.syncGoal(...args) }))
@@ -37,24 +39,40 @@ beforeEach(async () => {
   m.syncGoal.mockImplementation(async (id: string) => { const log = m.logs.get(id)!; m.goalUsages.set('legacy:' + id, log.billingStatus === 'provider_rejected' ? 'rejected' : log.billingStatus === 'observed' ? 'known' : 'unknown') })
   const { imageBlobSchema } = await import('../../api/lib/agent/provider-image-storage.js')
   m.tx = { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) },
-    $queryRaw: async () => [], imageOperation: {
-    findUnique: async ({ where }: { where: { userId_operationId: { operationId: string } } }) => m.operation?.operationId === where.userId_operationId.operationId ? copy(m.operation) : null, findUniqueOrThrow: async () => { if (!m.operation) throw new Error('missing'); return copy(m.operation) },
+    $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(m.tx),
+    $queryRaw: async (strings: TemplateStringsArray, cutoff?: Date, now?: Date) => strings.join('').includes('SELECT id FROM ai_usage_logs')
+      ? [...m.logs.values()].filter(log => log.billingStatus === 'pending_usage' && log.usageSource === 'unknown'
+        && (log.billingSnapshot as { yunshuImageRecovery?: unknown })?.yunshuImageRecovery
+        && log.createdAt instanceof Date && cutoff && log.createdAt <= cutoff
+        && log.billingRetryAt instanceof Date && now && log.billingRetryAt <= now).slice(0, 2).map(log => ({ id: log.id })) : [],
+    imageOperation: {
+    findUnique: async ({ where }: { where: { id?: string; userId_operationId?: { operationId: string } } }) => m.operation
+      && (where.id ? m.operation.id === where.id : m.operation.operationId === where.userId_operationId?.operationId) ? copy(m.operation) : null, findUniqueOrThrow: async () => { if (!m.operation) throw new Error('missing'); return copy(m.operation) },
     create: async ({ data }: { data: Record<string, unknown> }) => copy(m.operation = { id: '11111111-1111-4111-8111-111111111111', state: 'prepared', routeIndex: 0, result: null, ...data }),
     update: async ({ data }: { data: Record<string, unknown> }) => copy(m.operation = { ...m.operation!, ...data }),
-  }, novel: { findFirst: async () => ({ id: 'novel' }) }, agentGoal: { findUniqueOrThrow: async () => ({ phase: 'running' }) }, aiUsageLog: { create: async ({ data }: { data: Record<string, unknown> }) => { m.logs.set(String(data.id), { ...data }); return data }, update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => { const log = m.logs.get(where.id)!; Object.assign(log, data); return log } }, creditLedgerEntry: { findUnique: async ({ where }: { where: { idempotencyKey: string } }) => m.rows.get(where.idempotencyKey) ?? null } }
-  m.resolve.mockImplementation(async (frozen?: typeof route) => ({ ...m.runtime, route: frozen ?? route }))
+  }, coverAsset: { findMany: async () => [{ imageUrl: 'https://result.invalid/image.png' }] }, novel: { findFirst: async () => ({ id: 'novel' }) }, agentGoal: { findUniqueOrThrow: async () => ({ phase: 'running' }) }, aiUsageLog: { findUnique: async ({ where }: { where: { id: string } }) => copy(m.logs.get(where.id) ?? null),
+    updateMany: async ({ where, data }: { where: { id: string; billingRetryAt?: { lte: Date }; billingStatus?: string; usageSource?: string }; data: Record<string, unknown> }) => {
+      const log = m.logs.get(where.id)
+      if (!log || (where.billingStatus && log.billingStatus !== where.billingStatus) || (where.usageSource && log.usageSource !== where.usageSource)
+        || (where.billingRetryAt && (!(log.billingRetryAt instanceof Date) || log.billingRetryAt > where.billingRetryAt.lte))) return { count: 0 }
+      Object.assign(log, data); return { count: 1 }
+    }, create: async ({ data }: { data: Record<string, unknown> }) => { m.logs.set(String(data.id), { createdAt: new Date(), ...data }); return data }, update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => { const log = m.logs.get(where.id)!; Object.assign(log, data); return log } }, creditRefundIntent: { findUnique: async ({ where }: { where: { originalEntryId: string } }) => [...m.rows].find(([key, row]) => key.startsWith('pending:') && (row.metadata as { originalEntryId?: string } | undefined)?.originalEntryId === where.originalEntryId)?.[1] ?? null }, creditLedgerEntry: { findUnique: async ({ where }: { where: { idempotencyKey: string } }) => m.rows.get(where.idempotencyKey) ?? null } }
+  m.resolve.mockImplementation(async (frozen?: typeof route) => ({ ...m.runtime, route: frozen ?? m.runtime.route }))
   m.dispatch.mockResolvedValue({ status: 200, body: JSON.stringify({ data: [{ url: 'https://result.invalid/image.png' }] }) })
-  m.storage.mockImplementation(async (identity: { attemptId: string }, status: number, body: string) => {
-    const saved = { body, pointer: imageBlobSchema.parse({ storageKey: 'a'.repeat(64) + '.blob', sha256: 'b'.repeat(64), bytes: 100, httpStatus: status }) }
+  m.storage.mockImplementation(async (identity: { attemptId: string }, status: number, body: string | AsyncIterable<Uint8Array>) => {
+    let text = typeof body === 'string' ? body : ''
+    if (typeof body !== 'string') { const parts: Buffer[] = []; for await (const chunk of body) parts.push(Buffer.from(chunk)); text = Buffer.concat(parts).toString('utf8') }
+    const saved = { body: text, pointer: imageBlobSchema.parse({ storageKey: 'a'.repeat(64) + '.blob', sha256: 'b'.repeat(64), bytes: 100, httpStatus: status }) }
     m.responses.set(identity.attemptId, saved); return saved
   })
   m.debit.mockImplementation(async (_tx: unknown, value: { userId: string; idempotencyKey: string; amountMilli: number }) => {
-    m.rows.set(value.idempotencyKey, { id: 'debit-' + value.idempotencyKey, userId: value.userId, kind: 'usage', deltaMilli: -value.amountMilli })
+    m.rows.set(value.idempotencyKey, { ...value, id: 'debit-' + value.idempotencyKey, userId: value.userId, kind: 'usage', deltaMilli: -value.amountMilli })
     return { chargedMilli: value.amountMilli }
   })
   m.intent.mockImplementation(async (_tx: unknown, userId: string, key: string) => { const original = m.rows.get(key)!; m.rows.set('pending:' + key, { userId, deltaMilli: -Number(original.deltaMilli), metadata: { originalEntryId: original.id } }) })
   m.reconcile.mockImplementation(async () => { for (const [key, value] of m.rows) if (key.startsWith('pending:')) m.rows.set('refund:' + key.slice(8), { ...value, kind: 'refund' }) })
   m.assets.mockResolvedValue([])
+  m.recover.mockImplementation(async (_user: string, id: string) => ({ id, imageUrl: '/api/uploads/novel-covers/' + id + '.png', modelName: '图片生成' }))
   // Use the production error class so classification follows the real boundary.
   m.dispatch.mockImplementation(async () => ({ status: 200, body: JSON.stringify({ data: [{ url: 'https://result.invalid/image.png' }] }) }))
 })
@@ -395,4 +413,202 @@ it('links a physical gateway response to its image usage once across replay', as
   expect(createMany).toHaveBeenCalledExactlyOnceWith({data:[{kind:'usage',localId:[...m.logs.keys()][0],requestId}],skipDuplicates:true})
   expect(m.dispatch).toHaveBeenCalledOnce()
   expect(m.debit).toHaveBeenCalledOnce()
+})
+
+
+it('keeps the same paid operation and candidate when storage is temporarily unavailable, then delivers the stored original', async () => {
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  m.recover.mockRejectedValueOnce(new DataAccessError(503, 'COVER_STORAGE_PENDING', 'pending'))
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' })
+  const original = copy(m.operation)
+  expect(original?.state).toBe('assets_saved')
+  expect(m.intent).not.toHaveBeenCalled()
+  const result = await executeImageOperation('owner', input)
+  expect(result.images[0].imageUrl).toMatch(/^\/api\/uploads\/novel-covers\//)
+  expect(m.recover.mock.calls[1]).toEqual(m.recover.mock.calls[0])
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.assets).toHaveBeenCalledOnce()
+  expect(await executeImageOperation('owner', input)).toEqual(result)
+})
+
+it('refunds a verified missing source only once without generating another image', async () => {
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  m.recover.mockRejectedValue(new DataAccessError(404, 'COVER_STORAGE_SOURCE_MISSING', 'missing'))
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'COVER_STORAGE_SOURCE_MISSING' })
+  expect(m.operation?.state).toBe('failed')
+  expect(m.intent).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'owner', expect.any(String), { outcome: 'source_missing', deliveredImages: 0 })
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'COVER_STORAGE_SOURCE_MISSING' })
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.assets).toHaveBeenCalledOnce()
+  expect(m.intent).toHaveBeenCalledOnce()
+})
+
+it('delivers the available stored candidate without refunding the whole generation when a second original source is missing', async () => {
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  m.dispatch.mockResolvedValue({ status: 200, body: JSON.stringify({ data: [{ url: 'https://result.invalid/one.png' }, { url: 'https://result.invalid/two.png' }] }) })
+  m.recover.mockRejectedValueOnce(new DataAccessError(404, 'COVER_STORAGE_SOURCE_MISSING', 'missing'))
+  const result = await executeImageOperation('owner', { ...input, count: 2 })
+  expect(result.images).toHaveLength(1)
+  expect(m.intent).not.toHaveBeenCalled()
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+})
+
+
+it('prefers same-item original pixels over the corresponding expiring URL while keeping old bound receipt identities unchanged', async () => {
+  const { parseCoverImageResponse } = await import('../../api/lib/ai-service.js')
+  const sharp = (await import('sharp')).default
+  const bytes = await sharp({ create: { width: 1086, height: 1448, channels: 3, background: '#334455' } }).png().toBuffer()
+  const url = 'https://result.invalid/expired-image.png'
+  const body = JSON.stringify({ data: [{ url, b64_json: bytes.toString('base64') }] })
+  expect(parseCoverImageResponse(200, body)).toEqual([url])
+  const exact = 'data:image/png;base64,' + bytes.toString('base64')
+  expect(parseCoverImageResponse(200, body, false, true)).toEqual([exact])
+  m.dispatch.mockResolvedValue({ status: 200, body })
+  await executeImageOperation('owner', input)
+  expect(m.assets).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ imageUrls: [exact] }), expect.anything())
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+})
+
+const officialEndpoint = 'https://yunshu.chevolink.com/v1/images/generations'
+const originalBody = JSON.stringify({ data: [{ url: 'https://result.invalid/image.png' }] })
+function officialCover() {
+  m.runtime.route = { ...route, baseUrl: officialEndpoint }
+}
+function recoveredResponse() {
+  return new Response(originalBody, { status: 200, headers: { 'content-type': 'application/json', 'X-Chevoink-Image-Result': 'ready' } })
+}
+it('recovers the same paid workshop operation after original response headers were lost', async () => {
+  officialCover()
+  m.dispatch.mockRejectedValueOnce(new TypeError('transport interrupted before headers'))
+  m.gatewayFetch.mockImplementation(async () => recoveredResponse())
+  const images = await executeImageOperation('owner', input)
+  expect(images.images).toHaveLength(1)
+  expect(await executeImageOperation('owner', input)).toEqual(images)
+  expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.debit).toHaveBeenCalledOnce(); expect(m.intent).not.toHaveBeenCalled()
+  const attemptId = m.dispatch.mock.calls[0][3]
+  expect(m.gatewayFetch).toHaveBeenCalledExactlyOnceWith('https://yunshu.chevolink.com/v1/images/results/' + attemptId,
+    expect.objectContaining({ method: 'GET', headers: { Authorization: 'Bearer never-persist-this-key', Accept: 'application/json' } }))
+  expect(JSON.stringify([...m.logs.values()])).not.toContain('never-persist-this-key')
+})
+it('refunds the same recovered workshop operation when the URL-only original has expired', async () => {
+  officialCover()
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  m.dispatch.mockRejectedValueOnce(new TypeError('original response interrupted'))
+  m.gatewayFetch.mockImplementation(async () => recoveredResponse())
+  m.recover.mockRejectedValue(new DataAccessError(404, 'COVER_STORAGE_SOURCE_MISSING', 'expired source'))
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'COVER_STORAGE_SOURCE_MISSING' })
+  expect(m.operation?.state).toBe('failed')
+  expect(m.intent).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'owner', expect.any(String), { outcome: 'source_missing', deliveredImages: 0 })
+  expect([...m.rows.values()].filter(row => row.kind === 'refund')).toHaveLength(1)
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'COVER_STORAGE_SOURCE_MISSING' })
+  expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.debit).toHaveBeenCalledOnce(); expect(m.gatewayFetch).toHaveBeenCalledOnce(); expect(m.intent).toHaveBeenCalledOnce()
+})
+
+it('uses the recovered original inline bytes rather than an expired provider URL without a new generation or debit', async () => {
+  officialCover()
+  const sharp = (await import('sharp')).default
+  const bytes = await sharp({ create: { width: 1086, height: 1448, channels: 3, background: '#334455' } }).png().toBuffer()
+  const url = 'https://result.invalid/expired-image.png'
+  const exact = 'data:image/png;base64,' + bytes.toString('base64')
+  m.dispatch.mockRejectedValueOnce(new TypeError('original response interrupted'))
+  m.gatewayFetch.mockImplementation(async () => new Response(JSON.stringify({ data: [{ url, b64_json: bytes.toString('base64') }] }),
+    { status: 200, headers: { 'content-type': 'application/json', 'X-Chevoink-Image-Result': 'ready' } }))
+  const result = await executeImageOperation('owner', input)
+  expect(result.images).toHaveLength(1)
+  expect(result.images[0].imageUrl).toMatch(/^\/api\/uploads\/novel-covers\//)
+  expect(m.assets).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ imageUrls: [exact] }), expect.anything())
+  expect(await executeImageOperation('owner', input)).toEqual(result)
+  expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.debit).toHaveBeenCalledOnce(); expect(m.gatewayFetch).toHaveBeenCalledOnce(); expect(m.intent).not.toHaveBeenCalled()
+})
+
+it('keeps pending workshop retrieval unpaid anew across recovery and persists the exact original attempt', async () => {
+  officialCover()
+  m.dispatch.mockRejectedValueOnce(new TypeError('body lost'))
+  m.gatewayFetch.mockImplementationOnce(async () => new Response(null, { status: 202 }))
+    .mockImplementationOnce(async () => new Response(null, { status: 202 }))
+    .mockImplementation(async () => recoveredResponse())
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_RESULT_UNKNOWN' })
+  expect(m.operation?.state).toBe('unknown'); expect(m.intent).not.toHaveBeenCalled()
+  const images = await executeImageOperation('owner', input)
+  expect(images.images).toHaveLength(1)
+  expect(m.debit).toHaveBeenCalledOnce(); expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.intent).not.toHaveBeenCalled()
+  expect(new Set(m.gatewayFetch.mock.calls.map(call => call[0])).size).toBe(1)
+})
+it.each(['old-api', 'key-rotation'] as const)('ends the original workshop operation without automatically buying a replacement after %s', async scenario => {
+  officialCover()
+  m.dispatch.mockRejectedValueOnce(new TypeError('original lost'))
+  if (scenario === 'old-api') {
+    m.gatewayFetch.mockImplementation(async () => new Response(null, { status: 404 }))
+    await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_FAILED' })
+  } else {
+    m.gatewayFetch.mockImplementation(async () => new Response(null, { status: 503 }))
+    await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_RESULT_UNKNOWN' })
+    m.runtime.apiKey = 'different-key'; m.gatewayFetch.mockClear()
+    await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_FAILED' })
+    expect(m.gatewayFetch).not.toHaveBeenCalled()
+  }
+  expect(m.debit).toHaveBeenCalledOnce(); expect(m.dispatch).toHaveBeenCalledOnce()
+  expect([...m.rows.values()].filter(row => row.kind === 'refund')).toHaveLength(1)
+  await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_FAILED' })
+  expect(m.dispatch).toHaveBeenCalledOnce()
+})
+
+it('retains an opt-in paused workshop charge and recovers the exact original image on the next author request', async () => {
+  officialCover()
+  const controller = new AbortController()
+  m.dispatch.mockImplementationOnce(async () => {
+    controller.abort(new Error('author paused'))
+    throw new Error('author paused')
+  })
+  await expect(executeImageOperation('owner', input, controller.signal)).rejects.toThrow('author paused')
+  expect(m.operation?.state).toBe('unknown'); expect(m.intent).not.toHaveBeenCalled(); expect(m.gatewayFetch).not.toHaveBeenCalled()
+  m.gatewayFetch.mockImplementation(async () => recoveredResponse())
+  expect((await executeImageOperation('owner', input)).images).toHaveLength(1)
+  expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.debit).toHaveBeenCalledOnce(); expect(m.intent).not.toHaveBeenCalled()
+})
+it.each(['sealed', 'closed'] as const)('maintenance only %s a due paused workshop request; no auto creation, refund twice, or repeated scan', async outcome => {
+  officialCover()
+  const controller = new AbortController()
+  m.dispatch.mockImplementationOnce(async () => {
+    controller.abort(new Error('author paused'))
+    throw new Error('author paused')
+  })
+  await expect(executeImageOperation('owner', input, controller.signal)).rejects.toThrow('author paused')
+  const log = [...m.logs.values()][0], snapshot = copy(log.billingSnapshot)
+  const future = new Date((log.billingRetryAt as Date).getTime() + 1000)
+  m.gatewayFetch.mockImplementation(async () => outcome === 'sealed' ? recoveredResponse() : new Response(null, { status: 404 }))
+  expect(await reconcileYunshuImageResults(future)).toEqual([outcome])
+  expect(await reconcileYunshuImageResults(future)).toEqual([])
+  expect(log.billingSnapshot).toEqual(snapshot); expect(log.billingRetryAt).toBeNull()
+  expect(m.dispatch).toHaveBeenCalledOnce(); expect(m.assets).not.toHaveBeenCalled(); expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.gatewayFetch).toHaveBeenCalledOnce()
+  if (outcome === 'sealed') {
+    expect(m.intent).not.toHaveBeenCalled()
+    expect((await executeImageOperation('owner', input)).images).toHaveLength(1)
+    expect(m.gatewayFetch).toHaveBeenCalledOnce(); expect(m.debit).toHaveBeenCalledOnce()
+  } else {
+    expect(m.intent).toHaveBeenCalledOnce()
+    await expect(executeImageOperation('owner', input)).rejects.toMatchObject({ code: 'IMAGE_GENERATION_FAILED' })
+    expect(m.dispatch).toHaveBeenCalledOnce()
+  }
+})
+it('binds fallback edit attempt to its actual official edit endpoint, not the first failed route', async () => {
+  const draft = { ...input, referenceImageUrl: '/fixture/ref.png' }
+  const fallbackRoute = { ...route, modelName: 'gpt-image-fixture', baseUrl: officialEndpoint }
+  m.runtime.fallbackRuntimes = [{ apiKey: 'never-persist-this-key', route: fallbackRoute }]
+  m.readReference.mockResolvedValue({ buffer: Buffer.from('fixture'), mime: 'image/png' })
+  m.reference.mockImplementation(async runtime => runtime.route.modelName === fallbackRoute.modelName
+    ? { ...draft, edit: { url: 'https://yunshu.chevolink.com/v1/images/edits', images: [] } } : draft)
+  m.dispatch.mockResolvedValueOnce({ status: 503, body: '{"error":{}}' })
+  expect((await executeImageOperation('owner', draft)).images).toHaveLength(1)
+  const logs = [...m.logs.values()]
+  expect(logs[0].billingSnapshot).not.toHaveProperty('yunshuImageRecovery')
+  expect(logs[1].billingSnapshot).toMatchObject({ yunshuImageRecovery: {
+    endpoint: 'https://yunshu.chevolink.com/v1/images/edits', attemptId: m.dispatch.mock.calls[1][3],
+  } })
+  expect(m.debit).toHaveBeenCalledOnce(); expect(m.dispatch).toHaveBeenCalledTimes(2)
 })

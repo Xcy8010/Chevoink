@@ -153,8 +153,12 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   const changedRoute = Boolean(pick?.modelTier && !pick.creditRecoveryOnly && (pick.modelTier !== original.tier
     || pick.modelTier === 'custom' && pick.customModelId && pick.customModelId !== original.customModelId))
   const continuation = operation && ['dispatched', 'unknown'].includes(operation.status)
+    // The previous owner has already been revoked under the task lock.
+    // A lost device may have no terminal result, even on a paid route.
+    // Explicit continuation uses a new operation and wallet admission;
+    // the old paid reservation and observation remain bound to that request.
     && (original.tier === 'custom' ? original.customModelId && original.tokenPrice?.multiplierBps === 0
-      : operation.status === 'unknown' || original.tokenPrice?.multiplierBps === 0)
+      : operation.status === 'unknown' || original.tokenPrice)
     && hasIndependentObservation(root) && budget.policy.version === 3
     && operation.taskRootId === root.id && operation.operationKey === 'exec:' + (state.frame.state.nextOperationSequence - 1)
     && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id } })
@@ -274,6 +278,15 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     await tx.agentGoalEvidence.update({ where: { goalId_revision_criterionId: { goalId: activationGoal.id, revision: 1, criterionId: 'activation-resume' } }, data: { status: 'consumed' } })
     await (await import('./goal-store.js')).changeGoal(tx, activationGoal, { continuationIndex: index, currentRunId: resumed.id,
       phase: 'executing', reasonCode: null, nextEligibleAt: null, activeSince: now }, 'activation.continued')
+  }
+  // An explicit Retry click authorizes one independent retry of this
+  // exact pending cover tool only. Its original dispatch and receipt remain
+  // immutable; the cover executor must prove a full refund and no delivery.
+  if (explicitRetry && !captured.authorInput && pendingOperation?.kind === 'tool' && pendingOperation.action === 'cover_generate'
+    && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id }, select: { id: true } })) {
+    await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id, operationId: pendingOperation.id,
+      eventKey: 'cover-author-retry:' + resumed.id, type: 'cover.author_retry.authorized',
+      payload: { sourceRunId: run.id, pauseId: pause.id, parentOperationId: pendingOperation.id } } })
   }
   await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId: resumed.id, eventKey, type: 'run.resume.queued',
     payload: { sourceRunId: run.id, runId: resumed.id, pauseEventId: pause.id, revision: frame.revision,

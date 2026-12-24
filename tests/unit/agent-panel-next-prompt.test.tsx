@@ -297,7 +297,7 @@ it.each(['needs_input', 'credits_exhausted', 'CREDITS_EXHAUSTED', 'run_failed'] 
   summary = { ...summary, totalRemaining: 100, balance: 100 }
   await client.cancelQueries({ queryKey: ['credits', 'summary'] })
   act(() => { client.setQueryData(['credits', 'summary'], summary) })
-  expect(await screen.findByRole('button', { name: code === 'needs_input' ? '继续运行' : /^重试/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /^重试/ })).toBeTruthy()
   expect(screen.queryByText('本期额度已用完')).toBeNull()
 })
 
@@ -480,13 +480,15 @@ it.each([['', 'queued'], ['接着合并第二卷', 'queued'], ['只检查，不�
   </ToastProvider></QueryClientProvider>)
   act(() => useAgentStore.setState({ composerDraft: '', composerReferences: [], composerAttachments: [] }))
   expect(screen.getByText(/保存进度时发生冲突/)).toBeTruthy()
-  expect(screen.queryByRole('button', { name: '重试', exact: true })).toBeNull()
+  expect(screen.getByRole('button', { name: '重试', exact: true })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '继续运行' })).toBeNull()
+  expect(screen.getByRole('button', { name: '发送' })).toHaveProperty('disabled', true)
   if (prompt) {
     const editor = screen.getByRole('textbox', { name: 'Agent 提示词' })
     editor.textContent = prompt
     fireEvent.input(editor)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
-  } else fireEvent.click(screen.getByRole('button', { name: '继续运行' }))
+  } else fireEvent.click(screen.getByRole('button', { name: '重试' }))
   if (status === 'completed') {
     await waitFor(() => expect(useAgentStore.getState().messages.some(message => message.id === 'continuation-message')).toBe(true))
     expect(openedStream).not.toHaveBeenCalled()

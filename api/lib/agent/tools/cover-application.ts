@@ -35,6 +35,9 @@ export async function applyCoverSelection(ctx: ToolContext, cover: CoverSelectio
   const asset = await tx.coverAsset.findFirst({ where: { id: cover.id, ownerUserId: ctx.userId,
     OR: [{ novelId: ctx.novelId }, { novelId: null }] }, select: { id: true, imageUrl: true } })
   if (!asset) throw new DataAccessError(409, 'COVER_ASSET_NOT_FOUND', '候选归属已变化，未修改封面，请重新选择当前作品的图片。')
+  if (asset.imageUrl !== cover.imageUrl || !asset.imageUrl.startsWith('/api/uploads/novel-covers/')) {
+    throw new DataAccessError(503, 'COVER_STORAGE_PENDING', '封面图片尚未保存。')
+  }
   ctx.signal.throwIfAborted()
   await tx.coverAsset.update({ where: { id: asset.id }, data: { novelId: ctx.novelId } })
   await tx.novel.update({ where: { id: ctx.novelId }, data: { coverAssetId: asset.id } })

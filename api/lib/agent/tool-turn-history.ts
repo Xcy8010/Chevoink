@@ -51,6 +51,32 @@ export function recoveringEmptyTurn(messages: ChatMessage[]) {
   return previousRecoveryAnswer(messages) === ''
 }
 
+// The persisted v1 cutoff reminder remains unchanged for old checkpoints.
+// These distinct tactics apply only to the next outbound request, not to
+// saved history or to the author's tool grants and reasoning preference.
+export const cutoffRecoveryTactics = [
+  '上一轮推理耗尽了输出空间，没有交付。沿用已核实的材料，直接完成当前最小的完整交付；不要在推理中预写整稿。',
+  '上一轮仍未交付。改为先完成一个可保存或可核验的实际步骤，不重新分析全书；只有确实缺少该步骤的事实才读取对应资料。',
+  '不要把整项工作放在同一轮思考。新稿可按一个完整场景或小节顺序提交，成功后继续；已有稿件的整体替换仍须完整，不能用残缺替换。已完成的工具结果直接复用。',
+  '此前推理没有形成产物。只选择一个最短且完整的当前动作，尽早输出正文或原生工具参数。若必须由作者决定，只提出那个关键问题，不声称已完成。',
+] as const
+
+export function cutoffRecoveryStage(messages: ChatMessage[]) {
+  let stage = 0
+  for (let i = messages.length - 1; i > 0; i -= 2) {
+    const reminder = messages[i]
+    if (reminder?.role !== 'system' || !/^\[执行器恢复提示 [a-f0-9]{64}\] 原模型输出被截断。/u.test(reminder.content)
+      || !emptyContinuation(messages, i - 1)) break
+    stage++
+  }
+  return stage
+}
+
+export function withCutoffRecovery(messages: ChatMessage[], stage: number): ChatMessage[] {
+  const tactic = cutoffRecoveryTactics[stage - 1]
+  return tactic ? [...messages, { role: 'system', content: tactic }] : messages
+}
+
 // Only a committed write to this chapter can move the next tool window
 // to editing. Match within one turn because providers can reuse call IDs.
 export function lastTurnSavedDraft(messages: ChatMessage[], chapterId: string) {

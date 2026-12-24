@@ -125,10 +125,10 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       ...postconditionChecks.filter(item => item.severity === 'error' && item.status !== 'passed' && item.status !== 'deferred').map(item => ({ code: `postcondition_${item.status}`, reference: item.code })),
       ...todos.filter(item => !(limitedWritingDelivery && limitedReviewDependency(item.content))
         && (item.status === 'pending' || item.status === 'in_progress')).map(item => ({ code: 'unfinished_todo', reference: runtimeJsonHash({ content: item.content }) })),
-      ...pendingOperations.filter(item => !budget.continuedOperations.includes(item.id) && !missing?.operationIds.includes(item.id) && !budget.pendingOptionalSummaries.some(summary => summary.operationId === item.id)).map(item => ({ code: 'unresolved_operation', reference: item.id })),
+      ...pendingOperations.filter(item => !budget.continuedOperations.includes(item.id) && !budget.pendingRefundedCovers.includes(item.id) && !missing?.operationIds.includes(item.id) && !budget.pendingOptionalSummaries.some(summary => summary.operationId === item.id)).map(item => ({ code: 'unresolved_operation', reference: item.id })),
       ...subtasks.filter(item => !['completed', 'cancelled'].includes(item.status)).map(item => ({ code: 'unresolved_subtask', reference: item.id })),
       ...limitedChildren.map(item => ({ code: 'limited_child_delivery', reference: item.childRunId })),
-      ...(budget.unresolvedAttempts !== BigInt((missing?.attemptIds.length ?? 0) + budget.pendingOptionalSummaries.length + budget.pendingAuthorRetries + budget.continuedOperations.length) ? [{ code: 'unresolved_usage', reference: root.id }] : []),
+      ...(budget.unresolvedAttempts !== BigInt((missing?.attemptIds.length ?? 0) + budget.pendingOptionalSummaries.length + budget.pendingAuthorRetries + budget.continuedOperations.length + budget.pendingRefundedCovers.length) ? [{ code: 'unresolved_usage', reference: root.id }] : []),
     ]
     // Ending the conversation defers known unfinished work without marking
     // any output or todo complete. Unknown effects and child fences stay live.
@@ -158,6 +158,7 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       ...(missing ? { pendingReviewOperations: missing.operationIds, pendingReviewUsage: missing.attemptIds } : {}),
       ...(budget.continuedOperations.length ? { pendingModelUsage: budget.continuedOperations } : {}),
       ...(budget.pendingOptionalSummaries.length ? { pendingOptionalSummaries: budget.pendingOptionalSummaries } : {}),
+      ...(budget.pendingRefundedCovers.length ? { pendingRefundedCovers: budget.pendingRefundedCovers } : {}),
       memoryJobs: memoryWork.map(item => ({ id: item.job.id, sourceOperationId: item.source.operationId, chapterId: item.job.chapterId,
         chapterRevision: item.job.chapterRevision, verified: item.completed })),
       compilations: compilations.map(item => ({ id: item.id, chapterId: item.chapterId, status: item.status, stage: item.stage, currentRevision: item.chapter?.revision ?? null, committedRevision: item.bridge?.targetRevision ?? null })),

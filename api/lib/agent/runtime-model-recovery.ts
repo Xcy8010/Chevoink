@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { retryDelay, reportPersistentWait, waitForAgent, type AgentWait } from './runtime-wait.js'
 import type { AgentExecutionOutbox, AgentOperation } from '@prisma/client'
 import { z } from 'zod'
-import { MODEL_RECEIPT_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
-import { databaseNow, runtimeError, type RuntimeTx } from './runtime-common.js'
+import { PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
+import { databaseNow, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { advanceRejectedModelRoute, canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, isTransientModelRejection, confirmRejectedModelRoute, PRE_DISPATCH_FAILURE, readProviderFailureReceipt,
   readRejectedRoute, readRetryableUnsentModel, readUnsentModelReceipt } from './runtime-model-failover.js'
-import { recoveryHistory } from './runtime-interrupted-turn.js'
+import { hasTurnContinuation, recoveryHistory } from './runtime-interrupted-turn.js'
 import { appendModelRetryFrameInTransaction, readExecutionStateInTransaction } from './runtime-state.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 
@@ -213,11 +213,13 @@ export async function assertModelRecoveryDispatch(tx: RuntimeTx, lease: RunLease
     if (stream.type !== 'model.stream_retry' || stream.taskRootId !== lease.taskRootId || !Number.isSafeInteger(data.started)
       || now < data.started)
       return runtimeError('MODEL_AUTO_RETRY_EXPIRED', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
-    const source = await tx.agentProviderAttempt.findUnique({ where: { id: data.attemptId }, include: { usageReceipt: true } })
-    if (!source || source.operationId !== stream.operationId || source.status !== 'unknown'
-      || (source.usageReceipt?.observationHash ?? null) !== data.usageHash
-      || (source.usageReceipt && source.usageReceipt.settlementStatus !== 'pending'))
-      return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
+    const source = await tx.agentProviderAttempt.findUnique({ where: { id: data.attemptId }, select: { operationId: true } })
+    // An independently continued cursor survives a late accounting update.
+    // The old observation remains on its original request; the new dispatch
+    // has its own wallet admission and operation identity.
+    if (!source || source.operationId !== stream.operationId
+      || !await hasTurnContinuation(tx, lease.taskRootId, source.operationId, data.attemptId))
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型继续回执不一致。')
     await bindRecoveryOwner(tx, lease, stream, data.epoch)
   }
   const manual = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId,
@@ -225,9 +227,12 @@ export async function assertModelRecoveryDispatch(tx: RuntimeTx, lease: RunLease
   if (manual && !await tx.agentProviderAttempt.findFirst({ where: { dispatchedAt: { gte: manual.createdAt },
     operation: { taskRootId: lease.taskRootId, action: 'workspaceAgent', parentOperationId: null, NOT: { id: manual.operationId ?? '' } } }, select: { id: true } })) {
     const previous = manual.operationId && await readProviderFailureReceipt(tx, lease.taskRootId, manual.operationId, manual.sequence)
-    if (!manual.operationId || !previous || !canSeparateFailedUsage(previous.usageReceipt, previous.rejection)
+    // The immutable author admission is still valid when the old provider
+    // corrects its usage. The next operation was independently authorized;
+    // never reopen the original attempt or release its remaining reservation.
+    if (!manual.operationId || !previous
       || !await hasAuthorRetry(tx, lease.taskRootId, manual.operationId, previous)) {
-      return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
+      return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型重试回执不一致。')
     }
   }
   const continued = await tx.agentExecutionOutbox.findFirst({ where: { taskRootId: lease.taskRootId,
@@ -271,11 +276,23 @@ async function assertModelRecoveryReceipts(tx: RuntimeTx, source: AgentExecution
       hasHttp = true
       const failure = await readProviderFailureReceipt(tx, taskRootId, item.operationId, item.sequence)
       if (failure && failure.id === link.attemptId && failure.runId === source.runId
-        && !failure.rejection.code && failure.rejection.httpStatus === link.httpStatus
-        && (isExplicitlyZeroProviderUsage(failure.usageReceipt) || (!failure.usageReceipt
-          && await hasSeparateModelRetry(tx, taskRootId, item.operationId, failure, item.sequence)))) continue
+        && !failure.rejection.code && failure.rejection.httpStatus === link.httpStatus) {
+        if (isExplicitlyZeroProviderUsage(failure.usageReceipt)
+          || await hasSeparateModelRetry(tx, taskRootId, item.operationId, failure, item.sequence)) continue
+        // A later fully reported correction does not invalidate the original
+        // authenticated rejection and independent continuation decision.
+        // Its actual counts stay on the old failed request, never billed as
+        // zero or copied to the new request's settlement.
+        const usage = failure.usageReceipt
+        if (usage?.source === 'reported' && usage.promptTokens !== null && usage.completionTokens !== null) {
+          const prior = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'model-route-rejection:' + failure.id } })
+          if (prior?.taskRootId === taskRootId && prior.operationId === item.operationId && prior.runId === failure.runId
+            && prior.type === 'model.route.rejection_confirmed' && prior.sequence < item.sequence
+            && runtimeJson(prior.payload).hash === runtimeJson({ attemptId: failure.id, resultHash: failure.resultHash }).hash) continue
+        }
+      }
     }
-    return runtimeError('MODEL_RECEIPT_PENDING', MODEL_RECEIPT_PENDING_MESSAGE)
+    return runtimeError('RUNTIME_RECEIPT_INVALID', '原模型重试回执不一致。')
   }
   return hasHttp
 }

@@ -84,6 +84,8 @@ it('does not turn deterministic programming faults into endless waits', () => {
   expect(stepFailure({ code: 'P2002' })).toBeNull()
   expect(stepFailure({ code: 'ECONNRESET' })).toBe('silent')
   expect(stepFailure({ code: 'P1001' })).toBe('silent')
+  expect(stepFailure({ code: 'RUNTIME_STORAGE_UNAVAILABLE' })).toBe('silent')
+  expect(stepFailure({ code: 'COVER_STORAGE_PENDING' })).toBe('silent')
   expect(stepFailure({ code: 'P2024' })).toBe('server')
   expect(stepFailure(new Error('temporary upstream issue'))).toBe('silent')
 })

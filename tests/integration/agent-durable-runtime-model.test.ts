@@ -24,22 +24,30 @@ import { summaryOperationKey, SEMANTIC_ACTION } from '../../api/lib/agent/runtim
 import { advanceDurableContext } from '../../api/lib/agent/runtime-checkpoint-step.js'
 import { AGENT_TOOL_EXECUTION_POLICY } from '../../api/lib/agent/tool-execution-guidance.js'
 import { assertProviderBudget, readTaskBudget } from '../../api/lib/agent/runtime-budget.js'
-import { withRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { acquireDeviceRunLease, withRunLease } from '../../api/lib/agent/runtime-lease.js'
 
 describe.runIf(available)('model tool model durable execution chain', () => {
-  it.each(['dispatched', 'unknown', 'auto-zero', 'cost-corrected', 'paid-stream', 'free-stream'] as const)('continues a cloud %s turn once without replaying it', async status => {
+  it.each(['dispatched', 'unknown', 'auto-zero', 'cost-corrected', 'paid-stream', 'free-stream', 'device-aborted', 'paid-aborted', 'device-auto-aborted', 'paid-auto-stream', 'paid-dispatched'] as const)('continues a cloud %s turn once without replaying it', async status => {
     await fixture(async f => {
-      const tier = status === 'paid-stream' ? 'speed' : status === 'free-stream' ? 'lite' : 'custom'
+      const tier = (status === 'paid-stream' || status === 'paid-aborted' || status === 'paid-auto-stream' || status === 'paid-dispatched') ? 'speed' : status === 'free-stream' ? 'lite' : 'custom'
       if (tier !== 'custom') {
         const window = getCreditWindow()
         await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 1000000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
       }
       const model = await prisma.aiModelConfig.create({ data: { key: randomUUID(), ownerUserId: f.userId, tier: 'custom',
         provider: 'fixture', modelName: 'fixture', baseUrl: 'https://provider.invalid/v1', displayName: '模拟模型', enabled: true } })
-      await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: { executionLocation: 'cloud', placementProtocolVersion: 1 } })
+      await prisma.agentTaskRoot.update({ where: { id: f.rootId }, data: { executionLocation: status.startsWith('device-') ? 'device' : 'cloud', placementProtocolVersion: 1 } })
       await prisma.agentRun.update({ where: { id: f.runId }, data: { modelTier: tier, customModelId: tier === 'custom' ? model.id : null,
         startRequest: { prompt: '合并短章' }, status: 'running', startedAt: new Date() } })
-      const lease = await claim(f)
+      const getLease = async (runId: string) => {
+        if (!status.startsWith('device-')) return claim({ userId: f.userId, runId })
+        const user = await prisma.user.findUniqueOrThrow({ where: { id: f.userId }, select: { tokenVersion: true } })
+        const deviceId = randomUUID()
+        await prisma.accountDeviceSession.create({ data: { id: deviceId, userId: f.userId, tokenVersion: user.tokenVersion,
+          deviceName: 'recovery fixture', expiresAt: new Date(Date.now() + 300_000) } })
+        return acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion: user.tokenVersion }, { runId, claimId: randomUUID() })
+      }
+      const lease = await getLease(f.runId)
       const price = { version: 'credits-v1-exact', modelTier: tier, multiplierBps: tier === 'speed' ? 12500 : 0 } as const
       const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' as const }
       const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
@@ -59,29 +67,34 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       }
       const { pending, attempt, operation } = await dispatch(lease, initial.frame)
       const identity = { userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
-      if (status === 'auto-zero' || status === 'cost-corrected') {
+      if (status === 'auto-zero' || status === 'cost-corrected' || status === 'device-auto-aborted' || status === 'paid-auto-stream') {
         const { continueBrokenStream } = await import('../../api/lib/agent/runtime-stream-recovery.js')
         const signal = new AbortController().signal
-        await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'stream_error' } })
-        expect(await continueBrokenStream(lease, signal, operation.id)).toBe(false)
+        const independent = status === 'device-auto-aborted' || status === 'paid-auto-stream'
+        await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: status === 'device-auto-aborted' ? 'aborted' : 'stream_error' } })
         const usage = { source: 'reported' as const, promptTokens: 0, completionTokens: 0, cacheHitTokens: null, cacheMissTokens: null }
-        await providerOperations.recordProviderUsage({ ...identity, revision: 1, usage })
+        if (!independent) await providerOperations.recordProviderUsage({ ...identity, revision: 1, usage })
+        else await providerOperations.recordProviderUsage({ ...identity, revision: 1, usage: { ...usage, source: 'unknown', promptTokens: null, completionTokens: null } })
         expect(await continueBrokenStream(lease, signal, operation.id)).toBe(true)
         expect(await continueBrokenStream(lease, signal, operation.id)).toBe(false)
         const saved = await loadExecutionState(f.userId, f.runId)
         expect(saved.frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, turn: 1, nextOperationSequence: 1 })
         if (status === 'cost-corrected') {
           await providerOperations.recordProviderUsage({ ...identity, revision: 2, usage: { ...usage, promptTokens: 2 } })
-          await expect(dispatch(lease, saved.frame)).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
-        } else expect((await dispatch(lease, saved.frame)).operation.id).not.toBe(operation.id)
+          expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: attempt.id } })).toMatchObject({ promptTokens: 2, settlementStatus: 'pending' })
+        }
+        expect((await dispatch(lease, saved.frame)).operation.id).not.toBe(operation.id)
+        expect(await prisma.agentProviderAttempt.findUnique({ where: { id: attempt.id } })).toMatchObject({ status: 'unknown', operationId: operation.id })
+        if (independent) expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: attempt.id } })).toMatchObject({ source: 'unknown', settlementStatus: 'pending' })
         expect(await prisma.agentProviderAttempt.count({ where: { operationId: operation.id } })).toBe(1)
         expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(0)
         return
       }
-      if (tier !== 'custom') await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'stream_error', content: '部分回复' } })
+      if (status === 'device-aborted' || status === 'paid-aborted') await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'aborted', content: '', reasoning: 'synthetic partial reasoning' } })
+      else if (tier !== 'custom' && status !== 'paid-dispatched') await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'stream_error', content: '部分回复' } })
       if (status === 'unknown') await providerOperations.recordProviderResult({ ...identity, outcome: 'unknown', result: { reason: 'transport' } })
       await pauseDurableTaskForAttention(lease, { expectedRevision: pending.revision, expectedHash: pending.snapshotHash },
-        status !== 'dispatched' ? 'model_receipt_pending' : 'needs_input')
+        status !== 'dispatched' && status !== 'paid-dispatched' ? 'model_receipt_pending' : 'needs_input')
       const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
       const input = { userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true as const }
       const resumed = await resumeDurableTask(input)
@@ -90,7 +103,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       const saved = await loadExecutionState(f.userId, resumed.run.id)
       expect(saved.frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, turn: 1, nextOperationSequence: 1 })
       expect(saved.frame.state.messages.at(-1)).toMatchObject({ role: 'system', content: expect.stringContaining('已保存的进度') })
-      const next = await claim({ userId: f.userId, runId: resumed.run.id })
+      const next = await getLease(resumed.run.id)
       expect((await readTaskBudget(next)).unresolvedAttempts).toBe(1n)
       await providerOperations.recordProviderResult({ ...identity, outcome: 'succeeded', result: { content: '迟到响应' } })
       const after = await dispatch(next, saved.frame)

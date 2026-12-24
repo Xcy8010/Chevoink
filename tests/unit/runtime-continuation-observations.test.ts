@@ -160,12 +160,12 @@ it('passes execution cancellation to the isolated progress-proof retry', async (
   expect(withManuscriptRunLease).toHaveBeenLastCalledWith(lease, expect.any(Function), { stagnationProof: true, signal })
 })
 
-it('replays two settled 8192-token empty turns with just one continuation and no automatic third request', async () => {
+it('uses distinct recovery strategies for four settled 8192-token reasoning cutoffs, then bounds an exhausted strategy sequence', async () => {
   const result = { outcome: 'succeeded', result: { content: '', reasoning: 'x'.repeat(8192), finishReason: 'length', toolCalls: [],
     usage: { promptTokens: 60000, completionTokens: 8192, totalTokens: 68192, promptCacheHitTokens: null, promptCacheMissTokens: null } } }
   mocks.attempts.mockResolvedValue([{ result, resultHash: runtimeJson(result).hash }])
   let current = observedBatch(1)
-  for (const expected of ['continued', 'needs_attention']) {
+  for (const expected of ['continued', 'continued', 'continued', 'continued', 'needs_attention']) {
     append({ ...current.state, phase: 'awaiting_operation', pendingOperationId: 'provider' })
     current = append({ ...current.state, messages: [...current.state.messages, { role: 'assistant', content: null, reasoning: result.result.reasoning }] })
     const step = await advanceDurableContinuation(lease)
@@ -174,7 +174,7 @@ it('replays two settled 8192-token empty turns with just one continuation and no
     expect(emptyOutputCutoff(current.state.messages)).toBe(expected === 'continued')
   }
   expect((await advanceDurableContinuation({ ...lease }))?.kind).toBe('needs_attention')
-  expect(mocks.events.map(event => event.type)).toEqual(['execution.continuation'])
+  expect(mocks.events.map(event => event.type)).toEqual(Array(4).fill('execution.continuation'))
   expect(mocks.frames.get(mocks.current)).toBe(current)
 })
 

@@ -1,10 +1,12 @@
 import { recordYunshuResponse } from '../../yunshu-request-link.js'
+import { readYunshuImageRecoveryBinding, recoverYunshuImageResponse, yunshuImageRecoveryBinding } from '../../yunshu-image-result.js'
+import { env } from '../../../config/env.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { assertGovernanceAllowed } from '../../governance-access.js'
 import { recordRefusalLead } from '../../governance-observation.js'
 import { z } from 'zod'
 import { FIXED_NOVEL_COVER_SIZE } from '../../../../shared/contracts/index.js'
-import { coverImageRuntimes, prepareCoverProviderRequest, coverImageFailureMayRetry, parseCoverImageResponse, requestCoverImages, resolveCoverImageRuntime } from '../../ai-service.js'
+import { coverImageRuntimes, prepareCoverProviderRequest, coverImageFailureMayRetry, parseCoverImageResponse, requestCoverImages, resolveCoverImageRuntime, type CoverImageRuntime } from '../../ai-service.js'
 import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from '../../generative-content-policy.js'
 import { consumeCreditsInTransaction, recordImageRefundIntentInTransaction, reconcileCreditRefunds } from '../../credits.js'
 import { createCoverAssetsInTransaction, recoverCoverAssetStorageData } from '../../data-access.js'
@@ -13,7 +15,7 @@ import { withoutGoalEffects } from '../goal-context.js'
 import { syncGoalDurableUsage } from '../goal-budget.js'
 import { coverReferenceOrder, coverByline, coverImageBrief } from '../../cover-design.js'
 import { coverProviderPrompt, coverChargeKey, coverChildSchema, coverProjection, coverRequest, coverRouteWork, coverWorkSchema, type CoverWork } from '../runtime-cover-contract.js'
-import { readCoverUnit, writeCoverUnit } from '../runtime-cover-accounting.js'
+import { readCoverUnit, writeCoverUnit, readRefundedCoverNoResult, recordRefundedCoverNoResult, coverNoResultDecision } from '../runtime-cover-accounting.js'
 import type { RuntimeTx } from '../runtime-common.js'
 import { imageBlobSchema, prepareImageResponseStorage, readImageResponse, storeImageResponse } from '../provider-image-storage.js'
 import { runtimeError, runtimeJson } from '../runtime-common.js'
@@ -73,14 +75,17 @@ async function prepareImage(ctx: ToolContext, lease: RunLeaseToken, parentId: st
 }
 
 async function refundNoResult(userId: string, attemptId: string, requestHash: string, chargeKey: string, outcome: 'rejected' | 'empty' | 'unknown') {
-  await withoutGoalEffects(() => prisma.$transaction(async tx => {
+  const decided = await withoutGoalEffects(() => prisma.$transaction(async tx => {
     const attempt = await lockOwnedAttempt(tx, userId, attemptId, requestHash)
     if (!attempt.dispatchedAt) return runtimeError('RUNTIME_RECEIPT_INVALID', '未派发图片调用不能创建退款。')
     const debit = await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: chargeKey } })
-    if (debit?.deltaMilli === 0) return
+    if (!await coverNoResultDecision(tx, attemptId, true)) return false
+    if (debit?.deltaMilli === 0) return true
     await recordImageRefundIntentInTransaction(tx, userId, chargeKey, { outcome, deliveredImages: 0 })
+    return true
   }))
-  await withoutGoalEffects(() => reconcileCreditRefunds({ userId, limit: 10 })).catch(() => { /* Durable original obligation remains. */ })
+  if (decided) await withoutGoalEffects(() => reconcileCreditRefunds({ userId, limit: 10 })).catch(() => { /* Durable original obligation remains. */ })
+  return decided
 }
 
 async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: string, frozenWork: CoverWork, index: number) {
@@ -88,18 +93,63 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
   const prepared = await prepareImage(ctx, lease, parentId, frozenWork, index)
   const identity = { userId: ctx.userId, attemptId: prepared.attempt.id, requestHash: prepared.attempt.requestHash }
   let saved: Awaited<ReturnType<typeof readImageResponse>>
+  const recoverOriginal = async (originalRuntime?: CoverImageRuntime) => {
+    const log = await prisma.aiUsageLog.findUnique({ where: { id: prepared.input.usageLogId }, select: { userId: true, createdAt: true, billingSnapshot: true } })
+    if (log?.userId !== ctx.userId) return null
+    const binding = readYunshuImageRecoveryBinding(log.billingSnapshot)
+    if (!binding) return null
+    let runtime = originalRuntime
+    if (!runtime) {
+      const pool = await resolveCoverImageRuntime(work.route).catch(error => {
+        if (error instanceof DataAccessError) return null
+        throw error
+      })
+      if (!pool) return null
+      runtime = work.route.routeId && pool.route.routeId !== work.route.routeId
+        ? pool.fallbackRuntimes?.find(candidate => candidate.route.routeId === work.route.routeId) : pool
+    }
+    if (!runtime) return null
+    const { modelConfigId: _id, modelConfigRevision: _revision, ...legacy } = runtime.route
+    if (runtimeJson(work.route.modelConfigId ? runtime.route : legacy).hash !== runtimeJson(work.route).hash) return null
+    const recovered = await recoverYunshuImageResponse(identity, binding, runtime.apiKey,
+      log.createdAt.getTime() + env.aiImageTimeoutMs + 60_000, ctx.signal, prepared.input.usageLogId)
+    if (recovered.kind === 'pending') return runtimeError('IMAGE_RESULT_UNKNOWN', '原封面请求结果等待恢复。')
+    return recovered.kind === 'saved' ? recovered.saved : null
+  }
+  const noResult = { failure: true as const, retryable: false, refused: false }
+  const closeRefunded = async () => {
+    ctx.signal.throwIfAborted()
+    if (!await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown')) return false
+    return withRunLease(lease, async tx => {
+      await lockOwnedAttempt(tx, ctx.userId, identity.attemptId, identity.requestHash)
+      return recordRefundedCoverNoResult(tx, identity.attemptId)
+    })
+  }
+  // A late sealed provider result remains evidence, not a second delivery.
+  if (await withRunLease(lease, tx => readRefundedCoverNoResult(tx, identity.attemptId))) return noResult
+  if (await withRunLease(lease, tx => coverNoResultDecision(tx, identity.attemptId))) {
+    if (await closeRefunded()) return noResult
+    return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原封面退款尚未完成。')
+  }
   if (['succeeded', 'failed'].includes(prepared.attempt.status)) {
     if (!prepared.attempt.resultHash || runtimeJson(prepared.attempt.result).hash !== prepared.attempt.resultHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原响应损坏。')
     const pointer = z.object({ result: imageBlobSchema }).parse(prepared.attempt.result).result
-    saved = await readImageResponse(identity, pointer)
+    try { saved = await readImageResponse(identity, pointer) }
+    catch (error) {
+      // A missing original file may be restored from the same provider bytes;
+      // never replace a corrupt/unreadable existing sealed response.
+      if (await readImageResponse(identity) || !await recoverOriginal()) throw error
+      saved = await readImageResponse(identity, pointer)
+    }
   } else if (['dispatched', 'unknown'].includes(prepared.attempt.status)) {
     // File publication can precede a lost DB reply. Reconcile only this one
     // complete, sealed original response; absence never authorizes HTTP.
     saved = await readImageResponse(identity)
+    if (!saved) saved = await recoverOriginal()
     if (!saved) {
       // A process may have died immediately after atomic charge+dispatch, before
       // its catch could journal the original no-result refund obligation.
-      await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown')
+      if (await closeRefunded()) return noResult
       return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原封面请求结果未知，退款义务已记录；未重新生成或扣费。')
     }
     await recordProviderResult({ ...identity, outcome: saved.pointer.httpStatus >= 200 && saved.pointer.httpStatus < 300 ? 'succeeded' : 'failed', result: saved.pointer })
@@ -120,6 +170,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
       ...payload, referenceImageUrl: work.references[0].url,
       additionalReferenceImageUrls: work.references.slice(1).map(item => item.url),
     }, ctx.userId, ctx.signal) : payload
+    const recoveryBinding = yunshuImageRecoveryBinding(('edit' in providerRequest ? providerRequest.edit?.url : undefined) ?? runtime.route.baseUrl, identity.attemptId, runtime.apiKey)
     ctx.signal.throwIfAborted()
     await prepareImageResponseStorage(identity)
     const permit = await withManuscriptRunLease(lease, async tx => {
@@ -138,7 +189,8 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
         idempotencyKey: prepared.input.chargeKey, referenceId: prepared.operation.id, ...(work.version === 2 ? { multiplierBps: work.price.effectiveMultiplierBps } : {}), metadata: { novelId: work.novelId, agentCover: binding, ...(work.version === 2 ? { price: work.price, ...(work.price.activity ? { activity: work.price.activity } : {}) } : {}) } })
       await tx.aiUsageLog.create({ data: { id: prepared.input.usageLogId, userId: ctx.userId, novelId: work.novelId, agentRunId: parent.operation.originRunId,
         providerType: 'image', providerMode: work.route.providerMode, modelName: work.route.modelName, action: 'generateCoverImage', durationMs: 0,
-        targetType: 'imageCharge', targetId: prepared.input.chargeKey, billingSnapshot: { amountMilli: work.amountMilli }, creditChargeMilli: work.amountMilli, usageSource: 'unknown', billingStatus: 'pending_usage',
+        targetType: 'imageCharge', targetId: prepared.input.chargeKey, billingSnapshot: { amountMilli: work.amountMilli, ...(recoveryBinding ? { yunshuImageRecovery: recoveryBinding } : {}) },
+        ...(recoveryBinding ? { billingRetryAt: new Date(Date.now() + env.aiImageTimeoutMs + 60_000) } : {}), creditChargeMilli: work.amountMilli, usageSource: 'unknown', billingStatus: 'pending_usage',
         billingEvidence: { taskRootId: lease.taskRootId, operationId: prepared.operation.id } } })
       const marked = await markProviderDispatchedInTransaction(tx, lease, current.id, 0)
       if (!marked.dispatchGranted) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原图片派发未能原子提交。')
@@ -148,20 +200,48 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     // No await/abort after the committed permit and before the single HTTP.
     // Transport/partial body/storage failure keeps the original attempt unknown.
     try {
-      const response = await requestCoverImages(runtime, providerRequest, ctx.signal)
+      const response = await requestCoverImages(runtime, providerRequest, ctx.signal, ...(recoveryBinding ? [identity.attemptId] as const : []))
       await recordYunshuResponse(response, ctx.userId, { kind: 'usage', id: prepared.input.usageLogId })
       saved = await storeImageResponse(identity, response.status, response.body ?? (async function* () { /* Complete empty HTTP body. */ })())
     } catch (error) {
-      await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown').catch(() => undefined)
-      throw error
+      // Publication may already have succeeded before a storage/DB exception.
+      // Prefer the intact original, never refund or repeat a sealed response.
+      // An unreadable store is not evidence of absence. Let its next owner
+      // reconcile the same response; do not refund an unreadable sealed file.
+      saved = await readImageResponse(identity)
+      if (!saved) {
+        if (ctx.signal.aborted) {
+          // A paused opt-in cloud request can still complete in Yunshu.
+          // Keep its original attempt recoverable; do not refund before GET.
+          if (!recoveryBinding) await refundNoResult(ctx.userId, identity.attemptId, identity.requestHash, prepared.input.chargeKey, 'unknown').catch(() => undefined)
+          throw error
+        }
+        saved = await recoverOriginal(runtime)
+        if (!saved) {
+          if (await closeRefunded()) return noResult
+          throw error
+        }
+      }
     }
     // Failure here is result reconciliation, never a no-result refund/retry.
     await recordProviderResult({ ...identity, outcome: saved.pointer.httpStatus >= 200 && saved.pointer.httpStatus < 300 ? 'succeeded' : 'failed', result: saved.pointer })
   }
   if (!saved) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原图片响应尚未恢复。')
-  let urls: string[] = [], outcome: 'images' | 'empty' | 'rejected' | 'invalid' = 'images'
+  // Original response may finish after another owner closed the no-result
+  // refund. Keep its blob for investigation; do not create a late candidate.
+  if (await prisma.$transaction(tx => readRefundedCoverNoResult(tx, identity.attemptId))) return noResult
+  let urls: string[] = [], embeddedUrls: string[] = [], outcome: 'images' | 'empty' | 'rejected' | 'invalid' = 'images'
   let failureCode: string | undefined
-  try { urls = parseCoverImageResponse(saved.pointer.httpStatus, saved.body, work.contentPolicy).slice(0, work.count) }
+  try {
+    embeddedUrls = parseCoverImageResponse(saved.pointer.httpStatus, saved.body, work.contentPolicy, true).slice(0, work.count)
+    const binding = await prisma.agentExecutionOutbox.findUnique({ where: { eventKey: `cover.assets:${parentId}` } })
+    const prior = z.object({ providerOperationId: z.literal(prepared.operation.id), imageHashes: z.array(z.string()) }).safeParse(binding?.payload)
+    const preferredHashes = embeddedUrls.map(url => createHash('sha256').update(url).digest('hex'))
+    // New physical responses use embedded bytes when present. A legacy
+    // candidate binding can only be interpreted using its original hashes.
+    urls = prior.success && runtimeJson(prior.data.imageHashes).hash !== runtimeJson(preferredHashes).hash
+      ? parseCoverImageResponse(saved.pointer.httpStatus, saved.body, work.contentPolicy).slice(0, work.count) : embeddedUrls
+  }
   catch (error) {
     if (!(error instanceof DataAccessError)) throw error
     failureCode = error.code
@@ -169,12 +249,18 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     outcome = saved.pointer.httpStatus < 200 || saved.pointer.httpStatus >= 300 ? 'rejected'
       : failureCode === 'AI_PROVIDER_EMPTY_RESPONSE' ? 'empty' : 'invalid'
   }
-  await withoutGoalEffects(() => prisma.$transaction(async tx => {
+  const closed = await withoutGoalEffects(() => prisma.$transaction(async tx => {
     await lockOwnedAttempt(tx, ctx.userId, identity.attemptId, identity.requestHash)
+    if (await coverNoResultDecision(tx, identity.attemptId)) return true
     await writeCoverUnit(tx, identity.attemptId, outcome)
     if (outcome !== 'images' && work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, ctx.userId, prepared.input.chargeKey,
       { outcome: outcome === 'invalid' ? 'unknown' : outcome, deliveredImages: 0 })
+    return false
   }))
+  if (closed) {
+    if (await closeRefunded()) return noResult
+    return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原封面退款尚未完成。')
+  }
   await syncGoalDurableUsage(identity.attemptId)
   if (outcome !== 'images') {
     await withoutGoalEffects(() => reconcileCreditRefunds({ userId: ctx.userId, limit: 10 })).catch(() => undefined)
@@ -182,7 +268,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
   }
   ctx.signal.throwIfAborted()
   const imageIds = work.assetIds.slice(0, urls.length)
-  await withManuscriptRunLease(lease, async tx => {
+  const newCandidates = await withManuscriptRunLease(lease, async tx => {
     const parent = await readAdmittedToolOperation(lease, { operationId: parentId, action: 'cover_generate', novelId: ctx.novelId, callId: ctx.callId }, tx)
     await assertCurrentToolPolicy(tx, lease, parent.operation)
     const eventKey = `cover.assets:${parentId}`, payload = { operationId: parentId, providerOperationId: prepared.operation.id,
@@ -193,18 +279,50 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
       if (old.type !== 'cover.assets.persisted' || runtimeJson(old.payload).hash !== runtimeJson(payload).hash) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面候选回执损坏。')
       const rows = await tx.coverAsset.findMany({ where: { id: { in: imageIds }, ownerUserId: ctx.userId, novelId: work.novelId } })
       if (rows.length !== imageIds.length || rows.some(row => row.prompt !== work.prompt || row.modelName !== work.route.modelName || row.sourceType !== 'ai_generated')) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原候选已删除或变化，未重新生成或补建。')
-      return
+      return false
     }
     await createCoverAssetsInTransaction(tx, { userId: ctx.userId, novelId: work.novelId, prompt: work.prompt, count: work.count,
       modelName: work.route.modelName, imageUrls: urls }, work.assetIds)
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId, operationId: parentId,
       runId: parent.operation.originRunId, eventKey, type: 'cover.assets.persisted', payload } })
+    return true
   })
-  const images = []
-  for (const id of imageIds) {
+  const images = [], missing: string[] = []
+  let storagePending: DataAccessError | undefined
+  for (const [index, id] of imageIds.entries()) {
     ctx.signal.throwIfAborted()
-    // Only existing owned candidates. Storage recovery never calls generation.
-    images.push(await recoverCoverAssetStorageData(ctx.userId, id))
+    // The existing asset hash binds the URL to this exact sealed response item.
+    // Prefer its embedded bytes if the legacy binding was URL-only.
+    const fallback = urls[index] !== embeddedUrls[index] && /^https?:\/\//.test(urls[index]) && embeddedUrls[index]?.startsWith('data:')
+      ? { sourceUrl: urls[index], dataUrl: embeddedUrls[index] } : undefined
+    try { images.push(await recoverCoverAssetStorageData(ctx.userId, id, fallback)) } catch (error) {
+      if (!(error instanceof DataAccessError)) throw error
+      if (error.code === 'COVER_STORAGE_SOURCE_MISSING') missing.push(id)
+      else if (error.code === 'COVER_STORAGE_PENDING') storagePending = error
+      else throw error
+    }
+  }
+  if (images.length) return { failure: false as const, images }
+  if (storagePending) throw storagePending
+  if (missing.length === imageIds.length) {
+    // Refund only fresh candidates with no prior projection or application,
+    // whose original URLs all failed permanently before any local image existed.
+    // Never refund an old asset which was possibly already delivered elsewhere.
+    if (newCandidates && work.amountMilli > 0) {
+      const refund = await withManuscriptRunLease(lease, async tx => {
+        await lockOwnedAttempt(tx, ctx.userId, identity.attemptId, identity.requestHash)
+        const original = await readCoverUnit(tx, identity.attemptId)
+        const rows = await tx.coverAsset.findMany({ where: { id: { in: imageIds }, ownerUserId: ctx.userId, novelId: work.novelId },
+          include: { novelAsCover: { select: { id: true } } } })
+        if (!original || original.proof.outcome !== 'images'
+          || await tx.agentEffectReceipt.findUnique({ where: { operationId: parentId } })
+          || rows.length !== imageIds.length || rows.some(row => row.novelAsCover || row.imageUrl !== urls[imageIds.indexOf(row.id)])) return false
+        await recordImageRefundIntentInTransaction(tx, ctx.userId, prepared.input.chargeKey, { outcome: 'source_missing', deliveredImages: 0 })
+        return true
+      })
+      if (refund) await withoutGoalEffects(() => reconcileCreditRefunds({ userId: ctx.userId, limit: 10 })).catch(() => undefined)
+    }
+    return noResult
   }
   return { failure: false as const, images }
 }
@@ -232,6 +350,41 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
         .parse(old.inputSnapshot).input
       if (!frozen.work && !frozen.coverDenied) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
       return frozen
+    }
+    // A returned no-result receipt is not permission to silently buy a new
+    // image. A new author message or an explicit retry of that exact parent
+    // is required, including historical tasks without the newer consent UI.
+    const noResultEvents = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: lease.taskRootId, type: 'cover.no_result.refunded' }, orderBy: { sequence: 'desc' } })
+    if (noResultEvents.length) {
+      const authority = await readCoverGenerationAuthority(tx, ctx)
+      const latest = noResultEvents[0]
+      const payload = z.object({ attemptId: z.string() }).parse(latest.payload)
+      const original = await readRefundedCoverNoResult(tx, payload.attemptId)
+      if (!original) return { coverDenied: true as const }
+      const newSource = authority.kind === 'one' && await tx.agentMessage.findFirst({
+        where: { id: authority.sourceMessageId, role: 'user', createdAt: { gt: original.attempt.dispatchedAt! },
+          run: { taskRootId: lease.taskRootId, userId: ctx.userId, novelId: ctx.novelId } }, select: { id: true },
+      })
+      if (newSource && authority.kind === 'one') {
+        const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${authority.sourceMessageId}` }, select: { id: true } })
+        return used ? { coverDenied: true as const } : { authority, coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
+      }
+      const retry = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-author-retry:${lease.runId}` } })
+      const claim = z.object({ sourceRunId: z.string(), pauseId: z.string(), parentOperationId: z.string() }).strict().safeParse(retry?.payload)
+      if (!claim.success || !retry || retry.type !== 'cover.author_retry.authorized' || retry.taskRootId !== lease.taskRootId
+        || retry.runId !== lease.runId || retry.operationId !== original.parent.id || claim.data.parentOperationId !== original.parent.id) return { coverDenied: true as const }
+      const resume = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `resume:${claim.data.pauseId}` } })
+      if (!resume || resume.type !== 'run.resume.queued' || resume.taskRootId !== lease.taskRootId || resume.runId !== lease.runId
+        || !z.object({ sourceRunId: z.literal(claim.data.sourceRunId), runId: z.literal(lease.runId), pauseEventId: z.literal(claim.data.pauseId) }).safeParse(resume.payload).success) return { coverDenied: true as const }
+      const priorReceipt = await tx.agentEffectReceipt.findUnique({ where: { operationId: original.parent.id } })
+      if (!priorReceipt || runtimeJson(priorReceipt.result).hash !== priorReceipt.resultHash
+        || !z.object({ toolResult: z.object({ outcome: z.literal('failed'), failureCode: z.literal('IMAGE_GENERATION_FAILED') }) }).safeParse(priorReceipt.result).success) return { coverDenied: true as const }
+      const sourceMessageId = `retry:${lease.runId}`
+      const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${sourceMessageId}` }, select: { id: true } })
+      const parsed = coverGenerateTool.parameters.parse(args)
+      if (used || runtimeJson(parsed.referenceImageNumbers ?? []).hash !== runtimeJson(original.work.references?.map(ref => ref.number) ?? []).hash) return { coverDenied: true as const }
+      return { authority: { kind: 'one' as const, sourceMessageId, ...(original.work.count === 2 ? { candidateCount: 2 as const } : {}) },
+        coverConsentSource: sourceMessageId, authorBrief: original.work.prompt }
     }
     if (!(ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled())) return {}
     const authority = await readCoverGenerationAuthority(tx, ctx)
@@ -302,7 +455,7 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
       receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
         code: 'COVER_CONTENT_REFUSED', output: COVER_PROVIDER_REFUSAL_MESSAGE, summary: '封面请求已拒绝' })
     } else {
-      const result: ToolResult = generated.failure ? { outcome: 'failed', failureCode: 'IMAGE_GENERATION_FAILED', output: '封面生成未得到可用图片，原响应及退款记录已保留；未重复生成。', summary: '封面生成未完成' }
+      const result: ToolResult = generated.failure ? { outcome: 'failed', failureCode: 'IMAGE_GENERATION_FAILED', output: '封面生成未得到可用图片，原请求及已有回执已保留；未重复生成。', summary: '封面生成未完成' }
         : coverProjection(generated.images)
       receipt = await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async () => runtimeJson({ toolResult: result }).value)
     }

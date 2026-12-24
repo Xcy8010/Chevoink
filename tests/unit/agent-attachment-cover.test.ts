@@ -165,3 +165,11 @@ describe('agent attachment cover safety', () => {
     expect(result).toEqual({ id: expect.any(String), imageUrl: '/api/uploads/novel-covers/imported.png', upload: { width: 900, height: 1200 } })
   })
 })
+
+
+it('does not prepare or apply an external cover when storage fails', async () => {
+  mocks.coverAssetFindFirst.mockResolvedValue({ id: 'asset-1' })
+  mocks.recoverCover.mockRejectedValueOnce(Object.assign(new Error('pending'), { code: 'COVER_STORAGE_PENDING' }))
+  await expect(prepareCoverSelection(context(), { coverAssetId: 'asset-1' })).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' })
+  expect(mocks.txNovelUpdate).not.toHaveBeenCalled()
+})

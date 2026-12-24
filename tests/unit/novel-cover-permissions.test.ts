@@ -54,13 +54,26 @@ it('accepts exactly 10 MiB for a manually selected cover and rejects one byte mo
   await expect(storeNovelCoverDataUrl(dataUrl(bytes), 'manual')).rejects.toThrow('10 MiB')
   expect(mocks.transcode).toHaveBeenCalledTimes(1)
 })
-it('keeps generated, remote and imported covers capped at 3 MiB', async () => {
-  const bytes = Buffer.alloc(3 * 1024 * 1024 + 1)
+it('stores generated and remote originals over the old 3 MiB limit while keeping the import contract unchanged', async () => {
+  const bytes = Buffer.alloc(3234793)
   png.copy(bytes)
-  await expect(storeNovelCoverDataUrl(dataUrl(bytes))).rejects.toThrow('3 MiB')
   await expect(storeImportedNovelCoverDataUrl(dataUrl(bytes))).rejects.toThrow('3 MiB')
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(bytes))
-  await expect(storeNovelCoverFromRemoteUrl('https://example.invalid/image.png')).rejects.toThrow('3MB')
+  const data = await storeNovelCoverDataUrl(dataUrl(bytes))
+  expect(await readFile(fileFor(data), 'utf8')).toBe('main-webp')
+  const remote = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(bytes))
+  const stored = await storeNovelCoverFromRemoteUrl('https://example.invalid/image.png')
+  expect(await readFile(fileFor(stored), 'utf8')).toBe('main-webp')
+  const tooLarge = Buffer.alloc(10 * 1024 * 1024 + 1)
+  png.copy(tooLarge)
+  await expect(storeNovelCoverDataUrl(dataUrl(tooLarge))).rejects.toThrow('10 MiB')
+  remote.mockResolvedValueOnce(new Response(tooLarge))
+  await expect(storeNovelCoverFromRemoteUrl('https://example.invalid/image.png')).rejects.toThrow('10 MiB')
+  expect(mocks.transcode).toHaveBeenCalledTimes(2)
+})
+
+it.each([404, 410])('distinguishes an unavailable original source HTTP %s from transient storage trouble', async status => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status }))
+  await expect(storeNovelCoverFromRemoteUrl('https://example.invalid/image.png')).rejects.toMatchObject({ code: 'COVER_STORAGE_SOURCE_MISSING' })
   expect(mocks.transcode).not.toHaveBeenCalled()
 })
 

@@ -13,7 +13,7 @@ export function stepFailure(error: unknown): 'server' | 'silent' | null {
   if (isRuntimeSerializationConflict(error) || code === 'P2024' || code === 'P2037' || code === 'RUNTIME_CONTENTION_TIMEOUT'
     || code === 'RUNTIME_CHILD_CONCURRENCY_LIMIT') return 'server'
   if (['MODEL_RECEIPT_PENDING', 'AI_PROVIDER_BILLING_UNCONFIRMED', 'CREDITS_SETTLEMENT_PENDING',
-    'IMAGE_RESULT_UNKNOWN', 'IMAGE_RECONCILIATION_REQUIRED', 'GOAL_RECONCILIATION_REQUIRED'].includes(code)) return 'silent'
+    'IMAGE_RESULT_UNKNOWN', 'IMAGE_RECONCILIATION_REQUIRED', 'RUNTIME_STORAGE_UNAVAILABLE', 'COVER_STORAGE_PENDING', 'GOAL_RECONCILIATION_REQUIRED'].includes(code)) return 'silent'
   // Model rejections, permission and revision conflicts have their own receipt
   // paths. Never turn them into unverified generic replays.
   if (error instanceof DataAccessError || error instanceof TypeError || error instanceof ReferenceError

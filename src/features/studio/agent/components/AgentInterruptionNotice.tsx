@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
+import { requestStudioPhoneVerification } from '@/features/account/studio-phone-access'
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { projectAgentToolSummary } from '../../../../../shared/agent-author-view'
-import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
+import { interruptionMessage, pauseExplanation } from '../../../../../shared/agent-interruption'
 import './agent-interruption-notice.css'
 
-export function isRoutineResumeNotice(code: string | null, message: string) {
+function preserveProgressExplanation(code: string | null, message: string) {
   const shownMessage = interruptionMessage(code, message)
   const reason = code?.toLowerCase() ?? ''
   const genericResume = ['', 'run_paused', 'needs_input'].includes(reason)
@@ -23,12 +24,9 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const canRetry = Boolean(retry)
-  const routineResume = canRetry && isRoutineResumeNotice(code, message)
-  const shownMessage = routineResume ? message.trim() : interruptionMessage(code, message)
-  const correctingModel = isCustomModelInterruption(code)
-  const reason = code?.toLowerCase() ?? ''
+  const shownMessage = canRetry && preserveProgressExplanation(code, message) ? message.trim() : interruptionMessage(code, message)
   const onRetry = async () => {
-    if (!retry || submitting.current) return
+    if (!retry || submitting.current || requestStudioPhoneVerification()) return
     submitting.current = true
     setPending(true)
     try { await retry() } finally {
@@ -51,8 +49,7 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
     ].filter(Boolean).join('\n'))
   }
 
-  // A persisted interruption can still have useful explanatory text. Routine
-  // continuation belongs in the composer, not a standalone retry-only strip.
+  // Retry belongs to the error strip, without replacing the composer's send action.
   if (!shownMessage.trim()) return null
   return <><div role="status"
     className="agent-reading-column agent-mobile-status-box flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-5 text-[var(--text-primary)]">
@@ -63,10 +60,9 @@ export function AgentInterruptionNotice({ code, message, at, runId, retry }: {
     <div className="flex shrink-0 items-center gap-1">
       <button type="button" onClick={openFeedback}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]">反馈</button>
-      {canRetry && !routineResume && <button type="button" disabled={pending} onClick={() => void onRetry()}
+      {canRetry && <button type="button" disabled={pending} onClick={() => void onRetry()}
         className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:text-[var(--text-tertiary)]">
-        {reason === 'model_receipt_pending' ? (pending ? '正在核对' : '核对并继续')
-          : correctingModel ? (pending ? '正在继续' : '继续') : pending ? '正在重试' : '重试'}
+        {pending ? '正在重试' : '重试'}
       </button>}
     </div>
   </div>

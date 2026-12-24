@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentOperation } from '@prisma/client'
-import { runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
+import { durableChatResultSchema, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
 
 // A new recovery turn has no right to apply an old response. Keep the
@@ -39,11 +39,12 @@ export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: strin
   if (a.status === 'dispatched' ? a.result !== null || a.resultHash !== null || a.completedAt !== null
     : !a.result || runtimeJsonHash(a.result) !== a.resultHash || (a.result as { outcome?: string }).outcome !== a.status || (a.status === 'unknown' && a.completedAt !== null)) return null
   const reason = (a.result as { result?: { reason?: string } } | null)?.result?.reason
-  // A user stop revokes the old owner but is not itself a provider receipt.
-  // Only the recorded abort of that turn, plus the explicit resume admission,
-  // can create a fresh independent turn. A still-dispatched or ambiguous turn cannot.
+  // A recorded abort also covers device loss, timeout and executor cancellation.
+  // It is a closed local stream, not evidence of zero supplier usage. The next
+  // operation has an independent identity; never reopen the old dispatch.
+  // A user stop without a closed stream still has to revoke/drain that owner.
   if (authorStopped ? a.status !== 'unknown' || reason !== 'aborted'
-    : manual && a.status === 'unknown' && (reason === 'aborted' || reason === 'provider_refusal')) return null
+    : manual && a.status === 'unknown' && reason === 'provider_refusal') return null
   const run = await tx.agentRun.findUnique({ where: { id: a.runId }, select: {
     taskRootId: true, modelTier: true, customModelId: true, startRequest: true, status: true,
   } })
@@ -51,6 +52,21 @@ export async function readTurn(tx: RuntimeTx, op: AgentOperation, modelId: strin
     || (run.modelTier === 'custom' ? run.customModelId !== modelId : run.customModelId != null || modelId !== run.modelTier) || !run.startRequest || typeof run.startRequest !== 'object'
     || Array.isArray(run.startRequest) || run.startRequest.tokenBudget !== undefined) return null
   return { attemptId: a.id, requestHash: a.requestHash, originalRunId: a.runId, modelId }
+}
+
+// A complete response with missing usage is not a missing execution result.
+// Retain its unknown accounting and reservation. The cursor still reduces
+// the actual immutable result exactly once before any further operation.
+export async function hasCompletedMainTurn(tx: RuntimeTx, taskRootId: string, operationId: string, attemptId: string) {
+  const op = await tx.agentOperation.findUnique({ where: { id: operationId } })
+  if (!op || op.taskRootId !== taskRootId || op.status !== 'succeeded') return false
+  const owner = await tx.agentRun.findUnique({ where: { id: op.originRunId }, select: { modelTier: true, customModelId: true } })
+  const modelId = owner?.modelTier === 'custom' ? owner.customModelId : owner?.modelTier
+  if (!modelId || (await readTurn(tx, op, modelId, true))?.attemptId !== attemptId
+    || await tx.agentGoalExecution.findFirst({ where: { taskRootId }, select: { id: true } })) return false
+  const attempt = await tx.agentProviderAttempt.findUnique({ where: { id: attemptId }, select: { result: true } })
+  const result = (attempt?.result as { outcome?: string; result?: unknown } | null)
+  return result?.outcome === 'succeeded' && durableChatResultSchema.safeParse(result.result).success
 }
 
 export async function hasTurnContinuation(tx: RuntimeTx, taskRootId: string, operationId: string, attemptId: string) {

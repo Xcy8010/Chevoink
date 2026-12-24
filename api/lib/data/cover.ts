@@ -87,10 +87,24 @@ export async function createCoverAssetsData(input: CoverAssetInput, confirmCharg
 }
 
 /** Explicit storage-only recovery: never calls a model or creates a new asset. */
-export async function recoverCoverAssetStorageData(userId: string, assetId: string): Promise<CoverAsset> {
+export async function recoverCoverAssetStorageData(userId: string, assetId: string,
+  embeddedFallback?: { sourceUrl: string; dataUrl: string }): Promise<CoverAsset> {
   const asset = await prisma.coverAsset.findFirst({ where: { id: assetId, ownerUserId: userId } })
   if (!asset) throw new DataAccessError(404, 'COVER_ASSET_NOT_FOUND', '封面不存在或无权访问。')
-  const imageUrl = await normalizeCoverImageUrl(asset.imageUrl)
+  let imageUrl: string
+  try {
+    // The original operation verifies the sealed item and exact URL before
+    // supplying these bytes. Never override a different or already managed asset.
+    const original = embeddedFallback?.sourceUrl === asset.imageUrl
+      && /^https?:\/\//.test(asset.imageUrl) && embeddedFallback.dataUrl.startsWith('data:image/')
+      ? embeddedFallback.dataUrl : asset.imageUrl
+    imageUrl = await normalizeCoverImageUrl(original, true)
+  } catch (error) {
+    // Another recovery may already have persisted this exact asset.
+    const current = await prisma.coverAsset.findFirst({ where: { id: asset.id, ownerUserId: userId } })
+    if (current && current.imageUrl.startsWith('/api/uploads/novel-covers/')) return toCoverAsset(current)
+    throw error
+  }
   if (imageUrl === asset.imageUrl) return toCoverAsset(asset)
   // Avoid replacing an asset whose source changed while the download ran.
   await prisma.coverAsset.updateMany({ where: { id: asset.id, ownerUserId: userId, imageUrl: asset.imageUrl }, data: { imageUrl } })

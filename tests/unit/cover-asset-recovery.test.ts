@@ -55,3 +55,33 @@ describe('generated cover storage recovery', () => {
     expect(mocks.normalize).not.toHaveBeenCalled()
   })
 })
+
+
+it('retains the exact original candidate on a failed storage attempt and recovers only the original asset afterward', async () => {
+  const { DataAccessError } = await import('../../api/lib/prisma.js')
+  mocks.normalize.mockRejectedValueOnce(new DataAccessError(503, 'COVER_STORAGE_PENDING', 'pending'))
+  await expect(recoverCoverAssetStorageData('user', asset.id)).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' })
+  expect(mocks.normalize).toHaveBeenCalledWith(asset.imageUrl, true)
+  expect(mocks.updateMany).not.toHaveBeenCalled()
+  expect(mocks.create).not.toHaveBeenCalled()
+  mocks.find.mockResolvedValueOnce(asset).mockResolvedValueOnce({ ...asset, imageUrl: '/api/uploads/novel-covers/cover.png' })
+  mocks.normalize.mockResolvedValue('/api/uploads/novel-covers/cover.png')
+  expect((await recoverCoverAssetStorageData('user', asset.id)).imageUrl).toBe('/api/uploads/novel-covers/cover.png')
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+
+it('restores the exact embedded original of a bound old external candidate, without changing its identity', async () => {
+  const fallback = { sourceUrl: asset.imageUrl, dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }
+  mocks.find.mockResolvedValueOnce(asset).mockResolvedValueOnce({ ...asset, imageUrl: '/api/uploads/novel-covers/exact.png' })
+  mocks.normalize.mockResolvedValue('/api/uploads/novel-covers/exact.png')
+  await expect(recoverCoverAssetStorageData('user', asset.id, fallback)).resolves.toMatchObject({ id: asset.id, imageUrl: '/api/uploads/novel-covers/exact.png' })
+  expect(mocks.normalize).toHaveBeenCalledExactlyOnceWith(fallback.dataUrl, true)
+  expect(mocks.updateMany).toHaveBeenCalledWith({ where: { id: asset.id, ownerUserId: 'user', imageUrl: asset.imageUrl }, data: { imageUrl: '/api/uploads/novel-covers/exact.png' } })
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it('does not substitute embedded bytes for a different source', async () => {
+  await recoverCoverAssetStorageData('user', asset.id, { sourceUrl: 'https://provider.example/different.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' })
+  expect(mocks.normalize).toHaveBeenCalledExactlyOnceWith(asset.imageUrl, true)
+})

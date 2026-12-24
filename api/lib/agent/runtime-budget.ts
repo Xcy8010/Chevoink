@@ -1,4 +1,4 @@
-import { hasTurnContinuation } from './runtime-interrupted-turn.js'
+import { hasCompletedMainTurn, hasTurnContinuation } from './runtime-interrupted-turn.js'
 import { z } from 'zod'
 import { tokenPriceSchema } from '../billing/token-price.js'
 import { COMPATIBILITY_TOKEN_LIMIT, untilCompletionControl } from './execution-control.js'
@@ -75,6 +75,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
   const continuedOperations: string[] = []
   let pendingAuthorRetries = 0
   let pendingSkillReviews = 0
+  const pendingRefundedCovers: string[] = []
   const pendingOptionalSummaries: Array<{ attemptId: string; operationId: string }> = []
   let cursor: string | undefined
   for (;;) {
@@ -98,13 +99,21 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
       if (!usage || usage.source !== 'reported' || usage.promptTokens === null || usage.completionTokens === null
         || !['succeeded', 'failed', 'cancelled'].includes(row.status)) {
         totals.unresolved += 1n
+        // A missing image remains an unknown supplier outcome. An authenticated
+        // fully refunded and undelivered cover is no longer author spending.
+        if (policy.version === 3 && !usage && row.operation.action === 'cover_generate_image'
+          && await (await import('./runtime-cover-accounting.js')).readRefundedCoverNoResult(tx, row.id)
+          && !await tx.agentGoalExecution.findFirst({ where: { taskRootId }, select: { id: true } })
+          && !await tx.agentChildExecutionGrant.findFirst({ where: { childRun: { taskRootId } }, select: { id: true } })) {
+          pendingRefundedCovers.push(row.operation.id)
+        }
         if (policy.version === 3 && row.operation.action === 'workspaceAgent' && ['unknown', 'dispatched', 'failed', 'succeeded', 'cancelled'].includes(row.status)
-          && await hasTurnContinuation(tx, taskRootId, row.operation.id, row.id)) continuedOperations.push(row.operation.id)
+          && (await hasTurnContinuation(tx, taskRootId, row.operation.id, row.id)
+            || row.status === 'succeeded' && await hasCompletedMainTurn(tx, taskRootId, row.operation.id, row.id))) continuedOperations.push(row.operation.id)
         else if (policy.version === 3 && row.status === 'failed' && row.operation.action === 'workspaceAgent') {
-          const { canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, readProviderFailureReceipt } = await import('./runtime-model-failover.js')
+          const { hasAuthorRetry, hasSeparateModelRetry, readProviderFailureReceipt } = await import('./runtime-model-failover.js')
           const failure = await readProviderFailureReceipt(tx, taskRootId, row.operation.id)
-          if (failure?.id === row.id && canSeparateFailedUsage(usage, failure.rejection)
-            && (await hasAuthorRetry(tx, taskRootId, row.operation.id, failure)
+          if (failure?.id === row.id && (await hasAuthorRetry(tx, taskRootId, row.operation.id, failure)
               || await hasSeparateModelRetry(tx, taskRootId, row.operation.id, failure))) pendingAuthorRetries++
         }
         if (policy.version === 3 && !usage && row.status === 'failed' && ['creative_critique', 'chapter_review_batch'].includes(row.operation.action)
@@ -142,7 +151,7 @@ export async function readTaskBudgetInTransaction(tx: RuntimeTx, taskRootId: str
     if (await tx.agentProviderAttempt.count({ where: { operation: { taskRootId: childRootId }, status: 'unknown' } })) totals.unresolved += 1n
     if (!['queued', 'running'].includes(grant.childRun.status) && !released && child.unresolvedAttempts > 0n) totals.unresolved += child.unresolvedAttempts
   }
-  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, continuedOperations, pendingAuthorRetries, pendingSkillReviews, pendingOptionalSummaries, attempts: totals.attempts,
+  return { budget, policy, usedTokens: totals.used, reservedChildTokens, unresolvedAttempts: totals.unresolved, continuedOperations, pendingAuthorRetries, pendingSkillReviews, pendingOptionalSummaries, pendingRefundedCovers, attempts: totals.attempts,
     control: untilCompletionControl(policy.version === 3 ? 'system_default' : 'unknown_legacy'), deadlineExceeded: false }
 }
 
@@ -158,5 +167,5 @@ export async function assertProviderBudget(tx: RuntimeTx, taskRootId: string, ad
     const aggregate = await readTaskBudgetInTransaction(tx, incoming.parentRootId)
     if (aggregate.unresolvedAttempts > 0n) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '父子任务仍有未确认的调用或用量，不能继续派发。')
   }
-  if (state.unresolvedAttempts > BigInt(incoming ? state.pendingSkillReviews : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + (admittedContinuation ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
+  if (state.unresolvedAttempts > BigInt(incoming ? state.pendingSkillReviews : state.pendingOptionalSummaries.length + state.pendingAuthorRetries + state.pendingRefundedCovers.length + (admittedContinuation ? state.continuedOperations.length : 0))) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原任务仍有未确认的调用或用量，不能继续扩大供应商支出。')
 }

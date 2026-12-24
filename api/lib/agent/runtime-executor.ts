@@ -21,7 +21,7 @@ import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { openChapterPreview } from './runtime-chapter-preview.js'
 import { durableMessageId } from './runtime-frame-events.js'
-import { argumentRepairTools, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair } from './tool-turn-history.js'
+import { argumentRepairTools, cutoffRecoveryStage, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery } from './tool-turn-history.js'
 import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
@@ -655,15 +655,17 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
   const recoveringDraft = !!draft && authorTurn && !prepared && !finishingMemory && recoveringEmptyTurn(frame.state.messages)
   const repair = repairingArguments ? pendingDraftRepair(frame.state.messages) : undefined
-  const growDraft = recoveringDraft || repair?.truncated === true
+  const cutoffStage = !prepared && !replyingToInput ? cutoffRecoveryStage(frame.state.messages) : 0
+  const growDraft = recoveringDraft || cutoffStage > 0 || repair?.truncated === true
   const planProgress = !prepared && !replyingToInput && !repairingArguments && !finishingMemory && !lease.parent
     && localDetailPlan(originalSpec, runtime.provider, runtime.modelName)
     ? localPlanProgress(frame.state.messages, tools) : undefined
   const history = (messages: ChatMessage[]) => {
     if (replyingToInput) return messages
+    const readBudget = chapterReadBudget(inputLimit, originalSpec.scope.agentWritingProtocol === 1 && authorTurn && !finishingMemory ? draft : undefined)
     const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled,
-      chapterReadBudget(inputLimit, originalSpec.scope.agentWritingProtocol === 1 && authorTurn && !finishingMemory ? draft : undefined))
-    let guided = withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens, recoveringDraft && !planProgress)
+      cutoffStage > 1 ? Math.floor(readBudget / 2 ** Math.min(cutoffStage - 1, 2)) : readBudget)
+    let guided = withCutoffRecovery(withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens, recoveringDraft && !planProgress), cutoffStage)
     if (!lease.parent && focusedDetailPlan(originalSpec) && (truncatedPlanRepair(repair)
       || recoveringDraft && emptyOutputCutoff(messages)) && tools.some(tool => tool.function.name === 'plan_save')) {
       guided = [...guided, { role: 'system', content: '细纲上轮输出截断。沿用已确认的目标和关联，核对已保存位置后直接提交较短的完整片段，避免重新推演和重复写入。' }]
@@ -827,7 +829,10 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
             action: 'workspaceAgent', kind: 'provider', parentOperationId: null }, select: { status: true } })
           return op?.status
         }))
-        if (ready || await continueBrokenStream(lease, ownedSignal, id)) continue
+        const recovered = ready || await continueBrokenStream(lease, ownedSignal, id)
+        if (recovered === true) continue
+        if (recovered === 'unavailable') return { ...step, pauseReason: 'provider_service_unavailable' as const,
+          reason: pauseExplanation('provider_service_unavailable')! }
       }
       if (step.kind === 'waiting_dependency' || step.kind === 'deletion_ready' || step.kind === 'completion_review' || step.kind === 'waiting_approval' || step.kind === 'waiting_question' || step.kind === 'waiting_import' || step.kind === 'needs_attention') return step
     }
@@ -978,7 +983,12 @@ export async function advanceDeviceExecution(lease: RunLeaseToken, intent: Devic
         const id = step.frame.state.pendingOperationId
         const ready = await observeInterruptedTurn(signal, () => withRunLease(lease, async tx =>
           (await tx.agentOperation.findFirst({ where: { id, taskRootId: lease.taskRootId }, select: { status: true } }))?.status))
-        if (ready || await continueBrokenStream(lease, signal, id)) return 'progress'
+        const recovered = ready || await continueBrokenStream(lease, signal, id)
+        if (recovered === true) return 'progress'
+        if (recovered === 'unavailable') {
+          await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'provider_service_unavailable')
+          return 'stopped'
+        }
       }
       const review = 'pauseReason' in step ? step.pauseReason : undefined
       const reason = recordedPauseReason(review, 'importBoundary' in step || 'authorInputRequired' in step)

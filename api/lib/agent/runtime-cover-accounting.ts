@@ -52,6 +52,87 @@ export async function readCoverAdmission(tx: RuntimeTx, attemptId: string) {
   return { attempt, operation, parent, input, work, debit }
 }
 
+/** A refunded, undelivered image request can close its tool without claiming
+ * that the provider did not consume it. The original attempt remains unknown. */
+function closePayload(admitted: NonNullable<Awaited<ReturnType<typeof readCoverAdmission>>>) {
+  const { attempt, operation, parent, debit } = admitted
+  return { operationId: operation.id, parentOperationId: parent.id, attemptId: attempt.id, requestHash: attempt.requestHash, debitId: debit.id }
+}
+
+/** No-result decision and refund intent are committed under the same root
+ * lock, before wallet settlement. This fences a concurrently arriving body. */
+export async function coverNoResultDecision(tx: RuntimeTx, attemptId: string, create = false) {
+  const admitted = await readCoverAdmission(tx, attemptId)
+  if (!admitted) return null
+  const { attempt, operation, parent } = admitted
+  const eventKey = `cover.no-result-decision:${attemptId}`, payload = closePayload(admitted)
+  const existing = await tx.agentExecutionOutbox.findUnique({ where: { eventKey } })
+  if (existing) return existing.type === 'cover.no_result.closing' && existing.taskRootId === operation.taskRootId
+    && existing.operationId === operation.id && runtimeJson(existing.payload).hash === runtimeJson(payload).hash ? existing : null
+  if (!create || !attempt.dispatchedAt || !['dispatched', 'unknown'].includes(attempt.status) || attempt.resultHash
+    || await tx.agentProviderUsageReceipt.findUnique({ where: { attemptId } })
+    || await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover.assets:${parent.id}` } })) return null
+  return tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: operation.taskRootId, operationId: operation.id,
+    runId: attempt.runId, eventKey, type: 'cover.no_result.closing', payload } })
+}
+
+async function refundedCoverProof(tx: RuntimeTx, attemptId: string, closedSequence?: bigint) {
+  const admitted = await readCoverAdmission(tx, attemptId)
+  if (!admitted) return null
+  const { attempt, operation, parent, input, debit } = admitted
+  if (!attempt.dispatchedAt || await tx.agentProviderUsageReceipt.findUnique({ where: { attemptId } })
+    || await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover.assets:${parent.id}` } })) return null
+  if (!['dispatched', 'unknown'].includes(attempt.status) || attempt.resultHash) {
+    // A correctly sealed late response is retained as evidence, but cannot
+    // reopen the already-refunded delivery. Never accept one before closure.
+    if (closedSequence === undefined || !['succeeded', 'failed'].includes(attempt.status) || !attempt.resultHash
+      || runtimeJson(attempt.result).hash !== attempt.resultHash) return null
+    const raw = z.object({ outcome: z.enum(['succeeded', 'failed']), result: imageBlobSchema }).strict().safeParse(attempt.result)
+    if (!raw.success || raw.data.outcome !== attempt.status || (raw.data.result.httpStatus >= 200 && raw.data.result.httpStatus < 300) !== (attempt.status === 'succeeded')) return null
+    const result = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `result:${attempt.id}:${attempt.resultHash}` } })
+    if (!result || result.sequence <= closedSequence || result.type !== 'provider.result.recorded' || result.operationId !== operation.id
+      || result.taskRootId !== operation.taskRootId
+      || runtimeJson(result.payload).hash !== runtimeJson({ attemptId, status: attempt.status, resultHash: attempt.resultHash }).hash) return null
+  }
+  const intent = await tx.creditRefundIntent.findUnique({ where: { originalEntryId: debit.id } })
+  const refund = await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: `refund:${input.chargeKey}` } })
+  if (debit.deltaMilli === 0) return !intent && !refund ? { admitted, payload: { operationId: operation.id, parentOperationId: parent.id, attemptId,
+    requestHash: attempt.requestHash, debitId: debit.id, refundId: null, deliveredImages: 0 } } : null
+  if (!intent?.settledAt || intent.reason !== 'image_generation_unavailable'
+    || runtimeJson(intent.evidence).hash !== runtimeJson({ outcome: 'unknown', deliveredImages: 0 }).hash
+    || !refund || refund.userId !== debit.userId || refund.kind !== 'refund' || refund.sourceType !== debit.sourceType
+    || refund.referenceId !== debit.referenceId || refund.deltaMilli !== -debit.deltaMilli || debit.deltaMilli >= 0
+    || !refund.metadata || typeof refund.metadata !== 'object' || Array.isArray(refund.metadata)
+    || refund.metadata.originalEntryId !== debit.id) return null
+  return { admitted, payload: { operationId: operation.id, parentOperationId: parent.id, attemptId,
+    requestHash: attempt.requestHash, debitId: debit.id, refundId: refund.id, deliveredImages: 0 } }
+}
+
+export async function readRefundedCoverNoResult(tx: RuntimeTx, attemptId: string) {
+  const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover.no-result:${attemptId}` } })
+  if (!event || event.type !== 'cover.no_result.refunded') return null
+  const decision = await coverNoResultDecision(tx, attemptId)
+  const proof = await refundedCoverProof(tx, attemptId, decision?.sequence ?? event.sequence)
+  if (!proof || event.operationId !== proof.admitted.operation.id
+    || event.taskRootId !== proof.admitted.operation.taskRootId
+    || runtimeJson(event.payload).hash !== runtimeJson(proof.payload).hash) return null
+  return proof.admitted
+}
+
+/** Call only under the active tool lease, after checking for the sealed response. */
+export async function recordRefundedCoverNoResult(tx: RuntimeTx, attemptId: string) {
+  const decision = await coverNoResultDecision(tx, attemptId)
+  if (!decision) return false
+  const proof = await refundedCoverProof(tx, attemptId, decision.sequence)
+  if (!proof) return false
+  const eventKey = `cover.no-result:${attemptId}`, existing = await tx.agentExecutionOutbox.findUnique({ where: { eventKey } })
+  if (existing) return Boolean(await readRefundedCoverNoResult(tx, attemptId))
+  await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: proof.admitted.operation.taskRootId,
+    operationId: proof.admitted.operation.id, runId: proof.admitted.attempt.runId,
+    eventKey, type: 'cover.no_result.refunded', payload: proof.payload } })
+  return true
+}
+
 /** Completed non-Token observation only. Unknown transport and forged or
  * incomplete receipts remain unresolved, even if a refund has already settled. */
 export async function readCoverUnit(tx: RuntimeTx, attemptId: string) {

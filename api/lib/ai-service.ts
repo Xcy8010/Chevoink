@@ -30,6 +30,7 @@ import { requiresResponsesToolProtocol, resolveResponsesEndpoint } from './ai-re
 import type { ResponsesContinuation } from './ai-responses-continuation.js'
 import { createNextPromptStream, isNovelSetupPredictionTurn, splitNextPrompt } from './agent/next-prompt.js'
 import { recordYunshuResponse, yunshuResponseId } from './yunshu-request-link.js'
+import { yunshuImageRequestHeaders } from './yunshu-image-result.js'
 import { reviewReasoningForRoute, type ReviewReasoning } from './review-reasoning-capability.js'
 import { providerPreviewBatchChars, providerPreviewBatchIntervalMs, providerPreviewMaxBatches } from './agent/runtime-provider-preview.js'
 import { beginDurableChat, type DurableChatExecution } from './agent/runtime-provider.js'
@@ -2136,7 +2137,7 @@ export async function resolveCoverImageRuntime(frozenRoute?: CoverImageRuntime['
         providerMode: env.aiProviderMode, ...((route.imageQuality ? route.imageQuality.defaultValue : configured.imageQuality?.defaultValue) != null ? { quality: (route.imageQuality ? route.imageQuality.defaultValue : configured.imageQuality?.defaultValue) ?? undefined } : {}) } })) } : {}) }
 }
 
-export function parseCoverImageResponse(httpStatus: number, body: string, contentPolicy = false) {
+export function parseCoverImageResponse(httpStatus: number, body: string, contentPolicy = false, preferEmbedded = false) {
   let payload: unknown
   try { payload = JSON.parse(body) } catch {
     if (httpStatus >= 200 && httpStatus < 300) throw new DataAccessError(502, 'AI_PROVIDER_INVALID_RESPONSE', '图片模型返回了无法解析的响应。')
@@ -2157,6 +2158,16 @@ export function parseCoverImageResponse(httpStatus: number, body: string, conten
   const images: unknown[] = Array.isArray(decoded.data) ? decoded.data : []
   const imageUrls = images.map(item => {
     const image = item && typeof item === 'object' ? item as { url?: unknown; b64_json?: unknown } : {}
+    // New, unbound results should use the exact bytes already supplied in the
+    // same image item instead of depending on an expiring provider CDN URL.
+    // Legacy committed receipts retain their historical URL-first identity.
+    if (preferEmbedded && typeof image.b64_json === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.b64_json)) {
+      const buffer = Buffer.from(image.b64_json, 'base64')
+      const mime = buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? 'png'
+        : buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) ? 'jpeg'
+          : buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null
+      if (mime) return `data:image/${mime};base64,${image.b64_json}`
+    }
     return typeof image.url === 'string' ? image.url : typeof image.b64_json === 'string' ? `data:image/png;base64,${image.b64_json}` : null
   }).filter((item): item is string => Boolean(item))
   if (!imageUrls.length) throw new DataAccessError(502, 'AI_PROVIDER_EMPTY_RESPONSE', '图片模型未返回有效图片。')
@@ -2234,7 +2245,11 @@ export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, in
 }
 
 /** Transport only. The caller must already own the sole committed permit. */
-export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProviderRequest, signal?: AbortSignal) {
+export function coverImageRequestEndpoint(route: CoverImageRuntime['route'], reference: boolean) {
+  return (reference ? coverEditEndpoint(route) : undefined) ?? route.baseUrl
+}
+
+export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProviderRequest, signal?: AbortSignal, attemptId?: string) {
   const payload = { model: runtime.route.modelName, prompt: input.prompt, size: input.size, n: input.count,
     ...(runtime.route.quality !== undefined ? { quality: runtime.route.quality } : {}) }
   const timeout = AbortSignal.timeout(env.aiImageTimeoutMs)
@@ -2250,11 +2265,12 @@ export function requestCoverImages(runtime: CoverImageRuntime, input: CoverProvi
       const name = images.length === 1 ? 'reference' : 'reference-' + (index + 1)
       body.append(images.length === 1 ? 'image' : 'image[]', new Blob([new Uint8Array(image.buffer)], { type: image.mime }), name + '.' + extension)
     })
-    return undiciFetch(url, { ...options, redirect: 'error', headers: { Authorization: authorization }, body })
+    return undiciFetch(url, { ...options, redirect: 'error', headers: { Authorization: authorization, ...yunshuImageRequestHeaders(url, attemptId) }, body })
   }
 
-  return undiciFetch(runtime.route.baseUrl, { ...options, headers: { 'Content-Type': 'application/json', Authorization: authorization },
-    body: JSON.stringify(payload) })
+  const recoveryHeaders = yunshuImageRequestHeaders(runtime.route.baseUrl, attemptId)
+  return undiciFetch(runtime.route.baseUrl, { ...options, ...(Object.keys(recoveryHeaders).length ? { redirect: 'error' as const } : {}),
+    headers: { 'Content-Type': 'application/json', Authorization: authorization, ...recoveryHeaders }, body: JSON.stringify(payload) })
 }
 
 async function generateImageUrls(

@@ -194,7 +194,11 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
       const { frame } = await readExecutionStateInTransaction(tx, taskRootId)
       if (frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId) return null
       const operation = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId, taskRootId,
-        kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: { in: ['dispatching', 'dispatched', 'unknown'] } }, select: { id: true } })
+        kind: 'provider', action: 'workspaceAgent', parentOperationId: null, status: { in: ['dispatching', 'dispatched', 'unknown'] } }, select: { id: true, status: true } })
+      if (operation?.status === 'unknown') {
+        const attempt = await tx.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: 'unknown' }, select: { result: true } })
+        if ((attempt?.result as { result?: { reason?: string } } | null)?.result?.reason === 'aborted') return null
+      }
       return operation ? source.createdAt.toISOString() : null
     }).catch(error => {
       const code = historyEnrichmentFailureCode(error, 'RUNTIME_RECEIPT_INVALID')
@@ -268,18 +272,22 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
                 console.warn('[agent-history-retry-status]', { runId: run.id, code })
                 return false
               })
-              if (operation?.status === 'succeeded' || retryable) {
-                return { code: 'model_receipt_ready', message: '原模型请求已有可核对的回执，可以继续任务。', at }
+              if (operation?.status === 'succeeded' || operation?.status === 'dispatched' || retryable) {
+                return { code: 'needs_input', message: pauseExplanation('needs_input')!, at }
+              }
+              // Previously shipped tasks with a recorded local abort or
+              // broken stream can now use the ordinary continue entry.
+              if (operation?.status === 'unknown') {
+                const attempt = await prisma.agentProviderAttempt.findFirst({ where: { operationId: operation.id, status: 'unknown' }, select: { result: true } })
+                const reason = (attempt?.result as { result?: { reason?: string } } | null)?.result?.reason
+                if (reason === 'aborted' || reason === 'stream_error' || reason === 'transport_error') {
+                  return { code: 'needs_input', message: pauseExplanation('needs_input')!, at }
+                }
               }
             }
-            if (body.reason === 'connection_lost') {
-              const unknownModel = await prisma.agentProviderAttempt.findFirst({
-                where: { operationId: snapshot.pendingOperationId, status: 'unknown', dispatchedAt: { lte: event.createdAt },
-                  operation: { ...source, status: 'unknown' } },
-                select: { id: true },
-              })
-              if (unknownModel) return { code: 'model_receipt_pending', message: MODEL_RECEIPT_PENDING_MESSAGE, at }
-            } else {
+            // A lost connection is a connection event, not a billing error.
+            // Keep the existing reconnect/continue presentation.
+            if (body.reason !== 'connection_lost') {
               const failure = await readProviderFailureReceipt(prisma, run.taskRootId, snapshot.pendingOperationId, eventPause.sequence)
               if (failure) {
                 const { code, httpStatus } = failure.rejection

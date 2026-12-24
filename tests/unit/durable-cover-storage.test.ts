@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { IMAGE_RESPONSE_BYTES, readImageResponse, storeImageResponse } from '../../api/lib/agent/provider-image-storage.js'
+import { IMAGE_RESPONSE_BYTES, prepareImageResponseStorage, readImageResponse, storeImageResponse } from '../../api/lib/agent/provider-image-storage.js'
 import { coverProjection } from '../../api/lib/agent/runtime-cover-contract.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { parseCoverImageResponse } from '../../api/lib/ai-service.js'
 
-afterEach(() => vi.unstubAllEnvs())
+vi.mock('node:fs/promises', async load => {
+  const actual = await load<typeof import('node:fs/promises')>()
+  return { ...actual, open: vi.fn(actual.open) }
+})
+
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.mocked(open).mockReset() })
 async function temporary(work: (directory: string) => Promise<void>) {
   const parent = path.resolve(os.tmpdir()), directory = await mkdtemp(path.join(parent, 'chevoink-cover-raw-'))
   if (path.dirname(directory) !== parent || !path.basename(directory).startsWith('chevoink-cover-raw-')) throw Error('Unexpected fixture cleanup target')
@@ -59,6 +64,59 @@ describe('private sealed original image response', () => {
     await expect(storeImageResponse(owner, 200, stream)).rejects.toThrow()
     expect(await readImageResponse(owner)).toBeNull()
     expect(await readdir(directory)).toEqual([])
+  }))
+  it('logs the original network cause and received bytes, never the message, body or owner', () => temporary(async directory => {
+    const owner = identity(), warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const original = Buffer.from('PRIVATE_BODY')
+    const stream = (async function* () {
+      yield original
+      const cause = Object.assign(new Error('https://private.invalid/secret'), { code: 'UND_ERR_BODY_TIMEOUT' })
+      throw new TypeError('PRIVATE_MESSAGE', { cause })
+    })()
+    await expect(storeImageResponse(owner, 200, stream)).rejects.toMatchObject({ code: 'RUNTIME_IMAGE_RESPONSE_INTERRUPTED' })
+    expect(warning).toHaveBeenCalledExactlyOnceWith('[agent-image-response-storage]', {
+      attemptId: owner.attemptId, phase: 'receive', httpStatus: 200, receivedBytes: original.length,
+      error: { type: 'TypeError' }, cause: { type: 'Error', code: 'UND_ERR_BODY_TIMEOUT' },
+    })
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(/PRIVATE_|private\.invalid|isolated-owner/)
+    expect(await readdir(directory)).toEqual([])
+  }))
+  it('logs real prepared-file write failure as disk ENOSPC, not a receive failure', () => temporary(async directory => {
+    const owner = identity(), warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    vi.mocked(open).mockImplementationOnce(async (file, flags, mode) => {
+      const handle = await actual.open(file, flags, mode)
+      const originalWrite = handle.writeFile.bind(handle)
+      vi.spyOn(handle, 'writeFile').mockImplementationOnce(originalWrite)
+        .mockRejectedValueOnce(Object.assign(new Error('PRIVATE_DISK_PATH'), { code: 'ENOSPC' }))
+      return handle
+    })
+    const original = Buffer.from('PRIVATE_BODY')
+    await expect(storeImageResponse(owner, 200, chunks(original))).rejects.toMatchObject({ code: 'RUNTIME_STORAGE_UNAVAILABLE' })
+    expect(warning).toHaveBeenCalledExactlyOnceWith('[agent-image-response-storage]', {
+      attemptId: owner.attemptId, phase: 'write', httpStatus: 200, receivedBytes: original.length,
+      error: { type: 'Error', code: 'ENOSPC' },
+    })
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(/PRIVATE_|isolated-owner/)
+    expect(await readImageResponse(owner)).toBeNull()
+    expect(await readdir(directory)).toEqual([])
+  }))
+  it('records disk preparation and read failures independently without trusting arbitrary error codes', () => temporary(async () => {
+    const owner = identity(), warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.mocked(open).mockRejectedValueOnce(Object.assign(new Error('PRIVATE_CONFIG'), { code: 'EACCES' }))
+    await expect(prepareImageResponseStorage(owner)).rejects.toMatchObject({ code: 'RUNTIME_STORAGE_UNAVAILABLE' })
+    expect(warning).toHaveBeenCalledExactlyOnceWith('[agent-image-response-storage]', {
+      attemptId: owner.attemptId, phase: 'prepare', error: { type: 'Error', code: 'EACCES' },
+    })
+    warning.mockClear()
+    const saved = await storeImageResponse(owner, 200, chunks(Buffer.from('BODY')))
+    vi.mocked(open).mockRejectedValueOnce(Object.assign(new Error('PRIVATE_CONFIG'), { code: 'PRIVATE_CODE', cause: new Error('PRIVATE_CAUSE') }))
+    await expect(readImageResponse(owner, saved.pointer)).rejects.toMatchObject({ code: 'RUNTIME_STORAGE_UNAVAILABLE' })
+    expect(warning).toHaveBeenCalledExactlyOnceWith('[agent-image-response-storage]', {
+      attemptId: owner.attemptId, phase: 'read', httpStatus: 200, readBytes: 0,
+      error: { type: 'Error' }, cause: { type: 'Error' },
+    })
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(/PRIVATE_|isolated-owner/)
   }))
   it('seals an empty complete HTTP body rather than inventing a transport failure', () => temporary(async () => {
     const saved = await storeImageResponse(identity(), 429, chunks(Buffer.alloc(0)))

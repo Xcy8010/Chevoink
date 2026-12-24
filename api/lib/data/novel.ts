@@ -161,6 +161,16 @@ export async function updateNovelData(
       ? nextTitle
       : inputDisplayTitle
 
+  if (input.coverAssetId && input.coverAssetId !== existing.coverAssetId) {
+    const selected = await prisma.coverAsset.findFirst({ where: { id: input.coverAssetId, ownerUserId: userId,
+      OR: [{ novelId }, { novelId: null }] }, select: { id: true } })
+    if (!selected) throw new DataAccessError(404, 'COVER_ASSET_NOT_FOUND', '封面候选不存在。')
+    // Do not replace the existing official cover until the selected original
+    // has actually been stored, including a previously failed legacy candidate.
+    const { recoverCoverAssetStorageData } = await import('./cover.js')
+    await recoverCoverAssetStorageData(userId, selected.id)
+  }
+
   const updated = await prisma.novel.update({
     where: { id: novelId },
     data: {
@@ -502,22 +512,18 @@ export async function getNovelDetailData(
 
 
 /** 封面图若是 base64 data URL 或生图服务远程直链，落盘转为静态文件路径；失败（超限/磁盘异常/下载超时）时保留原值不阻断主流程 */
-export async function normalizeCoverImageUrl(imageUrl: string): Promise<string> {
-  if (imageUrl.startsWith('data:image/')) {
-    try {
-      return await storeNovelCoverDataUrl(imageUrl)
-    } catch {
-      return imageUrl
-    }
+export async function normalizeCoverImageUrl(imageUrl: string, requireStorage = false): Promise<string> {
+  try {
+    if (imageUrl.startsWith('data:image/')) return await storeNovelCoverDataUrl(imageUrl)
+    if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) return await storeNovelCoverFromRemoteUrl(imageUrl)
+    return imageUrl
+  } catch (error) {
+    // Historical migrations may keep the original reference; an actual
+    // delivery must preserve the result but cannot report a temporary URL as saved.
+    if (!requireStorage) return imageUrl
+    if (error instanceof DataAccessError && error.code === 'COVER_STORAGE_SOURCE_MISSING') throw error
+    throw new DataAccessError(503, 'COVER_STORAGE_PENDING', '封面图片已生成，正在等待保存。')
   }
-  if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
-    try {
-      return await storeNovelCoverFromRemoteUrl(imageUrl)
-    } catch {
-      return imageUrl
-    }
-  }
-  return imageUrl
 }
 
 

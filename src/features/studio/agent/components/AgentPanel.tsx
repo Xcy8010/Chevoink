@@ -108,7 +108,7 @@ import { useComposerInset } from './use-composer-inset'
 import { useRunControls, type ContinueModelIntent } from './use-run-controls'
 import { exportReplies } from '../lib/export-replies'
 import { AgentExport } from './AgentExport'
-import { AgentInterruptionNotice, isRoutineResumeNotice } from './AgentInterruptionNotice'
+import { AgentInterruptionNotice } from './AgentInterruptionNotice'
 import { interruptionMessage, isCustomModelInterruption, pauseExplanation } from '../../../../../shared/agent-interruption'
 import { AgentConnectionNotice } from './AgentConnectionNotice'
 import { AgentActivityBar } from './AgentActivityBar'
@@ -1566,7 +1566,7 @@ export function AgentPanel({
   const modelCatalog = modelTier === 'custom' ? customModelsQuery : creditSummaryQuery
   const modelReadError = modelPreference.loadError ?? (!modelCatalog.data && modelCatalog.error instanceof Error ? modelCatalog.error.message : null)
   const modelLabelPending = !modelReadError && (sessionResolving || modelPreference.loading || modelPreference.catalogPending || (!modelCatalog.data && modelCatalog.isPending))
-  const abnormalStop = panelPhase === 'failed' || Boolean(canContinue && errorCode)
+  const abnormalStop = panelPhase === 'failed' || Boolean(canContinue && (errorCode || errorMessage?.trim()))
   const retryRunId = runId ?? resumeableRunId
   const retryScope = messages.find(message => (message.runTiming?.sourceRunId ?? message.runId) === retryRunId && message.runTiming?.scopeId)?.runTiming?.scopeId ?? retryRunId
   const personalLimit = creditBlock?.toLowerCase() === 'credits_exhausted'
@@ -1592,7 +1592,6 @@ export function AgentPanel({
     : creditBlock === 'credits_account_suspended' ? '这个账号的创作额度已暂停使用。请联系管理员。'
     : creditBlock === 'credits_globally_paused' || creditSummaryQuery.data?.suspended && creditSummaryQuery.data.globallyPaused ? '内置模型正在维护。你可以换用自己的模型，或等维护结束后重试。'
     : errorMessage?.trim() || (abnormalStop ? genericPause : null)
-  const routineResume = Boolean(stoppedMessage && retryRun && isRoutineResumeNotice(errorCode, stoppedMessage))
 
   const handleCopyText = useCallback(async (id: string, text: string) => {
     if (await copyToClipboard(text)) {
@@ -2314,9 +2313,9 @@ export function AgentPanel({
           />
         )}
         {active && observingInterrupted && !stoppingCurrentRun && <AgentConnectionNotice attempt={reconnectAttempt} status={reconnectStatus} />}
-        {stoppedMessage && (!routineResume || Boolean(errorMessage?.trim())) && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
+        {stoppedMessage && <AgentInterruptionNotice key={JSON.stringify([sessionId, retryScope])}
           code={errorCode} message={stoppedMessage} at={interruptionAt} runId={retryRunId}
-          identity={JSON.stringify([userId, sessionId, retryScope])} retry={abnormalStop ? retryRun : undefined} />}
+          identity={JSON.stringify([userId, sessionId, retryScope])} retry={retryRun} />}
       </div>
       </div>
 
@@ -2414,7 +2413,7 @@ export function AgentPanel({
           voiceDisabled={voiceDisabled || sessionResolving}
           running={active}
           nextPrompt={nextPrompt?.text}
-          onContinue={abnormalStop && !routineResume ? undefined : retryRun}
+          onContinue={abnormalStop || stoppedMessage ? undefined : retryRun}
           disabled={composerScopePending || modelLabelPending || Boolean(modelPreference.loadError)}
           draftReadOnly={composerScopePending || (modelPreference.loading && (!voiceScopeKey || sessionResolving))}
           modelLoading={modelLabelPending}

@@ -13,11 +13,14 @@ import * as credits from '../../api/lib/credits.js'
 import * as coverData from '../../api/lib/data-access.js'
 import * as novelData from '../../api/lib/data/novel.js'
 import * as operations from '../../api/lib/agent/runtime-operations.js'
+import { storeImageResponse } from '../../api/lib/agent/provider-image-storage.js'
+import * as yunshuResult from '../../api/lib/yunshu-image-result.js'
+import { reconcileYunshuImageResults } from '../../api/lib/yunshu-image-maintenance.js'
 import * as leases from '../../api/lib/agent/runtime-lease.js'
 import * as reducer from '../../api/lib/agent/runtime-reducer.js'
-import { prisma } from '../../api/lib/prisma.js'
+import { prisma, DataAccessError } from '../../api/lib/prisma.js'
 import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
-import { adoptCoverGoalAccounting, readCoverAdmission, readCoverUnit } from '../../api/lib/agent/runtime-cover-accounting.js'
+import { adoptCoverGoalAccounting, readCoverAdmission, readCoverUnit, readRefundedCoverNoResult } from '../../api/lib/agent/runtime-cover-accounting.js'
 import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { askUserTool } from '../../api/lib/agent/tools/interact-tools.js'
 import { resolveDurableQuestion } from '../../api/lib/agent/runtime-question.js'
@@ -34,12 +37,14 @@ import { lockOwnedGoal } from '../../api/lib/agent/goal-store.js'
 import { runtimeTransaction } from '../../api/lib/agent/runtime-common.js'
 import { available, claim, fixture } from '../support/agent-durable-runtime-fixture.js'
 
+const gatewayFetch = vi.hoisted(() => vi.fn())
+vi.mock('undici', async original => ({ ...await original<object>(), fetch: (...args: unknown[]) => gatewayFetch(...args) }))
 const runtime = { apiKey: 'isolated-cover-fake', route: { provider: 'fixture', modelName: 'cover-fixture', baseUrl: 'https://images.invalid/generate', providerMode: 'mock' } }
 const controller = () => new AbortController()
-async function resumeOriginalPause(lease: Awaited<ReturnType<typeof claim>>) {
+async function resumeOriginalPause(lease: Awaited<ReturnType<typeof claim>>, explicit = false) {
   await pauseDurableTask(lease.userId, lease.runId)
   const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: lease.taskRootId, runId: lease.runId, type: 'run.paused' }, orderBy: { sequence: 'desc' } })
-  const resumed = await resumeDurableTask({ userId: lease.userId, runId: lease.runId, pauseEventId: pause.id })
+  const resumed = await resumeDurableTask({ userId: lease.userId, runId: lease.runId, pauseEventId: pause.id, ...(explicit ? { refreshRejectedModel: true } : {}) })
   return claim({ userId: lease.userId, runId: resumed.run.id }, 'cover-resume-worker')
 }
 
@@ -206,15 +211,17 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
           lease = await resumeOriginalPause(lease)
         }
         if (['unknown', 'partial-body', 'cancelled', 'refund-pending'].includes(scenario)) {
-          await expect(step()).rejects.toThrow()
+          if (scenario === 'unknown' || scenario === 'partial-body') {
+            await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+            const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { action: 'cover_generate_image', taskRootId: f.rootId } } })
+            expect(await prisma.$transaction(tx => readRefundedCoverNoResult(tx, attempt.id))).not.toBeNull()
+            expect((await readTaskBudget(lease)).unresolvedAttempts).toBe(1n)
+            expect(await prisma.agentProviderUsageReceipt.count({ where: { attemptId: attempt.id } })).toBe(0)
+            expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'refund', deltaMilli: 6000 }) })).toBe(1)
+          } else await expect(step()).rejects.toThrow()
           expect(transport).toHaveBeenCalledOnce()
           expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } } })).toBe(1)
           expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
-          if (scenario === 'unknown' || scenario === 'partial-body') {
-            await expect(step()).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
-            expect((await readTaskBudget(lease)).unresolvedAttempts).toBe(1n)
-            expect(transport).toHaveBeenCalledOnce()
-          }
           if (scenario === 'refund-pending') {
             expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(1)
             expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'refund' }) })).toBe(0)
@@ -253,15 +260,27 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         await rm(directory, { recursive: true, force: true })
       }
     }, undefined, '生成一张封面候选。'))
-  it.each(['success', 'legacy-stable-cover', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'dispatch-crash', 'debit-rollback',
-    'exhausted', 'changed-route', 'cancel-after-response', 'deleted-asset', 'storage-pending', 'empty', 'rejected', 'partial', 'ask-resume', 'denied', 'current-deny', 'adopt-cover', 'adopt-empty-late-refund', 'adopt-refund-race'] as const)('%s retains the original paid request and owned candidates', scenario => fixture(async f => {
+  it.each(['success', 'legacy-stable-cover', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'late-during-refund', 'late-after-refund', 'dispatch-crash', 'author-cover-retry', 'no-auto-cover-retry', 'free-author-cover-retry', 'free-no-auto-cover-retry', 'debit-rollback',
+    'exhausted', 'changed-route', 'cancel-after-response', 'deleted-asset', 'storage-pending', 'source-missing', 'partial-source-missing', 'storage-recovery', 'embedded-new', 'embedded-legacy', 'yunshu-header-loss', 'yunshu-pending', 'yunshu-old-api', 'yunshu-key-rotation', 'yunshu-legacy-binding', 'yunshu-paused-resume', 'yunshu-background-sealed', 'yunshu-background-missing', 'empty', 'rejected', 'partial', 'ask-resume', 'denied', 'current-deny', 'adopt-cover', 'adopt-empty-late-refund', 'adopt-refund-race'] as const)('%s retains the original paid request and owned candidates', scenario => fixture(async f => {
     const parentDirectory = path.resolve(os.tmpdir()), directory = await mkdtemp(path.join(parentDirectory, 'chevoink-cover-pg-'))
     if (path.dirname(directory) !== parentDirectory || !path.basename(directory).startsWith('chevoink-cover-pg-')) throw Error('Unexpected fixture cleanup target')
     vi.stubEnv('AGENT_IMAGE_RESPONSE_DIR', directory)
     try {
       expect(getDurableToolAdapterNames()).toContain('cover_generate')
       let lease = await claim(f)
-      const signal = controller(), tool = coverGenerateTool, args = { prompt: '冷色调，主角站在车站门口', count: 2 }
+      let signal = controller()
+      const tool = coverGenerateTool, args = { prompt: '冷色调，主角站在车站门口', count: 2 }
+      const authorRetryScenario = scenario === 'author-cover-retry' || scenario === 'free-author-cover-retry'
+      const retryScenario = authorRetryScenario || scenario === 'no-auto-cover-retry' || scenario === 'free-no-auto-cover-retry'
+      const freeScenario = scenario === 'free-author-cover-retry' || scenario === 'free-no-auto-cover-retry'
+      const yunshuScenario = scenario.startsWith('yunshu-')
+      const yunshuPaused = ['yunshu-paused-resume', 'yunshu-background-sealed', 'yunshu-background-missing'].includes(scenario)
+      const selectedRuntime = yunshuScenario ? { ...runtime, route: { ...runtime.route, baseUrl: 'https://yunshu.chevolink.com/v1/images/generations' } } : runtime
+      gatewayFetch.mockReset()
+      const gatewayBody = JSON.stringify({ data: [{ url: 'https://images.invalid/one.png' }, { url: 'https://images.invalid/two.png' }] })
+      gatewayFetch.mockImplementation(async () => new Response(gatewayBody, { status: 200, headers: { 'content-type': 'application/json', 'X-Chevoink-Image-Result': 'ready' } }))
+      if (scenario === 'yunshu-pending' || scenario === 'yunshu-key-rotation') gatewayFetch.mockImplementationOnce(async () => new Response(null, { status: 202 }))
+      if (scenario === 'yunshu-old-api' || scenario === 'yunshu-background-missing') gatewayFetch.mockImplementation(async () => new Response(null, { status: 404 }))
       const window = getCreditWindow()
       await createToolFixtureCreditAccount({ data: { userId: f.userId, dailyAllowanceMilli: scenario === 'exhausted' ? 5000 : 20000,
         dailyUsedMilli: 0, bonusBalanceMilli: 0, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
@@ -270,19 +289,48 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
         toolAuthority: [{ name: tool.name, permission: ['ask-resume', 'denied'].includes(scenario) ? 'ask' : 'allow', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
       snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
-        messages: [{ role: 'user', content: '生成封面候选供我选择，不应用。' }, { role: 'assistant', content: null, toolCalls: [{ id: 'original-cover', name: tool.name, arguments: JSON.stringify(args) }] }] } })
-      const route = vi.spyOn(ai, 'resolveCoverImageRuntime').mockResolvedValue(runtime)
+        messages: [{ role: 'user', content: '生成封面候选供我选择，不应用。' }, { role: 'assistant', content: null, toolCalls: [{ id: 'original-cover', name: tool.name, arguments: JSON.stringify(args) },
+          ...(retryScenario ? [
+            { id: 'second-cover', name: tool.name, arguments: JSON.stringify({ ...args, prompt: '新生成的尝试' }) },
+            { id: 'third-cover', name: tool.name, arguments: JSON.stringify({ ...args, prompt: '再次生成的尝试' }) },
+          ] : [])] }] } })
+      const admittedAt = new Date().toISOString()
+      const route = vi.spyOn(ai, 'resolveCoverImageRuntime').mockResolvedValue(freeScenario ? { ...selectedRuntime, price: {
+        tariff: 'image_call_scheduled_v2', baseAmountMilli: 6000, amountMilli: 0, baseMultiplierBps: 10000, effectiveMultiplierBps: 0, admittedAt,
+        activity: { baseMultiplierBps: 10000, effectiveMultiplierBps: 0, admittedAt, revision: 1, timezone: 'Asia/Shanghai', activityId: 'fixture-free', activityName: 'Free fixture' },
+      } } : selectedRuntime)
       if (scenario === 'changed-route') route.mockResolvedValueOnce(runtime).mockResolvedValue({ ...runtime, route: { ...runtime.route, modelName: 'other' } })
       vi.spyOn(novelData, 'normalizeCoverImageUrl').mockResolvedValue('/api/uploads/novel-covers/fixture.png')
       if (scenario === 'storage-pending') vi.spyOn(novelData, 'normalizeCoverImageUrl').mockImplementation(async input => String(input))
+      if (scenario === 'source-missing' || scenario === 'partial-source-missing') vi.spyOn(novelData, 'normalizeCoverImageUrl').mockImplementation(async input => {
+        if (scenario === 'source-missing' || String(input).endsWith('/two.png')) throw new DataAccessError(404, 'COVER_STORAGE_SOURCE_MISSING', 'fixture source gone')
+        return '/api/uploads/novel-covers/fixture.png'
+      })
+      if (scenario === 'storage-recovery') vi.spyOn(novelData, 'normalizeCoverImageUrl')
+        .mockRejectedValueOnce(new DataAccessError(503, 'COVER_STORAGE_PENDING', 'fixture storage unavailable'))
+        .mockRejectedValueOnce(new DataAccessError(503, 'COVER_STORAGE_PENDING', 'fixture storage unavailable'))
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      let legacyParse = scenario === 'embedded-legacy'
+      if (scenario === 'embedded-new' || scenario === 'embedded-legacy') {
+        const parse = ai.parseCoverImageResponse
+        vi.spyOn(ai, 'parseCoverImageResponse').mockImplementation((status, body, policy, prefer) => parse(status, body, policy, legacyParse ? false : prefer))
+        vi.spyOn(novelData, 'normalizeCoverImageUrl').mockImplementation(async source => {
+          if (legacyParse) throw new DataAccessError(503, 'COVER_STORAGE_PENDING', 'legacy fixture before bytes recovery')
+          expect(source).toBe('data:image/png;base64,' + png)
+          return '/api/uploads/novel-covers/fixture.png'
+        })
+      }
+
       const transport = vi.spyOn(ai, 'requestCoverImages').mockImplementation(async (_runtime, input) => {
         expect(input).toMatchObject({ count: 2, size: FIXED_NOVEL_COVER_SIZE })
         expect(input.prompt).toContain('持久执行测试')
         expect(input.prompt).toContain('durable-runtime-fixture 著')
-        if (scenario === 'unknown' || scenario === 'unknown-refund-recovery') throw Error('lost image response')
+        if (yunshuPaused && !signal.signal.aborted) signal.abort(Error('author paused original generation'))
+        if (['unknown', 'unknown-refund-recovery', 'late-during-refund', 'late-after-refund'].includes(scenario) || yunshuScenario) throw Error('lost image response')
         if (scenario === 'cancel-after-response') signal.abort(Error('author cancelled'))
         const data = ['empty', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario) ? [] : scenario === 'storage-pending' ? [{ b64_json: 'a'.repeat(3 * 1024 * 1024) }]
-          : [{ url: 'https://images.invalid/one.png' }, ...(scenario === 'partial' ? [] : [{ url: 'https://images.invalid/two.png' }])]
+          : [{ url: 'https://images.invalid/one.png', ...(['embedded-new', 'embedded-legacy'].includes(scenario) ? { b64_json: png } : {}) },
+            ...(scenario === 'partial' ? [] : [{ url: 'https://images.invalid/two.png', ...(['embedded-new', 'embedded-legacy'].includes(scenario) ? { b64_json: png } : {}) }])]
         return new Response(JSON.stringify({ data }), { status: scenario === 'rejected' ? 429 : 200 }) as unknown as Awaited<ReturnType<typeof ai.requestCoverImages>>
       })
       const step = () => executeDurableToolStep(lease, signal.signal)
@@ -303,11 +351,26 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       if (scenario === 'asset-recovery') vi.spyOn(coverData, 'createCoverAssetsInTransaction').mockRejectedValueOnce(Error('assets not committed'))
       if (scenario === 'receipt-recovery') vi.spyOn(reducer, 'reduceExecutionReceipt').mockRejectedValueOnce(Error('receipt committed'))
       if (scenario === 'debit-rollback') vi.spyOn(operations, 'markProviderDispatchedInTransaction').mockRejectedValueOnce(Error('dispatch TX rolled back'))
-      if (scenario === 'dispatch-crash') {
+      if (scenario === 'dispatch-crash' || retryScenario || scenario === 'yunshu-legacy-binding') {
         const originalLease = leases.withManuscriptRunLease
         vi.spyOn(leases, 'withManuscriptRunLease').mockImplementationOnce(async (token, work) => {
           await originalLease(token, work) // Real committed debit+marker, no HTTP.
           throw Error('process died after dispatch commit')
+        })
+      }
+      const lateResponse = async () => {
+        const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { action: 'cover_generate_image', taskRootId: f.rootId } } })
+        const identity = { userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
+        const saved = await storeImageResponse(identity, 200, (async function* () {
+          yield new TextEncoder().encode(JSON.stringify({ data: [{ url: 'https://images.invalid/late.png' }] }))
+        })())
+        await operations.recordProviderResult({ ...identity, outcome: 'succeeded', result: saved.pointer })
+      }
+      if (scenario === 'late-during-refund') {
+        const reconcile = credits.reconcileCreditRefunds
+        vi.spyOn(credits, 'reconcileCreditRefunds').mockImplementationOnce(async input => {
+          await lateResponse()
+          return reconcile(input)
         })
       }
       if (scenario === 'unknown-refund-recovery') vi.spyOn(credits, 'recordImageRefundIntentInTransaction').mockRejectedValueOnce(Error('refund intent write interrupted'))
@@ -330,15 +393,98 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId }, dispatchedAt: { not: null } } })).toBe(0)
         return
       }
-      if (scenario === 'unknown' || scenario === 'dispatch-crash' || scenario === 'unknown-refund-recovery') {
+      if (yunshuPaused) {
         await expect(step()).rejects.toThrow()
-        if (scenario !== 'unknown') {
+        expect(transport).toHaveBeenCalledOnce(); expect(gatewayFetch).not.toHaveBeenCalled()
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
+        await pauseDurableTask(lease.userId, lease.runId)
+        if (scenario !== 'yunshu-paused-resume') {
+          const log = await prisma.aiUsageLog.findFirstOrThrow({ where: { userId: f.userId, action: 'generateCoverImage' } })
+          expect(log.billingRetryAt).not.toBeNull()
+          const future = new Date(log.billingRetryAt!.getTime() + 1000)
+          expect(await reconcileYunshuImageResults(future)).toEqual([scenario === 'yunshu-background-sealed' ? 'sealed' : 'closed'])
+          expect(await reconcileYunshuImageResults(future)).toEqual([])
+          expect(gatewayFetch).toHaveBeenCalledOnce()
+          const current = await prisma.aiUsageLog.findUniqueOrThrow({ where: { id: log.id } })
+          expect(current.billingSnapshot).toEqual(log.billingSnapshot)
+          expect(current.billingRetryAt).toBeNull()
+          expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
+          expect(await prisma.agentRun.count({ where: { taskRootId: f.rootId } })).toBe(1)
+          if (scenario === 'yunshu-background-missing') await credits.reconcileCreditRefunds({ userId: f.userId, limit: 10 })
+          expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(scenario === 'yunshu-background-missing' ? 1 : 0)
+        }
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, runId: lease.runId, type: 'run.paused' }, orderBy: { sequence: 'desc' } })
+        const resumed = await resumeDurableTask({ userId: f.userId, runId: lease.runId, pauseEventId: pause.id })
+        lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'cover-resume-worker')
+        signal = controller()
+        if (scenario === 'yunshu-background-missing') {
+          await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+          expect(transport).toHaveBeenCalledOnce(); expect(gatewayFetch).toHaveBeenCalledOnce()
+          expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId }, settledAt: { not: null } } })).toBe(1)
+          return
+        }
+      }
+      if (scenario === 'yunshu-pending' || scenario === 'yunshu-key-rotation') {
+        await expect(step()).rejects.toMatchObject({ code: 'IMAGE_RESULT_UNKNOWN' })
+        expect(transport).toHaveBeenCalledOnce(); expect(gatewayFetch).toHaveBeenCalledOnce()
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
+        lease = await resumeOriginalPause(lease)
+        if (scenario === 'yunshu-key-rotation') route.mockResolvedValue({ ...selectedRuntime, apiKey: 'rotated-fixture-key' })
+      }
+      if (scenario === 'yunshu-legacy-binding') {
+        // Simulate a real old-version admission, not an illegal mutation of
+        // its immutable billing snapshot.
+        vi.spyOn(yunshuResult, 'yunshuImageRecoveryBinding').mockReturnValueOnce(undefined)
+        await expect(step()).rejects.toThrow('process died after dispatch commit')
+        await pauseDurableTask(lease.userId, lease.runId)
+        expect(await reconcileYunshuImageResults(new Date(Date.now() + 24 * 60 * 60 * 1000))).toEqual([])
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, runId: lease.runId, type: 'run.paused' }, orderBy: { sequence: 'desc' } })
+        const resumed = await resumeDurableTask({ userId: f.userId, runId: lease.runId, pauseEventId: pause.id })
+        lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'cover-resume-worker')
+      }
+      if (scenario === 'yunshu-old-api' || scenario === 'yunshu-key-rotation' || scenario === 'yunshu-legacy-binding') {
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+        expect(transport).toHaveBeenCalledTimes(scenario === 'yunshu-legacy-binding' ? 0 : 1)
+        expect(gatewayFetch).toHaveBeenCalledTimes(scenario === 'yunshu-legacy-binding' ? 0 : 1)
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId }, settledAt: { not: null } } })).toBe(1)
+        expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
+        return
+      }
+      if (retryScenario) {
+        await expect(step()).rejects.toThrow('process died after dispatch commit')
+        lease = await resumeOriginalPause(lease, authorRetryScenario)
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+        // The original physical dispatch remains unknown and is refunded;
+        // only the explicit author retry can authorize one new physical call.
+        expect(transport).not.toHaveBeenCalled()
+        const original = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { action: 'cover_generate_image', taskRootId: f.rootId } } })
+        expect(await prisma.$transaction(tx => readRefundedCoverNoResult(tx, original.id))).not.toBeNull()
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: authorRetryScenario
+          ? { display: { kind: 'coverImages' } } : { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+        expect(transport).toHaveBeenCalledTimes(authorRetryScenario ? 1 : 0)
+        expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'refund' }) })).toBe(freeScenario ? 0 : 1)
+        expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'usage', deltaMilli: freeScenario ? 0 : -6000 }) })).toBe(authorRetryScenario ? 2 : 1)
+        expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(authorRetryScenario ? 2 : 0)
+        return
+      }
+      if (['unknown', 'dispatch-crash', 'unknown-refund-recovery', 'late-during-refund', 'late-after-refund'].includes(scenario)) {
+        if (scenario === 'dispatch-crash' || scenario === 'unknown-refund-recovery') {
+          await expect(step()).rejects.toThrow()
           expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
           lease = await resumeOriginalPause(lease)
         }
-        await expect(step()).rejects.toMatchObject({ code: 'RUNTIME_RECONCILIATION_REQUIRED' })
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
+        if (scenario === 'late-after-refund') await lateResponse()
+        const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { action: 'cover_generate_image', taskRootId: f.rootId } } })
+        expect(await prisma.$transaction(tx => readRefundedCoverNoResult(tx, attempt.id))).not.toBeNull()
+        if (scenario === 'late-during-refund' || scenario === 'late-after-refund') expect(attempt).toMatchObject({ status: 'succeeded', resultHash: expect.any(String) })
         expect((await readTaskBudget(lease)).unresolvedAttempts).toBe(1n)
-        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(1)
+        expect(await prisma.agentProviderUsageReceipt.count({ where: { attemptId: attempt.id } })).toBe(0)
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId }, settledAt: { not: null } } })).toBe(1)
+        expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'refund', deltaMilli: 6000 }) })).toBe(1)
+        expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
+        expect((await loadExecutionState(f.userId, lease.runId)).frame.state.phase).toBe('idle')
         expect(transport).toHaveBeenCalledTimes(scenario === 'dispatch-crash' ? 0 : 1); return
       }
       if (scenario === 'cancel-after-response') {
@@ -346,6 +492,25 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId }, status: 'succeeded' } })).toBe(1)
         expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(0)
         expect(transport).toHaveBeenCalledOnce(); return
+      }
+      if (scenario === 'embedded-legacy') {
+        await expect(step()).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' })
+        const binding = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'cover.assets.persisted' } })
+        expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId, imageUrl: { startsWith: 'https://' } } })).toBe(2)
+        legacyParse = false
+        lease = await resumeOriginalPause(lease)
+        await expect(step()).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'coverImages' } } })
+        expect(await prisma.agentExecutionOutbox.findUnique({ where: { id: binding.id } })).toMatchObject({ payload: binding.payload })
+        expect(transport).toHaveBeenCalledOnce()
+        expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId, imageUrl: { startsWith: '/api/uploads/novel-covers/' } } })).toBe(2)
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
+        return
+      }
+      if (scenario === 'storage-recovery') {
+        await expect(step()).rejects.toMatchObject({ code: 'COVER_STORAGE_PENDING' })
+        expect(transport).toHaveBeenCalledOnce()
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
+        lease = await resumeOriginalPause(lease)
       }
       const previousEnv = env.appEnv
       if (scenario === 'legacy-stable-cover') {
@@ -360,8 +525,15 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'cover.consent.consumed' } })).toBe(0)
       }
       if (scenario === 'receipt-recovery') expect(result).toMatchObject({ kind: 'recovered' })
-      else expect(result).toMatchObject({ kind: 'tool', result: ['empty', 'rejected', 'storage-pending', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario) ? { outcome: 'failed' } : { display: { kind: 'coverImages' } } })
+      else expect(result).toMatchObject({ kind: 'tool', result: ['empty', 'rejected', 'storage-pending', 'source-missing', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario) ? { outcome: 'failed' } : { display: { kind: 'coverImages' } } })
       expect(transport).toHaveBeenCalledOnce()
+      if (scenario === 'yunshu-header-loss' || scenario === 'yunshu-pending' || scenario === 'yunshu-paused-resume' || scenario === 'yunshu-background-sealed') {
+        const attemptId = transport.mock.calls[0][3]
+        expect(gatewayFetch).toHaveBeenCalledTimes(scenario === 'yunshu-pending' ? 2 : 1)
+        for (const call of gatewayFetch.mock.calls) expect(call).toEqual(['https://yunshu.chevolink.com/v1/images/results/' + attemptId,
+          expect.objectContaining({ method: 'GET', headers: { Authorization: 'Bearer isolated-cover-fake', Accept: 'application/json' } })])
+        expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(0)
+      }
       expect((await loadExecutionState(f.userId, lease.runId)).frame.state.phase).toBe('idle')
       expect((await readTaskBudget(lease)).unresolvedAttempts).toBe(0n)
       const attempt = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } }, include: { usageReceipt: true } })
@@ -373,7 +545,13 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       expect(bill.unresolvedProviderAttempts).toBe(0)
       const noImages = ['empty', 'rejected', 'adopt-empty-late-refund', 'adopt-refund-race'].includes(scenario)
       expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(noImages ? 0 : scenario === 'partial' || scenario === 'storage-pending' ? 1 : 2)
-      expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(noImages ? 1 : 0)
+      expect(await prisma.creditRefundIntent.count({ where: { originalEntry: { userId: f.userId } } })).toBe(noImages || scenario === 'source-missing' ? 1 : 0)
+      if (scenario === 'source-missing') {
+        const refund = await prisma.creditRefundIntent.findFirstOrThrow({ where: { originalEntry: { userId: f.userId } } })
+        expect(refund.evidence).toEqual({ outcome: 'source_missing', deliveredImages: 0 })
+        expect(refund.settledAt).not.toBeNull()
+      }
+      if (scenario === 'partial-source-missing') expect(result).toMatchObject({ result: { display: { kind: 'coverImages', images: [expect.any(Object)] } } })
       expect((await prisma.novel.findUniqueOrThrow({ where: { id: f.novelId } })).coverAssetId).toBeNull()
       if (scenario === 'success') {
         const parent = await prisma.agentOperation.findFirstOrThrow({ where: { taskRootId: f.rootId, action: 'cover_generate' } })

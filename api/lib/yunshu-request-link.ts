@@ -21,3 +21,17 @@ export async function recordYunshuResponse(response: GatewayResponse, userId: st
     console.warn('[yunshu] 供应商关联记录暂未保存')
   }
 }
+
+/** A recovery GET is not a billed POST; only the explicitly original gateway
+ * request ID can be linked to the existing charge observation. */
+export async function recordRecoveredYunshuImageResponse(response: GatewayResponse, userId: string, attemptId: string, usageLogId: string) {
+  try {
+    const id = response.headers.get('X-Chevoink-Original-Request-Id')
+    if (response.redirected || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attemptId)
+      || response.url !== 'https://yunshu.chevolink.com/v1/images/results/' + attemptId
+      || !id || !/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id) || !await governanceAvailableFor(userId)) return
+    await prisma.yunshuRequestLink.createMany({ data: [{ kind: 'usage', localId: usageLogId, requestId: id }], skipDuplicates: true })
+  } catch {
+    console.warn('[yunshu] 原图片请求关联记录暂未保存')
+  }
+}

@@ -2,6 +2,7 @@ import { hasCoverScene } from '../../../../shared/cover-scene'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { buildApiUrl } from '@/app/api-base'
+import { ApiClientError } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
 import { updateShelfCover } from '@/features/home/local-shelf'
 import { FIXED_NOVEL_COVER_SIZE, type CoverAsset, type Novel, type StudioPayload } from '../../../../shared/contracts/index.js'
@@ -42,6 +43,23 @@ export function useCoverActions({
   const queryClient = useQueryClient()
   const toast = useToast()
   const uploadedReferences = useRef(new WeakMap<File, string>())
+  const pendingImage = useRef<{ key: string; sources: (File | string)[]; request: Parameters<typeof generateCoverImages>[0] } | null>(null)
+
+  async function deliverImage(pending: NonNullable<typeof pendingImage.current>) {
+    try {
+      const result = await generateCoverImages(pending.request)
+      if (pendingImage.current === pending) pendingImage.current = null
+      return result
+    } catch (error) {
+      // A known terminal API result can begin a new generation next time.
+      // A lost response or unfinished storage retains the frozen operation.
+      if (error instanceof ApiClientError && error.code
+        && !['COVER_STORAGE_PENDING', 'IMAGE_RECONCILIATION_REQUIRED', 'IMAGE_RESULT_UNKNOWN', 'INTERNAL_ERROR'].includes(error.code)
+        && error.status !== 504 && error.status !== 503
+        && pendingImage.current === pending) pendingImage.current = null
+      throw error
+    }
+  }
 
   async function uploadReference(file: File) {
     const existing = uploadedReferences.current.get(file)
@@ -132,6 +150,17 @@ export function useCoverActions({
       if (!writer) throw new Error('请先选择模型。')
       const sources = Array.isArray(request.reference) ? request.reference : request.reference ? [request.reference] : []
       if (sources.length > 4) throw new Error('最多添加 4 张参考图。')
+      const key = JSON.stringify({ novelId: request.novelId, owner: currentNovel?.author.id,
+        draftPrompt: request.draftPrompt, previousDesign: request.previousDesign, editOriginal: request.editOriginal,
+        writer, count: form.count, negativePrompt: form.negativePrompt, stylePreference: form.stylePreference,
+        protagonist: form.protagonist, genre: currentNovel?.categoryName ?? form.genre,
+        novelTitle: currentNovel?.displayTitle ?? currentNovel?.title ?? form.novelTitle,
+        summary: currentNovel?.summary ?? form.summary })
+      const pending = pendingImage.current
+      if (pending?.key === key && pending.sources.length === sources.length && sources.every((source, i) => source === pending.sources[i])) {
+        return deliverImage(pending)
+      }
+      pendingImage.current = null
       const urls: string[] = []
       for (const item of sources) {
         if (!isActiveNovel(request.novelId)) throw new Error('作品已切换，未生成封面。')
@@ -158,10 +187,13 @@ export function useCoverActions({
       const original = request.draftPrompt.trim()
       const prompt = !request.editOriginal && !request.previousDesign && hasCoverScene(original)
         ? original : design.prompt.trim()
-      return generateCoverImages({
+      const delivery = { key, sources, request: {
         ...source, prompt, size: FIXED_NOVEL_COVER_SIZE, count: form.count,
+        operationId: crypto.randomUUID(),
         ...(negativePrompt ? { negativePrompt } : {}),
-      })
+      } }
+      pendingImage.current = delivery
+      return deliverImage(delivery)
     },
     onMutate: () => setCoverMessage(''),
     onSuccess: ({ images }, request) => {
@@ -210,7 +242,7 @@ export function useCoverActions({
     },
     onMutate: () => setCoverMessage(''),
     onSuccess: (novel, asset) => {
-      onUpdatedCover(novel, asset)
+      onUpdatedCover(novel, { ...asset, imageUrl: novel.coverUrl ?? asset.imageUrl })
       if (isActiveNovel(novel.id)) setCoverMessage('作品封面已更新。')
     },
     onError: error => setCoverMessage(error.message),

@@ -30,6 +30,7 @@ await recoverOrphanLoopRuns()
 // Recover only existing protocol-one tasks. Discovery rechecks the original
 // lease; live owners and stopped roots are never treated as startup orphans.
 let refundSweepRunning = false
+let imageRecoverySweepRunning = false
 let previewSweepRunning = false
 let importRecoveryRunning = false
 const noticeDelivery = governanceDelivery()
@@ -66,6 +67,12 @@ function recoverSavedTasks() {
   })
   // 运行期僵尸收敛：终态落库失败/执行器异常退出的旧协议 run 不会等到下次重启才收尾
   void recoverStaleLoopRuns()
+  if (!imageRecoverySweepRunning) {
+    imageRecoverySweepRunning = true
+    void import('./lib/yunshu-image-maintenance.js').then(module => module.reconcileYunshuImageResults()).catch(() => {
+      console.warn('[yunshu] 原图片费用维护待下轮核对')
+    }).finally(() => { imageRecoverySweepRunning = false })
+  }
   if (!refundSweepRunning) {
     refundSweepRunning = true
     void Promise.allSettled([reconcileCreditRefunds(), reconcileTokenSettlements(), reconcileGoalUsage(), settleReadyReferralRewards()]).then(results => {

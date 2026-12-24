@@ -245,7 +245,7 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id }, enabled: true, epoch: { lt: maxEpoch } }, data: { epoch: { increment: 1 } } })
     await tx.agentRunLease.updateMany({ where: { run: { taskRootId: root.id } }, data: { enabled: false, ownerId: null, claimId: null, expiresAt: null } })
     await tx.agentTaskRoot.update({ where: { id: root.id }, data: { status: 'paused' } })
-    const reason = expiredDevice ? 'model_receipt_pending' : attention?.reason ?? 'user_stop'
+    const reason = expiredDevice ? 'connection_lost' : attention?.reason ?? 'user_stop'
     const errorMessage = reason === 'user_stop' ? '任务已由用户暂停。' : pauseExplanation(reason)
     await tx.agentRun.updateMany({ where: { id: { in: runIds }, taskRootId: root.id }, data: { status: 'paused', errorMessage } })
     await tx.agentExecutionOutbox.create({ data: { id: eventId, taskRootId: root.id, runId,

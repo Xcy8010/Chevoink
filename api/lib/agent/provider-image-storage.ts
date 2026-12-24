@@ -20,6 +20,35 @@ const key = (identity: ImageResponseIdentity) => `${digest(`${identity.userId}:$
 const header = (identity: ImageResponseIdentity, httpStatus: number) => headerSchema.parse({ version: 1,
   ownerHash: digest(identity.userId), attemptId: identity.attemptId, requestHash: identity.requestHash, httpStatus })
 
+type StorageDiagnostic = { phase: 'prepare' | 'receive' | 'read' | 'write'; receivedBytes?: number; readBytes?: number; httpStatus?: number }
+const diagnosticCodes = new Set([
+  'ENOSPC', 'EIO', 'EDQUOT', 'EROFS', 'EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'ENOENT', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EBUSY',
+  'ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ABORT_ERR',
+  'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_ABORTED',
+  'RUNTIME_STORAGE_UNSAFE', 'RUNTIME_STORAGE_UNAVAILABLE', 'RUNTIME_RECEIPT_INVALID', 'RUNTIME_IDENTITY_CONFLICT',
+  'RUNTIME_PAYLOAD_TOO_LARGE', 'RUNTIME_RECONCILIATION_REQUIRED', 'RUNTIME_IMAGE_RESPONSE_INTERRUPTED',
+])
+const diagnosticTypes = new Set(['Error', 'TypeError', 'SyntaxError', 'RangeError', 'AbortError', 'TimeoutError', 'ZodError', 'DataAccessError'])
+function safeError(error: unknown) {
+  if (!error || typeof error !== 'object') return { type: 'Unknown' }
+  const value = error as { name?: unknown; code?: unknown }
+  return {
+    type: typeof value.name === 'string' && diagnosticTypes.has(value.name) ? value.name : 'Unknown',
+    ...(typeof value.code === 'string' && diagnosticCodes.has(value.code) ? { code: value.code } : {}),
+  }
+}
+function logStorageFailure(identity: ImageResponseIdentity, diagnostic: StorageDiagnostic, error: unknown) {
+  const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined
+  console.warn('[agent-image-response-storage]', {
+    ...(headerSchema.shape.attemptId.safeParse(identity.attemptId).success ? { attemptId: identity.attemptId } : {}),
+    phase: diagnostic.phase,
+    ...(headerSchema.shape.httpStatus.safeParse(diagnostic.httpStatus).success ? { httpStatus: diagnostic.httpStatus } : {}),
+    ...(diagnostic.receivedBytes !== undefined ? { receivedBytes: diagnostic.receivedBytes } : {}),
+    ...(diagnostic.readBytes !== undefined ? { readBytes: diagnostic.readBytes } : {}),
+    error: safeError(error), ...(cause !== undefined ? { cause: safeError(cause) } : {}),
+  })
+}
+
 async function filename(storageKey: string) {
   if (!/^[a-f0-9]{64}\.blob$/.test(storageKey)) return runtimeError('RUNTIME_RECEIPT_INVALID', '图片响应存储身份无效。')
   const root = path.resolve(process.env.AGENT_IMAGE_RESPONSE_DIR || (process.env.APP_ENV === 'production'
@@ -43,7 +72,8 @@ async function prepareStorage(identity: ImageResponseIdentity) {
 
 /** DB-owned identity only. An atomically published file can repair a lost DB
  * result write; partial .part files are never accepted as completed responses. */
-async function readResponse(identity: ImageResponseIdentity, expected?: z.infer<typeof imageBlobSchema>) {
+async function readResponse(identity: ImageResponseIdentity, expected: z.infer<typeof imageBlobSchema> | undefined, diagnostic: StorageDiagnostic) {
+  diagnostic.phase = 'read'; diagnostic.readBytes = 0
   const target = await filename(key(identity))
   let handle
   try {
@@ -62,12 +92,13 @@ async function readResponse(identity: ImageResponseIdentity, expected?: z.infer<
       const chunk = Buffer.alloc(Math.min(65536, IMAGE_RESPONSE_BYTES + 1025 - bytes))
       const result = await handle.read(chunk, 0, chunk.length, null)
       if (!result.bytesRead) break
-      chunks.push(chunk.subarray(0, result.bytesRead)); bytes += result.bytesRead
+      chunks.push(chunk.subarray(0, result.bytesRead)); bytes += result.bytesRead; diagnostic.readBytes = bytes
       if (bytes > IMAGE_RESPONSE_BYTES + 1024) return runtimeError('RUNTIME_PAYLOAD_TOO_LARGE', '图片原响应超过大小上限。')
     }
     const buffer = Buffer.concat(chunks, bytes), separator = buffer.indexOf(10)
     if (separator < 0 || separator > 1024) return runtimeError('RUNTIME_RECEIPT_INVALID', '图片原响应不完整。')
     const saved = headerSchema.parse(JSON.parse(buffer.subarray(0, separator).toString('utf8')))
+    diagnostic.httpStatus = saved.httpStatus
     if (JSON.stringify(saved) !== JSON.stringify(header(identity, saved.httpStatus))) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '图片原响应不属于原请求。')
     const pointer = imageBlobSchema.parse({ storageKey: key(identity), sha256: digest(buffer), bytes, httpStatus: saved.httpStatus })
     const body = buffer.subarray(separator + 1, buffer.length - 48), seal = buffer.subarray(buffer.length - 48)
@@ -78,19 +109,24 @@ async function readResponse(identity: ImageResponseIdentity, expected?: z.infer<
   } finally { await handle.close() }
 }
 
-async function storeResponse(identity: ImageResponseIdentity, httpStatus: number, stream: AsyncIterable<Uint8Array>) {
+async function storeResponse(identity: ImageResponseIdentity, httpStatus: number, stream: AsyncIterable<Uint8Array>, diagnostic: StorageDiagnostic) {
   const target = await filename(key(identity)), temporary = `${target}.${randomUUID()}.part`
   const handle = await open(temporary, 'wx', 0o600)
   const bodyHash = createHash('sha256'), fileHash = createHash('sha256'), prefix = Buffer.from(`${JSON.stringify(header(identity, httpStatus))}\n`)
   let bytes = 0
   try {
+    diagnostic.phase = 'write'
     await handle.writeFile(prefix); fileHash.update(prefix)
+    diagnostic.phase = 'receive'
     for await (const chunk of stream) {
-      bytes += chunk.byteLength
+      diagnostic.phase = 'write'
+      bytes += chunk.byteLength; diagnostic.receivedBytes = bytes
       if (bytes > IMAGE_RESPONSE_BYTES) return runtimeError('RUNTIME_PAYLOAD_TOO_LARGE', '图片原响应超过大小上限，已保留未知调用状态。')
       bodyHash.update(chunk); fileHash.update(chunk)
       await handle.writeFile(chunk)
+      diagnostic.phase = 'receive'
     }
+    diagnostic.phase = 'write'
     const seal = Buffer.alloc(48); sealMagic.copy(seal); bodyHash.digest().copy(seal, 8); seal.writeBigUInt64BE(BigInt(bytes), 40)
     await handle.writeFile(seal); fileHash.update(seal)
     await handle.sync()
@@ -101,7 +137,8 @@ async function storeResponse(identity: ImageResponseIdentity, httpStatus: number
     try { await link(temporary, target) }
     catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
-      await readImageResponse(identity, expected)
+      await readResponse(identity, expected, diagnostic)
+      diagnostic.phase = 'write'
     }
     if (process.platform !== 'win32') {
       const directory = await open(path.dirname(target), 'r')
@@ -111,22 +148,27 @@ async function storeResponse(identity: ImageResponseIdentity, httpStatus: number
     await handle.close().catch(() => undefined)
     await unlink(temporary).catch(() => undefined) // Only this unpublished temp.
   }
-  const saved = await readImageResponse(identity)
+  const saved = await readResponse(identity, undefined, diagnostic)
   if (!saved) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '图片响应已写入但尚未核实。')
   return saved
 }
 
-function storageFailure(error: unknown): never {
+function storageFailure(identity: ImageResponseIdentity, diagnostic: StorageDiagnostic, error: unknown): never {
+  logStorageFailure(identity, diagnostic, error)
+  if (diagnostic.phase === 'receive') return runtimeError('RUNTIME_IMAGE_RESPONSE_INTERRUPTED', '图片响应流未完整接收，原调用状态保留。')
   if (error instanceof Error && 'code' in error && typeof error.code === 'string' && error.code.startsWith('RUNTIME_')) throw error
   if (error instanceof z.ZodError || error instanceof SyntaxError) return runtimeError('RUNTIME_RECEIPT_INVALID', '图片原响应格式校验失败。')
   return runtimeError('RUNTIME_STORAGE_UNAVAILABLE', '图片响应私有存储暂不可用，原调用状态保留。')
 }
 export async function prepareImageResponseStorage(identity: ImageResponseIdentity) {
-  try { await prepareStorage(identity) } catch (error) { return storageFailure(error) }
+  const diagnostic: StorageDiagnostic = { phase: 'prepare' }
+  try { await prepareStorage(identity) } catch (error) { return storageFailure(identity, diagnostic, error) }
 }
 export async function readImageResponse(identity: ImageResponseIdentity, expected?: z.infer<typeof imageBlobSchema>) {
-  try { return await readResponse(identity, expected) } catch (error) { return storageFailure(error) }
+  const diagnostic: StorageDiagnostic = { phase: 'read', httpStatus: expected?.httpStatus }
+  try { return await readResponse(identity, expected, diagnostic) } catch (error) { return storageFailure(identity, diagnostic, error) }
 }
 export async function storeImageResponse(identity: ImageResponseIdentity, httpStatus: number, stream: AsyncIterable<Uint8Array>) {
-  try { return await storeResponse(identity, httpStatus, stream) } catch (error) { return storageFailure(error) }
+  const diagnostic: StorageDiagnostic = { phase: 'prepare', httpStatus, receivedBytes: 0 }
+  try { return await storeResponse(identity, httpStatus, stream, diagnostic) } catch (error) { return storageFailure(identity, diagnostic, error) }
 }

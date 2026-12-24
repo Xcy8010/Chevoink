@@ -1177,7 +1177,7 @@ export async function getSearchRefundState(userId: string, originalIdempotencyKe
 }
 
 const imageRefundEvidenceSchema = z.object({
-  outcome: z.enum(['rejected', 'empty', 'unknown']),
+  outcome: z.enum(['rejected', 'empty', 'unknown', 'source_missing']),
   deliveredImages: z.literal(0),
 }).strict()
 

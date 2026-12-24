@@ -144,7 +144,7 @@ it.each([520, 522, 524, 529, 599, 425, 408, 429, 500, 502, 503, 504])('separates
   expect(outbox.create.mock.invocationCallOrder[0]).toBeLessThan(mocks.append.mock.invocationCallOrder[0])
 })
 
-it('checks the same missing-usage retry at dispatch and stops on late positive usage', async () => {
+it('keeps the authenticated missing-usage retry at dispatch after a late accounting correction', async () => {
   const { plan, attempt, outbox, tx } = scenario(500)
   attempt.usageReceipt = null
   const decision = await plan()
@@ -163,7 +163,7 @@ it('checks the same missing-usage retry at dispatch and stops on late positive u
   }))
   await expect(dispatch({ ...lease, epoch: 2n })).rejects.toMatchObject({ code: 'MODEL_AUTO_RETRY_EXPIRED' })
   attempt.usageReceipt = { ...zero, promptTokens: 1 }
-  await expect(dispatch()).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+  await expect(dispatch()).resolves.toBeUndefined()
 })
 
 it.each([500, 502, 503, 504])('checks corrected HTTP %i usage before continuing', async status => {

@@ -9,7 +9,8 @@ import { DataAccessError } from './prisma.js'
 import { allowPublicUploadDirectory, writePublicUploadFile } from './public-upload-files.js'
 
 const MANAGED_NOVEL_COVER_PREFIX = '/api/uploads/novel-covers/'
-const MAX_NOVEL_COVER_BYTES = 3 * 1024 * 1024
+const MAX_IMPORTED_NOVEL_COVER_BYTES = 3 * 1024 * 1024
+const MAX_GENERATED_NOVEL_COVER_BYTES = MAX_MANUAL_NOVEL_COVER_BYTES
 /** 远程封面下载时限：生图 CDN 跨境较慢，放宽到 60s */
 const REMOTE_COVER_FETCH_TIMEOUT_MS = 60000
 const REMOTE_COVER_USER_AGENT =
@@ -33,7 +34,7 @@ function getNovelCoverDirectory() {
   return path.join(getUploadsRoot(), 'novel-covers')
 }
 
-function parseNovelCoverDataUrl(dataUrl: string, maxBytes = MAX_NOVEL_COVER_BYTES): {
+function parseNovelCoverDataUrl(dataUrl: string, maxBytes = MAX_IMPORTED_NOVEL_COVER_BYTES): {
   mimeType: SupportedNovelCoverMimeType
   buffer: Buffer
 } {
@@ -59,7 +60,7 @@ function parseNovelCoverDataUrl(dataUrl: string, maxBytes = MAX_NOVEL_COVER_BYTE
 }
 
 export async function storeNovelCoverDataUrl(dataUrl: string, source: 'generated' | 'manual' = 'generated'): Promise<string> {
-  const limit = source === 'manual' ? MAX_MANUAL_NOVEL_COVER_BYTES : MAX_NOVEL_COVER_BYTES
+  const limit = source === 'manual' ? MAX_MANUAL_NOVEL_COVER_BYTES : MAX_GENERATED_NOVEL_COVER_BYTES
   const { mimeType, buffer } = parseNovelCoverDataUrl(dataUrl, limit)
   return writeCoverBuffer(mimeType, buffer)
 }
@@ -126,14 +127,17 @@ export async function storeNovelCoverFromRemoteUrl(remoteUrl: string): Promise<s
     redirect: 'follow',
   })
 
+  if (response.status === 404 || response.status === 410) {
+    throw new DataAccessError(404, 'COVER_STORAGE_SOURCE_MISSING', '原始封面图片已失效。')
+  }
   if (!response.ok) {
     throw new Error(`远程封面下载失败：HTTP ${response.status}`)
   }
 
   const buffer = Buffer.from(await response.arrayBuffer())
 
-  if (!buffer.byteLength || buffer.byteLength > MAX_NOVEL_COVER_BYTES) {
-    throw new Error('远程封面为空或超过 3MB。')
+  if (!buffer.byteLength || buffer.byteLength > MAX_GENERATED_NOVEL_COVER_BYTES) {
+    throw new Error('远程封面为空或超过 10 MiB。')
   }
 
   const mimeType = sniffRemoteCoverMime(buffer)

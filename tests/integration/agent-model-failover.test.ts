@@ -518,9 +518,9 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           expect(await prisma.agentRun.count({ where: { sessionId: f.sessionId } })).toBe(1)
           const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
           expect(pause.payload).toMatchObject({ reason: 'user_stop' })
-          expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
-            resumeRunId: f.runId, interruption: { code: 'model_receipt_pending' },
-          })
+          const stoppedHistory = await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })
+          expect(stoppedHistory.resumeRunId).toBe(f.runId)
+          expect(stoppedHistory.interruption).toBeUndefined()
           serviceRecovered = true
           const input = { sessionId: f.sessionId, novelId: f.novelId, mode: 'build' as const, resumeRunId: f.runId,
             clientRequestId: randomUUID(), prompt: 'Please preserve the completed chapter and continue checking it.' }
@@ -570,6 +570,20 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
         }
         if (automatic) {
           if (automatic === 'corrected' || automatic === 'stale' || automatic === 'resumed') {
+            if (automatic !== 'stale') {
+              // These cases assert recovered cursor/late-accounting identity, not elapsed backoff.
+              // The separate cooldown/rate-limit cases still use real time.
+              let waits = 0
+              vi.spyOn(await import('../../api/lib/agent/runtime-wait.js'), 'waitForAgent').mockImplementation(async () => {
+                if (++waits > 8) {
+                  const attempts = await prisma.agentProviderAttempt.findMany({ where: { operation: { taskRootId: f.rootId } },
+                    orderBy: { createdAt: 'asc' }, select: { status: true, result: true, operation: { select: { operationKey: true } } } })
+                  throw new Error('fixture repeated recovery: wire calls=' + fetcher.mock.calls.length + ', recovered=' + serviceRecovered
+                    + ', attempts=' + JSON.stringify(attempts.map(a => ({ status: a.status, operation: a.operation.operationKey, code: (a.result as { result?: { code?: string } } | null)?.result?.code }))))
+                }
+                return false
+              })
+            }
             for (let step = 0; step < 12 && !fetcher.mock.calls.length; step++) {
               const cursor = await readDeviceEffectCursor(lease)
               expect(await advanceDeviceExecution(lease, nextDeviceEffect(cursor.turn), signal)).toBe('progress')
@@ -607,10 +621,12 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
               await recordProviderUsage({ userId: f.userId, attemptId: original.id, requestHash: original.requestHash,
                 revision: 2, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
               await prisma.agentRun.update({ where: { id: retry.run.id }, data: { status: 'running', startedAt: new Date() } })
+              serviceRecovered = true
               await deliver(await getLease(retry.run.id))
-              expect(fetcher).toHaveBeenCalledOnce()
-              expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: retry.run.id, type: 'run.paused' } }))
-                .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
+              expect(fetcher).toHaveBeenCalledTimes(2)
+              expect(await prisma.agentExecutionOutbox.count({ where: { runId: retry.run.id, type: 'run.paused' } })).toBe(0)
+              expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: original.id } })).toMatchObject({ promptTokens: 1, settlementStatus: 'pending' })
+              expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + original.operationId } })).toBe(0)
               return
             }
             if (automatic === 'stale') {
@@ -629,15 +645,13 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             }
             await recordProviderUsage({ userId: f.userId, attemptId: original.id, requestHash: original.requestHash,
               revision: 2, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
+            serviceRecovered = true
             await deliver(lease)
-            expect(fetcher).toHaveBeenCalledOnce()
-            expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: f.runId, type: 'run.paused' } }))
-              .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
-            await publishCommittedHistory(f.userId, f.runId)
-            expect(await listLoopSessionMessages(f.userId, f.sessionId, { runLimit: 1 })).toMatchObject({
-              interruption: { code: 'MODEL_RETRY_BLOCKED' },
-            })
-            expect(await getTaskCreditUsage(f.userId, f.runId)).toMatchObject({ unresolvedProviderAttempts: 1 })
+            expect(fetcher).toHaveBeenCalledTimes(2)
+            expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'run.paused' } })).toBe(0)
+            expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: original.id } })).toMatchObject({ promptTokens: 1, settlementStatus: 'pending' })
+            expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + original.operationId } })).toBe(0)
+            expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'completed' })
             return
           }
           if (automatic === 'cooldown') await renewRunLease(lease, 90000)
@@ -788,10 +802,11 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           await recordProviderUsage({ userId: f.userId, attemptId: before.id, requestHash: before.requestHash,
             revision: 1, usage: { source: 'reported', promptTokens: 1, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 1 } })
           await deliver(await getLease(dispatchRunId))
-          expect(fetcher).toHaveBeenCalledOnce()
-          expect(await prisma.agentProviderAttempt.count({ where: { runId: dispatchRunId, dispatchedAt: { not: null } } })).toBe(0)
-          expect(await prisma.agentExecutionOutbox.findFirst({ where: { runId: dispatchRunId, type: 'run.paused' } }))
-            .toMatchObject({ payload: { reason: 'model_receipt_pending' } })
+          expect(fetcher).toHaveBeenCalledTimes(2)
+          expect(await prisma.agentProviderAttempt.count({ where: { runId: dispatchRunId, dispatchedAt: { not: null } } })).toBe(1)
+          expect(await prisma.agentExecutionOutbox.count({ where: { runId: dispatchRunId, type: 'run.paused' } })).toBe(0)
+          expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: before.id } })).toMatchObject({ promptTokens: 1, settlementStatus: 'pending' })
+          expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + before.operationId } })).toBe(0)
           return
         }
         await deliver(await getLease(firstRetry.run.id))

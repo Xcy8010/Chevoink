@@ -5,7 +5,7 @@ import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateW
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
-import { argumentRepairGuidance, argumentRepairTools, pendingDraftRepair, repeatedUnproductiveAnswer, stalledOutputNotice } from './tool-turn-history.js'
+import { argumentRepairGuidance, argumentRepairTools, cutoffRecoveryStage, cutoffRecoveryTactics, pendingDraftRepair, repeatedUnproductiveAnswer, stalledOutputNotice } from './tool-turn-history.js'
 import { promisesFurtherAction, unfinishedPlanAfterRead } from './completion-guard.js'
 import { readCurrentSavedTaskChapters } from './saved-chapter-work.js'
 import { containsSerializedAgentToolCall } from '../../../shared/agent-output.js'
@@ -82,9 +82,12 @@ export async function advanceDurableContinuation(token: RunLeaseToken) {
         && await tx.agentExecutionOutbox.findFirst({ where: { id: resume.data.pauseEventId, taskRootId: lease.taskRootId,
           runId: resume.data.sourceRunId, type: 'run.paused', sequence: { lt: resumed.sequence } } })
     }
-    // A settled, empty answer gets one targeted correction. A worker restart
-    // cannot purchase another attempt or treat the empty answer as success.
-    if (repeatedUnproductiveAnswer(beforeAnswer, result.content, result.finishReason) && !await explicitlyResumed()) {
+    // A reasoning cutoff is not an empty successful answer. Exhaust the
+    // distinct request adaptations before the existing no-progress stop;
+    // do not blindly replay the same request or call it a delivery.
+    const adaptiveCutoff = result.finishReason === 'length' && !result.content.trim()
+      && cutoffRecoveryStage(beforeAnswer) < cutoffRecoveryTactics.length
+    if (!adaptiveCutoff && repeatedUnproductiveAnswer(beforeAnswer, result.content, result.finishReason) && !await explicitlyResumed()) {
       return { kind: 'needs_attention' as const, frame,
         reason: stalledOutputNotice }
     }

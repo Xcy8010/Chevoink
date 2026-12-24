@@ -67,7 +67,9 @@ describe('interrupted custom turn', () => {
     const result = { outcome: 'unknown', result: { reason } }
     Object.assign(a, { result, resultHash: runtimeJsonHash(result) })
     if (reason === 'aborted') {
-      expect(await interruptedTurn(tx, op, 'model')).toBeNull()
+      // Device or transport cancellation is not an author stop. It has the
+      // same immutable aborted receipt and must also be resumable.
+      expect(await interruptedTurn(tx, op, 'model')).toMatchObject({ attemptId: a.id })
       expect(await interruptedTurn(tx, op, 'model', false, true)).toMatchObject({ attemptId: a.id })
       expect(await interruptedTurn(tx, op, 'model', true, true)).toMatchObject({ attemptId: a.id })
     } else {
