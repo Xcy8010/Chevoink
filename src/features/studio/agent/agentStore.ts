@@ -107,6 +107,8 @@ function parseQuestionArgs(callId: string, args: unknown): PendingQuestion | nul
 /** 本次 run 对工作区（章节/作品）的写入活动，驱动变更条 UI 与动效 */
 export type WorkspaceActivity = {
   callId: string
+  /** The owning assistant message identifies a call across resumed runs. */
+  messageId?: string
   toolName: string
   label: string
   chapterId: string | null
@@ -365,7 +367,7 @@ type AgentStoreState = {
   clearToolNavigationRequest: () => void
   requestMemorySpotlight: (memoryType: string, title: string, memoryId?: string) => void
   /** 将刚通过作者审查的写入活动标记为已接受；执行成功本身仍只是已完成。 */
-  markWorkspaceActivitiesAccepted: (criteria: { chapterId?: string; toolNames?: string[]; all?: boolean }) => void
+  markWorkspaceActivitiesAccepted: (criteria: { chapterId?: string; planId?: string; toolNames?: string[]; all?: boolean; receipts?: Array<{ runId: string; callId: string }>; runId?: string; reviewAfter?: string }) => void
 }
 
 const emptyUsage: AgentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
@@ -408,6 +410,12 @@ function readAcceptedToolCalls(): Set<string> {
 
 let acceptedToolCalls = readAcceptedToolCalls()
 
+const acceptedReceiptKey = (messageId: string, callId: string) => JSON.stringify([messageId, callId])
+function isAcceptedReceipt(messageId: string, callId: string) {
+  // Keep existing persisted acceptances readable; new decisions are message-scoped.
+  return acceptedToolCalls.has(acceptedReceiptKey(messageId, callId)) || acceptedToolCalls.has(callId)
+}
+
 function persistAcceptedToolCalls() {
   try {
     const recent = Array.from(acceptedToolCalls).slice(-500)
@@ -422,7 +430,7 @@ function decorateAcceptedMessages(messages: AgentUIMessage[]): AgentUIMessage[] 
   return messages.map((message) => ({
     ...message,
     parts: message.parts.map((part) =>
-      part.type === 'tool-call' && acceptedToolCalls.has(part.callId) ? { ...part, accepted: true } : part,
+      part.type === 'tool-call' && isAcceptedReceipt(message.id, part.callId) ? { ...part, accepted: true } : part,
     ),
   }))
 }
@@ -499,6 +507,7 @@ function deriveSessionStateFromMessages(messages: AgentUIMessage[]): {
       const extracted = activityFromDisplay(part.display)
       workspaceActivities.push({
         callId: part.callId,
+        messageId: message.id,
         toolName: part.toolName,
         label: extracted.label ?? WRITE_TOOL_LABELS[part.toolName] ?? part.title,
         chapterId: extracted.chapterId,
@@ -508,7 +517,7 @@ function deriveSessionStateFromMessages(messages: AgentUIMessage[]): {
         after: extracted.after,
         summary: part.summary,
         status: part.status === 'running' ? 'running' : part.status === 'success' ? 'done' : 'failed',
-        accepted: Boolean(part.accepted || acceptedToolCalls.has(part.callId)),
+        accepted: Boolean(part.accepted || isAcceptedReceipt(message.id, part.callId)),
       })
     }
   }
@@ -1360,25 +1369,46 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   markWorkspaceActivitiesAccepted: (criteria) =>
     set((state) => {
-      const matching = state.workspaceActivities.filter((activity) => {
-        if (activity.status !== 'done' || activity.accepted) return false
-        if (criteria.all) return true
-        if (criteria.chapterId && activity.chapterId === criteria.chapterId) return true
-        return Boolean(criteria.toolNames?.includes(activity.toolName))
-      })
-      const selected = criteria.all || criteria.chapterId ? matching : matching.slice(-1)
-      const callIds = new Set(selected.map((activity) => activity.callId))
-      if (callIds.size === 0) return state
-      for (const callId of callIds) acceptedToolCalls.add(callId)
+      const matching: string[] = []
+      const scoped = criteria.receipts !== undefined || criteria.runId !== undefined
+      for (const message of state.messages) {
+        for (const part of message.parts) {
+          if (part.type !== 'tool-call' || part.status !== 'success' || part.accepted || part.subagentCallId) continue
+          if (criteria.receipts !== undefined && !criteria.receipts.some(receipt => receipt.callId === part.callId && messageBelongsToRun(message, receipt.runId))) continue
+          if (criteria.runId !== undefined && !messageBelongsToRun(message, criteria.runId)) continue
+          const display = part.display
+          if (criteria.chapterId !== undefined) {
+            const change = display?.kind === 'chapterDiff' ? display : qualityAppliedBodyChange(display)
+            if (change?.chapterId !== criteria.chapterId || change.before === change.after || (criteria.reviewAfter !== undefined && change.after !== criteria.reviewAfter)) continue
+          } else if (criteria.planId !== undefined) {
+            if ((display?.kind !== 'planDiff' && display?.kind !== 'planFile') || display.artifactId !== criteria.planId) continue
+            if (display.kind === 'planDiff' && display.before === display.after) continue
+            if (criteria.reviewAfter !== undefined && (display.kind === 'planDiff' ? display.after : display.content) !== criteria.reviewAfter) continue
+          } else if (!criteria.all && !criteria.toolNames?.includes(part.toolName)) continue
+          if (criteria.toolNames && !criteria.toolNames.includes(part.toolName)) continue
+          // Do not accept a tool which never contributed to the workspace activity list.
+          const activity = state.workspaceActivities.find(item => item.callId === part.callId && (item.messageId === undefined || item.messageId === message.id))
+          if (!activity || activity.status !== 'done' || activity.accepted) continue
+          matching.push(acceptedReceiptKey(message.id, part.callId))
+        }
+      }
+      // A legacy stored review has only the last run and resulting body. Mark it
+      // only if one receipt matches that evidence unambiguously.
+      const selected = criteria.runId !== undefined && criteria.receipts === undefined && criteria.reviewAfter !== undefined
+        ? (matching.length === 1 ? matching : [])
+        : scoped || criteria.all || criteria.chapterId || criteria.planId ? matching : matching.slice(-1)
+      const receiptKeys = new Set(selected)
+      if (receiptKeys.size === 0) return state
+      for (const key of receiptKeys) acceptedToolCalls.add(key)
       persistAcceptedToolCalls()
       return {
         workspaceActivities: state.workspaceActivities.map((activity) =>
-          callIds.has(activity.callId) ? { ...activity, accepted: true } : activity,
+          activity.messageId !== undefined && receiptKeys.has(acceptedReceiptKey(activity.messageId, activity.callId)) ? { ...activity, accepted: true } : activity,
         ),
         messages: state.messages.map((message) => ({
           ...message,
           parts: message.parts.map((part) =>
-            part.type === 'tool-call' && callIds.has(part.callId) ? { ...part, accepted: true } : part,
+            part.type === 'tool-call' && receiptKeys.has(acceptedReceiptKey(message.id, part.callId)) ? { ...part, accepted: true } : part,
           ),
         })),
       }
@@ -1610,7 +1640,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             .find(part => matchesToolEvent(part, event))
           const question = event.toolName === 'ask_user' ? parseQuestionArgs(event.callId, event.args) : null
           // 同一 callId 可能先收到参数生成中的预告事件（args 为 null），再收到执行时的正式事件：按 callId upsert 保证只有一张卡片
-          const existingActivity = state.workspaceActivities.some((activity) => activity.callId === event.callId)
+          const existingActivity = state.workspaceActivities.some((activity) => activity.callId === event.callId && activity.messageId === event.messageId)
           return {
             ...base,
             ...(!isSubagentInternal && (!priorCall || priorCall.type === 'tool-call' && priorCall.preparing)
@@ -1629,6 +1659,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
                     ...state.workspaceActivities,
                     {
                       callId: event.callId,
+                      messageId: event.messageId,
                       toolName: event.toolName,
                       label: getAgentToolPresentation(event.toolName).label,
                       chapterId: null,
@@ -1792,10 +1823,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             liveToolDrafts: event.subagentCallId ? state.liveToolDrafts : Object.fromEntries(Object.entries(state.liveToolDrafts).filter(([callId]) => callId !== event.callId)),
             workspaceActivities: [...state.workspaceActivities, ...(!event.subagentCallId
               && (WORKSPACE_WRITE_TOOLS.has(event.toolName) || event.ok && (event.display?.kind === 'chapterDiff' || event.display?.kind === 'planDiff' || qualityAppliedBodyChange(event.display)))
-              && !state.workspaceActivities.some(activity => activity.callId === event.callId)
-              ? [{ callId: event.callId, toolName: WORKSPACE_WRITE_TOOLS.has(event.toolName) || qualityAppliedBodyChange(event.display) ? event.toolName : 'body_edit',
+              && !state.workspaceActivities.some(activity => activity.callId === event.callId && activity.messageId === event.messageId)
+              ? [{ callId: event.callId, messageId: event.messageId, toolName: WORKSPACE_WRITE_TOOLS.has(event.toolName) || qualityAppliedBodyChange(event.display) ? event.toolName : 'body_edit',
                   label: extracted.label ?? WRITE_TOOL_LABELS[event.toolName] ?? '正文变更', chapterId: extracted.chapterId, deltaChars: extracted.deltaChars, status: event.ok ? 'done' as const : 'failed' as const }] : [])].map((activity) =>
-              !event.subagentCallId && activity.callId === event.callId
+              !event.subagentCallId && activity.callId === event.callId && activity.messageId === event.messageId
                 ? {
                     ...activity,
                     status: event.ok ? ('done' as const) : ('failed' as const),

@@ -6,23 +6,26 @@ import { PENDING_CHAPTER_REVIEW_STORAGE_PREFIX, PENDING_PLAN_REVIEW_STORAGE_PREF
 export function usePendingReviewStorage(
   novelId: string,
   chapters: ChapterPendingReview[],
-  plan: PlanPendingReview | null,
+  plan: PlanPendingReview | PlanPendingReview[] | null,
   setChapters: Dispatch<SetStateAction<ChapterPendingReview[]>>,
-  setPlan: Dispatch<SetStateAction<PlanPendingReview | null>>,
+  setPlan: Dispatch<SetStateAction<PlanPendingReview | null>> | Dispatch<SetStateAction<PlanPendingReview[]>>,
 ) {
   const [hydratedNovelId, setHydratedNovelId] = useState<string>()
   const latest = useRef({ novelId, hydratedNovelId, chapters, plan })
   latest.current = { novelId, hydratedNovelId, chapters, plan }
   useLayoutEffect(() => {
     setChapters(readStoredPendingReviewList<ChapterPendingReview>(`${PENDING_CHAPTER_REVIEW_STORAGE_PREFIX}${novelId}`))
-    setPlan(readStoredPendingReview<PlanPendingReview>(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${novelId}`))
+    if (Array.isArray(plan)) (setPlan as Dispatch<SetStateAction<PlanPendingReview[]>>)(readStoredPendingReviewList<PlanPendingReview>(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${novelId}`))
+    else (setPlan as Dispatch<SetStateAction<PlanPendingReview | null>>)(readStoredPendingReview<PlanPendingReview>(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${novelId}`))
     setHydratedNovelId(novelId)
+    // The selected storage format is fixed by the owning component.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [novelId, setChapters, setPlan])
   useLayoutEffect(() => {
     // The outgoing commit still contains the previous novel's review values.
     if (hydratedNovelId !== novelId) return
     writeStoredPendingReview(`${PENDING_CHAPTER_REVIEW_STORAGE_PREFIX}${novelId}`, chapters.length ? chapters : null)
-    writeStoredPendingReview(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${novelId}`, plan)
+    writeStoredPendingReview(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${novelId}`, Array.isArray(plan) && !plan.length ? null : plan)
   }, [novelId, hydratedNovelId, chapters, plan])
   return useCallback((chapterReviews?: ChapterPendingReview[]) => {
     const current = latest.current
@@ -35,6 +38,6 @@ export function usePendingReviewStorage(
     }
     const reviews = chapterReviews ?? current.chapters
     write(`${PENDING_CHAPTER_REVIEW_STORAGE_PREFIX}${current.novelId}`, reviews.length ? reviews : null)
-    write(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${current.novelId}`, current.plan)
+    write(`${PENDING_PLAN_REVIEW_STORAGE_PREFIX}${current.novelId}`, Array.isArray(current.plan) && !current.plan.length ? null : current.plan)
   }, [])
 }

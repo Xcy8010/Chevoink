@@ -71,3 +71,18 @@ describe('paragraph review decisions', () => {
     expect(rows.filter(row=>row.kind==='unchanged').map(row=>row.text)).toEqual(['anchor'])
   })
 })
+
+import { removeInlineBoundary, editParagraphReview } from '@/features/studio/components/diff'
+
+it('removes the exact neighboring newline, even on empty rows, and retains the resulting insertion point', () => {
+  expect(removeInlineBoundary('a\n\n\nb', 1, '', '', true)).toMatchObject({ content: 'a\n\nb', caret: 1 })
+  expect(removeInlineBoundary('a\n\n\nb', 1, '', '', false)).toMatchObject({ content: 'a\n\nb', caret: 2 })
+  expect(removeInlineBoundary('abc\ndef', 1, 'def', 'edited', true)).toMatchObject({ content: 'abcedited', caret: 3 })
+  expect(removeInlineBoundary('abc\r\ndef', 0, 'abc', 'x', false)).toMatchObject({ content: 'xdef', caret: 1 })
+  expect(removeInlineBoundary('abc', 0, 'abc', 'x', false)).toBeNull()
+  expect(removeInlineBoundary('abc\ndef', 1, 'other', 'x', true)).toBeNull()
+})
+
+it('allows replacing an entirely empty current document without dropping historical removals', () => {
+  expect(editParagraphReview('first\nsecond','',0,'','replacement')).toEqual({before:'first\nsecond',after:'replacement'})
+})

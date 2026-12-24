@@ -55,7 +55,9 @@ import { useImportCapabilities } from './components/use-import-capabilities'
 import { importDirectly } from './import-api'
 import { liveImportHandoff, readImportHandoff, readImportJobId, clearImportHandoff, type ImportAgentAttachment } from './lib/import-handoff'
 import type { NovelImportModelSelection } from '../../../shared/contracts/novel-import.js'
-import { buildReviewDiff, resolveReviewHunk, resolveParagraphReview } from './components/diff'
+import { buildReviewDiff, resolveReviewHunk } from './components/diff'
+import { recordAuthorChapterSave, recordAuthorPlanSave, authorReviewEdit, advanceAgentReview, chapterReviewHasChanges, planReviewHasChanges, reviewAlignment, reviewLineEdit, type ReviewEditSpan } from './lib/manual-review'
+import { resolveAlignedReview, type ReviewAlignment } from './components/review-alignment'
 import MetaPanel from './components/MetaPanel'
 import NovelCoverCropDialog from './components/NovelCoverCropDialog'
 import PublishMetadataDialog from './components/PublishMetadataDialog'
@@ -480,10 +482,25 @@ export default function StudioWorkspace() {
       if (workspaceOwnerRef.current === owner) refreshPlanLinks()
     })
   }, [activeNovelId, taskScopeOwner, agentSessionId, refreshPlanLinks])
+  const authorPlanBaselines = useRef(new Map<string, { scope: string; title: string; content: string }>())
   const { flushPlanServerSync, schedulePlanServerSync, awaitPlanServerSync, savePlanMetadata } = usePlanSync((item, novelId, savedContent) => {
     if (novelId !== `${workspaceOwnerRef.current.novelId}:${workspaceOwnerRef.current.epoch}`) return
     setServerPlanFiles(current => current.map(plan => plan.backendArtifactId === item.id
       ? { ...mergeServerPlanFile(item, plan, savedContent), id: plan.id, artifactId: plan.artifactId } : plan))
+    if (savedContent !== undefined && item.content === savedContent) {
+      const prior = authorPlanBaselines.current.get(item.id)
+      if (prior?.scope === novelId) {
+        const existing = pendingPlanReviewsRef.current.find(review => review.backendArtifactId === item.id) ?? null
+        if (prior.content !== item.content || (existing && prior.title !== item.title)) replacePlanReview(item.id, recordAuthorPlanSave(existing, prior, item))
+        authorPlanBaselines.current.set(item.id, { scope: novelId, title: item.title, content: item.content })
+      }
+    }
+    if (savedContent === undefined) {
+      const existing = pendingPlanReviewsRef.current.find(review => review.backendArtifactId === item.id)
+      if (existing && existing.after === item.content && existing.title !== item.title) replacePlanReview(item.id, recordAuthorPlanSave(existing, { title: existing.title, content: existing.after }, item))
+      const prior = authorPlanBaselines.current.get(item.id)
+      if (prior?.scope === novelId && prior.content === item.content) authorPlanBaselines.current.set(item.id, { ...prior, title: item.title })
+    }
     if (savedContent !== undefined) setAgentArtifacts(current => current.map(artifact => {
       if (artifact.backendArtifactId !== item.id || !artifact.planLocalDraft) return artifact
       const saved = (artifact.rawContent ?? artifact.content) === item.content && artifact.title === item.title
@@ -515,14 +532,21 @@ export default function StudioWorkspace() {
     setReviewHandoffChapterId(null)
   }, [selectedChapterId])
   // 计划审查条（plan/14 方案F）：plan_save 更新既有计划后非阻塞事后审，新建计划不触发
-  const [pendingPlanReview, setPendingPlanReview] = useState<PlanPendingReview | null>(null)
-  const pendingPlanReviewRef = useRef(pendingPlanReview)
-  pendingPlanReviewRef.current = pendingPlanReview
+  const [pendingPlanReviews, setPendingPlanReviews] = useState<PlanPendingReview[]>([])
+  const pendingPlanReviewsRef = useRef(pendingPlanReviews)
+  pendingPlanReviewsRef.current = pendingPlanReviews
+  const pendingPlanReview = pendingPlanReviews.at(-1) ?? null
+  const replacePlanReview = (target: string, next: PlanPendingReview | null) => {
+    const reviews = pendingPlanReviewsRef.current.filter(item => item.backendArtifactId !== target)
+    if (next) reviews.push(next)
+    pendingPlanReviewsRef.current = reviews
+    setPendingPlanReviews(reviews)
+  }
   const [pendingPlanReviewBusy, setPendingPlanReviewBusy] = useState(false)
   const pendingReviewBusyRef = useRef(pendingChapterReviewBusy || pendingPlanReviewBusy)
   pendingReviewBusyRef.current = pendingChapterReviewBusy || pendingPlanReviewBusy
   // 审查态持久化：刷新页面后恢复未定夺的审查条与 diff 视图（fix2b）
-  const flushPendingReviews = usePendingReviewStorage(activeNovelId, pendingChapterReviews, pendingPlanReview, setPendingChapterReviews, setPendingPlanReview)
+  const flushPendingReviews = usePendingReviewStorage(activeNovelId, pendingChapterReviews, pendingPlanReviews, setPendingChapterReviews, setPendingPlanReviews)
   const [workspaceDialog, setWorkspaceDialog] = useState<{
     title: string
     description: string
@@ -1359,20 +1383,25 @@ export default function StudioWorkspace() {
       // 同一章节连续写入（如 chapter_write 后再 append）：保留最早的 before/回滚快照，仅推进 after；
       // 其他章节的审查态不受影响（fix：新章写入不再覆盖旧章未定夺的审查）
       if (currentReview) {
+        const previousBefore = currentReview.before?.content ?? ''
+        const advanced = advanceAgentReview(previousBefore, currentReview.after.content, afterState.content, currentReview.alignment, !currentReview.runId)
         const next = pendingChapterReviewsRef.current.map((item) =>
             item.chapterId === display.chapterId
               ? {
                   ...item,
+                  before: item.before || advanced.before !== previousBefore ? { ...(item.before ?? item.after), content: advanced.before } : null,
                   after: afterState,
                   runId: event.runId,
                   lastAppliedEvent: { runId: event.runId, seq: event.seq },
+                  agentReceipts: [...(item.agentReceipts ?? []), { runId: event.runId, callId: event.callId }],
+                  alignment: advanced.alignment,
                   description: buildChapterReviewDescription(
                     item.before === null ? 'create' : 'replace',
                     display.chapterTitle,
                   ),
                 }
               : item,
-          )
+          ).filter(item => item.chapterId !== display.chapterId || chapterReviewHasChanges(item))
         pendingChapterReviewsRef.current = next
         setPendingChapterReviews(next)
         return
@@ -1426,7 +1455,7 @@ export default function StudioWorkspace() {
             display.chapterTitle,
           ),
           runId: event.runId,
-        }), lastAppliedEvent: { runId: event.runId, seq: event.seq } },
+        }), lastAppliedEvent: { runId: event.runId, seq: event.seq }, agentReceipts: [{ runId: event.runId, callId: event.callId }], alignment: reviewAlignment(isCreate ? '' : display.before, afterState.content) },
       ]
       pendingChapterReviewsRef.current = next
       setPendingChapterReviews(next)
@@ -1665,7 +1694,7 @@ export default function StudioWorkspace() {
       // plan_save：把规划文档直接写进左侧「计划」文件夹并选中，无需用户手动存入
       if (event.type === 'tool.result' && event.ok && event.display?.kind === 'planFile') {
         const display = event.display
-        const existing = pendingPlanReviewRef.current?.backendArtifactId === display.artifactId ? pendingPlanReviewRef.current : null
+        const existing = pendingPlanReviewsRef.current.find(item => item.backendArtifactId === display.artifactId) ?? null
         if (isReviewStreamReplay(existing?.lastAppliedEvent, event)
           || (existing?.runId === event.runId && existing.after === display.content && existing.title === display.title)) return
         const planArtifact: AgentArtifact = {
@@ -1713,9 +1742,12 @@ export default function StudioWorkspace() {
           ...current.filter((plan) => plan.backendArtifactId !== display.artifactId),
         ]})
         // 新建计划也挂审查条：空基线→全绿新增，撤销即从计划夹移除
-        const review: PlanPendingReview = existing ? {
+        const advanced = existing ? advanceAgentReview(existing.before, existing.after, display.content, existing.alignment, !existing.runId) : null
+        const review: PlanPendingReview = existing && advanced ? {
           ...existing, title: display.title, after: display.content, runId: event.runId,
+          before: advanced.before, alignment: advanced.alignment, partialAccepted: existing.partialAccepted || advanced.before !== existing.before,
           lastAppliedEvent: { runId: event.runId, seq: event.seq },
+          agentReceipts: [...(existing.agentReceipts ?? []), { runId: event.runId, callId: event.callId }],
         } : {
           id: `plan-review-${display.artifactId}-${Date.now()}`,
           backendArtifactId: display.artifactId,
@@ -1728,16 +1760,17 @@ export default function StudioWorkspace() {
           runId: event.runId,
           createdAt: event.ts,
           lastAppliedEvent: { runId: event.runId, seq: event.seq },
+          agentReceipts: [{ runId: event.runId, callId: event.callId }],
+          alignment: reviewAlignment('', display.content),
         }
-        pendingPlanReviewRef.current = review
-        setPendingPlanReview(review)
+        replacePlanReview(review.backendArtifactId, planReviewHasChanges(review) ? review : null)
         return
       }
 
       // plan_save 更新既有计划（planDiff）：先落库后审——同步新内容到计划夹，再挂出审查条供保留/撤销
       if (event.type === 'tool.result' && event.ok && event.display?.kind === 'planDiff') {
         const display = event.display
-        const existing = pendingPlanReviewRef.current?.backendArtifactId === display.artifactId ? pendingPlanReviewRef.current : null
+        const existing = pendingPlanReviewsRef.current.find(item => item.backendArtifactId === display.artifactId) ?? null
         if (isReviewStreamReplay(existing?.lastAppliedEvent, event)
           || (existing?.runId === event.runId && existing.after === display.after && existing.title === display.title)) return
         const planArtifact: AgentArtifact = {
@@ -1783,13 +1816,16 @@ export default function StudioWorkspace() {
           ...current.filter((plan) => plan.backendArtifactId !== display.artifactId),
         ]})
         // 同一份计划连续修订：保留最早的 before，仅推进 after
-        const review: PlanPendingReview = existing
+        const advanced = existing ? advanceAgentReview(existing.before, existing.after, display.after, existing.alignment, !existing.runId) : null
+        const review: PlanPendingReview = existing && advanced
             ? {
                 ...existing,
+                before: advanced.before, alignment: advanced.alignment, partialAccepted: existing.partialAccepted || advanced.before !== existing.before,
                 title: display.title,
                 after: display.after,
                 runId: event.runId,
                 lastAppliedEvent: { runId: event.runId, seq: event.seq },
+                agentReceipts: [...(existing.agentReceipts ?? []), { runId: event.runId, callId: event.callId }],
                 description: `已更新计划《${display.title}》，确认是否保留本次修订`,
               }
             : {
@@ -1803,9 +1839,10 @@ export default function StudioWorkspace() {
                 runId: event.runId,
                 createdAt: event.ts,
                 lastAppliedEvent: { runId: event.runId, seq: event.seq },
+                agentReceipts: [{ runId: event.runId, callId: event.callId }],
+                alignment: reviewAlignment(display.before, display.after),
               }
-        pendingPlanReviewRef.current = review
-        setPendingPlanReview(review)
+        replacePlanReview(review.backendArtifactId, planReviewHasChanges(review) ? review : null)
         return
       }
 
@@ -2100,6 +2137,14 @@ export default function StudioWorkspace() {
   const documentOwner = workspaceOwnerRef.current
   function handleWorkspaceDocumentChange(next: Parameters<typeof changeWorkspaceDocument>[0]) {
     if (workspaceOwnerRef.current !== documentOwner) return
+    if (selectedTreeItemId?.startsWith('plan:')) {
+      const target = savedPlanFiles.find(plan => plan.id === selectedTreeItemId.slice('plan:'.length))
+      const scope = `${workspaceOwnerRef.current.novelId}:${workspaceOwnerRef.current.epoch}`
+      if (target?.backendArtifactId && target.content !== next.content) {
+        const prior = target.savedSnapshot ?? (!target.localDraft ? {title: target.title, content: target.content} : undefined)
+        if (prior && (!target.localDraft || authorPlanBaselines.current.get(target.backendArtifactId)?.scope !== scope)) authorPlanBaselines.current.set(target.backendArtifactId, { scope, title: prior.title, content: prior.content })
+      }
+    }
     if (selectedTreeItemId === 'catalog' || selectedTreeItemId?.startsWith('plan:')) {
       snapshotWriter.documentEdited(taskScopeOwner, activeNovelId, activeAgentTaskWindowId)
     }
@@ -2198,14 +2243,10 @@ export default function StudioWorkspace() {
 
   // 当前计划文档命中审查态时，正文区呈现绿(新增)/红(删除) diff（与章节审查一致，fix1）
   const activePlanPendingReview = useMemo(() => {
-    if (!pendingPlanReview || activeWorkspaceDocument?.kind !== 'plan') {
-      return null
-    }
+    if (activeWorkspaceDocument?.kind !== 'plan') return null
     const targetPlan = savedPlanFiles.find((plan) => plan.id === activeWorkspaceDocument.id)
-    return targetPlan?.backendArtifactId === pendingPlanReview.backendArtifactId
-      ? pendingPlanReview
-      : null
-  }, [activeWorkspaceDocument, pendingPlanReview, savedPlanFiles])
+    return pendingPlanReviews.find(review => review.backendArtifactId === targetPlan?.backendArtifactId) ?? null
+  }, [activeWorkspaceDocument, pendingPlanReviews, savedPlanFiles])
 
   const latestWordCount = useMemo(() => chapterDraft?.content.trim().length ?? 0, [chapterDraft])
   const activeAgentTaskWindow = useMemo(
@@ -2925,6 +2966,15 @@ export default function StudioWorkspace() {
     activeNovelId, userId: taskUiUserId, scope: taskUiScope, chapterDraft, chapterDirty, chapterDraftStateRef, chapterDirtyStateRef: chapterDirtyRef,
     recoveryPending: Boolean(chapterDraftChoice), onSaveError: toast.error,
     pendingChapterReviewsRef, setPendingChapterReviews,
+    getSavedChapter: id => { const saved = queryClient.getQueryData<Chapter>(['studio-chapter', activeNovelId, id]); return saved ? buildChapterDraft(saved) : null },
+    onAuthorSaved: (draft, saved, prior) => {
+      const existing = pendingChapterReviewsRef.current.find(item => item.chapterId === draft.id || item.chapterId === saved.id)
+      const updated = recordAuthorChapterSave(existing, prior, buildChapterDraft(saved))
+      const reviews = pendingChapterReviewsRef.current.filter(item => item.chapterId !== draft.id && item.chapterId !== saved.id)
+      if (updated) reviews.push(updated)
+      pendingChapterReviewsRef.current = reviews
+      setPendingChapterReviews(reviews)
+    },
     syncSavedChapter: chapter => queryClient.setQueryData(['studio-chapter', activeNovelId, chapter.id], chapter),
     selectedChapterIdStateRef, promptConfirmPendingChapterReview, setChapterSaveState, setChapterSaveMessage, setChapters, setSelectedTreeItemId, setSelectedChapterId, setChapterDraft, setChapterDirty, setChapterLastSavedAt, setCurrentNovel, syncStudioPayload,
   })
@@ -3517,13 +3567,13 @@ export default function StudioWorkspace() {
   }
 
   function handleKeepPendingChapterReview(review: ChapterPendingReview) {
-    if (pendingChapterReviewBusy) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) {
       return
     }
 
     setPendingChapterReviewBusy(true)
     try {
-      useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId })
+      markChapterReviewAccepted(review)
       acknowledgeAcceptedReviewDraft(review)
       setPendingChapterReviews((current) => current.filter((item) => item.id !== review.id))
       // 本章定夺完毕：若还有其它章待审，在当前章底部给出「下一个文件」流转入口
@@ -3540,6 +3590,11 @@ export default function StudioWorkspace() {
     } finally {
       setPendingChapterReviewBusy(false)
     }
+  }
+
+  function markChapterReviewAccepted(review: ChapterPendingReview) {
+    if (review.agentReceipts?.length) useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId, receipts: review.agentReceipts })
+    else if (review.runId && review.agentReceipts === undefined) useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId, runId: review.runId, reviewAfter: review.after.content })
   }
 
   async function handleRevertPendingChapterReview(review: ChapterPendingReview) {
@@ -3600,7 +3655,14 @@ export default function StudioWorkspace() {
       a.id === b.id && a.revision === b.revision && a.content === b.content && a.title === b.title && a.summary === b.summary &&
       a.status === b.status && a.visibility === b.visibility && a.orderIndex === b.orderIndex && a.localOnly === b.localOnly)
     return Boolean(current && current.chapterId === review.chapterId && sameDraft(current.before, review.before) && sameDraft(current.after, review.after) &&
-      current.lastAppliedEvent?.runId === review.lastAppliedEvent?.runId && current.lastAppliedEvent?.seq === review.lastAppliedEvent?.seq)
+      current.lastAppliedEvent?.runId === review.lastAppliedEvent?.runId && current.lastAppliedEvent?.seq === review.lastAppliedEvent?.seq && current.alignment === review.alignment)
+  }
+
+  function resolveChapterReviewUnit(review: ChapterPendingReview, unit: number, decision: 'accept' | 'reject', paragraph: boolean) {
+    const before = review.before?.content ?? '', after = review.after.content
+    if (paragraph) return resolveAlignedReview(reviewAlignment(before, after, review.alignment, !review.runId), unit, decision)
+    const resolved = resolveReviewHunk(before, after, unit, decision)
+    return { ...resolved, alignment: reviewAlignment(resolved.before, resolved.after, undefined, !review.runId) }
   }
 
   // Agent 面板✕图标的拒绝入口：先弹自定义确认框，确认后才真正撤销
@@ -3627,8 +3689,8 @@ export default function StudioWorkspace() {
       return
     }
 
-    const beforeContent = review.before?.content ?? ''
-    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(beforeContent, review.after.content, hunkIndex, 'accept')
+    const resolved = resolveChapterReviewUnit(review, hunkIndex, 'accept', paragraph)
+    if (!resolved) return
     if (buildReviewDiff(resolved.before, review.after.content).hunkCount === 0) {
       handleKeepPendingChapterReview(review)
       return
@@ -3637,7 +3699,7 @@ export default function StudioWorkspace() {
     setPendingChapterReviews((current) =>
       current.map((item) =>
         item.id === review.id
-          ? { ...item, before: { ...(item.before ?? item.after), content: resolved.before } }
+          ? { ...item, before: { ...(item.before ?? item.after), content: resolved.before }, alignment: resolved.alignment }
           : item,
       ),
     )
@@ -3649,8 +3711,8 @@ export default function StudioWorkspace() {
       return
     }
 
-    const beforeContent = review.before?.content ?? ''
-    const resolved = (paragraph ? resolveParagraphReview : resolveReviewHunk)(beforeContent, review.after.content, hunkIndex, 'reject')
+    const resolved = resolveChapterReviewUnit(review, hunkIndex, 'reject', paragraph)
+    if (!resolved) return
     // Delete the new chapter only when no paragraph was accepted and this
     // decision removes all of the pending content.
     if (review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null && !resolved.after) {
@@ -3658,7 +3720,23 @@ export default function StudioWorkspace() {
       return
     }
 
-    if (resolved.after === review.after.content) return
+    await applyChapterReviewResolution(review, resolved, false)
+  }
+
+  async function handleEditChapterReviewLine(review: ChapterPendingReview, line: number, expected: string, replacement: string) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) return false
+    const edit = reviewLineEdit(review.after.content, line, expected, replacement)
+    return edit ? handleEditChapterReviewRange(review, review.after.content, edit.content, edit.exact) : false
+  }
+
+  async function handleEditChapterReviewRange(review: ChapterPendingReview, expected: string, content: string, exact?: ReviewEditSpan) {
+    if (pendingChapterReviewBusy || !isCurrentChapterReview(review) || review.after.content !== expected) return false
+    const resolved = authorReviewEdit(review.before?.content ?? '', expected, content, review.alignment, !review.runId, exact)
+    return resolved ? applyChapterReviewResolution(review, resolved, true) : false
+  }
+
+  async function applyChapterReviewResolution(review: ChapterPendingReview, resolved: { before: string; after: string; alignment: ReviewAlignment }, authorEdit: boolean) {
+    if (resolved.after === review.after.content) return true
     const owner = workspaceOwnerRef.current
     const stillCurrent = () => workspaceOwnerRef.current === owner && isCurrentChapterReview(review)
     setPendingChapterReviewBusy(true)
@@ -3672,13 +3750,13 @@ export default function StudioWorkspace() {
         expectedRevision: review.after.revision,
       })
 
-      if (!stillCurrent()) return
+      if (!stillCurrent()) return false
       syncSavedChapterState(savedChapter, {
-        message: '已撤回该处变更。',
+        message: authorEdit ? '已保存作者修改。' : '已撤回该处变更。',
         wordCountDelta: savedChapter.wordCount - review.after.content.length,
       })
 
-      if (buildReviewDiff(beforeContent, resolved.after).hunkCount === 0) {
+      if (buildReviewDiff(resolved.before, resolved.after).hunkCount === 0) {
         setPendingChapterReviews((current) => current.filter((item) => item.id !== review.id))
         // 逐块撤回至全部定夺完毕：同样给出「下一个文件」流转入口
         setReviewHandoffChapterId(review.chapterId)
@@ -3694,6 +3772,8 @@ export default function StudioWorkspace() {
             item.id === review.id
               ? {
                   ...item,
+                  before: authorEdit ? { ...(item.before ?? item.after), content: resolved.before } : item.before,
+                  alignment: resolved.alignment,
                   after: {
                     ...item.after,
                     content: resolved.after,
@@ -3704,10 +3784,12 @@ export default function StudioWorkspace() {
           ),
         )
       }
+      return true
     } catch (error) {
-      if (!stillCurrent()) return
+      if (!stillCurrent()) return false
       setChapterSaveState('error')
-      setChapterSaveMessage(error instanceof Error ? error.message : '撤回该处变更失败，请稍后重试。')
+      setChapterSaveMessage(error instanceof Error ? error.message : (authorEdit ? '保存作者修改失败，请稍后重试。' : '撤回该处变更失败，请稍后重试。'))
+      return false
     } finally {
       if (workspaceOwnerRef.current === owner) setPendingChapterReviewBusy(false)
     }
@@ -3719,8 +3801,9 @@ export default function StudioWorkspace() {
       return
     }
 
-    const deletesChapter = review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null &&
-      !(paragraph ? resolveParagraphReview : resolveReviewHunk)('', review.after.content, hunkIndex, 'reject').after
+    const resolution = resolveChapterReviewUnit(review, hunkIndex, 'reject', paragraph)
+    if (!resolution) return
+    const deletesChapter = review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null && !resolution.after
     if (deletesChapter && !paragraph) { handleRequestRejectPendingChapterReview(review); return }
 
     setWorkspaceDialog({
@@ -3734,11 +3817,12 @@ export default function StudioWorkspace() {
   }
 
   // 计划审查条（plan/14 方案F）：✓保留仅清审查态；✕撤销把云端计划回写到本次修订前
-  const { handleKeepPendingPlanReview, handleRevertPendingPlanReview, handleRequestRejectPendingPlanReview, handleAcceptPlanReviewHunk, handleRequestRejectPlanReviewHunk } = createPlanReviewActions({
-    readCurrentPlan: async id => (await listNovelPlanFiles(activeNovelId)).find(plan => plan.id === id), getCurrentReview: () => pendingPlanReviewRef.current, isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
+  const planReviewActions = (target: PlanPendingReview | null) => createPlanReviewActions({
+    readCurrentPlan: async id => (await listNovelPlanFiles(activeNovelId)).find(plan => plan.id === id), getCurrentReview: () => pendingPlanReviewsRef.current.find(item => item.backendArtifactId === target?.backendArtifactId) ?? null, isCurrentNovel: (() => { const owner = workspaceOwnerRef.current; return () => workspaceOwnerRef.current === owner })(),
     onSaved: refreshPlanLinks,
-    pendingPlanReview, pendingPlanReviewBusy, setPendingPlanReview, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
+    pendingPlanReview: target, pendingPlanReviewBusy, setPendingPlanReview: next => { if (target) { const current = pendingPlanReviewsRef.current.find(item => item.backendArtifactId === target.backendArtifactId) ?? null; replacePlanReview(target.backendArtifactId, typeof next === 'function' ? next(current) : next) } }, setPendingPlanReviewBusy, setServerPlanFiles, setAgentArtifacts, setSelectedTreeItemId, setChapterSaveState, setChapterSaveMessage, setWorkspaceDialog,
   })
+  const { handleKeepPendingPlanReview, handleRequestRejectPendingPlanReview, handleAcceptPlanReviewHunk, handleRequestRejectPlanReviewHunk, handleEditPlanReviewLine, handleEditPlanReviewRange } = planReviewActions(activePlanPendingReview ?? pendingPlanReview)
 
   // 工作区变更头部的一键接受：逐章保留全部待审正文，再保留待审计划
   function handleApproveAllPendingReviews() {
@@ -3747,7 +3831,7 @@ export default function StudioWorkspace() {
     }
 
     for (const review of pendingChapterReviewsRef.current) {
-      useAgentStore.getState().markWorkspaceActivitiesAccepted({ chapterId: review.chapterId })
+      markChapterReviewAccepted(review)
       acknowledgeAcceptedReviewDraft(review)
       if (review.artifactId) {
         updateAgentArtifact(review.artifactId, (current) => ({
@@ -3757,7 +3841,7 @@ export default function StudioWorkspace() {
       }
     }
     setPendingChapterReviews([])
-    handleKeepPendingPlanReview()
+    for (const review of [...pendingPlanReviewsRef.current]) planReviewActions(review).handleKeepPendingPlanReview()
     setChapterSaveState('saved')
     setChapterSaveMessage('已保留本次全部变更。')
   }
@@ -3773,6 +3857,7 @@ export default function StudioWorkspace() {
 
     const owner = workspaceOwnerRef.current
     const reviews = [...pendingChapterReviews]
+    const planReviews = [...pendingPlanReviewsRef.current]
     setWorkspaceDialog({
       title: '撤销全部变更？',
       description: '所有仍待审的正文修改和计划修订都将撤回，已采纳的内容不会受到影响。',
@@ -3784,7 +3869,10 @@ export default function StudioWorkspace() {
           if (workspaceOwnerRef.current !== owner) return
           await handleRevertPendingChapterReview(review)
         }
-        if (workspaceOwnerRef.current === owner) await handleRevertPendingPlanReview()
+        for (const review of planReviews) {
+          if (workspaceOwnerRef.current !== owner) return
+          await planReviewActions(review).handleRevertPendingPlanReview()
+        }
       },
     })
   }
@@ -4494,7 +4582,7 @@ export default function StudioWorkspace() {
           onGoalSessionCreated={handleGoalSessionCreated}
           onStreamEvent={handleAgentStreamEvent}
           onRemoteTurnCompleted={refreshCompletedRemoteWrites}
-          pendingReviewCount={pendingChapterReviews.length + (pendingPlanReview ? 1 : 0)}
+          pendingReviewCount={pendingChapterReviews.length + pendingPlanReviews.length}
           reviewBusy={pendingChapterReviewBusy || pendingPlanReviewBusy}
           onApproveAllReviews={handleApproveAllPendingReviews}
           onRejectAllReviews={handleRequestRejectAllPendingReviews}
@@ -4614,6 +4702,7 @@ export default function StudioWorkspace() {
     return (
     <EditorCanvas
       {...presentation}
+      reviewRecoveryScope={taskUiUserId ? JSON.stringify([taskUiUserId, activeNovelId]) : undefined}
       writePosition={writePosition}
       chapterDraft={chapterDraft}
       chapterRecoveryKey={chapterDraftChoice ? undefined : manuscriptKey}
@@ -4669,6 +4758,8 @@ export default function StudioWorkspace() {
       }}
       onAcceptReviewUnit={unit => { if (activeChapterPendingReview) handleAcceptReviewHunk(activeChapterPendingReview, unit, true) }}
       onRejectReviewUnit={unit => { if (activeChapterPendingReview) handleRequestRejectReviewHunk(activeChapterPendingReview, unit, true) }}
+      onEditReviewLine={(line, expected, replacement) => activeChapterPendingReview ? handleEditChapterReviewLine(activeChapterPendingReview, line, expected, replacement) : Promise.resolve(false)}
+      onEditReviewRange={(expected, content, exact) => activeChapterPendingReview ? handleEditChapterReviewRange(activeChapterPendingReview, expected, content, exact) : Promise.resolve(false)}
       reviewFileIndex={activeReviewFileIndex}
       reviewFileCount={reviewFileCount}
       onNavigateReviewFile={handleNavigateReviewFile}
@@ -4684,6 +4775,8 @@ export default function StudioWorkspace() {
       onRejectPlanReviewHunk={handleRequestRejectPlanReviewHunk}
       onAcceptPlanReviewUnit={unit => handleAcceptPlanReviewHunk(unit, true)}
       onRejectPlanReviewUnit={unit => handleRequestRejectPlanReviewHunk(unit, true)}
+      onEditPlanReviewLine={handleEditPlanReviewLine}
+      onEditPlanReviewRange={handleEditPlanReviewRange}
     />
     )
   }
@@ -5056,7 +5149,7 @@ export default function StudioWorkspace() {
                   todos={agentTodos}
                   todosVersion={agentTodosVersion}
                   runActive={activityRunActive}
-                  pendingReviewCount={pendingChapterReviews.length + (pendingPlanReview ? 1 : 0)}
+                  pendingReviewCount={pendingChapterReviews.length + pendingPlanReviews.length}
                   reviewBusy={pendingChapterReviewBusy || pendingPlanReviewBusy}
                   onApproveAllReviews={handleApproveAllPendingReviews}
                   onRejectAllReviews={handleRequestRejectAllPendingReviews}
@@ -5087,7 +5180,7 @@ export default function StudioWorkspace() {
                   />}
                   novelTitle={novelTitle} volumeTitle={activeVolumeTitle} chapterTitle={chapterTitle} chapterCount={chapters.length}
                   wordCount={latestWordCountLabel}
-                  pendingReviewCount={pendingChapterReviews.length + (pendingPlanReview ? 1 : 0)}
+                  pendingReviewCount={pendingChapterReviews.length + pendingPlanReviews.length}
                   activeArtifactTitle={agentArtifacts.find((artifact) => artifact.id === activeAgentArtifactId)?.title ?? null}
                   selectedTextLength={editorSelection.text.length}
                   activities={workspaceActivities}
@@ -5104,6 +5197,7 @@ export default function StudioWorkspace() {
                 viewer={writing || workViewerMode ? <div className="relative h-full min-h-0">
                   {writing && <div className="absolute inset-0 z-10">{writing}</div>}
                   {workViewerMode && <StudioChapterViewer
+                  reviewRecoveryScope={taskUiUserId ? JSON.stringify([taskUiUserId, activeNovelId]) : undefined}
                   onRefresh={async () => {
                     const owner = workspaceOwnerRef.current
                     try {
@@ -5130,16 +5224,21 @@ export default function StudioWorkspace() {
                       && workChapterDraft.content === activeChapterPendingReview.after.content && !chapterDirty && !chapterDraftChoice
                       ? {
                         before: activeChapterPendingReview.before?.content ?? '', after: activeChapterPendingReview.after.content,
+                        alignment: activeChapterPendingReview.alignment,
                         busy: pendingChapterReviewBusy, accept: () => handleKeepPendingChapterReview(activeChapterPendingReview),
                         reject: () => handleRequestRejectPendingChapterReview(activeChapterPendingReview),
                         acceptUnit: unit => handleAcceptReviewHunk(activeChapterPendingReview, unit, true),
                         rejectUnit: unit => handleRequestRejectReviewHunk(activeChapterPendingReview, unit, true),
+                        editLine: (line, expected, replacement) => handleEditChapterReviewLine(activeChapterPendingReview, line, expected, replacement),
+                        editRange: (expected, content, exact) => handleEditChapterReviewRange(activeChapterPendingReview, expected, content, exact),
                       } : workViewerMode === 'document' && activePlanPendingReview && activeWorkspaceDocument?.content === activePlanPendingReview.after
                         ? {
                           before: activePlanPendingReview.before, after: activePlanPendingReview.after, busy: pendingPlanReviewBusy,
+                          alignment: activePlanPendingReview.alignment,
                           accept: handleKeepPendingPlanReview, reject: handleRequestRejectPendingPlanReview,
                           acceptUnit: unit => handleAcceptPlanReviewHunk(unit, true),
                           rejectUnit: unit => handleRequestRejectPlanReviewHunk(unit, true),
+                          editLine: handleEditPlanReviewLine, editRange: handleEditPlanReviewRange,
                         } : undefined,
                   }}
                   covered={Boolean(writing)}
@@ -5225,7 +5324,7 @@ export default function StudioWorkspace() {
                     chapterTitle={chapterTitle}
                     chapterCount={chapters.length}
                     wordCount={latestWordCountLabel}
-                    pendingReviewCount={pendingChapterReviews.length + (pendingPlanReview ? 1 : 0)}
+                    pendingReviewCount={pendingChapterReviews.length + pendingPlanReviews.length}
                     activeArtifactTitle={agentArtifacts.find((artifact) => artifact.id === activeAgentArtifactId)?.title ?? null}
                     selectedTextLength={editorSelection.text.length}
                     activities={workspaceActivities}

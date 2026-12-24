@@ -168,3 +168,109 @@ it('interleaves change and paragraph navigation while pulsing only the latest lo
   const all = [...ui.container.querySelectorAll('[data-paragraph-flash]')]
   expect(new Set(all.map(x=>x.getAttribute('data-review-unit'))).size).toBe(1)
 })
+
+it('keeps a surviving top line and its intra-line offset after deciding a diff', () => {
+  const unit = { ...review, before: 'head\nold1\nold2\nkeep\ntail', after: 'head\nnew1\nnew2\nkeep\ntail', acceptUnit: vi.fn(), rejectUnit: vi.fn() }
+  const ui = render(<ViewerLines actions={{review:unit}} value={unit.after} className="font-serif"/>)
+  const view = ui.container.querySelector<HTMLElement>('.vl-lines')!
+  Object.defineProperty(view, 'clientHeight', { configurable: true, value: 60 })
+  Object.defineProperty(view, 'scrollHeight', { configurable: true, get: () => view.children.length * 30 + 80 })
+  const install = () => [...view.children].forEach((node, index) => {
+    Object.defineProperty(node, 'offsetTop', { configurable: true, value: index * 30 })
+    Object.defineProperty(node, 'offsetHeight', { configurable: true, value: 30 })
+  })
+  install()
+  view.scrollTop = 5 * 30 + 7
+  fireEvent.scroll(view)
+  // A decision removes one preceding red row; the same text, not the same pixel
+  // index or the next pending change, must retain its position.
+  fireEvent.click(screen.getByLabelText('采纳第 2 行对应修改'))
+  const originalOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')
+  const originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+  Object.defineProperty(HTMLElement.prototype, 'offsetTop', { configurable:true,get(){return [...(this.parentElement?.children ?? [])].indexOf(this)*30} })
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable:true,get(){return 30} })
+  try {
+    // Own descriptors model reused DOM nodes at their new array positions.
+    ui.rerender(<ViewerLines actions={{review:{...unit,before:'head\nnew1\nold2\nkeep\ntail'}}} value={unit.after} className="font-serif"/>)
+    expect(view.scrollTop).toBe(4*30+7)
+  } finally {
+    if(originalOffset)Object.defineProperty(HTMLElement.prototype,'offsetTop',originalOffset)
+    if(originalHeight)Object.defineProperty(HTMLElement.prototype,'offsetHeight',originalHeight)
+  }
+})
+
+it('opens only a current-side line for editing and commits the exact line', async () => {
+  const editLine = vi.fn(async () => true)
+  const unit = {...review,acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine}
+  const ui = render(<ViewerLines value={after} actions={{review:unit}} className="font-serif" />)
+  fireEvent.pointerUp(ui.container.querySelector('[data-kind="removed"] .vl-text')!)
+  expect(screen.queryByRole('textbox')).toBeNull()
+  fireEvent.pointerUp(ui.container.querySelector('[data-kind="added"] .vl-text')!)
+  const input = screen.getByRole('textbox')
+  fireEvent.change(input,{target:{value:'作者自行修改'}})
+  fireEvent.blur(input)
+  expect(editLine).toHaveBeenCalledWith(1,'新稿','作者自行修改')
+})
+
+it('deletes selected current text across paragraphs without deleting red history', () => {
+  const editRange = vi.fn(async () => true)
+  const unit = {...review,before:'旧甲\n旧乙\n后文',after:'新甲\n新乙\n后文',acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine:vi.fn(async()=>true),editRange}
+  const ui = render(<ViewerLines value={unit.after} actions={{review:unit}} className="font-serif" />)
+  const added = ui.container.querySelectorAll('[data-kind="added"] .vl-text')
+  const range = document.createRange()
+  range.setStart(added[0].firstChild!,1)
+  range.setEnd(added[1].firstChild!,1)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  fireEvent.keyDown(window,{key:'Backspace'})
+  expect(editRange).toHaveBeenCalledWith('新甲\n新乙\n后文','新乙\n后文',expect.objectContaining({replacement:''}))
+  window.getSelection()!.removeAllRanges()
+})
+
+it('deletes a separating blank newline from the complete current document', () => {
+  const editRange = vi.fn(async () => true)
+  const unit = {...review,before:'a\nb',after:'a\n\n\nb',acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine:vi.fn(async()=>true),editRange}
+  const ui = render(<ViewerLines value={unit.after} actions={{review:unit}} className="font-serif" />)
+  const blank = [...ui.container.querySelectorAll('.vl-row:not([data-kind="removed"]) .vl-text')].find(node=>node.textContent==='\u200b')!
+  fireEvent.pointerUp(blank)
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  expect(input.value).toBe('')
+  input.setSelectionRange(0,0)
+  fireEvent.keyDown(input,{key:'Backspace'})
+  expect(editRange).toHaveBeenCalledWith('a\n\n\nb','a\n\nb',{start:1,end:2,replacement:''})
+  expect(unit.reject).not.toHaveBeenCalled()
+})
+
+it('provides an editable insertion point when the complete current document is empty', () => {
+  const editLine = vi.fn(async () => true)
+  const unit = {...review,before:'first\nsecond',after:'',acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine}
+  const ui = render(<ViewerLines value="" actions={{review:unit}} className="font-serif" />)
+  expect(ui.container.querySelectorAll('[data-kind="removed"]')).toHaveLength(2)
+  expect(ui.container.querySelector('.vl-paragraph-nav')).toBeNull()
+  const current = ui.container.querySelector('[data-kind="unchanged"] .vl-text')!
+  fireEvent.pointerUp(current)
+  const input = screen.getByRole('textbox')
+  fireEvent.change(input,{target:{value:'replacement'}})
+  fireEvent.blur(input)
+  expect(editLine).toHaveBeenCalledWith(0,'','replacement')
+})
+
+it('rehydrates same-tab unsaved text only for the exact current review snapshot', async () => {
+  const unit = {...review,acceptUnit:vi.fn(),rejectUnit:vi.fn(),editLine:vi.fn(async()=>false)}
+  const scope='test-account-novel-document-recovery'
+  const ui = render(<ViewerLines value={after} actions={{review:unit,recoveryScope:scope}} className="font-serif" />)
+  fireEvent.pointerUp(ui.container.querySelector('[data-kind="added"] .vl-text')!)
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'unsaved'}})
+  ui.unmount()
+  const reopened=render(<ViewerLines value={after} actions={{review:unit,recoveryScope:scope}} className="font-serif" />)
+  expect(screen.getByRole('textbox')).toHaveProperty('value','unsaved')
+  expect(unit.editLine).not.toHaveBeenCalled()
+  reopened.unmount()
+  const changed={...unit, after: unit.after+'\nother'}
+  const stale=render(<ViewerLines value={changed.after} actions={{review:changed,recoveryScope:scope}} className="font-serif" />)
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(stale.container.querySelector('.vl-draft-recovery')).not.toBeNull()
+  expect(unit.editLine).not.toHaveBeenCalled()
+  stale.unmount()
+  localStorage.clear(); sessionStorage.clear()
+})

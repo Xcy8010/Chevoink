@@ -30,7 +30,7 @@
 }
 .vl-body > textarea { padding-inline: calc(var(--rail) + 11px) 12px }
 .vl-lines { pointer-events: none; overflow-anchor: none; scrollbar-color: transparent transparent }
-.vl-root[data-review=true] textarea { visibility: hidden }
+.vl-root[data-review=true] .vl-body > textarea { visibility: hidden }
 .vl-root[data-review=true] .vl-lines { pointer-events: auto; scrollbar-color: auto; padding-bottom: 76px }
 .vl-root[data-review=false] .vl-text { visibility: hidden }
 .vl-row { display: grid; grid-template-columns: var(--rail) minmax(0,1fr); color: var(--ink); background: var(--wash); box-shadow: inset 4px 0 var(--edge,transparent) }
@@ -356,3 +356,9 @@ html[data-studio-reduced-motion=true] .vl-row[data-paragraph-flash]::after { ani
   .vl-root[data-paragraph-review=true] .vl-row[data-unit-action=true] { min-height: 44px }
   .vl-row-actions button { width: 36px; height: 36px }
 }
+
+.vl-text[data-inline-editable=true] { cursor: text }
+.vl-inline-editor { display:block; width:100%; min-height:1lh; field-sizing:content; resize:none; overflow:hidden; border:0; padding:0; margin:0; background:transparent; color:inherit; font:inherit; line-height:inherit; outline:none; white-space:pre-wrap; overflow-wrap:break-word }
+
+.vl-draft-recovery { position:absolute; top:8px; right:12px; z-index:4; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; max-width:calc(100% - 24px); border-radius:10px; background:var(--surface-default); border:1px solid var(--border-subtle); font-size:12px; box-shadow:0 3px 10px #0002 }
+.vl-draft-recovery button { padding:4px 6px; border-radius:5px; background:var(--surface-muted); color:var(--text-primary) }

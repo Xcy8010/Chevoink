@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useChapterPersistence } from '../../src/features/studio/components/use-chapter-persistence'
+import { recordAuthorChapterSave } from '../../src/features/studio/lib/manual-review'
 
 const api = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn() }))
 vi.mock('../../src/features/studio/api', () => ({ createChapterDraft: api.create, updateChapterDraft: api.update }))
@@ -133,4 +134,37 @@ it('debounces automatic saving and cancels it on unmount', async () => {
   second.unmount()
   await act(async () => { await vi.advanceTimersByTimeAsync(800) })
   expect(api.update).toHaveBeenCalledTimes(1)
+})
+
+it('delivers a confirmed author save with exact prior revision before cache sync, even while pending review', async () => {
+  const draft = { id: 'chapter', title: 'Title', content: 'Body', summary: '', status: 'draft' as const, visibility: 'private' as const, orderIndex: 1, revision: 2, localOnly: false }
+  const prior = { ...draft, content: 'Previous body' }
+  const savedCallback = vi.fn()
+  const cacheCallback = vi.fn(() => expect(savedCallback).toHaveBeenCalledTimes(1))
+  const pending = recordAuthorChapterSave(undefined, { ...prior, content: 'Original body', revision: 1 }, prior)!
+  const tracked = fixture({ onAuthorSaved: savedCallback, getSavedChapter: () => prior, syncSavedChapter: cacheCallback,
+    pendingChapterReviewsRef: { current: [pending] } })
+  tracked.options.chapterDraftStateRef.current = { ...draft, content: '' }
+  const receipt = { ...draft, content: '', revision: 3, updatedAt: '2026-09-08T00:00:00Z' }
+  api.update.mockResolvedValueOnce(receipt)
+  await act(async () => { await tracked.result.current('auto') })
+  expect(savedCallback).toHaveBeenCalledExactlyOnceWith({ ...draft, content: '' }, receipt, prior)
+  expect(cacheCallback).toHaveBeenCalledOnce()
+  expect(tracked.options.promptConfirmPendingChapterReview).not.toHaveBeenCalled()
+  expect(api.update).toHaveBeenCalledWith('a', 'chapter', expect.objectContaining({ content: '', expectedRevision: 2 }))
+})
+
+it('does not publish a review receipt for failed or stale-owner saves', async () => {
+  const onAuthorSaved = vi.fn()
+  const { result, rerender, draft } = fixture({ onAuthorSaved })
+  api.update.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => { await result.current('auto') })
+  expect(onAuthorSaved).not.toHaveBeenCalled()
+  let finish!: (value: unknown) => void
+  api.update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  let pending!: Promise<void>
+  act(() => { pending = result.current('manual') })
+  rerender({ novelId: 'b' })
+  await act(async () => { finish({ ...draft, revision: 3 }); await pending })
+  expect(onAuthorSaved).not.toHaveBeenCalled()
 })

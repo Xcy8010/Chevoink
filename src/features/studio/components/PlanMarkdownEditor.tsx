@@ -13,6 +13,7 @@ import { markdownResources, safeMarkdownUrl } from '../agent/components/markdown
 import LocalFirstTextarea from './LocalFirstTextarea'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 import { readPlanPosition, savePlanPosition } from './plan-view-position'
+import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 
 const PlanRichMarkdownEditor = lazy(() => import('./PlanRichMarkdownEditor'))
 
@@ -72,6 +73,7 @@ type Props = {
   onSelectionChange?: (selection: EditorSelectionState) => void
   streaming?: boolean
   positionScope?: string
+  initialReviewPosition?: ReviewPosition
 }
 
 function PlanEditorModeSwitch({ mode, onChange }: { mode: PlanEditorMode; onChange: (mode: PlanEditorMode) => void }) {
@@ -117,17 +119,22 @@ function PlanMarkdownEditorDocument({
   onSelectionChange,
   streaming = false,
   positionScope,
+  initialReviewPosition,
 }: Props) {
   const positionKey = positionScope ? `${positionScope}:${documentId}` : undefined
-  const reviewMarker = !viewerActions?.hideDiff && (viewerActions?.history?.preferred && viewerActions.history.dismiss
+  const [plainFocused, setPlainFocused] = useState(false)
+  const reviewMarker = !plainFocused && !viewerActions?.hideDiff && (viewerActions?.history?.preferred && viewerActions.history.dismiss
     ? viewerActions.history.id : viewerActions?.review ? 'pending' : undefined)
-  const [mode, setMode] = useState<PlanEditorMode>(reviewMarker ? 'markdown' : 'preview')
+  const [mode, setMode] = useState<PlanEditorMode>(reviewMarker || initialReviewPosition ? 'markdown' : 'preview')
+  const finishPosition = useRef(initialReviewPosition)
+  const wasParagraphReview = useRef(Boolean(viewerActions?.review?.acceptUnit && viewerActions.review.rejectUnit))
   const autoReviewMode = useRef(Boolean(reviewMarker))
   const [richReady, setRichReady] = useState(false)
   const [richFailed, setRichFailed] = useState(false)
   useEffect(() => {
     if (reviewMarker) {
       autoReviewMode.current = true
+      wasParagraphReview.current = Boolean(viewerActions?.review?.acceptUnit && viewerActions.review.rejectUnit)
       setRichReady(false)
       setRichFailed(false)
       setMode('markdown')
@@ -135,8 +142,10 @@ function PlanMarkdownEditorDocument({
       autoReviewMode.current = false
       setRichReady(false)
       setRichFailed(false)
-      setMode('preview')
+      if (!wasParagraphReview.current) setMode('preview')
     }
+    // Review start/end controls mode, not a newly allocated callbacks object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewMarker])
   const [mountEditor, setMountEditor] = useState(false)
   useEffect(() => {
@@ -153,7 +162,11 @@ function PlanMarkdownEditorDocument({
   const markdownRef = markdownScroll.ref
   const restoreMarkdownScroll = useCallback((node: HTMLTextAreaElement | null) => {
     markdownRef(node)
-    if (node) node.scrollTop = readPlanPosition(positionKey ? `${positionKey}:markdown` : undefined)
+    if (node) {
+      const saved = finishPosition.current
+      if (saved && saved.content === node.value) { restoreReviewPosition(node, saved); finishPosition.current = undefined }
+      else node.scrollTop = readPlanPosition(positionKey ? `${positionKey}:markdown` : undefined)
+    }
   }, [markdownRef, positionKey])
 
   // Milkdown 富文本每次击键都会同步上报 markdown，直接透传会让 StudioWorkspace 整树
@@ -230,7 +243,9 @@ function PlanMarkdownEditorDocument({
   />
 
   return (
-    <div className={`plan-markdown-editor flex min-h-0 flex-1 flex-col ${className}`} data-mode={mode}>
+    <div className={`plan-markdown-editor flex min-h-0 flex-1 flex-col ${className}`} data-mode={mode}
+      onFocusCapture={event => { if (!(viewerActions?.review && mode === 'markdown') && (event.target instanceof HTMLTextAreaElement || (event.target as HTMLElement).isContentEditable)) setPlainFocused(true) }}
+      onBlurCapture={event => { if (!(event.relatedTarget instanceof HTMLTextAreaElement || (event.relatedTarget instanceof HTMLElement && event.relatedTarget.isContentEditable))) setPlainFocused(false) }}>
       <div className={`sticky top-0 z-20 flex shrink-0 justify-end bg-[var(--surface-default)]/95 pb-2 backdrop-blur-sm ${viewerActions ? 'px-3 pt-2' : ''}`}>
         <PlanEditorModeSwitch mode={mode} onChange={next => {
           if (next === mode) return

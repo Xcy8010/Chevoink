@@ -13,11 +13,14 @@ import PlanMarkdownEditor from './PlanMarkdownEditor'
 import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import LocalFirstTextarea from './LocalFirstTextarea'
 import ViewerLines, { type ViewerReview } from './ViewerLines'
+import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 import { useStreamingAutoFollow } from './useStreamingAutoFollow'
+import { useViewerAppearance } from './viewer-appearance'
 
 type EditorCanvasProps = {
   chapterDraft: ChapterDraftState | null
   chapterRecoveryKey?: string
+  reviewRecoveryScope?: string
   reviewEvidence?: { text: string }
   workspaceDocument?: WorkspaceDocumentView | null
   chapterLoading: boolean
@@ -52,6 +55,8 @@ type EditorCanvasProps = {
   onRejectReviewHunk?: (hunkIndex: number) => void
   onAcceptReviewUnit?: (unitIndex: number) => void
   onRejectReviewUnit?: (unitIndex: number) => void
+  onEditReviewLine?: ViewerReview['editLine']
+  onEditReviewRange?: ViewerReview['editRange']
   /** 待审文件序号（1 基）与总数：审查条「文件 x/y」多章导航 */
   reviewFileIndex?: number
   reviewFileCount?: number
@@ -67,6 +72,8 @@ type EditorCanvasProps = {
   onRejectPlanReviewHunk?: (hunkIndex: number) => void
   onAcceptPlanReviewUnit?: (unitIndex: number) => void
   onRejectPlanReviewUnit?: (unitIndex: number) => void
+  onEditPlanReviewLine?: ViewerReview['editLine']
+  onEditPlanReviewRange?: ViewerReview['editRange']
   /** Mobile and desktop use distinct toolbars over the same document. */
   variant?: 'default' | 'mobile'
   onSelectMobileChapter?: () => void
@@ -83,6 +90,7 @@ const desktopToolbarClassName = 'flex min-h-12 shrink-0 flex-wrap items-center j
 export default function EditorCanvas({
   chapterDraft: sourceChapterDraft,
   chapterRecoveryKey,
+  reviewRecoveryScope,
   reviewEvidence,
   workspaceDocument: sourceWorkspaceDocument = null,
   chapterLoading,
@@ -106,7 +114,7 @@ export default function EditorCanvas({
   onChange: sourceOnChange,
   onWorkspaceDocumentChange: sourceOnWorkspaceDocumentChange,
   onEditorBlur,
-  pendingChapterReview = null,
+  pendingChapterReview: sourcePendingChapterReview = null,
   pendingChapterReviewBusy = false,
   onKeepPendingReview,
   onRevertPendingReview,
@@ -114,12 +122,14 @@ export default function EditorCanvas({
   onRejectReviewHunk,
   onAcceptReviewUnit,
   onRejectReviewUnit,
+  onEditReviewLine,
+  onEditReviewRange,
   reviewFileIndex = 1,
   reviewFileCount = 1,
   onNavigateReviewFile,
   pendingReviewRemaining = 0,
   onGoToNextReviewFile,
-  pendingPlanReview = null,
+  pendingPlanReview: sourcePendingPlanReview = null,
   pendingPlanReviewBusy = false,
   onKeepPendingPlanReview,
   onRevertPendingPlanReview,
@@ -127,6 +137,8 @@ export default function EditorCanvas({
   onRejectPlanReviewHunk,
   onAcceptPlanReviewUnit,
   onRejectPlanReviewUnit,
+  onEditPlanReviewLine,
+  onEditPlanReviewRange,
   variant = 'default',
   onSelectMobileChapter,
   mobileScope,
@@ -149,14 +161,31 @@ export default function EditorCanvas({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const mobileChapterScope = JSON.stringify([mobileScope, chapterDraft?.id])
   const mobileReviewScroll = useRef<{ scope: string; top: number } | null>(null)
+  const reviewDocumentScope = JSON.stringify([mobileScope, workspaceDocument?.id ?? chapterDraft?.id, workspaceDocument?.kind ?? 'chapter'])
+  const [plainFocusScope, setPlainFocusScope] = useState<string>()
+  const plainFocused = plainFocusScope === reviewDocumentScope
+  const { settings: { hideDiff } } = useViewerAppearance()
+  const pendingChapterReview = !hideDiff && !plainFocused && sourcePendingChapterReview?.after.content === chapterDraft?.content ? sourcePendingChapterReview : null
+  const pendingPlanReview = !hideDiff && !plainFocused && sourcePendingPlanReview?.after === workspaceDocument?.content ? sourcePendingPlanReview : null
   const reviewingChapter = Boolean(pendingChapterReview)
+  const plainFocusHandlers = {
+    onFocusCapture: (event: React.FocusEvent<HTMLElement>) => {
+      if (!pendingChapterReview && !pendingPlanReview && (event.target instanceof HTMLTextAreaElement || (event.target as HTMLElement).isContentEditable)) setPlainFocusScope(reviewDocumentScope)
+    },
+    onBlurCapture: (event: React.FocusEvent<HTMLElement>) => {
+      if (plainFocused && !(event.relatedTarget instanceof HTMLTextAreaElement || (event.relatedTarget instanceof HTMLElement && event.relatedTarget.isContentEditable))) setPlainFocusScope(undefined)
+    },
+  }
+  const finalReviewPosition = useRef<{ scope: string; position: ReviewPosition }>()
+  const storeReviewPosition = (position: ReviewPosition) => { finalReviewPosition.current = { scope: reviewDocumentScope, position } }
+  const savedReviewPosition = finalReviewPosition.current?.scope === reviewDocumentScope ? finalReviewPosition.current.position : undefined
   const chapterUnitReview: ViewerReview | undefined = pendingChapterReview && onAcceptReviewUnit && onRejectReviewUnit && onKeepPendingReview && onRevertPendingReview
-    ? { before: pendingChapterReview.before?.content ?? '', after: pendingChapterReview.after.content, busy: pendingChapterReviewBusy,
-        accept: onKeepPendingReview, reject: onRevertPendingReview, acceptUnit: onAcceptReviewUnit, rejectUnit: onRejectReviewUnit }
+    ? { before: pendingChapterReview.before?.content ?? '', after: pendingChapterReview.after.content, alignment: pendingChapterReview.alignment, busy: pendingChapterReviewBusy,
+        accept: onKeepPendingReview, reject: onRevertPendingReview, acceptUnit: onAcceptReviewUnit, rejectUnit: onRejectReviewUnit, editLine: onEditReviewLine, editRange: onEditReviewRange }
     : undefined
   const planUnitReview: ViewerReview | undefined = pendingPlanReview && onAcceptPlanReviewUnit && onRejectPlanReviewUnit && onKeepPendingPlanReview && onRevertPendingPlanReview
-    ? { before: pendingPlanReview.before, after: pendingPlanReview.after, busy: pendingPlanReviewBusy,
-        accept: onKeepPendingPlanReview, reject: onRevertPendingPlanReview, acceptUnit: onAcceptPlanReviewUnit, rejectUnit: onRejectPlanReviewUnit }
+    ? { before: pendingPlanReview.before, after: pendingPlanReview.after, alignment: pendingPlanReview.alignment, busy: pendingPlanReviewBusy,
+        accept: onKeepPendingPlanReview, reject: onRevertPendingPlanReview, acceptUnit: onAcceptPlanReviewUnit, rejectUnit: onRejectPlanReviewUnit, editLine: onEditPlanReviewLine, editRange: onEditPlanReviewRange }
     : undefined
   const canEditSelection = Boolean(selection?.text.trim() && !reviewingChapter && !writeLocked && !streaming)
   const mobileChapterEditor = isMobile && !workspaceDocument && Boolean(chapterDraft)
@@ -168,17 +197,33 @@ export default function EditorCanvas({
   useLayoutEffect(() => {
     if (!mobileChapterEditor || reviewingChapter) return
     const viewport = editorViewport.current
+    const input = viewport?.querySelector('textarea')
+    const saved = finalReviewPosition.current
+    if (viewport && input && saved?.scope === reviewDocumentScope && saved.position.content === chapterDraft?.content) {
+      restoreReviewPosition(input, saved.position, viewport)
+      mobileReviewScroll.current = null
+      finalReviewPosition.current = undefined
+      return
+    }
     const previous = mobileReviewScroll.current
     if (viewport?.hasAttribute('data-restored-position')) viewport.removeAttribute('data-restored-position')
     else if (viewport) viewport.scrollTop = previous?.scope === mobileChapterScope ? previous.top : 0
     mobileReviewScroll.current = null
-  }, [editorViewport, mobileChapterEditor, mobileChapterScope, reviewingChapter])
+  }, [editorViewport, mobileChapterEditor, mobileChapterScope, reviewingChapter, reviewDocumentScope, chapterDraft?.content])
+  const hasWorkspaceDocument = Boolean(workspaceDocument)
+  useLayoutEffect(() => {
+    const saved = finalReviewPosition.current
+    if (saved && saved.scope !== reviewDocumentScope) finalReviewPosition.current = undefined
+    if (isMobile || hasWorkspaceDocument || reviewingChapter || saved?.scope !== reviewDocumentScope || saved.position.content !== chapterDraft?.content) return
+    const input = streamingTextarea.nodeRef.current
+    if (input) { restoreReviewPosition(input, saved.position); finalReviewPosition.current = undefined }
+  }, [isMobile, hasWorkspaceDocument, reviewingChapter, reviewDocumentScope, chapterDraft?.content, streamingTextarea.nodeRef])
 
   useWritePosition(writePosition, workspaceDocument ? undefined : chapterDraft?.id, isMobile ? editorViewport : streamingTextarea.nodeRef)
   if (workspaceDocument) {
     if (isMobile) {
       return (
-        <section ref={streamingContainer.ref} onScroll={streamingContainer.onScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-1 pb-8 [-webkit-overflow-scrolling:touch]">
+        <section {...plainFocusHandlers} ref={streamingContainer.ref} onScroll={streamingContainer.onScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-1 pb-8 [-webkit-overflow-scrolling:touch]">
           <div className="flex items-start justify-between gap-2 pb-3">
             <div className="min-w-0 flex-1 space-y-1">
               <p className="text-lg font-semibold tracking-[0.01em] text-[var(--text-primary)]">
@@ -219,7 +264,7 @@ export default function EditorCanvas({
           </div>
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="mb-3 text-sm text-[rgb(153,27,27)]">{chapterSaveMessage}</p> : null}
           {workspaceDocument.kind === 'plan' && planUnitReview ? (
-            <div className="min-h-[55vh] flex-1"><ViewerLines key={pendingPlanReview?.id} value={planUnitReview.after} actions={{ review: planUnitReview, disabled: writeLocked || streaming }} className="font-mono text-[13px] leading-7" /></div>
+            <div className="min-h-[55vh] flex-1"><ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" /></div>
           ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               review={pendingPlanReview}
@@ -233,6 +278,7 @@ export default function EditorCanvas({
           ) : workspaceDocument.kind === 'plan' ? (
             <PlanMarkdownEditor
               documentId={workspaceDocument.id}
+              initialReviewPosition={savedReviewPosition?.content === workspaceDocument.content ? savedReviewPosition : undefined}
               markdown={workspaceDocument.content}
               editable={workspaceDocument.editableContent}
               mobile
@@ -260,7 +306,7 @@ export default function EditorCanvas({
       )
     }
     return (
-      <section className={editorClassName}>
+      <section className={editorClassName} {...plainFocusHandlers}>
         <header className={desktopToolbarClassName}>
           <div className="min-w-0 flex-1">
             {workspaceDocument.editableTitle ? (
@@ -308,7 +354,7 @@ export default function EditorCanvas({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {workspaceDocument.kind === 'plan' && chapterSaveState === 'error' ? <p role="alert" className="px-4 py-2 text-sm text-[rgb(153,27,27)] xl:px-6">{chapterSaveMessage}</p> : null}
           {workspaceDocument.kind === 'plan' && planUnitReview ? (
-            <ViewerLines key={pendingPlanReview?.id} value={planUnitReview.after} actions={{ review: planUnitReview, disabled: writeLocked || streaming }} className="font-mono text-[13px] leading-7" />
+            <ViewerLines key={workspaceDocument.id} value={planUnitReview.after} onReviewPosition={storeReviewPosition} actions={{ review: planUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, workspaceDocument?.kind ?? 'chapter', workspaceDocument?.id ?? chapterDraft?.id]) : undefined }} className="font-mono text-[13px] leading-7" />
           ) : workspaceDocument.kind === 'plan' && pendingPlanReview ? (
             <PlanChangeReview
               inline
@@ -325,6 +371,7 @@ export default function EditorCanvas({
             {workspaceDocument.kind === 'plan' ? (
               <PlanMarkdownEditor
                 documentId={workspaceDocument.id}
+                initialReviewPosition={savedReviewPosition?.content === workspaceDocument.content ? savedReviewPosition : undefined}
                 markdown={workspaceDocument.content}
                 editable={workspaceDocument.editableContent}
                 onChange={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })}
@@ -409,7 +456,7 @@ export default function EditorCanvas({
     }
 
     return (
-      <section className="flex min-h-0 flex-1 flex-col bg-[var(--surface-default)]">
+      <section {...plainFocusHandlers} className="flex min-h-0 flex-1 flex-col bg-[var(--surface-default)]">
         <div data-studio-region="mobile-writing-navigation" className="flex min-h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] pl-4 pr-2">
           {onSelectMobileChapter ? (
             <button
@@ -482,8 +529,8 @@ export default function EditorCanvas({
           </div>
         </div>
         {chapterUnitReview ? (
-          <ViewerLines key={pendingChapterReview?.id} value={chapterUnitReview.after}
-            actions={{ review: chapterUnitReview, disabled: writeLocked || streaming }} className={chapterBodyClass}
+          <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
+            actions={{ review: chapterUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass}
             onReviewScroll={rememberMobileReviewScroll} />
         ) : pendingChapterReview ? (
           <ChapterChangeReview
@@ -521,7 +568,7 @@ export default function EditorCanvas({
   }
 
   return (
-    <section className={editorClassName}>
+    <section className={editorClassName} {...plainFocusHandlers}>
       <header className={desktopToolbarClassName}>
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span className="shrink-0 text-xs tabular-nums text-[var(--text-tertiary)]">第 {chapterDraft.orderIndex} 章</span>
@@ -570,8 +617,8 @@ export default function EditorCanvas({
               <span>待审文件 {reviewFileIndex} / {reviewFileCount}</span>
               <button type="button" aria-label="下一待审章节" className="rounded-md p-1 hover:bg-[var(--surface-muted)]" onClick={() => onNavigateReviewFile(1)}><ChevronRight size={16} /></button>
             </div>}
-            <ViewerLines key={pendingChapterReview?.id} value={chapterUnitReview.after}
-              actions={{ review: chapterUnitReview, disabled: writeLocked || streaming }} className={chapterBodyClass} />
+            <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
+              actions={{ review: chapterUnitReview, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass} />
           </>
         ) : pendingChapterReview ? (
           <ChapterChangeReview

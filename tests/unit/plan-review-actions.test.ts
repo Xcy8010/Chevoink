@@ -24,12 +24,27 @@ function fixture(overrides: Partial<Parameters<typeof createPlanReviewActions>[0
   }
   return { options, actions: createPlanReviewActions(options) }
 }
-it('accepts without rewriting server content', () => {
+it('accepts a manual-only plan without rewriting server content or marking another Agent write', () => {
   const { options, actions } = fixture()
   actions.handleKeepPendingPlanReview()
   expect(mocks.update).not.toHaveBeenCalled()
-  expect(mocks.accept).toHaveBeenCalledWith({ toolNames: ['plan_save'] })
+  expect(mocks.accept).not.toHaveBeenCalled()
   expect(options.setPendingPlanReview).toHaveBeenCalledWith(null)
+})
+
+it('marks only the accepted plan and its precise Agent receipts, not another pending plan', () => {
+  const base = fixture().options.pendingPlanReview!
+  const receipts = [{ runId: 'run-one', callId: 'call-one' }, { runId: 'run-two', callId: 'call-two' }]
+  const { actions } = fixture({ pendingPlanReview: { ...base, runId: 'run-two', agentReceipts: receipts } })
+  actions.handleKeepPendingPlanReview()
+  expect(mocks.accept).toHaveBeenCalledExactlyOnceWith({ planId: base.backendArtifactId, receipts })
+  expect(mocks.update).not.toHaveBeenCalled()
+})
+
+it('legacy Agent plan permits only an unambiguous match to its owning run and actual resulting text', () => {
+  const base = fixture().options.pendingPlanReview!
+  fixture({ pendingPlanReview: { ...base, runId: 'legacy-run' } }).actions.handleKeepPendingPlanReview()
+  expect(mocks.accept).toHaveBeenCalledExactlyOnceWith({ planId: base.backendArtifactId, runId: 'legacy-run', reviewAfter: base.after })
 })
 it.each([null, 'busy'])('does not act on absent or busy review (%s)', async (mode) => {
   const { options, actions } = fixture(mode === null ? { pendingPlanReview: null } : { pendingPlanReviewBusy: true })
@@ -115,13 +130,30 @@ it('accepts one paragraph then rejects the remaining plan without undoing the ac
   const draft = {...base.options.pendingPlanReview!, before:'old1\nold2\nold3',after:'new1\nnew2\nnew3'}
   const first = fixture({pendingPlanReview:draft})
   first.actions.handleAcceptPlanReviewHunk(1,true)
-  expect(first.options.setPendingPlanReview).toHaveBeenCalledWith({...draft, before:'old1\nnew2\nold3',partialAccepted:true})
-  const accepted = {...draft,before:'old1\nnew2\nold3',partialAccepted:true}
+  const accepted = {...draft,before:'old1\nnew2\nold3',partialAccepted:true,alignment:[
+    {before:['old1'],after:['new1'],author:true as const},
+    {before:['new2'],after:['new2']},
+    {before:['old3'],after:['new3'],author:true as const},
+  ]}
+  expect(first.options.setPendingPlanReview).toHaveBeenCalledWith(accepted)
   const second = fixture({pendingPlanReview:accepted})
   second.actions.handleRequestRejectPendingPlanReview()
   expect(mocks.update).not.toHaveBeenCalled()
   await vi.mocked(second.options.setWorkspaceDialog).mock.calls[0][0].onConfirm()
   expect(mocks.update).toHaveBeenCalledExactlyOnceWith('server',{title:'Old',content:'old1\nnew2\nold3',...expectedVersion})
+})
+
+it('rejects the exact displayed unit after duplicate text shifts alignment', async () => {
+  const base = fixture().options.pendingPlanReview!
+  const pending = { ...base, before: 'same\nold\nsame', after: 'same\nsame\nsame', alignment: [
+    { before: ['same'], after: ['same'] },
+    { before: ['old'], after: ['same'], author: true as const },
+    { before: ['same'], after: ['same'] },
+  ] }
+  const { options, actions } = fixture({ pendingPlanReview: pending })
+  actions.handleRequestRejectPlanReviewHunk(0, true)
+  await vi.mocked(options.setWorkspaceDialog).mock.calls[0][0].onConfirm()
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith('server', { content: pending.before, ...expectedVersion })
 })
 it('does not remove a new plan after a paragraph was accepted', async () => {
   const base=fixture()

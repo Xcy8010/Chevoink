@@ -236,6 +236,38 @@ describe('Agent 写入审查生命周期', () => {
     expect(useAgentStore.getState().workspaceActivities[0]?.accepted).toBe(true)
   })
 
+  it('marks only exact reviewed receipts, not earlier rejected writes or adjacent documents', () => {
+    const store = () => useAgentStore.getState()
+    const ts = new Date().toISOString()
+    const plan = (id: string, callId: string, artifactId: string, runId = 'run-review') => ({
+      id, runId, role: 'assistant' as const, createdAt: ts,
+      parts: [{ type: 'tool-call' as const, callId, toolName: 'plan_save', title: '计划', args: {}, status: 'success' as const,
+        display: { kind: 'planDiff' as const, artifactId, title: '新计划', beforeTitle: '旧计划', before: '旧文', after: '新文' } }],
+    })
+    const chapter = (id: string, callId: string, chapterId: string, runId = 'run-review') => ({
+      id, runId, role: 'assistant' as const, createdAt: ts,
+      parts: [{ type: 'tool-call' as const, callId, toolName: 'chapter_write', title: '写入', args: {}, status: 'success' as const,
+        display: { kind: 'chapterDiff' as const, chapterId, chapterTitle: '章', before: '旧文', after: '新文', appliedDirectly: true } }],
+    })
+    store().restoreMessages([
+      plan('scoped-plan-old', 'plan-old', 'p1'), plan('scoped-plan-new', 'plan-new', 'p1'),
+      plan('scoped-plan-other', 'plan-other', 'p2'), plan('scoped-plan-run', 'plan-new', 'p1', 'another-run'),
+      chapter('scoped-chapter-old', 'chapter-old', 'c1'), chapter('scoped-chapter-new', 'chapter-new', 'c1'),
+      chapter('scoped-chapter-other', 'chapter-other', 'c2'),
+    ], 'session-review')
+    store().markWorkspaceActivitiesAccepted({ planId: 'p1', receipts: [
+      { runId: 'run-review', callId: 'plan-new' }, { runId: 'run-review', callId: 'plan-other' },
+    ] })
+    store().markWorkspaceActivitiesAccepted({ chapterId: 'c1', receipts: [{ runId: 'run-review', callId: 'chapter-new' }] })
+    const accepted = () => store().workspaceActivities.filter(activity => activity.accepted).map(activity => activity.messageId)
+    expect(accepted()).toEqual(['scoped-plan-new', 'scoped-chapter-new'])
+    expect(store().messages.filter(message => message.parts.some(part => part.type === 'tool-call' && part.accepted)).map(message => message.id))
+      .toEqual(['scoped-plan-new', 'scoped-chapter-new'])
+    const bare = store().messages.map(message => ({ ...message, parts: message.parts.map(part => part.type === 'tool-call' ? { ...part, accepted: false } : part) }))
+    store().restoreMessages(bare, 'session-review')
+    expect(accepted()).toEqual(['scoped-plan-new', 'scoped-chapter-new'])
+  })
+
   it('轮末清除未执行草稿并收尾旧版悬挂工具，已成功结果不受影响', () => {
     useAgentStore.setState({ phase: 'running' })
     const apply = useAgentStore.getState().applyEvent

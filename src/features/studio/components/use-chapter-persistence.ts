@@ -19,6 +19,10 @@ type ChapterPersistence = {
   chapterDirtyStateRef?: MutableRefObject<boolean>
   pendingChapterReviewsRef: MutableRefObject<ChapterPendingReview[]>
   setPendingChapterReviews?: Dispatch<SetStateAction<ChapterPendingReview[]>>
+  /** Read the exact authoritative draft observed before the save starts. */
+  getSavedChapter?: (chapterId: string) => ChapterDraftState | null
+  /** Owner-checked receipt of a successful author save, before the cache is updated. */
+  onAuthorSaved?: (draft: ChapterDraftState, saved: Chapter, before: ChapterDraftState | null) => void
   syncSavedChapter?: (chapter: Chapter) => void
   recoveryPending?: boolean
   onSaveError?: (message: string) => void
@@ -72,14 +76,17 @@ export function useChapterPersistence(options: ChapterPersistence) {
       }
 
       // 仅拦截待审查的那些章，其他章节正常保存
-      if (reason !== 'switch' && pendingChapterReviewsRef.current.some((item) => item.chapterId === draft.id)) {
+      if (reason !== 'switch' && !latest.current.onAuthorSaved && pendingChapterReviewsRef.current.some((item) => item.chapterId === draft.id)) {
         if (reason !== 'auto') {
           promptConfirmPendingChapterReview('保存当前章节')
         }
         return
       }
 
-      if (!draft.title.trim() || !draft.content.trim()) {
+      // An existing chapter may intentionally become empty when its author
+      // deletes the entire body. The author-review path records this reversible
+      // deletion; retain the legacy validation for callers without that path.
+      if (!draft.title.trim() || (!draft.content.trim() && (!latest.current.onAuthorSaved || draft.localOnly))) {
         if (reason !== 'auto') {
           setChapterSaveState('error')
           setChapterSaveMessage('章节标题和正文都不能为空。')
@@ -98,6 +105,7 @@ export function useChapterPersistence(options: ChapterPersistence) {
       setChapterSaveMessage(reason === 'auto' ? '正在自动保存草稿...' : '正在保存章节...')
 
       try {
+        const before = draft.localOnly ? null : latest.current.getSavedChapter?.(draft.id) ?? null
         const localDraftId = draft.localOnly ? draft.id : null
         const payload = {
           title: draft.title.trim(),
@@ -128,10 +136,14 @@ export function useChapterPersistence(options: ChapterPersistence) {
         }
 
         if (owner !== epoch.current) return
+        if (latest.current.onAuthorSaved && reason !== 'apply') {
+          const prior = before?.id === draft.id && before.revision === draft.revision ? before : null
+          latest.current.onAuthorSaved(draft, savedChapter, prior)
+        }
         syncSavedChapter?.(savedChapter)
         // Saving author edits does not decide the review. Keep its baseline, run and
         // rollback ownership, advancing only the actual persisted after/revision.
-        if (reason === 'switch') {
+        if (reason === 'switch' && !latest.current.onAuthorSaved) {
           const reviews = pendingChapterReviewsRef.current.map(review => review.chapterId === draft.id
             ? { ...review, after: buildChapterDraft(savedChapter) } : review)
           pendingChapterReviewsRef.current = reviews

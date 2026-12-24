@@ -1,4 +1,5 @@
 import type { PlanLinkFields } from '../../../shared/contracts/novel-plans'
+import type { ReviewAlignment } from './components/review-alignment'
 import type {
   AiImageSize,
   AgentActionHandoff,
@@ -176,6 +177,9 @@ export type ChapterPendingReview = {
   description: string
   createdAt: string
   lastAppliedEvent?: { runId: string; seq: number }
+  /** Exact successful Agent writes aggregated into this review; absent on old or author-only reviews. */
+  agentReceipts?: Array<{ runId: string; callId: string }>
+  alignment?: ReviewAlignment
 }
 
 /** Agent plan_save 更新既有计划后的待审查态：✓保留 / ✕回写更新前的标题与内容 */
@@ -194,6 +198,8 @@ export type PlanPendingReview = {
   runId?: string | null
   createdAt: string
   lastAppliedEvent?: { runId: string; seq: number }
+  agentReceipts?: Array<{ runId: string; callId: string }>
+  alignment?: ReviewAlignment
 }
 
 export type EditorSelectionState = {

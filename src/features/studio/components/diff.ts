@@ -493,3 +493,47 @@ export function resolveParagraphReview(before: string, after: string, unitIndex:
   }
   return { before: original.join('\n'), after: revised.join('\n') }
 }
+
+/** Apply an author's edit to one current-side line, retaining the
+ * immediately pre-edit current line as its comparison baseline. */
+export function editParagraphReview(before: string, after: string, lineIndex: number, expected: string, replacement: string) {
+  if (after === '') return lineIndex === 0 && expected === '' ? { before, after: replacement } : null
+  const original: string[] = [], revised: string[] = []
+  let current = 0, found = false
+  for (const part of paragraphReviewParts(before, after)) {
+    const local = lineIndex - current
+    current += part.after.length
+    if (local >= 0 && local < part.after.length) {
+      if (part.after[local] !== expected) return null
+      const edited = part.after.slice()
+      edited.splice(local, 1, ...splitLines(replacement))
+      original.push(...part.after)
+      revised.push(...edited)
+      found = true
+    } else {
+      original.push(...part.before)
+      revised.push(...part.after)
+    }
+  }
+  return found ? { before: original.join('\n'), after: revised.join('\n') } : null
+}
+
+// A row textarea contains its own text, not the separator to its neighbour.
+export function removeInlineBoundary(source: string, line: number, expected: string, replacement: string, backward: boolean) {
+  const starts = [0]
+  for (const match of source.matchAll(/\r?\n/g)) starts.push(match.index! + match[0].length)
+  const start = starts[line]
+  if (start === undefined) return null
+  const following = starts[line + 1]
+  const end = following === undefined ? source.length : following - (source.slice(following - 2, following) === '\r\n' ? 2 : 1)
+  if (source.slice(start, end) !== expected) return null
+  const edited = source.slice(0, start) + replacement + source.slice(end)
+  if (backward) {
+    if (!start) return null
+    const at = start - (source.slice(start - 2, start) === '\r\n' ? 2 : 1)
+    return { content: edited.slice(0, at) + edited.slice(start), caret: at, exact: replacement === expected ? { start: at, end: start, replacement: '' } : { start: at, end, replacement } }
+  }
+  if (following === undefined) return null
+  const at = start + replacement.length
+  return { content: edited.slice(0, at) + edited.slice(at + following - end), caret: at, exact: replacement === expected ? { start: end, end: following, replacement: '' } : { start, end: following, replacement } }
+}
