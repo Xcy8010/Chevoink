@@ -72,8 +72,8 @@
 }
 :is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row:is(:focus-within,[data-picked]), .vl-row[data-active]) .vl-number button { opacity: 1 }
 :is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row:is(:focus-within,[data-picked]), .vl-row[data-active]) .vl-number::before { visibility: hidden }
-.vl-root[data-menu-open=false] .vl-row[data-number-hover=true], .vl-row[data-active] { background: linear-gradient(#8ba9ff40,#8ba9ff40),var(--wash,transparent) }
-.vl-root[data-menu-open=false] .vl-number:hover, [data-active] .vl-number { background: #879aff42 }
+.vl-root:not([data-text-selected])[data-menu-open=false] .vl-row[data-number-hover=true], .vl-root:not([data-text-selected]):not([data-menu-selection=true]) .vl-row[data-active] { background: linear-gradient(#8ba9ff40,#8ba9ff40),var(--wash,transparent) }
+.vl-root:not([data-text-selected])[data-menu-open=false] .vl-number:hover, .vl-root:not([data-text-selected]):not([data-menu-selection=true]) [data-active] .vl-number { background: #879aff42 }
 .vl-menu, .vl-notice {
   position: absolute;
   z-index: 2;

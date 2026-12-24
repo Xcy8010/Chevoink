@@ -107,7 +107,7 @@ function quoteSpan(text: string, startOffset: number, endOffset: number): QuoteS
 type DocumentInput = { before: string; after: string; text: string; start: number; end: number; caret: number; edits?: ReviewTextEdit[] }
 type InlineInput = { index: number; line: number; original: string; text: string; caret: number; before: string; after: string }
 
-type RowDispatch = { open: (index: number, button: HTMLElement) => void; wheel: (delta: number) => void; decide: (index: number, unit: number, accept: boolean) => void }
+type RowDispatch = { open: (index: number, button: HTMLElement, pointerClick: boolean) => void; wheel: (delta: number) => void; decide: (index: number, unit: number, accept: boolean) => void }
 type ReviewRowProps = {
   row: Row; index: number; reviewing: boolean; editable: boolean; disabled?: boolean; menuOpen: boolean
   picked: boolean; flash?: string; unitAction: boolean; unitCurrent: boolean; canDecide: boolean
@@ -120,7 +120,7 @@ const ReviewRow = memo(function ReviewRow({ row, index, reviewing, editable, dis
     data-unit-action={unitAction || undefined} data-unit-current={unitCurrent || undefined} data-active={menuOpen || undefined} data-picked={picked || undefined}>
     <div className="vl-number" data-number={number} onWheel={e => dispatch.current.wheel(e.deltaY)}>
       {!disabled && <button type="button" aria-label={'第 ' + number + ' 行操作'} aria-expanded={menuOpen}
-        onMouseDown={e => e.preventDefault()} onClick={e => dispatch.current.open(index, e.currentTarget)}><Ellipsis size={17} /></button>}
+        onMouseDown={e => e.preventDefault()} onClick={e => dispatch.current.open(index, e.currentTarget, e.detail > 0)}><Ellipsis size={17} /></button>}
     </div>
     <div className="vl-text" data-inline-editable={editable && kind !== 'removed' || undefined} aria-hidden={!reviewing}>{editor ?? (line || '\u200b')}
       {unitAction && hunkIndex !== null && !editor && <span className="vl-row-actions" role="group" aria-label={'第 ' + number + ' 行变更操作'}>
@@ -152,6 +152,27 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const paragraphReview = Boolean(actionableReview?.acceptUnit && actionableReview.rejectUnit)
   const root = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLDivElement>(null)
+  // Text selection has priority over the row hover wash. Keep this on the
+  // viewer DOM rather than re-rendering every row as the range moves.
+  function syncTextSelection() {
+    const viewer = root.current
+    if (!viewer) return
+    const input = document.activeElement
+    const nativeRange = input instanceof HTMLTextAreaElement && viewer.contains(input) && input.selectionStart !== input.selectionEnd
+    const selection = window.getSelection()
+    const visibleRange = Boolean(selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode
+      && layer.current?.contains(selection.anchorNode) && layer.current.contains(selection.focusNode))
+    viewer.toggleAttribute('data-text-selected', nativeRange || visibleRange)
+  }
+  useLayoutEffect(() => {
+    syncTextSelection()
+    document.addEventListener('selectionchange', syncTextSelection)
+    document.addEventListener('focusin', syncTextSelection)
+    return () => {
+      document.removeEventListener('selectionchange', syncTextSelection)
+      document.removeEventListener('focusin', syncTextSelection)
+    }
+  }, [])
   const [local, setLocal] = useState(value)
   const lastValue = useRef(value)
   const currentValue = lastValue.current === value ? local : value
@@ -237,6 +258,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
   }, [pulse])
   const jump = useRef<number>()
   const [menu, setMenu] = useState<Menu>()
+  const menuPointerSelection = useRef<{ index: number; range: ReturnType<typeof selectionRange> }>()
   const [picked, setPicked] = useState<number>()
   const [notice, setNotice] = useState('')
   const anchor = useRef<ScrollAnchor>()
@@ -366,8 +388,16 @@ export default function ViewerLines({ value, actions, children, className, onRev
       if (first >= 0 && last >= first) return { first, last, excerpt: active.text.slice(proxy.selectionStart, proxy.selectionEnd),
         sourceSpans: [quoteSpan(active.text, proxy.selectionStart, proxy.selectionEnd)] }
     }
+    const inline = inlineEditor.current, draft = editingRef.current
+    if (inline && draft && inline.selectionStart !== inline.selectionEnd && document.activeElement === inline) {
+      const current = draft.after.replace(/\r\n/g, '\n')
+      const offset = reviewLineStarts(current)[draft.line] ?? 0
+      const latest = current.slice(0, offset) + inline.value + current.slice(offset + draft.original.length)
+      return { first: draft.index, last: draft.index, excerpt: inline.value.slice(inline.selectionStart, inline.selectionEnd),
+        sourceSpans: [quoteSpan(latest, offset + inline.selectionStart, offset + inline.selectionEnd)] }
+    }
     const input = root.current?.querySelector('textarea')
-    if (!review && input && input.selectionStart !== input.selectionEnd) {
+    if (!review && input && document.activeElement === input && input.selectionStart !== input.selectionEnd) {
       const first = input.value.slice(0, input.selectionStart).split('\n').length - 1
       const last = input.value.slice(0, input.selectionEnd - 1).split('\n').length - 1
       return { first, last, excerpt: input.value.slice(input.selectionStart, input.selectionEnd),
@@ -429,11 +459,15 @@ export default function ViewerLines({ value, actions, children, className, onRev
       removed: sourceSpans.some(span => span.side === 'before'), ...(menu.excerpt !== undefined ? { partial: true } : {}), sourceSpans }
   }
 
-  function open(index: number, button: HTMLElement) {
+  function open(index: number, button: HTMLElement, pointerClick: boolean) {
+    const captured = menuPointerSelection.current
+    menuPointerSelection.current = undefined
     if (menu?.index === index) { setMenu(undefined); return }
     const box = root.current!
-    const range = selectionRange()
-    const pick = range && index >= range.first && index <= range.last ? range : { first: index, last: index }
+    // A real selection belongs to the viewer, not to the last hovered row.
+    // Capture on pointer-down to retain it if a touch click changes focus.
+    const range = pointerClick && captured?.index === index ? captured.range ?? selectionRange() : selectionRange()
+    const pick = range ?? { first: index, last: index }
     const rect = button.getBoundingClientRect(), parent = box.getBoundingClientRect()
     const below = rect.bottom - parent.top + 4
     const above = below + 270 > parent.height && rect.top - parent.top > parent.height - below
@@ -676,6 +710,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
     if (!proxy || !active || proxy.value !== active.text || text !== active.text) { hideSelectionHandles(); return }
     const start = proxy.selectionStart, end = proxy.selectionEnd
     proxy.dataset.rangeSelected = String(start !== end && !composing.current)
+    syncTextSelection()
     documentSelection.current = proxy.selectionDirection === 'backward' ? { anchor: end, focus: start } : { anchor: start, focus: end }
     const first = sourcePoint(start), last = start === end ? first : sourcePoint(end)
     if (typeof Highlight !== 'undefined' && typeof CSS !== 'undefined' && CSS.highlights) {
@@ -1171,10 +1206,19 @@ export default function ViewerLines({ value, actions, children, className, onRev
     wheel: delta => { const input = root.current?.querySelector('textarea'); if (!review && input) input.scrollTop += delta },
     decide: (index, unit, accept) => { setCurrent(index); decide(unit, accept) },
   }
-  return <div className="vl-root" ref={root} tabIndex={review ? 0 : undefined} onKeyDown={reviewKey} data-paragraph-review={paragraphReview || undefined} data-menu-open={Boolean(menu)} aria-busy={savingInline || actionableReview?.busy || undefined}
+  return <div className="vl-root" ref={root} tabIndex={review ? 0 : undefined} onKeyDown={reviewKey} data-paragraph-review={paragraphReview || undefined} data-menu-open={Boolean(menu)} data-menu-selection={menu?.excerpt !== undefined || undefined} aria-busy={savingInline || actionableReview?.busy || undefined}
     onFocusCapture={event => { if (event.target instanceof HTMLTextAreaElement && !review && event.target !== inlineEditor.current) setPlainFocused(true) }}
     onBlurCapture={event => { if (event.target instanceof HTMLTextAreaElement && event.target !== inlineEditor.current) setPlainFocused(false) }}
+    onSelectCapture={syncTextSelection}
+    onPointerDownCapture={e => {
+      menuPointerSelection.current = undefined
+      const button = (e.target as Element).closest('.vl-number button')
+      const index = Number(button?.closest<HTMLElement>('.vl-row')?.dataset.rowIndex)
+      if (e.button === 0 && button && Number.isInteger(index)) menuPointerSelection.current = { index, range: selectionRange() }
+    }}
+    onPointerCancelCapture={() => { menuPointerSelection.current = undefined }}
     onPointerOver={e => {
+      syncTextSelection()
       const target = e.target as Element, row = target.closest<HTMLElement>('.vl-row')
       if (row && root.current) {
         root.current.dataset.rowHover = 'true'
@@ -1268,7 +1312,10 @@ export default function ViewerLines({ value, actions, children, className, onRev
       maxHeight: menu.above ? menu.top : `calc(100% - ${menu.top}px)`,
     }} onMouseDown={e => e.preventDefault()}>
       <div className="vl-excerpt">
-        {selected.map((row, i) => <div key={i}>
+        {menu.excerpt !== undefined ? <div>
+          <span>{menu.sourceSpans?.map(span => (span.side === 'before' ? '删除前 · ' : '') + '第 ' + span.startLine + (span.startLine !== span.endLine ? '-' + span.endLine : '') + ' 行').join(' · ')}</span>
+          <p>{snippet}</p>
+        </div> : selected.map((row, i) => <div key={i}>
           <span>{row.kind === 'removed' ? '删除前 · ' : ''}{row.paragraph !== null && `第 ${row.paragraph} 段 · `}第 {row.number} 行</span>
           <p>{row.line.trim() ? row.line : '空行'}</p>
         </div>)}

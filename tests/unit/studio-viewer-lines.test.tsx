@@ -45,7 +45,7 @@ it('copies exact endpoints without numbers or the next unselected line', () => {
   range.setEnd(nodes[3].firstChild!, 0)
   window.getSelection()!.addRange(range)
   fireEvent.click(screen.getAllByLabelText('第 2 行操作')[1])
-  expect(ui.container.querySelectorAll('.vl-excerpt p')).toHaveLength(2)
+  expect(ui.container.querySelector('.vl-excerpt p')?.textContent).toBe('\u7a3f\n\u65b0\u7a3f')
   fireEvent.click(screen.getByText('复制所选文本'))
   expect(copyToClipboard).toHaveBeenCalledWith('稿\n新稿')
 })
@@ -69,16 +69,17 @@ it('preserves the exact separate old and current ranges when quoting a mixed sel
   window.getSelection()!.removeAllRanges()
 })
 
-it('reads live textarea input and ignores selections outside the clicked line', () => {
+it('reads live textarea input and uses an active selection instead of any clicked line', () => {
   render(lines())
   const input = screen.getByRole('textbox') as HTMLTextAreaElement
   fireEvent.input(input, { target: { value: '甲\n乙\n丙' } })
-  input.setSelectionRange(0, 3)
+  act(() => { input.focus(); input.setSelectionRange(0, 3) })
   fireEvent.click(screen.getByLabelText('第 2 行操作'))
   fireEvent.click(screen.getByText('添加到输入框'))
   expect(onAdd).toHaveBeenCalledWith({ text: '甲\n乙', startLine: 1, endLine: 2, removed: false, partial: true, sourceSpans: [
     { side: 'current', startLine: 1, endLine: 2, startOffset: 0, endOffset: 3 },
   ] })
+  act(() => { input.setSelectionRange(3, 3) })
   fireEvent.click(screen.getByLabelText('第 3 行操作'))
   fireEvent.click(screen.getByText('添加到输入框'))
   expect(onAdd).toHaveBeenLastCalledWith({ text: '丙', startLine: 3, endLine: 3, removed: false, sourceSpans: [
@@ -376,4 +377,92 @@ it('restores a legacy document draft using the minimum changed range instead of 
   fireEvent.keyDown(input,{key:'Enter',ctrlKey:true})
   await act(async()=>{})
   expect(unit.editRange).toHaveBeenCalledWith(unit.after,'X!\nY\nZ',{start:1,end:1,replacement:'!'})
+})
+
+
+it('suppresses the whole-row wash during native text selection without losing the line menu', () => {
+  const ui = render(lines())
+  const root = ui.container.querySelector<HTMLElement>('.vl-root')!
+  const number = root.querySelector<HTMLElement>('.vl-number')!
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  act(() => { input.focus(); input.setSelectionRange(0, 3) })
+  fireEvent(document, new Event('selectionchange'))
+  fireEvent.pointerOver(number)
+  expect(root.hasAttribute('data-text-selected')).toBe(true)
+  expect(number.parentElement?.dataset.numberHover).toBe('true')
+  expect(input.selectionEnd).toBe(3)
+  fireEvent.click(number.querySelector('button')!)
+  expect(root.querySelector('.vl-menu')).not.toBeNull()
+  act(() => { input.setSelectionRange(1, 1) })
+  fireEvent(document, new Event('selectionchange'))
+  expect(root.hasAttribute('data-text-selected')).toBe(false)
+})
+
+it('does not paint a hover wash over a native diff range, and restores it on deselection', () => {
+  const ui = render(lines(review))
+  const root = ui.container.querySelector<HTMLElement>('.vl-root')!
+  const text = root.querySelectorAll('.vl-text')
+  const range = document.createRange()
+  range.setStart(text[0].firstChild!, 1)
+  range.setEnd(text[2].firstChild!, 1)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  fireEvent(document, new Event('selectionchange'))
+  fireEvent.pointerOver(root.querySelector('.vl-number')!)
+  expect(root.hasAttribute('data-text-selected')).toBe(true)
+  expect(window.getSelection()!.isCollapsed).toBe(false)
+  window.getSelection()!.removeAllRanges()
+  fireEvent(document, new Event('selectionchange'))
+  expect(root.hasAttribute('data-text-selected')).toBe(false)
+})
+
+
+it('does not suppress viewer row hover when the user selects text in the Agent composer', () => {
+  const ui = render(<><textarea aria-label="composer" defaultValue="draft" />{lines()}</>)
+  const root = ui.container.querySelector<HTMLElement>('.vl-root')!
+  const input = root.querySelector('textarea')!
+  const composer = screen.getByLabelText('composer') as HTMLTextAreaElement
+  act(() => { input.focus(); input.setSelectionRange(0, 3) })
+  fireEvent(document, new Event('selectionchange'))
+  expect(root.hasAttribute('data-text-selected')).toBe(true)
+  act(() => { composer.focus(); composer.setSelectionRange(0, 5) })
+  fireEvent(document, new Event('selectionchange'))
+  fireEvent.pointerOver(root.querySelector('.vl-number')!)
+  expect(root.hasAttribute('data-text-selected')).toBe(false)
+  expect(root.querySelector('.vl-row')?.getAttribute('data-number-hover')).toBe('true')
+})
+
+
+it('quotes exactly the selected range in the menu even if the clicked line extends past it', () => {
+  const ui = render(lines())
+  const root = ui.container.querySelector<HTMLElement>('.vl-root')!
+  const input = root.querySelector('textarea')!
+  act(() => { input.focus(); input.setSelectionRange(1, 4) })
+  const button = root.querySelectorAll<HTMLButtonElement>('.vl-number button')[2]
+  fireEvent(button, new MouseEvent('pointerdown', { button: 0, bubbles: true }))
+  // Mobile focus changes can collapse a native selection before click.
+  act(() => { input.setSelectionRange(4, 4); input.blur() })
+  fireEvent.click(button, { detail: 1 })
+  expect(root.getAttribute('data-menu-selection')).toBe('true')
+  expect(root.querySelector('.vl-excerpt p')?.textContent).toBe(after.slice(1, 4))
+  fireEvent.click(screen.getByText('\u6dfb\u52a0\u5230\u8f93\u5165\u6846'))
+  expect(onAdd).toHaveBeenCalledExactlyOnceWith({ text: after.slice(1, 4), startLine: 1, endLine: 2, removed: false, partial: true,
+    sourceSpans: [{ side: 'current', startLine: 1, endLine: 2, startOffset: 1, endOffset: 4 }] })
+})
+
+it('uses the inline textarea range after a native single-line selection in a Diff', () => {
+  const unit = { ...review, before: 'old text\nnext', after: 'new text\nnext', acceptUnit: vi.fn(), rejectUnit: vi.fn(),
+    editLine: vi.fn(async () => true), editRange: vi.fn(async () => true) }
+  const ui = render(<ViewerLines value={unit.after} actions={{review:unit, onAdd}} className="font-serif" />)
+  const root = ui.container.querySelector<HTMLElement>('.vl-root')!
+  const row = root.querySelector('.vl-row[data-kind=added]')!
+  fireEvent.pointerUp(row.querySelector('.vl-text')!)
+  const input = row.querySelector('textarea')!
+  act(() => { input.focus(); input.setSelectionRange(1, 4) })
+  fireEvent.click(row.querySelector('.vl-number button')!)
+  expect(root.querySelector('.vl-excerpt p')?.textContent).toBe('ew ')
+  fireEvent.click(screen.getByText('\u6dfb\u52a0\u5230\u8f93\u5165\u6846'))
+  expect(onAdd).toHaveBeenCalledExactlyOnceWith({text:'ew ', startLine:1, endLine:1, removed:false, partial:true,
+    sourceSpans:[{side:'current',startLine:1,endLine:1,startOffset:1,endOffset:4}]})
+  expect(unit.editLine).not.toHaveBeenCalled()
 })

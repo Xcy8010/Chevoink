@@ -101,6 +101,9 @@ it('registers the entire current document in a single stable highlight before an
     expect(ranges[0].intersectsNode(current[40].firstChild!)).toBe(true)
     expect(proxy.selectionStart).toBe(0)
     expect(proxy.selectionEnd).toBe(after.length)
+    expect(root.hasAttribute('data-text-selected')).toBe(true)
+    fireEvent.pointerOver(root.querySelector('.vl-number')!)
+    expect(root.hasAttribute('data-text-selected')).toBe(true)
     view.scrollTop = 2200
     fireEvent.scroll(view)
     await act(async () => { await vi.advanceTimersByTimeAsync(25) })
@@ -113,6 +116,7 @@ it('registers the entire current document in a single stable highlight before an
     expect(editRange).not.toHaveBeenCalled()
     fireEvent.keyDown(proxy, { key: 'Escape' })
     expect(CSS.highlights.has('studio-document-selection')).toBe(false)
+    expect(root.hasAttribute('data-text-selected')).toBe(false)
   } finally {
     cleanup()
     vi.unstubAllGlobals()
