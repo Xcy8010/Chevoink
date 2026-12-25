@@ -1212,7 +1212,7 @@ export default function ViewerLines({ value, actions, children, className, onRev
     wheel: delta => { const input = root.current?.querySelector('textarea'); if (!review && input) input.scrollTop += delta },
     decide: (index, unit, accept) => { setCurrent(index); decide(unit, accept) },
   }
-  return <div className="vl-root" ref={root} tabIndex={review ? 0 : undefined} onKeyDown={reviewKey} data-paragraph-review={paragraphReview || undefined} data-menu-open={Boolean(menu)} data-menu-selection={menu?.excerpt !== undefined || undefined} aria-busy={savingInline || actionableReview?.busy || undefined}
+  return <div className="vl-root" ref={root} tabIndex={review ? 0 : undefined} onKeyDown={reviewKey} data-paragraph-review={paragraphReview || undefined} data-menu-open={Boolean(menu)} data-row-picked={picked !== undefined || undefined} data-menu-selection={menu?.excerpt !== undefined || undefined} aria-busy={savingInline || actionableReview?.busy || undefined}
     onFocusCapture={event => { if (event.target instanceof HTMLTextAreaElement && !review && event.target !== inlineEditor.current) setPlainFocused(true) }}
     onBlurCapture={event => { if (event.target instanceof HTMLTextAreaElement && event.target !== inlineEditor.current) setPlainFocused(false) }}
     onSelectCapture={syncTextSelection}

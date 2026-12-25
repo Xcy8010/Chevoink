@@ -81,18 +81,43 @@ it.each(['paused', 'usage_limited', 'budget_limited', 'blocked', 'cancelled'] as
   expect(row('a1')).toBeTruthy()
 })
 
-it('keeps the latest ordinary chapter visible after settlement and still honors a manual collapse', () => {
+it.each(['chapter_write', 'chapter_append'])('folds ordinary %s delivery after settlement and still honors a manual reopen', toolName => {
   vi.useFakeTimers()
   const write = message('written', 'r2', null)
-  write.parts = write.parts.map(part => part.type === 'tool-call' ? { ...part, toolName: 'chapter_write' } : part)
+  write.parts = write.parts.map(part => part.type === 'tool-call' ? { ...part, toolName } : part)
   const props = { messages: [write], runId: 'r2', runGoalId: null, status: 'completed' as const }
   const view = render(<Fixture {...props} />)
+  expect(row('written')).toBeTruthy()
   view.rerender(<Fixture {...props} runPhase="succeeded" />)
+  expectExiting('written')
   finishExit()
+  expect(row('written')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '查看 1 项操作' }))
+  expect(row('written')).toBeTruthy()
+  view.rerender(<Fixture {...props} messages={[write]} runPhase="succeeded" />)
+  expect(row('written')).toBeTruthy()
+})
+
+it('folds a resumed ordinary run once on success without overriding manual history choices', () => {
+  vi.useFakeTimers()
+  const write = message('written', 'r2', null)
+  const props = { messages: [write], runId: 'r2', runGoalId: null, status: 'completed' as const }
+  const view = render(<Fixture {...props} runPhase="paused" />)
   expect(row('written')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '查看 1 项操作' }))
   finishExit()
   expect(row('written')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '查看 1 项操作' }))
+  expect(row('written')).toBeTruthy()
+  view.rerender(<Fixture {...props} runPhase="running" />)
+  view.rerender(<Fixture {...props} runPhase="succeeded" />)
+  expectExiting('written')
+  finishExit()
+  expect(row('written')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '查看 1 项操作' }))
+  expect(row('written')).toBeTruthy()
+  view.rerender(<Fixture {...props} messages={[write]} runPhase="succeeded" />)
+  expect(row('written')).toBeTruthy()
 })
 
 it('continues folding completed work by default', () => {

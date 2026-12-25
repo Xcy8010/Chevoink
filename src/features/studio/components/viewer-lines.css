@@ -70,8 +70,8 @@
   box-shadow: 0 1px 4px #0003;
   opacity: 0;
 }
-:is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row:is(:focus-within,[data-picked]), .vl-row[data-active]) .vl-number button { opacity: 1 }
-:is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row:is(:focus-within,[data-picked]), .vl-row[data-active]) .vl-number::before { visibility: hidden }
+:is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row[data-picked], .vl-root[data-menu-open=false]:not([data-row-hover=true]):not([data-row-picked]) .vl-row:focus-within, .vl-row[data-active]) .vl-number button { opacity: 1; pointer-events: auto }
+:is(.vl-root[data-menu-open=false] .vl-row:hover, .vl-root[data-menu-open=false]:not([data-row-hover=true]) .vl-row[data-picked], .vl-root[data-menu-open=false]:not([data-row-hover=true]):not([data-row-picked]) .vl-row:focus-within, .vl-row[data-active]) .vl-number::before { visibility: hidden }
 .vl-root:not([data-text-selected])[data-menu-open=false] .vl-row[data-number-hover=true], .vl-root:not([data-text-selected]):not([data-menu-selection=true]) .vl-row[data-active] { background: linear-gradient(#8ba9ff40,#8ba9ff40),var(--wash,transparent) }
 .vl-root:not([data-text-selected])[data-menu-open=false] .vl-number:hover, .vl-root:not([data-text-selected]):not([data-menu-selection=true]) [data-active] .vl-number { background: #879aff42 }
 .vl-menu, .vl-notice {
@@ -244,13 +244,8 @@
 .studio-chapter-viewer[data-hide-numbers=true] .vl-number button {
   left: 2px;
   transform: translateY(-50%);
-  opacity: 0;
   pointer-events: none;
   z-index: 1;
-}
-.studio-chapter-viewer[data-hide-numbers=true] .vl-row:is([data-picked],[data-active],:focus-within) .vl-number button {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .vl-writing {
