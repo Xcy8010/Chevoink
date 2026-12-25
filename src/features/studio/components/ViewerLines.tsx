@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Check, X, Copy, Ellipsis, Plus } from 'lucide-react'
 import { registerDesktopSave } from '@/lib/desktop-lifecycle'
 import { readInlineReviewDraft, writeInlineReviewDraft, discardInlineReviewDraft, type InlineReviewDraft } from '../lib/inline-review-draft'
@@ -133,8 +133,8 @@ const ReviewRow = memo(function ReviewRow({ row, index, reviewing, editable, dis
   a.index === b.index && a.reviewing === b.reviewing && a.editable === b.editable && a.disabled === b.disabled && a.menuOpen === b.menuOpen &&
   a.picked === b.picked && a.flash === b.flash && a.unitAction === b.unitAction && a.unitCurrent === b.unitCurrent && a.canDecide === b.canDecide && a.editor === b.editor && a.dispatch === b.dispatch)
 
-export default function ViewerLines({ value, actions, children, className, onReviewScroll, onReviewPosition }: {
-  value: string; actions: ViewerActions; children?: ReactNode; className: string; onReviewScroll?: (top: number) => void; onReviewPosition?: (position: ReviewPosition) => void
+export default function ViewerLines({ value, actions, children, className, onReviewScroll, onReviewPosition, reviewViewportRef }: {
+  value: string; actions: ViewerActions; children?: ReactNode; className: string; onReviewScroll?: (top: number) => void; onReviewPosition?: (position: ReviewPosition) => void; reviewViewportRef?: MutableRefObject<HTMLDivElement | null>
 }) {
   const { onAdd, disabled, recoveryScope } = actions
   const bindings = useShortcuts()
@@ -265,6 +265,12 @@ export default function ViewerLines({ value, actions, children, className, onRev
   const previousRows = useRef<{ rows: Row[]; reviewing: boolean }>()
   const finalContent = useRef<string>()
   const reviewing = Boolean(review)
+  useLayoutEffect(() => {
+    if (!reviewViewportRef) return
+    const node = reviewing ? layer.current : null
+    reviewViewportRef.current = node
+    return () => { if (reviewViewportRef.current === node) reviewViewportRef.current = null }
+  }, [reviewing, reviewViewportRef])
   const rowAt = (i: number) => layer.current?.children[i] as HTMLElement | undefined
 
   function capture(view: HTMLElement): ScrollAnchor {

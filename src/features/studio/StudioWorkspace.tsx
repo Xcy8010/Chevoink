@@ -119,7 +119,7 @@ import { createPlanReviewActions } from './components/plan-review-actions'
 import { openWorkDocument } from './components/work-viewer-events'
 import { adoptChapterResult, cacheChapterResult, canApplyChapterSnapshot, claimWorkspaceStreamEvent, isReviewStreamReplay, isStaleChapterReview, isWorkspaceStreamOwnerCurrent, type ReviewStreamCursor } from './components/chapter-stream-handoff'
 import { useWritePreview } from './components/use-write-preview'
-import type { ChapterPosition } from './components/chapter-viewer-layout'
+import type { ChapterPosition, WritePosition } from './components/chapter-viewer-layout'
 import { WritePreview } from './components/WritePreview'
 import { useLiveChapter } from './components/use-live-chapter'
 import { hasChapterBuffer } from './lib/chapter-input-buffer'
@@ -1308,7 +1308,7 @@ export default function StudioWorkspace() {
   useEffect(() => {
     if (previewingChapter) StudioChapterViewer.preload()
   }, [previewingChapter])
-  const writePosition = useRef<ChapterPosition | null>(null)
+  const writePosition: WritePosition = useRef<ChapterPosition | null>(null)
   useLayoutEffect(() => { writePosition.current = null }, [chapterStreamOwner])
   useLayoutEffect(() => {
     if (previewKey && workspacePerspective === 'work') openWorkDocument(taskUiScope)
@@ -1601,6 +1601,10 @@ export default function StudioWorkspace() {
         if (target && target !== selectedChapterIdStateRef.current && chaptersStateRef.current.some(chapter => chapter.id === target)) {
           agentFollowChapterRef.current(target)
         }
+        if (target && writePosition.capture) {
+          const position = writePosition.capture()
+          if (position?.chapterId === target) writePosition.current = position
+        }
         previewWrite(event, chaptersStateRef.current, event.previewOnly === 'restored', chapterDraftStateRef.current)
         return
       }
@@ -1617,7 +1621,15 @@ export default function StudioWorkspace() {
             ? current : { novelId: activeNovelId, userId: taskUiUserId, attachment, direct: true, selection })
         }
       }
-      if (live.autoFollow && !bufferedEditor.current()) previewWrite(event, chaptersStateRef.current, journalReplay)
+      if (live.autoFollow && !bufferedEditor.current()) {
+        if (!journalReplay && event.type === 'tool.result' && event.ok && event.display?.kind === 'chapterDiff'
+          && ['chapter_write', 'chapter_append', 'chapter_create'].includes(event.toolName)
+          && event.display.after.startsWith(event.display.before.trimEnd()) && event.display.after !== event.display.before) {
+          const position = writePosition.capture?.()
+          if (position?.chapterId === event.display.chapterId) writePosition.current = position
+        }
+        previewWrite(event, chaptersStateRef.current, journalReplay)
+      }
       if (event.type === 'run.finished' && event.status === 'succeeded' && event.deletedNovelId === activeNovelId) {
         agentWorkspaceDirtyRef.current = false
         if (agentRefreshTimerRef.current !== null) {
@@ -4850,9 +4862,11 @@ export default function StudioWorkspace() {
 
   // Keep the real chapter mounted under the reveal. A slow refetch must
   // not expose the empty draft between the last ink frame and the editor.
-  const awaitingChapter = workDesktop && preview?.chapterId && preview.chapterId === viewerChapterId
-    && workViewerMode === 'chapter' && !workChapterLoadError && preview.revision !== undefined
-    && (chapterViewerLoading || !workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
+  const awaitingChapter = preview?.chapterId && preview.revision !== undefined && (workDesktop
+    ? preview.chapterId === viewerChapterId && workViewerMode === 'chapter' && !workChapterLoadError
+      && (chapterViewerLoading || !workChapterDraft || (workChapterDraft.revision ?? 0) < preview.revision)
+    : preview.chapterId === selectedChapterId && !chapterQuery.isError
+      && (!chapterDraft || chapterDraft.id !== preview.chapterId || (chapterDraft.revision ?? 0) < preview.revision))
   const writing = preview && !savedPlanFiles.some(plan => plan.localDraft && selectedTreeItemId === 'plan:' + plan.id)
     ? <WritePreview key={previewKey} frame={awaitingChapter ? { ...preview, hold: true } : preview} close={closePreview} onDismiss={() => browse(agentRunId)} position={writePosition} layout={workDesktop ? 'work' : desktopLayout ? 'ide' : 'mobile'} /> : null
 
@@ -5424,7 +5438,7 @@ export default function StudioWorkspace() {
                   onCreateVolume={handleRequestCreateVolume} onCreateChapter={handleRequestCreateChapter}
                   onClose={() => setWorkViewer(null)}
                   onBlur={handleEditorBlurFlush}
-                  streamingContent={workViewerStreamingPreview}
+                  streamingContent={writing ? undefined : workViewerStreamingPreview}
                   restoredDraft={restoredDraft}
                   writeLocked={workViewerStreamingPreview !== undefined}
                 />}

@@ -237,18 +237,23 @@ export default function EditorCanvas({
   }, [mobileChapterScope])
 
   const editorViewport = streamingContainer.nodeRef
+  const chapterReviewViewport = useRef<HTMLDivElement>(null)
+  const plainMobileViewport = useRef<{ scope: string; node: HTMLElement }>()
   useLayoutEffect(() => {
-    if (!mobileChapterEditor || reviewingChapter) return
+    if (!mobileChapterEditor || reviewingChapter) { plainMobileViewport.current = undefined; return }
     const viewport = editorViewport.current
     const input = viewport?.querySelector('textarea')
     const saved = finalReviewPosition.current
     if (viewport && input && saved?.scope === reviewDocumentScope && saved.position.content === chapterDraft?.content) {
       restoreReviewPosition(input, saved.position, viewport)
+      plainMobileViewport.current = { scope: mobileChapterScope, node: viewport }
       mobileReviewScroll.current = null
       finalReviewPosition.current = undefined
       return
     }
     const previous = mobileReviewScroll.current
+    if (viewport && plainMobileViewport.current?.scope === mobileChapterScope && plainMobileViewport.current.node === viewport) return
+    if (viewport) plainMobileViewport.current = { scope: mobileChapterScope, node: viewport }
     if (viewport?.hasAttribute('data-restored-position')) viewport.removeAttribute('data-restored-position')
     else if (viewport) viewport.scrollTop = previous?.scope === mobileChapterScope ? previous.top : 0
     mobileReviewScroll.current = null
@@ -262,7 +267,7 @@ export default function EditorCanvas({
     if (input) { restoreReviewPosition(input, saved.position); finalReviewPosition.current = undefined }
   }, [isMobile, hasWorkspaceDocument, reviewingChapter, reviewDocumentScope, chapterDraft?.content, streamingTextarea.nodeRef])
 
-  useWritePosition(writePosition, workspaceDocument ? undefined : chapterDraft?.id, isMobile ? editorViewport : streamingTextarea.nodeRef)
+  useWritePosition(writePosition, workspaceDocument ? undefined : chapterDraft?.id, isMobile ? editorViewport : streamingTextarea.nodeRef, chapterReviewViewport, chapterDraft?.revision)
   if (workspaceDocument) {
     if (isMobile) {
       return (
@@ -571,7 +576,7 @@ export default function EditorCanvas({
           </div>
         </div>
         {chapterUnitReview ? (
-          <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
+          <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition} reviewViewportRef={chapterReviewViewport}
             actions={{ review: chapterUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass}
             onReviewScroll={rememberMobileReviewScroll} />
         ) : pendingChapterReview ? (
@@ -656,7 +661,7 @@ export default function EditorCanvas({
               <span>待审文件 {reviewFileIndex} / {reviewFileCount}</span>
               <button type="button" aria-label="下一待审章节" className="rounded-md p-1 hover:bg-[var(--surface-muted)]" onClick={() => onNavigateReviewFile(1)}><ChevronRight size={16} /></button>
             </div>}
-            <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition}
+            <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition} reviewViewportRef={chapterReviewViewport}
               actions={{ review: chapterUnitReview, onAdd: onAddViewerRange, disabled: writeLocked || streaming, recoveryScope: reviewRecoveryScope ? JSON.stringify([reviewRecoveryScope, 'chapter', chapterDraft?.id]) : undefined }} className={chapterBodyClass} />
           </>
         ) : pendingChapterReview ? (

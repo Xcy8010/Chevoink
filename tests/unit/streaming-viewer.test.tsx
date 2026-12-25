@@ -264,3 +264,21 @@ it('keeps the whole chapter for range edits and previews append against only the
   expect(resolveStreamingChapterText(chapter, { ...delta, targetId: 'other', toolName: 'chapter_append' })).toBeUndefined()
   expect(resolveStreamingChapterText(chapter, { ...delta, toolName: 'chapter_append' })).toBe(chapter.content + '\n\n修改片段')
 })
+
+it('does not render second live text underneath the covered writing preview, then updates on reveal', () => {
+  const change = vi.fn()
+  const draft = { id: 'a', title: 'chapter', summary: '', content: 'committed', orderIndex: 1, revision: 1, localOnly: false, status: 'draft' as const, visibility: 'private' as const }
+  const props = { draft, positionScope: 'task-a', selection: { start: 0, end: 0, text: '' }, onChange: change, onSelectionChange: vi.fn(), onAddSelection: vi.fn(), onClose: vi.fn(), onBlur: vi.fn() }
+  const view = render(<StudioChapterViewer {...props} covered />)
+  const node = view.container.querySelector('textarea')!
+  expect(node.value).toBe('committed')
+  view.rerender(<StudioChapterViewer {...props} covered streamingContent="transient new text" writeLocked />)
+  expect(node.value).toBe('committed')
+  const saved = { ...draft, revision: 2, content: 'saved replacement' }
+  view.rerender(<StudioChapterViewer {...props} draft={saved} covered />)
+  expect(node.value).toBe('saved replacement')
+  view.rerender(<StudioChapterViewer {...props} draft={saved} />)
+  expect(view.container.querySelector('textarea')).toBe(node)
+  expect(node.value).toBe('saved replacement')
+  expect(change).not.toHaveBeenCalled()
+})

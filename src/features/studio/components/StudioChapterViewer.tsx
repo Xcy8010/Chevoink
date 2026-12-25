@@ -2,7 +2,7 @@ import ViewerControls from './ViewerControls'
 import { useViewerAppearance } from './viewer-appearance'
 import SelectionAction from './SelectionAction'
 import ViewerLines, { type ViewerActions } from './ViewerLines'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { chapterBodyClass, useWritePosition, type WritePosition } from './chapter-viewer-layout'
 import StudioPaneSkeleton from './StudioPaneSkeleton'
 import { FilePlus2, FolderPlus, LoaderCircle } from 'lucide-react'
@@ -65,12 +65,13 @@ export default function StudioChapterViewer(props: Props) {
   return <ViewerContent {...props} />
 }
 
-function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewRecoveryScope, reviewEvidence, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
+const ViewerContent = memo(function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, pendingChapterTitle, workspaceDocument = null, loading, errorMessage, onRetryLoad, positionScope, chapterRecoveryKey, reviewRecoveryScope, reviewEvidence, onChange, onWorkspaceDocumentChange, onSelectionChange, onAddSelection, onCreateVolume, onCreateChapter, onClose, onBlur, streamingContent: receivedContent, restoredDraft, writeLocked = false, retained = false }: Props & { retained?: boolean }) {
   const streaming = receivedContent !== undefined
   const { text: visibleContent } = useStreamingTextState(receivedContent ?? '', streaming && !restoredDraft, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`, !draft?.content)
   const streamingContent = streaming ? visibleContent : undefined
   const streamingScroll = useStreamingAutoFollow<HTMLTextAreaElement>(streaming, streamingContent, `${positionScope ?? ''}:${workspaceDocument?.id ?? draft?.id ?? ''}`)
-  useWritePosition(writePosition, covered || workspaceDocument || retained ? undefined : draft?.id, streamingScroll.nodeRef)
+  const reviewViewport = useRef<HTMLDivElement>(null)
+  useWritePosition(writePosition, covered || workspaceDocument || retained ? undefined : draft?.id, streamingScroll.nodeRef, reviewViewport, draft?.revision)
   const hasDocument = Boolean(workspaceDocument)
   const [summary, setSummary] = useState<HTMLSpanElement | null>(null)
   const appearance = useViewerAppearance()
@@ -96,7 +97,7 @@ function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, 
     {loading && !errorMessage && !draft && !hasDocument ? <StudioPaneSkeleton label="正在载入章节内容" shape="document" bodyOnly /> : workspaceDocument ? <div key={`${positionScope ?? ''}:${workspaceDocument.kind}:${workspaceDocument.id}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {workspaceDocument.kind === 'plan' ? <PlanMarkdownEditor viewerActions={actions} positionScope={positionScope} documentId={workspaceDocument.id} markdown={streamingContent ?? workspaceDocument.content} editable={workspaceDocument.editableContent && !readOnly} streaming={streaming} onChange={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} /> : <ViewerLines actions={actions} value={streamingContent ?? workspaceDocument.content} className="text-[14px] leading-8"><LocalFirstTextarea ref={streamingScroll.ref} onScroll={streamingScroll.onScroll} value={streamingContent ?? workspaceDocument.content} readOnly={!workspaceDocument.editableContent || readOnly} resetKey={`${positionScope ?? ''}:${workspaceDocument.id}`} onCommit={(content) => onWorkspaceDocumentChange?.({ title: workspaceDocument.title, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} className="h-full w-full resize-none bg-transparent text-[14px] leading-8 text-[var(--text-primary)] outline-none" placeholder="在这里维护目录内容。" /></ViewerLines>}
     </div> : draft ? <div key={`${positionScope ?? ''}:chapter:${draft.id}`} className="min-h-0 flex-1 overflow-hidden">
-      <ViewerLines value={chapterContent} actions={actions} className={chapterBodyClass}>
+      <ViewerLines value={chapterContent} actions={actions} className={chapterBodyClass} reviewViewportRef={reviewViewport}>
       <LocalFirstTextarea ref={streamingScroll.ref} onScroll={streamingScroll.onScroll} value={chapterContent} readOnly={readOnly} recoveryKey={chapterRecoveryKey} reviewEvidence={retained ? undefined : reviewEvidence} resetKey={`${positionScope ?? ''}:${draft.id}`} onCommit={(content) => onChange({ ...draft, content })} onSelectionChange={onSelectionChange} onBlur={onBlur} className={'h-full w-full resize-none bg-transparent outline-none read-only:cursor-default ' + chapterBodyClass} placeholder="继续写这一章的正文。" />
       </ViewerLines>
     </div> : errorMessage ? <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-xs text-[var(--text-secondary)]">
@@ -104,4 +105,10 @@ function ViewerContent({ onRefresh, lineActions, covered, writePosition, draft, 
       {onRetryLoad ? <button type="button" onClick={onRetryLoad} className="rounded-md px-3 py-1.5 hover:bg-[var(--surface-muted)]">重试</button> : null}
     </div> : <div className="flex flex-1 items-center justify-center px-8 text-center text-xs leading-6 text-[var(--text-secondary)]">从右侧作品树选择章节、计划或目录，在查看器中查看和修改。</div>}
   </section>
-}
+}, (previous, next) => Boolean(previous.covered && next.covered
+  && previous.positionScope === next.positionScope
+  && previous.draft?.id === next.draft?.id && previous.draft?.revision === next.draft?.revision
+  && previous.draft?.title === next.draft?.title && previous.draft?.content === next.draft?.content
+  && previous.workspaceDocument?.id === next.workspaceDocument?.id
+  && previous.workspaceDocument?.content === next.workspaceDocument?.content
+  && previous.workspaceDocument?.title === next.workspaceDocument?.title))

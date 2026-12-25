@@ -56,9 +56,10 @@ function useTextReveal(text: string, streaming: boolean, identity: string, anima
       timer.current = null
       const target = pending.current
       const length = current.current.text.length
-      // A throttled tab may only paint once per second. Count elapsed time
-      // for writing, without carrying unused time into the next network batch.
-      const frameMs = Math.max(8, Math.min(pace === 'writing' ? 1000 : 32, now - lastFrame))
+      // Use the original 32 ms foreground animation pacing. A genuinely
+      // throttled tab still catches up instead of replaying stale prose.
+      const elapsed = now - lastFrame
+      const frameMs = Math.max(8, Math.min(pace === 'writing' && elapsed >= 500 ? 1000 : 32, elapsed))
       lastFrame = now
       const remaining = target.text.length - length
       if (remaining <= 0) return

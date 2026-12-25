@@ -150,6 +150,16 @@ export function useWritePreview(owner: object, enabled: boolean) {
         if (!old || old.owner !== owner) return old
         if (event.type === 'tool.result' || event.type === 'tool.deferred') {
           if (old.key !== JSON.stringify([event.runId, event.messageId, event.callId])) return old
+          // A successful whole-chapter rewrite does not start with the old
+          // manuscript. If its live preview is already mounted, settle that
+          // same scroller against the receipt instead of discarding it early.
+          if (event.type === 'tool.result' && event.ok && event.toolName === 'chapter_write'
+            && event.display?.kind === 'chapterDiff' && event.display.appliedDirectly && old.liveMessage
+            && old.chapterId === event.display.chapterId && !old.saved) {
+            return { ...old, prefix: '', content: event.display.after, title: event.display.chapterTitle,
+              saved: true, revision: event.display.revision, liveMessage: undefined,
+              restored: Boolean(old.restored || !event.display.after.startsWith(old.content)) }
+          }
           // A truncated proposal was rejected before execution. Keep it only
           // as a labeled, read-only snapshot until handoff, never as a prefix.
           if (event.type === 'tool.result' && !event.ok && event.argumentRejected && event.failureCode === 'TOOL_ARGUMENTS_INCOMPLETE'

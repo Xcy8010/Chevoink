@@ -124,7 +124,7 @@ it('uses manuscript typography only on chapter frames and hands off the saved po
   act(() => vi.advanceTimersByTime(200))
   Object.defineProperties(body, { scrollTop: { value: 165 }, scrollHeight: { value: 800 }, clientHeight: { value: 320 } })
   view.rerender(<WritePreview frame={{ ...frame, saved: true }} position={position} close={close} />)
-  expect(position.current).toEqual({ chapterId: 'ch', top: 165, atBottom: false })
+  expect(position.current).toEqual({ chapterId: 'ch', top: 165, atBottom: false, follow: true, source: 'preview', revision: undefined })
   expect(close).toHaveBeenCalledWith('chapter')
   view.rerender(<WritePreview frame={{ ...frame, chapter: false }} close={close} />)
   expect(body.className).not.toContain('font-serif')
@@ -279,4 +279,34 @@ it('releases the overlay when the reader switches files and leaves later runs en
       title: '开场', beforeTitle: '开场', before: content, after: content + '收尾' } })
   })
   expect(hook.result.current.preview?.hold).toBe(false)
+})
+
+it('keeps a live whole-chapter replacement mounted until its successful receipt is revealed and restored', () => {
+  const owner = {}
+  const hook = renderHook(() => useWritePreview(owner, true))
+  const current = { id: 'chapter', title: 'chapter', content: 'previous manuscript' }
+  const delta = { ...base, type: 'tool.delta' as const, draft: { kind: 'chapter' as const, targetId: current.id,
+    toolName: 'chapter_write', content: 'replacement' }, argsChars: 70, previewOnly: 'live' as const }
+  act(() => hook.result.current.accept(delta, [], false, current))
+  const key = hook.result.current.preview?.key
+  const receipt = { ...result, toolName: 'chapter_write', display: { kind: 'chapterDiff' as const, chapterId: current.id,
+    chapterTitle: current.title, before: current.content, after: 'replacement completed', appliedDirectly: true, revision: 8 } }
+  act(() => hook.result.current.accept(receipt))
+  expect(hook.result.current.preview).toMatchObject({ key, prefix: '', content: 'replacement completed', saved: true, revision: 8, restored: false })
+  act(() => hook.result.current.close(key!))
+  act(() => hook.result.current.accept({ ...receipt, callId: 'receipt-only' }))
+  expect(hook.result.current.preview).toBeNull()
+})
+
+
+it('uses the earlier foreground writing pace on a delayed but active animation frame', () => {
+  let tick!: FrameRequestCallback
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { tick = callback; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const start = performance.now()
+  const hook = renderHook(({ text }) => useWritingText(text, 'live'), { initialProps: { text: '' } })
+  hook.rerender({ text: '字'.repeat(55) })
+  act(() => tick(start + 100))
+  expect(hook.result.current.text.length).toBeGreaterThan(0)
+  expect(hook.result.current.text.length).toBeLessThanOrEqual(8)
 })
