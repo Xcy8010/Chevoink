@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ findModel: vi.fn(), create: vi.fn(), charge: v
 vi.mock('../../api/lib/credits.js', () => ({ assertCreditAccess: mocks.access, consumeTokenCredits: mocks.charge, reserveTokenCredits: vi.fn(), consumeCredits: mocks.imageCharge, getModelTierRuntime: mocks.runtime,
   resolveCustomReasoningEffort: (effort: string, supported: string[]) => supported.includes(effort) ? effort : supported[0] }))
 vi.mock('../../api/lib/data-access.js', () => ({ ensureNovelOwner: mocks.owner, createCoverAssetsData: vi.fn() }))
-vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, agentGoalUsage: { findUnique: vi.fn(async () => null) }, agentModelAssignment: { findMany: vi.fn(async () => []) }, aiModelConfig: { findFirst: mocks.findModel }, aiUsageLog: { create: mocks.create, findUnique: mocks.findUsage, update: mocks.update, updateMany: mocks.updateMany } } }))
+vi.mock('../../api/lib/prisma.js', () => ({ DataAccessError: class extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }, prisma: { user: { findUnique: async () => ({ bannedAt: null, accountRestrictions: [] }) }, agentGoalUsage: { findUnique: vi.fn(async () => null) }, agentModelAssignment: { findMany: vi.fn(async () => []) }, aiModelConfig: { findFirst: mocks.findModel }, aiUsageLog: { create: mocks.create, findUnique: mocks.findUsage, findUniqueOrThrow: mocks.findUsage, update: mocks.update, updateMany: mocks.updateMany } } }))
 vi.mock('../../api/lib/secret-box.js', () => ({ decryptSecret: (value: string) => value, encryptSecret: (value: string) => value }))
 vi.mock('../../api/lib/billing/resolve-token-price.js', async original => ({ ...await original<object>(),
   resolveTokenPrice: async (modelTier: string, multiplierBps: number) => ({ version: 'credits-v1-exact', modelTier, multiplierBps }) }))
@@ -831,6 +831,41 @@ describe('explicit zero provider usage is not missing usage', () => {
     const body = JSON.parse((fetcher.mock.calls as unknown as Array<[string, RequestInit]>)[0][1].body as string)
     expect(body).toMatchObject({ stream: true, stream_options: { include_usage: true } })
     expect(body.max_tokens).toBeGreaterThan(0) // Explicit output budget matches admission instead of the provider's smaller default.
+  })
+  it('preserves a committed estimate while saving a delayed report without recharging or redispatching', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '完整报告' } }],
+      usage: { prompt_tokens: 73623, completion_tokens: 5136 } })))
+    vi.stubGlobal('fetch', fetcher)
+    mocks.update.mockRejectedValueOnce(Object.assign(new Error('no longer pending'), { code: 'P2025' }))
+    mocks.findUsage.mockResolvedValue({ id: 'test-usage', billingStatus: 'settled', creditChargeMilli: 19217, usageSource: 'reported' })
+    await expect(generateTextCompletion('system', 'user', { userId: 'test', action: 'test' })).resolves.toBe('完整报告')
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ billingStatus: { not: 'settled' } }) }))
+    const late = mocks.updateMany.mock.calls.find(([arg]) => arg.where.billingStatus === 'settled')?.[0]
+    expect(late).toMatchObject({ where: { id: 'test-usage', userId: 'test', usageSource: { not: 'reported' } },
+      data: { requestTokens: 73623, responseTokens: 5136, usageSource: 'reported' } })
+    expect(late.data).not.toHaveProperty('billingStatus')
+    expect(late.data).not.toHaveProperty('creditChargeMilli')
+    expect(mocks.charge).not.toHaveBeenCalled()
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
+  it.each([true, false])('retains late usage on an interrupted settled stream, complete=%s', async complete => {
+    const totals = { prompt_tokens: 100, ...(complete ? { completion_tokens: 20 } : {}) }
+    const frames = 'data: {"choices":[{"delta":{"content":"片段"}}]}\n\ndata: ' + JSON.stringify({ usage: totals, choices: [] }) + '\n\n'
+    const fetcher = vi.fn(async () => new Response(frames, { headers: { 'content-type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetcher)
+    mocks.updateMany.mockImplementation(async ({ where }) => ({ count: where.billingStatus === 'settled' ? 1 : 0 }))
+    await expect(generateTextCompletion('system', 'user', { userId: 'test', action: 'test' })).rejects.toMatchObject({ code: 'AI_PROVIDER_INCOMPLETE' })
+    const writes = mocks.updateMany.mock.calls.map(([arg]) => arg)
+    expect(writes.some(arg => arg.data.billingRetryAt instanceof Date && arg.data.billingEvidence?.responseObserved)).toBe(true)
+    const late = writes.find(arg => arg.where.billingStatus === 'settled')
+    expect(late.where).toMatchObject({ id: 'test-usage', userId: 'test', usageSource: { not: 'reported' } })
+    expect(late.data.requestTokens).toBe(100)
+    expect(late.data.responseTokens).toBe(complete ? 20 : undefined)
+    expect(late.data.usageSource).toBe(complete ? 'reported' : undefined)
+    expect(late.data).not.toHaveProperty('billingStatus')
+    expect(late.data).not.toHaveProperty('creditChargeMilli')
+    expect(mocks.charge).not.toHaveBeenCalled()
+    expect(fetcher).toHaveBeenCalledOnce()
   })
   it('keeps estimated evidence separate from absent provider usage on successful output', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '完整报告' } }] }))))

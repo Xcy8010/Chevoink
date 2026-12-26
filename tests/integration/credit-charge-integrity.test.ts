@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { afterAll, describe, expect, it } from 'vitest'
-import { reserveTokenCredits, getCreditSummary, assertCreditAccess, consumeCredits, consumeCreditsInTransaction, consumeTokenCredits, getCreditWindow, refundCreditCharge,
+import { reconcileTokenSettlements, reserveTokenCredits, getCreditSummary, assertCreditAccess, consumeCredits, consumeCreditsInTransaction, consumeTokenCredits, getCreditWindow, refundCreditCharge,
   recordSearchRefundIntent, recordImageRefundIntent, reconcileCreditRefunds, getSearchRefundState, getTaskCreditUsage, type ConsumeCreditInput } from '../../api/lib/credits.js'
 import { creditTransaction } from '../../api/lib/credit-policy.js'
 import { readMembershipWindow } from '../../api/lib/membership-wallet.js'
@@ -63,6 +63,103 @@ describe.skipIf(!dbAvailable)('credit request identity and wallet integrity (iso
       } finally { await prisma.aiUsageLog.deleteMany({ where: { id: { in: ids }, userId } }) }
     })
   })
+  it.each(['standard', 'ultimate'] as const)('keeps one %s estimate when a late report races the sweep', async modelTier => {
+    await fixture(async userId => {
+      const v2 = modelTier === 'ultimate'
+      const [inputEstimate, outputEstimate, requestTokens, responseTokens, hits, multiplierBps, debit] = v2
+        ? [85926, 5076, 73623, 5136, 56000, 19000, 19217] : [90002, 2647, 85988, 8192, 81920, 12000, 10801]
+      const activity = { baseMultiplierBps: 25000, effectiveMultiplierBps: multiplierBps, revision: 1, timezone: 'Asia/Shanghai',
+        admittedAt: new Date().toISOString(), activityId: 'fixture', activityName: 'fixture' }
+      const billingSnapshot = v2 ? { version: 'credits-v2-itemized', modelTier, multiplierBps: 35000, rateCardId: 'old-card',
+        rates: { inputNano: 350000, cacheNano: 87500, outputNano: 3500000 }, v1CeilingBps: 35000, activity }
+        : { version: 'credits-v1-exact', modelTier, multiplierBps }
+      const targetId = randomUUID()
+      const usage = await prisma.aiUsageLog.create({ data: { userId, providerType: 'text', providerMode: 'fixture', modelName: 'fixture',
+        action: 'fixture', targetType: 'text', targetId, modelTier, multiplierBps, durationMs: 0, billingSnapshot,
+        billingEvidence: { policy: 'observed-output-estimate-2026-09-09', inputEstimate, outputEstimate, responseObserved: true },
+        billingStatus: 'prepared', usageSource: 'prepared', reservedCreditMilli: 1000,
+        createdAt: new Date(Date.now() - 32 * 60000), reservationExpiresAt: new Date(Date.now() - 60000) } })
+      const where = { id: usage.id }
+      try {
+        await reconcileTokenSettlements()
+        const ledger = await prisma.creditLedgerEntry.findMany({ where: { userId } })
+        expect(ledger).toMatchObject([{ deltaMilli: -debit, requestTokens: inputEstimate, responseTokens: outputEstimate,
+          metadata: { estimated: true }, referenceId: targetId }])
+        const wallet = await prisma.creditAccount.findUniqueOrThrow({ where: { userId } })
+        const reported = { requestTokens, responseTokens, promptCacheHitTokens: hits, promptCacheMissTokens: requestTokens - hits, usageSource: 'reported' }
+        await prisma.aiUsageLog.update({ where, data: { ...reported, billingStatus: 'pending_settlement', billingRetryAt: new Date(0) } })
+        await reconcileTokenSettlements()
+        expect(await prisma.aiUsageLog.findUniqueOrThrow({ where })).toMatchObject({ ...reported, billingStatus: 'settled',
+          billingRetryAt: null, creditChargeMilli: debit, reservedCreditMilli: 0, reservationExpiresAt: null, billingSnapshot })
+        const replay = { userId, usageLogId: usage.id, modelTier, multiplierBps, requestTokens, responseTokens, referenceId: targetId }
+        const charges = await Promise.all([consumeTokenCredits(replay), consumeTokenCredits(replay)])
+        expect(charges.map(c => c.chargedMilli)).toEqual([debit, debit])
+        await expect(consumeTokenCredits({ ...replay, referenceId: randomUUID() })).rejects.toMatchObject({ code: 'CREDIT_IDEMPOTENCY_CONFLICT' })
+        await expect(consumeTokenCredits({ ...replay, userId: randomUUID() })).rejects.toMatchObject({ code: 'CREDIT_USAGE_MISMATCH' })
+        await reconcileTokenSettlements()
+        expect(await prisma.creditLedgerEntry.findMany({ where: { userId } })).toEqual(ledger)
+        expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId } })).toEqual(wallet)
+      } finally { await prisma.aiUsageLog.delete({ where }) }
+    }, 50000)
+  })
+
+  it('waits for a long stream and replays only its verified partial debit, even after a refund', async () => {
+    await fixture(async userId => {
+      const billingSnapshot = { version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
+        rateCardId: 'original', rates: { inputNano: 100000, cacheNano: 25000, outputNano: 1000000 } }
+      const usage = await prisma.aiUsageLog.create({ data: { userId, providerType: 'text', providerMode: 'fixture', modelName: 'fixture',
+        action: 'fixture', targetType: 'text', modelTier: 'speed', durationMs: 0, billingStatus: 'prepared', usageSource: 'prepared',
+        billingSnapshot, createdAt: new Date(Date.now() - 3600000), reservationExpiresAt: new Date(Date.now() - 1800000),
+        billingRetryAt: new Date(Date.now() + 90000),
+        billingEvidence: { policy: 'observed-output-estimate-2026-09-09', inputEstimate: 4000, outputEstimate: 500, responseObserved: true } } })
+      const where = { id: usage.id }
+      const replay = { userId, usageLogId: usage.id, requestTokens: 3000, responseTokens: 100, modelTier: 'speed' as const }
+      try {
+        await reconcileTokenSettlements()
+        expect(await prisma.creditLedgerEntry.count({ where: { userId } })).toBe(0)
+        await prisma.aiUsageLog.update({ where, data: { billingRetryAt: new Date(0) } })
+        await reconcileTokenSettlements()
+        expect(await prisma.creditLedgerEntry.findMany({ where: { userId } })).toMatchObject([{ deltaMilli: -50, metadata: { estimated: true } }])
+        await prisma.aiUsageLog.update({ where, data: { requestTokens: 3000, promptCacheHitTokens: 1200 } })
+        expect(await consumeTokenCredits({ ...replay, responseTokens: 0 })).toMatchObject({ chargedMilli: 50 })
+        await expect(prisma.aiUsageLog.update({ where, data: { billingSnapshot: { ...billingSnapshot, rateCardId: 'different' } } }))
+          .rejects.toThrow('Usage price snapshot is immutable')
+        await prisma.aiUsageLog.update({ where, data: { usageSource: 'reported', requestTokens: 3000, responseTokens: 100, billingStatus: 'observed',
+          billingEvidence: { policy: 'observed-output-estimate-2026-09-09', inputEstimate: 3999, outputEstimate: 499, responseObserved: true } } })
+        await expect(consumeTokenCredits(replay)).rejects.toMatchObject({ code: 'CREDIT_IDEMPOTENCY_CONFLICT' })
+        await prisma.aiUsageLog.update({ where, data: { billingEvidence: usage.billingEvidence!, creditChargeMilli: 51 } })
+        await expect(consumeTokenCredits(replay)).rejects.toMatchObject({ code: 'CREDIT_IDEMPOTENCY_CONFLICT' })
+        await prisma.aiUsageLog.update({ where, data: { creditChargeMilli: 50 } })
+        await refundCreditCharge(userId, `usage:${usage.id}`, 'fixture')
+        const wallet = await prisma.creditAccount.findUniqueOrThrow({ where: { userId } })
+        const ledger = await prisma.creditLedgerEntry.findMany({ where: { userId }, orderBy: { id: 'asc' } })
+        expect(ledger).toHaveLength(2)
+        await reconcileTokenSettlements()
+        expect(await consumeTokenCredits(replay)).toMatchObject({ chargedMilli: 50 })
+        expect(await prisma.creditLedgerEntry.findMany({ where: { userId }, orderBy: { id: 'asc' } })).toEqual(ledger)
+        expect(await prisma.creditAccount.findUniqueOrThrow({ where: { userId } })).toEqual(wallet)
+      } finally { await prisma.aiUsageLog.delete({ where }) }
+    }, 50)
+  })
+
+  it('does not invoice a running stream at a short daily rollover, then accepts the final report', async () => {
+    await fixture(async userId => {
+      const usage = await prisma.aiUsageLog.create({ data: { userId, providerType: 'text', providerMode: 'fixture', modelName: 'fixture',
+        action: 'fixture', targetType: 'text', modelTier: 'speed', durationMs: 0, billingStatus: 'prepared', usageSource: 'prepared',
+        createdAt: new Date(Date.now() - 90000), reservationExpiresAt: new Date(Date.now() - 10000),
+        billingEvidence: { policy: 'observed-output-estimate-2026-09-09', inputEstimate: 5000, outputEstimate: 300, responseObserved: true },
+        billingSnapshot: { version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 } } })
+      const where = { id: usage.id }
+      try {
+        await reconcileTokenSettlements()
+        expect(await prisma.creditLedgerEntry.count({ where: { userId } })).toBe(0)
+        await prisma.aiUsageLog.update({ where, data: { billingStatus: 'observed', usageSource: 'reported', requestTokens: 1000, responseTokens: 250 } })
+        await reconcileTokenSettlements()
+        expect(await prisma.creditLedgerEntry.findMany({ where: { userId } })).toMatchObject([{ requestTokens: 1000, responseTokens: 250, deltaMilli: -250 }])
+      } finally { await prisma.aiUsageLog.delete({ where }) }
+    })
+  })
+
   it('never reserves or bills a zero-rate free-tier call on an empty balance', async () => {
     await fixture(async userId => {
       const usage = await prisma.aiUsageLog.create({ data: { userId, providerType: 'text', providerMode: 'fixture', modelName: 'fixture-free',

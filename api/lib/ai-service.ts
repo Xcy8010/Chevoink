@@ -165,6 +165,24 @@ function estimateTokenCount(value: string): number {
   return Math.max(1, Math.ceil(ascii / 4 + nonAscii))
 }
 
+/** Enrich a settled estimate without reopening it or replacing a confirmed report.
+ * A partial frame can fill a missing side, but must never erase the other side. */
+async function saveLateTokenObservation(identity: Prisma.AiUsageLogWhereInput, observation: {
+  requestTokens: number | null; responseTokens: number | null
+  promptCacheHitTokens: number | null; promptCacheMissTokens: number | null; durationMs?: number
+}) {
+  const { requestTokens, responseTokens, promptCacheHitTokens, promptCacheMissTokens, durationMs } = observation
+  if (requestTokens === null && responseTokens === null) return
+  const complete = requestTokens !== null && responseTokens !== null
+  await prisma.aiUsageLog.updateMany({
+    where: { ...identity, providerType: 'text', billingStatus: 'settled', usageSource: { not: 'reported' },
+      ...(!complete && (requestTokens !== null ? { requestTokens: null } : { responseTokens: null })) },
+    data: { requestTokens: requestTokens ?? undefined, responseTokens: responseTokens ?? undefined,
+      promptCacheHitTokens: promptCacheHitTokens ?? undefined, promptCacheMissTokens: promptCacheMissTokens ?? undefined,
+      ...(complete ? { usageSource: 'reported' } : {}), durationMs },
+  })
+}
+
 async function recordUsage(input: {
   imageCharge?: { chargeKey: string; amountMilli: number }
   preparedUsageId?: string
@@ -211,16 +229,27 @@ async function recordUsage(input: {
       multiplierBps: input.multiplierBps ?? 10000,
       durationMs: input.durationMs,
       usageSource: input.usageSource ?? null,
+      ...(input.preparedUsageId ? { billingRetryAt: null } : {}),
       billingStatus: input.preparedUsageId ? input.modelTier === 'custom' ? 'exempt'
         : input.usageSource === 'unknown' && (input.requestTokens == null || input.responseTokens == null) ? 'pending_usage' : 'observed' : null,
       ...(input.imageCharge ? { billingSnapshot: input.imageCharge, creditChargeMilli: input.imageCharge.amountMilli,
         billingStatus: 'observed' } : {}),
   }
-  const usageLog = input.preparedUsageId
-    ? await prisma.aiUsageLog.update({ where: { id: input.preparedUsageId, userId: input.userId,
-      providerType: input.providerType, modelName: input.modelName, action: input.action }, data })
+  const preparedId = input.preparedUsageId
+  const identity = { userId: input.userId, providerType: input.providerType, modelName: input.modelName, action: input.action }
+  const usageLog = preparedId
+    ? await prisma.aiUsageLog.update({ where: { id: preparedId, ...identity, billingStatus: { not: 'settled' } }, data })
+      .catch(async (error: unknown) => {
+        if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'P2025') throw error
+        // The sweep may have settled an estimate during the stream. Keep its
+        // terminal state even if this process stops immediately after the write.
+        const settled = { id: preparedId, ...identity, billingStatus: 'settled', targetId: data.targetId,
+          modelTier: data.modelTier, multiplierBps: data.multiplierBps }
+        await saveLateTokenObservation(settled, data)
+        return prisma.aiUsageLog.findUniqueOrThrow({ where: settled })
+      })
     : await prisma.aiUsageLog.create({ data })
-  if (input.providerType === 'text' && input.modelTier !== 'custom'
+  if (usageLog.billingStatus !== 'settled' && input.providerType === 'text' && input.modelTier !== 'custom'
     && !(input.preparedUsageId && input.usageSource === 'unknown' && (input.requestTokens == null || input.responseTokens == null))) {
     try {
       const charged = await consumeTokenCredits({
@@ -283,7 +312,7 @@ async function prepareTextUsage(input: {
 async function markUnobservedUsage(id: string | undefined, dispatched = true, authorizationHeld = false) {
   if (!id) return
   await prisma.aiUsageLog.updateMany({ where: { id, billingStatus: { in: ['prepared', 'authorized_pending'] } },
-    data: { usageSource: 'unknown', billingStatus: dispatched ? authorizationHeld ? 'pending_authorization' : 'pending_usage' : 'not_dispatched',
+    data: { usageSource: 'unknown', billingRetryAt: null, billingStatus: dispatched ? authorizationHeld ? 'pending_authorization' : 'pending_usage' : 'not_dispatched',
       ...(!dispatched ? { reservedCreditMilli: 0, reservationExpiresAt: null } : {}) } }).catch(() => undefined)
   await syncGoalLegacyUsage(id)
 }
@@ -317,16 +346,19 @@ async function hasKnownZeroProviderRejection(id: string | undefined, userId: str
   return recorded?.count === 1
 }
 
-async function saveOutputEvidence(id: string, inputEstimate: number, output: string, routeEvidence?: Prisma.InputJsonObject) {
+async function saveOutputEvidence(id: string, inputEstimate: number, output: string, routeEvidence?: Prisma.InputJsonObject, streamIdleMs?: number) {
   if (!output) return
   await prisma.aiUsageLog.updateMany({ where: { id, billingStatus: { in: ['prepared', 'authorized_pending'] } }, data: {
+    // A stream may outlive its reservation. Defer only the fallback sweep,
+    // never the release of funds or the processing of an actual receipt.
+    ...(streamIdleMs ? { billingRetryAt: new Date(Date.now() + streamIdleMs + 1000) } : {}),
     billingEvidence: { ...routeEvidence, policy: FALLBACK_USAGE_POLICY, inputEstimate, outputEstimate: estimateTokenCount(output), responseObserved: true },
   } })
 }
 
 /** Accept SSE when supported and JSON from compatible non-streaming gateways.
  * Persist only counts, never manuscript text or credentials, for interruption billing. */
-async function readAuxiliaryResponse(response: Response, usageId: string, inputEstimate: number, custom: boolean, authorizationHeld = false,
+async function readAuxiliaryResponse(response: Response, userId: string, usageId: string, inputEstimate: number, custom: boolean, authorizationHeld = false,
   onObservedCompletion?: TextCompletionOptions['onObservedCompletion'], routeEvidence?: Prisma.InputJsonObject, coverContentPolicy = false, idleMs = env.aiTextStreamIdleMs): Promise<JsonProviderPayload> {
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return { ...await parseJsonResponse(response, idleMs), localOutputEstimate: undefined }
   let content = '', reasoning = '', done = false, truncated = false, lastSaved = 0
@@ -382,7 +414,7 @@ async function readAuxiliaryResponse(response: Response, usageId: string, inputE
         '模型流式响应长时间无新数据，已中止本次请求；检查未完成，已保存正文保留。'))
       if (chunk.done) break
       frames.push(decoder.decode(chunk.value, { stream: true }))
-      if (Date.now() - lastSaved >= 1000) { await saveOutputEvidence(usageId, inputEstimate, reasoning + content, routeEvidence); lastSaved = Date.now() }
+      if (Date.now() - lastSaved >= 1000) { await saveOutputEvidence(usageId, inputEstimate, reasoning + content, routeEvidence, custom || authorizationHeld ? undefined : idleMs); lastSaved = Date.now() }
     }
     frames.push(decoder.decode(), true)
     if (truncated) throw new DataAccessError(502, 'AI_PROVIDER_OUTPUT_LIMIT', '模型输出达到上限，未将部分检查结果当作完成。')
@@ -402,11 +434,13 @@ async function readAuxiliaryResponse(response: Response, usageId: string, inputE
     // A final usage frame received before interruption is stronger than estimates.
     if (usage?.prompt_tokens != null || usage?.completion_tokens != null) {
       const cache = extractCacheTokens(usage!)
-      await prisma.aiUsageLog.updateMany({ where: { id: usageId, billingStatus: { in: ['prepared', 'authorized_pending'] } }, data: {
-        requestTokens: usage!.prompt_tokens ?? null, responseTokens: usage!.completion_tokens ?? null,
-        usageSource: usage!.prompt_tokens != null && usage!.completion_tokens != null ? 'reported' : 'unknown',
-        promptCacheHitTokens: cache.hit, promptCacheMissTokens: cache.miss, billingStatus: authorizationHeld ? 'pending_authorization' : custom ? 'exempt' : 'observed',
+      const observation = { requestTokens: usage!.prompt_tokens ?? null, responseTokens: usage!.completion_tokens ?? null,
+        promptCacheHitTokens: cache.hit, promptCacheMissTokens: cache.miss }
+      const recorded = await prisma.aiUsageLog.updateMany({ where: { id: usageId, userId, billingStatus: { in: ['prepared', 'authorized_pending'] } }, data: {
+        ...observation, usageSource: observation.requestTokens !== null && observation.responseTokens !== null ? 'reported' : 'unknown',
+        billingRetryAt: null, billingStatus: authorizationHeld ? 'pending_authorization' : custom ? 'exempt' : 'observed',
       } })
+      if (!recorded.count && !custom && !authorizationHeld) await saveLateTokenObservation({ id: usageId, userId }, observation)
     }
   }
 }
@@ -1457,7 +1491,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     if (!durable) {
       if (prepared && !params.semanticCompaction && (force || Date.now() - lastEvidenceSave >= 1000)) {
         const output = content + reasoning + [...toolCallsByIndex.values()].map(call => call.arguments).join('')
-        await saveOutputEvidence(prepared.id, estimateTokenCount(encodedBody), output, routeEvidence)
+        await saveOutputEvidence(prepared.id, estimateTokenCount(encodedBody), output, routeEvidence, tier === 'custom' ? undefined : env.aiTextStreamIdleMs)
         lastEvidenceSave = Date.now()
       }
       return
@@ -1985,7 +2019,7 @@ async function generateTextCompletionImpl(systemPrompt: string, userPrompt: stri
 
   if (modelRuntime.tier !== 'custom') await recordYunshuResponse(response, options.userId, { kind: 'usage', id: prepared.id })
   const payload = response.ok
-    ? await readAuxiliaryResponse(response, prepared.id, estimateTokenCount(`${systemPrompt}\n${userPrompt}`), modelRuntime.tier === 'custom', !!authorized, options.onObservedCompletion, routeEvidence, options.coverContentPolicy,
+    ? await readAuxiliaryResponse(response, options.userId, prepared.id, estimateTokenCount(`${systemPrompt}\n${userPrompt}`), modelRuntime.tier === 'custom', !!authorized, options.onObservedCompletion, routeEvidence, options.coverContentPolicy,
       coverDesign ? Math.max(env.aiTextStreamIdleMs, 180_000) : undefined)
     : { ...await readProviderHttpRejection(response, options, env.aiTextStreamIdleMs), localOutputEstimate: undefined }
   if (payload.reasoningTokens != null) console.info('[ai-reasoning-usage]', {

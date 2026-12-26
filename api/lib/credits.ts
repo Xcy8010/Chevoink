@@ -1257,7 +1257,10 @@ export async function reconcileTokenSettlements(limit = 25) {
       { billingStatus: 'pending_usage', usageSource: 'reported', requestTokens: { not: null }, responseTokens: { not: null },
         billingSnapshot: { path: ['version'], equals: 'credits-v2-itemized' } },
       { billingStatus: 'pending_usage', billingEvidence: { path: ['responseObserved'], equals: true } },
-      { billingStatus: 'prepared', reservationExpiresAt: { lte: new Date() }, billingEvidence: { path: ['responseObserved'], equals: true } },
+      // Beta holds can end at the daily reset while a provider is still streaming.
+      // Release the hold on time, but allow the full observation window before estimating.
+      { billingStatus: 'prepared', reservationExpiresAt: { lte: new Date() },
+        createdAt: { lte: new Date(Date.now() - RESERVATION_TTL_MS) }, billingEvidence: { path: ['responseObserved'], equals: true } },
     ] }, { OR: [{ billingRetryAt: null }, { billingRetryAt: { lte: new Date() } }] }] },
     orderBy: [{ billingRetryAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], take: limit })
   for (const usage of pending) {
@@ -1268,7 +1271,10 @@ export async function reconcileTokenSettlements(limit = 25) {
         requestTokens: usage.requestTokens ?? 0, responseTokens: usage.responseTokens ?? 0,
         modelTier: tier as CreditModelTier, multiplierBps: usage.multiplierBps, referenceId: usage.targetId ?? usage.id })
     } catch {
-      await prisma.aiUsageLog.updateMany({ where: { id: usage.id, billingStatus: { in: ['observed', 'pending_settlement', 'pending_usage'] } },
+      if (usage.billingStatus === 'prepared') continue
+      // Do not reschedule a newer observation or overwrite a concurrent success.
+      await prisma.aiUsageLog.updateMany({ where: { id: usage.id, billingStatus: usage.billingStatus, billingRetryAt: usage.billingRetryAt,
+        usageSource: usage.usageSource, requestTokens: usage.requestTokens, responseTokens: usage.responseTokens },
         data: { billingStatus: 'pending_settlement', billingRetryAt: new Date(Date.now() + 60_000) } })
     }
   }
@@ -1389,15 +1395,43 @@ export async function consumeTokenCredits(input: {
       || (usage.modelTier ?? 'speed') !== (input.modelTier ?? 'speed') || usage.multiplierBps !== multiplierBps) {
       throw new DataAccessError(409, 'CREDIT_USAGE_MISMATCH', '用量记录与结算请求不一致，未扣款。')
     }
+    if (usage.billingStatus === 'prepared' && usage.billingRetryAt && usage.billingRetryAt > new Date()) {
+      throw new DataAccessError(409, 'CREDIT_USAGE_MISMATCH', '模型仍在生成，暂不估算结算。')
+    }
     const price = usage.billingSnapshot == null ? null : tokenPriceSchema.safeParse(usage.billingSnapshot)
     if (price && (!price.success || price.data.modelTier !== (input.modelTier ?? 'speed'))) {
       throw new DataAccessError(409, 'CREDIT_PRICE_INVALID', '原调用的费率快照无效，未采用当前价格替代。')
     }
     const frozen = price?.success ? price.data : null
     const evidence = fallbackUsageEvidenceSchema.safeParse(usage.billingEvidence)
-    const estimated = usage.usageSource !== 'reported' && evidence.success && evidence.data.responseObserved
-    const billedInput = estimated ? usage.requestTokens ?? evidence.data.inputEstimate : input.requestTokens
-    const billedOutput = estimated ? usage.responseTokens ?? evidence.data.outputEstimate : input.responseTokens
+    // A late provider receipt can replace the observation after an estimate committed.
+    // Reconstruct that *original request* from the immutable receipt, never from
+    // the new totals or the amount actually collected (which can be partial).
+    const original = usage.creditChargeMilli > 0 || usage.billingStatus === 'settled' || usage.billingStatus === 'pending_settlement'
+      ? await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: request.idempotencyKey } }) : null
+    const originalMetadata = original?.userId === input.userId && original.metadata && typeof original.metadata === 'object' && !Array.isArray(original.metadata)
+      ? original.metadata : null
+    if ((usage.creditChargeMilli > 0 || usage.billingStatus === 'settled') && (!original || -original.deltaMilli !== usage.creditChargeMilli)) {
+      throw new DataAccessError(409, 'CREDIT_IDEMPOTENCY_CONFLICT', '已入账用量与原扣款不一致，需要核对原记录。')
+    }
+    const fallback = evidence.success && evidence.data.responseObserved ? evidence.data : null
+    let estimated = usage.usageSource !== 'reported' && !!fallback
+    let billedInput = estimated && fallback ? usage.requestTokens ?? fallback.inputEstimate : input.requestTokens
+    let billedOutput = estimated && fallback ? usage.responseTokens ?? fallback.outputEstimate : input.responseTokens
+    const replayEstimate = originalMetadata?.estimated === true
+    if (replayEstimate) {
+      // Either side could already have been reported on the original partial
+      // frame. At least the missing side must come from the saved estimate.
+      if (!fallback || !frozen || !original || original.requestTokens === null || original.responseTokens === null
+        || originalMetadata.usagePolicy !== FALLBACK_USAGE_POLICY || !readCreditFingerprint(original.metadata)
+        || original.referenceId !== (usage.targetId ?? usage.id) || -original.deltaMilli !== usage.creditChargeMilli
+        || (original.requestTokens !== fallback.inputEstimate && original.responseTokens !== fallback.outputEstimate)) {
+        throw new DataAccessError(409, 'CREDIT_IDEMPOTENCY_CONFLICT', '估算结算凭据不一致，需要核对原记录。')
+      }
+      estimated = true
+      billedInput = original.requestTokens
+      billedOutput = original.responseTokens
+    }
     let amountMilli: number
     let metadata: Prisma.InputJsonValue | undefined
     if (frozen?.version === 'credits-v2-itemized') {
@@ -1412,15 +1446,14 @@ export async function consumeTokenCredits(input: {
       // Later cache evidence must not claw back an already granted concession.
       // Reuse its original metadata; the ledger's normal identity checks still
       // validate owner, tokens, frozen rates and reference before replaying.
-      const original = usage.billingStatus === 'settled'
-        ? await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: request.idempotencyKey }, select: { userId: true, metadata: true } }) : null
-      const originalMetadata = original?.userId === input.userId && original.metadata && typeof original.metadata === 'object' && !Array.isArray(original.metadata)
-        ? original.metadata : null
-      const retainedDiscount = originalMetadata?.cachePricingPolicy === 'unknown-cache-discount-2026-09-09'
-      const cacheHitTokens = retainedDiscount ? null : usage.promptCacheHitTokens
+      const retainCache = replayEstimate || originalMetadata?.cachePricingPolicy === 'unknown-cache-discount-2026-09-09'
+      const cacheHitTokens = retainCache ? originalMetadata!.cacheHitTokens : usage.promptCacheHitTokens
+      if (cacheHitTokens !== null && typeof cacheHitTokens !== 'number') {
+        throw new DataAccessError(409, 'CREDIT_IDEMPOTENCY_CONFLICT', '原缓存用量无效，需要核对原记录。')
+      }
       amountMilli = validateBillingInput(() => calculateV2UserChargeMilli(billedInput, billedOutput, cacheHitTokens, frozen.rates, frozen.v1CeilingBps, frozen.activity))
       metadata = { pricingVersion: frozen.version, rateCardId: frozen.rateCardId, rates: frozen.rates,
-        cacheHitTokens, cacheMissTokens: retainedDiscount ? originalMetadata!.cacheMissTokens : usage.promptCacheMissTokens,
+        cacheHitTokens, cacheMissTokens: retainCache ? originalMetadata!.cacheMissTokens : usage.promptCacheMissTokens,
         ...(cacheHitTokens === null ? { cachePricingPolicy: 'unknown-cache-discount-2026-09-09', platformAbsorbsDifference: true } : {}),
         ...(estimated ? { usagePolicy: FALLBACK_USAGE_POLICY, estimated: true } : {}),
         ...(frozen.v1CeilingBps !== undefined ? { v1CeilingBps: frozen.v1CeilingBps } : {}) }
