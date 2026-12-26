@@ -450,3 +450,54 @@ it('does not send serialized pseudo-calls back to the provider and preserves gen
   expect(sent[4]).toMatchObject({ role: 'tool', tool_call_id: 'real', content: '真实回执' })
   expect(messages[1].content).toBe(fake)
 })
+it('keeps a local question and the selected item in history without inventing a native provider turn', () => {
+  const question = { question: '请选择', options: [{ label: '第二张', coverAssetId: 'b' }, { label: '暂不应用' }] }
+  const local: ChatMessage[] = [
+    { role: 'assistant', content: null, coverSelectionSource: 'cover-id', toolCalls: [
+      { id: 'pick_cover-id', name: 'ask_user', arguments: JSON.stringify(question) },
+    ] },
+    { role: 'tool', toolCallId: 'pick_cover-id', content: '已选第二张 b' },
+  ]
+  const original = structuredClone(local)
+  for (const binding of [undefined, true, 'responses-key'] as const) {
+    const wire = toProviderMessages(local, binding)
+    expect(wire).toEqual([{ role: 'user', content: expect.stringContaining('已选第二张 b') }])
+    expect(JSON.parse(String(wire[0].content).split('\n').at(-1)!)).toEqual([{
+      callId: 'pick_cover-id', toolName: 'ask_user', protocolStatus: 'local_question', question, receipts: ['已选第二张 b'],
+    }])
+  }
+  expect(local).toEqual(original)
+})
+
+it('projects only unbound tool rounds as records when a reasoning route needs original reasoning', () => {
+  const calls = (id: string) => [{ id, name: 'chapter_read', arguments: '{}' }]
+  const history: ChatMessage[] = [
+    { role: 'assistant', content: null, toolCalls: calls('a'), reasoning: 'native-proof' },
+    { role: 'tool', toolCallId: 'a', content: '原始回执' },
+    { role: 'assistant', content: '先核对正文', toolCalls: calls('b') },
+    { role: 'tool', toolCallId: 'b', content: '未保存' },
+    { role: 'assistant', content: null, toolCalls: calls('c'), reasoning: '' },
+    { role: 'tool', toolCallId: 'c', content: '已保存第 3 章' },
+  ]
+  const wire = toProviderMessages(history, undefined, false, true)
+  expect(wire.filter(m => m.tool_calls)).toEqual([expect.objectContaining({ reasoning_content: 'native-proof' })])
+  expect(wire.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['a'])
+  expect(wire.slice(2)).toEqual([{ role: 'assistant', content: '先核对正文' },
+    { role: 'user', content: expect.stringContaining('未保存') }, { role: 'user', content: expect.stringContaining('已保存第 3 章') }])
+  expect(toProviderMessages(history).filter(m => m.role === 'tool')).toHaveLength(3)
+})
+
+it('keeps the question paired to a short answer on old reasoning histories and budgets its actual projection', async () => {
+  const { estimateProviderMessagesTokens, estimateTextTokens } = await import('../../api/lib/agent/context-budget.js')
+  const question = { question: '保留原来的章节标题吗？', options: ['是', '否'] }
+  const messages: ChatMessage[] = [
+    { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'ask_user', arguments: JSON.stringify(question) }] },
+    { role: 'tool', toolCallId: 'ask', content: '作者的回答：是' },
+  ]
+  const wire = toProviderMessages(messages, undefined, false, true)
+  expect(wire).toEqual([{ role: 'user', content: expect.stringContaining('作者的回答：是') }])
+  expect(JSON.parse(String(wire[0].content).split('\n').at(-1)!)).toEqual([{
+    callId: 'ask', toolName: 'ask_user', protocolStatus: 'tool_history', question, receipts: ['作者的回答：是'],
+  }])
+  expect(estimateProviderMessagesTokens(messages, false, true)).toBe(estimateTextTokens(JSON.stringify(wire)))
+})

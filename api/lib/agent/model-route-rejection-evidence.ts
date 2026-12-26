@@ -1,3 +1,5 @@
+import type { AgentExecutionOutbox, AgentOperation, AgentProviderAttempt, AgentProviderUsageReceipt } from '@prisma/client'
+import { z } from 'zod'
 import type { RuntimeTx } from './runtime-common.js'
 import { runtimeJson } from './runtime-common.js'
 
@@ -29,4 +31,28 @@ export async function hasConfirmedModelRouteRejection(tx: RuntimeTx, taskRootId:
     source: usage.source, promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
     cacheHitTokens: usage.cacheHitTokens, cacheMissTokens: usage.cacheMissTokens,
   }).hash === usage.observationHash
+}
+
+// A rejected auxiliary call may finish its tool with a failure receipt.
+// Never infer that an unknown dispatch or a partially observed charge is free.
+export function confirmedAuxiliaryRejection(child: AgentOperation,
+  attempt: AgentProviderAttempt & { usageReceipt: AgentProviderUsageReceipt | null },
+  event: AgentExecutionOutbox | null | undefined) {
+  if (child.kind !== 'provider' || !child.parentOperationId || child.status !== 'failed'
+    || attempt.operationId !== child.id || attempt.status !== 'failed' || !attempt.dispatchedAt || !attempt.completedAt
+    || !attempt.resultHash || !attempt.requestSnapshot || !child.inputSnapshot
+    || runtimeJson(child.inputSnapshot).hash !== child.inputHash
+    || runtimeJson(attempt.requestSnapshot).hash !== attempt.requestHash || runtimeJson(attempt.result).hash !== attempt.resultHash) return false
+  const request = (child.inputSnapshot as { input?: { request?: unknown } }).input?.request
+  if (!request || runtimeJson({ provider: attempt.provider, model: attempt.model, request }).hash !== attempt.requestHash) return false
+  const failed = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number().int() }).strict() }).strict().safeParse(attempt.result)
+  if (!failed.success || ![400, 401, 403, 404, 422, 429].includes(failed.data.result.httpStatus)) return false
+  const usage = attempt.usageReceipt
+  if (usage && (!isExplicitlyZeroProviderUsage(usage) || runtimeJson({
+    source: usage.source, promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
+    cacheHitTokens: usage.cacheHitTokens, cacheMissTokens: usage.cacheMissTokens,
+  }).hash !== usage.observationHash)) return false
+  return event?.taskRootId === child.taskRootId && event.operationId === child.id && event.runId === attempt.runId
+    && event.type === 'provider.result.recorded'
+    && runtimeJson(event.payload).hash === runtimeJson({ attemptId: attempt.id, status: 'failed', resultHash: attempt.resultHash }).hash
 }

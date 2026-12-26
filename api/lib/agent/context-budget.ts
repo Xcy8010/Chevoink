@@ -60,11 +60,11 @@ export function estimateProviderRequestTokens(request: unknown): number {
 
 /** Measure the same native tool frames or readonly projections the transport sends.
  * Image pixels use the existing estimate; a data URL is not model text. */
-export function estimateProviderMessagesTokens(messages: ChatMessage[], textOnly = false): number {
+export function estimateProviderMessagesTokens(messages: ChatMessage[], textOnly = false, requireToolReasoning = false): number {
   let mediaTokens = 0
   // The transport may infer Responses from the selected route after admission.
   // Budget for continuations on complete native calls; dispatch still binds them to the exact route.
-  const encoded = JSON.stringify(toProviderMessages(messages, true, textOnly), (key, value: unknown) => {
+  const encoded = JSON.stringify(toProviderMessages(messages, true, textOnly, requireToolReasoning), (key, value: unknown) => {
     if (key !== 'image_url') return value
     mediaTokens += IMAGE_INPUT_ESTIMATE_TOKENS
     return ''

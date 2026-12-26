@@ -62,7 +62,9 @@ export function updateWriteCutoffs(counts: z.infer<typeof writeCutoffCounts>, cu
     if (saved.has(family)) continue
     const sizeKey = `${family}Chars` as const
     const previous = counts[sizeKey]
-    const shorter = previous !== undefined && chars < previous && chars <= previous / 2
+    // The model may approach a usable section over multiple turns. Keep
+    // cumulative progress against the low-water mark, never the last spike.
+    const shorter = previous !== undefined && chars < previous && chars * 4 <= previous * 3
     counts[family] = shorter ? 1 : Math.min(3, counts[family] + 1)
     if (previous === undefined || shorter) counts[sizeKey] = chars
   }

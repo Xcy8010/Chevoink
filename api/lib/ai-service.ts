@@ -557,7 +557,7 @@ export type ChatTextContentPart = { type: 'text'; text: string }
 export type ChatMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | Array<ChatTextContentPart | ChatImageContentPart>; sessionReadingMaterial?: true; historySourceId?: string }
-  | { role: 'assistant'; content: string | null; reasoning?: string; toolCalls?: ToolCallRequest[]; responsesContinuation?: ResponsesContinuation; historySourceId?: string }
+  | { role: 'assistant'; content: string | null; reasoning?: string; toolCalls?: ToolCallRequest[]; responsesContinuation?: ResponsesContinuation; historySourceId?: string; coverSelectionSource?: string }
   | { role: 'tool'; toolCallId: string; content: string; argumentRejected?: true; verifiedRead?: true; historyReceipt?: ToolHistoryReceipt }
 
 export type ToolCallRequest = {
@@ -666,6 +666,10 @@ function isDeepSeekProvider(input: { provider?: string | null; providerBaseUrl?:
   if (input.provider?.trim().toLowerCase() === 'deepseek' || /(?:^|\/)deepseek[-_]/i.test(input.model.trim())) return true
   try { return new URL(input.providerBaseUrl ?? '').hostname.toLowerCase() === 'api.deepseek.com' }
   catch { return false }
+}
+
+export function requiresToolReasoning(input: { provider?: string | null; providerBaseUrl?: string | null; model: string; reasoningEffort: string }) {
+  return isDeepSeekProvider(input) && (input.reasoningEffort !== 'none' || /reasoner|deepseek-r1/i.test(input.model))
 }
 
 function isGlmProvider(input: { provider?: string | null; providerBaseUrl?: string | null; model: string }): boolean {
@@ -1109,7 +1113,9 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     projectedMessages.splice(firstConversation < 0 ? projectedMessages.length : firstConversation, 0,
       { role: 'system', content: params.deviceToolWindowNote })
   }
-  const providerMessages = frozenRequest ? null : toProviderMessages(projectedMessages, responsesBinding, params.textOnlyModel)
+  const requireToolReasoning = !responsesEndpoint && requiresToolReasoning({ provider: params.provider ?? env.aiTextProvider,
+    providerBaseUrl: baseUrl, model, reasoningEffort })
+  const providerMessages = frozenRequest ? null : toProviderMessages(projectedMessages, responsesBinding, params.textOnlyModel, requireToolReasoning)
   const hasToolWork = params.tools.length > 0 || providerMessages?.some(message => message.role === 'tool')
   if (params.toolCallingProtocol === 'responses' && !responsesEndpoint && hasToolWork) {
     throw new DataAccessError(400, 'AI_TOOL_PROTOCOL_UNAVAILABLE', 'Responses 工具调用需要支持该接口的 HTTPS 模型地址。')
@@ -1810,8 +1816,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
   reportTransport(false)
   if (!providerRefused && !promptUsageObserved) {
-    usage.promptTokens = estimateTokenCount(JSON.stringify({ messages: frozenMain
-      ? frozenMain.body.messages ?? frozenMain.body.input : toProviderMessages(projectedMessages), tools: params.tools }))
+    usage.promptTokens = estimateTokenCount(JSON.stringify({ messages: frozenRequest
+      ? frozenRequest.body.messages ?? frozenRequest.body.input : providerMessages, tools: params.tools }))
   }
   if (!providerRefused && !completionUsageObserved) {
     usage.completionTokens = estimateTokenCount(JSON.stringify({ content, reasoning, toolCalls }))

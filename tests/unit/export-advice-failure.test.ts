@@ -78,3 +78,15 @@ describe('original provider envelope and evidence decide optional export advice 
     expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toBeNull()
   })
 })
+
+it('accepts a verified zero-use rejection without losing a completed export', async () => {
+  const saved = original()
+  const observation = { source: 'reported', promptTokens: 0, completionTokens: 0, cacheHitTokens: null, cacheMissTokens: null }
+  saved.attempt.usageReceipt = { ...observation, observationHash: runtimeJson(observation).hash }
+  expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toEqual({ kind: 'unavailable' })
+  saved.event.runId = 'another-run'
+  expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toBeNull()
+  saved.event.runId = 'run'
+  saved.attempt.usageReceipt = { ...observation, observationHash: '0'.repeat(64) }
+  expect(await readKnownExportAdviceFailure(saved.tx, 'parent', work)).toBeNull()
+})

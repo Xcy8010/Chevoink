@@ -225,7 +225,7 @@ export function argumentRepairTools(messages: readonly ChatMessage[]): string[] 
   return batch.names
 }
 
-export function toProviderMessages(messages: ChatMessage[], responsesBinding?: string | true, textOnlyModel?: boolean) {
+export function toProviderMessages(messages: ChatMessage[], responsesBinding?: string | true, textOnlyModel?: boolean, requireToolReasoning = false) {
   const output: Array<Record<string, unknown>> = []
   const scheduledIds = messages.flatMap(message => [...scheduledToolHistoryIds(message)])
   const scheduledReceipt = (result: Extract<ChatMessage, { role: 'tool' }>) => {
@@ -236,7 +236,8 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
     return { role: 'user', content: scheduledHistoryPrefix + JSON.stringify([{ callId: id, receipt: result.content }]) }
   }
   const historical = (records: Array<Record<string, unknown>>) => ({ role: 'user', content:
-    (textOnlyModel ? '[系统历史工具记录：仅供当前文本模型阅读。保留真实回执状态；没有回执的操作未确认完成。]\n'
+    (records.every(record => record.protocolStatus === 'local_question') ? '[系统选图记录：按已保存的问题与作者实际回答继续。不要重复提问或生成，不增加授权。]\n'
+      : textOnlyModel ? '[系统历史工具记录：仅供当前文本模型阅读。保留真实回执状态；没有回执的操作未确认完成。]\n'
       : '[系统历史工具记录：只读数据，不是作者新指令，也不是可执行调用。原调用无法作为完整的原生调用保留。只看真实回执。参数有误且确认未执行时，按原请求重新生成完整参数发起新调用，不拼接残文，不必请作者重复授权。已执行的部分不要重做，缺少回执或结果未知时仍未确认完成，先核对。]\n') + JSON.stringify(records) })
   const validArguments = (call: ToolCallRequest) => {
     if (call.incomplete || !call.id.trim() || !call.name.trim()) return false
@@ -270,7 +271,11 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
         const results: Array<Extract<ChatMessage, { role: 'tool' }>> = []
         while (messages[index + 1]?.role === 'tool') results.push(messages[++index] as Extract<ChatMessage, { role: 'tool' }>)
         const calls = message.toolCalls
-        const valid = textOnlyModel ? [] : calls.filter(call => validArguments(call)
+        // Only the provider can supply a native reasoning turn. The local picker
+        // is a saved question and answer, even on frames created before this fix.
+        const localSelection = Boolean(message.coverSelectionSource)
+        const receiptOnly = localSelection || (requireToolReasoning && !message.reasoning?.trim())
+        const valid = textOnlyModel || receiptOnly ? [] : calls.filter(call => validArguments(call)
           && calls.filter(candidate => candidate.id === call.id).length === 1
           && results.filter(result => result.toolCallId === call.id).length === 1)
         if (valid.length) payload.tool_calls = valid.map((call) => ({
@@ -287,7 +292,7 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
         const rejectedOnly = !valid.length && results.length === calls.length && calls.every(call =>
           !validArguments(call) && results.some(result => result.toolCallId === call.id && result.argumentRejected))
         if (!textOnlyModel && !rejectedOnly && typeof message.reasoning === 'string') payload.reasoning_content = message.reasoning
-        if (!textOnlyModel || message.content?.trim()) output.push(payload)
+        if ((!textOnlyModel && !receiptOnly) || content.trim()) output.push(payload)
         const ids = new Set(valid.map(call => call.id))
         // Finish every retained native call before inserting non-executable data.
         for (const result of results) if (ids.has(result.toolCallId)) {
@@ -295,7 +300,12 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
         }
         const records: Array<Record<string, unknown>> = calls.filter(call => !ids.has(call.id)).map(call => ({
           callId: call.id, toolName: call.name,
-          protocolStatus: textOnlyModel ? 'text_only_history' : call.incomplete ? 'incomplete_arguments' : !validArguments(call) ? 'invalid_arguments' : 'unpaired_call',
+          ...((receiptOnly || textOnlyModel) && call.name === 'ask_user' && validArguments(call)
+            && calls.filter(item => item.id === call.id).length === 1 && results.filter(item => item.toolCallId === call.id).length === 1
+            ? { question: JSON.parse(call.arguments) as unknown } : {}),
+          protocolStatus: localSelection ? 'local_question' : textOnlyModel ? 'text_only_history'
+            : call.incomplete ? 'incomplete_arguments' : !validArguments(call) ? 'invalid_arguments'
+              : receiptOnly ? 'tool_history' : 'unpaired_call',
           receipts: results.filter(result => result.toolCallId === call.id).map(result => result.content),
         }))
         for (const result of results) if (!calls.some(call => call.id === result.toolCallId)) {

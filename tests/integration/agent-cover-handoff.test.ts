@@ -15,7 +15,9 @@ import * as credits from '../../api/lib/credits.js'
 import * as ai from '../../api/lib/ai-service.js'
 import * as rollout from '../../api/lib/agent/fresh-durable-rollout.js'
 import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
-import { readSessionPendingQuestion, resolveLoopRunQuestion } from '../../api/lib/agent/run-service.js'
+import * as reducer from '../../api/lib/agent/runtime-reducer.js'
+import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
+import { executePersistedLoopRun, readSessionPendingQuestion, resolveLoopRunQuestion } from '../../api/lib/agent/run-service.js'
 import { readNovelCoverBuffer } from '../../api/lib/novel-cover-storage.js'
 import { available, fixture } from '../support/agent-durable-runtime-fixture.js'
 
@@ -29,7 +31,7 @@ afterEach(() => {
 })
 
 describe.runIf(available)('cover delivery over authenticated HTTP and PostgreSQL', () => {
-  it.each(['fresh', 'automatic', 'manual', 'withdrawal'])('continues a completed denied request in a new root under %s context', scenario => fixture(async f => {
+  it.each(['fresh', 'automatic', 'manual', 'withdrawal', 'legacy400', 'saved-effect', 'saved-frame'])('continues a completed denied request in a new root under %s context', scenario => fixture(async f => {
     const { userId, novelId, sessionId } = f
     const directory = await mkdtemp(join(tmpdir(), 'chevoink-handoff-'))
     vi.stubEnv('AGENT_IMAGE_RESPONSE_DIR', directory)
@@ -57,7 +59,7 @@ describe.runIf(available)('cover delivery over authenticated HTTP and PostgreSQL
       const cookie = 'chevoink_session=' + buildSessionTokens(userId, owner.tokenVersion).accessToken
       const window = credits.getCreditWindow()
       await prisma.creditAccount.create({ data: { userId, dailyAllowanceMilli: 100000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
-      if (scenario !== 'fresh') {
+      if (scenario === 'manual' || scenario === 'automatic' || withdrawal) {
         const start = Date.now() - 50000
         await prisma.agentMessage.createMany({ data: Array.from({ length: 40 }, (_, index) => ({
           sessionId, runId: f.runId, role: index % 2 ? 'assistant' : 'user', createdAt: new Date(start + index),
@@ -74,9 +76,9 @@ describe.runIf(available)('cover delivery over authenticated HTTP and PostgreSQL
         expect(await prisma.contextCheckpoint.count({ where: { sessionId } })).toBe(1)
       }
       vi.spyOn(rollout, 'isFreshDurableAdmissionEnabled').mockReturnValue(true)
-      vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 10000, provider: 'fixture', modelName: 'fixture',
+      vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ tier: 'speed', multiplierBps: 10000, provider: 'deepseek_YunShu', modelName: 'deepseek-flash',
         baseUrl: 'https://provider.invalid/v1', apiKey: 'synthetic-only', reasoningEffort: 'high', reasoningEfforts: ['none', 'high'],
-        reasoningParameterMode: 'native', thinkingEnabled: false, visionEnabled: false, contextWindowTokens: null })
+        reasoningParameterMode: 'native', thinkingEnabled: true, visionEnabled: false, contextWindowTokens: null })
       vi.spyOn(ai, 'resolveCoverImageRuntime').mockResolvedValue({ apiKey: 'synthetic-only', route: {
         provider: 'fixture', modelName: 'cover-fixture', baseUrl: 'https://images.invalid/generate', providerMode: 'mock' } })
       const data = await Promise.all(['#43516a', '#d97758'].map(async background => ({
@@ -86,12 +88,17 @@ describe.runIf(available)('cover delivery over authenticated HTTP and PostgreSQL
         Response.json({ data }) as unknown as Awaited<ReturnType<typeof ai.requestCoverImages>>)
       let selected = ''
       const model = vi.fn(async (_url: string, init: RequestInit) => {
-        const index = model.mock.calls.length
+        const sent = model.mock.calls.length
+        if (scenario === 'legacy400' && sent === 2) return Response.json({ error: { message: 'Bad request' } }, { status: 400 })
+        const index = scenario === 'legacy400' && sent > 2 ? sent - 1 : sent
         const action = withdrawal ? null : index === 1 ? 'cover_generate' : index === 2 && selected ? 'cover_apply' : null
         const args = index === 1 ? { prompt: '不得替换原提示词', savedPromptHash: runtimeJson(design).hash } : { coverAssetId: selected }
-        const delta = action ? { tool_calls: [{ index: 0, id: 'new-' + index, type: 'function', function: { name: action, arguments: JSON.stringify(args) } }] }
+        const delta = action ? { reasoning_content: 'fixture-reasoning-' + index, tool_calls: [{ index: 0, id: 'new-' + index, type: 'function', function: { name: action, arguments: JSON.stringify(args) } }] }
           : { content: withdrawal ? '本次只讨论设计和价格。' : '已应用所选封面。' }
         expect(init.body).toBeTruthy()
+        const wire = JSON.parse(String(init.body))
+        if (wire.thinking?.type === 'enabled' && wire.messages.some((m: { tool_calls?: unknown; reasoning_content?: string }) =>
+          m.tool_calls && !m.reasoning_content)) return Response.json({ error: { message: 'missing reasoning_content' } }, { status: 400 })
         return new Response('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: action ? 'tool_calls' : 'stop' }],
           usage: { prompt_tokens: 100, completion_tokens: 20 } }) + '\n\ndata: [DONE]\n\n')
       })
@@ -132,13 +139,46 @@ describe.runIf(available)('cover delivery over authenticated HTTP and PostgreSQL
       expect(original.buffer).toEqual((await readNovelCoverBuffer(asset.imageUrl))?.buffer)
       await expect(ai.readCoverReference(asset.imageUrl, userId, 'other-book')).rejects.toMatchObject({ code: 'COVER_REFERENCE_INVALID' })
       await expect(ai.readCoverReference(asset.imageUrl, 'other-owner', novelId)).rejects.toMatchObject({ code: 'COVER_REFERENCE_INVALID' })
+      const inject = scenario === 'saved-effect' || scenario === 'saved-frame'
+      let lostAcks = 0
+      const failures = scenario === 'saved-effect' ? 2 : 1
+      if (inject) {
+        const reduce = reducer.reduceExecutionReceipt
+        vi.spyOn(reducer, 'reduceExecutionReceipt').mockImplementation(async (lease, cursor) => {
+          if (lostAcks < failures && await prisma.agentOperation.findFirst({ where: { id: cursor.operationId, status: 'succeeded', action: 'cover_apply' } })) {
+            lostAcks++
+            if (scenario === 'saved-frame') await reduce(lease, cursor)
+            throw Object.assign(new Error('lost commit acknowledgement'), { code: 'P2028' })
+          }
+          return reduce(lease, cursor)
+        })
+      }
       await resolveLoopRunQuestion(userId, runId, pending.callId, { answer: pending.options[1].label }, pending.requestId)
       await vi.waitFor(async () => {
-        expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).status).toBe('completed')
+        expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).status).toBe(scenario === 'legacy400' ? 'paused' : 'completed')
       }, { timeout: 15000 })
+      expect(lostAcks).toBe(inject ? failures : 0)
+      let finalId = runId
+      if (scenario === 'legacy400') {
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+        const originalRun = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })
+        const resume = await resumeDurableTask({ userId, runId, pauseEventId: pause.id, refreshRejectedModel: true })
+        expect(resume.taskRootId).toBe(originalRun.taskRootId)
+        finalId = resume.run.id
+        await executePersistedLoopRun(userId, finalId)
+      }
+      expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: finalId } })).status).toBe('completed')
+      expect(await prisma.agentOperation.count({ where: { originRunId: finalId, action: 'cover_apply' } })).toBe(1)
+      const continuation = JSON.parse(String(model.mock.calls[scenario === 'legacy400' ? 2 : 1][1].body))
+      expect(continuation.thinking).toEqual({ type: 'enabled' })
+      expect(continuation.messages).toContainEqual(expect.objectContaining({ role: 'assistant', reasoning_content: 'fixture-reasoning-1' }))
+      expect(continuation.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'new-1' }))
+      expect(continuation.messages).not.toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: pending.callId }))
+      expect(continuation.messages.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining(pending.options[1].label) })
+      expect(JSON.stringify(continuation.messages.at(-1))).toContain(selected)
       expect((await prisma.novel.findUniqueOrThrow({ where: { id: novelId } })).coverAssetId).toBe(selected)
       expect((await submit()).body.data?.runId).toBe(runId)
-      expect(await prisma.agentRun.count({ where: { sessionId } })).toBe(2)
+      expect(await prisma.agentRun.count({ where: { sessionId } })).toBe(scenario === 'legacy400' ? 3 : 2)
       const changed = await request(app).post('/api/agent/runs').set('Cookie', cookie)
         .send({ novelId, sessionId, mode: 'build', prompt: '改为另一张', clientRequestId, agentQuestionProtocol: 2 })
       expect(changed.status).toBe(409)

@@ -1,3 +1,4 @@
+import { confirmedAuxiliaryRejection } from '../model-route-rejection-evidence.js'
 import { selectWeightedModelRuntime } from '../../model-weighted-routing.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -131,14 +132,8 @@ export async function readKnownExportAdviceFailure(tx: RuntimeTx, parentId: stri
     }
   }
   if (attempt.status === 'failed' && attempt.dispatchedAt) {
-    const result = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number().int().min(100).max(599), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional() }).strict() }).strict().safeParse(attempt.result)
     const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `result:${attempt.id}:${attempt.resultHash}` } })
-    // Match the existing durable provider's definite-rejection classification.
-    // Quota, 5xx and any reported-but-unsettled usage remain unresolved; a
-    // failed HTTP status alone never proves zero charge.
-    if (result.success && !result.data.result.code && !attempt.usageReceipt && [400, 401, 403, 404, 422, 429].includes(result.data.result.httpStatus)
-      && event?.taskRootId === work.identity.taskRootId && event.operationId === child.id && event.type === 'provider.result.recorded'
-      && runtimeJson(event.payload).hash === runtimeJson({ attemptId: attempt.id, status: 'failed', resultHash: attempt.resultHash }).hash) return { kind: 'unavailable' as const }
+    if (confirmedAuxiliaryRejection(child, attempt, event)) return { kind: 'unavailable' as const }
   }
   return null
 }

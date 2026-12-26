@@ -103,6 +103,19 @@ describe('native repeated observations preserve progress truth without a task-st
     expect(await advanceDurableToolStagnation(resumed)).toBeNull()
     expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 1, chapterChars: 1700 })
   })
+  it('continues progressively shorter sections that would otherwise stop before the next valid save', async () => {
+    for (const [index, chars] of [2000, 1600, 1200, 960, 720].entries()) {
+      cutoff(index + 1, index > 0, chars)
+      expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    }
+    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 1, chapterChars: 720 })
+    for (const index of [6, 7]) {
+      cutoff(index, true, 720)
+      const result = await advanceDurableToolStagnation(lease)
+      if (index === 6) expect(result).toBeNull()
+      else expect(result).toMatchObject({ kind: 'needs_attention' })
+    }
+  })
   it('continues smaller write attempts and bounds repeated or oscillating sizes across worker recovery', async () => {
     const sizes = [2000, 1200, 700, 1800, 700]
     for (const [index, chars] of sizes.entries()) {

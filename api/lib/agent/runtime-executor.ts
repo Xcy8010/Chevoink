@@ -1,3 +1,4 @@
+import { confirmedAuxiliaryRejection } from './model-route-rejection-evidence.js'
 import { agentWork, recoveryCap, taskOutputLimit, taskTurnBudget } from './task-output-policy.js'
 import { focusedDetailPlan } from './task-guidance.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
@@ -18,7 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
-import { chatWithTools, type ChatMessage } from '../ai-service.js'
+import { chatWithTools, requiresToolReasoning, type ChatMessage } from '../ai-service.js'
 import { openChapterPreview } from './runtime-chapter-preview.js'
 import { durableMessageId } from './runtime-frame-events.js'
 import { argumentRepairTools, cutoffRecoveryStage, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery } from './tool-turn-history.js'
@@ -385,6 +386,29 @@ export function executeDurableStep(token: RunLeaseToken, signal: AbortSignal) {
   return advanceDurableFrame(token, signal)
 }
 
+// A transaction can commit and lose its acknowledgment. Re-enter only a
+// proven terminal cursor. The normal step owns settlement and reduction.
+async function committedAfterTimeout(lease: RunLeaseToken, error: unknown, startingRevision: number) {
+  if ((error as { code?: string } | null)?.code !== 'P2028') return null
+  return withRunLease(lease, async tx => {
+    const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    const pending = frame.state.phase === 'awaiting_operation' ? frame
+      : frame.state.phase === 'idle' && frame.revision > startingRevision
+        ? await readExecutionFrame(tx, lease.taskRootId, frame.revision - 1) : null
+    if (pending?.state.phase !== 'awaiting_operation' || !pending.state.pendingOperationId) return null
+    const operation = await tx.agentOperation.findFirst({
+      where: { id: pending.state.pendingOperationId, taskRootId: lease.taskRootId, parentOperationId: null },
+      select: { kind: true, status: true, action: true, effectReceipt: { select: { operationId: true } } },
+    })
+    const confirmed = operation?.kind === 'tool' && operation.effectReceipt && ['succeeded', 'failed'].includes(operation.status)
+      || operation?.kind === 'provider' && operation.action === 'workspaceAgent' && operation.status === 'succeeded'
+    if (!confirmed) return null
+    // No cursor progress: retryDurableStep owns backoff, cancellation and wait reporting.
+    if (frame.revision === startingRevision) return runtimeError('RUNTIME_CONTENTION_TIMEOUT', '操作结果已保存，正在等待数据库确认。')
+    return frame
+  })
+}
+
 async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, deviceIntent?: DeviceEffectIntent, deviceChapter?: DeviceChapterResult, toolWindow?: DeviceToolWindow) {
   const lease = { ...token }
   signal.throwIfAborted()
@@ -413,8 +437,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   // A resumed goal may have an explicitly selected model. Update only the
   // frozen route while retaining the original root, frame history and budget.
   if (!lease.parent) await refreshDurableGoalModel(lease)
+  let startingRevision = 0
   const prepared = await withRunLease(lease, async tx => {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
+    startingRevision = state.frame.revision
     const last = state.frame.state.messages.at(-1)
     if (state.frame.state.phase === 'idle' && (last?.role === 'tool' || last?.role === 'assistant')
       && state.frame.state.messages.some(message => message.role === 'tool' && message.content === missingReviewNotice)) {
@@ -517,25 +543,38 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     if (!deviceIntent || deviceIntent.kind === 'tool' || deviceIntent.kind === 'reconcile') {
       const tool = await executeDurableToolStep(lease, signal, deviceIntent?.kind === 'tool' ? deviceIntent.callId : undefined, deviceChapter).catch(async error => {
         signal.throwIfAborted()
+        const committed = await committedAfterTimeout(lease, error, startingRevision)
+        if (committed) return { kind: 'context' as const, frame: committed }
         if (error instanceof DataAccessError) {
-          const { recordToolFailureInTransaction, isConfirmedUnsentAttempt, retryableUnsentAuxiliary } = await import('./runtime-operations.js')
+          const { recordToolFailureInTransaction, effectiveProviderAttempts, isConfirmedUnsentAttempt, retryableUnsentAuxiliary } = await import('./runtime-operations.js')
           // A normal domain failure can be delivered to the Agent as a tool
           // result only while the exact operation is still prepared and has no
-          // effects. For provider steps, only authenticated no-wire receipts
-          // prove the tool can safely be closed, never an unknown paid result.
-          const failed = retryableUnsentAuxiliary(error.code) && await withRunLease(lease, async tx => {
+          // effects. A terminal rejection with reported zero use is distinct
+          // from a cancelled dispatch and must retain its own evidence.
+          const rejected = error.code === 'AI_PROVIDER_ERROR' || error.code === 'AI_PROVIDER_AUTH_ERROR'
+          const failed = (rejected || retryableUnsentAuxiliary(error.code)) && await withRunLease(lease, async tx => {
             const { frame } = await readExecutionStateInTransaction(tx, lease.taskRootId)
             if (frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId) return null
             const operation = await tx.agentOperation.findFirst({ where: { id: frame.state.pendingOperationId, taskRootId: lease.taskRootId,
               kind: 'tool', status: 'prepared' }, include: { effectReceipt: true, children: { include: { effectReceipt: true,
                 attempts: { include: { usageReceipt: true } }, events: true } } } })
             if (!operation || operation.effectReceipt) return null
-            if (!operation.children.length || operation.children.some(child => child.kind !== 'provider' || child.effectReceipt
+            if (rejected) {
+              const [child] = operation.children
+              if (operation.children.length !== 1 || child.effectReceipt || child.taskRootId !== lease.taskRootId
+                || child.operationKey !== `aux:${operation.id}:${child.action}`) return null
+              const attempts = effectiveProviderAttempts(child.attempts, child.events, lease.taskRootId)
+              const [attempt] = attempts
+              if (attempts.length !== 1 || !attempt.usageReceipt || !confirmedAuxiliaryRejection(child, attempt,
+                child.events.find(event => event.eventKey === `result:${attempt.id}:${attempt.resultHash}`))) return null
+            } else if (!operation.children.length || operation.children.some(child => child.kind !== 'provider' || child.effectReceipt
               || child.status !== 'cancelled' || !child.attempts.length || child.attempts.some(attempt => attempt.usageReceipt
                 || !isConfirmedUnsentAttempt(attempt, child.events.find(event => event.eventKey === `provider.not_dispatched:${attempt.id}`), lease.taskRootId)))) return null
             if (await tx.creditLedgerEntry.findFirst({ where: { idempotencyKey: { in: operation.children.map(child => `operation:${child.id}`) } } })) return null
             await recordToolFailureInTransaction(tx, lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code,
-              output: '\u672c\u6b21\u5de5\u5177\u5c1a\u672a\u53d1\u9001\u4efb\u4f55\u6a21\u578b\u8bf7\u6c42\uff0c\u4e5f\u6ca1\u6709\u5e94\u7528\u4fee\u6539\u3002\u5df2\u4fdd\u5b58\u7684\u5de5\u4f5c\u4e0d\u4f1a\u91cd\u505a\uff0c\u8bf7\u7ee7\u7eed\u5176\u5b83\u53ef\u6267\u884c\u6b65\u9aa4\uff1b\u82e5\u672c\u9879\u4e3a\u539f\u4efb\u52a1\u5fc5\u9700\uff0c\u5148\u6838\u5bf9\u5931\u8d25\u539f\u56e0\u5e76\u91cd\u65b0\u5b89\u6392\u8be5\u68c0\u67e5\u3002', summary: '\u5de5\u5177\u672a\u5b8c\u6210' })
+              output: rejected
+                ? '辅助请求被模型拒绝，工具未应用修改。已完成的步骤仍然有效，请沿用已保存的结果，改用可行方案继续，不要重复同一请求。'
+                : '\u672c\u6b21\u5de5\u5177\u5c1a\u672a\u53d1\u9001\u4efb\u4f55\u6a21\u578b\u8bf7\u6c42\uff0c\u4e5f\u6ca1\u6709\u5e94\u7528\u4fee\u6539\u3002\u5df2\u4fdd\u5b58\u7684\u5de5\u4f5c\u4e0d\u4f1a\u91cd\u505a\uff0c\u8bf7\u7ee7\u7eed\u5176\u5b83\u53ef\u6267\u884c\u6b65\u9aa4\uff1b\u82e5\u672c\u9879\u4e3a\u539f\u4efb\u52a1\u5fc5\u9700\uff0c\u5148\u6838\u5bf9\u5931\u8d25\u539f\u56e0\u5e76\u91cd\u65b0\u5b89\u6392\u8be5\u68c0\u67e5\u3002', summary: '\u5de5\u5177\u672a\u5b8c\u6210' })
             return { operationId: operation.id, expectedRevision: frame.revision, expectedHash: frame.snapshotHash }
           })
           if (failed) {
@@ -697,8 +736,13 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     }
     return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && argumentRepairTools(messages).length > 0)
   }
+  const route = { model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
+    reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol }
+  const responses = resolveResponsesEndpoint(route)
+  const requireToolReasoning = !responses && requiresToolReasoning({ provider: runtime.provider ?? env.aiTextProvider,
+    model: route.model, providerBaseUrl: route.baseUrl, reasoningEffort: route.reasoningEffort })
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
-    textOnlyModel)
+    textOnlyModel, requireToolReasoning)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
   if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens && (!briefAuthorReply || estimatedTokens > inputLimit)) {
     const compacted = await advanceDurableContext(lease, { contextWindowTokens: window, hardLimit: inputLimit, compactAtTokens, estimate,
@@ -757,15 +801,15 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       reasoningParameterMode: runtime.reasoningParameterMode, thinkingEnabled: runtime.thinkingEnabled,
       outputTokenParameter: runtime.outputTokenParameter,
     } : {}),
-    ...(resolveResponsesEndpoint({ model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
-      reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol })
-      && runtime.reasoningParameterMode === 'omit' ? { reasoningParameterMode: runtime.reasoningParameterMode } : {}),
+    ...(responses && runtime.reasoningParameterMode === 'omit' ? { reasoningParameterMode: runtime.reasoningParameterMode } : {}),
     durableExecution: { lease, operationKey, attemptKey: '1', price,
       ...(isCloudExecutionPlacement(current.state.root) || isDeviceExecutionPlacement(current.state.root) ? { waitForLocalModel: true as const } : {}), cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       ...(!prepared ? { contextUsage } : {}) } },
     usageLog: { userId: lease.userId, agentRunId: lease.runId, action: 'workspaceAgent', modelTier: tier.data, multiplierBps: price.multiplierBps, turn: frame.state.turn + 1 },
   }).finally(() => preview?.close()).then(result => ({ kind: 'model' as const, result }), async error => {
     signal.throwIfAborted()
+    const committed = await committedAfterTimeout(lease, error, startingRevision)
+    if (committed) return { kind: 'context' as const, frame: committed }
     if (error instanceof DataAccessError && ['MODEL_AUTO_RETRY_EXPIRED', 'MODEL_RECEIPT_PENDING'].includes(error.code)) {
       const currentFrame = await withRunLease(lease, async tx => (await readExecutionStateInTransaction(tx, lease.taskRootId)).frame)
       return error.code === 'MODEL_AUTO_RETRY_EXPIRED' ? rejectedModelPause(currentFrame, 503)

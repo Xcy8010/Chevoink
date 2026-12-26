@@ -793,6 +793,44 @@ async function nativeContinuityRecoveryFixture(f: NativeContinuityFixture) {
 }
 
 describe.runIf(available)('native continuity resumes its own interrupted report and repair children', () => {
+  it('continues after a confirmed zero-use revision rejection without dispatching twice', () => fixture(async f => {
+    const { executeDurableStep } = await import('../../api/lib/agent/runtime-executor.js')
+    const { creativeRevisionDraftTool } = await import('../../api/lib/agent/tools/skill-tools.js')
+    const lease = await claim(f)
+    await prisma.agentRun.update({ where: { id: f.runId }, data: { status: 'running' } })
+    const chapter = await prisma.chapter.update({ where: { id: f.chapterId }, data: { content: '原文' } })
+    const critique = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'continuityReview',
+      title: '审查', content: '明确动作', metadata: { chapterId: chapter.id, revision: chapter.revision, phase: 'critique' } } })
+    const args = { critiqueArtifactId: critique.id, chapterId: chapter.id, selectedFindings: ['明确动作'],
+      skillIds: ['cn-prose-specificity.v3'], creativeFreedom: 'balanced' }
+    const tools = [creativeRevisionDraftTool]
+    const configuration = { version: 1 as const, mode: 'build' as const, agentType: 'orchestrator' as const,
+      creativeFreedom: 'balanced' as const, qualityMode: 'premium' as const,
+      model: { tier: 'speed' as const, provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high' as const, routeRevision: 'a'.repeat(64) },
+      tools: tools.map(tool => ({ type: 'function' as const, function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+      toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow' as const, alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] }
+    await initializeExecutionState(lease, { configuration, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle',
+      pendingOperationId: null, successfulToolSignatures: [], messages: [{ role: 'user', content: '修改本章，核查并局部修正动作冲突' },
+        { role: 'assistant', content: null, toolCalls: [{ id: 'revision', name: creativeRevisionDraftTool.name, arguments: JSON.stringify(args) }] }] } })
+    const window = getCreditWindow()
+    await createToolFixtureCreditAccount({ data: { userId: f.userId, dailyAllowanceMilli: 10000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    vi.spyOn(credits, 'getModelTierRuntime').mockResolvedValue({ ...legacyReviewRuntime, reasoningEffort: 'high', reasoningEfforts: ['none', 'low', 'high'] })
+    vi.spyOn(tokenPrices, 'resolveDurableTokenPrice').mockResolvedValue({ version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000,
+      rateCardId: 'native-recovery-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
+    const network = vi.fn(async () => Response.json({ error: { message: 'fixture rejection' },
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }, { status: 400 }))
+    vi.stubGlobal('fetch', network)
+    const result = await executeDurableStep(lease, new AbortController().signal)
+    expect(network).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ kind: 'context', frame: { state: { phase: 'idle' } } })
+    if (result.kind !== 'context') throw new Error('revision did not continue')
+    expect(result.frame.state.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'revision', content: expect.stringContaining('辅助请求') })
+    expect(await prisma.agentProviderAttempt.findMany({ where: { operation: { taskRootId: f.rootId, action: 'creative_revision' } },
+      include: { usageReceipt: true } })).toMatchObject([{ status: 'failed', usageReceipt: { promptTokens: 0, completionTokens: 0 } }])
+    expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(0)
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapter.id } })).toEqual(chapter)
+  }))
+
   it.each(['registered-before-critic', 'repair-marked-before-child', 'repair-settled-before-raw'] as const)(
     'recovers %s through the same parent and call without duplicate provider settlement or CAS', stage => fixture(async f => {
       const h = await nativeContinuityRecoveryFixture(f), failure = new Error('Injected native interruption: ' + stage)
