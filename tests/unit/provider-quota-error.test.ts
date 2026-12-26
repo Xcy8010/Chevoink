@@ -170,7 +170,7 @@ describe('supplier quota error boundary', () => {
       await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED', message: expect.stringContaining('这不是 Chevoink Credits 不足') })
       expect(fetch).toHaveBeenCalledOnce()
       expect(mocks.charge).not.toHaveBeenCalled()
-      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage' } }))
+      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage', billingRetryAt: null } }))
       expect(mocks.updateMany.mock.calls.some(([arg]) => arg.data.reservedCreditMilli === 0)).toBe(false)
     })
     it.each([402, 429])(`${channel} classifies HTTP %i quota with unknown usage and no retry`, async status => {
@@ -179,7 +179,7 @@ describe('supplier quota error boundary', () => {
       await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED', message: expect.stringContaining('内置模型的上游供应商账号') })
       expect(fetcher).toHaveBeenCalledOnce()
       expect(mocks.charge).not.toHaveBeenCalled()
-      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage' } }))
+      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage', billingRetryAt: null } }))
       expect(mocks.updateMany.mock.calls.some(([arg]) => arg.data.reservedCreditMilli === 0)).toBe(false)
     })
     it.each([observedMessage, insufficientBalanceMessage])(`${channel} classifies the observed plain HTTP quota message: %s`, async message => {
@@ -225,7 +225,7 @@ describe('supplier quota error boundary', () => {
       vi.stubGlobal('fetch', vi.fn(async () => stream([{ error }])))
       await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_QUOTA_EXCEEDED' })
       expect(mocks.charge).not.toHaveBeenCalled()
-      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage' } }))
+      expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { usageSource: 'unknown', billingStatus: 'pending_usage', billingRetryAt: null } }))
     })
     it(`${channel} returns BYOK account guidance without retrying or charging platform credits`, async () => {
       vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":{"type":"insufficient_quota"}}', { status: 429 })))
