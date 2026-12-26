@@ -1,3 +1,4 @@
+import { deliveryTarget } from './live-run-input.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { getHeapStatistics } from 'node:v8'
@@ -75,7 +76,7 @@ export async function waitForAgent(lease: RunLeaseToken, signal: AbortSignal, ms
     for (let left = ms; left > 0;) {
       signal.throwIfAborted()
       const pending = interruptible && await withRunLease(lease, tx => tx.agentQueuedRequest.findFirst({
-        where: { userId: lease.userId, runId: null, status: 'in_run', payload: { path: ['targetRunId'], equals: lease.runId } },
+        where: { userId: lease.userId, runId: null, status: 'in_run', ...deliveryTarget(lease.runId) },
         orderBy: { sequence: 'desc' }, select: { id: true },
       }))
       if (pending && !observed?.has(pending.id)) {

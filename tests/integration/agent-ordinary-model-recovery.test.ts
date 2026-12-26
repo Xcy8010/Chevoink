@@ -121,7 +121,8 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
         const clientRequestId = randomUUID()
         const submit = () => typed
           ? httpRequest(app).post('/api/agent/runs').set('Cookie', cookie).send({ novelId: f.novelId, sessionId: f.sessionId,
-            mode: 'build', prompt: supplement, resumeRunId: f.runId, clientRequestId })
+            mode: 'build', prompt: supplement, resumeRunId: f.runId, clientRequestId,
+            ...(customModelId && { resumeModel: { modelTier: 'custom', customModelId, customModelRevision: model.revision } }) })
           : httpRequest(app).post('/api/agent/runs/' + f.runId + '/continue').set('Cookie', cookie).send({})
         const [first, duplicate] = await Promise.all([submit(), submit()])
         expect({ status: first.status, code: first.body.error?.code }).toEqual({ status: 200, code: undefined })

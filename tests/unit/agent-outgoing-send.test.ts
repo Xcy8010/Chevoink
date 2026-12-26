@@ -3,7 +3,7 @@ import { readCreditResetCardCommand } from '../../shared/credit-reset-card-comma
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
-import { projectOutgoingMessages, useOutgoingMessages } from '../../src/features/studio/agent/outgoing-messages'
+import { projectOutgoingMessages, unconfirmedStart, useOutgoingMessages } from '../../src/features/studio/agent/outgoing-messages'
 import { useAgentStore, readSessionMessagesCache } from '../../src/features/studio/agent/agentStore'
 import { activateComposerDraft } from '../../src/features/studio/agent/composer-drafts'
 import { buildComposerPrompt } from '../../src/features/studio/agent/composer-content'
@@ -29,7 +29,7 @@ function loadCallback(name: string, context: Record<string, unknown>) {
 }
 function sending(overrides: Record<string, unknown> = {}) {
   const context = {
-    goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
+    unconfirmedStart, continueModelRef: { current: null }, goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
     inheritMain: true, creditSummaryQuery: { data: null }, modelTier: 'speed', customModelId: null, selectedReasoningEffort: 'high', modelSelectionExplicit: false,
@@ -45,6 +45,33 @@ function sending(overrides: Record<string, unknown> = {}) {
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+it.each([200, 502])('rechecks the same request after an incomplete HTTP %i receipt even if the stream starts', async status => {
+  const { context, send } = sending({ sessionId: 's', viewSession: { current: 's' } })
+  context.startAgentLoopRun.mockRejectedValueOnce(Object.assign(new context.AgentApiError('truncated'), { status }))
+  await expect(send()).rejects.toThrow('truncated')
+  useAgentStore.setState({ phase: 'running', activeSessionId: 's', runId: 'active' })
+  await send()
+  expect(context.startAgentLoopRun.mock.calls[1][0]).toEqual(context.startAgentLoopRun.mock.calls[0][0])
+  expect(context.enqueueAgentRequest).not.toHaveBeenCalled()
+})
+
+it('uses ordinary admission for a legacy interruption while leaving the explicit continue target intact', async () => {
+  useAgentStore.setState({ loadedSessionId: 's', activeSessionId: 's', phase: 'paused', runId: 'legacy' })
+  useAgentStore.getState().noteResumeableRun('legacy', undefined, false)
+  expect(useAgentStore.getState().resumeableRunId).toBe('legacy')
+  const { context, send } = sending({ sessionId: 's', viewSession: { current: 's' } })
+  await send()
+  expect(context.startAgentLoopRun.mock.calls[0][0]).not.toHaveProperty('resumeRunId')
+})
+
+it('binds a model chosen on the paused run to its amendment', async () => {
+  const model = { modelTier: 'custom', customModelId: 'mine', customModelRevision: 4 }
+  useAgentStore.setState({ loadedSessionId: 's', activeSessionId: 's', phase: 'paused', runId: 'original', resumeableRunId: 'original' })
+  const { context, send } = sending({ sessionId: 's', viewSession: { current: 's' }, continueModelRef: { current: { runId: 'original', model } } })
+  await send()
+  expect(context.startAgentLoopRun.mock.calls[0][0]).toMatchObject({ resumeRunId: 'original', resumeModel: model })
+})
+
 it('resumes the paused goal on a plain continuation without starting a second run', async () => {
   const { context, send } = sending({ goalView: { goal: { status: 'paused' } } })
   await send('继续')

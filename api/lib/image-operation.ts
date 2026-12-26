@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { recordRefusalLead } from './governance-observation.js'
 import { coverReferenceOrder, COVER_EDIT_BRIEF, COVER_REFERENCE_DESCRIPTION, coverImageBrief, coverImagePrompt } from './cover-design.js'
 import { assertGovernanceAllowed } from './governance-access.js'
+import { withCoverRequest } from './governance-cover-requests.js'
 import { currentGoalExecution, withoutGoalEffects } from './agent/goal-context.js'
 import { assertGoalProviderAdmission, reserveGoalUsageInTransaction, syncGoalLegacyUsage } from './agent/goal-budget.js'
 import { assertGoalFence } from './agent/goal-fence.js'
@@ -23,7 +24,7 @@ import { imageBlobSchema, prepareImageResponseStorage, readImageResponse, storeI
 import { coverImageFailureMayRetry, coverImageRequestEndpoint, coverImageRuntimes, parseCoverImageResponse, prepareCoverProviderRequest, readCoverReference, requestCoverImages, resolveCoverImageRuntime, type CoverImageRuntime } from './ai-service.js'
 import { env } from '../config/env.js'
 import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from './generative-content-policy.js'
-import type { GenerateCoverImageRequest, GenerateCoverImageResponse } from '../../shared/contracts/index.js'
+import type { GenerateCoverImageRequest, GenerateCoverImageResponse, WorkshopImageStatus } from '../../shared/contracts/index.js'
 
 const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.number().int().min(1).max(4),
   novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(), additionalReferenceImageUrls: z.array(z.string().min(1)).min(1).max(3).optional(), editOriginal: z.literal(true).optional(),
@@ -46,8 +47,70 @@ function publicRoute(route: z.infer<typeof coverRouteSchema>) {
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new DataAccessError(409, 'MODEL_ROUTES_INVALID', '图片线路地址不可用。')
   return route
 }
+function verifiedWork(operation: { inputSnapshot: Prisma.JsonValue; requestHash: string }) {
+  const envelope = z.object({ work: snapshotSchema, hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(operation.inputSnapshot)
+  if (runtimeJson(envelope.work).hash !== envelope.hash || runtimeJson(envelope.work.request).hash !== operation.requestHash) throw reconciliation()
+  return envelope.work
+}
+
+async function ownedWorkshopImage(userId: string, novelId: string, operationId: string) {
+  const owned = await prisma.novel.findFirst({ where: { id: novelId, authorId: userId }, select: { id: true } })
+  if (!owned) throw new DataAccessError(404, 'NOVEL_NOT_FOUND', '未找到作品。')
+  const operation = await prisma.imageOperation.findUnique({ where: { userId_operationId: { userId, operationId } } })
+  if (!operation) return null
+  const work = verifiedWork(operation)
+  if (work.goal || work.request.novelId !== novelId) throw reconciliation()
+  return { operation, work }
+}
+
+// Read-only. Never dispatch, refund or disclose a route or prompt while checking a lost response.
+export async function readWorkshopImageStatus(userId: string, novelId: string, operationId: string): Promise<WorkshopImageStatus> {
+  const saved = await ownedWorkshopImage(userId, novelId, operationId)
+  if (!saved) return { state: 'missing' }
+  const { operation, work } = saved
+  if (operation.state === 'succeeded') return { state: 'succeeded' }
+  if (operation.state === 'prepared' && operation.routeIndex === 0) return { state: 'prepared', amountMilli: work.amountMilli }
+  if (operation.state === 'prepared' || operation.state === 'route_failed') return { state: 'fallback' }
+  if (operation.state !== 'failed') return { state: 'pending' }
+  if (operation.errorCode === 'COVER_CONTENT_REFUSED') return { state: 'refused' }
+  if (!work.amountMilli && ['IMAGE_GENERATION_FAILED', 'IMAGE_CANCELLED'].includes(operation.errorCode ?? '')) return { state: 'pending' }
+  if (work.amountMilli) {
+    const key = chargeKey(operation.id)
+    const debit = await prisma.creditLedgerEntry.findUnique({ where: { idempotencyKey: key } })
+    const intent = debit && await prisma.creditRefundIntent.findUnique({ where: { originalEntryId: debit.id } })
+    if (!intent?.settledAt || !z.object({ outcome: z.enum(['rejected', 'empty', 'source_missing']), deliveredImages: z.literal(0) }).safeParse(intent.evidence).success)
+      return { state: 'pending' }
+    const refund = await prisma.creditLedgerEntry.findUnique({ where: { idempotencyKey: 'refund:' + key } })
+    if (!debit || debit.userId !== userId || debit.deltaMilli !== -work.amountMilli || debit.sourceType !== 'image_generation'
+      || !refund || refund.userId !== userId || refund.kind !== 'refund' || refund.sourceType !== 'image_generation'
+      || refund.deltaMilli !== work.amountMilli || !z.object({ originalEntryId: z.literal(debit.id) }).safeParse(refund.metadata).success) return { state: 'pending' }
+  }
+  return { state: 'retryable' }
+}
+
+// Recover the original response and finish storage. A status lookup can be
+// stale by the time this runs, so only the server chooses the execution mode.
+export async function recoverWorkshopImage(userId: string, novelId: string, operationId: string) {
+  const saved = await ownedWorkshopImage(userId, novelId, operationId)
+  if (!saved) throw new DataAccessError(404, 'IMAGE_OPERATION_MISSING', '未找到原请求，可以按原方案重新生成。')
+  const request = saved.work.request
+  return withCoverRequest(userId, undefined, signal => executeImageOperation(userId, {
+    ...request, operationId, size: z.literal('768x1024').parse(request.size),
+  }, signal, 'recovery'))
+}
+
+const needsGeneration = () => new DataAccessError(409, 'IMAGE_GENERATION_REQUIRED', '原请求尚未生成候选，请点击继续生成。')
+
+export async function frozenAgentImage(userId: string, novelId: string, operationIds: string[]) {
+  const operation = await prisma.imageOperation.findFirst({ where: { userId, operationId: { in: operationIds } }, orderBy: { createdAt: 'asc' } })
+  if (!operation) return
+  const work = verifiedWork(operation)
+  if (work.request.novelId !== novelId) throw reconciliation()
+  return { ...work.request, operationId: operation.operationId, size: z.literal('768x1024').parse(work.request.size) }
+}
+
 /** Used dispatch permits recover sealed responses; they never grant another HTTP. */
-export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http', bookTitle?: string, byline?: string): Promise<GenerateCoverImageResponse['data']> {
+export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http' | 'recovery', bookTitle?: string, byline?: string): Promise<GenerateCoverImageResponse['data']> {
   return withoutGoalEffects(async () => {
   const goal = currentGoalExecution()
   if (goal && (goal.userId !== userId || goal.novelId !== input.novelId)) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '图片请求与目标归属不一致。')
@@ -60,6 +123,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     ...(input.editOriginal ? { editOriginal: true } : {}),
   })
   const requestHash = runtimeJson(request).hash
+  const recoverOnly = origin === 'recovery'
   let operation = await creditTransaction(async tx => {
     await lock(tx, userId, operationId)
     const old = await tx.imageOperation.findUnique({ where: { userId_operationId: { userId, operationId } } })
@@ -67,6 +131,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       if (old.requestHash !== requestHash) throw new DataAccessError(409, 'IMAGE_OPERATION_CONFLICT', '原操作编号已绑定不同图片请求。')
       return old
     }
+    if (recoverOnly) throw reconciliation()
     await assertGovernanceAllowed(userId, 'agent', tx)
     const runtime = await resolveCoverImageRuntime(undefined, userId)
     const routes = coverImageRuntimes(runtime, request.editOriginal, Boolean(request.additionalReferenceImageUrls)).map(value => publicRoute(value.route))
@@ -84,11 +149,9 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     if (saved.requestHash !== requestHash) throw new DataAccessError(409, 'IMAGE_OPERATION_CONFLICT', '原操作编号已绑定不同图片请求。')
     return saved
   })
-  const envelope = z.object({ work: snapshotSchema, hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(operation.inputSnapshot)
-  const work = envelope.work
+  const work = verifiedWork(operation)
   if (runtimeJson({ goal: work.goal ?? null }).hash !== runtimeJson({ goal: originalGoal ?? null }).hash) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '原图片请求的目标执行身份不一致。')
-  if (runtimeJson(work).hash !== envelope.hash) throw reconciliation()
-  if (runtimeJson(work.request).hash !== requestHash) throw reconciliation()
+  if (operation.requestHash !== requestHash) throw reconciliation()
   if (operation.state === 'succeeded') return operation.result as GenerateCoverImageResponse['data']
   if (operation.state === 'failed' && operation.errorCode === 'COVER_CONTENT_REFUSED') throw new DataAccessError(422, 'COVER_CONTENT_REFUSED', COVER_PROVIDER_REFUSAL_MESSAGE)
   if (operation.state === 'failed') throw new DataAccessError(502, operation.errorCode ?? 'IMAGE_GENERATION_FAILED', '图片生成未得到可用结果，原费用及退款已保留。')
@@ -200,6 +263,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       if (!saved) throw reconciliation()
     }
     if (operation.state === 'prepared') {
+      if (recoverOnly) throw needsGeneration()
       signal?.throwIfAborted()
       await assertGovernanceAllowed(userId, 'agent')
       await assertGoalProviderAdmission(goal)
@@ -207,7 +271,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       const { modelConfigId: _id, modelConfigRevision: _revision, ...legacy } = runtime.route
       if (runtimeJson(route.modelConfigId ? runtime.route : legacy).hash !== runtimeJson(route).hash) throw reconciliation()
       // A fallback already has a debit. Resolve its files inside the permit and refund boundary below.
-      const reference = index === 0 && request.referenceImageUrl ? await readCoverReference(request.referenceImageUrl, userId) : undefined
+      const reference = index === 0 && request.referenceImageUrl ? await readCoverReference(request.referenceImageUrl, userId, request.novelId) : undefined
       const additional = index === 0 && request.additionalReferenceImageUrls
         ? await Promise.all(request.additionalReferenceImageUrls.map(url => readCoverReference(url, userId))) : undefined
       const recoveryBinding = yunshuImageRecoveryBinding(endpoint, identity.attemptId, runtime.apiKey)
@@ -309,12 +373,13 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       if (goal) await syncGoalLegacyUsage(work.attempts[index])
       await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
       if (failure.code === 'COVER_CONTENT_REFUSED') {
-        await recordRefusalLead(userId, origin === 'http' ? 'cover_http' : 'agent_cover', operation.id, goal?.runId)
+        await recordRefusalLead(userId, origin ? 'cover_http' : 'agent_cover', operation.id, goal?.runId)
         throw failure
       }
       signal?.throwIfAborted()
       if (unknown) throw reconciliation()
       if (terminal) throw failure
+      if (recoverOnly) throw needsGeneration()
       operation = await creditTransaction(async tx => {
         await lock(tx, userId, operationId)
         const current = await tx.imageOperation.findUniqueOrThrow({ where: { id: operation.id } })
@@ -358,7 +423,7 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       })
       await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
     }
-    if (signal?.aborted) {
+    if (!recoverOnly && signal?.aborted) {
       await creditTransaction(async tx => {
         await lock(tx, userId, operationId)
         const current = await tx.imageOperation.findUniqueOrThrow({ where: { id: operation.id } })

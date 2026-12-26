@@ -24,6 +24,39 @@ import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
 
 describe.runIf(available)('explicit durable resume admission', () => {
+  it('hands off an undelivered amendment once and defers outstanding tools before spending or writing', () => fixture(async f => {
+    const token = await claim(f)
+    await initializeExecutionState(token, { configuration: {
+      version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+      model: { tier: 'speed', provider: 'fixture', modelName: 'original-model', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+      tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [],
+    }, snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+      messages: [{ role: 'user', content: '修改本章' }, { role: 'assistant', content: null, toolCalls: [
+        { id: 'image', name: 'cover_generate', arguments: '{}' }, { id: 'write', name: 'chapter_write', arguments: '{}' },
+      ] }], successfulToolSignatures: [] } })
+    const pause = async (runId: string) => {
+      await pauseDurableTask(f.userId, runId)
+      const event = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+      return { userId: f.userId, runId, pauseEventId: event.id }
+    }
+    const id = randomUUID(), prompt = '只给建议，不要生图，也不要写入'
+    const first = await resumeDurableTask({ ...await pause(f.runId), refreshRejectedModel: true, authorInput: {
+      clientRequestId: id, sessionId: f.sessionId, novelId: f.novelId, mode: 'build', prompt, resumeRunId: f.runId } })
+    await claim({ userId: f.userId, runId: first.run.id })
+    const second = await resumeDurableTask(await pause(first.run.id))
+    const lease = await claim({ userId: f.userId, runId: second.run.id })
+    for (let step = 0; step < 3; step++) {
+      expect((await runtimeExecutor.executeDurableStep(lease, new AbortController().signal)).kind).toBe('context')
+    }
+    const { frame } = await loadExecutionState(f.userId, second.run.id)
+    expect(frame.state.messages.filter(m => m.role === 'tool').map(m => m.toolCallId)).toEqual(['image', 'write'])
+    expect(frame.state.messages.at(-1)).toMatchObject({ role: 'user', historySourceId: 'live-' + id })
+    expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: 'in_run_consumed', payload: { targetRunId: first.run.id, deliveryRunId: second.run.id } })
+    expect(await prisma.agentMessage.count({ where: { id: 'live-' + id, runId: first.run.id } })).toBe(1)
+    expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId } })).toBe(0)
+  }), 30000)
+
   it('returns to model dispatch instead of replaying an attempt that ran out of credits before dispatch', () => fixture(async f => {
     const lease = await claim(f)
     const initial = await initializeExecutionState(lease, { configuration: {

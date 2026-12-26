@@ -3254,19 +3254,18 @@ describe('tool execution authority (real dispatch, mocked global registry)', () 
     expect(apply.execute).toHaveBeenCalledOnce()
   })
 
-  it('skips an unrelated cover proposal and continues the same batch and final answer', async () => {
+  it('leaves reference-only prose work to the model without dispatching an image', async () => {
     const cover = tool('cover_generate', async () => { throw new Error('must not dispatch') }, false)
     const read = tool('chapter_read', async () => ({ output: '主角守着灯塔。' }))
     const promptSet = tool('cover_prompt_set', async () => { throw new Error('must not change cover prompt') }, false)
     mocks.tools = [cover, promptSet, read]
     mocks.openAITools.mockReturnValue(mocks.tools.map(item => ({ type: 'function', function: { name: item.name,
       description: item.description, parameters: { type: 'object', properties: {} } } })))
-    queue(response('', [call('wrong-image', cover.name), call('wrong-edit', promptSet.name), call('read-text', read.name)]), response('人物小传：他是最后一任守塔人。'))
+    queue(response('', [call('read-text', read.name)]), response('人物小传：他是最后一任守塔人。'))
     await run('根据现有章节写人物小传，封面画面仅供参考。')
     expect(cover.execute).not.toHaveBeenCalled()
     expect(promptSet.execute).not.toHaveBeenCalled()
     expect(read.execute).toHaveBeenCalledOnce()
-    expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.deferred', callId: 'wrong-image', execution: 'not_dispatched' }))
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
 

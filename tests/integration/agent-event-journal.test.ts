@@ -56,6 +56,7 @@ describe.skipIf(!dbAvailable)('R01 real PostgreSQL journal commit and resume', (
     for (const options of [{}, { runLimit: 4 }]) {
       const history = await listLoopSessionMessages(userId, sessionId, options)
       expect(history.resumeRunId).toBe(id)
+      expect(history.resumeInputSupported).toBe(false)
       expect(history.interruption).toEqual({ code: 'credits_exhausted', message: '今日创作额度已用尽。', at })
     }
     await prisma.agentRun.update({ where: { id }, data: { status: 'paused' } })

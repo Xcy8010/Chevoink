@@ -9,6 +9,7 @@ const schema = z.object({ version: z.literal(1), sourceRevision: z.number().int(
   sourceHash: z.string(), resultHash: z.string(), callId: z.string(), toolName: z.enum(['chapter_write', 'chapter_append', 'chapter_edit_range', 'continuity_validate', 'quality_analyze', 'chapter_bridge_commit']),
   argumentsHash: z.string(), reason: z.string().min(1) }).strict()
 const todoSchema = schema.extend({ version: z.literal(2), toolName: z.string().min(1) })
+const authorReply = (reason: string) => '[系统] ' + reason
 const todoReply = (reason: string) => `[system] This proposal was not dispatched; the completed manuscript and checks are unchanged. ${reason}`
 const reply = (toolName: string, reason: string) => ['continuity_validate', 'quality_analyze', 'chapter_bridge_commit'].includes(toolName)
   ? `[系统] 本次检查或提交提议未执行。${reason}`
@@ -30,15 +31,15 @@ export async function deferReviewProposalInTransaction(tx: RuntimeTx, lease: Run
 
 /** Existing-plan reconciliation has its own versioned witness. The v1 review
  * write event and its three permitted writer names stay unchanged. */
-export async function deferWritingTodoProposalInTransaction(tx: RuntimeTx, lease: RunLeaseToken,
-  frame: Awaited<ReturnType<typeof readExecutionFrame>>, call: { id: string; name: string; arguments: string }, reason: string) {
+export async function deferToolProposalInTransaction(tx: RuntimeTx, lease: RunLeaseToken,
+  frame: Awaited<ReturnType<typeof readExecutionFrame>>, call: { id: string; name: string; arguments: string }, reason: string, source: 'todo' | 'author' = 'todo') {
   if (frame.state.phase !== 'idle' || frame.state.pendingOperationId) return runtimeError('RUNTIME_STATE_CONFLICT', 'A prepared operation must retain its original receipt path.')
   const next = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-    snapshot: { ...frame.state, messages: [...frame.state.messages, { role: 'tool', toolCallId: call.id, content: todoReply(reason) }] } })
+    snapshot: { ...frame.state, messages: [...frame.state.messages, { role: 'tool', toolCallId: call.id, content: source === 'author' ? authorReply(reason) : todoReply(reason) }] } })
   const payload = todoSchema.parse({ version: 2, sourceRevision: frame.revision, sourceHash: frame.snapshotHash, resultHash: next.snapshotHash,
     callId: call.id, toolName: call.name, argumentsHash: runtimeJson(call.arguments).hash, reason })
   await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId, runId: lease.runId,
-    eventKey: `review-deferred:${lease.taskRootId}:${next.revision}`, type: 'writing.todo_proposal.deferred', payload: runtimeJson(payload).value } })
+    eventKey: `review-deferred:${lease.taskRootId}:${next.revision}`, type: source === 'author' ? 'author.proposal.deferred' : 'writing.todo_proposal.deferred', payload: runtimeJson(payload).value } })
   return next
 }
 
@@ -50,15 +51,16 @@ export async function projectReviewWriteDeferral(tx: RuntimeTx, taskRootId: stri
   const witness = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `review-deferred:${taskRootId}:${frame.revision}` } })
   if (!witness) return null
   const todo = witness.type === 'writing.todo_proposal.deferred'
-  const parsed = (todo ? todoSchema : schema).safeParse(witness.payload)
-  if (!parsed.success || witness.taskRootId !== taskRootId || !['review.proposal.deferred', 'writing.todo_proposal.deferred'].includes(witness.type)) return runtimeError('RUNTIME_RECEIPT_INVALID', '改稿提议记录无效。')
+  const author = witness.type === 'author.proposal.deferred'
+  const parsed = (todo || author ? todoSchema : schema).safeParse(witness.payload)
+  if (!parsed.success || witness.taskRootId !== taskRootId || (!todo && !author && witness.type !== 'review.proposal.deferred')) return runtimeError('RUNTIME_RECEIPT_INVALID', '改稿提议记录无效。')
   const value = parsed.data
   let index = previous.state.messages.length - 1
   while (index >= 0 && previous.state.messages[index].role === 'tool') index--
   const assistant = previous.state.messages[index]
   const call = assistant?.role === 'assistant' ? assistant.toolCalls?.find(item => !previous.state.messages.slice(index + 1)
     .some(message => message.role === 'tool' && message.toolCallId === item.id)) : undefined
-  const expected = { ...previous.state, messages: [...previous.state.messages, { role: 'tool', toolCallId: value.callId, content: todo ? todoReply(value.reason) : reply(value.toolName, value.reason) }] }
+  const expected = { ...previous.state, messages: [...previous.state.messages, { role: 'tool', toolCallId: value.callId, content: author ? authorReply(value.reason) : todo ? todoReply(value.reason) : reply(value.toolName, value.reason) }] }
   if (previous.state.phase !== 'idle' || previous.state.pendingOperationId || frame.revision !== previous.revision + 1
     || value.sourceRevision !== previous.revision || value.sourceHash !== previous.snapshotHash || value.resultHash !== frame.snapshotHash
     || !call || call.incomplete || call.id !== value.callId || call.name !== value.toolName || runtimeJson(call.arguments).hash !== value.argumentsHash

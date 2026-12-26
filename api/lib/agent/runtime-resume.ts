@@ -13,6 +13,7 @@ import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { interactiveRunSlots } from './run-slots.js'
 import { confirmRejectedModelRoute, hasProviderServiceUnavailableReceipt, readCorrectedModelForRetry, readOriginalModelPrice, readProviderFailureReceipt, readRejectedRoute, readRetryableUnsentModel } from './runtime-model-failover.js'
 import { carryModelRecoveryReceipts } from './runtime-model-recovery.js'
+import { handOffPendingInputs } from './live-run-input.js'
 import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 import { hasIndependentObservation } from './execution-placement.js'
@@ -197,9 +198,10 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     if (rejected && (authorRetry || quota || model.tier !== 'lite')) reopen = rejected
   }
   // Leave committed results and in-flight tools on their existing receipts.
-  const switchTurn = (continuation || (explicitRetry && !custom && (reopen || unsent && !['CREDITS_RESERVED', 'CREDITS_EXHAUSTED'].includes(unsent.code))))
+  const idleSelection = explicitRetry && !custom && state.frame.state.phase === 'idle'
+  const switchTurn = (idleSelection || continuation || (explicitRetry && !custom && (reopen || unsent && !['CREDITS_RESERVED', 'CREDITS_EXHAUSTED'].includes(unsent.code))))
     && pick?.modelTier && !pick.creditRecoveryOnly
-    && (pick.modelTier !== original.tier || original.tier !== 'custom' && pick.reasoningEffort && pick.reasoningEffort !== original.reasoningEffort)
+    && (changedRoute || original.tier !== 'custom' && pick.reasoningEffort && pick.reasoningEffort !== original.reasoningEffort)
     ? await (await import('./runtime-admission-model.js')).resolveInterruptedSelection(tx, root.userId, pick, undefined, agentWork(spec.data)) : null
   const customResume = !switchTurn && custom && explicitRetry && (state.frame.state.phase === 'idle' || continuation || rejected || unsent || operation?.status === 'prepared')
     ? await (await import('./runtime-admission-model.js')).resolveCustomContinuation(tx, root.userId, configuration.model,
@@ -223,6 +225,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     ...(replacement ? { modelPriceSnapshot: replacement.tokenPrice } : {}),
     modelConfigId: model.modelConfigId, modelConfigRevision: model.modelConfigRevision,
     reasoningEffort: model.reasoningEffort, createdAt: now } })
+  await handOffPendingInputs(tx, { userId: run.userId, sessionId: run.sessionId, novelId: run.novelId, runId: run.id }, resumed.id)
   let frame = state.frame
   let configurationHash = state.head.configurationHash
   if (authorRetry) {
@@ -249,9 +252,9 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     configurationHash = runtimeJson({ configuration: frozen, inputHash: root.inputHash }).hash
     await tx.agentExecutionState.update({ where: { taskRootId: root.id }, data: { configuration: frozen, configurationHash } })
   }
-  if (switchTurn && operation) {
+  if (switchTurn) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,
-      operationId: operation.id, eventKey: 'model-switch:' + resumed.id, type: 'model.route.switched',
+      operationId: operation?.id, eventKey: 'model-switch:' + resumed.id, type: 'model.route.switched',
       payload: { fromHash: state.head.configurationHash, toHash: configurationHash, pauseId: pause.id } } })
   } else if (customResume) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id,

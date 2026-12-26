@@ -21,6 +21,7 @@ import type {
   DeleteChapterResponse,
   GenerateCoverImageRequest,
   GenerateCoverImageResponse,
+  WorkshopImageStatus,
   GenerateCoverPromptRequest,
   GenerateCoverPromptResponse,
   GetChapterResponse,
@@ -641,6 +642,18 @@ export function generateCoverPrompt(
     method: 'POST',
     body: JSON.stringify(request),
     timeoutMs: COVER_DESIGN_CLIENT_TIMEOUT_MS,
+  })
+}
+
+export function readCoverImageStatus(novelId: string, operationId: string) {
+  return requestData<WorkshopImageStatus>('/api/ai/cover-image/status', {
+    method: 'POST', body: JSON.stringify({ novelId, operationId }),
+  })
+}
+
+export function recoverCoverImages(novelId: string, operationId: string) {
+  return requestData<GenerateCoverImageResponse['data']>('/api/ai/cover-image/recover', {
+    method: 'POST', body: JSON.stringify({ novelId, operationId }), timeoutMs: 0,
   })
 }
 

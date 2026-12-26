@@ -1,17 +1,20 @@
+import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 
 const mocks = vi.hoisted(() => ({
-  novel: vi.fn(), generate: vi.fn(), session: vi.fn(), target: vi.fn(), children: vi.fn(), create: vi.fn(), update: vi.fn(),
+  events: vi.fn(), frozen: vi.fn(), novel: vi.fn(), generate: vi.fn(), session: vi.fn(), target: vi.fn(), children: vi.fn(), create: vi.fn(), update: vi.fn(),
   message: vi.fn(), run: vi.fn(), activeCount: vi.fn(), activeSession: vi.fn(), start: vi.fn(), fork: vi.fn(),
   taskRuns: vi.fn(), assigned: vi.fn(), admit: vi.fn(),
 }))
 vi.mock('../../api/config/env.js', () => ({ env: { agentSpawnMaxParallel: 3, agentOrchestrationMaxConcurrent: 4 } }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: {
+  agentRunEvent: { findMany: mocks.events },
   novel: { findFirst: mocks.novel },
   agentSession: { findUnique: mocks.session, findFirst: mocks.target, findMany: mocks.children, create: mocks.create, update: mocks.update },
   agentMessage: { findFirst: mocks.message }, agentRun: { findUnique: mocks.run, findFirst: mocks.run },
 } }))
+vi.mock('../../api/lib/image-operation.js', () => ({ frozenAgentImage: mocks.frozen }))
 vi.mock('../../api/lib/ai-service.js', () => ({ generateCoverImageData: mocks.generate }))
 vi.mock('../../api/lib/agent/tools/cover-application.js', () => ({ applyCoverSelection: vi.fn(), prepareCoverSelection: vi.fn() }))
 vi.mock('../../api/lib/agent/active-runs.js', () => ({ countActiveRunsByUser: mocks.activeCount, hasActiveRunInSession: mocks.activeSession }))
@@ -20,12 +23,11 @@ vi.mock('../../api/lib/agent/model-assignment-context.js', () => ({ assignedTask
 vi.mock('../../api/lib/agent/model-assignments.js', () => ({ admitAssignedModel: mocks.admit }))
 vi.mock('../../api/lib/agent/run-service.js', () => ({ startLoopRun: mocks.start, forkAgentSessionData: mocks.fork }))
 
-import { readCoverGenerationAuthority } from '../../api/lib/agent/cover-generation-authority.js'
 import { coverAttachments, coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { taskSendTool, taskSpawnTool } from '../../api/lib/agent/tools/task-orchestration-tools.js'
 
 const context = (): ToolContext => ({ userId: 'author', novelId: 'novel', sessionId: 'parent', runId: 'run', chapterId: null,
-  callId: 'call', mode: 'build', creativeFreedom: 'stable', qualityMode: 'premium', coverGenerationAuthority: { kind: 'unchanged' }, emit: vi.fn(), signal: new AbortController().signal })
+  coverGenerationSource: { sourceMessageId: 'author-message' }, callId: 'call', mode: 'build', creativeFreedom: 'stable', qualityMode: 'premium', agentReviewReadbackEnabled: false, emit: vi.fn(), signal: new AbortController().signal })
 const spawnArgs = (count = 1) => taskSpawnTool.parameters.parse({ tasks: Array.from({ length: count }, (_, index) => ({
   title: `窗口${index + 1}`, brief: '按作者指定分工完成当前章节，并提交自包含的实际交付摘要。',
 })) })
@@ -50,38 +52,37 @@ beforeEach(() => {
 })
 
 describe('legacy cover generation result truth', () => {
-  it('does not dispatch an image even when the model selects the wrong tool for a character biography', async () => {
-    const text = '悬疑，竖版封面构图，顶部留白。画面中央是灯塔，背景是海面，水彩质感。按这个写人物小传。'
-    const tx = {
-      agentMessage: { findFirst: async () => ({ id: 'author-message', parts: [{ type: 'text', text }] }) },
-      agentRun: { findFirst: async () => ({ id: 'run' }), findFirstOrThrow: async () => ({ startRequest: { prompt: text } }) },
-      agentChildExecutionGrant: { findUnique: async () => null }, agentSession: { findFirst: async () => ({}) },
-    }
-    const authority = await readCoverGenerationAuthority(tx as unknown as Parameters<typeof readCoverGenerationAuthority>[0], context())
-    const ctx = { ...context(), agentReviewReadbackEnabled: true, coverGenerationAuthority: authority }
-    const result = await coverGenerateTool.execute(ctx, { prompt: '生成一张作品封面' })
-    expect(result).toMatchObject({ failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' })
-    expect(mocks.generate).not.toHaveBeenCalled()
-  })
-  it('blocks declined generation before the image service', async () => {
-    const ctx = { ...context(), coverGenerationAuthority: { kind: 'denied' as const } }
-    expect(await coverGenerateTool.execute(ctx, { prompt: '书封提示词' })).toMatchObject({ outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' })
+  it('honors cancellation before any image dispatch', async () => {
+    const signal = AbortSignal.abort()
+    await expect(coverGenerateTool.execute({ ...context(), signal }, { prompt: '书封提示词' })).rejects.toMatchObject({ name: 'AbortError' })
     expect(mocks.generate).not.toHaveBeenCalled()
   })
   it('binds one short-reply image to its source across tool call IDs', async () => {
-    const ctx = { ...context(), coverGenerationAuthority: { kind: 'one' as const, sourceMessageId: 'author-confirmation' } }
+    const ctx = { ...context(), agentReviewReadbackEnabled: true, coverGenerationSource: { candidateCount: 1 as const, sourceMessageId: 'author-confirmation' } }
     await coverGenerateTool.execute(ctx, { prompt: '书封提示词', count: 2 })
     await coverGenerateTool.execute({ ...ctx, callId: 'duplicate' }, { prompt: '第二个封面提示词', count: 2 })
     const [first, replay] = mocks.generate.mock.calls.map(([, input]) => input)
     expect(first).toMatchObject({ operationId: expect.stringMatching(/^reply-cover:/u), count: 1 })
     expect(replay).toMatchObject({ operationId: first.operationId, count: 1 })
   })
-  it('keeps the stable legacy request size and key without reading candidate consent', async () => {
-    const ctx = { ...context(), agentReviewReadbackEnabled: false, coverGenerationAuthority: { kind: 'denied' as const } }
+  it('keeps the stable legacy request size and binds new operations to the human message', async () => {
+    const ctx = { ...context(), agentReviewReadbackEnabled: false }
     await coverGenerateTool.execute(ctx, { prompt: '书封提示词', count: 2 })
-    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith('author', expect.objectContaining({ operationId: expect.stringMatching(/^legacy-cover:/u), count: 2 }), { signal: ctx.signal })
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith('author', expect.objectContaining({ operationId: expect.stringMatching(/^reply-cover:/u), count: 2 }), { signal: ctx.signal })
     expect(mocks.message).not.toHaveBeenCalled()
   })
+  it('uses the original frozen input when another legacy call has changed the prompt and references', async () => {
+    const frozen = { operationId: 'legacy-cover:old', prompt: '原来已经付费的画面', novelId: 'novel', count: 1, size: '768x1024' }
+    mocks.events.mockResolvedValueOnce([{ payload: { type: 'tool.call', toolName: 'cover_generate', callId: 'before-upgrade' } }])
+    mocks.frozen.mockResolvedValueOnce(frozen)
+    const legacySince = new Date()
+    await coverGenerateTool.execute({ ...context(), coverGenerationSource: { sourceMessageId: 'author', legacySince } }, { prompt: '另一张画面', count: 2, referenceImageNumbers: [2] })
+    expect(mocks.events.mock.calls[0][0].where).toMatchObject({ runId: 'run', type: 'tool.call', createdAt: { gte: legacySince } })
+    expect(mocks.frozen.mock.calls[0][2]).toContain('legacy-cover:' + createHash('sha256').update('run:before-upgrade').digest('hex'))
+    expect(mocks.generate.mock.calls[0][1]).toEqual(frozen)
+    expect(mocks.message).not.toHaveBeenCalled()
+  })
+
   it('fails before dispatch when the owned novel is absent', async () => {
     mocks.novel.mockResolvedValue(null)
     expect(await coverGenerateTool.execute(context(), { prompt: '书封提示词' })).toMatchObject({ outcome: 'failed', failureCode: 'NOVEL_NOT_FOUND' })
@@ -230,7 +231,7 @@ it('resolves numbered references only from images in the current author message'
   ] })
   await coverGenerateTool.execute(context(), { prompt: '图1参考构图，图2参考字形', referenceImageNumbers: [1, 2] })
   expect(mocks.message).toHaveBeenCalledWith(expect.objectContaining({ where: {
-    runId: 'run', sessionId: 'parent', role: 'user', run: { userId: 'author', novelId: 'novel' },
+    id: 'author-message', sessionId: 'parent', role: 'user', run: { userId: 'author', novelId: 'novel' },
   } }))
   expect(mocks.generate.mock.calls[0][1]).toMatchObject({ referenceImageUrl: urls[0], additionalReferenceImageUrls: [urls[1]] })
   for (const numbers of [[1, 3], [1, 1]]) {
@@ -239,14 +240,14 @@ it('resolves numbered references only from images in the current author message'
   expect(mocks.generate).toHaveBeenCalledOnce()
 })
 
-it('resolves the first author images across a resumed run within only the leased task and session', async () => {
+it('resolves the latest author images across a resumed run within only the leased task and session', async () => {
   const urls = ['a','b'].map(id => '/api/uploads/agent-attachments/author/' + id + '.png')
   const ctx = { ...context(), runId: 'resumed', durableCover: { lease: { taskRootId: 'root' } } as ToolContext['durableCover'] }
   mocks.message.mockResolvedValueOnce({ parts: urls.map(url => ({ type: 'attachment', kind: 'image', url })) })
   await expect(coverAttachments(ctx, [1, 2])).resolves.toEqual(urls)
   expect(mocks.message).toHaveBeenCalledWith({
     where: { sessionId: 'parent', role: 'user', run: { userId: 'author', novelId: 'novel', taskRootId: 'root' } },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { parts: true },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { parts: true },
   })
   mocks.message.mockResolvedValueOnce(null)
   await expect(coverAttachments(ctx, [1])).rejects.toThrow('有效图号')

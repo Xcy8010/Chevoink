@@ -30,7 +30,7 @@ import { readObservedBaseline } from './runtime-observed-baseline.js'
 import { isBodyWriteAction, resolveDurableChapterTarget } from './chapter-write-target.js'
 import { chapterReadTool, planReadTool, novelGetContextTool, chapterListSummariesTool, memorySearchTool } from './tools/read-tools.js'
 import { chapterWriteTool, chapterAppendTool, chapterEditRangeTool, chapterCreateTool, chapterRenameTool, preflightChapterReviewWrite } from './tools/chapter-tools.js'
-import { deferReviewProposalInTransaction, deferWritingTodoProposalInTransaction } from './runtime-review-deferral.js'
+import { deferReviewProposalInTransaction, deferToolProposalInTransaction } from './runtime-review-deferral.js'
 import { executeDurableChapterRename } from './tools/durable-chapter.js'
 import { coordinatedWriterParameters } from './coordinated-writing-input.js'
 import { executeDurableCoordinatedWriter } from './tools/durable-coordinated-writer.js'
@@ -240,7 +240,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     if (current.frame.state.phase === 'idle' && current.frame.state.liveInputPhase !== 'apply' && isCompletedWritingRepeatProposal(call.name)
       && (await readDurableTodoItems(tx, root.id, frame.revision)).length > 0
       && await readWritingTodoSyncDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }, originalSpec)) {
-      return { deferred: await deferWritingTodoProposalInTransaction(tx, lease, frame, call,
+      return { deferred: await deferToolProposalInTransaction(tx, lease, frame, call,
         '授权章节已实际完成；先沿用原 id 同步既有待办，不能重做正文、检查或提交。') }
     }
     const originalScope = originalSpec.scope
@@ -256,6 +256,9 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       published = source
     } else if (!sourceContract && !originalToolParameterSchemas(tool, originalScope).some(schema => sameToolParameterContract(schema, definition.function.parameters))) {
       runtimeError('RUNTIME_IDENTITY_CONFLICT', '工具 schema 与原任务不一致。')
+    }
+    if (call.name === 'cover_generate' && !('originalCoverAssetId' in (published.function.parameters.properties as Record<string, unknown>))) {
+      tool = toolWithNativeView(tool, published)
     }
     if (call.name === 'ask_user') {
       const fields = published.function.parameters.properties as { options?: { items?: { properties?: Record<string, unknown> } } } | undefined
@@ -328,7 +331,11 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     else if (call.name === 'web_search' || call.name === 'web_read') ctx.durableWeb = capability
     else if (call.name === 'read_file') ctx.durableAttachment = capability
     else if (call.name === 'view_image') ctx.durableVision = capability
-    else if (call.name === 'cover_generate') ctx.durableCover = capability
+    else if (call.name === 'cover_generate') {
+      ctx.durableCover = capability
+      ctx.coverInputIds = frame.state.messages.flatMap(message =>
+        message.role === 'user' && message.historySourceId?.startsWith('live-') ? [message.historySourceId] : [])
+    }
     else if (call.name === 'research_dossier_build') ctx.durableDossier = capability
     else if (call.name === 'novel_export') ctx.durableExport = capability
     else if (call.name === 'creative_critique' || call.name === 'creative_revision_draft' || call.name === 'chapter_review_batch') ctx.durableCreative = capability

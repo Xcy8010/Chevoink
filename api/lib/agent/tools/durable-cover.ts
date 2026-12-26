@@ -13,7 +13,7 @@ import { createCoverAssetsInTransaction, recoverCoverAssetStorageData } from '..
 import { DataAccessError, prisma } from '../../prisma.js'
 import { withoutGoalEffects } from '../goal-context.js'
 import { syncGoalDurableUsage } from '../goal-budget.js'
-import { coverReferenceOrder, coverByline, coverImageBrief } from '../../cover-design.js'
+import { COVER_EDIT_BRIEF, coverReferenceOrder, coverByline, coverImageBrief } from '../../cover-design.js'
 import { coverProviderPrompt, coverChargeKey, coverChildSchema, coverProjection, coverRequest, coverRouteWork, coverWorkSchema, type CoverWork } from '../runtime-cover-contract.js'
 import { readCoverUnit, writeCoverUnit, readRefundedCoverNoResult, recordRefundedCoverNoResult, coverNoResultDecision } from '../runtime-cover-accounting.js'
 import type { RuntimeTx } from '../runtime-common.js'
@@ -22,12 +22,15 @@ import { runtimeError, runtimeJson } from '../runtime-common.js'
 import { withManuscriptRunLease, withRunLease, type RunLeaseToken } from '../runtime-lease.js'
 import { prepareToolCursorOperation, readAdmittedToolOperation } from '../runtime-tool-cursor.js'
 import { assertCurrentToolPolicy, prepareOperationInTransaction, prepareProviderAttempt, markProviderDispatchedInTransaction,
-  recordProviderResult, lockOwnedAttempt, commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
+  recordProviderResult, lockOwnedAttempt, commitOperationEffect, recordToolFailure, recordToolFailureInTransaction,
+  markProviderNotDispatchedInTransaction } from '../runtime-operations.js'
+import { readPendingRunInputs } from '../live-run-input.js'
+import { isPlainRunContinuation } from '../../../../shared/contracts/agent-queue.js'
 import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } from '../runtime-reducer.js'
-import { coverAttachments, coverGenerateTool } from './cover-tools.js'
+import { coverAttachments, coverGenerateTool, savedCoverPrompt } from './cover-tools.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
-import { coverCandidateCount, coverGenerationDeniedMessage, readCoverGenerationAuthority } from '../cover-generation-authority.js'
+import { coverCandidateCount, readCoverGenerationSource, type CoverGenerationSource } from '../cover-generation-authority.js'
 import { normalizeToolInput } from './input-validation.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 
@@ -167,7 +170,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
     // Resolve only owned local image bytes before the debit. Never invoke a vision fallback here.
     if (work.references) coverImageRuntimes({ ...runtime, fallbackRuntimes: [] }, true, work.references.length > 1)
     const providerRequest = work.references ? await prepareCoverProviderRequest(runtime, {
-      ...payload, referenceImageUrl: work.references[0].url,
+      ...payload, novelId: work.novelId, referenceImageUrl: work.references[0].url,
       additionalReferenceImageUrls: work.references.slice(1).map(item => item.url),
     }, ctx.userId, ctx.signal) : payload
     const recoveryBinding = yunshuImageRecoveryBinding(('edit' in providerRequest ? providerRequest.edit?.url : undefined) ?? runtime.route.baseUrl, identity.attemptId, runtime.apiKey)
@@ -185,6 +188,16 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
         operationId: prepared.operation.id, requestHash: current.requestHash, workHash: runtimeJson(frozenWork).hash, tariff: work.tariff,
         amountMilli: work.amountMilli, chargeKey: prepared.input.chargeKey }
       if (await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: prepared.input.chargeKey } })) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原图片扣费与派发状态不一致，未重复扣费。')
+      const amendments = await readPendingRunInputs(tx, { userId: lease.userId, runId: lease.runId,
+        sessionId: ctx.sessionId, novelId: ctx.novelId })
+      if (amendments.some(input => !isPlainRunContinuation(input))) {
+        const code = 'AUTHOR_INPUT_SUPERSEDED'
+        const stopped = await markProviderNotDispatchedInTransaction(tx, { ...identity, code })
+        if (stopped.status !== 'cancelled') return { dispatchGranted: false }
+        const deferred = await recordToolFailureInTransaction(tx, lease, { operationId: parentId, inputHash: parent.operation.inputHash,
+          code, output: '作者补充了新要求，未发出本次图片请求。请按最新消息继续。', summary: '已搁置生图' })
+        return { deferred }
+      }
       await consumeCreditsInTransaction(tx, { userId: ctx.userId, amountMilli: work.amountMilli, kind: 'usage', sourceType: 'image_generation', deferMembershipActivation: true,
         idempotencyKey: prepared.input.chargeKey, referenceId: prepared.operation.id, ...(work.version === 2 ? { multiplierBps: work.price.effectiveMultiplierBps } : {}), metadata: { novelId: work.novelId, agentCover: binding, ...(work.version === 2 ? { price: work.price, ...(work.price.activity ? { activity: work.price.activity } : {}) } : {}) } })
       await tx.aiUsageLog.create({ data: { id: prepared.input.usageLogId, userId: ctx.userId, novelId: work.novelId, agentRunId: parent.operation.originRunId,
@@ -196,6 +209,7 @@ async function generateRoute(ctx: ToolContext, lease: RunLeaseToken, parentId: s
       if (!marked.dispatchGranted) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原图片派发未能原子提交。')
       return marked
     })
+    if (!('dispatchGranted' in permit)) return { failure: 'deferred' as const, retryable: false, receipt: permit.deferred }
     if (!permit.dispatchGranted) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '原封面派发权已使用，未重复请求。')
     // No await/abort after the committed permit and before the single HTTP.
     // Transport/partial body/storage failure keeps the original attempt unknown.
@@ -341,34 +355,47 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   if (!capability || tool.name !== 'cover_generate' || capability.lease.userId !== ctx.userId || capability.lease.runId !== ctx.runId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '封面生成缺少原任务能力。')
   const lease = { ...capability.lease }, normalize = (value: unknown) => Object.fromEntries(Object.entries(coverGenerateTool.parameters.parse(normalizeToolInput(tool, value))).filter(([, value]) => value !== undefined))
   const args = normalize(raw)
-  type Admission = { work?: CoverWork; coverPair?: true; coverBriefHash?: string; authority?: import('../cover-generation-authority.js').CoverGenerationAuthority; coverConsentSource?: string; coverDenied?: boolean; authorBrief?: string }
+  type Admission = { work?: CoverWork; coverPair?: true; coverBriefHash?: string; source?: CoverGenerationSource
+    coverConsentSource?: string; coverDenied?: boolean; authorBrief?: string; reuseOperationId?: string; retryWork?: CoverWork }
+  const studio = ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled()
   const admission: Admission = await withRunLease(lease, async tx => {
     const old = await tx.agentOperation.findUnique({ where: { taskRootId_operationKey: { taskRootId: lease.taskRootId, operationKey: capability.operationKey } } })
     if (old) {
       if (runtimeJson(old.inputSnapshot).hash !== old.inputHash) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
-      const frozen = z.object({ input: z.object({ work: coverWorkSchema.optional(), coverPair: z.literal(true).optional(), coverBriefHash: z.string().optional(), coverConsentSource: z.string().optional(), coverDenied: z.literal(true).optional() }) })
+      const frozen = z.object({ input: z.object({ work: coverWorkSchema.optional(), coverPair: z.literal(true).optional(), coverBriefHash: z.string().optional(), coverConsentSource: z.string().optional(), coverDenied: z.literal(true).optional(), reuseOperationId: z.string().optional() }) })
         .parse(old.inputSnapshot).input
-      if (!frozen.work && !frozen.coverDenied) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
+      if (!frozen.work && !frozen.coverDenied && !frozen.reuseOperationId) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原工作损坏。')
       return frozen
     }
     // A returned no-result receipt is not permission to silently buy a new
     // image. A new author message or an explicit retry of that exact parent
     // is required, including historical tasks without the newer consent UI.
+    const source = await readCoverGenerationSource(tx, ctx)
+    const fresh = async () => {
+      const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'cover-consent:' + source.sourceMessageId } })
+      if (used?.operationId) return { reuseOperationId: used.operationId }
+      // Older grants used a question event ID or no outbox key at all.
+      // A real prepared work for this original turn still owns its result.
+      if (source.originalRootId && !source.sourceMessageId.startsWith('live-')) {
+        const prior = await tx.agentOperation.findFirst({ where: {
+          taskRootId: source.originalRootId, action: 'cover_generate', kind: 'tool',
+          inputSnapshot: { path: ['input', 'work', 'novelId'], equals: ctx.novelId },
+        }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } })
+        if (prior) return { reuseOperationId: prior.id }
+      }
+      return { source, ...(studio && { coverConsentSource: source.sourceMessageId, authorBrief: source.authorBrief }) }
+    }
     const noResultEvents = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: lease.taskRootId, type: 'cover.no_result.refunded' }, orderBy: { sequence: 'desc' } })
     if (noResultEvents.length) {
-      const authority = await readCoverGenerationAuthority(tx, ctx)
       const latest = noResultEvents[0]
       const payload = z.object({ attemptId: z.string() }).parse(latest.payload)
       const original = await readRefundedCoverNoResult(tx, payload.attemptId)
       if (!original) return { coverDenied: true as const }
-      const newSource = authority.kind === 'one' && await tx.agentMessage.findFirst({
-        where: { id: authority.sourceMessageId, role: 'user', createdAt: { gt: original.attempt.dispatchedAt! },
+      const newSource = await tx.agentMessage.findFirst({
+        where: { id: source.sourceMessageId, role: 'user', createdAt: { gt: original.attempt.dispatchedAt! },
           run: { taskRootId: lease.taskRootId, userId: ctx.userId, novelId: ctx.novelId } }, select: { id: true },
       })
-      if (newSource && authority.kind === 'one') {
-        const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${authority.sourceMessageId}` }, select: { id: true } })
-        return used ? { coverDenied: true as const } : { authority, coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
-      }
+      if (newSource) return fresh()
       const retry = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-author-retry:${lease.runId}` } })
       const claim = z.object({ sourceRunId: z.string(), pauseId: z.string(), parentOperationId: z.string() }).strict().safeParse(retry?.payload)
       if (!claim.success || !retry || retry.type !== 'cover.author_retry.authorized' || retry.taskRootId !== lease.taskRootId
@@ -382,68 +409,80 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
       const sourceMessageId = `retry:${lease.runId}`
       const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${sourceMessageId}` }, select: { id: true } })
       const parsed = coverGenerateTool.parameters.parse(args)
-      if (used || runtimeJson(parsed.referenceImageNumbers ?? []).hash !== runtimeJson(original.work.references?.map(ref => ref.number) ?? []).hash) return { coverDenied: true as const }
-      return { authority: { kind: 'one' as const, sourceMessageId, ...(original.work.count === 2 ? { candidateCount: 2 as const } : {}) },
-        coverConsentSource: sourceMessageId, authorBrief: original.work.prompt }
+      const priorArgs = z.object({ input: z.object({ args: z.object({ originalCoverAssetId: z.string().optional() }) }) }).parse(original.parent.inputSnapshot).input.args
+      if (used || parsed.originalCoverAssetId !== priorArgs.originalCoverAssetId || runtimeJson(parsed.originalCoverAssetId ? [1] : parsed.referenceImageNumbers ?? []).hash !== runtimeJson(original.work.references?.map(ref => ref.number) ?? []).hash) return { coverDenied: true as const }
+      return { source: { sourceMessageId, candidateCount: original.work.count === 2 ? 2 as const : 1 as const },
+        coverConsentSource: sourceMessageId, authorBrief: original.work.prompt, retryWork: original.work }
     }
-    if (!(ctx.agentReviewReadbackEnabled ?? agentReviewReadbackEnabled())) return {}
-    const authority = await readCoverGenerationAuthority(tx, ctx)
-    if (authority.kind === 'denied') return { coverDenied: true as const }
-    if (authority.kind === 'one') {
-      const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `cover-consent:${authority.sourceMessageId}` }, select: { id: true } })
-      return used ? { coverDenied: true as const } : { authority, coverConsentSource: authority.sourceMessageId, authorBrief: authority.authorBrief }
-    }
-    return {}
+    return fresh()
   })
   let work = admission.work
-  if (!work && !admission.coverDenied) {
-    const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true, author: { select: { nickname: true } } } })
+  if (!work && !admission.coverDenied && !admission.reuseOperationId) {
+    const novel = await prisma.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: { title: true, displayTitle: true, coverPrompt: true, author: { select: { nickname: true } } } })
     if (!novel) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品不存在或无权访问。')
-    const parsed = coverGenerateTool.parameters.parse(args), count = coverCandidateCount(admission.authority, parsed.count)
+    const parsed = coverGenerateTool.parameters.parse(args), count = coverCandidateCount(admission.coverConsentSource ? admission.source : undefined, parsed.count)
+    if (!admission.retryWork && parsed.savedPromptHash) {
+      admission.authorBrief = savedCoverPrompt(parsed.savedPromptHash, novel.coverPrompt)
+      admission.coverConsentSource = admission.source!.sourceMessageId
+    }
     const prompt = admission.authorBrief ?? enforceCoverTitleInPrompt(parsed.prompt.trim(), novel.title, novel.displayTitle)
-    const urls = await coverAttachments(ctx, parsed.referenceImageNumbers)
-    const references = urls?.map((url, i) => ({ number: parsed.referenceImageNumbers![i], url }))
+    const urls = admission.retryWork ? (admission.retryWork.references ?? []).map(ref => ref.url) : await coverAttachments(ctx, parsed.referenceImageNumbers, admission.source?.imageMessageId ?? admission.source?.sourceMessageId, parsed.originalCoverAssetId)
+    const references = urls?.length ? urls.map((url, i) => ({ number: parsed.referenceImageNumbers?.[i] ?? 1, url })) : undefined
     const runtime = await resolveCoverImageRuntime(undefined, ctx.userId)
     const routes = references ? coverImageRuntimes(runtime, true, references.length > 1) : [runtime, ...(runtime.fallbackRuntimes ?? [])]
     for (const candidate of routes) assertPublicRoute(candidate.route)
     const contentPolicy = await contentPolicyEnabledForUser(ctx.userId)
-    work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, title: novel.title, displayTitle: novel.displayTitle, prompt,
+    work = coverWorkSchema.parse({ ...(runtime.price ? { version: 2, tariff: runtime.price.tariff, amountMilli: runtime.price.amountMilli, price: runtime.price } : { version: 1, tariff: 'image_call_6000_v1', amountMilli: 6000 }), novelId: ctx.novelId, title: admission.retryWork?.title ?? novel.title, displayTitle: admission.retryWork ? admission.retryWork.displayTitle : novel.displayTitle, prompt,
       ...(references && { references }),
-      designBrief: [coverImageBrief(Boolean(references), novel.displayTitle?.trim() || novel.title, coverByline(novel.author.nickname), prompt),
+      designBrief: admission.retryWork ? admission.retryWork.designBrief : [parsed.originalCoverAssetId ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(references), novel.displayTitle?.trim() || novel.title, coverByline(novel.author.nickname), prompt),
         coverReferenceOrder(references?.length ?? 0)].filter(Boolean).join('\n'),
       count, size: FIXED_NOVEL_COVER_SIZE, assetIds: Array.from({ length: count }, () => randomUUID()), route: routes[0].route,
       ...(contentPolicy ? { contentPolicy: true } : {}),
       ...(routes.length > 1 ? { fallbackRoutes: routes.slice(1).map(candidate => candidate.route) } : {}) })
   }
   const coverBriefHash = admission.authorBrief ? runtimeJson(admission.authorBrief).hash : admission.coverBriefHash
-  const prepare = (denied: boolean, tx?: RuntimeTx) => prepareToolCursorOperation(lease, capability.cursor,
+  const prepare = (denied: boolean, tx?: RuntimeTx, reuseOperationId = admission.reuseOperationId) => prepareToolCursorOperation(lease, capability.cursor,
     { key: capability.operationKey, action: tool.name, callId: ctx.callId,
       effectDomain: 'metadata', targetId: lease.taskRootId, effectiveArgs: args, normalize, operationInput: runtimeJson({
         novelId: ctx.novelId, callId: ctx.callId, args,
-        ...(!denied && work ? { work } : {}),
-        ...(!denied && (admission.work ? admission.coverPair : admission.authority && work?.count === 2) && { coverPair: true }),
-        ...(!denied && coverBriefHash && { coverBriefHash }),
-        ...(!denied && admission.coverConsentSource ? { coverConsentSource: admission.coverConsentSource } : {}),
+        ...(reuseOperationId ? { reuseOperationId } : !denied && work ? { work } : {}),
+        ...(!reuseOperationId && !denied && (admission.work ? admission.coverPair : admission.coverConsentSource && work?.count === 2) && { coverPair: true }),
+        ...(!reuseOperationId && !denied && coverBriefHash && { coverBriefHash }),
+        ...(!reuseOperationId && !denied && admission.coverConsentSource ? { coverConsentSource: admission.coverConsentSource } : {}),
         ...(denied ? { coverDenied: true } : {}),
       }).value }, tx)
-  const admittedWork = admission.coverConsentSource ? await withRunLease(lease, async tx => {
-    // The source receipt and the prepared tool commit together. Its unique key
-    // also fences another durable child or root using the same author's reply.
-    const eventKey = `cover-consent:${admission.coverConsentSource}`
+  const key = admission.source?.sourceMessageId ?? admission.coverConsentSource
+  const { prepared, reuseOperationId } = key ? await withRunLease(lease, async tx => {
+    // Parent and child have distinct root locks. Serialize this shared author
+    // turn, including the absence check, before either can acquire a permit.
+    const eventKey = 'cover-consent:' + key
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${eventKey}))`
     const used = await tx.agentExecutionOutbox.findUnique({ where: { eventKey }, include: { operation: { select: { operationKey: true } } } })
-    const denied = Boolean(used && (used.taskRootId !== lease.taskRootId || used.operation?.operationKey !== capability.operationKey))
-    const prepared = await prepare(denied, tx)
+    const reuseOperationId = used && (used.taskRootId !== lease.taskRootId || used.operation?.operationKey !== capability.operationKey)
+      ? used.operationId ?? runtimeError('RUNTIME_RECEIPT_INVALID', '原封面操作关联缺失。') : undefined
+    const prepared = await prepare(false, tx, reuseOperationId)
     if (!used) await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId,
-      runId: lease.runId, operationId: prepared.operation.id, type: 'cover.consent.consumed', eventKey,
-      payload: { sourceMessageId: admission.coverConsentSource } } })
-    return { prepared, denied }
-  }) : { prepared: await prepare(Boolean(admission.coverDenied)), denied: Boolean(admission.coverDenied) }
-  const { prepared } = admittedWork
-  if (admittedWork.denied) {
-    const receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
-      code: 'COVER_GENERATION_NOT_AUTHORIZED', output: coverGenerationDeniedMessage, summary: '未生成封面' })
+      runId: lease.runId, operationId: prepared.operation.id, type: 'cover.work.bound', eventKey,
+      payload: { sourceMessageId: key, ...(admission.source?.answerId && { answerId: admission.source.answerId }) } } })
+    return { prepared, reuseOperationId }
+  }) : { prepared: await prepare(Boolean(admission.coverDenied)), reuseOperationId: admission.reuseOperationId }
+  if (admission.coverDenied || reuseOperationId) {
+    const prior = reuseOperationId && await withRunLease(lease, tx => tx.agentOperation.findFirst({
+      where: { id: reuseOperationId, kind: 'tool', action: 'cover_generate', taskRoot: { userId: ctx.userId, novelId: ctx.novelId } },
+      include: { effectReceipt: true },
+    }))
+    const saved = prior && prior.effectReceipt
+    if (reuseOperationId && (!prior || runtimeJson(prior.inputSnapshot).hash !== prior.inputHash
+      || saved && runtimeJson(saved.result).hash !== saved.resultHash)) return runtimeError('RUNTIME_RECEIPT_INVALID', '封面原回执损坏。')
+    const projection = saved && z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).safeParse(saved.result)
+    const receipt = saved && projection && projection.success && prior && prior.status === 'succeeded'
+      ? await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async () => runtimeJson(saved.result).value)
+      : await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
+        code: admission.coverDenied ? 'COVER_GENERATION_NOT_AUTHORIZED' : 'COVER_REQUEST_PENDING',
+        output: admission.coverDenied ? '原封面请求未派发，保留原回执。' : '本次封面请求已存在，沿用原操作核对结果，不重复生成。', summary: '未生成新封面' })
     await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-    return readFailedToolResult(receipt.result)
+    if (failedToolResultSchema.safeParse(receipt.result).success) return readFailedToolResult(receipt.result)
+    return z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result).toolResult as ToolResult
   }
   const admitted = await readAdmittedToolOperation(lease, { operationId: prepared.operation.id, action: tool.name, novelId: ctx.novelId, callId: ctx.callId })
   const frozen = coverWorkSchema.parse(admitted.input.work)
@@ -451,7 +490,9 @@ export async function executeDurableCover(ctx: ToolContext, tool: AgentTool, raw
   if (!receipt) {
     const generated = await generate(ctx, lease, prepared.operation.id, frozen)
     ctx.signal.throwIfAborted()
-    if (generated.failure && generated.refused) {
+    if (generated.failure === 'deferred') {
+      receipt = generated.receipt
+    } else if (generated.failure && generated.refused) {
       receipt = await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
         code: 'COVER_CONTENT_REFUSED', output: COVER_PROVIDER_REFUSAL_MESSAGE, summary: '封面请求已拒绝' })
     } else {

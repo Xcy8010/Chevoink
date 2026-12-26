@@ -15,7 +15,7 @@ export async function readCoverAdmission(tx: RuntimeTx, attemptId: string) {
   if (operation.kind !== 'provider' || operation.action !== 'cover_generate_image' || !parent || parent.kind !== 'tool' || parent.action !== 'cover_generate'
     || parent.taskRootId !== operation.taskRootId || operation.attempts.length !== 1 || attempt.attemptKey !== '1'
     || runtimeJson(parent.inputSnapshot).hash !== parent.inputHash || runtimeJson(operation.inputSnapshot).hash !== operation.inputHash) return null
-  const original = z.object({ input: z.object({ work: coverWorkSchema, coverPair: z.literal(true).optional(), coverBriefHash: z.string().length(64).optional(), novelId: z.string(), callId: z.string(), coverConsentSource: z.string().min(1).max(200).optional(), args: z.object({ prompt: z.string(), count: z.number().optional(), referenceImageNumbers: z.array(z.number().int()).optional() }),
+  const original = z.object({ input: z.object({ work: coverWorkSchema, coverPair: z.literal(true).optional(), coverBriefHash: z.string().length(64).optional(), novelId: z.string(), callId: z.string(), coverConsentSource: z.string().min(1).max(200).optional(), args: z.object({ prompt: z.string(), count: z.number().optional(), savedPromptHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), originalCoverAssetId: z.string().optional(), referenceImageNumbers: z.array(z.number().int()).optional() }),
     normalization: z.object({ normalizedArgsHash: z.string(), sourceRevision: z.number().int().nonnegative(), sourceSnapshotHash: z.string(), rawArguments: z.string() }) }) }).safeParse(parent.inputSnapshot)
   const child = z.object({ input: coverChildSchema }).safeParse(operation.inputSnapshot)
   if (!original.success || !child.success) return null
@@ -28,7 +28,7 @@ export async function readCoverAdmission(tx: RuntimeTx, attemptId: string) {
   // The original tool parameters and approval identity keep their own hashes.
   const count = original.data.input.coverPair ? 2 : original.data.input.coverConsentSource ? 1 : original.data.input.args.count ?? 1
   if (work.novelId !== original.data.input.novelId || work.novelId !== operation.taskRoot.novelId || work.count !== count
-    || runtimeJson(original.data.input.args.referenceImageNumbers ?? []).hash !== runtimeJson(work.references?.map(item => item.number) ?? []).hash
+    || runtimeJson(original.data.input.args.originalCoverAssetId ? [1] : original.data.input.args.referenceImageNumbers ?? []).hash !== runtimeJson(work.references?.map(item => item.number) ?? []).hash
     || runtimeJson(original.data.input.args).hash !== original.data.input.normalization.normalizedArgsHash
     || input.parentInputHash !== parent.inputHash || input.workHash !== runtimeJson(work).hash || input.chargeKey !== coverChargeKey(parent.id, routeIndex)
     || input.usageLogId !== createHash('sha256').update(`cover:${parent.id}:${routeIndex}`).digest('hex')

@@ -3107,7 +3107,7 @@ export default function StudioWorkspace() {
   const handleCoverModelSelection = useCallback((selection: AgentModelSelection | undefined) => {
     setCoverWriter({ scope: coverScope, selection })
   }, [coverScope])
-  const { coverPromptMutation, coverImageMutation, coverUploadMutation, coverSelectMutation } = useCoverActions({
+  const { recoveryLabel, recovery, recoveringImage, coverPromptMutation, coverImageMutation, coverUploadMutation, coverSelectMutation } = useCoverActions({
     modelSelection: coverWriter?.scope === coverScope ? coverWriter.selection : undefined,
     activeNovelId, currentNovel, coverForm, isActiveNovel: ((owner) => (novelId) => workspaceOwnerRef.current === owner && owner.novelId === novelId)(workspaceOwnerRef.current),
     setCoverForm, setCoverMessage, setCoverAssets, setSelectedCoverId, setCurrentNovel, syncStudioPayload,
@@ -4825,9 +4825,16 @@ export default function StudioWorkspace() {
         currentCoverPrompt={currentNovel.coverPrompt}
         promptHistoryKey={`chevoink:cover-prompts:${currentNovel.author.id}:${activeNovelId}`}
         lastGeneratedPrompt={promptForThisWork ? coverPromptMutation.data?.prompt : undefined}
+        recoveryLabel={recoveryLabel}
+        onRecoverImage={recovery ? () => {
+          if (!requestStudioPhoneVerification() && currentNovel.id === activeNovelId) {
+            coverImageMutation.mutate({ novelId: activeNovelId, draftPrompt: '', recovery })
+          }
+        } : undefined}
         coverMessage={coverMessage}
         generatingPrompt={promptForThisWork && coverPromptMutation.isPending}
-        generatingImage={imageForThisWork && coverImageMutation.isPending && !coverPromptMutation.isPending}
+        recoveringImage={imageForThisWork && recoveringImage}
+        generatingImage={imageForThisWork && coverImageMutation.isPending && !coverPromptMutation.isPending && !recoveringImage}
         generationStartedAt={coverImageMutation.submittedAt}
         selectingCover={coverSelectMutation.isPending}
         uploadingCover={coverUploadMutation.isPending}

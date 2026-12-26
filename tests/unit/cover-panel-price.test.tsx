@@ -36,6 +36,15 @@ function openMore(name: string) {
   fireEvent.click(screen.getByRole('button', { name, exact: true }))
 }
 
+it('shows a lookup status without the new generation progress during retrieval', () => {
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} recoveringImage /></QueryClientProvider>)
+  expect(screen.getByText('正在查询原生成结果')).toBeTruthy()
+  expect(screen.queryByText('正在生成封面')).toBeNull()
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '封面描述' }), { key: 'Enter' })
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+})
+
 it.each([0, 0.125])('shows the live image model and activity while hiding the per-tool Credit deduction of %s', perCallCredits => {
   const { client, props } = fixture(perCallCredits)
   render(<QueryClientProvider client={client}><CoverPanel {...props} /></QueryClientProvider>)
@@ -320,4 +329,14 @@ it('keeps an explicitly selected original as image one and accepts details from 
   fireEvent.change(screen.getByLabelText('选择封面参考图片'), { target: { files: [file] } })
   fireEvent.click(screen.getByRole('button', { name: '发送' }))
   expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith([cover.imageUrl, file], undefined, true)
+})
+
+it('keeps a chosen edit target when the draft contains an application phrase', () => {
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} coverForm={{ ...props.coverForm, prompt: '使用这张图片作为封面' }}
+    selectedCover={cover} coverAssets={[cover]} /></QueryClientProvider>)
+  fireEvent.click(screen.getByRole('button', { name: '修改' }))
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith('/cover.png', undefined, true)
+  expect(props.onApplyAsset).not.toHaveBeenCalled()
 })

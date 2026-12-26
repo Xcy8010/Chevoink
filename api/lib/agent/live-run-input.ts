@@ -7,9 +7,27 @@ export type LiveRunInput = { id: string; messageId: string; prompt: string; atta
   chapterId?: string; selection?: NonNullable<StartAgentLoopRunRequest['selection']>; resumeRunId?: string }
 export const liveRunMessageId = (id: string, clientRequestId?: string) => `live-${clientRequestId ?? id}`
 
+// Keep targetRunId and AgentMessage on the accepting run for HTTP replays.
+// Only the worker responsible for delivery changes when a paused task resumes.
+export function deliveryTarget(runId: string) {
+  return { OR: [{ payload: { path: ['targetRunId'], equals: runId } },
+    { payload: { path: ['deliveryRunId'], equals: runId } }] }
+}
+
 function pendingInputs(scope: LiveRunScope) {
   return { userId: scope.userId, sessionId: scope.sessionId, status: 'in_run', runId: null,
-    session: { novelId: scope.novelId }, payload: { path: ['targetRunId'], equals: scope.runId } } satisfies Prisma.AgentQueuedRequestWhereInput
+    session: { novelId: scope.novelId }, ...deliveryTarget(scope.runId) } satisfies Prisma.AgentQueuedRequestWhereInput
+}
+
+/** Both runs belong to the same locked root. The former lease has been revoked. */
+export async function handOffPendingInputs(tx: Prisma.TransactionClient, source: LiveRunScope, destination: string) {
+  const where = pendingInputs(source)
+  const pending = await tx.agentQueuedRequest.findMany({ where, select: { id: true, payload: true } })
+  for (const row of pending) {
+    await tx.agentQueuedRequest.updateMany({ where: { ...where, id: row.id }, data: {
+      payload: { ...row.payload as Prisma.JsonObject, deliveryRunId: destination }, revision: { increment: 1 },
+    } })
+  }
 }
 
 export async function readPendingRunInputs(tx: Prisma.TransactionClient, scope: LiveRunScope): Promise<LiveRunInput[]> {

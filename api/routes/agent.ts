@@ -982,6 +982,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
     const payload = await withConnectionOwner(userId, () => startLoopRun(userId, {
       clientRequestId: body.clientRequestId,
       resumeRunId: body.resumeRunId,
+      resumeModel: body.resumeModel,
       clientTimeZone: body.clientTimeZone,
       sessionId: body.sessionId,
       novelId: body.novelId,

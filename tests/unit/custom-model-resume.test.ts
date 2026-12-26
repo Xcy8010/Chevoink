@@ -45,6 +45,7 @@ function setup(changes: Partial<typeof route> = {}, status?: string) {
   const create = vi.fn(({ data }) => data), update = vi.fn(), lock = vi.fn().mockResolvedValue([{ revision: current.customModelRevision }])
   const tx = {
     $queryRaw: lock, agentRun: { create, count: () => 0, findFirst: () => f.run }, agentChildExecutionGrant: { findFirst: () => null },
+    agentQueuedRequest: { findMany: async () => [] },
     agentRunLease: { count: () => 0 }, agentExecutionState: { update }, agentTaskRoot: { update: vi.fn() },
     agentOperation: { findUniqueOrThrow: () => ({ status, kind: 'provider', action: 'workspaceAgent', parentOperationId: null }) },
     agentExecutionOutbox: { findFirst: ({ where }: { where: { type: string } }) => where.type === 'run.paused' ? pause : null,

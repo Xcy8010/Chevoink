@@ -187,6 +187,10 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
   }
   const raw = toOpenAIParameters(tool.parameters)
   const current = tool.name === 'chapter_create' && !readback ? withoutChapterHeadingOption(raw) : raw
+  if (tool.name === 'cover_generate') {
+    const { savedPromptHash: _hash, originalCoverAssetId: _original, ...previous } = current.properties as Record<string, unknown>
+    return [current, { ...current, properties: previous }]
+  }
   if (tool.name === 'volume_create') {
     const properties = current.properties as Record<string, unknown>
     const { properties: oldFields } = toOpenAIParameters(z.object({ boundary: writingVolumeBoundarySchema })) as { properties: Record<string, unknown> }

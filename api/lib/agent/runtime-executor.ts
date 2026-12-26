@@ -259,17 +259,34 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     const inputs = await readPendingRunInputs(tx, scope)
     if (!inputs.length) return null
     const { frame, configuration } = await readExecutionStateInTransaction(tx, token.taskRootId)
-    if (frame.state.phase !== 'idle') return null
+    const redirect = inputs.some(input => !isPlainRunContinuation(input))
+    const reason = '作者补充了新要求，本次操作未执行。请先阅读最新消息，再决定是否需要执行。'
+    if (frame.state.phase !== 'idle') {
+      // Retire only work proven unsent. Dispatched or ambiguous children retain
+      // their original reconciliation path, including their price and usage.
+      if (!redirect || frame.state.phase !== 'awaiting_operation' || !frame.state.pendingOperationId) return null
+      const { deferUnsentTool } = await import('./runtime-operations.js')
+      const operationId = await deferUnsentTool(tx, token, frame.state.pendingOperationId, reason)
+      if (!operationId) return null
+      return { reduce: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, operationId } }
+    }
     // Never insert a user message between a native tool call and its last result.
     const messages = frame.state.messages
     let index = messages.length - 1
     while (messages[index]?.role === 'tool') index--
     const assistant = messages[index]
-    if (assistant?.role === 'assistant' && assistant.toolCalls?.some(call =>
-      !messages.slice(index + 1).some(result => result.role === 'tool' && result.toolCallId === call.id))) return null
+    const next = assistant?.role === 'assistant' && assistant.toolCalls?.find(call =>
+      !messages.slice(index + 1).some(result => result.role === 'tool' && result.toolCallId === call.id))
+    if (next) {
+      if (!redirect || next.incomplete) return null
+      const { deferToolProposalInTransaction } = await import('./runtime-review-deferral.js')
+      return { deferred: await deferToolProposalInTransaction(tx, token, frame, next, reason, 'author') }
+    }
     return { scope, inputs, frame, model: { ...configuration.model, tier: run.modelTier, customModelId: run.customModelId, reasoningEffort: run.reasoningEffort } }
   })
   if (!candidate) return null
+  if (candidate.deferred) return candidate.deferred
+  if (candidate.reduce) return (await import('./runtime-reducer.js')).reduceExecutionReceipt(token, candidate.reduce)
   const resumedInstruction = candidate.inputs.every(input => !!input.resumeRunId && input.attachments.length === 0)
   const continuing = candidate.frame.state.liveInputPhase !== 'reply' && (resumedInstruction || candidate.inputs.every(isPlainRunContinuation))
   const delivered = await Promise.all(candidate.inputs.map(async input => {

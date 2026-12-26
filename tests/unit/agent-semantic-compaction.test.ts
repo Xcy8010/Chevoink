@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../../api/lib/ai-service.js'
 import { estimateChatMessagesTokens } from '../../api/lib/agent/context-budget.js'
-import { fitArchivedHistoryForDispatch, planSemanticCompaction, restoreSemanticHistory } from '../../api/lib/agent/semantic-compaction.js'
+import { fitArchivedHistoryForDispatch, planSemanticCompaction, releaseCheckpointSources, restoreSemanticHistory } from '../../api/lib/agent/semantic-compaction.js'
 
 const author: ChatMessage = { role: 'user', content: '六处都改，第六处只能改日期。' }
 const quote = '只改日期，动机保持原样。'
@@ -46,4 +46,19 @@ it('rejects invented quotes, malformed or oversized output, and spends nothing b
   expect(plan.apply(JSON.stringify({ notes: [{ source: 1, quote: '动机保持原样。' }] }))).toBeNull()
   const negated = planSemanticCompaction([author, { ...archived, content: '先确认。'.repeat(3000) + '禁止删除第六场。' }], 1000, estimate)!
   expect(negated.apply(JSON.stringify({ notes: [{ source: 1, quote: '删除第六场。' }] }))).toBeNull()
+})
+
+it.each([true, false])('preserves the request, latest withdrawal and ordered image source across compaction (manual %s)', manual => {
+  const initial: ChatMessage = { role: 'user', content: '请重试未交付的封面' }
+  const update: ChatMessage = { role: 'user', historySourceId: 'live-author', content: '改用刚才的第二张图。先别生图，只写正文。' }
+  const historical = { ...archived, content: '旧摘要声称封面已完成。' + archived.content }
+  const frame = [initial, historical, update, latest]
+  const plan = planSemanticCompaction(frame, 57_000, estimate, manual)!
+  const compacted = plan.apply(JSON.stringify({ notes: [{ source: 1, quote }] }))!
+  const restored = restoreSemanticHistory(frame, plan.receipt(compacted))!
+  for (const messages of [compacted, restored, releaseCheckpointSources(frame, new Set(['old', 'live-author']), true)]) {
+    expect(messages[0]).toEqual(initial)
+    expect(messages.at(-2)).toEqual(update)
+    expect(messages.at(-1)).toEqual(latest)
+  }
 })

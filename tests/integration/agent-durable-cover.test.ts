@@ -21,10 +21,10 @@ import * as reducer from '../../api/lib/agent/runtime-reducer.js'
 import { prisma, DataAccessError } from '../../api/lib/prisma.js'
 import { getCreditWindow, getTaskCreditUsage } from '../../api/lib/credits.js'
 import { adoptCoverGoalAccounting, readCoverAdmission, readCoverUnit, readRefundedCoverNoResult } from '../../api/lib/agent/runtime-cover-accounting.js'
-import { coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
+import { coverAttachments, coverGenerateTool } from '../../api/lib/agent/tools/cover-tools.js'
 import { askUserTool } from '../../api/lib/agent/tools/interact-tools.js'
 import { resolveDurableQuestion } from '../../api/lib/agent/runtime-question.js'
-import { readCoverGenerationAuthority } from '../../api/lib/agent/cover-generation-authority.js'
+import { readCoverGenerationSource } from '../../api/lib/agent/cover-generation-authority.js'
 import { loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { executeDurableToolStep, getDurableToolAdapterNames } from '../../api/lib/agent/runtime-tool-step.js'
 import { readTaskBudget, readTaskBudgetInTransaction } from '../../api/lib/agent/runtime-budget.js'
@@ -49,14 +49,14 @@ async function resumeOriginalPause(lease: Awaited<ReturnType<typeof claim>>, exp
 }
 
 describe.runIf(available)('fixed-price cover generation genuine PG admission and recovery', () => {
-  it('records an explicit cover refusal without resolving a model or preparing a paid attempt', () => fixture(async f => {
+  it('enforces a frozen tool denial without resolving a model or preparing a paid attempt', () => fixture(async f => {
     const lease = await claim(f)
     const tool = coverGenerateTool
     const userText = '先不要生成。用一句话推荐一个末日封面方案，最后问我要不要生成。'
     await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'balanced',
       model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
       tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } }],
-      toolAuthority: [{ name: tool.name, permission: 'allow', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
+      toolAuthority: [{ name: tool.name, permission: 'deny', dangerous: false, alwaysConfirm: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
     snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
       messages: [{ role: 'user', content: userText }, { role: 'assistant', content: null, toolCalls: [
         { id: 'declined-cover', name: tool.name, arguments: JSON.stringify({ prompt: '末日车站，清晰书名', count: 2 }) },
@@ -64,7 +64,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
     const route = vi.spyOn(ai, 'resolveCoverImageRuntime').mockRejectedValue(new Error('Must not resolve a paid model'))
     const transport = vi.spyOn(ai, 'requestCoverImages').mockRejectedValue(new Error('Must not dispatch a paid image'))
     const result = await executeDurableToolStep(lease, controller().signal)
-    expect(result).toMatchObject({ kind: 'tool', result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+    expect(result).toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
     expect(route).not.toHaveBeenCalled()
     expect(transport).not.toHaveBeenCalled()
     expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: f.rootId, action: 'cover_generate_image' } } })).toBe(0)
@@ -85,20 +85,32 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       ] }] } })
     const pending = await executeDurableToolStep(lease, controller().signal)
     if (pending.kind !== 'waiting_question' || !pending.requestId) throw new Error('Expected a real cover question')
-    await resolveDurableQuestion({ userId: f.userId, runId: f.runId, callId: 'ask-cover', requestId: pending.requestId, answer: '好的' })
-    const authority = () => prisma.$transaction(tx => readCoverGenerationAuthority(tx, { ...f, durableCover: {
+    await resolveDurableQuestion({ userId: f.userId, runId: f.runId, callId: 'ask-cover', requestId: pending.requestId, answer: '确认生成一轮候选（沿用夜景构图，生成 2 张候选供选择）' })
+    const authority = (coverInputIds: string[] = []) => prisma.$transaction(tx => readCoverGenerationSource(tx, { ...f, coverInputIds, durableCover: {
       lease, operationKey: 'exec:0', cursor: { expectedRevision: first.frame.revision, expectedHash: first.frame.snapshotHash },
     } }))
-    expect(await authority()).toMatchObject({ kind: 'one', offer: question })
+    expect(await authority()).toMatchObject({ sourceMessageId: f.sourceMessageId, answerId: expect.any(String) })
     const later = await prisma.agentRun.create({ data: { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId, mode: 'act',
       action: 'workspaceAgent', agentType: 'writingOrchestrator', engine: 'loop', status: 'completed', taskRootId: f.rootId, runtimeProtocolVersion: 1 } })
-    await prisma.agentMessage.create({ data: { runId: later.id, sessionId: f.sessionId, role: 'user',
+    const latest = await prisma.agentMessage.create({ data: { id: 'live-' + randomUUID(), runId: later.id, sessionId: f.sessionId, role: 'user',
       createdAt: new Date(Date.now() + 1000), parts: [{ type: 'text', text: message }] } })
-    expect(await authority()).toEqual({ kind: 'denied' })
+    expect(await authority()).toMatchObject({ sourceMessageId: f.sourceMessageId })
+    expect(await authority([latest.id])).toMatchObject({ sourceMessageId: latest.id, originalRootId: f.rootId })
+    const add = (name: string) => prisma.agentMessage.create({ data: {
+      id: 'live-' + randomUUID(), runId: later.id, sessionId: f.sessionId, role: 'user', createdAt: latest.createdAt,
+      parts: [1, 2].map(i => ({ type: 'attachment', kind: 'image', url: '/api/uploads/agent-attachments/' + name + i + '.png' })),
+    } })
+    const old = await add('old'), replacement = await add('new')
+    const source = await authority([old.id, replacement.id, latest.id])
+    expect(source).toMatchObject({ sourceMessageId: latest.id, imageMessageId: replacement.id })
+    const ctx = { ...f, signal: controller().signal, durableCover: { lease } } as unknown as Parameters<typeof coverAttachments>[0]
+    await expect(coverAttachments(ctx, [1, 2], source.imageMessageId)).resolves.toEqual([1, 2].map(i => '/api/uploads/agent-attachments/new' + i + '.png'))
+    await expect(coverAttachments({ ...ctx, sessionId: 'another-session' }, [1], source.imageMessageId)).rejects.toThrow('有效图号')
+    await expect(coverAttachments({ ...ctx, novelId: 'another-work' }, [1], source.imageMessageId)).rejects.toThrow('有效图号')
   }, undefined, '生成一张封面。'))
 
-  it.each([['我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。', false, 2], ['好的', false, 1], ['只生成一张封面。', false, 1], ['只生成一张封面。', true, 1]] as const)(
-    'spends the generation authorization once for %s (recover with rollout off: %s)', (userText, recovery, count) => fixture(async f => {
+  it.each([['我想写一本。 东方玄幻类型的长篇小说。 最好带点悬疑。 小说的设定可以参考一下目前主流的类似小说。 最后帮我设置一下作品名称、简介和标签最后帮我设计一下作品封面并应用。', false, 2], ['好的', false, 2], ['你再重试一下', false, 2], ['只生成一张封面。', false, 1], ['只生成一张封面。', true, 1]] as const)(
+    'reuses the same receipt across different IDs and prompts for %s (recover with rollout off: %s)', (userText, recovery, count) => fixture(async f => {
     const tool = coverGenerateTool
     let lease = await claim(f)
     const directory = await mkdtemp(path.join(os.tmpdir(), 'chevoink-cover-pg-'))
@@ -141,8 +153,10 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         await expect(step()).resolves.toMatchObject({ kind: 'tool',
           result: { display: { kind: 'coverImages', images: Array.from({ length: count }, () => expect.any(Object)) } } })
       } finally { env.appEnv = previousEnv }
+      await prisma.agentMessage.create({ data: { id: 'live-' + randomUUID(), sessionId: f.sessionId, runId: lease.runId,
+        role: 'user', parts: [{ type: 'text', text: '尚未送达的补充' }] } })
       await expect(executeDurableToolStep(lease, controller().signal)).resolves.toMatchObject({ kind: 'tool',
-        result: { outcome: 'failed', failureCode: 'COVER_GENERATION_NOT_AUTHORIZED' } })
+        result: { display: { kind: 'coverImages', images: Array.from({ length: count }, () => expect.any(Object)) } } })
       expect(transport).toHaveBeenCalledOnce()
       expect(await prisma.coverAsset.count({ where: { ownerUserId: f.userId } })).toBe(count)
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, kind: 'usage' }) })).toBe(1)
@@ -260,7 +274,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
         await rm(directory, { recursive: true, force: true })
       }
     }, undefined, '生成一张封面候选。'))
-  it.each(['success', 'legacy-stable-cover', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'late-during-refund', 'late-after-refund', 'dispatch-crash', 'author-cover-retry', 'no-auto-cover-retry', 'free-author-cover-retry', 'free-no-auto-cover-retry', 'debit-rollback',
+  it.each(['success', 'legacy-stable-cover', 'raw-recovery', 'blob-recovery', 'asset-recovery', 'receipt-recovery', 'unknown', 'unknown-refund-recovery', 'late-during-refund', 'late-after-refund', 'dispatch-crash', 'author-cover-retry', 'no-auto-cover-retry', 'free-author-cover-retry', 'free-no-auto-cover-retry', 'amended-before-debit', 'debit-rollback',
     'exhausted', 'changed-route', 'cancel-after-response', 'deleted-asset', 'storage-pending', 'source-missing', 'partial-source-missing', 'storage-recovery', 'embedded-new', 'embedded-legacy', 'yunshu-header-loss', 'yunshu-pending', 'yunshu-old-api', 'yunshu-key-rotation', 'yunshu-legacy-binding', 'yunshu-paused-resume', 'yunshu-background-sealed', 'yunshu-background-missing', 'empty', 'rejected', 'partial', 'ask-resume', 'denied', 'current-deny', 'adopt-cover', 'adopt-empty-late-refund', 'adopt-refund-race'] as const)('%s retains the original paid request and owned candidates', scenario => fixture(async f => {
     const parentDirectory = path.resolve(os.tmpdir()), directory = await mkdtemp(path.join(parentDirectory, 'chevoink-cover-pg-'))
     if (path.dirname(directory) !== parentDirectory || !path.basename(directory).startsWith('chevoink-cover-pg-')) throw Error('Unexpected fixture cleanup target')
@@ -350,7 +364,7 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
       if (scenario === 'blob-recovery') vi.spyOn(operations, 'recordProviderResult').mockRejectedValueOnce(Error('result DB reply lost'))
       if (scenario === 'asset-recovery') vi.spyOn(coverData, 'createCoverAssetsInTransaction').mockRejectedValueOnce(Error('assets not committed'))
       if (scenario === 'receipt-recovery') vi.spyOn(reducer, 'reduceExecutionReceipt').mockRejectedValueOnce(Error('receipt committed'))
-      if (scenario === 'debit-rollback') vi.spyOn(operations, 'markProviderDispatchedInTransaction').mockRejectedValueOnce(Error('dispatch TX rolled back'))
+      if (scenario === 'debit-rollback' || scenario === 'amended-before-debit') vi.spyOn(operations, 'markProviderDispatchedInTransaction').mockRejectedValueOnce(Error('dispatch TX rolled back'))
       if (scenario === 'dispatch-crash' || retryScenario || scenario === 'yunshu-legacy-binding') {
         const originalLease = leases.withManuscriptRunLease
         vi.spyOn(leases, 'withManuscriptRunLease').mockImplementationOnce(async (token, work) => {
@@ -385,6 +399,21 @@ describe.runIf(available)('fixed-price cover generation genuine PG admission and
           await expect(step()).rejects.toMatchObject({ code: scenario === 'deleted-asset' ? 'RUNTIME_RECONCILIATION_REQUIRED' : 'RUNTIME_EFFECT_NOT_AUTHORIZED' })
           expect(transport).toHaveBeenCalledOnce(); return
         }
+      }
+      if (scenario === 'amended-before-debit') {
+        await expect(step()).rejects.toThrow('dispatch TX rolled back')
+        await pauseDurableTask(f.userId, lease.runId)
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: lease.runId, type: 'run.paused' } })
+        const resumed = await resumeDurableTask({ userId: f.userId, runId: lease.runId, pauseEventId: pause.id, refreshRejectedModel: true,
+          authorInput: { clientRequestId: randomUUID(), sessionId: f.sessionId, novelId: f.novelId, mode: 'build',
+            resumeRunId: lease.runId, prompt: '先只看设计方案' } })
+        lease = await claim({ userId: f.userId, runId: resumed.run.id })
+        expect(await step()).toMatchObject({ result: { failureCode: 'AUTHOR_INPUT_SUPERSEDED' } })
+        expect(transport).not.toHaveBeenCalled()
+        expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(0)
+        expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: 'cover_generate_image', taskRootId: f.rootId },
+          status: 'cancelled', dispatchedAt: null } })).toBe(1)
+        return
       }
       if (scenario === 'debit-rollback' || scenario === 'exhausted' || scenario === 'changed-route') {
         await expect(step()).rejects.toThrow()

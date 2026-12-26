@@ -86,7 +86,7 @@ import {
   updateAgentGoal,
   type ContinueAgentLoopRunModel,
 } from '../agentApi'
-import { projectOutgoingMessages, useOutgoingMessages } from '../outgoing-messages'
+import { projectOutgoingMessages, unconfirmedStart, useOutgoingMessages } from '../outgoing-messages'
 import { unknownRunTiming } from '../../../../../shared/agent-timing.js'
 import { discardAgentRunHistory, isRunActive, readSessionMessagesCache, restoreActiveRunHistory, failSessionHistoryHydration, useAgentStore, type ComposerReference } from '../agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView, selectAgentPanelPhase } from '../goal-selectors'
@@ -663,7 +663,7 @@ export function AgentPanel({
           && !now.runGoalId && !payload.authorEnded) requestMissingNextPrompt(latestId, payload.nextPrompt?.text)
         now.setAuthorEnded(payload.authorEnded ?? null)
         now.setRunOutcome(payload.outcome ?? null)
-        now.noteResumeableRun(payload.resumeRunId ?? null, payload.interruption)
+        now.noteResumeableRun(payload.resumeRunId ?? null, payload.interruption, payload.resumeInputSupported)
         const visibleIds = new Set(history.map(message => message.id))
         const removed = now.messages.filter(message => !visibleIds.has(message.id))
         onRemoteTurnCompleted?.([...removed, ...payload.messages.filter(message => (message.runTiming?.sourceRunId ?? message.runId) === latestId)])
@@ -1334,7 +1334,7 @@ export function AgentPanel({
           useAgentStore.getState().setAuthorEnded(payload.authorEnded ?? null)
           useAgentStore.getState().setRunOutcome(payload.outcome ?? null)
           // 无活跃 run：若服务端派生出可续跑的 failed/paused run，刷新后仍保留「继续执行」按钮
-          useAgentStore.getState().noteResumeableRun(payload.resumeRunId ?? null, payload.interruption)
+          useAgentStore.getState().noteResumeableRun(payload.resumeRunId ?? null, payload.interruption, payload.resumeInputSupported)
         }
       })
       .catch(() => {
@@ -1382,18 +1382,25 @@ export function AgentPanel({
         return
       }
       const cardCommand = !targetRunId && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
-      const resumeRunId = !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
+      const candidateRunId = !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
         ? sendingState.resumeableRunId ?? (sendingState.activeSessionId === sessionId && ['paused', 'failed'].includes(sendingState.phase) ? previousRunId : null)
         : null
+      const resumeRunId = candidateRunId === sendingState.buttonOnlyResumeId ? null : candidateRunId
+      const resumeModel = resumeRunId && continueModelRef.current?.runId === resumeRunId ? continueModelRef.current.model : undefined
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
-      const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, novelId, requestChapterId, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds, pinnedSubagentId, publicWebQuestion, taskApprovalTools])
-      const clientRequestId = queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID()
+      const signature = JSON.stringify([novelId, requestChapterId, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds,
+        pinnedSubagentId, publicWebQuestion, taskApprovalTools, modelTier, customModelId, selectedReasoningEffort])
+      const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, resumeModel, signature])
+      const uncertain = unconfirmedStart(useOutgoingMessages.getState().items, sendScope, novelId, sessionId, signature)
+      const clientRequestId = uncertain?.clientRequestId ?? (queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID())
+      let unconfirmed = uncertain?.unconfirmed
+      if (uncertain) useOutgoingMessages.getState().remove(uncertain.id)
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
-      let ensuredSessionId = sessionId
+      let ensuredSessionId = unconfirmed?.input.sessionId ?? sessionId
       try {
         if (cardCommand || resumeRunId) queueRetry.current = { signature: retryKey, id: clientRequestId }
-        if (!cardCommand && !targetRunId && modelPreference.unavailable) throw new Error('暂无可用模型，请先选择已配置的模型。')
+        if (!unconfirmed && !cardCommand && !targetRunId && modelPreference.unavailable) throw new Error('暂无可用模型，请先选择已配置的模型。')
         await windowConfiguration.ready()
         if (!ensuredSessionId) {
           ensuredSessionId = await ensureSession()
@@ -1405,7 +1412,7 @@ export function AgentPanel({
         const startRun = async (targetChapterId: string | null) => {
           const input = {
             clientRequestId,
-            ...(resumeRunId ? { resumeRunId } : {}),
+            ...(resumeRunId ? { resumeRunId, resumeModel } : {}),
             clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             sessionId: resolvedSessionId,
             novelId,
@@ -1449,6 +1456,7 @@ export function AgentPanel({
             return null
           }
           const current = useAgentStore.getState()
+          if (unconfirmed) return startAgentLoopRun(unconfirmed.input)
           if (!resumeRunId && (targetRunId || current.activeSessionId === resolvedSessionId && isRunActive(current.phase))) return enqueue(true)
           const latestStatus = queueQuery.data?.latestRunStatus
           const stopped = current.activeSessionId === resolvedSessionId && (current.phase === 'paused' || current.phase === 'failed')
@@ -1457,6 +1465,9 @@ export function AgentPanel({
           if (!cardCommand && !resumeRunId && !stopped && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
+            if (!cardCommand && (!(error instanceof AgentApiError) || error.status >= 500 || error.status < 300 || error.status === 408)) {
+              unconfirmed = { signature, input }
+            }
             // Another tab/worker may start between the UI check and this request.
             if (!resumeRunId && error instanceof AgentApiError && error.code === 'RUN_IN_PROGRESS') return enqueue(true)
             throw error
@@ -1481,6 +1492,8 @@ export function AgentPanel({
           }
         }
         if (!result) { useOutgoingMessages.getState().remove(outgoingId); return }
+        if (queueRetry.current?.id === clientRequestId) queueRetry.current = null
+        unconfirmed = undefined
         if (result.sessionTitle) onSessionNamed?.(resolvedSessionId, result.sessionTitle)
         if (cardCommand) {
           queueRetry.current = null
@@ -1515,6 +1528,11 @@ export function AgentPanel({
           }
           return
         }
+        if (['completed', 'failed', 'paused', 'cancelled'].includes(result.status)) {
+          useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId, runId: result.runId, status: 'sent' })
+          if (viewSession.current === ensuredSessionId) refreshHistory()
+          return
+        }
         if (picked && result.requestModel?.picked) modelPreference.acknowledgePick()
         useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId, runId: result.runId, status: 'sent' })
         if (viewSession.current !== sessionId && viewSession.current !== ensuredSessionId) return
@@ -1533,7 +1551,7 @@ export function AgentPanel({
           }
           return
         }
-        useOutgoingMessages.getState().update(outgoingId, { status: 'failed', error: error instanceof Error ? error.message : '发送失败，草稿已保留。' })
+        useOutgoingMessages.getState().update(outgoingId, { status: 'failed', unconfirmed, error: error instanceof Error ? error.message : '发送失败，草稿已保留。' })
         if (viewScope.current !== voiceScopeKey) throw error
         // 会话已在服务端被删除（如用户删了历史任务后本地快照残留僵尸 sessionId）：
         // 重置为新对话而不是让用户死循环卡在「会话不存在或无权访问」里
@@ -1700,7 +1718,7 @@ export function AgentPanel({
       // 同时清掉分页游标，防止顶部按钮残留过期状态
       const beforeRunId = useAgentStore.getState().runId
       const generation = streamGeneration.current
-      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, interruption, historySyncPending } = await fetchAgentSessionMessages(sessionId)
+      const { messages: history, authorEnded, outcome: restoredOutcome, todoSnapshot, nextPrompt, pendingNextPromptRunId, resumeRunId, resumeInputSupported, interruption, historySyncPending } = await fetchAgentSessionMessages(sessionId)
       const store = useAgentStore.getState()
       if (viewSession.current !== sessionId || store.loadedSessionId !== sessionId || store.runId !== beforeRunId
         || generation !== streamGeneration.current) return
@@ -1710,7 +1728,7 @@ export function AgentPanel({
       useAgentStore.getState().restoreMessages(history, sessionId, todoSnapshot, nextPrompt, undefined, pendingNextPromptRunId)
       useAgentStore.getState().setAuthorEnded(authorEnded ?? null)
       useAgentStore.getState().setRunOutcome(restoredOutcome ?? null)
-      useAgentStore.getState().noteResumeableRun(resumeRunId ?? null, interruption)
+      useAgentStore.getState().noteResumeableRun(resumeRunId ?? null, interruption, resumeInputSupported)
     } catch {
       /* 拉取失败保留现有消息 */
     }

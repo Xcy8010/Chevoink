@@ -270,6 +270,36 @@ function toolFailureWrite(token: RunLeaseToken, input: { operationId: string; in
   }
 }
 
+/** Called with the current run lease and frame locked. Only close a proposal
+ * whose entire provider history is still local or has proven non-dispatch. */
+export async function deferUnsentTool(tx: RuntimeTx, token: RunLeaseToken, operationId: string, reason: string) {
+  const pending = await tx.agentOperation.findFirst({ where: { id: operationId, taskRootId: token.taskRootId,
+    kind: 'tool', status: 'prepared', effectReceipt: null, attempts: { none: {} },
+    childExecutionGrants: { none: {} }, checkpoints: { none: {} }, events: { none: { type: { not: 'cover.work.bound' } } } },
+    include: { children: { include: { attempts: { include: { usageReceipt: true } }, events: true, effectReceipt: true } } } })
+  if (!pending) return null
+  if (pending.children.some(child => child.kind !== 'provider' || child.effectReceipt || !['prepared', 'cancelled'].includes(child.status)
+    || child.attempts.some(attempt => attempt.usageReceipt || attempt.dispatchedAt
+      || !(attempt.status === 'prepared' && child.status === 'prepared' || isConfirmedUnsentAttempt(attempt,
+        child.events.find(event => event.eventKey === 'provider.not_dispatched:' + attempt.id), token.taskRootId))))) return null
+  if (pending.children.length && await tx.creditLedgerEntry.findFirst({ where: { OR: [
+    { idempotencyKey: { in: pending.children.map(child => 'operation:' + child.id) } },
+    { sourceType: 'image_generation', referenceId: { in: pending.children.map(child => child.id) } },
+  ] } })) return null
+  for (const child of pending.children) {
+    if (child.status === 'prepared' && !child.attempts.length) {
+      await tx.agentOperation.update({ where: { id: child.id }, data: { status: 'cancelled' } })
+    }
+    for (const attempt of child.attempts) {
+      if (attempt.status === 'prepared') await markProviderNotDispatchedInTransaction(tx, { userId: token.userId,
+        attemptId: attempt.id, requestHash: attempt.requestHash, code: 'AUTHOR_INPUT_SUPERSEDED' })
+    }
+  }
+  await recordToolFailureInTransaction(tx, token, { operationId: pending.id, inputHash: pending.inputHash,
+    code: 'AUTHOR_INPUT_SUPERSEDED', output: reason, summary: '已按新要求搁置' })
+  return pending.id
+}
+
 // A terminal non-dispatch receipt proves that no provider request was sent.
 export function isConfirmedUnsentAttempt(attempt: { id: string; operationId: string; runId: string; status: string; dispatchedAt: Date | null; completedAt: Date | null;
   requestSnapshot: unknown; requestHash: string; result: unknown; resultHash: string | null }, event: { type: string; payload: unknown; operationId: string | null; runId: string | null; taskRootId: string } | undefined | null, taskRootId: string) {
@@ -502,28 +532,33 @@ export async function markProviderNotDispatched(input: {
   const captured = { ...input }
   runtimeId(captured.userId); runtimeId(captured.attemptId); runtimeId(captured.code, 96)
   const contentionScope = await readAttemptContentionScope(captured.userId, captured.attemptId)
-  return runtimeTransaction(async tx => {
-    const initial = await tx.agentProviderAttempt.findFirst({
-      where: { id: captured.attemptId, operation: { taskRoot: { userId: captured.userId } } },
-      include: { operation: true },
-    })
-    if (!initial) return runtimeError('RUNTIME_SCOPE_MISMATCH', '供应商尝试不存在或无权访问。')
-    await tx.$queryRaw`SELECT id FROM agent_task_roots WHERE id = ${initial.operation.taskRootId} FOR UPDATE`
-    const attempt = await tx.agentProviderAttempt.findUniqueOrThrow({ where: { id: captured.attemptId }, include: { operation: true } })
-    if (attempt.requestHash !== captured.requestHash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '供应商尝试不匹配原请求。')
-    if (!attempt.requestSnapshot || runtimeJsonHash(attempt.requestSnapshot) !== attempt.requestHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原供应商请求快照缺失或损坏。')
-    if (attempt.dispatchedAt || attempt.status !== 'prepared' || attempt.operation.status !== 'prepared') return attempt
-    const result = runtimeJson({ outcome: 'cancelled', result: { code: captured.code, dispatched: false } })
-    const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: {
-      status: 'cancelled', result: result.value, resultHash: result.hash, completedAt: await databaseNow(tx),
+  return runtimeTransaction(tx => markProviderNotDispatchedInTransaction(tx, captured),
+    { contentionScope, contentionBackoff: Boolean(contentionScope?.isChild) })
+}
+
+export async function markProviderNotDispatchedInTransaction(tx: RuntimeTx, captured: {
+  userId: string; attemptId: string; requestHash: string; code: string
+}) {
+  const initial = await tx.agentProviderAttempt.findFirst({
+    where: { id: captured.attemptId, operation: { taskRoot: { userId: captured.userId } } },
+    include: { operation: true },
+  })
+  if (!initial) return runtimeError('RUNTIME_SCOPE_MISMATCH', '供应商尝试不存在或无权访问。')
+  await tx.$queryRaw`SELECT id FROM agent_task_roots WHERE id = ${initial.operation.taskRootId} FOR UPDATE`
+  const attempt = await tx.agentProviderAttempt.findUniqueOrThrow({ where: { id: captured.attemptId }, include: { operation: true } })
+  if (attempt.requestHash !== captured.requestHash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '供应商尝试不匹配原请求。')
+  if (!attempt.requestSnapshot || runtimeJsonHash(attempt.requestSnapshot) !== attempt.requestHash) runtimeError('RUNTIME_RECEIPT_INVALID', '原供应商请求快照缺失或损坏。')
+  if (attempt.dispatchedAt || attempt.status !== 'prepared' || attempt.operation.status !== 'prepared') return attempt
+  const result = runtimeJson({ outcome: 'cancelled', result: { code: captured.code, dispatched: false } })
+  const updated = await tx.agentProviderAttempt.update({ where: { id: attempt.id }, data: {
+    status: 'cancelled', result: result.value, resultHash: result.hash, completedAt: await databaseNow(tx),
+  } })
+  await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'cancelled' } })
+  await outbox(tx, { taskRootId: attempt.operation.taskRootId, operationId: attempt.operationId, runId: attempt.runId,
+    eventKey: `provider.not_dispatched:${attempt.id}`, type: 'provider.not_dispatched', payload: {
+      attemptId: attempt.id, requestHash: attempt.requestHash, code: captured.code, resultHash: result.hash,
     } })
-    await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: 'cancelled' } })
-    await outbox(tx, { taskRootId: attempt.operation.taskRootId, operationId: attempt.operationId, runId: attempt.runId,
-      eventKey: `provider.not_dispatched:${attempt.id}`, type: 'provider.not_dispatched', payload: {
-        attemptId: attempt.id, requestHash: attempt.requestHash, code: captured.code, resultHash: result.hash,
-      } })
-    return updated
-  }, { contentionScope, contentionBackoff: Boolean(contentionScope?.isChild) })
+  return updated
 }
 
 /** Internal transaction primitive; callers must retain the root lock through all dependent writes. */

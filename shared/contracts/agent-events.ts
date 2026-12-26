@@ -668,6 +668,7 @@ export interface StartAgentLoopRunRequest {
   clientRequestId?: string
   /** Explicit paused-task target for a new author message, not a fresh task. */
   resumeRunId?: EntityId
+  resumeModel?: { modelTier?: import('./credits.js').CreditModelTier; customModelId?: string | null; customModelRevision?: number; reasoningEffort?: import('./credits.js').ModelReasoningEffort; creditRecoveryOnly?: true }
   publicWebQuestion?: string
   taskApprovalTools?: string[]
   sessionId: EntityId

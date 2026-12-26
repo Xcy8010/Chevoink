@@ -2244,7 +2244,13 @@ export function coverImageRuntimes(pool: CoverImageRuntime, editOriginal?: boole
   return edits
 }
 
-export async function readCoverReference(url: string, userId: string) {
+export async function readCoverReference(url: string, userId: string, novelId?: string | null) {
+  if (novelId && url.startsWith('/api/uploads/novel-covers/')) {
+    const owned = await prisma.coverAsset.findFirst({ where: { ownerUserId: userId, novelId, imageUrl: url }, select: { id: true } })
+    const image = owned && await (await import('./novel-cover-storage.js')).readNovelCoverBuffer(url)
+    if (!image?.buffer.length) throw new DataAccessError(400, 'COVER_REFERENCE_INVALID', '原封面不可用，未提交生图。')
+    return { buffer: image.buffer, mime: 'image/' + (image.extension === 'jpg' ? 'jpeg' : image.extension) }
+  }
   const { readManagedImage } = await import('./agent-attachment-storage.js')
   const image = await readManagedImage(url, userId)
   if (!image) throw new DataAccessError(400, 'COVER_REFERENCE_INVALID', '参考图片不可用，请重新添加图片。')
@@ -2264,7 +2270,7 @@ export async function prepareCoverProviderRequest(runtime: CoverImageRuntime, in
   const request = { prompt: input.prompt, size: input.size, count: input.count }
   if (!input.referenceImageUrl) return request
 
-  const image = reference ?? await readCoverReference(input.referenceImageUrl, userId)
+  const image = reference ?? await readCoverReference(input.referenceImageUrl, userId, input.novelId)
   const endpoint = coverEditEndpoint(runtime.route)
   const extraUrls = input.additionalReferenceImageUrls ?? []
   if (endpoint) {

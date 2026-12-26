@@ -1,17 +1,23 @@
 import { create } from 'zustand'
-import type { AgentAttachmentMeta, AgentRunTiming, AgentUIMessage, AgentStreamEvent } from '../../../../shared/contracts/index'
+import type { StartAgentLoopRunRequest, AgentAttachmentMeta, AgentRunTiming, AgentUIMessage, AgentStreamEvent } from '../../../../shared/contracts/index'
 import { advanceRunTiming, settleRunTiming } from '../../../../shared/agent-timing'
 
 type OutgoingAnchor = { messageId: string | null; runId: string | null; previousOutgoingId?: string; previousClientRequestId?: string }
-export type OutgoingMessage = { clientRequestId: string; anchor: OutgoingAnchor; id: string; scope: string; novelId: string; sessionId: string | null; runId?: string; status: 'sending' | 'failed' | 'sent'; error?: string; message: AgentUIMessage }
+export type OutgoingMessage = { unconfirmed?: { signature: string; input: StartAgentLoopRunRequest }; clientRequestId: string; anchor: OutgoingAnchor; id: string; scope: string; novelId: string; sessionId: string | null; runId?: string; status: 'sending' | 'failed' | 'sent'; error?: string; message: AgentUIMessage }
 export type AuthorMessage = AgentUIMessage & { delivery?: Pick<OutgoingMessage, 'status' | 'error'>; requestTiming?: AgentRunTiming; presentationId?: string }
 type RequestClock = Pick<OutgoingMessage, 'id' | 'clientRequestId' | 'scope' | 'novelId' | 'sessionId' | 'runId'> & { retiredRunIds: string[]; timing: AgentRunTiming }
+/** An unacknowledged POST stays a POST even if a stream became active meanwhile. */
+export function unconfirmedStart(items: OutgoingMessage[], scope: string, novelId: string, sessionId: string | null, signature: string) {
+  return [...items].reverse().find(item => item.status === 'failed' && inScope(item, scope, novelId, sessionId)
+    && (!sessionId || item.sessionId === sessionId) && item.unconfirmed?.signature === signature)
+}
+
 type OutgoingState = {
   items: OutgoingMessage[]
   requestClocks: RequestClock[]
   observeEvent: (event: AgentStreamEvent) => void
   add: (scope: string, novelId: string, sessionId: string | null, prompt: string, attachments: AgentAttachmentMeta[], anchor?: Pick<OutgoingAnchor, 'messageId' | 'runId'>, clientRequestId?: string, targetRunId?: string) => string
-  update: (id: string, patch: Partial<Pick<OutgoingMessage, 'sessionId' | 'runId' | 'status' | 'error'>>) => void
+  update: (id: string, patch: Partial<Pick<OutgoingMessage, 'sessionId' | 'runId' | 'status' | 'error' | 'unconfirmed'>>) => void
   remove: (id: string) => void
   reconcile: (messages: AgentUIMessage[], scope: string, novelId: string, sessionId: string | null) => void
 }

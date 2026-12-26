@@ -16,7 +16,7 @@ import { bindConfigurationConsent, configurationConsentSchema } from './configur
 import { MAIN_RUN_FILTER } from './runtime-child.js'
 import { sessionHistoryHead } from './session-history-head.js'
 import { fallbackSessionTitle } from './session-title.js'
-import { liveRunMessageId } from './live-run-input.js'
+import { deliveryTarget, liveRunMessageId } from './live-run-input.js'
 import { lockOwnedRun, runtimeJson } from './runtime-common.js'
 import { QUESTION_CLOSING_ROOT_STATUS } from './run-slots.js'
 
@@ -49,7 +49,7 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
   const sourceRuns = consentSources.length ? await prisma.agentRun.findMany({ where: { id: { in: consentSources }, userId, sessionId }, select: { id: true, status: true, taskRootId: true } }) : []
   const roots = sourceRuns.flatMap(run => run.taskRootId ? [run.taskRootId] : [])
   const lastInput = latest && active.some(status => latest.status === status) ? await prisma.agentQueuedRequest.findFirst({
-    where: { userId, sessionId, status: { in: liveInputStatuses }, payload: { path: ['targetRunId'], equals: latest.id } },
+    where: { userId, sessionId, status: { in: liveInputStatuses }, ...deliveryTarget(latest.id) },
     orderBy: { sequence: 'desc' }, select: { id: true, status: true, payload: true },
   }) : null
   const liveInput = lastInput?.payload as unknown as StartAgentLoopRunRequest | undefined
@@ -124,8 +124,8 @@ export async function admitResumedLiveMessage(tx: Prisma.TransactionClient, user
     const saved = prior.payload as Record<string, unknown>
     if (prior.userId !== userId || prior.sessionId !== run.sessionId || !liveInputStatuses.includes(prior.status)
       || saved.targetRunId !== run.id || saved.prompt !== input.prompt || (saved.chapterId ?? null) !== (input.chapterId ?? null)
-      || runtimeJson([saved.selection ?? null, saved.attachments ?? [], saved.taskApprovalTools ?? []]).hash !== runtimeJson([
-        input.selection ?? null, input.attachments ?? [], input.taskApprovalTools ?? []]).hash) throw conflict()
+      || runtimeJson([saved.selection ?? null, saved.attachments ?? [], saved.taskApprovalTools ?? [], saved.resumeModel ?? null]).hash !== runtimeJson([
+        input.selection ?? null, input.attachments ?? [], input.taskApprovalTools ?? [], input.resumeModel ?? null]).hash) throw conflict()
     const messageId = liveRunMessageId(id, input.clientRequestId)
     const message = await tx.agentMessage.findFirst({ where: { id: messageId, sessionId: run.sessionId, runId: run.id, role: 'user' }, select: { createdAt: true } })
     if (!message) throw conflict()

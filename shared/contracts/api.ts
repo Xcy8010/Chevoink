@@ -519,6 +519,10 @@ export type GenerateCoverImageResponse = ApiSuccess<{
   providerMode: AiProviderMode
 }>
 
+export type WorkshopImageStatus =
+  | { state: 'prepared'; amountMilli: number }
+  | { state: 'missing' | 'pending' | 'succeeded' | 'retryable' | 'refused' | 'fallback' }
+
 export type ListAgentSessionsResponse = ApiSuccess<{
   items: AgentSession[]
 }>

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { webcrypto } from 'node:crypto'
+import { File as NodeFile } from 'node:buffer'
 import type { ReactNode } from 'react'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -9,15 +11,15 @@ import { ApiClientError } from '../../src/app/api-client'
 import { useCoverActions } from '../../src/features/studio/components/use-cover-actions'
 import type { CoverAsset, Novel, StudioPayload } from '../../shared/contracts/index'
 
-const api = vi.hoisted(() => ({ prompt: vi.fn(), images: vi.fn(), upload: vi.fn(), update: vi.fn(), attach: vi.fn() }))
+const api = vi.hoisted(() => ({ status: vi.fn(), recover: vi.fn(), prompt: vi.fn(), images: vi.fn(), upload: vi.fn(), update: vi.fn(), attach: vi.fn() }))
 const image = vi.hoisted(() => ({ crop: vi.fn(), shelf: vi.fn(), read: vi.fn() }))
 vi.mock('../../src/features/studio/cover-image', () => ({ buildFixedNovelCoverDataUrl: image.crop, readFileAsDataUrl: image.read }))
 vi.mock('../../src/features/studio/agent/agentApi', () => ({ uploadAgentAttachment: api.attach }))
 const compress = vi.hoisted(() => vi.fn())
 vi.mock('../../src/features/studio/agent/agent-attachments', () => ({ compressAgentImage: compress }))
 vi.mock('../../src/features/home/local-shelf', () => ({ updateShelfCover: image.shelf }))
-vi.mock('../../src/features/studio/api', () => ({ generateCoverPrompt: api.prompt, generateCoverImages: api.images, uploadNovelCover: api.upload, updateNovelMeta: api.update }))
-beforeEach(() => { api.prompt.mockResolvedValue({ prompt: '专用设计稿' }) })
+vi.mock('../../src/features/studio/api', () => ({ readCoverImageStatus: api.status, recoverCoverImages: api.recover, generateCoverPrompt: api.prompt, generateCoverImages: api.images, uploadNovelCover: api.upload, updateNovelMeta: api.update }))
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.stubGlobal('File', NodeFile); sessionStorage.clear(); api.status.mockResolvedValue({ state: "pending" }); api.prompt.mockResolvedValue({ prompt: '专用设计稿' }) })
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals() })
 
 function fixture(overrides: Partial<Parameters<typeof useCoverActions>[0]> = {}) {
@@ -329,4 +331,106 @@ it('retries storage with the exact frozen image request without re-generating th
   expect(api.prompt).toHaveBeenCalledOnce()
   await act(async () => { await result.current.coverImageMutation.mutateAsync(request) })
   expect(api.images.mock.calls[2][0].operationId).not.toBe(api.images.mock.calls[0][0].operationId)
+})
+
+it('rejoins a pending image after remount with a fresh file object and coalesces concurrent clicks', async () => {
+  const first = fixture({ currentNovel: novel })
+  const input = () => ({ ...request, reference: new File(['ref'], 'same.png', { type: 'image/png' }) })
+  image.read.mockResolvedValue('data:image/png;base64,fixture')
+  api.attach.mockResolvedValue({ url: '/frozen.png' })
+  api.images.mockRejectedValueOnce(new TypeError('lost response')).mockResolvedValue({ images: [asset] })
+  await act(async () => { await expect(first.result.current.coverImageMutation.mutateAsync(input())).rejects.toThrow('lost response') })
+  first.unmount()
+  const second = fixture({ currentNovel: novel })
+  await act(async () => { await second.result.current.coverImageMutation.mutateAsync(input()) })
+  expect(api.images.mock.calls[1][0]).toEqual(api.images.mock.calls[0][0])
+  expect(api.prompt).toHaveBeenCalledOnce()
+  expect(api.attach).toHaveBeenCalledOnce()
+  const next = () => second.result.current.coverImageMutation.mutateAsync(request)
+  await act(async () => { await Promise.all([next(), next()]) })
+  expect(api.images).toHaveBeenCalledTimes(3)
+  expect(api.images.mock.calls[2][0].operationId).not.toBe(api.images.mock.calls[0][0].operationId)
+})
+
+it('keeps separate designs across A/B/A, changing only the ID after a verified refund', async () => {
+  const { result } = fixture({ currentNovel: novel })
+  const send = (draftPrompt: string) => result.current.coverImageMutation.mutateAsync({ ...request, draftPrompt })
+  api.images.mockRejectedValueOnce(new Error('429')).mockResolvedValue({ images: [asset] })
+  await act(async () => { await expect(send('夜桥')).rejects.toThrow('429') })
+  await act(async () => { await send('群山') })
+  api.status.mockResolvedValueOnce({ state: 'retryable' })
+  await act(async () => { await send('夜桥') })
+  const [first, second, retry] = api.images.mock.calls.map(call => call[0])
+  expect(new Set([first.operationId, second.operationId, retry.operationId]).size).toBe(3)
+  expect(retry).toEqual({ ...first, operationId: retry.operationId })
+  expect(api.status).toHaveBeenCalledWith('novel', first.operationId)
+  expect(api.prompt).toHaveBeenCalledTimes(2)
+})
+
+it('looks up a lost response without sending on mount and never reuses another owner’s work', async () => {
+  const first = fixture({ currentNovel: novel })
+  api.images.mockRejectedValueOnce(new Error('断流')).mockResolvedValue({ images: [asset] })
+  await act(async () => { await expect(first.result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('断流') })
+  first.unmount()
+  const foreign = fixture({ currentNovel: { ...novel, author: { ...novel.author, id: 'another' } } })
+  expect(foreign.result.current.recovery).toBeUndefined()
+  expect(api.status).not.toHaveBeenCalled()
+  foreign.unmount()
+  const restored = fixture({ currentNovel: novel })
+  await waitFor(() => expect(restored.result.current.recovery?.id).toBe(api.images.mock.calls[0][0].operationId))
+  expect(api.images).toHaveBeenCalledOnce()
+  api.recover.mockResolvedValueOnce({ images: [asset] })
+  await act(async () => { await restored.result.current.coverImageMutation.mutateAsync({ novelId: novel.id, draftPrompt: '', recovery: restored.result.current.recovery }) })
+  expect(api.recover).toHaveBeenCalledWith(novel.id, api.images.mock.calls[0][0].operationId)
+  expect(api.images).toHaveBeenCalledOnce()
+  expect(api.prompt).toHaveBeenCalledOnce()
+})
+
+it('advances beyond refused work and retains the replacement ID if a refunded retry loses its response', async () => {
+  const first = fixture({ currentNovel: novel })
+  api.images.mockRejectedValue(new Error('lost'))
+  for (const draftPrompt of ['方案 A', '方案 B']) {
+    await act(async () => { await expect(first.result.current.coverImageMutation.mutateAsync({ novelId: novel.id, draftPrompt })).rejects.toThrow('lost') })
+  }
+  first.unmount()
+  const [a, b] = api.images.mock.calls.map(call => call[0].operationId)
+  api.status.mockImplementation(async (_novel, id) => ({ state: id === a ? 'retryable' : id === b ? 'refused' : 'pending' }))
+  const restored = fixture({ currentNovel: novel })
+  const resume = () => restored.result.current.coverImageMutation.mutateAsync({ novelId: novel.id, draftPrompt: '', recovery: restored.result.current.recovery })
+  await waitFor(() => expect(restored.result.current.recovery?.id).toBe(a))
+  expect(restored.result.current.recoveryLabel).toBe('按原方案重新生成')
+  await act(async () => { await expect(resume()).rejects.toThrow('lost') })
+  const retry = api.images.mock.calls[2][0].operationId
+  expect(retry).not.toBe(a)
+  await waitFor(() => expect(restored.result.current.recovery?.id).toBe(retry))
+  api.recover.mockResolvedValueOnce({ images: [asset] })
+  await act(async () => { await resume() })
+  expect(api.recover).toHaveBeenCalledWith(novel.id, retry)
+  expect(api.images).toHaveBeenCalledTimes(3)
+  expect(api.prompt).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  [{ state: 'prepared', amountMilli: 6000 }, '继续生成（6 Credits）'],
+  [{ state: 'prepared', amountMilli: 125 }, '继续生成（0.125 Credits）'],
+  [{ state: 'fallback' }, '继续生成（不重复扣费）'],
+  [{ state: 'missing' }, '按原方案重新生成'],
+] as const)('never upgrades a stale lookup click to generation when the status becomes %o', async (status, label) => {
+  const first = fixture({ currentNovel: novel })
+  api.images.mockRejectedValueOnce(new Error('lost')).mockResolvedValue({ images: [asset] })
+  await act(async () => { await expect(first.result.current.coverImageMutation.mutateAsync(request)).rejects.toThrow('lost') })
+  first.unmount()
+  const original = api.images.mock.calls[0][0]
+  api.status.mockResolvedValueOnce({ state: 'succeeded' }).mockResolvedValue(status)
+  const restored = fixture({ currentNovel: novel })
+  await waitFor(() => expect(restored.result.current.recoveryLabel).toBe('找回上次候选'))
+  const lookup = restored.result.current.recovery
+  api.recover.mockRejectedValueOnce(new Error('changed'))
+  await act(async () => { await expect(restored.result.current.coverImageMutation.mutateAsync({ ...request, recovery: lookup })).rejects.toThrow('changed') })
+  await waitFor(() => expect(restored.result.current.recoveryLabel).toBe(label))
+  expect(api.recover).toHaveBeenCalledWith(novel.id, original.operationId)
+  expect(api.images).toHaveBeenCalledOnce()
+  await act(async () => { await restored.result.current.coverImageMutation.mutateAsync({ ...request, recovery: restored.result.current.recovery }) })
+  expect(api.images.mock.calls[1][0]).toEqual(original)
+  expect(api.prompt).toHaveBeenCalledOnce()
 })

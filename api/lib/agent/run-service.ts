@@ -499,6 +499,23 @@ export async function startLoopRun(
   return withUserRunLock(userId, () => startLoopRunLocked(userId, input, options))
 }
 
+async function readAuthorRequest(db: Pick<Prisma.TransactionClient, 'agentRun'>, userId: string,
+  input: StartAgentLoopRunRequest, clientInputHash: string) {
+  const prior = await db.agentRun.findFirst({ where: { userId, sessionId: input.sessionId, novelId: input.novelId,
+    startRequest: { path: ['clientRequestId'], equals: input.clientRequestId! } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
+  if (prior && (!readHumanAdmission(prior.startRequest)
+    || !z.object({ clientInputHash: z.literal(clientInputHash) }).safeParse(prior.startRequest).success))
+    throw new DataAccessError(409, 'AGENT_REQUEST_CONFLICT', '此请求编号已用于其他输入。')
+  return prior
+}
+
+async function replayAuthorRequest(run: AgentRunRecord): Promise<StartAgentLoopRunResponse> {
+  const placement = await readRunExecutionPlacement(run)
+  const location = isDeviceExecutionPlacement(placement) ? 'device' : isCloudExecutionPlacement(placement) ? 'cloud' : undefined
+  return { runId: run.id, sessionId: run.sessionId, runGoalId: null, status: run.status,
+    streamUrl: `/api/agent/runs/${run.id}/stream`, ...(location ? { executionLocation: location, observerIndependent: true as const } : {}) }
+}
+
 /** Internal: caller must hold withUserRunLock. */
 export async function startLoopRunLocked(
   userId: string,
@@ -540,11 +557,19 @@ export async function startLoopRunLocked(
         streamUrl: `/api/agent/runs/${existing.run.id}/stream`, resumed: true, ...existing.message,
         ...(executionLocation ? { executionLocation, observerIndependent: true as const } : {}) }
     }
-    const result = await continueLoopRunLocked(userId, source.id, undefined, undefined, input)
+    const result = await continueLoopRunLocked(userId, source.id, input.resumeModel, undefined, input)
     return { ...result, resumed: true }
   }
   // Older clients can send a directory selection when no chapter is open.
   // Discard it for both engines, but retain the original rollout for this envelope.
+  const clientInputHash = input.clientRequestId && options.humanOrigin === 'http' && !options.goal && !options.queuedRequest
+    && !options.completedQuestion && !options.schedule && options.concurrencyScope !== 'orchestration'
+    ? runtimeJsonHash(JSON.parse(JSON.stringify(input))) : undefined
+  // Reading an existing acceptance does not require a new model slot or wallet balance.
+  if (clientInputHash) {
+    const prior = await readAuthorRequest(prisma, userId, input, clientInputHash)
+    if (prior) return replayAuthorRequest(prior)
+  }
   const orphanedSelection = !input.chapterId?.trim() && !!input.selection
   if (orphanedSelection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
@@ -685,7 +710,7 @@ export async function startLoopRunLocked(
   let initializeGoalDurable = false
   let sessionTitle: string | undefined
   let initializeFreshDurable = false
-  let replayedCompletedAnswer = false
+  let replayedAdmission = false
   let executionLocation: StartAgentLoopRunResponse['executionLocation']
   const admittedParts = [{ type: 'text', text: input.prompt }, ...(input.attachments ?? []).map(attachment => ({
     type: 'attachment', kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size,
@@ -696,9 +721,18 @@ export async function startLoopRunLocked(
     // durable resume admission lock and count saved work before creating more.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
     await lockNovelActiveScope(tx, session.novelId)
+    // An HTTP retry after completion must not create another author message
+    // (and a new paid work key). Serialize with every fresh admission.
+    if (clientInputHash && input.clientRequestId && networkAdmission && !options.goal) {
+      const prior = await readAuthorRequest(tx, userId, input, clientInputHash)
+      if (prior) {
+        replayedAdmission = true
+        return prior
+      }
+    }
     const completedQuestion = options.completedQuestion && await readCompletedQuestionDecision(tx, { userId, ...options.completedQuestion })
     if (completedQuestion?.kind === 'replay' && completedQuestion.result.runId) {
-      replayedCompletedAnswer = true
+      replayedAdmission = true
       return tx.agentRun.findUniqueOrThrow({ where: { id: completedQuestion.result.runId } })
     }
     if (options.completedQuestion && (completedQuestion?.kind !== 'pending' || completedQuestion.prompt !== input.prompt
@@ -765,7 +799,7 @@ export async function startLoopRunLocked(
     // options. Its effective default belongs in the frozen task contract.
     const startInput = freshGoal ? input : { ...input, creativeFreedom }
     const startRequest = JSON.parse(JSON.stringify({ ...(options.humanOrigin === 'http' && !options.goal && options.concurrencyScope !== 'orchestration'
-      ? { ...withHumanAdmission(startInput, clientPlacementProtocol), ...(freshAuthorRequest ? { newTask: true } : {}) } : startInput),
+      ? { ...withHumanAdmission(startInput, clientPlacementProtocol), ...(clientInputHash && { clientInputHash }), ...(freshAuthorRequest ? { newTask: true } : {}) } : startInput),
       ...(authorSteering ? { authorSteering } : {}),
       customModelAdmission: modelTier === 'custom' && input.customModelId && modelRuntime.customModelRevision
         ? { id: input.customModelId, revision: modelRuntime.customModelRevision } : undefined })) as Prisma.InputJsonValue
@@ -942,12 +976,7 @@ export async function startLoopRunLocked(
     return created
   })
 
-  if (replayedCompletedAnswer) {
-    const placement = await readRunExecutionPlacement(run)
-    const location = isDeviceExecutionPlacement(placement) ? 'device' : isCloudExecutionPlacement(placement) ? 'cloud' : undefined
-    return { runId: run.id, sessionId: run.sessionId, runGoalId: null, status: run.status,
-      streamUrl: `/api/agent/runs/${run.id}/stream`, ...(location ? { executionLocation: location, observerIndependent: true as const } : {}) }
-  }
+  if (replayedAdmission) return replayAuthorRequest(run)
   void import('./writing-experiments.js').then(({ recordSevenDayContinuation }) => recordSevenDayContinuation(userId, session.novelId)).catch(() => {})
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件

@@ -25,9 +25,12 @@ type CoverPanelProps = {
   currentCoverPrompt?: string | null
   promptHistoryKey: string
   lastGeneratedPrompt?: string
+  onRecoverImage?: () => void
+  recoveryLabel?: string
   coverMessage: string
   generatingPrompt: boolean
   generatingImage: boolean
+  recoveringImage?: boolean
   generationStartedAt?: number
   selectingCover: boolean
   uploadingCover: boolean
@@ -117,8 +120,8 @@ function CoverGeneration({ startedAt }: { startedAt: number }) {
 }
 
 export default function CoverPanel({
-  coverForm, coverAssets, selectedCover, currentCoverId, currentCoverUrl, currentCoverPrompt, promptHistoryKey, lastGeneratedPrompt, coverMessage,
-  generatingPrompt, generatingImage, generationStartedAt, selectingCover, uploadingCover, formatDateTime,
+  coverForm, coverAssets, selectedCover, currentCoverId, currentCoverUrl, currentCoverPrompt, promptHistoryKey, lastGeneratedPrompt, coverMessage, onRecoverImage, recoveryLabel,
+  generatingPrompt, generatingImage, recoveringImage, generationStartedAt, selectingCover, uploadingCover, formatDateTime,
   onChange, onClearStatus, onApplyLocal, onGenerateImages, onSelectAsset, onApplyAsset, onDownloadAsset, onClose, modal = false,
 }: CoverPanelProps) {
   const client = useQueryClient()
@@ -160,10 +163,10 @@ export default function CoverPanel({
   const cover = selectedCover ?? coverAssets.find(asset => asset.id === currentCoverId) ?? coverAssets[0] ?? null
   const displayedUrl = cover?.imageUrl ?? currentCoverUrl
   const applied = cover ? cover.id === currentCoverId : Boolean(displayedUrl)
-  const busy = generatingPrompt || generatingImage || selectingCover || uploadingCover
+  const busy = generatingPrompt || generatingImage || recoveringImage || selectingCover || uploadingCover
   const draft = coverForm.prompt.trim()
-  const applicationRequest = coverForm.prompt !== lastGeneratedPrompt && isCoverApplicationRequest(draft)
-  const editOriginal = sourceMode === 'edit' || (sourceMode === null && suggestsCoverEdit(draft))
+  const applicationRequest = sourceMode === null && coverForm.prompt !== lastGeneratedPrompt && isCoverApplicationRequest(draft)
+  const editOriginal = sourceMode === 'edit' || (sourceMode === null && Boolean(sources.length || displayedUrl) && suggestsCoverEdit(draft))
   const needsSource = editOriginal || sourceMode === 'reference'
   const savedSource = needsSource && !sources.length
     ? workshopTarget(draft, coverAssets, coverAssets.find(asset => asset.id === currentCoverId)?.imageUrl ?? currentCoverUrl) : undefined
@@ -396,6 +399,9 @@ export default function CoverPanel({
           </div>}
         </section> : <div className="cover-workshop-stage">
           {generatingImage ? <CoverGeneration startedAt={generationStartedAt ?? Date.now()} /> :
+            recoveringImage ? <section className="cover-workshop-prompting" role="status">
+              <span><i />正在查询原生成结果</span>
+            </section> :
             generatingPrompt ? <section className="cover-workshop-prompting" role="status">
               <span><i />正在构思封面</span>
               {coverForm.prompt.trim() && <p>{coverForm.prompt}</p>}
@@ -425,11 +431,12 @@ export default function CoverPanel({
                   <button type="button" className="cover-workshop-action" aria-label="下载封面" onClick={() => onDownloadAsset(cover ?? { imageUrl: displayedUrl, createdAt: '' })}><Download />下载</button>
                   <button type="button" className="cover-workshop-action" disabled={busy} onClick={() => {
                     clearSource()
+                    setSources([displayedUrl])
                     setSourceMode('edit')
                     promptInput.current?.focus()
                   }}><Pencil />修改</button>
                   <button type="button" className="cover-workshop-action" disabled={!canGenerate} onClick={() => {
-                    if (applicationRequest || (editOriginal && !draft)) promptInput.current?.focus()
+                    if (editOriginal && !draft) promptInput.current?.focus()
                     else void send(true)
                   }}><RefreshCw />重新生成</button>
                   {cover && !applied && <button type="button" className={cn('cover-workshop-pill', !applicationRequest && 'cover-workshop-primary')} disabled={busy} onClick={() => onApplyAsset(cover)}>
@@ -460,6 +467,7 @@ export default function CoverPanel({
       </div>
 
       <footer className="cover-workshop-footer">
+        {onRecoverImage && !busy && <button className="cover-workshop-status" type="button" onClick={onRecoverImage}>{recoveryLabel}</button>}
         {(localError || coverMessage) && !generatingPrompt && !generatingImage && <p className="cover-workshop-status" role="status">{localError || coverMessage}</p>}
         <form hidden={Boolean(localImage && !details)} className="cover-workshop-composer agent-composer-glass" onSubmit={event => { event.preventDefault(); if (canSend) void send() }}
           onPaste={event => {
@@ -489,8 +497,8 @@ export default function CoverPanel({
             </div>
             {applicationRequest ? <span>{multiple ? '请只保留一张' : reference?.name ?? '当前图片'}</span> :
               <div className="cover-workshop-source" role="group" aria-label="图片用途">
-                <button type="button" disabled={busy} aria-pressed={!editOriginal} onClick={() => setSourceMode('reference')}>{multiple ? '多图参考' : '参考风格'}</button>
-                <button type="button" disabled={busy} aria-pressed={editOriginal} onClick={() => setSourceMode('edit')}>{multiple ? '修改图1' : '修改原图'}</button>
+                <button type="button" disabled={busy} aria-pressed={!editOriginal} onClick={() => { setSources(originals); setSourceMode('reference') }}>{multiple ? '多图参考' : '参考风格'}</button>
+                <button type="button" disabled={busy} aria-pressed={editOriginal} onClick={() => { setSources(originals); setSourceMode('edit') }}>{multiple ? '修改图1' : '修改原图'}</button>
               </div>}
             {!multiple && <button type="button" className="cover-workshop-icon" aria-label="移除参考图片" disabled={busy} onClick={clearSource}><X /></button>}
           </div>}

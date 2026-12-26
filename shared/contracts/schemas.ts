@@ -136,6 +136,7 @@ export const startAgentLoopRunSchema = z.object({
   supplementNextPrompt: z.literal(true).optional(),
   clientRequestId: z.string().uuid().optional(),
   resumeRunId: z.string().trim().min(1).max(64).optional(),
+  resumeModel: z.lazy(() => continueAgentLoopRunSchema).optional(),
   publicWebQuestion: publicWebQuestionSchema.optional(),
   taskApprovalTools: z.array(z.string().min(1)).optional(),
   modelSelectionExplicit: z.literal(true).optional(),

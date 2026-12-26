@@ -104,6 +104,32 @@ router.post('/cover-prompt', async (req: Request, res: Response): Promise<void> 
   }
 })
 
+const workshopImageIdentity = z.object({ operationId: coverImageSchema.shape.operationId, novelId: z.string().min(1).max(64) })
+
+router.post('/cover-image/status', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const body = parseBody(workshopImageIdentity, req.body, '请提供作品和原操作编号。')
+    const { readWorkshopImageStatus } = await import('../lib/image-operation.js')
+    res.status(200).json(buildSuccess(requestId, await readWorkshopImageStatus(userId, body.novelId, body.operationId)))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
+router.post('/cover-image/recover', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  try {
+    const userId = requireSessionUserId(req)
+    const body = parseBody(workshopImageIdentity, req.body, '请提供作品和原操作编号。')
+    const { recoverWorkshopImage } = await import('../lib/image-operation.js')
+    res.status(200).json(buildSuccess(requestId, await recoverWorkshopImage(userId, body.novelId, body.operationId)))
+  } catch (error) {
+    sendRouteError(res, requestId, error)
+  }
+})
+
 router.post('/cover-image', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 

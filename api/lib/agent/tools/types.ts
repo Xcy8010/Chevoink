@@ -29,8 +29,9 @@ export type ToolContext = {
   writingSkillSource?: string
   styleFiles?: { name:string; url:string }[]
   styleStudy?: import('../style-agent.js').PreparedStyleStudy
-  /** Authenticated cover intent computed by the server before entering the tool. */
-  coverGenerationAuthority?: import('../cover-generation-authority.js').CoverGenerationAuthority
+  /** Owned source for a legacy tool invocation. */
+  coverInputIds?: string[]
+  coverGenerationSource?: import('../cover-generation-authority.js').CoverGenerationSource
   /** Exact public question supplied separately by the authenticated author. */
   publicWebSearchQuestion?: string
   /** A verified server step must preserve a sent but unobserved Search. */

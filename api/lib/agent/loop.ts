@@ -68,7 +68,7 @@ import { isBodyWriteAction, resolveChapterWriteTarget, restoreLegacyChapterWrite
 import { findOwnedPlan, resolveDetailPlanWrite } from './novel-plan-contract.js'
 import { routedPlanSaveArgs } from './tools/durable-plan.js'
 import { isLocalModelProvider } from '../../../shared/local-model.js'
-import { coverGenerationDeniedMessage, readCoverGenerationAuthority, requestsCoverWork, offerCoverTool } from './cover-generation-authority.js'
+import { requestsCoverWork } from './cover-generation-authority.js'
 import { isNovelDirectionSetup } from './task-spec.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../shared/contracts/novel-tags.js'
 import { localDetailPlan, localPlanProgress } from './local-plan-progress.js'
@@ -1780,15 +1780,12 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const initialTools = (await currentToolPolicy()).tools
     const initialNames = new Set(initialTools.map(tool => tool.name))
     const studio = agentReviewReadbackEnabled(taskSpec.scope)
-    let coverReferenceOnly = studio && !continuingTask && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
-      && /仅供参考|仅作参考|只作参考/u.test(params.prompt) && !requestsCoverWork(params.prompt)
     const localEndpoint = modelRuntime.tier === 'custom' && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(modelRuntime.baseUrl ?? '')
     const localChapter = localEndpoint && (namedChapterReview(params.prompt) || /^(?:请|帮我)?(?:写|创作|撰写)第[\d一二三四五六七八九十百零两]+章/u.test(params.prompt.trim()))
     const localSingle = studio && (isLocalModelProvider(modelRuntime.provider ?? '') || localChapter) && !isTextOnlyModel(modelRuntime)
       && params.mode === 'build' && !params.resume && !ownedGoalExecution && !sessionPolicy?.spawnedFromSessionId
       && !params.attachments?.length && !params.selection
-    const step = localSingle ? await localCreativeStep({ ...inputScope, prompt: params.prompt },
-      await readCoverGenerationAuthority(prisma, inputScope)) : undefined
+    const step = localSingle ? await localCreativeStep({ ...inputScope, prompt: params.prompt }) : undefined
     let creative = step && (!step.name || initialNames.has(step.name)) && (!step.read || initialNames.has('chapter_read')) ? step : undefined
     if (creative?.name === 'novel_create' && isNovelDirectionSetup(params.prompt)) {
       creative = initialNames.has('ask_user') ? {name:'ask_user',fields:['question','options'],
@@ -2477,8 +2474,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           }
         }
         if (supplements.length) {
-          coverReferenceOnly = false
-          if (creative?.name === 'cover_generate') creative = undefined
           liveInputs.push(...supplements)
           completedWritingWrapUp.value = null
           chapterMemoryWrapUp = false
@@ -3490,12 +3485,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const knownBatchReviewResults = new Map<string, string>()
       for (let callIndex = 0; callIndex < effectiveToolCalls.length; callIndex += 1) {
         let call = effectiveToolCalls[callIndex]
-        if (coverReferenceOnly && !toolContext.authorQuestionAnswers?.size && !offerCoverTool(call.name, false, params.prompt)) {
-          const reason = call.name === 'cover_generate' ? coverGenerationDeniedMessage : '未修改作品封面提示词，继续作者要求的任务。'
-          deferToolProposal(call, reason, messageId, bus)
-          messages.push({ role: 'tool', toolCallId: call.id, content: reason })
-          continue
-        }
         if (call.name === 'read_file' && !liveInputs.length && !bootstrapCall && attachmentStage.pauseNotice()) {
           const reason = '附件本段读取已结束，剩余提议未执行。'
           deferToolProposal(call, reason, messageId, bus)
@@ -3728,9 +3717,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           undefined, coordinatedCommit || bootstrapCall?.id === call.id ? async () => { await bus.persist() } : undefined,
           Boolean(family && writeCutoffs[family]))
         if (!outcome) continue
-        if (outcome.failureCode === 'COVER_GENERATION_NOT_AUTHORIZED') {
-          if (creative?.name === 'cover_generate') creative = undefined
-        }
         if (admittedPublicStep && publicWebQueue) {
           if (outcome.part.status === 'success' && call.name === 'web_search') publicWebQueue.push(...publicWebReadSteps(outcome.part.display))
           if (outcome.failureCode && /^(?:CREDIT_WEB_TOOL_PENDING|RESEARCH_REQUEST_UNCERTAIN|RESEARCH_REQUEST_ALREADY_RESERVED)$/u.test(outcome.failureCode)) {
@@ -3784,7 +3770,6 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           if (call.name === 'ask_user' && step?.name === 'novel_create') creative = step
           else if (call.name === creative?.name) creativeSaved = true
           if (call.name === 'chapter_read') creativeRead = true
-          if (call.name === 'cover_generate' && outcome.part.display?.kind === 'coverImages') creative = undefined
         }
         pendingSkillPhase = nextSkillPhase(call.name, outcome.part, taskSpec.intent, params.prompt) ?? pendingSkillPhase
         if (family && 'incomplete' in call && call.incomplete === true && outcome.argumentFailure)
@@ -3916,10 +3901,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       }
       if (creativeSaved && creative && !pendingReviews.size && !forceWrapUpReason
         && !authorEndRequested && !todoItems.some(item => item.status === 'pending' || item.status === 'in_progress')
-        && (creative.name === 'cover_generate' || creative.name.startsWith('chapter_'))) {
+        && creative.name.startsWith('chapter_')) {
         const receipt = parts.find(part => part.type === 'tool-call' && part.toolName === creative?.name && part.status === 'success')
         if (receipt?.type === 'tool-call' && receipt.summary) {
-          if (pendingSupplement && creative.name === 'cover_generate') pendingSupplement = { ...pendingSupplement, skipCover: true }
           const text = creative.name === 'chapter_create' ? '章节正文已保存。'
             : creative.name === 'chapter_append' ? '续写内容已追加到原章节。'
             : creative.name === 'chapter_write' ? '章节正文已保存。' : receipt.summary + '。'

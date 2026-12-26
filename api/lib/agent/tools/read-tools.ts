@@ -126,7 +126,7 @@ export const novelGetContextTool = defineTool({
       `作品：《${novel.displayTitle ?? novel.title}》 状态：${novel.status} 总字数：${novel.wordCount} 章节数：${novel.chapterCount}`,
       `简介：${ctx.transaction ? novel.summary : clip(novel.summary, 400)}`,
       novel.tagNames.length ? `标签：${novel.tagNames.join('、')}${novel.categoryName ? ` 分类：${novel.categoryName}` : ''}` : '',
-      novel.coverPrompt ? `封面提示词：${ctx.transaction ? novel.coverPrompt : clip(novel.coverPrompt, 160)}` : '',
+      novel.coverPrompt ? `封面提示词（savedPromptHash=${runtimeJsonHash(novel.coverPrompt)}）：${ctx.transaction ? novel.coverPrompt : clip(novel.coverPrompt, 160)}` : '',
       novel.coverAsset?.imageUrl
         ? `正式封面地址：${novel.coverAsset.imageUrl}（调用 view_image 即可查看当前封面画面效果）`
         : '正式封面：暂无',

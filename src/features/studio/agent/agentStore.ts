@@ -246,6 +246,7 @@ type AgentStoreState = {
   /** 刷新后从 DB 派生的可续跑 run（无活跃 run 但上一轮 failed/paused）：
       支撑「继续执行」按钮在刷新后仍显示，不依赖活体 store 状态 */
   resumeableRunId: string | null
+  buttonOnlyResumeId?: string | null
   phase: AgentRunPhase
   /** 可信作者结束信号；用于区分作者主动结束与真实执行失败，禁止误显示继续/红灯。 */
   authorEnded: AgentAuthorEnded | null
@@ -336,7 +337,7 @@ type AgentStoreState = {
   resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; journalThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
   /** 记录刷新后从服务端派生的可续跑 run（拉历史消息时写入，续跑成功后清空） */
-  noteResumeableRun: (runId: string | null, interruption?: AgentInterruption) => void
+  noteResumeableRun: (runId: string | null, interruption?: AgentInterruption, inputSupported?: boolean) => void
   /** 刷新历史或终态事件提供作者结束事实，并优先采用其最终待办快照。 */
   setAuthorEnded: (value: AgentAuthorEnded | null) => void
   setRunOutcome: (value: AgentRunOutcome | null) => void
@@ -1141,11 +1142,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   clearError: () => set({ errorMessage: null, errorCode: null }),
 
-  noteResumeableRun: (runId, interruption) =>
-    set(state => interruption?.code === 'review_receipt_pending'
+  noteResumeableRun: (runId, interruption, inputSupported) =>
+    set(state => ({ buttonOnlyResumeId: inputSupported === false ? runId : state.buttonOnlyResumeId,
+      ...(interruption?.code === 'review_receipt_pending'
       ? { resumeableRunId: runId, ...(state.errorCode === 'review_receipt_pending' ? { errorCode: null, errorMessage: null, interruptionAt: null } : {}) }
       : runId && interruption ? { resumeableRunId: runId, errorCode: interruption.code,
-      errorMessage: interruption.message, interruptionAt: interruption.at } : state.resumeableRunId === runId ? {} : { resumeableRunId: runId }),
+      errorMessage: interruption.message, interruptionAt: interruption.at } : state.resumeableRunId === runId ? {} : { resumeableRunId: runId }) })),
 
   setRunOutcome: (value) => set({ outcome: value }),
 

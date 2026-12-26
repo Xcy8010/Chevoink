@@ -328,7 +328,7 @@ async function readRunInterruption(run: { id: string; taskRootId: string | null;
 /** 刷新后「继续执行」按钮的数据来源：当前无活跃 run 时，仅当会话「最近一个」run 停在 failed/paused 才供前端续跑。
  * 不能取历史任意 failed run：旧 run 失败后作者已开新 run 并正常收尾时，任务已闭环，
  * 刷新后不应再冒「继续执行」按钮（作者反馈：收尾完成后刷新仍见按钮）。 */
-async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; terminalRunLastSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
+async function getSessionRunState(sessionId: string, includeNextPrompt = false): Promise<{ interruption?: AgentInterruption; activeRunId: string | null; activeRunLastSeq?: number; activeRunReplayAfterSeq?: number; terminalRunLastSeq?: number; observerIndependent?: true; runGoalId: string | null; resumeRunId: string | null; resumeInputSupported?: false; authorEnded?: AgentRun['authorEnded']; outcome?: AgentRun['outcome'] } & AgentHistoryNextPrompt> {
   const local = getActiveRunIdBySession(sessionId)
   if (local) {
     const localRun = await prisma.agentRun.findUnique({ where: { id: local, sessionId }, select: {
@@ -367,6 +367,8 @@ async function getSessionRunState(sessionId: string, includeNextPrompt = false):
     ...(run && nextPrompt ? { nextPrompt: { runId: run.id, text: nextPrompt } } :
       includeNextPrompt && run?.status === 'completed' && (!payload || succeeded) && pendingNextPromptSupplement(run.nextPromptSupplement, run.finishedAt)
         ? { pendingNextPromptRunId: run.id } : {}),
+    ...(resumable && run && (run.runtimeProtocolVersion !== 1 || !run.taskRootId || run.status !== 'paused' || run.goalExecution)
+      ? { resumeInputSupported: false as const } : {}),
     resumeRunId: resumable && run ? run.id : null }
 }
 
@@ -432,6 +434,7 @@ export async function listLoopSessionMessages(
   runGoalId: string | null
   /** 无活跃 run 但存在可续跑的 failed/paused run：前端据此在刷新后仍显示「继续执行」按钮 */
   resumeRunId: string | null
+  resumeInputSupported?: false
   authorEnded?: AgentRun['authorEnded']
   outcome?: AgentRun['outcome']
   todoSnapshot?: AgentTodoSnapshot | null

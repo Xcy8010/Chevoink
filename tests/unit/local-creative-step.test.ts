@@ -54,7 +54,7 @@ it('renders distinct spoken paragraphs and rejects missing or repeated turns', (
 const runtime = vi.hoisted(() => vi.fn())
 vi.mock('../../api/lib/agent/skills/service.js', () => ({resolveRuntimeSkillContext:runtime}))
 
-const step = (prompt: string, kind = 'denied') => localCreativeStep({prompt,userId:'u', novelId:'n',sessionId:'s',runId:'r'}, {kind})
+const step = (prompt: string) => localCreativeStep({prompt,userId:'u', novelId:'n',sessionId:'s',runId:'r'})
 describe('single creative action projection', () => {
   beforeEach(() => vi.resetAllMocks())
   it('only binds a unique enabled review skill and the requested chapter', async () => {

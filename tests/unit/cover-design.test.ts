@@ -237,12 +237,8 @@ describe('novel cover art direction', () => {
 
   it('retains title enforcement and the same art direction for both tools and reduced local requests', async () => {
     const input = { userId: 'owner', novelId: 'book', sessionId: 'session', runId: 'run', prompt: '生成一张封面' }
-    const direct = await localCreativeStep(input, { kind: 'explicit' })
-    const offer = '保留一张湿船票，套色木刻。'
-    const accepted = await localCreativeStep(input, { kind: 'one', offer })
-    expect(accepted?.instruction).toContain(offer)
-    expect(direct).toMatchObject({ name: 'cover_generate', fields: ['prompt'] })
-    for (const instruction of [direct?.instruction, accepted?.instruction, toOpenAIToolPresentation(coverGenerateTool).description, toOpenAIToolPresentation(coverPromptSetTool).description]) {
+    expect(await localCreativeStep(input)).toBeUndefined()
+    for (const instruction of [toOpenAIToolPresentation(coverGenerateTool).description, toOpenAIToolPresentation(coverPromptSetTool).description]) {
       expect(instruction).toContain('主视觉')
       expect(instruction).toContain('主体与留白')
       for (const option of ['作者未指定风格时', '克制留白', '写实摄影', '油画', '水墨']) expect(instruction).toContain(option)
