@@ -501,3 +501,18 @@ it('keeps the question paired to a short answer on old reasoning histories and b
   }])
   expect(estimateProviderMessagesTokens(messages, false, true)).toBe(estimateTextTokens(JSON.stringify(wire)))
 })
+
+it('keeps malformed history stable even on an explicitly selected thinking route', () => {
+  const messages: ChatMessage[] = [
+    { role: 'assistant', content: null, toolCalls: [
+      { id: 'partial', name: 'chapter_append', arguments: '{}', incomplete: true },
+      { id: 'old', name: 'chapter_write', arguments: '{"x":1,}' },
+    ] },
+    { role: 'tool', toolCallId: 'partial', content: '未执行' },
+    { role: 'tool', toolCallId: 'old', content: '已保存' },
+  ]
+  const wire = toProviderMessages(messages, undefined, false, true)
+  expect(wire).toEqual(toProviderMessages(messages))
+  expect(wire[1]).toMatchObject({ role: 'user', content: expect.stringContaining('已保存') })
+  expect(wire.some(message => message.role === 'tool' || message.tool_calls)).toBe(false)
+})

@@ -274,10 +274,13 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
         // Only the provider can supply a native reasoning turn. The local picker
         // is a saved question and answer, even on frames created before this fix.
         const localSelection = Boolean(message.coverSelectionSource)
-        const receiptOnly = localSelection || (requireToolReasoning && !message.reasoning?.trim())
-        const valid = textOnlyModel || receiptOnly ? [] : calls.filter(call => validArguments(call)
+        const paired = textOnlyModel || localSelection ? [] : calls.filter(call => validArguments(call)
           && calls.filter(candidate => candidate.id === call.id).length === 1
           && results.filter(result => result.toolCallId === call.id).length === 1)
+        // Only change turns that would actually send native tools. Preserve
+        // the existing malformed-batch boundary and its real success receipts.
+        const receiptOnly = localSelection || (paired.length > 0 && requireToolReasoning && !message.reasoning?.trim())
+        const valid = receiptOnly ? [] : paired
         if (valid.length) payload.tool_calls = valid.map((call) => ({
           id: call.id,
           type: 'function',
