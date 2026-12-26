@@ -220,6 +220,13 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
     { placement: 'device', rejection: 503, automatic: 'resumed' },
     { placement: 'device', rejection: 503, automatic: 'stale' },
     { placement: 'cloud', rejection: 503, automatic: 'cooldown' },
+    { placement: 'cloud', rejection: 429, automatic: 'lost-worker' },
+    { placement: 'device', rejection: 503, automatic: 'lost-worker' },
+    { placement: 'cloud', rejection: null, unsent: 'lost-worker' },
+    { placement: 'device', rejection: null, unsent: 'lost-worker', database: 'P2024' },
+    { placement: 'cloud', rejection: null, unsent: 'lost-worker', database: 'P2037' },
+    { placement: 'cloud', rejection: null, unsent: 'lost-worker', database: 'P2028' },
+    { placement: 'device', rejection: null, unsent: 'lost-worker' },
     { placement: 'cloud', rejection: null, unsent: 'recover' },
     { placement: 'cloud', rejection: null, unsent: 'credits' },
     { placement: 'cloud', rejection: null, unsent: 'collision' },
@@ -274,7 +281,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           : acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion }, { runId, claimId: randomUUID() })
         const controller = new AbortController()
         const signal = controller.signal
-        const deliver = async (lease: Awaited<ReturnType<typeof getLease>>) => {
+        const deliver = async (lease: Awaited<ReturnType<typeof getLease>>, signal = controller.signal) => {
           if (placement === 'cloud') { await runReviewedDurableExecution(lease, signal); return }
           let progress: Awaited<ReturnType<typeof advanceDeviceExecution>> = 'progress'
           for (let effect = 0; effect < 12 && progress === 'progress'; effect++) {
@@ -284,6 +291,12 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           expect(progress).toBe('stopped')
         }
         const lease = await getLease(f.runId)
+        const recoverLease = async () => {
+          await prisma.agentRunLease.update({ where: { runId: f.runId }, data: { expiresAt: new Date(0) } })
+          const resumed = await getLease(f.runId)
+          expect(resumed.epoch).toBeGreaterThan(lease.epoch)
+          return resumed
+        }
         const tokenPrice = { version: 'credits-v1-exact' as const, modelTier: tier, multiplierBps: 10000 }
         const route = { provider: first.provider, model: first.model, endpoint: first.baseUrl + '/chat/completions', reasoningEffort }
         await initializeExecutionState(lease, {
@@ -295,7 +308,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             messages: [{ role: 'user', content: '请简短解释什么是章节标题。' }], successfulToolSignatures: [] },
         })
         let rejectionCount = 0
-        let serviceRecovered = unsent === 'recover' || unsent === 'fresh' || unsent === 'collision'
+        let serviceRecovered = unsent === 'lost-worker' || unsent === 'recover' || unsent === 'fresh' || unsent === 'collision'
         let answeringNewPrompt = false
         let stopStream!: () => void
         const waitForStop = new Promise<void>(resolve => { stopStream = resolve })
@@ -328,11 +341,11 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             if (guard === 'partial') return Response.json({ error, choices: [{ message: { content: 'partial' } }] }, { status: rejection })
             if (guard === 'invalid') return Response.json({ error, usage: { prompt_tokens: -1 } }, { status: rejection })
             if (automatic || unsent === 'manual') {
-              serviceRecovered = automatic === 'recover' || automatic === 'late' || automatic === 'missing'
+              serviceRecovered = automatic === 'lost-worker' || automatic === 'recover' || automatic === 'late' || automatic === 'missing'
                 || automatic === 'cooldown' || automatic === 'timeout' && ++rejectionCount === 6
               return Response.json({ error, ...(automatic === 'late' || automatic === 'missing' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 0 } }) },
                 { status: rejection, ...(automatic === 'cooldown' ? { headers: { 'Retry-After': '50' } }
-                  : rejection === 429 ? { headers: { 'Retry-After': '3' } } : {}) })
+                  : rejection === 429 ? { headers: { 'Retry-After': automatic === 'lost-worker' ? '7.001' : '3' } } : {}) })
             }
             // Manual recovery fixtures interrupt a real wait below.
             return Response.json({ error }, { status: rejection, ...(unavailable ? { headers: { 'Retry-After': '60' } } : {}) })
@@ -392,7 +405,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           const operations = await import('../../api/lib/agent/runtime-operations.js')
           const dispatch = operations.markProviderDispatched
           const marker = vi.spyOn(operations, 'markProviderDispatched')
-          const fault = new Error('synthetic pre-dispatch failure')
+          const fault = Object.assign(new Error('synthetic pre-dispatch failure'), 'database' in scenario ? { code: scenario.database } : {})
           if (unsent === 'recover') marker.mockRejectedValueOnce(fault)
           if (unsent === 'credits') {
             marker.mockRejectedValueOnce(new DataAccessError(402, 'CREDITS_EXHAUSTED', 'fixture wallet rejection'))
@@ -438,7 +451,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           }
           if (unsent === 'manual') marker.mockImplementationOnce(dispatch).mockRejectedValue(fault)
           if (unsent === 'manual') await renewRunLease(lease, 90000)
-          if (unsent === 'fresh') {
+          if (unsent === 'fresh' || unsent === 'lost-worker') {
             marker.mockRejectedValueOnce(fault)
             const close = operations.markProviderNotDispatched
             vi.spyOn(operations, 'markProviderNotDispatched').mockImplementationOnce(async input => {
@@ -448,6 +461,18 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
             })
             await expect(deliver(lease)).rejects.toThrow('synthetic worker stops after unsent receipt')
             const held = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, status: 'cancelled' } })
+            if (unsent === 'lost-worker') {
+              expect(fetcher).not.toHaveBeenCalled()
+              const next = await recoverLease()
+              await deliver(next, new AbortController().signal)
+              expect(fetcher).toHaveBeenCalledOnce()
+              if ('database' in scenario) expect(held.result).toMatchObject({ result: { code: scenario.database, dispatched: false } })
+              expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'completed' })
+              expect(await prisma.agentProviderAttempt.findUnique({ where: { id: held.id } })).toEqual(held)
+              expect(await prisma.creditLedgerEntry.count({ where: { idempotencyKey: 'operation:' + held.operationId } })).toBe(0)
+              expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'run.paused' } })).toBe(0)
+              return
+            }
             const current = await loadExecutionState(f.userId, f.runId)
             await pauseDurableTaskForAttention(lease, { expectedRevision: current.frame.revision, expectedHash: current.frame.snapshotHash }, 'needs_input')
             expect(fetcher).not.toHaveBeenCalled()
@@ -658,7 +683,16 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
           const timer = automatic === 'timeout'
             ? vi.spyOn(await import('../../api/lib/agent/runtime-wait.js'), 'waitForAgent').mockResolvedValue(false) : null
           const began = Date.now()
-          const task = deliver(lease)
+          let owner = lease
+          if (automatic === 'lost-worker') {
+            const recovery = await import('../../api/lib/agent/runtime-model-recovery.js')
+            vi.spyOn(recovery, 'scheduleModelRecovery').mockRejectedValueOnce(new TypeError('worker lost before scheduling'))
+            await expect(deliver(lease)).rejects.toThrow('worker lost before scheduling')
+            expect(fetcher).toHaveBeenCalledOnce()
+            expect(await prisma.agentExecutionOutbox.count({ where: { runId: f.runId, type: 'model.wait.scheduled' } })).toBe(0)
+            owner = await recoverLease()
+          }
+          const task = deliver(owner)
           if (automatic === 'abort' || automatic === 'late') {
             const failed = await vi.waitFor(async () => {
               const attempt = await prisma.agentProviderAttempt.findFirst({ where: { runId: f.runId, status: 'failed' } })
@@ -677,7 +711,7 @@ describe.runIf(available)('Explicit retries preserve the original task and attem
               revision: 1, usage: { source: 'reported', promptTokens: 0, completionTokens: 0, cacheHitTokens: null, cacheMissTokens: null } })
           }
           try { await task } finally { timer?.mockRestore() }
-          if (rejection === 429) expect(Date.now() - began).toBeGreaterThanOrEqual(3000)
+          if (rejection === 429) expect(Date.now() - began).toBeGreaterThanOrEqual(automatic === 'lost-worker' ? 7001 : 3000)
           if (automatic === 'cooldown') expect(Date.now() - began).toBeGreaterThanOrEqual(50000)
           const count = automatic === 'timeout' ? 7 : 2
           expect(fetcher).toHaveBeenCalledTimes(count)

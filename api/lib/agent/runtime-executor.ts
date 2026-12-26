@@ -19,10 +19,10 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { creditModelTierSchema } from '../../../shared/contracts/credits.js'
 import { env } from '../../config/env.js'
-import { chatWithTools, requiresToolReasoning, type ChatMessage } from '../ai-service.js'
+import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { openChapterPreview } from './runtime-chapter-preview.js'
 import { durableMessageId } from './runtime-frame-events.js'
-import { argumentRepairTools, cutoffRecoveryStage, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery } from './tool-turn-history.js'
+import { requiresToolReasoning, argumentRepairTools, cutoffRecoveryStage, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery } from './tool-turn-history.js'
 import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
@@ -44,7 +44,7 @@ import { ModelRouteRejected } from '../model-route-pool.js'
 import { continueBrokenStream } from './runtime-stream-recovery.js'
 import { observeInterruptedTurn } from './runtime-interrupted-turn.js'
 import { waitForCapacity } from './runtime-capacity.js'
-import { scheduleModelRecovery, planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
+import { hasRecoveredResponsesProtocol, scheduleModelRecovery, planModelRecovery, readModelRecoverySource, recoverTransientModel } from './runtime-model-recovery.js'
 import { advanceRejectedModelRoute, hasProviderServiceUnavailableReceipt, readRejectedRoute, resolveDurablePhysicalRoute } from './runtime-model-failover.js'
 import { hasIndependentObservation, hasServerToolWindow, isCloudExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 import { advanceDurableCheckpoint, advanceDurableContext } from './runtime-checkpoint-step.js'
@@ -608,7 +608,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     // Do not manufacture another user "continue" message or infer success here.
     if (last?.role === 'assistant') return { review: true as const, frame: state.frame }
     await assertProviderBudget(tx, lease.taskRootId, true)
-    return { state }
+    // Keep the accepted protocol across turns, worker changes and long waits.
+    const requireResponses = !state.configuration.model.toolCallingProtocol && state.frame.state.nextOperationSequence > 0
+      && await hasRecoveredResponsesProtocol(tx, lease.taskRootId, state.head.configurationHash)
+    return { state, requireResponses }
   })
   if ('review' in current && current.review === true) return { kind: 'completion_review' as const, frame: current.frame,
     evidence: await collectDurableCompletionEvidence(lease, { expectedRevision: current.frame.revision, expectedHash: current.frame.snapshotHash }) }
@@ -738,9 +741,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   }
   const route = { model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
     reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol }
-  const responses = resolveResponsesEndpoint(route)
+  const recoveredResponsesProtocol = 'requireResponses' in current && current.requireResponses
+  const responses = resolveResponsesEndpoint(recoveredResponsesProtocol ? { ...route, toolCallingProtocol: 'responses' } : route)
   const requireToolReasoning = !responses && requiresToolReasoning({ provider: runtime.provider ?? env.aiTextProvider,
-    model: route.model, providerBaseUrl: route.baseUrl, reasoningEffort: route.reasoningEffort })
+    model: route.model, providerBaseUrl: route.baseUrl, reasoningEffort: route.reasoningEffort, thinkingEnabled: runtime.thinkingEnabled })
   const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
     textOnlyModel, requireToolReasoning)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
@@ -795,13 +799,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
     weightedRoute: runtime.weightedRoute, physicalRouteId: runtime.physicalRouteId,
     provider: runtime.provider, model: runtime.modelName ?? env.aiTextModel, providerBaseUrl: runtime.baseUrl,
     providerApiKey: runtime.apiKey, reasoningEffort: effort.data, maxOutputTokens: turnBudget.tokens, signal,
-    toolCallingProtocol: configuration.model.toolCallingProtocol,
-    ...(briefAuthorReply ? {
-      briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts,
-      reasoningParameterMode: runtime.reasoningParameterMode, thinkingEnabled: runtime.thinkingEnabled,
-      outputTokenParameter: runtime.outputTokenParameter,
-    } : {}),
-    ...(responses && runtime.reasoningParameterMode === 'omit' ? { reasoningParameterMode: runtime.reasoningParameterMode } : {}),
+    recoveredResponsesProtocol, toolCallingProtocol: configuration.model.toolCallingProtocol,
+    reasoningParameterMode: runtime.reasoningParameterMode, thinkingEnabled: runtime.thinkingEnabled,
+    outputTokenParameter: runtime.outputTokenParameter,
+    ...(briefAuthorReply ? { briefAuthorReply: true as const, reasoningEfforts: runtime.reasoningEfforts } : {}),
     durableExecution: { lease, operationKey, attemptKey: '1', price,
       ...(isCloudExecutionPlacement(current.state.root) || isDeviceExecutionPlacement(current.state.root) ? { waitForLocalModel: true as const } : {}), cursor: { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       ...(!prepared ? { contextUsage } : {}) } },

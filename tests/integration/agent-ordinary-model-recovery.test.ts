@@ -27,16 +27,19 @@ const sse = (delta: object, finish: string, completionTokens: number) => new Res
 )
 
 describe.runIf(available)('ordinary custom device model recovery', () => {
-  it.each(['four-cutoffs', 'automatic-stream', 'historical-retry', 'historical-input', 'combined-retry', 'combined-input', 'paid-stream', 'missing-usage', 'paid-missing-usage'] as const)('%s continues on the original task', async scenario => {
+  it.each(['protocol-zero', 'protocol-missing', 'custom-omit', 'custom-no-switch', 'four-cutoffs', 'automatic-stream', 'historical-retry', 'historical-input', 'combined-retry', 'combined-input', 'paid-stream', 'missing-usage', 'paid-missing-usage'] as const)('%s continues on the original task', async scenario => {
     await fixture(async f => {
+      const protocol = scenario.startsWith('protocol-')
       const paid = scenario.startsWith('paid-')
       const missingUsage = scenario.endsWith('missing-usage')
       const tier = paid ? 'speed' : 'custom'
       const price = { version: 'credits-v1-exact', modelTier: tier, multiplierBps: paid ? 10000 : 0 } as const
       const owner = await prisma.user.update({ where: { id: f.userId }, data: { phoneVerifiedAt: new Date() } })
       const model = await prisma.aiModelConfig.create({ data: { key: randomUUID(), ownerUserId: f.userId, tier: 'custom', enabled: true,
-        selectable: true, provider: 'deepseek', modelName: 'deepseek-flash', baseUrl, apiKeyCiphertext: encryptSecret('fixture-only'),
-        displayName: '故障注入测试模型', metadata: { reasoningEfforts: ['high'], defaultReasoningEffort: 'high' } } })
+        selectable: true, provider: protocol ? 'custom' : 'deepseek', modelName: protocol ? 'fixture-alias' : 'deepseek-flash', baseUrl, apiKeyCiphertext: encryptSecret('fixture-only'),
+        displayName: '故障注入测试模型', metadata: { reasoningEfforts: ['high'], defaultReasoningEffort: 'high',
+          ...(scenario === 'custom-omit' ? { reasoningParameterMode: 'omit', outputTokenParameter: 'max_completion_tokens' }
+            : scenario === 'custom-no-switch' ? { reasoningParameterMode: 'native', thinkingEnabled: false, outputTokenParameter: 'max_tokens' } : {}) } } })
       if (paid) {
         const lockPolicy = creditPolicy.lockCreditPolicy
         vi.spyOn(creditPolicy, 'getFormalMembershipAt').mockResolvedValue(new Date(0))
@@ -69,10 +72,39 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
       const historical = scenario.startsWith('historical-') || combined
       const typed = scenario.endsWith('-input')
       const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+        if (protocol) {
+          const sent = JSON.parse(String(init.body))
+          expect(sent.model).toBe('fixture-alias')
+          if (fetcher.mock.calls.length === 1) {
+            expect(url).toBe(baseUrl + '/chat/completions')
+            return scenario === 'protocol-zero'
+              ? Response.json({ error: { message: 'To use function tools, use /v1/responses.' },
+                  usage: { prompt_tokens: 0, completion_tokens: 0 } }, { status: 400 })
+              : Response.json({ error: 'Function tools require /v1/responses.' }, { status: 422 })
+          }
+          expect(url).toBe(baseUrl + '/responses')
+          const output = fetcher.mock.calls.length === 2
+            ? [{ type: 'function_call', id: 'fc_read', status: 'completed', call_id: 'verified-read', name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) }]
+            : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '章节标题是概括本章内容的简短名称。' }] }]
+          return new Response('data: ' + JSON.stringify({ type: 'response.completed', response: { status: 'completed', output,
+            usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 } } }) + '\n\n')
+        }
         expect(url).toBe(baseUrl + '/chat/completions')
         const body = JSON.parse(String(init.body))
         expect(body.model).toBe('deepseek-flash')
-        expect(body.max_tokens).toBeLessThanOrEqual(8192)
+        if (scenario === 'custom-omit') {
+          expect(body.max_completion_tokens).toBeGreaterThan(0)
+          expect(body.max_completion_tokens).toBeLessThanOrEqual(8192)
+          expect(body).not.toHaveProperty('max_tokens')
+          expect(body).not.toHaveProperty('reasoning_effort')
+          expect(body).not.toHaveProperty('thinking')
+        } else {
+          expect(body.max_tokens).toBeLessThanOrEqual(8192)
+          if (scenario === 'custom-no-switch') {
+            expect(body.reasoning_effort).toBe('high')
+            expect(body).not.toHaveProperty('thinking')
+          }
+        }
         const index = fetcher.mock.calls.length
         if (index === 1) {
           const delta = { tool_calls: [{ index: 0, id: 'verified-read', type: 'function', function: {
@@ -151,6 +183,13 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
       expect(await prisma.agentEffectReceipt.count({ where: { operation: { taskRootId: f.rootId, action: 'chapter_read' } } })).toBe(1)
       const attempts = await prisma.agentProviderAttempt.findMany({ where: { operation: { taskRootId: f.rootId } } })
       expect(new Set(attempts.map(attempt => attempt.operationId)).size).toBe(attempts.length)
+      if (protocol) {
+        expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'model.responses.required' } })).toBe(1)
+        expect(attempts.filter(a => a.status === 'failed')).toHaveLength(1)
+        expect(attempts.filter(a => a.status === 'succeeded')).toHaveLength(2)
+        expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'model.transient.separated' } }))
+          .toBe(scenario === 'protocol-missing' ? 1 : 0)
+      }
       const charged = await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId, deltaMilli: { not: 0 } } })
       if (paid) {
         const receipts = await prisma.agentProviderUsageReceipt.findMany({ where: { attempt: { operation: { taskRootId: f.rootId } } } })

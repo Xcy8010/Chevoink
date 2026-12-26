@@ -106,7 +106,8 @@ import { SAVED_PLAN_CLOSING_GUIDANCE } from './task-guidance.js'
 import { incompleteWriteGuidance, recordWriteCutoff, stalledWriteReason, updateWriteCutoffs, writeFamily, type WriteFamily } from './write-sections.js'
 import { createExecutionTextDetector, normalizeExecutionText } from './execution-text-detector.js'
 import { toolSignature, ToolAdmissionGuard } from './tool-signature.js'
-import { argumentRepairGuidance, argumentRepairTools, repeatedOutput, stalledOutputNotice, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
+import { resolveResponsesEndpoint } from '../ai-responses-route.js'
+import { requiresToolReasoning, argumentRepairGuidance, argumentRepairTools, repeatedOutput, stalledOutputNotice, isDraftReferenceRead, pendingDraftRepair, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
 import { skippedSearchForCredits, isTextOnlyModel, mayAutoVerifyWeb, publicWebAnswerGuidance, publicWebAuthorityMessage, publicWebCallId, publicWebObservation, publicWebPendingNotice, publicWebReadSteps, recordedPublicWebStep, textOnlyWebQuestionGuidance, type PublicWebStep } from './public-web-verification.js'
 import { readPublicWebStepDisposition } from './tools/search-tools.js'
 import { emptyResponseRecoveryOutputTokens, isContinuationRequest, isExplicitAuthorEnd, hasAuthorEnded, promisesFurtherAction, requiresNextChapterDelivery } from './completion-guard.js'
@@ -2275,11 +2276,11 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     const completedWritingWrapUp: { value: NonNullable<Awaited<ReturnType<typeof readCompletedWritingDelivery>>> | null } = { value: null }
     let requireCurrentReviewClearance = false
 
-    /** P1 信道重复命中处置：观察模式只记日志零干预；干预模式首次提醒、二次命中强制收尾 */
+    /** 同一任务只提示一次。重复措辞不能证明工具或正文没有进展。 */
     const handleRepeatHit = (gram: string | null): void => {
       if (!gram) return
       if (env.agentRepeatGuardMode !== 'enforce') {
-        console.warn('[agent-loop] repeat-detector 命中（观察模式，不干预）', runId, JSON.stringify(gram))
+        console.warn('[agent-loop] repeat-detector 命中（观察模式，不干预）', runId)
         return
       }
       if (!repeatReminderSent) {
@@ -2288,9 +2289,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
           role: 'user',
           content: '[系统] 检测到信道正在重复输出同一段内容。立即停止复读，直接输出新内容或推进下一步动作。',
         })
-        return
       }
-      forceWrapUpReason = '信道重复输出同一段内容已终止（复读熔断）。'
     }
 
     /** A local unavailable tool cannot manufacture whole-task failure. Work that
@@ -2674,8 +2673,14 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       const progress = progressForRequest ?? planProgress
       const withChapterProgress = (candidate: ChatMessage[]) =>
         withArgumentRepair(progress ? [...candidate, progress] : candidate, repairingArguments)
+      const route = { model: runtimeModelName, baseUrl: modelRuntime.baseUrl ?? env.aiTextBaseUrl,
+        reasoningEffort: modelRuntime.reasoningEffort, reasoningParameterMode: modelRuntime.reasoningParameterMode,
+        toolCallingProtocol: modelRuntime.toolCallingProtocol }
+      const requireToolReasoning = !resolveResponsesEndpoint(route) && requiresToolReasoning({
+        provider: modelRuntime.provider ?? env.aiTextProvider, model: runtimeModelName, providerBaseUrl: route.baseUrl,
+        reasoningEffort: route.reasoningEffort, thinkingEnabled: modelRuntime.thinkingEnabled })
       const estimateRequest = (candidate: ChatMessage[]) =>
-        estimateProviderMessagesTokens(projectPersonalizedMessages(withChapterProgress(candidate), personalization), textOnlyModel) + requestOverheadTokens
+        estimateProviderMessagesTokens(projectPersonalizedMessages(withChapterProgress(candidate), personalization), textOnlyModel, requireToolReasoning) + requestOverheadTokens
       const closingDelivery = completedWritingWrapUp.value
       const needsClosingSource = chapterMemoryWrapUp || todoItems.some(item => item.status === 'pending' || item.status === 'in_progress')
       deliveryReminder.content = [
@@ -4021,7 +4026,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
         forceWrapUpLocal = pendingReviews.size > 0
       }
 
-      // P0/P1 熔断收尾：结构熔断优先级更高（上方已 return），这里处理重复签名第 4 次/复读二次命中
+      // 仅处理仍未解决的交付或回执问题。
       if (forceWrapUpReason) {
         const reason = forceWrapUpReason
         forceWrapUpReason = null

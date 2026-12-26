@@ -927,6 +927,34 @@ describe('lossless tool argument transport', () => {
     await expect(invoke()).rejects.toMatchObject({ code: 'AI_PROVIDER_ERROR', status: 502 })
     expect(fetch).toHaveBeenCalledTimes(1)
   })
+  describe.each(['deepseek-flash', 'gemini-fixture', 'glm-fixture', 'gpt-fixture', 'claude-sonnet-5-5', 'unknown-alias'])('compatible route %s', model => {
+    it.each([
+      ['medium', 'unknown', undefined], ['high', 'unknown', undefined], ['max', 'unknown', undefined],
+      ['high', 'verified', true], ['high', 'verified', false], ['high', 'unconfirmed', false], ['high', 'unsupported', false],
+    ] as const)('preserves the model with effort %s, tools %s and thinking %s', async (effort, status, thinkingEnabled) => {
+      const { readStoredModelCapabilities } = await vi.importActual<typeof import('../../api/lib/credits.js')>('../../api/lib/credits.js')
+      const { isTextOnlyModel } = await import('../../api/lib/agent/public-web-verification.js')
+      const runtime = readStoredModelCapabilities({ reasoningEfforts: [effort], defaultReasoningEffort: effort,
+        ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
+        ...(status === 'unknown' ? {} : { capabilityValidation: { version: 1, text: 'verified', tools: status } }) })
+      const textOnlyModel = isTextOnlyModel(runtime)
+      const tools = [{ type: 'function' as const, function: { name: 'scene_task_build', description: 'fixture', parameters: { type: 'object' } } }]
+      const chunks = status === 'unsupported'
+        ? [{ choices: [{ delta: { content: '只读回复' }, finish_reason: 'stop' }] }]
+        : [delta('{}', true), ending('tool_calls')]
+      stream(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n')
+      const result = await chatWithTools({ model, textOnlyModel, tools: textOnlyModel ? [] : tools, provider: 'custom',
+        providerApiKey: 'fixture', providerBaseUrl: 'https://fixture.invalid/v1', messages: [{ role: 'user', content: '核对' }],
+        reasoningEffort: runtime.defaultReasoningEffort, thinkingEnabled: runtime.thinkingEnabled,
+        usageLog: { userId: 'test', action: 'workspaceAgent' } })
+      expect(fetch).toHaveBeenCalledOnce()
+      const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body))
+      expect(body.model).toBe(model)
+      expect(body.tools).toEqual(status === 'unsupported' ? undefined : tools)
+      if (status === 'unsupported') expect(result).toMatchObject({ content: '只读回复', toolCalls: [] })
+      else expect(result.toolCalls).toMatchObject([{ name: 'scene_task_build' }])
+    })
+  })
   it('requests native tool calls during correction without changing the allowed tool list', async () => {
     stream(`data: ${JSON.stringify(delta('{}', true))}\n\ndata: ${JSON.stringify(ending('tool_calls'))}\n\n`)
     const tools = [{ type: 'function' as const, function: { name: 'scene_task_build', description: 'test', parameters: { type: 'object' } } }]
@@ -946,6 +974,32 @@ describe('lossless tool argument transport', () => {
     expect(body).not.toHaveProperty('tool_choice')
     expect(body).toMatchObject({ model, tools, reasoning_effort: 'high' })
     expect(result.toolCalls).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+  it.each([
+    ['deepseek/alias', 'https://fixture.invalid/v1'],
+    ['alias', 'https://gateway.deepseek.com/v1'],
+    ['deepseek_v4', 'https://fixture.invalid/v1'],
+    ['deepseek-flash', 'https://fixture.invalid/v1'],
+  ])('agrees on thinking history and tool choice for BYOK %s via %s', async (model, providerBaseUrl) => {
+    const switchOnly = model === 'deepseek-flash'
+    stream(`data: ${JSON.stringify(ending('stop'))}\n\n`)
+    const tools = [{ type: 'function' as const, function: { name: 'chapter_read', description: 'test', parameters: { type: 'object' } } }]
+    await chatWithTools({ messages: [
+      { role: 'assistant', content: null, toolCalls: [{ id: 'old', name: 'chapter_read', arguments: '{}' }] },
+      { role: 'tool', toolCallId: 'old', content: '已读原稿' },
+    ], tools, toolChoice: 'required', provider: 'custom', providerBaseUrl, model,
+    reasoningEffort: switchOnly ? 'none' : 'high',
+    ...(switchOnly ? { thinkingEnabled: true, reasoningParameterMode: 'omit' as const } : {}),
+    providerApiKey: 'fake-test-key', usageLog: { userId: 'test', action: 'workspaceAgent' } })
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string)
+    expect(body).not.toHaveProperty('tool_choice')
+    expect(body.tools).toEqual(tools)
+    if (switchOnly) {
+      expect(body.thinking).toEqual({ type: 'enabled' })
+      expect(body).not.toHaveProperty('reasoning_effort')
+    }
+    expect(body.messages).toEqual([{ role: 'user', content: expect.stringContaining('已读原稿') }])
     expect(fetch).toHaveBeenCalledOnce()
   })
   it('applies the forced choice restriction even without thinking and leaves unrelated models alone', () => {

@@ -75,7 +75,7 @@ export async function resolveDurablePhysicalRoute<T extends PhysicalRuntime>(run
 }
 
 const rejectedReceipt = z.object({ outcome: z.literal('failed'), result: z.object({
-  httpStatus: z.number().int(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(), cleanQuotaRefusal: z.literal(true).optional(),
+  httpStatus: z.number().int(), responsesRequired: z.literal(true).optional(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(), cleanQuotaRefusal: z.literal(true).optional(),
 }).strict() }).strict()
 
 export function rejectedRouteCanFailOver(status: number, usage: ProviderUsage | null) {
@@ -84,8 +84,9 @@ export function rejectedRouteCanFailOver(status: number, usage: ProviderUsage | 
   return [408, 500, 502, 503, 504].includes(status) && explicitlyZero
 }
 
-export function isTransientModelRejection(result: { httpStatus: number; code?: string }) {
-  return !result.code && ([408, 425, 429].includes(result.httpStatus) || result.httpStatus >= 500 && result.httpStatus < 600)
+export function isTransientModelRejection(result: { httpStatus: number; code?: string; responsesRequired?: true }) {
+  return !result.code && (result.responsesRequired === true && [400, 422].includes(result.httpStatus)
+    || [408, 425, 429].includes(result.httpStatus) || result.httpStatus >= 500 && result.httpStatus < 600)
 }
 
 export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operation: AgentOperation,
@@ -123,9 +124,10 @@ export async function readRejectedRoute(tx: RuntimeTx, state: Execution, operati
 }
 
 export const PRE_DISPATCH_FAILURE = 'RUNTIME_PRE_DISPATCH_FAILED'
+export const retryableUnsent = z.enum([PRE_DISPATCH_FAILURE, 'RUNTIME_CONTENTION_TIMEOUT', 'RUNTIME_UNSENT_SAVE_CONFLICT',
+  'P2024', 'P2037', 'P2028'])
 const retryableBeforeDispatch = z.enum(['CREDITS_EXHAUSTED', 'CREDITS_RESERVED', 'CREDITS_ACCOUNT_SUSPENDED',
-  'CREDITS_GLOBALLY_PAUSED', STALE_PERSONALIZATION_REQUEST, 'RUNTIME_CONTENTION_TIMEOUT', 'MODEL_AUTO_RETRY_EXPIRED',
-  'RUNTIME_UNSENT_SAVE_CONFLICT', PRE_DISPATCH_FAILURE])
+  'CREDITS_GLOBALLY_PAUSED', STALE_PERSONALIZATION_REQUEST, 'MODEL_AUTO_RETRY_EXPIRED', ...retryableUnsent.options])
 const unsentRetryResult = z.object({ outcome: z.literal('cancelled'),
   result: z.object({ code: retryableBeforeDispatch, dispatched: z.literal(false) }).strict(),
 }).strict()

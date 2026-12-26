@@ -40,8 +40,10 @@ export function requiresResponsesToolProtocol(status: number, message: unknown):
   const text = message.slice(0, 1500)
   if (!/\b(?:function(?:s| calls?)?|tools?)\b/i.test(text)) return false
   const responses = '(?:the\\s+)?(?:OpenAI\\s+)?(?:/v1/responses\\b|Responses\\s+API\\b)'
-  if (new RegExp('\\b(?:not|never|cannot|can\'t)\\s+use\\s+' + responses, 'i').test(text)) return false
-  return new RegExp('\\b(?:use|switch to|requires?|only available (?:in|via|on)|supported only (?:in|via|on))\\s+' + responses, 'i').test(text)
+  const direction = '(?:use|switch to|requires?|only available (?:in|via|on)|supported only (?:in|via|on))\\s+' + responses
+  const negation = "(?:not|never|cannot|[a-z]+n['’]t|avoid|no need to)"
+  if (new RegExp('\\b' + negation + '\\s+(?:ever\\s+|need to\\s+|have to\\s+)?' + direction, 'i').test(text)) return false
+  return new RegExp('\\b' + direction, 'i').test(text)
 }
 
 /** These fields come from the hash-verified, server-encoded request snapshot. */

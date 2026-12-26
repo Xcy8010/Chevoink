@@ -99,7 +99,7 @@ export async function beginDurableChat(input: {
         return runtimeError('RUNTIME_RECEIPT_INVALID', '原失败模型回执不能安全恢复。')
       }
       const failed = z.object({ outcome: z.literal('failed'), result: z.object({ httpStatus: z.number().int().min(100).max(599),
-        code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(), cleanQuotaRefusal: z.literal(true).optional() }).strict() }).strict()
+        responsesRequired: z.literal(true).optional(), code: z.literal('AI_PROVIDER_QUOTA_EXCEEDED').optional(), cleanQuotaRefusal: z.literal(true).optional() }).strict() }).strict()
       const cancelled = z.object({ outcome: z.literal('cancelled'), result: z.object({ code: z.string().min(1).max(96).regex(/^[A-Z0-9_]+$/),
         dispatched: z.literal(false) }).strict() }).strict()
       const parsed = saved.status === 'failed' ? failed.safeParse(saved.result) : cancelled.safeParse(saved.result)
@@ -190,13 +190,15 @@ export async function beginDurableChat(input: {
       await recordProviderResult({ ...identity, outcome: 'unknown', result: { reason, ...(partial ?? {}) } })
       await observeGoalUsage(goalUsageKey, { inputTokens: null, outputTokens: null, creditsMilli: 0, status: 'unknown' })
     },
-    async rejected(httpStatus: number, rejection?: { quotaExceeded: boolean; cleanQuotaRefusal?: boolean; usage?: ProviderUsageObservation }) {
+    async rejected(httpStatus: number, rejection?: { quotaExceeded: boolean; retryAfterMs?: number; responsesRequired?: true; cleanQuotaRefusal?: boolean; usage?: ProviderUsageObservation }) {
       if (rejection?.usage) {
         await recordProviderUsage({ ...identity, revision: revision + 1, usage: rejection.usage })
         revision += 1
         previousUsageHash = runtimeJson(rejection.usage).hash
       }
-      await recordProviderResult({ ...identity, outcome: 'failed', result: { httpStatus,
+      await recordProviderResult({ ...identity, outcome: 'failed', retryAfterMs: rejection?.retryAfterMs, result: { httpStatus,
+        ...(rejection?.responsesRequired && operation.action === 'workspaceAgent' && !operation.parentOperationId
+          ? { responsesRequired: true } : {}),
         ...(rejection?.cleanQuotaRefusal && operation.action === 'workspaceAgent' && !operation.parentOperationId
           ? { cleanQuotaRefusal: true } : {}),
         ...(rejection?.quotaExceeded ? { code: 'AI_PROVIDER_QUOTA_EXCEEDED' } : {}) } })

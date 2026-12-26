@@ -493,6 +493,28 @@ function queue(...responses: Response[]) {
   })
 }
 
+it('keeps progressing after repeated phrasing even when repetition reminders are enabled', async () => {
+  const { env } = await import('../../api/config/env.js')
+  const mode = env.agentRepeatGuardMode
+  env.agentRepeatGuardMode = 'enforce'
+  try {
+    const read = tool('chapter_read', async () => ({ output: '已有新线索。' }))
+    mocks.tools = [read]
+    mocks.chat.mockImplementationOnce(async (input: Parameters<typeof chatType>[0]) => {
+      for (const phrase of ['甲', '乙', '丙']) input.onChunk?.({ type: 'reasoning-delta', delta: phrase.repeat(250) })
+      input.onChunk?.({ type: 'tool-call-start', id: 'read', name: read.name })
+      return response('', [call('read', read.name)])
+    })
+    queue(response('本章已经交代了新线索。'))
+    await run('核对本章的线索。')
+    expect(read.execute).toHaveBeenCalledOnce()
+    expect(mocks.chat).toHaveBeenCalledTimes(2)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  } finally {
+    env.agentRepeatGuardMode = mode
+  }
+})
+
 it('publishes one activity title from an ordinary tool turn without streaming it as prose or dispatching a new call', async () => {
   const title = '核对老周的出场时间'
   const text = '第三章写的是老周先收到了电报。'

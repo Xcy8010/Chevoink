@@ -15,7 +15,7 @@ import { resolveSystemModelConfig } from './model-lifecycle.js'
 import { decryptSecret } from './secret-box.js'
 import { createHmac, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { toProviderMessages } from './agent/tool-turn-history.js'
+import { requiresToolReasoning, toProviderMessages } from './agent/tool-turn-history.js'
 import { textOnlyWebQuestionGuidance } from './agent/public-web-verification.js'
 import { reviewResponseFormatPayload, type ReviewResponseFormat } from './ai-response-format.js'
 import type { Prisma } from '@prisma/client'
@@ -668,10 +668,6 @@ function isDeepSeekProvider(input: { provider?: string | null; providerBaseUrl?:
   catch { return false }
 }
 
-export function requiresToolReasoning(input: { provider?: string | null; providerBaseUrl?: string | null; model: string; reasoningEffort: string }) {
-  return isDeepSeekProvider(input) && (input.reasoningEffort !== 'none' || /reasoner|deepseek-r1/i.test(input.model))
-}
-
 function isGlmProvider(input: { provider?: string | null; providerBaseUrl?: string | null; model: string }): boolean {
   const provider = input.provider?.trim().toLowerCase() ?? ''
   const baseUrl = input.providerBaseUrl?.trim().toLowerCase() ?? ''
@@ -858,17 +854,12 @@ export function resolveBoundedReviewReasoningEffort(
  * Detect custom routes by model/host too; never disable reasoning to force a call. */
 export function buildProviderToolChoice(input: ProviderReasoningInput, requested?: 'required'): Record<string, unknown> {
   if (!requested) return {}
-  let hostname = ''
-  try { hostname = new URL(input.providerBaseUrl ?? '').hostname.toLowerCase() } catch { /* model/provider still identify proxies */ }
   const model = input.model.trim().toLowerCase()
   // These Claude models reject forced tool use at every effort, including
   // through gateways mapping "required" to "any". Keep the tools available.
   // https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use
   if (/(?:^|[/:.])claude-(?:(?:sonnet|opus)-5[.-]5|(?:fable|mythos)-5[.-][12])(?:$|[-:@])/u.test(model)) return {}
-  const deepseek = input.provider?.trim().toLowerCase() === 'deepseek'
-    || /(?:^|\/)deepseek[-/]/.test(model)
-    || hostname === 'deepseek.com' || hostname.endsWith('.deepseek.com')
-  if (deepseek && (input.reasoningEffort !== 'none' || model.includes('reasoner') || /deepseek-r1/.test(model))) return {}
+  if (requiresToolReasoning(input)) return {}
   return { tool_choice: requested }
 }
 
@@ -927,6 +918,7 @@ export type ChatWithToolsParams = {
   outputTokenParameter?: 'max_tokens' | 'max_completion_tokens'
   reasoningParameterMode?: 'native' | 'omit'
   temperature?: number
+  recoveredResponsesProtocol?: boolean
   toolCallingProtocol?: import('../../shared/contracts/index.js').ToolCallingProtocol
   /** Verified capability of the selected physical route. */
   textOnlyModel?: boolean
@@ -1082,7 +1074,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   const observed = toolRouteKey ? responsesToolRouteHints.get(toolRouteKey) : undefined
   const responsesEndpoint = possibleResponses && (useConfirmedAlternative || frozenMain?.endpoint === possibleResponses
     || (params.semanticCompaction && frozenAuxiliary?.endpoint === possibleResponses)
-    || (observed !== undefined && observed > Date.now())
+    || (params.toolCallingProtocol !== 'chat' && (params.recoveredResponsesProtocol || observed !== undefined && observed > Date.now()))
     || resolveResponsesEndpoint({ ...route, toolCallingProtocol: params.toolCallingProtocol })) ? possibleResponses : null
   const frozenSummary = params.semanticCompaction && params.durableExecution?.summarySource && params.usageLog.action === 'agent_context_summary'
   const summaryResponses = frozenSummary && frozenAuxiliary?.endpoint === responsesEndpoint
@@ -1114,7 +1106,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       { role: 'system', content: params.deviceToolWindowNote })
   }
   const requireToolReasoning = !responsesEndpoint && requiresToolReasoning({ provider: params.provider ?? env.aiTextProvider,
-    providerBaseUrl: baseUrl, model, reasoningEffort })
+    providerBaseUrl: baseUrl, model, reasoningEffort, thinkingEnabled: params.thinkingEnabled })
   const providerMessages = frozenRequest ? null : toProviderMessages(projectedMessages, responsesBinding, params.textOnlyModel, requireToolReasoning)
   const hasToolWork = params.tools.length > 0 || providerMessages?.some(message => message.role === 'tool')
   if (params.toolCallingProtocol === 'responses' && !responsesEndpoint && hasToolWork) {
@@ -1148,7 +1140,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     ? params.reviewReasoning.kind === 'off' ? 'none' : params.reviewReasoning.effort
     : params.reasoningParameterMode === 'omit' ? undefined : reasoningEffort
   const toolChoice = !frozenRequest && params.tools.length > 0 ? buildProviderToolChoice({
-    provider: params.provider ?? env.aiTextProvider, providerBaseUrl: baseUrl, model, reasoningEffort,
+    provider: params.provider ?? env.aiTextProvider, providerBaseUrl: baseUrl, model, reasoningEffort, thinkingEnabled: params.thinkingEnabled,
   }, params.toolChoice) : {}
   const body: Record<string, unknown> = frozenRequest ? structuredClone(frozenRequest.body)
     : useResponses ? buildResponsesToolRequest({
@@ -1360,7 +1352,26 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     }
     const cache = extractCacheTokens(observedUsage ?? {})
     const cleanRejection = !payload[unreadableRejection] && !response.redirected && !Object.keys(payload).some(field => ['output', 'choices', 'content'].includes(field))
+    const modelAccessDenied = !durable && tier === 'lite' && Boolean(params.physicalRouteId)
+      && response.status === 403
+    const workspaceUnavailable = response.status === 503 && ['workspaceAgent', 'agentLoopTurn'].includes(params.usageLog.action)
+    // An explicit gateway rejection is distinct from an ambiguous transport failure.
+    const retryableGateway = durable && (durableMain || auxiliaryReview)
+      && ([408, 425].includes(response.status) || response.status >= 500 && response.status < 600)
+      && (payload.usage == null || reportedPrompt === 0 && reportedCompletion === 0)
+    // Only a provider's explicit tool-protocol refusal permits a fresh request on
+    // the same HTTPS route. Never reinterpret generic 400s or partial output.
+    const protocolRefusal = !useResponses && params.toolCallingProtocol !== 'chat' && toolRouteKey && hasToolWork
+      && cleanRejection && !quotaRejected && (payload.usage == null || reportedPrompt === 0 && reportedCompletion === 0)
+      && requiresResponsesToolProtocol(response.status, payload.error?.message ?? payload.error)
+    const recoverProtocol = durableMain && !params.durableExecution?.parentOperationId && protocolRefusal
+    const retryable = cleanRejection && !quotaRejected && (recoverProtocol || retryableGateway
+      || routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied))
+    const rejection = retryable ? new ModelRouteRejected(response.status, response.headers.get('retry-after'),
+      workspaceUnavailable ? PROVIDER_SERVICE_UNAVAILABLE_MESSAGE : undefined, modelAccessDenied) : null
     await durable?.rejected(response.status, { quotaExceeded: quotaRejected,
+      ...(recoverProtocol ? { responsesRequired: true } : {}),
+      ...(durableMain && rejection && response.status !== 404 ? { retryAfterMs: rejection.retryAfterMs } : {}),
       ...(quotaRejected && response.status === 402 && cleanRejection && payload.usage == null ? { cleanQuotaRefusal: true } : {}),
       ...((reportedPrompt != null || reportedCompletion != null || quotaRejected || payload.usage != null || !cleanRejection) ? { usage: {
       source: cleanRejection && reportedPrompt != null && reportedCompletion != null ? 'reported' : 'unknown',
@@ -1379,8 +1390,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
       await syncGoalLegacyUsage(prepared.id)
     } else await markUnobservedUsage(prepared?.id)
     if (quotaRejected) throw providerQuotaError(tier === 'custom')
-    if (!useResponses && toolRouteKey && hasToolWork && !response.redirected && payload.usage == null
-      && requiresResponsesToolProtocol(response.status, payload.error?.message)) {
+    if (protocolRefusal && toolRouteKey && !recoverProtocol) {
       // Durable requests already have an exact failed receipt. Keep their
       // immutable payload and choose the observed route on the next new turn.
       if (durable) rememberResponsesToolRoute(toolRouteKey)
@@ -1389,18 +1399,8 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
         throw new ResponsesToolProtocolRequired()
       }
     }
-    const modelAccessDenied = !durable && tier === 'lite' && Boolean(params.physicalRouteId)
-      && response.status === 403
-    const workspaceUnavailable = response.status === 503 && ['workspaceAgent', 'agentLoopTurn'].includes(params.usageLog.action)
-    // An explicit gateway rejection is distinct from an ambiguous transport failure.
-    const retryableGateway = durable && (durableMain || auxiliaryReview)
-      && ([408, 425].includes(response.status) || response.status >= 500 && response.status < 600)
-      && (payload.usage == null || reportedPrompt === 0 && reportedCompletion === 0)
-    if (cleanRejection && (retryableGateway
-      || routeRejectionMayRetry(response.status, reportedPrompt, reportedCompletion, params.physicalRouteId, modelAccessDenied))
-      && (durable || await hasKnownZeroProviderRejection(prepared?.id, params.usageLog.userId, response.status))) {
-      throw new ModelRouteRejected(response.status, response.headers.get('retry-after'),
-        workspaceUnavailable ? PROVIDER_SERVICE_UNAVAILABLE_MESSAGE : undefined, modelAccessDenied)
+    if (rejection && (durable || await hasKnownZeroProviderRejection(prepared?.id, params.usageLog.userId, response.status))) {
+      throw rejection
     }
     if (workspaceUnavailable && !durable) throw new DataAccessError(502, 'AI_PROVIDER_SERVICE_UNAVAILABLE', PROVIDER_SERVICE_UNAVAILABLE_MESSAGE)
     throw new DataAccessError(

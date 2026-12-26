@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../../shared/agent-interruption.js'
 import { databaseNow, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
-import { advanceRejectedModelRoute, canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, isTransientModelRejection, confirmRejectedModelRoute, PRE_DISPATCH_FAILURE, readProviderFailureReceipt,
+import { advanceRejectedModelRoute, canSeparateFailedUsage, hasAuthorRetry, hasSeparateModelRetry, isTransientModelRejection, confirmRejectedModelRoute, retryableUnsent, readProviderFailureReceipt,
   readRejectedRoute, readRetryableUnsentModel, readUnsentModelReceipt } from './runtime-model-failover.js'
 import { hasTurnContinuation, recoveryHistory } from './runtime-interrupted-turn.js'
 import { appendModelRetryFrameInTransaction, readExecutionStateInTransaction } from './runtime-state.js'
@@ -14,7 +14,6 @@ import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.
 type Execution = Awaited<ReturnType<typeof readExecutionStateInTransaction>>
 const recoveryEvidence = z.object({ attemptId: z.string(), started: z.number().int().safe(),
   historyHash: z.string().length(64), epoch: z.string() })
-const retryableUnsent = z.enum([PRE_DISPATCH_FAILURE, 'RUNTIME_CONTENTION_TIMEOUT', 'RUNTIME_UNSENT_SAVE_CONFLICT'])
 const recoveryEvent = z.union([
   recoveryEvidence.extend({ httpStatus: z.number().int() }).strict(),
   recoveryEvidence.extend({ code: retryableUnsent }).strict(),
@@ -37,15 +36,18 @@ export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, sta
   let failure: Failure
   let attemptId: string
   let awaitingUsage = false
+  let scheduledEpoch: string | undefined
+  let failureHash: string | undefined
   if (operation.status === 'cancelled') {
     const unsent = await readRetryableUnsentModel(tx, state, operation)
     const cause = retryableUnsent.safeParse(unsent?.code)
     if (!unsent || !cause.success) return null
     failure = { code: cause.data }
     attemptId = unsent.attempt.id
-    if (unsent.attempt.runId !== lease.runId || unsent.attempt.ownerEpoch !== lease.epoch) {
-      return { frame, failure }
-    }
+    if (unsent.attempt.runId !== lease.runId || unsent.attempt.ownerEpoch > lease.epoch
+      || (lease.parent && unsent.attempt.ownerEpoch !== lease.epoch)) return { frame, failure }
+    // A replacement worker for this very run can inherit a proven non-dispatch.
+    scheduledEpoch = String(unsent.attempt.ownerEpoch)
   } else {
     if (operation.status !== 'failed') return null
     const rejected = await readProviderFailureReceipt(tx, lease.taskRootId, operation.id)
@@ -54,9 +56,13 @@ export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, sta
     const { usageReceipt: usage } = rejected
     failure = { httpStatus: rejected.rejection.httpStatus }
     attemptId = rejected.id
+    failureHash = rejected.resultHash ?? undefined
     awaitingUsage = !isExplicitlyZeroProviderUsage(usage)
     // Null on a terminal HTTP rejection differs from a partial response or malformed usage.
     if (!canSeparateFailedUsage(usage, rejected.rejection)) return null
+    // Parent and child budgets cannot separate a missing main-turn receipt.
+    // Retain the original cursor until the child has verifiable usage.
+    if (lease.parent && !usage) return { frame, failure }
   }
   const historyHash = recoveryHistory(frame.state.messages)
   const where = { taskRootId: lease.taskRootId, runId: lease.runId, type: { in: ['model.transient.retried', 'model.stream_retry'] },
@@ -68,19 +74,29 @@ export async function planModelRecovery(tx: RuntimeTx, lease: RunLeaseToken, sta
   const count = previous.length < 6 ? previous.length : await tx.agentExecutionOutbox.count({ where })
   const key = 'model-wait:' + attemptId
   const limited = 'httpStatus' in failure && failure.httpStatus === 429
-  let scheduledEpoch: string | undefined
   let notBefore = now + (retryAfterMs ?? 0)
   let ready = now + retryDelay(count, retryAfterMs ?? (limited ? 6000 : 0))
   if (limited && !retryAfterMs) ready = Math.max(ready, now + 6000)
   if (retryAfterMs === null) {
     const saved = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: key } })
-    const data = z.object({ ready: z.number().int().safe(), notBefore: z.number().int().safe(),
-      epoch: z.string().regex(/^\d+$/), historyHash: z.literal(historyHash), configurationHash: z.literal(state.head.configurationHash),
-    }).safeParse(saved?.payload)
-    if (!data.success || saved?.operationId !== operation.id || saved.runId !== lease.runId
-      || saved.taskRootId !== lease.taskRootId || saved.type !== 'model.wait.scheduled') return null
-    ;({ ready, notBefore } = data.data)
-    scheduledEpoch = data.data.epoch
+    if (!saved && failureHash) {
+      const cooldown = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: 'model-cooldown:' + attemptId } })
+      const data = z.object({ attemptId: z.literal(attemptId), resultHash: z.literal(failureHash),
+        epoch: z.string().regex(/^\d+$/), notBefore: z.number().int().safe().nonnegative() }).strict().safeParse(cooldown?.payload)
+      if (!data.success || cooldown?.operationId !== operation.id || cooldown.runId !== lease.runId
+        || cooldown.taskRootId !== lease.taskRootId || cooldown.type !== 'model.cooldown.recorded') return null
+      notBefore = data.data.notBefore
+      ready = Math.max(ready, notBefore)
+      scheduledEpoch = data.data.epoch
+    } else {
+      const data = z.object({ ready: z.number().int().safe(), notBefore: z.number().int().safe(),
+        epoch: z.string().regex(/^\d+$/), historyHash: z.literal(historyHash), configurationHash: z.literal(state.head.configurationHash),
+      }).safeParse(saved?.payload)
+      if (!data.success || saved?.operationId !== operation.id || saved.runId !== lease.runId
+        || saved.taskRootId !== lease.taskRootId || saved.type !== 'model.wait.scheduled') return null
+      ;({ ready, notBefore } = data.data)
+      scheduledEpoch = data.data.epoch
+    }
   }
   if (!Number.isSafeInteger(ready)) return null
   const reason = limited ? 'model' : null
@@ -128,12 +144,13 @@ export async function recoverTransientModel(lease: RunLeaseToken, signal: AbortS
       if ('code' in failure && unsent?.code !== failure.code || 'httpStatus' in failure && rejected?.httpStatus !== failure.httpStatus) return null
       const attempt = rejected?.attempt ?? unsent?.attempt
       if (!attempt || attempt.id !== plan.attemptId || attempt.runId !== lease.runId) return null
-      if (attempt.ownerEpoch !== lease.epoch && !(rejected && attempt.ownerEpoch < lease.epoch
+      if (attempt.ownerEpoch !== lease.epoch && !(attempt.ownerEpoch < lease.epoch
         && String(attempt.ownerEpoch) === plan.scheduledEpoch && !lease.parent)) return null
-      if (rejected) {
-        if (!rejected.attempt.usageReceipt && !plan.awaitingUsage) return null
+      if (rejected && !rejected.attempt.usageReceipt && !plan.awaitingUsage) return null
+      if (rejected || unsent) {
         const goalUsage = await tx.agentGoalUsage.findUnique({ where: { sourceKey: `durable:${attempt.id}` } })
-        const separateGoalUsage = !rejected.attempt.usageReceipt && goalUsage?.status === 'unknown'
+        if (goalUsage?.status === 'reserved' && goalUsage.runId === lease.runId) return 'sync'
+        const separateGoalUsage = rejected && !rejected.attempt.usageReceipt && goalUsage?.status === 'unknown'
         if (goalUsage && (goalUsage.runId !== lease.runId || (goalUsage.status !== 'rejected' && !separateGoalUsage)
           || goalUsage.inputTokens || goalUsage.outputTokens || goalUsage.creditsMicros)) return 'pending'
       }
@@ -147,19 +164,42 @@ export async function recoverTransientModel(lease: RunLeaseToken, signal: AbortS
           eventKey: `model-separate-retry:${attempt.id}`, payload: { attemptId: attempt.id, resultHash: attempt.resultHash! } } })
       } else if (rejected) await confirmRejectedModelRoute(tx, lease.taskRootId, rejected)
       // Give each line a retry before asking the original, frozen route pool.
-      const route = rejected && state.configuration.model.tier === 'lite' && plan.count % 2 === 1
+      const changeProtocol = rejected && [400, 422].includes(rejected.httpStatus)
+      if (changeProtocol) {
+        const eventKey = responsesRecoveryKey(lease.taskRootId, plan.configurationHash)
+        await tx.agentExecutionOutbox.upsert({ where: { eventKey }, update: {}, create: {
+          id: randomUUID(), eventKey, type: 'model.responses.required', runId: lease.runId, taskRootId: lease.taskRootId,
+          operationId: operation.id, payload: { attemptId: attempt.id, configurationHash: plan.configurationHash },
+        } })
+      }
+      const route = rejected && !changeProtocol && state.configuration.model.tier === 'lite' && plan.count % 2 === 1
         ? await advanceRejectedModelRoute(tx, lease, state, operation, rejected) : null
       const refreshed = route?.refreshed ?? await appendModelRetryFrameInTransaction(tx, lease, frame)
       await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), type: 'model.transient.retried',
         taskRootId: lease.taskRootId, runId: lease.runId, operationId: operation.id,
         eventKey: `model-transient-retry:${lease.taskRootId}:exec:${frame.state.nextOperationSequence}`, payload: { attemptId: attempt.id, ...failure,
-          started: plan.started, epoch: String(lease.epoch), historyHash: plan.historyHash } } })
+          started: plan.started, epoch: String(unsent ? attempt.ownerEpoch : lease.epoch), historyHash: plan.historyHash } } })
       signal.throwIfAborted()
       return refreshed
     })
-    if (result !== 'pending') return result
+    if (result === 'sync') {
+      signal.throwIfAborted()
+      await (await import('./goal-budget.js')).syncGoalDurableUsage(plan.attemptId)
+    } else if (result !== 'pending') return result
     await waitForAgent(lease, signal, 5000, null, false)
   }
+}
+
+function responsesRecoveryKey(taskRootId: string, configurationHash: string) {
+  return 'model-responses:' + taskRootId + ':' + configurationHash
+}
+
+export async function hasRecoveredResponsesProtocol(tx: RuntimeTx, taskRootId: string, configurationHash: string) {
+  const source = await tx.agentExecutionOutbox.findUnique({
+    where: { eventKey: responsesRecoveryKey(taskRootId, configurationHash) },
+  })
+  return source?.type === 'model.responses.required' && source.taskRootId === taskRootId
+    && (source.payload as { configurationHash?: string } | null)?.configurationHash === configurationHash
 }
 
 export async function readModelRecoverySource(tx: RuntimeTx, lease: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, operationKey: string) {

@@ -225,6 +225,14 @@ export function argumentRepairTools(messages: readonly ChatMessage[]): string[] 
   return batch.names
 }
 
+export function requiresToolReasoning(input: { provider?: string | null; providerBaseUrl?: string | null; model: string; reasoningEffort: string; thinkingEnabled?: boolean }) {
+  const model = input.model.trim().toLowerCase()
+  if (!input.thinkingEnabled && input.reasoningEffort === 'none' && !/reasoner|deepseek-r1/.test(model)) return false
+  if (input.provider?.trim().toLowerCase() === 'deepseek' || /(?:^|\/)deepseek[-_/]/.test(model)) return true
+  const host = URL.parse(input.providerBaseUrl ?? '')?.hostname
+  return host === 'deepseek.com' || Boolean(host?.endsWith('.deepseek.com'))
+}
+
 export function toProviderMessages(messages: ChatMessage[], responsesBinding?: string | true, textOnlyModel?: boolean, requireToolReasoning = false) {
   const output: Array<Record<string, unknown>> = []
   const scheduledIds = messages.flatMap(message => [...scheduledToolHistoryIds(message)])

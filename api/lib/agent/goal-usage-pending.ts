@@ -29,7 +29,7 @@ async function verifiedStreamContinuation(tx: Prisma.TransactionClient, root: st
     && await hasTurnContinuation(tx, root, op, attempt.id)
 }
 
-// Goal accounting classifies a clean 429 as rejected, while the task budget
+// Goal accounting classifies a clean 429 or tool-protocol refusal as rejected, while the task budget
 // still holds its reservation until the missing usage is reconciled.
 export async function isSeparateGoalRateLimit(tx: Prisma.TransactionClient, taskRootId: string,
   attempt: { id: string; runId: string; operationId: string }) {
@@ -37,7 +37,8 @@ export async function isSeparateGoalRateLimit(tx: Prisma.TransactionClient, task
   const failure = await readProviderFailureReceipt(tx, taskRootId, attempt.operationId)
   if (!failure) return (await import('./skill-review-recovery.js')).hasSeparateReviewRetry(tx, taskRootId, attempt, 429)
   return failure.id === attempt.id && failure.runId === attempt.runId && !failure.usageReceipt
-    && failure.rejection.httpStatus === 429 && await hasSeparateModelRetry(tx, taskRootId, attempt.operationId, failure)
+    && (failure.rejection.httpStatus === 429 || failure.rejection.responsesRequired && [400, 422].includes(failure.rejection.httpStatus))
+    && await hasSeparateModelRetry(tx, taskRootId, attempt.operationId, failure)
 }
 
 /** A terminal HTTP rejection may have a separate retry while its original

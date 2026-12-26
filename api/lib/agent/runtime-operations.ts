@@ -330,7 +330,7 @@ export function effectiveProviderAttempts<T extends { id: string; operationId: s
 
 export function retryableUnsentAuxiliary(code: unknown) {
   return ['RUNTIME_RECONCILIATION_REQUIRED', 'RUNTIME_UNSENT_SAVE_CONFLICT', 'RUNTIME_PRE_DISPATCH_FAILED',
-    'RUNTIME_CONTENTION_TIMEOUT', 'P2024', 'P2037'].includes(String(code))
+    'RUNTIME_CONTENTION_TIMEOUT', 'P2024', 'P2037', 'P2028'].includes(String(code))
 }
 
 export async function prepareProviderAttempt(token: RunLeaseToken, input: {
@@ -580,6 +580,7 @@ export async function lockOwnedAttempt(tx: RuntimeTx, userId: string, attemptId:
 }
 
 export async function recordProviderResult(input: {
+  retryAfterMs?: number
   userId: string; attemptId: string; requestHash: string; outcome: 'succeeded' | 'failed' | 'cancelled' | 'unknown'; result: Prisma.InputJsonValue
 }) {
   const captured = { ...input }
@@ -602,6 +603,17 @@ export async function recordProviderResult(input: {
     await tx.agentOperation.update({ where: { id: attempt.operationId }, data: { status: captured.outcome } })
     await outbox(tx, { taskRootId: attempt.operation.taskRootId, operationId: attempt.operationId, runId: attempt.runId,
       eventKey: `result:${attempt.id}:${result.hash}`, type: 'provider.result.recorded', payload: { attemptId: attempt.id, status: captured.outcome, resultHash: result.hash } })
+    // Persist the supplier's delay with the immutable HTTP failure. A worker
+    // can disappear before the executor has a chance to schedule its wait.
+    if (captured.outcome === 'failed' && updated.completedAt && attempt.operation.action === 'workspaceAgent'
+      && !attempt.operation.parentOperationId && captured.retryAfterMs !== undefined) {
+      const notBefore = updated.completedAt.getTime() + captured.retryAfterMs
+      if (Number.isSafeInteger(notBefore) && captured.retryAfterMs >= 0) {
+        await outbox(tx, { taskRootId: attempt.operation.taskRootId, operationId: attempt.operationId, runId: attempt.runId,
+          eventKey: 'model-cooldown:' + attempt.id, type: 'model.cooldown.recorded',
+          payload: { attemptId: attempt.id, resultHash: result.hash, epoch: String(attempt.ownerEpoch), notBefore } })
+      }
+    }
     return updated
   }, { contentionBackoff, contentionScope })
 }
