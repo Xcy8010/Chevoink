@@ -14,7 +14,7 @@ vi.mock('../../api/lib/prisma.js', async original => ({ ...await original<object
   aiUsageLog: { groupBy: vi.fn(async () => []), findMany: vi.fn(async () => []), findUnique: vi.fn(async () => null),
     create: vi.fn(async () => ({ id: 'usage' })), update: vi.fn(async () => ({ id: 'usage' })), updateMany: vi.fn(async () => ({ count: 1 })) },
   appReleaseChannel: { findMany: vi.fn(async () => []) },
-  adminAuditLog: { create: vi.fn(async () => ({})) },
+  adminAuditLog: { findUnique: vi.fn(async () => null), create: vi.fn(async () => ({})) },
   user: { findUnique: vi.fn(async () => ({ role: 'admin', isSuperAdmin: true, bannedAt: null })) },
   $queryRaw: vi.fn(async () => []),
 } }))

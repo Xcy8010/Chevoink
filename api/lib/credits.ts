@@ -246,7 +246,7 @@ async function listPublicModelOptions(tester: boolean, now: number, plan: PlanId
     select: { archivedAt: true, tier: true, provider: true, displayName: true, modelName: true, baseUrl: true, apiKeyCiphertext: true, multiplierBps: true, enabled: true, selectable: true, isDefault: true, metadata: true },
   })
   const activePrices: Awaited<ReturnType<typeof getActiveTokenPrices>> = includePricing
-    ? await getActiveTokenPrices(configs.flatMap(item => isBuiltInModelTier(item.tier) ? [item.tier] : []))
+    ? await getActiveTokenPrices(configs.flatMap(item => isBuiltInModelTier(item.tier) ? [item.tier] : []), configs)
     : new Map()
   if (configs.length === 0) return MODEL_FALLBACKS.map(item => {
     const price = item.multiplier === 0 ? undefined : activePrices.get(item.tier)

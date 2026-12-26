@@ -72,7 +72,7 @@ async function freezeWork(ctx: ToolContext, args: DossierWork['args']): Promise<
   const route = auxiliaryRouteForRuntime({ ...runtime, honorAssignedReasoning: true }, { tier: runtime.tier, customModelId, reasoningEffort: runtime.reasoningEffort }, env.aiTextMaxOutputTokens)
   delete route.responseFormat
   return dossierWorkSchema.parse({ ...initial.build, searchRoute: search.route, route,
-    price: await resolveDurableTokenPrice(lease, `${ctx.durableDossier!.operationKey}:dossier-price`, runtime.tier, runtime.multiplierBps, !assigned && ctx.modelSelection?.tier === runtime.tier ? ctx.modelSelection.tokenPrice : undefined) })
+    price: await resolveDurableTokenPrice(lease, `${ctx.durableDossier!.operationKey}:dossier-price`, runtime.tier, runtime.multiplierBps, (!assigned && ctx.modelSelection?.tier === runtime.tier ? ctx.modelSelection.tokenPrice : undefined) ?? runtime.tokenPrice) })
 }
 
 export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, raw: unknown): Promise<ToolResult> {

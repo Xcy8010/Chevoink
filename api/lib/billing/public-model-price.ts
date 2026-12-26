@@ -8,9 +8,9 @@ import type { CreditModelOption } from '../../../shared/contracts/credits.js'
 import type { TokenPrice } from './token-price.js'
 import { admitModelPrice } from './model-activity-price.js'
 
-export function publicModelPrice(model: { multiplierBps: number; metadata?: unknown }, tier: CreditModelOption['tier'], card?: TokenPrice | null, now = Date.now(), plan: PlanId = 'free') {
+export function publicModelPrice(model: { multiplierBps: number; metadata?: unknown }, tier: CreditModelOption['tier'], card?: TokenPrice | null, now = Date.now(), plan: PlanId = 'free', image = false) {
   const config = readModelActivities(model.metadata), base = baseModelMultiplier(model, now)
-  const activity = config ? evaluateModelActivity(config, base, now, plan) : null
+  const activity = (image || base !== 0) && config ? evaluateModelActivity(config, base, now, plan) : null
   const price = admitModelPrice(model, tier, card, now, plan)
   const ratio = price.activity && price.activity.baseMultiplierBps > 0 ? price.activity.effectiveMultiplierBps / price.activity.baseMultiplierBps : 1
   const metadata = model.metadata && typeof model.metadata === 'object' ? model.metadata as Record<string, unknown> : {}
@@ -29,7 +29,7 @@ export function publicModelPrice(model: { multiplierBps: number; metadata?: unkn
 }
 
 export function publicImagePrice(model: { displayName: string; enabled: boolean; multiplierBps: number; metadata?: unknown }, now = Date.now(), plan: PlanId = 'free'): PublicImageModel {
-  const fields = publicModelPrice(model, 'speed', null, now, plan), price = admitImagePrice(model, now, plan)
+  const fields = publicModelPrice(model, 'speed', null, now, plan, true), price = admitImagePrice(model, now, plan)
   const access = modelPlanFlags(model.metadata, plan)
   return { label: model.displayName, available: model.enabled && !access.planRestricted, ...access, publicDescription: fields.publicDescription, publicFeatures: fields.publicFeatures,
     basePerCallCredits: 6, perCallCredits: price.amountMilli / 1000,

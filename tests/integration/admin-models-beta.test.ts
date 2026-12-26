@@ -1,3 +1,9 @@
+import { planOrder } from '../../shared/membership.js'
+import { assertModelPlanAccess } from '../../api/lib/model-plan.js'
+import { resolveTokenPrice } from '../../api/lib/billing/resolve-token-price.js'
+import { publicModelPrice } from '../../api/lib/billing/public-model-price.js'
+import { calculateV2UserChargeMilli } from '../../api/lib/billing/pricing.js'
+import { createRateCard, transitionRateCard, getActiveTokenPrice, publishStandardCatalog } from '../../api/lib/billing/rate-cards.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Prisma } from '@prisma/client'
@@ -26,6 +32,8 @@ async function fixture(work: (f: { adminId: string; userId: string; created: str
   try { await work({ adminId, userId, created }) }
   finally {
     await prisma.aiUsageLog.deleteMany({ where: { userId: { in: [userId, adminId] } } })
+    await prisma.creditRateCardEvent.deleteMany({ where: { card: { createdBy: adminId } } })
+    await prisma.creditRateCard.deleteMany({ where: { createdBy: adminId } })
     await prisma.aiModelConfigVersion.deleteMany({ where: { modelConfigId: { in: created } } })
     await prisma.aiModelSystemBinding.deleteMany({ where: { modelConfigId: { in: created } } })
     await prisma.aiModelConfig.deleteMany({ where: { id: { in: created } } })
@@ -44,6 +52,131 @@ async function expiredAccount(userId: string, balance = 10000) {
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve }); return { promise, release } }
 
 describe.runIf(available)('admin dynamic catalog and independent public beta on isolated PostgreSQL', () => {
+  it('publishes reviewed catalog prices atomically and settles every plan at the advertised rate', async () => fixture(async f => {
+    const members = planOrder.filter(plan => plan !== 'free')
+    const models = []
+    const activities = (multiplierBps: number, enabled = true) => ({ revision: 1, timezone: 'Asia/Shanghai' as const, rules: [{
+      id: 'member', name: '会员折扣', enabled, weekdays: [0, 1, 2, 3, 4, 5, 6], allDay: true, startTime: '00:00', endTime: '00:00',
+      startDate: null, endDate: null, allowedPlans: members, multiplierBps,
+    }] })
+    for (const [label, base, member, exclusive] of [
+      ['随笔', 0, 0, false], ['速写', 7500, 5200, false], ['执笔', 9500, 6500, false],
+      ['铺陈', 11500, 11500, true], ['精写', 12500, 12500, true], ['妙笔', 18000, 15000, false],
+    ] as const) {
+      const item = await createAdminModel(f.adminId, { ...input, displayName: label, multiplier: base / 10000,
+        allowedPlans: exclusive ? members : null, activities: member !== base ? activities(member) : null }, await order())
+      f.created.push(item.id)
+      const model = await prisma.aiModelConfig.findUniqueOrThrow({ where: { id: item.id } })
+      models.push({ model, tier: item.tier as CreditModelTier, base, member, exclusive })
+    }
+    const review = { note: 'offline fixture', reportHash: 'a'.repeat(64), qualityPassed: true, publicNoticeRef: 'fixture',
+      discountApproval: { approvalRef: 'fixture', waiveShadowPeriod: true, replaySamples: 10, maximumIncreaseMilli: 0 } }
+    const seed = async (tier: string, bps: number, activate: boolean) => {
+      const id = randomUUID()
+      await createRateCard(f.adminId, { version: 'credits-v2-itemized', modelTier: tier, multiplierBps: bps, rateCardId: id,
+        rates: { inputNano: bps * 10, cacheNano: bps * 2.5, outputNano: bps * 100 }, v1CeilingBps: bps })
+      await transitionRateCard(f.adminId, { id, expectedRevision: 0, status: 'shadow', evidence: { note: 'fixture' } })
+      await transitionRateCard(f.adminId, { id, expectedRevision: 1, status: 'approved', evidence: review })
+      if (activate) await transitionRateCard(f.adminId, { id, expectedRevision: 2, status: 'active', evidence: review })
+      return id
+    }
+    const exact = await seed(models[4].tier, 12500, true)
+    const premium = models[5]
+    await updateAdminModel(f.adminId, premium.model.id, { multiplier: 3 })
+    const old = await seed(premium.tier, 30000, true)
+    const stale = await seed(premium.tier, 30000, false)
+    await updateAdminModel(f.adminId, premium.model.id, { multiplier: 1.8 })
+    premium.model = await prisma.aiModelConfig.findUniqueOrThrow({ where: { id: premium.model.id } })
+    const manifest = { review, models: models.filter(row => row.base).map(({ tier, base, model }) => ({
+      tier, multiplierBps: base, revision: model.revision, activeId: base === 12500 ? exact : base === 18000 ? old : null,
+    })) }
+    // The isolated schema also ships a live, uncapped V1 speed fixture.
+    const seeded = await prisma.aiModelConfig.findFirst({ where: { key: 'builtin:speed', enabled: true, archivedAt: null } })
+    if (seeded && seeded.multiplierBps > 0) {
+      expect(await getActiveTokenPrice('speed')).toBeNull()
+      manifest.models.push({ tier: 'speed', revision: seeded.revision, multiplierBps: seeded.multiplierBps, activeId: null })
+    }
+    await expect(publishStandardCatalog(f.userId, manifest)).rejects.toMatchObject({ status: 403 })
+    await expect(publishStandardCatalog(f.adminId, { ...manifest, models: manifest.models.map((row, i) => i === 4 ? { ...row, revision: 99 } : row) })).rejects.toMatchObject({ code: 'CREDIT_RATE_CARD_CONFLICT' })
+    expect(await getActiveTokenPrice(models[1].tier)).toBeNull()
+    const published = await publishStandardCatalog(f.adminId, manifest)
+    expect(await publishStandardCatalog(f.adminId, manifest)).toEqual(published)
+    expect(published[3].id).toBe(exact)
+    expect(await prisma.creditRateCard.findUnique({ where: { id: old } })).toMatchObject({ status: 'retired', price: { multiplierBps: 30000 } })
+    await expect(transitionRateCard(f.adminId, { id: stale, expectedRevision: 2, status: 'active', evidence: review }))
+      .rejects.toMatchObject({ code: 'CREDIT_RATE_CARD_CONFLICT' })
+    await ensureCreditAccount(f.userId)
+    await prisma.creditAccount.update({ where: { userId: f.userId }, data: { bonusBalanceMilli: 1000000 } })
+    const now = Date.now()
+    for (const { model, tier, base, member, exclusive } of models) {
+      const card = await getActiveTokenPrice(tier)
+      if (base) expect(card).toMatchObject({ multiplierBps: base, v1CeilingBps: base, rates: {
+        inputNano: base * 10, cacheNano: base * 2.5, outputNano: base * 100,
+      } })
+      else expect(card).toBeNull()
+      for (const plan of planOrder) {
+        if (exclusive && plan === 'free') {
+          expect(() => assertModelPlanAccess(model.metadata, plan)).toThrow()
+          continue
+        }
+        assertModelPlanAccess(model.metadata, plan)
+        const effective = plan === 'free' ? base : member
+        await prisma.creditAccount.update({ where: { userId: f.userId }, data: {
+          membershipPlan: plan, subscriptionStartedAt: new Date(now - 3600000), subscriptionEndsAt: new Date(now + 3600000),
+        } })
+        const price = await resolveTokenPrice(tier, 9999, { freshOperation: true, userId: f.userId })
+        expect((await getModelTierRuntime(tier, f.userId)).multiplierBps).toBe(effective)
+        const quote = publicModelPrice(model, tier, card, now, plan)
+        expect(quote.multiplier).toBe(effective / 10000)
+        if (effective) expect(quote.pricing?.inputPerMillion).toBeCloseTo(effective / 100)
+        for (const hit of [0, 8000, null]) {
+          const request = { userId: f.userId, modelTier: tier, requestTokens: 10000, responseTokens: 100, multiplierBps: effective }
+          const usage = await prisma.aiUsageLog.create({ data: { ...request, providerType: 'text', providerMode: 'fixture',
+            modelName: input.modelName, targetType: 'text', action: 'fixture', durationMs: 0, usageSource: 'reported',
+            billingStatus: 'observed', promptCacheHitTokens: hit, billingSnapshot: price } })
+          const expected = Math.ceil(effective * (hit === 0 ? 10000 : hit === null ? 3500 : 5000) / 100000)
+          const receipt = await consumeTokenCredits({ ...request, usageLogId: usage.id })
+          expect(receipt.chargedMilli).toBe(expected)
+          const ledger = await prisma.creditLedgerEntry.findUniqueOrThrow({ where: { idempotencyKey: 'usage:' + usage.id } })
+          expect(ledger.deltaMilli).toBe(expected ? -expected : 0)
+          if (base) expect(ledger.metadata).toMatchObject({ rateCardId: card!.rateCardId, cacheHitTokens: hit })
+        }
+      }
+    }
+    const { tier, model } = models[5]
+    const frozen = await resolveTokenPrice(tier, 15000, { model, plan: 'plus', now })
+    const request = { userId: f.userId, modelTier: tier, requestTokens: 10000, responseTokens: 100, multiplierBps: 15000 }
+    const saved = await prisma.aiUsageLog.create({ data: { ...request, providerType: 'text', providerMode: 'fixture', modelName: input.modelName,
+      targetType: 'text', action: 'fixture', durationMs: 0, usageSource: 'reported', billingStatus: 'observed', promptCacheHitTokens: 8000, billingSnapshot: frozen } })
+    const change = async (patch: Parameters<typeof updateAdminModel>[2]) => {
+      await updateAdminModel(f.adminId, model.id, patch)
+      const latest = await prisma.aiModelConfig.findUniqueOrThrow({ where: { id: model.id } })
+      return resolveTokenPrice(tier, latest.multiplierBps, { model: latest, plan: 'plus', now })
+    }
+    const updated = await change({ multiplier: 1.2345, activities: activities(8200) })
+    expect(updated).toMatchObject({ rates: { cacheNano: 30862.5 }, activity: { effectiveMultiplierBps: 8200 } })
+    if (updated.version !== 'credits-v2-itemized') throw new Error('missing itemized price')
+    expect(calculateV2UserChargeMilli(400000, 0, null, updated.rates, updated.v1CeilingBps)).toBe(12345)
+    expect(await resolveTokenPrice(tier, 15000, { model, plan: 'plus', now })).toEqual(frozen)
+    expect(await change({ activities: activities(8100) })).toMatchObject({ activity: { effectiveMultiplierBps: 8100 } })
+    expect(await change({ activities: activities(8100, false) })).toMatchObject({ activity: { effectiveMultiplierBps: 12345 } })
+    expect(await prisma.creditRateCard.count({ where: { modelTier: tier, status: { in: ['active', 'retired'] } } })).toBe(3)
+    expect(await change({ multiplier: 0, activities: activities(8100) })).toMatchObject({ version: 'credits-v1-exact', multiplierBps: 0 })
+    expect((await getModelTierRuntime(tier, f.userId)).multiplierBps).toBe(0)
+    const original = await consumeTokenCredits({ ...request, usageLogId: saved.id })
+    expect(original.chargedMilli).toBe(750)
+    const key = { idempotencyKey: 'usage:' + saved.id }
+    const entry = await prisma.creditLedgerEntry.findUniqueOrThrow({ where: key })
+    await updateAdminModel(f.adminId, model.id, { enabled: false, selectable: false })
+    await change({ enabled: true, selectable: true, multiplier: 1.1, modelName: 'replacement' })
+    expect(await getActiveTokenPrice(tier)).toMatchObject({ v1CeilingBps: 11000 })
+    expect((await consumeTokenCredits({ ...request, usageLogId: saved.id })).chargedMilli).toBe(750)
+    expect(await prisma.creditLedgerEntry.findUniqueOrThrow({ where: key })).toEqual(entry)
+    const added = await createAdminModel(f.adminId, input, await order())
+    f.created.push(added.id)
+    expect(await getActiveTokenPrice(added.tier!)).toMatchObject({ v1CeilingBps: 12500 })
+    expect(await getActiveTokenPrice(models[4].tier)).toMatchObject({ rateCardId: published[3].id })
+  }))
   it('validates and persists builtin protocol declarations through the authenticated admin API', async () => fixture(async f => {
     const added = await createAdminModel(f.adminId, input, await order()); f.created.push(added.id)
     const cookie = `chevoink_session=${(await import('../../api/lib/auth-session.js')).buildSessionTokens(f.adminId, 0).accessToken}`
@@ -80,7 +213,7 @@ describe.runIf(available)('admin dynamic catalog and independent public beta on 
       expect(after.revision).toBe(previous.revision + Number(after.sortOrder !== previous.sortOrder))
       expect({ ...after, sortOrder: previous.sortOrder, updatedAt: previous.updatedAt, revision: previous.revision }).toEqual(previous)
     }
-    const audits = await prisma.adminAuditLog.findMany({ where: { adminId: f.adminId } })
+    const audits = await prisma.adminAuditLog.findMany({ where: { adminId: f.adminId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
     expect(audits.map(row => row.action)).toEqual(['models.create', 'models.reorder'])
     expect(JSON.stringify(audits)).not.toContain(input.apiKey)
   }))

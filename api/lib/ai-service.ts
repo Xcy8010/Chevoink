@@ -261,7 +261,8 @@ async function prepareTextUsage(input: {
 }) {
   const { inputEstimate, maxOutput, frozenPrice, operationPrice, routeEvidence, ...identity } = input
   const price = frozenPrice || operationPrice ? tokenPriceSchema.parse(frozenPrice ?? operationPrice) : input.modelTier === 'custom' ? { version: 'byok-exempt' }
-    : await resolveTokenPrice(input.modelTier, input.multiplierBps)
+    : await resolveTokenPrice(input.modelTier, input.multiplierBps, { freshOperation: true, userId: input.userId })
+  if (!frozenPrice && !operationPrice && 'multiplierBps' in price) identity.multiplierBps = operationModelMultiplier(price, identity.multiplierBps)
   if (frozenPrice && !frozenTokenPriceMatchesModel(frozenPrice, input.modelTier, input.multiplierBps)) {
     throw new DataAccessError(409, 'TEXT_REQUEST_PRICE_CONFLICT', '本次检查的冻结费率与当前模型不一致。')
   }

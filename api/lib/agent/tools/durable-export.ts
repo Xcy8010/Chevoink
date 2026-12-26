@@ -91,7 +91,7 @@ async function freezeExport(ctx: ToolContext, tool: AgentTool, args: Record<stri
         delete route.responseFormat
         const { systemPrompt, userPrompt } = buildPublishAdviceRequest(source.snapshot.advice.input)
         advice = { kind: 'generate', input: source.snapshot.advice.input, system: systemPrompt, content: userPrompt, route,
-          price: await resolveDurableTokenPrice(lease, `${capability.operationKey}:export-price`, runtime.tier, runtime.multiplierBps) }
+          price: await resolveDurableTokenPrice(lease, `${capability.operationKey}:export-price`, runtime.tier, runtime.multiplierBps, runtime.tokenPrice) }
       } catch (error) {
         // This branch resolves local configuration/price only: no provider child
         // or HTTP has been created, unlike a failed/unknown generation call.

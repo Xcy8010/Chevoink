@@ -57,7 +57,7 @@ export async function executeDurableCreative(ctx: ToolContext, tool: AgentTool, 
       const route = auxiliaryRouteForRuntime({ ...runtime, honorAssignedReasoning: true }, selection, env.aiTextMaxOutputTokens)
       // These tools produce prose; the critic JSON response format is inapplicable.
       delete route.responseFormat
-      work = { kind: 'creative', version: 1, review, route, price: await resolveDurableTokenPrice(lease, `${capability.operationKey}:creative-price`, runtime.tier, runtime.multiplierBps, !assigned && ctx.modelSelection?.tier === runtime.tier ? ctx.modelSelection.tokenPrice : undefined) }
+      work = { kind: 'creative', version: 1, review, route, price: await resolveDurableTokenPrice(lease, `${capability.operationKey}:creative-price`, runtime.tier, runtime.multiplierBps, (!assigned && ctx.modelSelection?.tier === runtime.tier ? ctx.modelSelection.tokenPrice : undefined) ?? runtime.tokenPrice) }
     } catch (error) {
       if (!(error instanceof DataAccessError) || !error.code.startsWith('CREATIVE_')) throw error
       work = { kind: 'rejected', code: error.code, message: error.message }

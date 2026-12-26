@@ -34,19 +34,19 @@ export function calculateV1ChargeMilli(promptTokens: number, completionTokens: n
 export class BillingCacheUsageRequired extends BillingInputError {}
 
 export function assertItemizedRates(rates: ItemizedTokenRates): void {
-  for (const value of [rates.inputNano, rates.cacheNano, rates.outputNano]) {
+  for (const value of [rates.inputNano, rates.outputNano]) {
     if (!Number.isSafeInteger(value) || value <= 0) throw new BillingInputError()
   }
+  // A four-decimal multiplier can put the 25% cache rate on a half nano.
+  if (!(rates.cacheNano > 0) || (!Number.isSafeInteger(rates.cacheNano)
+    && !(rates.inputNano % 10 === 0 && rates.cacheNano * 4 === rates.inputNano))) throw new BillingInputError()
   if (rates.cacheNano > rates.inputNano) throw new BillingInputError()
 }
 
 /** Owner-approved missing-cache concession (2026-09-09). Counts must already
  * be reported; discount unknown input without changing the original evidence. */
 export function calculateV2UserChargeMilli(promptTokens: number, completionTokens: number, cacheHitTokens: number | null, rates: ItemizedTokenRates, v1CeilingBps?: number, activity?: { baseMultiplierBps: number; effectiveMultiplierBps: number }): number {
-  assertItemizedRates(rates)
-  return cacheHitTokens === null
-    ? calculateV2ChargeMilli(promptTokens, completionTokens, null, { ...rates, inputNano: rates.cacheNano }, v1CeilingBps, activity)
-    : calculateV2ChargeMilli(promptTokens, completionTokens, cacheHitTokens, rates, v1CeilingBps, activity)
+  return calculateV2ChargeMilli(promptTokens, completionTokens, cacheHitTokens === null ? promptTokens : cacheHitTokens, rates, v1CeilingBps, activity)
 }
 
 /** Plan30 §13.8.2/4: sum exact nano amounts, round once to wallet milli.
@@ -60,14 +60,16 @@ export function calculateV2ChargeMilli(promptTokens: number, completionTokens: n
     if (cacheHitTokens > promptTokens) throw new BillingInputError()
   } else if (promptTokens !== 0 && rates.inputNano !== rates.cacheNano) throw new BillingCacheUsageRequired()
   const hit = BigInt(cacheHitTokens ?? 0)
-  const nano = (BigInt(promptTokens) - hit) * BigInt(rates.inputNano) + hit * BigInt(rates.cacheNano) + BigInt(completionTokens) * BigInt(rates.outputNano)
+  const halfNano = ((BigInt(promptTokens) - hit) * BigInt(rates.inputNano) + BigInt(completionTokens) * BigInt(rates.outputNano)) * 2n
+    + hit * BigInt(rates.cacheNano * 2)
   // Rate cards already include the base multiplier. Apply only the scheduled
   // effective/base ratio, at the raw nano level, with one final wallet rounding.
   if (activity) { assertCreditInteger(activity.baseMultiplierBps); assertCreditInteger(activity.effectiveMultiplierBps) }
   const numerator = BigInt(activity?.effectiveMultiplierBps ?? 1)
   const denominator = BigInt(activity?.baseMultiplierBps ?? 1)
   if (numerator < 0n || denominator <= 0n) throw new BillingInputError()
-  let milli = (nano * numerator + 1000000n * denominator - 1n) / (1000000n * denominator)
+  const divisorMilli = 2000000n * denominator
+  let milli = (halfNano * numerator + divisorMilli - 1n) / divisorMilli
   if (v1CeilingBps !== undefined) {
     assertCreditInteger(v1CeilingBps)
     const units = BigInt(promptTokens) > BigInt(completionTokens) * 10n ? BigInt(promptTokens) : BigInt(completionTokens) * 10n

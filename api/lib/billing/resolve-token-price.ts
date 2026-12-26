@@ -28,7 +28,7 @@ export async function resolveDurableTokenPrice(lease: RunLeaseToken, key: string
     if (admittedPrice.modelTier !== modelTier) return runtimeError('RUNTIME_PRICE_INVALID', '原任务价目身份不匹配。')
     return admittedPrice
   }
-  return resolveTokenPrice(modelTier, multiplierBps)
+  return resolveTokenPrice(modelTier, multiplierBps, { freshOperation: true, userId: lease.userId })
 }
 
 /** Used before default/non-streaming requests as well as durable operations. */
@@ -50,10 +50,18 @@ export async function resolveTokenPrice(modelTier: CreditModelTier, multiplierBp
   // rate cards must not silently replace that advertised price. Existing
   // operations return their frozen receipt before reaching this resolver.
   if (readModelPromotion(model?.metadata)) return model ? admitModelPrice(model, modelTier, null, admission?.now, admission?.plan) : tokenPriceSchema.parse({ version: 'credits-v1-exact', modelTier, multiplierBps })
-  const active = await getActiveTokenPrice(modelTier)
+  const selectedBps = admission?.model.multiplierBps
+  const readCard = () => selectedBps === undefined ? getActiveTokenPrice(modelTier) : getActiveTokenPrice(modelTier, selectedBps)
+  let active = await readCard()
+  if (!active) {
+    const migrated = await prisma.creditRateCardEvent.findFirst({ where: { status: 'active', card: { modelTier } }, select: { id: true } })
+    // First activation can commit between the two reads. Only a real gap
+    // after migration must retain the no-V1-fallback guard.
+    if (migrated) {
+      active = await readCard()
+      if (!active) return runtimeError('RUNTIME_PRICE_REQUIRED', '此档位的新费率暂未生效，不能退回旧公式收费。')
+    }
+  }
   if (active) return model ? admitModelPrice(model, modelTier, active, admission?.now, admission?.plan) : active
-  // Compatibility during rollout only; an already migrated tier cannot silently revert.
-  const migrated = await prisma.creditRateCardEvent.findFirst({ where: { status: 'active', card: { modelTier } }, select: { id: true } })
-  if (migrated) return runtimeError('RUNTIME_PRICE_REQUIRED', '此档位的新费率暂未生效，不能退回旧公式收费。')
   return model ? admitModelPrice(model, modelTier, null, admission?.now, admission?.plan) : tokenPriceSchema.parse({ version: 'credits-v1-exact', modelTier, multiplierBps })
 }

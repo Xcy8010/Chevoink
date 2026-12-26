@@ -27,5 +27,5 @@ export function baseModelMultiplier(model: { multiplierBps: number; metadata?: u
 /** New admissions only. Existing operations always read their frozen price. */
 export function effectiveModelMultiplier(model: { multiplierBps: number; metadata?: unknown }, now = Date.now(), plan: PlanId = 'free'): number {
   const base = baseModelMultiplier(model, now), activities = readModelActivities(model.metadata)
-  return activities ? evaluateModelActivity(activities, base, now, plan).effectiveMultiplierBps : base
+  return base !== 0 && activities ? evaluateModelActivity(activities, base, now, plan).effectiveMultiplierBps : base
 }

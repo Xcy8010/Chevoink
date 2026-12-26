@@ -32,7 +32,7 @@ import { adminModelKind, captureAdminModelVersion } from './model-lifecycle.js'
 import { adminModelChangeDetail } from './admin-model-audit.js'
 import type { AdminModelKind } from '../../shared/contracts/admin-model-lifecycle.js'
 import { encryptSecret } from './secret-box.js'
-import { getActiveTokenPrices } from './billing/rate-cards.js'
+import { getActiveTokenPrices, syncCatalogRate } from './billing/rate-cards.js'
 import { presentLedgerPrice } from './billing/ledger-presentation.js'
 import { presentModelRoutes, saveModelRoutes } from './model-route-pool.js'
 import type { ModelRouteInput } from '../../shared/contracts/model-routes.js'
@@ -377,12 +377,12 @@ export async function getAdminModelManagement(view: 'active' | 'archived' | 'all
   const usageWhere: Prisma.AiUsageLogWhereInput = {
     OR: [{ billingStatus: null }, { billingStatus: { notIn: ['prepared', 'not_dispatched'] } }],
   }
-  const [models, usage, recent, prices] = await Promise.all([
+  const [models, usage, recent] = await Promise.all([
     prisma.aiModelConfig.findMany({ where: { ownerUserId: null, ...(view === 'active' ? { archivedAt: null } : view === 'archived' ? { archivedAt: { not: null } } : {}) } }),
     prisma.aiUsageLog.groupBy({ by: ['modelTier'], where: { ...usageWhere, modelTier: { not: null } }, _sum: { requestTokens: true, responseTokens: true }, _count: { _all: true } }),
     prisma.aiUsageLog.findMany({ where: { ...usageWhere, createdAt: { gte: new Date(Date.now() - 13 * 86_400_000) } }, select: { createdAt: true, requestTokens: true, responseTokens: true } }),
-    prisma.aiModelConfig.findMany({ where: { ownerUserId: null, tier: { not: null } }, select: { tier: true } }).then(rows => getActiveTokenPrices(rows.flatMap(row => isBuiltInModelTier(row.tier) ? [row.tier] : []))),
   ])
+  const prices = await getActiveTokenPrices(models.flatMap(row => isBuiltInModelTier(row.tier) ? [row.tier] : []), models)
   const usageMap = new Map(usage.map((item) => [item.modelTier, item]))
   const trendMap = new Map<string, { requests: number; totalTokens: number }>()
   for (const item of recent) {
@@ -405,7 +405,7 @@ export async function getAdminModelManagement(view: 'active' | 'archived' | 'all
       const fallback = model.archivedAt || databaseReady ? null : toolEnvironmentFallback(modelKind)
       const configurationReady = databaseReady || Boolean(fallback) || (model.tier === 'speed' && model.modelName !== 'unconfigured')
       const multiplier = effectiveModelMultiplier(model, modelPricesAt) / 10_000
-      const price = modelKind === 'text' && model.tier && multiplier !== 0 && !readModelPromotion(model.metadata) ? prices.get(model.tier) : null
+      const price = modelKind === 'text' && model.tier && model.multiplierBps !== 0 && !readModelPromotion(model.metadata) ? prices.get(model.tier) : null
       const imagePrice = modelKind === 'image_generation' ? publicImagePrice(model, modelPricesAt) : null
       return {
         ...((modelKind === 'web_search' || modelKind === 'web_fetch') && (metadata.webToolProtocol === 'deepseek' || metadata.webToolProtocol === 'bocha') ? { webToolProtocol: metadata.webToolProtocol } : {}),
@@ -586,6 +586,7 @@ export async function updateAdminModel(adminId: string, modelId: string, input: 
     await lockCatalog(tx, adminId)
     const changed = await updateAdminModelWithTx(tx, modelId, input)
     await assertAppReleaseModelCapabilities(tx, adminId, changed.after, input)
+    await syncCatalogRate(tx, adminId, changed.after, changed.before)
     const routeKeysReplaced = [...(input.routes ?? []), ...(input.weightedRoutes?.candidates ?? [])].filter(route=>Boolean(route.apiKey)).map(route=>route.id ?? route.label)
     await tx.adminAuditLog.create({data:{adminId,action:'models.update',targetType:'aiModelConfig',targetId:modelId,ip,
       detail:adminModelChangeDetail(changed.before,changed.after,Boolean(input.apiKey?.trim()),routeKeysReplaced)}})
@@ -614,6 +615,7 @@ export async function createAdminModel(adminId: string, input: UpdateAdminModelI
       modelName: 'unconfigured', enabled: false, selectable: false, isDefault: false, sortOrder: Math.max(-1, ...rows.map(row => row.sortOrder)) + 1 } })
     const changed = await updateAdminModelWithTx(tx, model.id, { ...input, expectedRevision: undefined })
     await assertAppReleaseModelCapabilities(tx, adminId, changed.after, input)
+    await syncCatalogRate(tx, adminId, changed.after)
     await tx.adminAuditLog.create({ data: { adminId, action: 'models.create', targetType: 'aiModelConfig', targetId: model.id, detail: { tier, displayName: input.displayName ?? model.displayName } } })
     return { id: model.id, tier }
   })

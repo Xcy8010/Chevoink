@@ -6,8 +6,9 @@ import { MAX_CREDIT_STORAGE_INT, V1_PRICING_VERSION, V2_PRICING_VERSION } from '
 const multiplier = z.number().int().min(0).max(MAX_CREDIT_STORAGE_INT)
 const tokenPriceTiers = creditModelTierSchema
 export const itemizedRatesSchema = z.object({ inputNano: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  cacheNano: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), outputNano: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict()
-  .refine(value => value.cacheNano <= value.inputNano)
+  cacheNano: z.number().positive().max(Number.MAX_SAFE_INTEGER), outputNano: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict()
+  .refine(value => value.cacheNano <= value.inputNano && (Number.isSafeInteger(value.cacheNano)
+    || (value.inputNano % 10 === 0 && value.cacheNano * 4 === value.inputNano)))
 export const itemizedTokenPriceSchema = z.object({ version: z.literal(V2_PRICING_VERSION), modelTier: serverModelTierSchema,
   multiplierBps: multiplier, rateCardId: z.string().min(1).max(64), rates: itemizedRatesSchema,
   v1CeilingBps: multiplier.optional(), activity: frozenActivitySchema.optional() }).strict()

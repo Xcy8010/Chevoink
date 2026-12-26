@@ -49,6 +49,12 @@ describe('zero-rate built-in tiers are permanently free', () => {
     await expect(resolveTokenPrice('speed', 15000)).resolves.toEqual(card)
     expect(mocks.active).toHaveBeenCalledWith('speed')
   })
+  it('admits the newly activated price when migration commits between the two reads', async () => {
+    mocks.active.mockResolvedValueOnce(null).mockResolvedValueOnce(legacyStandardCard)
+    mocks.migrated.mockResolvedValue({ id: 'first-activation' })
+    await expect(resolveTokenPrice('standard', 10000, { model: { multiplierBps: 10000 }, now: Date.now() })).resolves.toEqual(legacyStandardCard)
+    expect(mocks.active).toHaveBeenCalledTimes(2)
+  })
   it('keeps the migrated-tier guard for paid tiers without an active card', async () => {
     mocks.migrated.mockResolvedValue({ id: 'rate-card-event' })
     await expect(resolveTokenPrice('performance', 30000)).rejects.toMatchObject({ code: 'RUNTIME_PRICE_REQUIRED' })
