@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import type { Request, RequestHandler } from 'express'
 import { accountEmailAuthEnabled, requiresStudioPhoneVerification } from './account-email-auth-scope.js'
 import { hasStudioPhoneVerificationCapability, selectAppRelease } from './app-releases.js'
@@ -7,7 +8,7 @@ import { DataAccessError, prisma } from './prisma.js'
 import { sendRouteError } from './route-error.js'
 
 export function accountAccessError(phoneVerificationRequired: boolean, studio: boolean) {
-  if (studio && phoneVerificationRequired) return new DataAccessError(403, 'AUTH_PHONE_VERIFICATION_REQUIRED', '验证手机号后即可使用小墨的创作功能。')
+  if (studio && phoneVerificationRequired) return new DataAccessError(403, 'AUTH_PHONE_VERIFICATION_REQUIRED', '验证手机号后即可使用墨域写作助手。')
 }
 
 async function requiresEmailBinding(req: Request) {
@@ -24,14 +25,14 @@ function emailBindingRequired() {
   return new DataAccessError(403, 'AUTH_EMAIL_BIND_REQUIRED', '请先绑定邮箱。')
 }
 
-export async function assertStudioAccountAccess(userId: string, legacyEnabled = accountEmailAuthEnabled()) {
-  const [user, strict] = await Promise.all([readAccountAccess(userId), hasStudioPhoneVerificationCapability(userId)])
+export async function assertStudioAccountAccess(userId: string, legacyEnabled = accountEmailAuthEnabled(), db?: Prisma.TransactionClient) {
+  const [user, strict] = await Promise.all([readAccountAccess(userId, db), hasStudioPhoneVerificationCapability(userId, db)])
   const error = accountAccessError(requiresStudioPhoneVerification(user, strict || legacyEnabled), true)
   if (error) throw error
 }
 
-async function readAccountAccess(userId: string) {
-  const user = await prisma.user.findUnique({
+async function readAccountAccess(userId: string, db: Prisma.TransactionClient = prisma) {
+  const user = await db.user.findUnique({
     where: { id: userId },
     select: {
       role: true, isSuperAdmin: true, bannedAt: true, emailVerifiedAt: true, phoneVerifiedAt: true,

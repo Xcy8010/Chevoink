@@ -136,6 +136,9 @@ const appReleaseReadsBaselineSchema = '0891e60e1c44654e90586dc97a9d1cbef3fbc5483
 const appReleaseReadsCandidateSchema = '24744fa6fcfc095aa9117796cb2c6d7334b26f2b2a011a6e063840cfc3e9e6f3'
 reviewed.set(appReleaseReadsMigrationName, appReleaseReadsMigrationChecksum)
 fullHistoryPlans.add(appReleaseReadsMigrationName)
+const inkMigration = '20261227080000_ink_assistant'
+reviewed.set(inkMigration, 'b572cea8db7ebb531272c0ed46a4ff87dc47d9303ba0393ea105eab030764d37')
+fullHistoryPlans.add(inkMigration)
 const workbench = '20261220000100_admin_workbench'
 reviewed.set(workbench, 'd24127df0ee2c5d8f6a28edea59194f07a60d738f965062399c5e77b9ac31bb8')
 fullHistoryPlans.add(workbench)
@@ -166,6 +169,11 @@ export function releaseMigrationPlan(candidate, baseline) {
   const currentFiles = files(path.join(candidate, 'prisma/migrations'))
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
+  const inkTarget = inkMigration + '/migration.sql'
+  if (next === previous && digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
+    && !oldFiles.some(([name]) => name === inkTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== inkTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === inkTarget)?.[1] === reviewed.get(inkMigration)) return inkMigration
   const releaseReadsTarget = appReleaseReadsMigrationName + '/migration.sql'
   if (digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsBaselineSchema
     && digest(next.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
@@ -570,6 +578,55 @@ const userNotificationsState = {
   ],
   rowCount: 0,
 }
+// SQL-only journal. Verify the seven empty relations in the same read-only
+// transaction as the migration ledger, before the API can write the first row.
+const inkTables = {
+  // column order, foreign keys, checks, indexes (including implicit unique keys)
+  accounts: ['owner data review_at due_at', 1, 1, 3],
+  turns: ['owner id seq attachment secondary recheck_at checks data', 1, 3, 3],
+  issued: ['owner request_id', 0, 0, 1],
+  charges: ['owner request_id receipt data', 1, 1, 2],
+  drawings: ['owner request_id operation_id asset_id pixels digest dismissed applied created', 2, 4, 4],
+  devices: ['owner device version endpoint_key secret', 2, 1, 2],
+  notices: ['owner device turn_id is_push ready_at queued_at attempts', 2, 0, 2],
+}
+
+export async function verifyInkCatalog(tx, phase, before) {
+  const [catalog] = await tx.$queryRawUnsafe(`SELECT count(*)::int AS objects
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema() AND starts_with(c.relname, 'ink_assistant_')`)
+  if (phase === 'before') {
+    if (catalog.objects !== 0) throw Error('Assistant relations already exist')
+    return catalog
+  }
+  // Seven tables, seventeen indexes and the turns identity sequence.
+  if (phase !== 'after' || before?.objects !== 0 || catalog.objects !== 25) throw Error('Unexpected assistant catalog')
+  const indexes = new Map()
+  for (const [suffix, [names, foreign, checks, count]] of Object.entries(inkTables)) {
+    const table = 'ink_assistant_' + suffix
+    const state = await readAddedTableState(tx, phase, table)
+    const keys = kind => state.constraints.filter(key => key.kind === kind).length
+    if (state.tables.length !== 1 || state.tables[0].kind !== 'r' || state.rowCount !== 0
+      || state.columns.map(column => column.name).join(' ') !== names
+      || keys('p') !== 1 || keys('f') !== foreign || keys('c') !== checks || state.constraints.some(key => !key.valid)
+      || state.indexes.length !== count || state.indexes.some(index => !index.valid || !index.ready || index.expression)) {
+      throw Error('Unexpected assistant table ' + table)
+    }
+    for (const index of state.indexes) indexes.set(index.name, index)
+  }
+  for (const [suffix, columns, partial] of [
+    ['review', 'review_at owner', true], ['due', 'due_at owner', true],
+    ['pending', 'recheck_at owner id', true], ['scroll', 'owner seq', false],
+    ['drawings_active', 'owner', true], ['notices_ready', 'is_push ready_at', false],
+  ]) {
+    const index = indexes.get('ink_assistant_' + suffix)
+    if (!index || index.columns.join(' ') !== columns || index.partial !== partial || index.unique !== (suffix === 'scroll')) {
+      throw Error('Unexpected assistant index ' + suffix)
+    }
+  }
+  return { ...catalog, emptyTables: Object.keys(inkTables).length, indexes: indexes.size }
+}
+
 const appReleaseReadsState = {
   tables: [{ name: 'app_release_reads', kind: 'r' }],
   columns: [
@@ -1734,6 +1791,10 @@ async function main() {
       if (plan === emailAccountMigrationName) {
         const emailAccounts = await readEmailAccountMigrationState(tx, phase, before?.emailAccounts)
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, emailAccounts }
+      }
+      if (plan === inkMigration) {
+        const ink = await verifyInkCatalog(tx, phase, before?.ink)
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, ink }
       }
       if (plan === appReleaseReadsMigrationName) {
         const appReleaseReads = await readAppReleaseReadsState(tx, phase)

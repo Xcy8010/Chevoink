@@ -1,0 +1,31 @@
+.ink-preview-host{font-weight:500;font-synthesis-weight:none;text-shadow:none;min-width:0}
+.ink-preview-host .ink-md{font:inherit;max-width:100%;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.ink-md :where(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table){margin:0;padding:0;color:inherit;font:inherit}
+.ink-md :is(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table)+*{margin-block-start:.85em}
+.ink-md :is(h1,h2,h3,h4,h5,h6){font-weight:700;font-size:1.04em;line-height:1.48}
+.ink-md :is(h1,h2){font-size:1.12em}
+.ink-md :is(h1,h2,h3,h4,h5,h6)+*{margin-block-start:.56em}
+.ink-md strong,.ink-md th{font-weight:700}
+.ink-md :is(ul,ol){padding-inline-start:1.45em}
+.ink-md ul{list-style:disc}
+.ink-md ol{list-style:decimal}
+.ink-md li+li,.ink-md li :is(ol,ul){margin-block-start:.22em}
+.ink-md .ink-task-line{list-style:none;position:relative}
+.ink-md .ink-task-line:before{position:absolute;left:-1.4em;content:'☐'}
+.ink-md .ink-task-line[data-checked=true]:before{content:'☑'}
+.ink-md blockquote{border-inline-start:2px solid color-mix(in srgb,currentColor 42%,transparent);padding-inline-start:.85em}
+.ink-md hr{border:0;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent)}
+.ink-md a{color:inherit;text-underline-offset:.18em;text-decoration-color:color-mix(in srgb,currentColor 60%,transparent)}
+.ink-md a:hover{text-decoration-color:currentColor}
+.ink-md :is(pre,code){font-family:ui-monospace,Consolas,monospace;font-size:.94em;white-space:pre-wrap}
+.ink-md pre,.ink-md :not(pre)>code{background:color-mix(in srgb,currentColor 9%,transparent);border-radius:.32em;padding:.08em .27em}
+.ink-md pre{padding:.65em .8em}
+.ink-md pre>code{font-size:inherit}
+.ink-md .ink-md-table{max-width:100%;overflow:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 25%,transparent) transparent}
+.ink-md table{border-spacing:0;border-collapse:collapse;line-height:1.52;text-align:start;width:100%;font-size:inherit}
+.ink-md :is(th,td){padding:.57em .82em .57em 0;min-width:6.2em;text-align:start;vertical-align:top;overflow-wrap:anywhere;border:0}
+.ink-md :is(th,td):first-child{min-width:5.2em}
+.ink-md :is(th,td):last-child{padding-inline-end:0}
+.ink-md :is(th,tbody tr:not(:last-child)>td){border-block-end:1px solid color-mix(in srgb,currentColor 17%,transparent)}
+.ink-md th{padding-block-start:.14em}
+.ink-md tbody tr:last-child td{padding-block-end:.12em}

@@ -110,16 +110,16 @@ export function ResetCardSection({ cards }: { cards: Inventory }) {
     <section aria-label="重置卡" className="membership-usage-section reset-section">
       <div className="reset-permission">
         <div>
-          <strong>允许小墨使用重置卡</strong>
+          <strong>允许墨域写作助手使用重置卡</strong>
           <p>
             仅当套餐额度剩余低于
-            10%，且你明确要求使用或设置了用卡的定时任务时，小墨才会使用。不会自行用卡。你可以说「使用一张重置卡」。
+            10%，且你明确要求使用或设置了用卡的定时任务时，墨域写作助手才会使用。不会自行用卡。你可以说「使用一张重置卡」。
           </p>
         </div>
         <button
           type="button"
           role="switch"
-          aria-label="允许小墨使用重置卡"
+          aria-label="允许墨域写作助手使用重置卡"
           className="reset-switch"
           aria-checked={cards.agentEnabled}
           disabled={saving}

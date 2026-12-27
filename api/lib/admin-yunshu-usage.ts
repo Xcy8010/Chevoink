@@ -554,9 +554,58 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
         && !/quota|balance|insufficient|billing|credit|context.length|invalid.request|authentication|permission|policy|rate.limit|limit.exceeded|额度|余额|欠费/i.test(JSON.stringify(stream))
     } catch { return false }
   }
-  return { read, operations, confirmedStreamFailure }
+  // Server-only lookup for an original non-streaming call. Never send
+  // author text, infer identity from model/time, or modify a gateway account.
+  async function nonStreamingReceipt(input: { id: string; model: string; routeRevision: string; dispatchedAt: number }) {
+    const { id, model, routeRevision, dispatchedAt } = input
+    if (!/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id) || !model || !routeRevision ||
+      !Number.isSafeInteger(dispatchedAt) || dispatchedAt < 1 || retryAt > deps.now()) return null
+    try {
+      const token = await deps.loadToken()
+      if (!token) return null
+      const source = async () => (await deps.loadSources()).filter(item => item.identity === routeRevision)
+      const sources = await source()
+      const key = sources[0]?.key
+      if (sources.length !== 1 || !key) return null
+      const signal = AbortSignal.timeout(6000)
+      const proof = z.object({ success: z.literal(true), data: z.array(z.object({ token_id: count.positive() })).min(1).max(1000) })
+        .parse(await get('/api/log/token', key, signal))
+      const ids = new Set(proof.data.map(row => row.token_id))
+      if (ids.size !== 1) return null
+      const query = new URLSearchParams({ p: '1', page_size: '10', request_id: id,
+        start_timestamp: String(Math.floor(dispatchedAt / 1000) - 2), end_timestamp: String(Math.ceil(deps.now() / 1000) + 2) })
+      const { data } = z.object({ success: z.literal(true), data: z.object({ total: count, items: z.array(wireLog).min(1).max(2) }) })
+        .parse(await get('/api/log/', token, signal, query))
+      if (data.total !== data.items.length || data.items.some(row => row.request_id !== id ||
+        !ids.has(row.token_id) || row.model_name !== model || ![2, 6].includes(row.type))) return null
+      const charges = data.items.filter(row => row.type === 2)
+      const charge = charges[0]
+      if (charges.length !== 1 || charge.is_stream !== false || charge.quota == null || charge.quota < 0 ||
+        charge.created_at * 1000 < dispatchedAt - 3000 || charge.created_at * 1000 > dispatchedAt + 65000) return null
+      const refund = data.items.find(row => row.type === 6)
+      if (refund && (refund.quota !== charge.quota || refund.created_at < charge.created_at ||
+        refund.created_at * 1000 > deps.now() + 2000)) return null
+      const verified = await source()
+      if (verified.length !== 1 || verified[0].key !== key || await deps.loadToken() !== token) return null
+      // Never forward a log's text, headers or arbitrary metadata.
+      if (refund && charge.quota > 0) return { kind: 'refunded' as const, id, quota: charge.quota }
+      if (!charge.quota || charge.prompt_tokens == null || charge.completion_tokens == null) return null
+      const other = z.object({
+        cache_tokens: count, cache_creation_tokens: count,
+        cache_creation_tokens_5m: count.optional(), cache_creation_tokens_1h: count.optional(),
+      }).parse(JSON.parse(charge.other ?? '{}'))
+      // Logs from different API formats disagree on whether cached tokens
+      // are included in prompt_tokens. Only accept an unambiguous split.
+      if (other.cache_tokens || other.cache_creation_tokens || other.cache_creation_tokens_1h || other.cache_creation_tokens_5m ||
+        (!charge.prompt_tokens && !charge.completion_tokens)) return null
+      return { kind: 'usage' as const, id, quota: charge.quota,
+        usage: { input: charge.prompt_tokens, output: charge.completion_tokens, read: 0, shortWrite: 0, hourWrite: 0 } }
+    } catch { return null }
+  }
+  return { read, operations, confirmedStreamFailure, nonStreamingReceipt }
 }
 const service = createAdminYunshuUsageService()
+export const readNonStreamingReceipt = service.nonStreamingReceipt
 export const confirmedStreamFailure = service.confirmedStreamFailure
 export const getAdminYunshuModelUsage = service.read
 export const getAdminYunshuOperations = service.operations

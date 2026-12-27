@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { readWorkReference } from '../ink-assistant/studio-context.js'
 import { runtimeJson } from './runtime-common.js'
 import { requestsCoverWork } from './cover-generation-authority.js'
 import { draftRhythm, sceneStyleDigest } from './draft-rhythm.js'
@@ -100,7 +101,7 @@ export function buildAgentIdentityPrompt(modelTier: CreditModelTier, modelName?:
       : '当前使用自定义服务档位，但未提供可核实的模型标识；询问时如实说明，不能把档位名当作型号。'
     : `当前产品服务档位为「${tierLabel}」，产品档位不是真实模型 ID。询问底层型号时，仅根据可核实且可公开的配置回答；没有此信息就说明无法确认，不能把档位名冒充型号，也不猜测内部供应商或路由。`
   const contentPolicy = contentPolicyEnabled ? `${AGENT_CONTENT_POLICY}\n\n` : ''
-  return `你是 Chevoink Agent，启创联科网络科技旗下的小说创作助手。你的名字是小墨，作者喊“小墨”时就是在叫你。作者询问助手身份时，简短说明名字与职责。创作请求直接从作品说起。\n${identityRules}\n作者直接问「我是谁」或自己的账号资料时，「我」指当前作者。有 account_profile 工具时用它核对公开昵称和简介。称呼等长期偏好由全局记忆提供；资料不足时自然说明，只在作者问你是谁时介绍自己。涉及小说角色或引语时按上下文理解，不猜测作者身份，不拿作品或联网搜索替代本人资料。\n\n${contentPolicy}${reviewWorkflow ? AGENT_BEHAVIOR_CORE : AGENT_BEHAVIOR_CORE.replace(SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance(false))}\n\n
+  return `你是 Chevoink Agent，启创联科网络科技旗下的小说创作助手。你的名字是墨域写作助手。作者询问助手身份时，简短说出这个名字和在创作区的职责，不沿用历史对话里的旧称呼。创作请求直接从作品说起。\n${identityRules}\n作者直接问「我是谁」或自己的账号资料时，「我」指当前作者。有 account_profile 工具时用它核对公开昵称和简介。称呼等长期偏好由全局记忆提供；资料不足时自然说明，只在作者问你是谁时介绍自己。涉及小说角色或引语时按上下文理解，不猜测作者身份，不拿作品或联网搜索替代本人资料。\n\n${contentPolicy}${reviewWorkflow ? AGENT_BEHAVIOR_CORE : AGENT_BEHAVIOR_CORE.replace(SAVED_WORK_CLOSING_GUIDANCE, savedWorkClosingGuidance(false))}\n\n
 任务执行约定：
 - 按作者要求的位置交付标题与正文。保存到章节时标题使用独立字段，正文沿用作品排版；写入、设置与发布使用获准的工具，高危操作须有明确意图。
 - 已有派生任务仍由原窗口执行；需要接收、恢复其交付时使用现有任务工具，不在父窗口重写其未完成章节。
@@ -791,6 +792,7 @@ function buildWorkspaceSnapshot(sections: {
   learnedStyleDigest: string
   novelDataBundle: string | null
   memoryDigest: string | null
+  workReference: string | null
   planDigest: string | null
   coverDigest: string | null
   coverQuote: number | null
@@ -803,6 +805,7 @@ function buildWorkspaceSnapshot(sections: {
     sections.learnedStyleDigest ? `【作者确认的写作风格】\n${sections.learnedStyleDigest}` : null,
     sections.novelDataBundle ? `【作品数据】\n${sections.novelDataBundle}` : null,
     sections.memoryDigest ? `【记忆召回】\n${sections.memoryDigest}` : null,
+    sections.workReference,
     sections.planDigest ? `【计划文件夹】\n${sections.planDigest}` : null,
     sections.coverQuote === null ? null : '封面工坊当前价目：每次生成请求 ' + (sections.coverQuote / 1000) + ' Credits（一次可选 1–2 张候选）。仅用于回答作者主动提出的费用问题或核对作者给定的条件。',
     sections.coverDigest ? `【封面候选】\n${sections.coverDigest}` : null,
@@ -938,7 +941,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
     }
     return resolveCoverImageRuntime(undefined, input.userId).then(runtime => runtime.price?.amountMilli ?? 6000, () => null)
   }
-  const [ruleBundleSplit, memoryDigest, planFolder, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext] = await Promise.all([
+  const [ruleBundleSplit, memoryDigest, planFolder, coverDigest, coverQuote, todoDigest, directives, history, chapter, storyCompilerDigest, goalMessages, localWritingContext, workReference] = await Promise.all([
     buildNovelRuleBundle(input.novelId, currentMemories, memoryScope),
     memoryQuery().then(query => buildStoryMemoryDigest(input.userId, input.novelId, query, currentMemories,
       input.taskSpec.scope.authorEffects !== undefined && !writingTargets.length && !requiresManuscriptDelivery(input.taskSpec), memoryScope)),
@@ -966,6 +969,8 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
       return messages
     })(),
     readWritingLocalContext(input.userId, input.novelId, input.taskSpec),
+    studio && input.taskSpec.intent !== 'research_analysis'
+      ? readWorkReference(prisma, input.userId, input.sessionId, input.novelId, input.prompt) : null,
   ])
   stage('resourcesMs')
 
@@ -1110,6 +1115,7 @@ export async function assembleContext(input: AssembleContextInput): Promise<Asse
       [input.prompt, chapter?.title, localWritingContext, memoryDigest, planFolder?.digest].filter(Boolean).join('\n')) : learnedStyleDigest,
     novelDataBundle,
     memoryDigest,
+    workReference,
     planDigest: planFolder?.digest ?? null,
     coverDigest,
     coverQuote,

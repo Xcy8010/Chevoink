@@ -1,0 +1,32 @@
+@keyframes agent-running-shimmer {
+  from { background-position: 100% 0; }
+  52%, to { background-position: 0% 0; }
+}
+.agent-processing-shimmer,
+.agent-tool-running-label {
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 38%,
+    var(--text-primary) 50%,
+    var(--text-secondary) 62%
+  );
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: agent-running-shimmer 2.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-processing-shimmer, .agent-tool-running-label { animation: none; background: none; color: var(--text-secondary); }
+}
+.agent-return-anchor { position: relative; height: 0; z-index: 1; }
+.agent-return-orb {
+  position: absolute; left: 50%; bottom: 12px; display: grid; place-items: center;
+  width: 40px; height: 34px; border: 1px solid var(--border-subtle); border-radius: 999px;
+  color: var(--text-secondary); background: var(--surface-default);
+  box-shadow: 0 2px 8px rgb(0 0 0 / .09); opacity: 0; transform: translate(-50%, 4px) scale(.94);
+  pointer-events: none; visibility: hidden;
+  transition: opacity 160ms, transform 220ms ease-out, visibility 0s linear 220ms;
+}
+.agent-return-orb[data-visible=true] { opacity: 1; transform: translate(-50%, 0); visibility: visible; pointer-events: auto; transition-delay: 0s; }
+.agent-return-orb:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

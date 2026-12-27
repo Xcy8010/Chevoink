@@ -1,0 +1,165 @@
+/* Inside the chat's shadow root. All dimensions use the live chat column. */
+.thread{--rx-ink:var(--text);--rx-surface:color-mix(in srgb,var(--reply) 95%,var(--text) 5%);--rx-muted:color-mix(in srgb,var(--text) 62%,transparent);--rx-fast:cubic-bezier(.2,.72,.22,1);container:story/inline-size}
+.sheet .bubble[data-msg]{overflow:visible}
+.bubble .rx-tools{position:absolute;display:flex;align-items:center;justify-content:center;bottom:clamp(2px,calc(50% - 14px),9px);gap:1px;height:30px;padding-inline:7px;color:var(--rx-muted);opacity:0;visibility:hidden;transition:opacity .15s ease-out,visibility .15s}
+.bubble.ink .rx-tools{left:100%}
+.bubble.user .rx-tools{right:100%;flex-direction:row-reverse}
+.bubble:is(:hover,:focus-within,.rx-active) .rx-tools{opacity:1;visibility:visible}
+.bubble.rx-marked{z-index:1}
+.bubble[data-msg]:is(:hover,:focus-within,.rx-active){z-index:2}
+.rx-tools button,.rx-panel button,.rx-title button,.rx-badges button{background:transparent;line-height:1;border:0;border-radius:50%;padding:0;color:inherit;display:inline-flex;justify-content:center;align-items:center;flex:none;cursor:pointer;min-height:0;user-select:none;-webkit-tap-highlight-color:transparent}
+.rx-icon{width:28px;height:28px}
+.rx-icon svg,.rx-more svg{width:16px;height:16px}
+.rx-reply svg{width:14px;height:14px}
+.rx-icon:hover,.rx-icon:focus-visible,.rx-react[aria-expanded=true],.rx-panel button:is(:hover,:focus-visible,[aria-pressed=true]){background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.rx-emoji{display:inline-flex;align-items:center;justify-content:center;position:relative;width:1em;height:1em;vertical-align:-.15em;color:transparent;line-height:1;pointer-events:none;user-select:none}
+.rx-emoji img{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain}
+.rx-emoji.native-emoji{color:var(--text)}
+.rx-emoji.inline{font-size:1.16em;margin-inline:1px;user-select:text}
+.rx-panel{position:absolute;z-index:18;background:var(--rx-surface);border:1px solid var(--stroke);border-radius:48px;box-shadow:0 4px 14px #0000000d;pointer-events:auto;isolation:isolate;max-width:calc(100% - 16px);color:var(--rx-muted);user-select:none;animation:rx-appear .18s var(--rx-fast) both}
+.rx-quick{display:flex;align-items:center;justify-content:space-evenly;gap:0;padding:5px 6px}
+.rx-quick button{width:36px;height:36px;font-size:21px;transition:transform .16s var(--rx-fast),background .14s}
+.rx-quick .rx-more svg{width:19px;height:19px}
+.rx-panel .rx-tile:hover .rx-emoji{transform:scale(1.15) translateY(-1px)}
+.rx-tile .rx-emoji{transition:transform .16s var(--rx-fast)}
+.rx-tile:active .rx-emoji{transform:scale(.91)}
+.rx-panel.rx-press{border-radius:22px}
+.rx-panel .rx-touch-reply{width:100%;height:42px;display:flex;border-radius:0 0 22px 22px;gap:8px;border-top:1px solid var(--stroke);font-size:14px;color:var(--text)}
+.rx-panel.rx-expanded{box-sizing:border-box;width:min(360px,calc(100% - 16px));height:min(352px,calc(100% - 16px));padding:10px 10px 6px;display:flex;flex-direction:column;overflow:hidden;border-radius:13px;animation:none}
+.rx-look,.rx-tabs{display:flex;flex:none;gap:5px;align-items:center}
+.rx-look{height:30px;margin-bottom:7px;transition:margin-top .19s var(--rx-fast),opacity .15s}
+.rx-scrolled .rx-look{margin-top:-37px;pointer-events:none;opacity:0}
+.rx-look input{height:29px;flex:1;min-width:0;border:1px solid color-mix(in srgb,var(--text) 17%,transparent);background:none;color:var(--text);font:inherit;font-size:13px;outline:none;border-radius:8px;padding:4px 9px}
+.rx-look input:focus{border-color:color-mix(in srgb,var(--text) 35%,transparent)}
+.rx-look input::placeholder{color:var(--sub)}
+.rx-look button.rx-clear{padding:6px 9px;background:var(--button);font-size:12px;border-radius:20px;color:var(--text)}
+.rx-tabs{justify-content:space-between;gap:0;margin-bottom:4px}
+.rx-tabs button{width:25px;height:25px}
+.rx-tabs button svg{width:15px;height:15px}
+.rx-scroll{flex:1;position:relative;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y}
+.rx-scroll::-webkit-scrollbar{display:none}
+.rx-part h4{margin:9px 2px 5px;color:var(--rx-muted);font-size:12px;line-height:17px;font-weight:550}
+.rx-part:first-child h4{margin-top:4px}
+.rx-grid{display:grid;grid-template-columns:repeat(8,1fr);grid-auto-rows:auto}
+.rx-grid .rx-tile{width:100%;border-radius:9px;aspect-ratio:1.17;font-size:24px;line-height:1;transition:background .14s}
+.rx-grid .rx-emoji{width:1em;height:1em}
+.rx-nothing{font-size:13px;text-align:center;margin:50px 10px;color:var(--sub)}
+.rx-badges{position:absolute;display:flex;gap:1px;top:-20px;z-index:3;align-items:center;user-select:none}
+.ink>.rx-badges{right:-10px}
+.user>.rx-badges{left:-10px}
+.rx-badges .rx-badge{width:30px;height:30px;background:var(--rx-surface);border:1.75px solid var(--bg);font-size:15px;position:relative;animation:rx-pop .33s cubic-bezier(.2,.86,.35,1.18) both;transition:transform .14s}
+.rx-badges .rx-badge.mine{background:var(--accent)}
+.rx-badge.mine .rx-emoji img{filter:grayscale(1) brightness(1.45)}
+.rx-badge:is(:hover,:focus-visible)::after{content:attr(data-who);position:absolute;top:calc(100% + 2px);left:50%;transform:translateX(-50%);color:var(--text);font-size:12px;line-height:1.3;white-space:nowrap;max-width:150px;text-overflow:ellipsis;overflow:hidden;background:var(--rx-surface);border:1px solid var(--stroke);padding:6px 10px;border-radius:18px;pointer-events:none;animation:rx-in .12s ease-out}
+.bubble+.rx-marked,.paper>.bubble.same.rx-marked,.rx-stack>.bubble.same.rx-marked{margin-top:23px}
+.rx-receipt{font-size:12px;line-height:18px;color:var(--sub);margin:5px 13px 0 auto;align-self:flex-end;animation:rx-in .2s ease-out;flex:none;display:block}
+.bubble .rx-quote{display:block;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:100%;font-size:.89em;line-height:1.4;padding:0 0 0 8px;margin:0 0 4px;opacity:.86;color:inherit;border-left:2px solid currentColor;border-radius:0;background:transparent}
+.bubble .rx-quote:hover{opacity:1}
+/* Reply focuses just the selected message and its replies. The composer stays in place. */
+.sheet:has(.rx-focusing)~.carrier{visibility:hidden}
+.rx-quick [data-face="‼️"] img,.rx-grid [data-face="‼️"] img{filter:hue-rotate(217deg) brightness(1.42)}
+.rx-quick [data-face="✔️"] img,.rx-grid [data-face="✔️"] img{filter:brightness(1.3) sepia(1) hue-rotate(24deg) saturate(2.4)}
+.rx-focusing>footer{z-index:10}
+.rx-focusing>header{opacity:0;pointer-events:none}
+.rx-focus{position:absolute;inset:0;z-index:8;display:flex;flex-direction:column;background:color-mix(in srgb,var(--bg) 52%,color-mix(in srgb,var(--text) 16%,transparent));backdrop-filter:blur(11px);-webkit-backdrop-filter:blur(11px);animation:rx-in .22s ease-out}
+.rx-title{display:flex;flex:none;height:54px;align-items:center;justify-content:center;gap:6px;font-size:14px;color:var(--text);padding-top:env(safe-area-inset-top)}
+.rx-title .rx-icon{position:absolute;left:15px;width:32px;height:32px}
+.rx-title strong{font-weight:570}
+.rx-transcript{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:none;margin-bottom:var(--rx-footer,70px)}
+.rx-stack{min-height:100%;display:flex;flex-direction:column;align-items:flex-start;max-width:var(--col);margin:auto;padding:26px 14px 13px;user-select:text}
+.rx-stack:before{content:'';flex:1}
+.ink .rx-quote{color:var(--sub);border-inline-start:2px solid var(--stroke)}
+.rx-stack>.bubble.rx-chosen{animation:none;background:color-mix(in srgb,var(--text) 10%,var(--reply))}
+.rx-stack>.bubble.rx-chosen.user{background:var(--accent)}
+.rx-stack .bubble.story-media,.paper .bubble.story-media,:host([data-docked]) .wide .bubble.story-media{background:transparent;padding:0;line-height:1;max-width:90%;border-radius:14px}
+.rx-stack .story-artwork{width:min(93%,470px)}
+.rx-stack .story-result{width:clamp(140px,26dvh,230px)}
+@keyframes rx-in{from{opacity:0}to{opacity:1}}
+@keyframes rx-appear{from{opacity:0;transform:translateY(5px) scale(.85)}to{opacity:1;transform:none}}
+@keyframes rx-pop{0%{opacity:0;transform:scale(.25) translateY(8px)}62%{transform:scale(1.12)}100%{opacity:1;transform:none}}
+@container story (max-width:660px){
+ .bubble .rx-tools{padding-inline:3px;height:26px;bottom:6px;gap:0}
+ .rx-tools .rx-icon{width:24px;height:26px}
+ .thread .bubble[data-msg]{max-width:calc(100% - 49px)}
+ .rx-stack,.paper{padding-inline:14px}
+ .rx-grid .rx-tile{font-size:clamp(18px,6.5cqw,24px)}
+ .rx-quick button{width:clamp(28px,10cqw,36px)}
+ .rx-stack > .bubble.rx-chosen.story-media{max-width:calc(100% - 49px)}
+}
+@container story (max-width:365px){
+ .rx-tabs .rx-icon{width:min(8cqw,25px)}
+ .rx-quick button{width:min(11.8cqw,36px)}
+ .rx-look input{font-size:14px}
+}
+@media (hover:none) and (pointer:coarse){
+ /* Touch interaction is attached to the bubble. Keep tab stops inside its
+    bounds, or invisible desktop controls widen the whole conversation. */
+ .thread .bubble .rx-tools{left:auto;right:0;visibility:visible;pointer-events:none;opacity:0;width:1px;height:1px;padding:0;overflow:hidden}
+ .thread .bubble .rx-tools:focus-within{width:auto;height:30px;bottom:100%;padding:2px 5px;opacity:1;overflow:visible;pointer-events:auto;background:var(--rx-surface);border-radius:16px}
+ .thread .bubble[data-msg]{max-width:90%;-webkit-touch-callout:none}
+ .thread .bubble.rx-pressing{user-select:none}
+}
+@media (prefers-reduced-motion:reduce){
+ .rx-panel,.rx-panel *,.rx-badge,.rx-focus,.rx-receipt,.bubble .rx-tools{transition:none!important;animation:none!important}
+}
+/* Keep native text rasterization at all DPI scales. The 500 face maps to
+   regular on Windows fonts with only two weights, while strong uses bold. */
+.thread .bubble[data-msg]{font-weight:500;min-width:0;font-synthesis-weight:none;text-shadow:none}
+.bubble .ink-md{font:inherit;max-width:100%;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.ink-md :where(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table){margin:0;padding:0;color:inherit;font:inherit}
+.ink-md :is(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table)+*{margin-block-start:.85em}
+.ink-md :is(h1,h2,h3,h4,h5,h6){font-weight:700;font-size:1.04em;line-height:1.48}
+.ink-md :is(h1,h2){font-size:1.12em}
+.ink-md :is(h1,h2,h3,h4,h5,h6)+*{margin-block-start:.56em}
+.ink-md strong,.ink-md th{font-weight:700}
+.ink-md :is(ul,ol){padding-inline-start:1.45em}
+.ink-md ul{list-style:disc}
+.ink-md ol{list-style:decimal}
+.ink-md li+li,.ink-md li :is(ol,ul){margin-block-start:.22em}
+.ink-md .ink-task-line{list-style:none;position:relative}
+.ink-md .ink-task-line:before{position:absolute;left:-1.4em;content:'☐'}
+.ink-md .ink-task-line[data-checked=true]:before{content:'☑'}
+.ink-md blockquote{border-inline-start:2px solid color-mix(in srgb,currentColor 42%,transparent);padding-inline-start:.85em}
+.ink-md hr{border:0;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent)}
+.ink-md a{color:inherit;text-underline-offset:.18em;text-decoration-color:color-mix(in srgb,currentColor 60%,transparent)}
+.ink-md a:hover{text-decoration-color:currentColor}
+.ink-md :is(pre,code){font-family:ui-monospace,Consolas,monospace;font-size:.94em;white-space:pre-wrap}
+.ink-md pre,.ink-md :not(pre)>code{background:color-mix(in srgb,currentColor 9%,transparent);border-radius:.32em;padding:.08em .27em}
+.ink-md pre{padding:.65em .8em}
+.ink-md pre>code{font-size:inherit}
+.ink-md .ink-md-table{max-width:100%;overflow:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 25%,transparent) transparent}
+.ink-md table{border-spacing:0;border-collapse:collapse;line-height:1.52;text-align:start;width:100%;font:inherit}
+.ink-md :is(th,td){padding:.57em .82em .57em 0;min-width:6.2em;text-align:start;vertical-align:top;overflow-wrap:anywhere;border:0}
+.ink-md :is(th,td):first-child{min-width:5.2em}
+.ink-md :is(th,td):last-child{padding-inline-end:0}
+.ink-md :is(th,tbody tr:not(:last-child)>td){border-block-end:1px solid color-mix(in srgb,currentColor 17%,transparent)}
+.ink-md th{padding-block-start:.14em}
+.ink-md tbody tr:last-child td{padding-block-end:.12em}
+
+/* The title stays on its original baseline. The second line rolls out
+   underneath it, without pushing the history or moving the hit target. */
+.identity .title{flex-direction:column;align-items:center;gap:0!important;min-width:0;max-width:100%}
+.name-row{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+.sheet .name-row strong{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.name-row svg{flex:none}
+.sheet .work-line{display:grid;grid-template-rows:0fr;max-width:0;min-width:0;overflow:hidden;opacity:0;transition:grid-template-rows .24s cubic-bezier(.2,.68,.22,1),opacity .14s,max-width .22s cubic-bezier(.2,.68,.22,1)}
+.sheet.has-work .work-line{grid-template-rows:1fr;opacity:1;max-width:100%;transition-delay:0s,45ms,0s}
+.work-status{display:block;min-height:0;min-width:0;align-self:stretch;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font:inherit;font-size:12px;font-weight:500;line-height:18px;letter-spacing:0;color:var(--sub)}
+.work-status.agent-processing-shimmer{--text-primary:var(--text);--text-secondary:var(--sub);color:transparent}
+.wide.has-work .identity .title{border-radius:16px;padding:2px 10px 5px}
+.wide .identity .title{transition:background .18s,border-color .18s,border-radius .2s ease,padding .18s}
+.sheet:not(.wide) .identity .title{align-items:flex-start}
+.person>.work-line{margin-inline:auto}
+.is-reconnecting .work-status:before{content:'';width:10px;height:10px;display:inline-block;vertical-align:-1px;border:1.4px solid;border-right-color:transparent;box-sizing:border-box;margin-right:5px;border-radius:50%;animation:story-spin .85s linear infinite}
+.sheet .agent-return-anchor{--surface-default:var(--bg);--border-subtle:var(--stroke);--text-secondary:var(--text);pointer-events:none}
+.agent-return-anchor .agent-return-orb{bottom:6px;gap:0;width:34px;height:34px}
+.agent-return-orb .agent-return-arrow{opacity:1;transform:none}
+.agent-return-orb[data-visible=true]:hover{background:var(--float)}
+.rx-focusing .agent-return-anchor,.thread:has(.rx-panel) .agent-return-anchor{display:none}
+.ink-md a{display:inline;cursor:pointer;text-decoration-line:underline;user-select:text}
+@media (prefers-reduced-motion:reduce){
+ .sheet .agent-return-orb,.sheet .work-line,.wide .identity .title{transition:none}
+ .is-reconnecting .work-status:before{animation:none}
+ .work-status.agent-processing-shimmer{color:var(--sub)}
+}
+@media (forced-colors:active){.work-status.agent-processing-shimmer{animation:none;color:CanvasText;background:none}}

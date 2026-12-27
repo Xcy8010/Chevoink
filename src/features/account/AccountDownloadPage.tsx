@@ -38,7 +38,7 @@ export default function AccountDownloadPage() {
   const windows = <section key="windows" className="dl-platform dl-windows" aria-labelledby="windows">
     <div className="dl-copy">
       <h2 id="windows">Windows 版</h2>
-      <p>在桌面打开创作工作台，与小墨整理大纲、编辑章节、回看任务记录。</p>
+      <p>在桌面工作台使用墨域写作助手，整理大纲、编辑章节、查看任务记录。</p>
       {installer.isError ? <>
         <p className="dl-note" role="status">暂时无法读取 Windows 安装包信息。</p>
         <a className="dl-action" href={WINDOWS_RELEASES_URL} target={newTabTarget()} rel="noopener noreferrer">前往发布页下载<ArrowUpRight aria-hidden="true" size={16} /></a>

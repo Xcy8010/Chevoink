@@ -1,4 +1,8 @@
-import app from './app.js'
+import app, { ink } from './app.js'
+import { prisma } from './lib/prisma.js'
+import { onChapterSaved } from './lib/chapter-revision-stream.js'
+import { assertGovernanceAllowed } from './lib/governance-access.js'
+import { createInkDispatch } from './lib/ink-assistant/dispatch.js'
 import { governanceDelivery, processGovernanceMail } from './lib/governance-mail.js'
 import { purgeDueCaseEvidence } from './lib/governance-cases.js'
 import { enableAppReleaseRetention, scheduleAppReleaseRetention } from './lib/app-release-retention.js'
@@ -89,6 +93,15 @@ const server = app.listen(env.port, '127.0.0.1', () => {
   recoverSavedTasks()
 })
 
+const assistant = createInkDispatch(prisma, ink.service, owner => assertGovernanceAllowed(owner, 'agent'), Date.now, ink.notices.tick)
+const unsubscribeAssistant = onChapterSaved(assistant.saved)
+const assistantTimer = setInterval(() => { void assistant.tick() }, 15_000).unref()
+function stopAssistant() {
+  clearInterval(assistantTimer)
+  unsubscribeAssistant()
+  assistant.stop()
+}
+
 const scheduleTimer = setInterval(() => {
   void reconcileRestrictedAgentWork().catch(() => console.error('[governance] 等待核对受限任务'))
   recoverSavedTasks()
@@ -131,6 +144,7 @@ const adminEmailTimer = (env.adminEmailMockEnabled || env.adminEmailTencentEnabl
 adminEmailTimer?.unref()
 
 process.on('SIGTERM', () => {
+  stopAssistant()
   clearInterval(adminEmailTimer)
   clearInterval(styleTimer)
   clearInterval(queueTimer)
@@ -144,6 +158,7 @@ process.on('SIGTERM', () => {
 })
 
 process.on('SIGINT', () => {
+  stopAssistant()
   clearInterval(adminEmailTimer)
   clearInterval(styleTimer)
   clearInterval(queueTimer)

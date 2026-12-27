@@ -25,6 +25,10 @@ vi.mock('../../api/lib/prisma.js', async importOriginal => ({ ...await importOri
   },
 }))
 
+// History SQL has its own ordered result fixtures below. Give the scoped,
+// optional assistant reader a separate source, matching an unadopted account.
+const inkReference = vi.hoisted(() => vi.fn(async (): Promise<string | null> => null))
+vi.mock('../../api/lib/ink-assistant/studio-context.js', () => ({ readWorkReference: inkReference }))
 vi.mock('../../api/lib/agent2-feature-flags.js', () => ({
   isAgent2FeatureEnabled: vi.fn(() => false),
 }))
@@ -173,6 +177,19 @@ function buildInput(visionEnabled = false): AssembleInput {
 }
 
 describe('assembleContext 缓存友好布局（阶段二：动态上下文后移）', () => {
+  it('places a work reference in the dynamic author context only, never in a research request', async () => {
+    const input = buildInput()
+    const fact = '灯塔保管员叫闻春'
+    inkReference.mockResolvedValueOnce(fact)
+    const { messages } = await assembleContext(input)
+    expect(inkReference).toHaveBeenCalledWith(prisma, input.userId, input.sessionId, input.novelId, input.prompt)
+    const containing = messages.filter(message => JSON.stringify(message.content).includes(fact))
+    expect(containing.map(m => m.role)).toEqual(['user'])
+    input.taskSpec.intent = 'research_analysis'
+    const research = await assembleContext(input)
+    expect(inkReference).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(research.messages)).not.toContain(fact)
+  })
   it('sets bounded section instructions before the first write and protects whole existing manuscripts', async () => {
     const { messages } = await assembleContext(buildInput())
     const prompt = String(messages[0].content)

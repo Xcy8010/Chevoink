@@ -4,13 +4,20 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn((_port: number, _host: string, ready: () => void) => { ready(); return { close: vi.fn() } }),
   schedules: vi.fn().mockResolvedValue(undefined), queue: vi.fn().mockResolvedValue(undefined), styleQueue: vi.fn().mockResolvedValue(undefined),
   goals: vi.fn().mockResolvedValue(undefined), goalUsage: vi.fn().mockResolvedValue(undefined),
+  inkService: {}, inkNotices: vi.fn(), inkTick: vi.fn(), inkDispatch: vi.fn(),
   importRecovery: vi.fn().mockResolvedValue(undefined),
   previews: vi.fn().mockResolvedValue(0),
   importEffects: vi.fn().mockResolvedValue({ processed: 0, failed: 0 }),
   importMaintenanceEnabled: vi.fn().mockReturnValue(false),
   importMaintenance: vi.fn().mockResolvedValue({ failedBlobs: 0 }),
 }))
-vi.mock('../../api/app.js', () => ({ default: { listen: mocks.listen } }))
+vi.mock('../../api/app.js', () => ({
+  default: { listen: mocks.listen },
+  ink: { service: mocks.inkService, notices: { tick: mocks.inkNotices } },
+}))
+vi.mock('../../api/lib/ink-assistant/dispatch.js', () => ({
+  createInkDispatch: mocks.inkDispatch.mockReturnValue({ tick: mocks.inkTick, saved: vi.fn(), stop: vi.fn() }),
+}))
 vi.mock('../../api/config/env.js', () => ({ env: { port: 3001, serverUrl: 'test' } }))
 vi.mock('../../api/lib/agent/run-service.js', () => ({ recoverOrphanLoopRuns: mocks.recover, recoverDurableLoopRuns: mocks.durable, recoverStaleLoopRuns: mocks.stale }))
 vi.mock('../../api/lib/agent/productivity.js', () => ({ runDueAgentSchedules: mocks.schedules }))
@@ -33,6 +40,8 @@ it('finishes orphan recovery before listening or launching scheduled/queued runs
   // it 级超时与 waitFor 对齐：否则并发转换慢时会在等待阶段被测试默认 5s 超时截断（全量偶发超时）。
   await vi.waitFor(() => expect(mocks.recover).toHaveBeenCalledTimes(1), { timeout: 15_000, interval: 20 })
   expect(mocks.listen).not.toHaveBeenCalled()
+  expect(mocks.inkDispatch).not.toHaveBeenCalled()
+  expect(mocks.inkTick).not.toHaveBeenCalled()
   expect(mocks.schedules).not.toHaveBeenCalled()
   expect(mocks.queue).not.toHaveBeenCalled()
   expect(mocks.styleQueue).not.toHaveBeenCalled()
@@ -56,6 +65,8 @@ it('finishes orphan recovery before listening or launching scheduled/queued runs
     errors.mockRestore()
   }
   expect(mocks.listen).toHaveBeenCalledTimes(1)
+  expect(mocks.inkDispatch).toHaveBeenCalledTimes(1)
+  expect(mocks.inkDispatch).toHaveBeenCalledWith(expect.anything(), mocks.inkService, expect.any(Function), expect.any(Function), mocks.inkNotices)
   expect(mocks.schedules).toHaveBeenCalledTimes(1)
   expect(mocks.previews).toHaveBeenCalledTimes(1)
   expect(mocks.durable).toHaveBeenCalledTimes(1)

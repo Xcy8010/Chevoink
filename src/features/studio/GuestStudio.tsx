@@ -11,24 +11,24 @@ import { AgentMarkdownText } from './agent/components/AgentMarkdownText'
 import { useStreamingTextState } from './components/use-streaming-text'
 import './agent/components/activity-tool-motion.css'
 
-const question = '小墨能帮我做什么？'
+const question = '墨域写作助手能帮我做什么？'
 
 const introCacheKey = 'chevoink:guest-studio:introduction'
-const introduction = `我是小墨，陪你写长篇小说。无论你手上只有一句构想，还是已经连载了几十章，我们都可以从你眼下最想解决的那件事开始。
+const introduction = `我是墨域写作助手，能帮你构思情节、起草章节，也能对照原稿查找漏洞。
 
-### 从结局倒推全书大纲
-假设你想写一个替父翻案的小捕快，我们可以先想清楚，他最后要揭开的真相是什么，又要为此失去什么。再往回排：第一卷让他信错一个人，第二卷迫使他与那个人合作。每一卷都解决一个眼前的问题，也给下一卷留下非写不可的理由。
+比如，故事里有个替父翻案的小捕快。他终于找到了证据，却把卷宗扔进了火里。
 
-### 写到几十章，人物也有来处
-配角隔了两卷才再次出场，你可以问我：“他上一次见主角时，知道案子的哪一部分？”我可以对照前文，整理人物关系、行踪和关键物件。打开关系网，就能顺着一个人找到和他有牵连的角色，再决定谁适合在这一章露面。
+### 构思大纲
+他为什么烧掉卷宗？假如真凶是养大他的师父，我会把这份两难写进大纲。第一卷，师父救了他。第二卷，他发现师父在说谎。到了第三卷，那把火才有了分量。
 
-### 把一卷拆成能动笔的章节
-你定下这一卷的转折，我可以把它拆成章纲，再接着上一章的结尾起草正文。也可以只改一个场景：比如让证人在盘问中露出破绽，却别让主角当场拆穿他。你可以在编辑器里逐处看改动，留下合人物口吻的那一句。
+### 梳理人物和线索
+师父在哪一章得知他在查案？我会对照前文，列出两人见面的场景和当时各自知道的事，标出对应章节。
 
-### 连载途中，回头收伏笔
-交稿前，可以让我复查一章，也可以一起查几章。“第八章被烧掉的卷宗，怎么在第三十章又出现了？”遇到这样的衔接问题，我们可以找到对应段落，判断该补一句交代，还是把这个矛盾留成有意埋下的线索。
+### 起草和改稿
+想让师父露出破绽，又不让小捕快立刻察觉，我会从一句对白下手。小捕快只说找到了父亲的遗物，师父却问：“那份卷宗，你给谁看过了？”
 
-可以这样开始：“我想写三卷悬疑小说。主角查清父亲的冤案后，却不敢公开真相。先陪我想想，他在怕什么？”`
+### 核对前后文
+如果第三十章又出现了烧掉的卷宗，我会找出两段原文，查前面有没有提过副本。只想审稿时，我会把疑点列在对话里，原文保留不动。`
 
 function GuestReply({ animate }: { animate: boolean }) {
   const { text, pending } = useStreamingTextState(introduction, animate, 'guest-intro', animate)
@@ -61,7 +61,7 @@ function GuestComposer({ draft, setDraft, promptLogin }: {
     <span ref={ruler} aria-hidden="true" className="gs-draft-ruler">{draft}</span>
     <button type="button" className="gs-attach" aria-label="添加创作资料" onClick={promptLogin}><Plus /></button>
     <div className="gs-draft-field">
-      <textarea ref={field} rows={1} aria-label="Agent 提示词" placeholder="说说你的想法，小墨来帮你实现！" value={draft}
+      <textarea ref={field} rows={1} aria-label="Agent 提示词" placeholder="描述任务，或粘贴原文" value={draft}
         onChange={event => setDraft(event.target.value)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); promptLogin() }
@@ -121,8 +121,8 @@ export default function GuestStudio() {
         <button onClick={promptLogin}><Settings2 />创作区设置</button>
       </nav>
       <div className="gs-account">
-        <strong>让你的灵感成为故事</strong>
-        <p>登录启创墨域，与小墨一起构思故事、塑造角色、打磨作品，随时继续你的创作。</p>
+        <strong>我的创作空间</strong>
+        <p>登录后即可使用墨域写作助手，保存作品、章节和对话记录。</p>
         <Link onClick={() => setDrawer(false)} to={'/login?redirect=' + redirect}>登录</Link>
       </div>
     </>
@@ -140,12 +140,12 @@ export default function GuestStudio() {
       </header>
       {demo !== 'idle' && <div className="gs-thread" role="log" aria-live="polite">
         <div className="gs-question">{question}</div>
-        {demo === 'thinking' ? <div className="gs-thinking" role="status" aria-label="小墨正在思考"><i /><i /><i /></div> :
+        {demo === 'thinking' ? <div className="gs-thinking" role="status" aria-label="墨域写作助手正在思考"><i /><i /><i /></div> :
           <GuestReply animate={demo !== 'restored'} />}
       </div>}
       <div className="gs-compose-wrap">
         {demo === 'idle' && <div className="gs-intro">
-          <h1>与小墨开启你的创作之旅！</h1>
+          <h1>你好，我是墨域写作助手</h1>
           <button className="gs-example" onClick={showIntroduction}>{question}</button>
         </div>}
         <GuestComposer draft={draft} setDraft={setDraft} promptLogin={promptLogin} />
@@ -154,6 +154,6 @@ export default function GuestStudio() {
     <dialog ref={mobileNav} className="gs-drawer" aria-label="创作区导航菜单" onCancel={() => setDrawer(false)}>
       <header><strong>启创墨域</strong><button aria-label="关闭导航" onClick={() => setDrawer(false)}><X /></button></header>{navigation()}
     </dialog>
-    <AuthPromptDialog studioLabels redirectPath={returnPath} open={gate} onClose={() => setGate(false)} title="登录后，和小墨一起写" description="创建作品、保存对话，下次回来还能从这里继续。" />
+    <AuthPromptDialog studioLabels redirectPath={returnPath} open={gate} onClose={() => setGate(false)} title="登录后使用墨域写作助手" description="登录后即可创建作品、保存稿件和对话。" />
   </section>
 }

@@ -27,6 +27,7 @@ import { COVER_PROVIDER_REFUSAL_MESSAGE, contentPolicyEnabledForUser } from './g
 import type { GenerateCoverImageRequest, GenerateCoverImageResponse, WorkshopImageStatus } from '../../shared/contracts/index.js'
 
 const inputSchema = z.object({ prompt: z.string(), size: z.string(), count: z.number().int().min(1).max(4),
+  purpose: z.literal('illustration').optional(),
   novelId: z.string().nullable(), negativePrompt: z.string().nullable(), referenceImageUrl: z.string().optional(), additionalReferenceImageUrls: z.array(z.string().min(1)).min(1).max(3).optional(), editOriginal: z.literal(true).optional(),
 }).strict().refine(input => (!input.additionalReferenceImageUrls && !input.editOriginal) || Boolean(input.referenceImageUrl))
 const goalSchema = z.object({ goalId: z.string(), revision: z.number().int(), epoch: z.string().regex(/^\d+$/), userId: z.string(), novelId: z.string(), sessionId: z.string(), runId: z.string() }).strict()
@@ -109,14 +110,70 @@ export async function frozenAgentImage(userId: string, novelId: string, operatio
   return { ...work.request, operationId: operation.operationId, size: z.literal('768x1024').parse(work.request.size) }
 }
 
+// Only closes a provably unposted illustration, under the very same lock
+// as admission. A reset revokes the ticket even if no operation row exists.
+// Never abandon an ambiguous or dispatched attempt based on its age.
+export async function closeIdleIllustration(userId: string, operationId: string) {
+  if (!operationId.startsWith('ink-art:')) return false
+  const stopped = await creditTransaction(async tx => {
+    await lock(tx, userId, operationId)
+    const [ticket] = await tx.$queryRaw<{ dismissed: boolean; idle: boolean }[]>`
+      SELECT dismissed, created <= now() - interval '3 minutes' AS idle
+      FROM ink_assistant_drawings
+      WHERE owner = ${userId} AND operation_id = ${operationId} AND asset_id IS NULL FOR UPDATE
+    `
+    if (!ticket || (!ticket.dismissed && !ticket.idle)) return false
+    const op = await tx.imageOperation.findUnique({ where: { userId_operationId: { userId, operationId } } })
+    if (op) {
+      if (op.state !== 'prepared' && op.state !== 'route_failed') return false
+      if (!ticket.dismissed && Date.now() - op.updatedAt.getTime() < 180000) return false
+      const work = verifiedWork(op)
+      if (work.request.purpose !== 'illustration' || work.goal || op.routeIndex >= work.attempts.length) return false
+      const key = chargeKey(op.id)
+      const debit = await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: key } })
+      const rejected = op.routeIndex + (op.state === 'route_failed' ? 1 : 0)
+      for (const [index, id] of work.attempts.entries()) {
+        const row = await tx.aiUsageLog.findUnique({ where: { id } })
+        if (index >= rejected ? !!row : !row || row.userId !== userId || row.targetId !== key ||
+          row.billingStatus !== 'provider_rejected' || row.usageSource !== 'fixed_unit') return false
+      }
+      if (!rejected && debit) return false
+      if (rejected && work.amountMilli > 0) {
+        if (!debit || debit.userId !== userId || debit.referenceId !== op.id || debit.kind !== 'usage' ||
+          debit.deltaMilli !== -work.amountMilli || debit.sourceType !== 'image_generation' ||
+          !z.object({ requestHash: z.literal(op.requestHash), imageOperationId: z.literal(op.id) }).safeParse(debit.metadata).success) return false
+        await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: 'rejected', deliveredImages: 0 })
+      }
+      await tx.imageOperation.update({ where: { id: op.id }, data: { state: 'failed', errorCode: 'INK_DRAWING_CLOSED' } })
+    }
+    await tx.$executeRaw`
+      UPDATE ink_assistant_drawings SET dismissed = true WHERE owner = ${userId} AND operation_id = ${operationId}
+    `
+    return { refund: !!op && (op.routeIndex > 0 || op.state === 'route_failed') }
+  })
+  if (stopped && stopped.refund) await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
+  return !!stopped
+}
+
 /** Used dispatch permits recover sealed responses; they never grant another HTTP. */
-export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http' | 'recovery', bookTitle?: string, byline?: string): Promise<GenerateCoverImageResponse['data']> {
+export async function executeImageOperation(userId: string, input: GenerateCoverImageRequest & { negativePrompt?: string | null }, signal?: AbortSignal, origin?: 'http' | 'recovery', bookTitle?: string, byline?: string,
+  purpose?: 'illustration'): Promise<GenerateCoverImageResponse['data']> {
   return withoutGoalEffects(async () => {
   const goal = currentGoalExecution()
   if (goal && (goal.userId !== userId || goal.novelId !== input.novelId)) throw new DataAccessError(409, 'GOAL_SCOPE_MISMATCH', '图片请求与目标归属不一致。')
   const originalGoal = goal ? { ...goal, epoch: goal.epoch.toString() } : undefined
   const operationId = z.string().min(1).max(100).regex(/^[A-Za-z0-9:_-]+$/).parse(input.operationId)
-  const request = inputSchema.parse({ prompt: input.prompt, size: input.size, count: input.count,
+  // Server-only purpose. Old workshop and Agent requests retain byte-for-byte
+  // request identities. A standalone illustration has no default typography.
+  if (purpose) {
+    const source = input.referenceImageUrl
+    const extra = input.additionalReferenceImageUrls
+    if (goal || !origin || !operationId.startsWith('ink-art:') || input.novelId != null || input.negativePrompt ||
+        input.count !== 1 || !input.prompt.trim() || !!source !== !!input.editOriginal ||
+        source && !/^\/api\/ink-assistant\/uploads\/[0-9a-f-]{36}$/iu.test(source) ||
+        extra && (!source || extra.length !== 1 || extra[0] !== source + '-aux')) throw reconciliation()
+  }
+  const request = inputSchema.parse({ prompt: input.prompt, size: input.size, count: input.count, ...(purpose ? { purpose } : {}),
     novelId: input.novelId ?? null, negativePrompt: input.negativePrompt ?? null,
     ...(input.referenceImageUrl ? { referenceImageUrl: input.referenceImageUrl } : {}),
     ...(input.additionalReferenceImageUrls ? { additionalReferenceImageUrls: input.additionalReferenceImageUrls } : {}),
@@ -132,11 +189,15 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       return old
     }
     if (recoverOnly) throw reconciliation()
+    if (purpose === 'illustration') {
+      const { admitDrawing } = await import('./ink-assistant/private-art.js')
+      if (!await admitDrawing(tx, userId, operationId)) throw new DataAccessError(409, 'INK_DRAWING_CLOSED', '画图请求已取消。')
+    }
     await assertGovernanceAllowed(userId, 'agent', tx)
     const runtime = await resolveCoverImageRuntime(undefined, userId)
     const routes = coverImageRuntimes(runtime, request.editOriginal, Boolean(request.additionalReferenceImageUrls)).map(value => publicRoute(value.route))
     const contentPolicy = await contentPolicyEnabledForUser(userId, tx)
-    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: [request.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(request.referenceImageUrl), bookTitle, byline, request.prompt),
+    const snapshot = snapshotSchema.parse({ version: 1, request, routes, designBrief: request.purpose === 'illustration' ? '' : [request.editOriginal ? COVER_EDIT_BRIEF : coverImageBrief(Boolean(request.referenceImageUrl), bookTitle, byline, request.prompt),
         coverReferenceOrder(1 + (request.additionalReferenceImageUrls?.length ?? 0), request.editOriginal)].filter(Boolean).join('\n'),
       ...(request.referenceImageUrl && !request.editOriginal && !request.additionalReferenceImageUrls ? { referenceInstruction: COVER_REFERENCE_DESCRIPTION } : {}),
       ...(originalGoal ? { goal: originalGoal } : {}), attempts: routes.map(() => randomUUID()), assetIds: Array.from({ length: input.count }, () => randomUUID()),
@@ -191,6 +252,39 @@ export async function executeImageOperation(userId: string, input: GenerateCover
     }
     if (operation.state === 'assets_saved') {
       const ids = z.object({ assetIds: z.array(z.string().uuid()).min(1).max(4) }).parse(operation.result).assetIds
+      if (request.purpose === 'illustration') {
+        if (ids.length !== 1 || ids[0] !== work.assetIds[0]) throw reconciliation()
+        const original = await readImageResponse(identity)
+        if (!original) throw reconciliation()
+        const source = parseCoverImageResponse(original.pointer.httpStatus, original.body, work.contentPolicy, true)[0]
+        if (!source) throw reconciliation()
+        const { decodePrivateArt, sealPrivateArt, undeliverableArt } = await import('./ink-assistant/private-art.js')
+        const data = await decodePrivateArt(source, signal).catch(async error => {
+          if (undeliverableArt(error)) return null
+          const { PublicHttpError } = await import('./public-http.js')
+          if (error instanceof PublicHttpError && (error.status === 404 || error.status === 410)) return null
+          throw error
+        })
+        const final = await creditTransaction(async tx => {
+          await lock(tx, userId, operationId)
+          const current = await tx.imageOperation.findUniqueOrThrow({ where: { id: operation.id } })
+          if (current.state === 'succeeded' || current.state === 'failed') return current
+          if (current.state !== 'assets_saved' || current.routeIndex !== index ||
+            runtimeJson(current.result).hash !== runtimeJson(operation.result).hash || await hasRefundIntent(tx)) throw reconciliation()
+          if (!data) {
+            if (work.amountMilli > 0) await recordImageRefundIntentInTransaction(tx, userId, key, { outcome: 'source_missing', deliveredImages: 0 })
+            return tx.imageOperation.update({ where: { id: operation.id }, data: { state: 'failed', errorCode: 'COVER_STORAGE_SOURCE_MISSING' } })
+          }
+          const image = await sealPrivateArt(tx, userId, operationId, ids[0], data)
+          const result = runtimeJson({ images: [image], providerMode: env.aiProviderMode }).value
+          return tx.imageOperation.update({ where: { id: operation.id }, data: { state: 'succeeded', result } })
+        })
+        if (final.state !== 'succeeded') {
+          await reconcileCreditRefunds({ userId, limit: 10 }).catch(() => undefined)
+          throw reconciliation()
+        }
+        return final.result as GenerateCoverImageResponse['data']
+      }
       const images = []
       // An old assets_saved operation may have selected the URL from an item
       // that also contains exact embedded bytes. The immutable response is
@@ -271,15 +365,28 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       const { modelConfigId: _id, modelConfigRevision: _revision, ...legacy } = runtime.route
       if (runtimeJson(route.modelConfigId ? runtime.route : legacy).hash !== runtimeJson(route).hash) throw reconciliation()
       // A fallback already has a debit. Resolve its files inside the permit and refund boundary below.
-      const reference = index === 0 && request.referenceImageUrl ? await readCoverReference(request.referenceImageUrl, userId, request.novelId) : undefined
-      const additional = index === 0 && request.additionalReferenceImageUrls
-        ? await Promise.all(request.additionalReferenceImageUrls.map(url => readCoverReference(url, userId))) : undefined
+      const privateEdit = request.purpose === 'illustration' && request.editOriginal
+      async function readReference(path: string, original = false) {
+        if (!privateEdit) return readCoverReference(path, userId, original ? request.novelId : undefined)
+        const { readUpload } = await import('./ink-assistant/private-art.js')
+        const buffer = await readUpload(prisma, userId, path)
+        if (!buffer) throw new DataAccessError(400, 'COVER_REFERENCE_INVALID', '找不到原图，请再发一次。')
+        return { buffer, mime: 'image/webp' }
+      }
+      const reference = (index === 0 || privateEdit) && request.referenceImageUrl
+        ? await readReference(request.referenceImageUrl, true) : undefined
+      const additional = (index === 0 || privateEdit) && request.additionalReferenceImageUrls
+        ? await Promise.all(request.additionalReferenceImageUrls.map(url => readReference(url))) : undefined
       const recoveryBinding = yunshuImageRecoveryBinding(endpoint, identity.attemptId, runtime.apiKey)
       await prepareImageResponseStorage(identity)
       const permit = await creditTransaction(async tx => {
         await lock(tx, userId, operationId)
         const current = await tx.imageOperation.findUniqueOrThrow({ where: { id: operation.id } })
         if (current.state !== 'prepared' || current.routeIndex !== index) return false
+        if (request.purpose === 'illustration') {
+          const { admitDrawing } = await import('./ink-assistant/private-art.js')
+          if (!await admitDrawing(tx, userId, operationId)) throw new DataAccessError(409, 'INK_DRAWING_CLOSED', '画图请求已取消。')
+        }
         if (request.novelId && !await tx.novel.findFirst({ where: { id: request.novelId, authorId: userId, status: { not: 'archived' } }, select: { id: true } })) throw new DataAccessError(404, 'NOT_FOUND', '作品不存在或无权访问。')
         signal?.throwIfAborted()
         if (goal) {
@@ -397,10 +504,12 @@ export async function executeImageOperation(userId: string, input: GenerateCover
       const current = await tx.imageOperation.findUniqueOrThrow({ where: { id: operation.id } })
       if (current.state === 'assets_saved' || current.state === 'succeeded') return current
       if (current.routeIndex !== index || !['dispatched', 'unknown', 'received'].includes(current.state)) throw reconciliation()
-      if (supportsRecovery && await hasRefundIntent(tx)) throw reconciliation()
+      if ((supportsRecovery || request.purpose === 'illustration') && await hasRefundIntent(tx)) throw reconciliation()
       signal?.throwIfAborted()
       if (goal) await assertGoalFence(tx, goal)
-      await createCoverAssetsInTransaction(tx, { userId, ...request, imageUrls: urls, modelName: route.modelName }, work.assetIds)
+      if (request.purpose !== 'illustration') {
+        await createCoverAssetsInTransaction(tx, { userId, ...request, imageUrls: urls, modelName: route.modelName }, work.assetIds)
+      }
       await tx.aiUsageLog.update({ where: { id: work.attempts[index] }, data: { creditChargeMilli: work.amountMilli, billingStatus: 'observed', usageSource: 'fixed_unit', requestTokens: goal ? 0 : null, responseTokens: goal ? 0 : null } })
       if (work.amountMilli > 0) await confirmPrechargedMembershipCycleByKey(tx, userId, key)
       return tx.imageOperation.update({ where: { id: operation.id }, data: { state: 'assets_saved', result: { assetIds: ids } } })

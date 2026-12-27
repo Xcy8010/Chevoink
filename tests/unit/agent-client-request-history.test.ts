@@ -54,7 +54,7 @@ it('binds an explicit steering message to its own saved source id without leakin
   expect(historyClientRequest({ ...steering, id: 'another-author' }, 'owner')).toEqual({})
 })
 
-const db = vi.hoisted(() => ({ agentRunEvent: { findFirst: vi.fn() }, agentSession: { findFirst: vi.fn() }, agentRun: { findMany: vi.fn(), findFirst: vi.fn() }, agentMessage: { findMany: vi.fn(), findFirst: vi.fn() }, agentExecutionOutbox: { findMany: vi.fn() }, $transaction: vi.fn() }))
+const db = vi.hoisted(() => ({ $queryRaw: vi.fn(), agentRunEvent: { findFirst: vi.fn() }, agentSession: { findFirst: vi.fn() }, agentRun: { findMany: vi.fn(), findFirst: vi.fn() }, agentMessage: { findMany: vi.fn(), findFirst: vi.fn() }, agentExecutionOutbox: { findMany: vi.fn() }, $transaction: vi.fn() }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: db, DataAccessError: class extends Error { constructor(public status: number, public code: string, message: string) { super(message) } } }))
 vi.mock('../../api/lib/agent/events.js', () => ({ loadServerRunNotices: async () => new Set() }))
 vi.mock('../../api/lib/agent/message-timing.js', () => ({ loadMessageTimings: async () => new Map() }))
@@ -67,6 +67,7 @@ import { publishCommittedHistory } from '../../api/lib/agent/runtime-event-proje
 
 beforeEach(() => {
   vi.clearAllMocks()
+  db.$queryRaw.mockReset().mockResolvedValue([])
   db.agentSession.findFirst.mockResolvedValue({ id: 'session', updatedAt: new Date(0), forkedFromSessionId: null })
   db.agentRun.findFirst.mockResolvedValue(null)
   db.agentRunEvent.findFirst.mockResolvedValue(null)
@@ -79,6 +80,15 @@ beforeEach(() => {
   const assistant = { ...author, id: 'assistant', role: 'assistant', createdAt: new Date('2026-11-05T00:00:01Z') }
   db.agentMessage.findMany.mockImplementation(async (query: { orderBy: Array<{ createdAt?: string }> }) => query.orderBy[0].createdAt === 'desc' ? [assistant, author] : [author, assistant])
   db.agentMessage.findFirst.mockResolvedValue({ id: 'author' })
+})
+it.each([undefined, 20])('attributes only the original queued author request in history (runLimit=%s)', async runLimit => {
+  db.$queryRaw.mockResolvedValueOnce([{ run: 'run', request: marker, name: '小岚' }])
+  const history = await listLoopSessionMessages('owner', 'session', { runLimit })
+  expect(history.messages.map(m => m.inkSender)).toEqual(['小岚', undefined])
+  expect(db.$queryRaw.mock.calls[0].slice(1)).toEqual(expect.arrayContaining(['owner', 'session']))
+  db.$queryRaw.mockResolvedValueOnce([{ run: 'run', request: 'different', name: '小岚' }])
+  const unrelated = await listLoopSessionMessages('owner', 'session', { runLimit })
+  expect(unrelated.messages.every(m => m.inkSender === undefined)).toBe(true)
 })
 it.each([false, true])('keeps the page readable when looking up the previous model (timeout=%s)', async timeout => {
   const createdAt = new Date('2026-11-05T00:00:00Z')

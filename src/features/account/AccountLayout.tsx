@@ -68,7 +68,7 @@ const NAV_CARDS: { id: string; label: string; items: NavCardItem[] }[] = [
     id: 'pricing',
     label: '价格',
     items: [
-      { title: 'Free · ¥0 / 月', desc: '注册即开通，体验小墨创作', to: '/account/plan' },
+      { title: 'Free · ¥0 / 月', desc: '注册即可体验墨域写作助手', to: '/account/plan' },
       { title: '查看价格页', desc: '比较套餐与月费', to: '/account/plan' },
     ],
   },

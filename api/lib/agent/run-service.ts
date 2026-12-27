@@ -131,7 +131,7 @@ export type StartLoopRunOptions = {
    * 分开的理由：不能为了并行编排而放宽普通交互的额度，否则手工连点就能把模型并发打满。
    */
   concurrencyScope?: 'interactive' | 'orchestration'
-  queuedRequest?: { id: string; revision: number }
+  queuedRequest?: { id: string; revision: number; independent?: true }
   /** Internal scheduler capability; never part of an HTTP or model-tool schema. */
   goal?: GoalRunAdmission
   schedule?: ScheduleInvocation
@@ -573,7 +573,7 @@ export async function startLoopRunLocked(
   const orphanedSelection = !input.chapterId?.trim() && !!input.selection
   if (orphanedSelection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
-  if (!options.goal && !options.completedQuestion && !options.schedule) {
+  if (!options.goal && !options.completedQuestion && !options.schedule && !options.queuedRequest?.independent) {
     const resolved = await (await import('./goal-author-admission.js')).resolveGoalAuthorAdmission(userId, input,
       options.queuedRequest ? `goal-steer:${options.queuedRequest.id}:${options.queuedRequest.revision}` : `goal-steer:${randomUUID()}`,
       options.concurrencyScope === 'orchestration')
@@ -739,7 +739,12 @@ export async function startLoopRunLocked(
       || completedQuestion.sessionId !== session.id || completedQuestion.novelId !== session.novelId)) {
       throw new DataAccessError(409, 'QUESTION_NOT_PENDING', '原提问不属于本次续接。')
     }
+    if (queuedRequest?.independent) {
+      const { assertStudioAccountAccess } = await import('../account-access.js')
+      await assertStudioAccountAccess(userId, undefined, tx)
+    }
     if (!options.goal && await tx.agentGoal.count({ where: { sessionId: session.id, status: { notIn: ['completed', 'cancelled'] } } })) {
+      if (queuedRequest?.independent) throw new DataAccessError(409, 'QUEUE_TARGET_CHANGED', '这个会话有其他目标。请确认交办的去向。')
       throw new DataAccessError(409, 'GOAL_VERSION_CONFLICT', '窗口已有新目标，请重新发送补充。')
     }
     const scheduled = options.schedule ? await readClaimedSchedule(tx, options.schedule, {

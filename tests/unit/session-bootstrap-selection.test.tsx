@@ -3,7 +3,9 @@ import type { PropsWithChildren } from 'react'
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import AppProviders from '../../src/app/AppProviders'
+import { inkApi } from '../../src/features/ink-assistant/ink-client'
 import { requestJson } from '../../src/app/api-client'
 import { DEVICE_SELECTION_KEY, selectDevice, selectedDevice } from '../../src/lib/auth-token'
 import { useShellStore } from '../../src/store/useShellStore'
@@ -16,7 +18,16 @@ vi.mock('../../src/features/home/reading-sync', () => ({ hydrateReadingSync: asy
 let client: QueryClient
 function CaptureClient() { client = useQueryClient(); return null }
 const me = (deviceSessionId: string) => ({ deviceSessionId, user: { id: 'user-' + deviceSessionId } })
+function boot() {
+  // Count session bootstrap requests separately from the signed-in mailbox.
+  const identity = vi.spyOn(inkApi, 'identity').mockResolvedValue({
+    epoch: 0, version: 0, profile: null, inbox: { epoch: 0, received: 0, seen: 0 },
+  })
+  render(<MemoryRouter><AppProviders><CaptureClient /></AppProviders></MemoryRouter>)
+  return identity
+}
 afterEach(() => {
+  vi.restoreAllMocks()
   cleanup()
   client.clear()
   useShellStore.getState().setGuest()
@@ -28,7 +39,7 @@ afterEach(() => {
 it.each(['same', 'changed', 'changed-twice'])('finishes concurrent initial hydration when another tab selects a login (%s)', async mode => {
   const requests: Array<(result: unknown) => void> = []
   vi.mocked(requestJson).mockImplementation(() => new Promise(resolve => requests.push(resolve)))
-  render(<AppProviders><CaptureClient /></AppProviders>)
+  const identity = boot()
   await waitFor(() => expect(requests).toHaveLength(1))
   selectDevice('second', 'user-second')
   await act(async () => requests[0](me(mode === 'same' ? 'second' : 'first')))
@@ -43,13 +54,14 @@ it.each(['same', 'changed', 'changed-twice'])('finishes concurrent initial hydra
   expect(client.getQueryData(['community', 'me'])).toEqual(mode === 'changed-twice' ? undefined : me('second'))
   expect(selectedDevice()).toBe(mode === 'changed-twice' ? 'third' : 'second')
   expect(requestJson).toHaveBeenCalledTimes(mode === 'same' ? 1 : 2)
+  expect(identity).toHaveBeenCalledTimes(mode === 'changed-twice' ? 0 : 1)
 })
 
 it('refreshes an already open guest tab for the latest verified device', async () => {
   window.history.replaceState(null, '', '/welcome')
   const requests: Array<(result: unknown) => void> = []
   vi.mocked(requestJson).mockImplementation(() => new Promise(resolve => requests.push(resolve)))
-  render(<AppProviders><CaptureClient /></AppProviders>)
+  const identity = boot()
   await waitFor(() => expect(requests).toHaveLength(1))
   await act(async () => requests[0]({ user: null }))
   expect(useShellStore.getState().authStatus).toBe('guest')
@@ -69,13 +81,14 @@ it('refreshes an already open guest tab for the latest verified device', async (
   expect(useShellStore.getState().sessionUser?.id).toBe('user-second')
   expect(client).not.toBe(guestClient)
   expect(client.getQueryData(['community', 'me'])).toEqual(me('second'))
+  expect(identity).toHaveBeenCalledTimes(1)
 })
 
 it('keeps a guest Studio session when a welcome-page login check returns after navigation', async () => {
   window.history.replaceState(null, '', '/account/plan')
   const requests: Array<(result: unknown) => void> = []
   vi.mocked(requestJson).mockImplementation(() => new Promise(resolve => requests.push(resolve)))
-  render(<AppProviders><CaptureClient /></AppProviders>)
+  const identity = boot()
   await waitFor(() => expect(requests).toHaveLength(1))
   await act(async () => requests[0]({ user: null }))
   selectDevice('other-tab', 'user-other-tab')
@@ -85,4 +98,5 @@ it('keeps a guest Studio session when a welcome-page login check returns after n
   await act(async () => requests[1](me('other-tab')))
   expect(useShellStore.getState().authStatus).toBe('guest')
   expect(selectedDevice()).toBe('other-tab')
+  expect(identity).not.toHaveBeenCalled()
 })

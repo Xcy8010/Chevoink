@@ -45,7 +45,7 @@ export default function WelcomePage() {
       <div className="welcome-intro">
         <div className="welcome-mark"><img src={androidLauncher} alt="启创墨域 App 图标" width="192" height="192" /></div>
         <h1 id="welcome-title">一念启创，落墨成域</h1>
-        <p>构思大纲，打磨章节，发布作品。<wbr />在一个地方，和小墨一起写作。</p>
+        <p>和墨域写作助手讨论大纲、打磨章节，<wbr />在启创墨域发布作品。</p>
         {isMobileWebClient()
           ? <button type="button" className="welcome-start" onClick={() => navigate('/studio')}>{start}</button>
           : <WebPageLink className="welcome-start" to="/studio">{start}</WebPageLink>}

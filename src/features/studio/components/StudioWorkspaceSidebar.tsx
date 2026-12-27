@@ -1,3 +1,5 @@
+import { InkEntry } from '@/features/ink-assistant/InkEntry'
+import { useInk } from '@/features/ink-assistant/ink-context'
 import { sidebarGesture } from '../sidebar-gesture'
 import { studioInert } from './use-studio-presence'
 import { shortcutChord, useShortcuts, canDispatch } from '../studio-shortcuts'
@@ -139,6 +141,7 @@ function toggleExpandedId(ids: Set<string>, id: string): Set<string> {
 }
 
 export default function StudioWorkspaceSidebar(props: Props) {
+  const assistantActive = useInk()?.full
   const queryClient = useQueryClient()
   const toast = useToast()
   const sessionUser = useShellStore((state) => state.sessionUser)
@@ -556,7 +559,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
 
   function taskRow(task: SidebarTask, location: 'project' | 'recent' | 'pinned' | 'timeline' = 'project') {
     const active = isActiveTask(task)
-    const selected = active && (location === 'timeline' || (location === 'project' ? projectHasActiveTask : !projectHasActiveTask && (location === 'recent' || !recentHasActiveTask)))
+    const selected = !assistantActive && active && (location === 'timeline' || (location === 'project' ? projectHasActiveTask : !projectHasActiveTask && (location === 'recent' || !recentHasActiveTask)))
     const signal = sessionSignals[task.id]
     // 正在直播的任务窗口以本地 phase 为唯一真相：run-status 轮询最多滞后 10s，
     // 作者答完选择后不能再残留黄点，必须立即回到转圈
@@ -658,6 +661,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
       <div key={timeline ? 'timeline' : 'projects'} ref={restoreListScroll} onScroll={(event) => { listScrollTopRef.current = event.currentTarget.scrollTop; hideTaskCard() }} className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 [scrollbar-width:thin]">
         <div className="space-y-0.5 pb-3">
           <button type="button" onClick={props.onCreateTask} disabled={props.taskSwitchLocked} className="flex h-[34px] w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium hover:bg-[var(--surface-muted)] disabled:opacity-45"><PencilLine className="h-4 w-4" /><span className="flex-1">新对话</span><Plus className="h-3.5 w-3.5 text-[var(--text-tertiary)]" /></button>
+          <InkEntry />
         </div>
 
         {timeline ? <div aria-label="按时间查看任务" role="region" className="studio-timeline">

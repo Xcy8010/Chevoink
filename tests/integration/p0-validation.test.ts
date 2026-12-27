@@ -136,7 +136,7 @@ describe.skipIf(!dbAvailable)('P0 路由 400 文案对照（需 DB）', () => {
           .post('/api/agent/runs')
           .set('Cookie', cookie)
           .send({ sessionId: 's', novelId: 'n', mode: 'build' }),
-      message: '请输入想让小墨完成的内容后再发送。',
+      message: '请先填写要交给墨域写作助手的任务。',
     },
     {
       name: 'agent 起 run：mode 非法枚举',

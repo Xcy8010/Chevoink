@@ -4,6 +4,8 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { MemoryRouter } from 'react-router-dom'
+import { InkEntry } from '@/features/ink-assistant/InkEntry'
 import AppProviders from '@/app/AppProviders'
 import { completeInteractiveSignIn } from '@/features/account/complete-interactive-sign-in'
 import { fetchAgentSessions } from '@/features/studio/agent/agentApi'
@@ -46,6 +48,7 @@ function Workspace() {
   const summary = useStudioCredits()
   const tasks = useQuery({ queryKey: taskKey, queryFn: () => fetchAgentSessions() })
   return <>
+    <InkEntry />
     <output aria-label="额度余额">{summary.data?.totalRemaining}</output>
     {tasks.data?.items.map(item => <p key={item.id}>{item.title}</p>)}
     <StudioDesktopInvite onClose={() => {}} />
@@ -79,6 +82,10 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
     if (requestOwner === 'B') await ownerBReady.promise
     const summary = account(requestOwner === 'A' ? 111 : 222)
     switch (path) {
+      case '/api/ink-assistant/identity': return result({
+        profile: { name: '伙伴' + requestOwner, look: 'ink' }, epoch: 1, version: 1,
+        inbox: { epoch: 1, received: requestOwner === 'A' ? 6 : 4, seen: 3 },
+      })
       case '/api/credits/summary': return result(summary)
       case '/api/credits/activity': return result({ account: summary, stats: {
         activityEndsAt: '2026-11-25', activityStartedAt: '2026-11-25',
@@ -96,7 +103,9 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
   const writeText = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
 
-  render(<StrictMode><AppProviders><SignedInView /></AppProviders></StrictMode>)
+  render(<StrictMode><MemoryRouter><AppProviders><SignedInView /></AppProviders></MemoryRouter></StrictMode>)
+  expect(await screen.findByText('伙伴A')).toBeTruthy()
+  expect(await screen.findByLabelText('有 3 条未读消息')).toBeTruthy()
   expect(await screen.findByText('task A')).toBeTruthy()
   expect(await screen.findByText(inviteUrl('A'))).toBeTruthy()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('111')
@@ -129,12 +138,16 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
   expect(screen.queryByText(inviteUrl('A'))).toBeNull()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('')
   expect(screen.queryByText('task A')).toBeNull()
+  expect(screen.queryByText('伙伴A')).toBeNull()
+  expect(screen.queryByLabelText('有 3 条未读消息')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '分析' }))
   expect(screen.queryByText('usage A')).toBeNull()
   expect(writeText).not.toHaveBeenCalled()
 
   await act(async () => ownerBReady.resolve())
   expect(await screen.findByText('task B')).toBeTruthy()
+  expect(await screen.findByText('伙伴B')).toBeTruthy()
+  expect(await screen.findByLabelText('有 1 条未读消息')).toBeTruthy()
   expect(await screen.findByText('usage B')).toBeTruthy()
   expect(await screen.findByText(inviteUrl('B'))).toBeTruthy()
   expect(screen.getByRole('status', { name: '额度余额' }).textContent).toBe('222')
@@ -159,6 +172,10 @@ it.each(['direct sign-in', 'sign-out before sign-in'])('isolates invitation, cre
   expect(client).not.toBe(clientA)
   expect(client).not.toBe(clientB)
   expect(screen.queryByText('task B')).toBeNull()
+  expect(screen.queryByText('伙伴B')).toBeNull()
+  expect(screen.queryByLabelText('有 1 条未读消息')).toBeNull()
+  expect(await screen.findByText('伙伴A')).toBeTruthy()
+  expect(await screen.findByLabelText('有 3 条未读消息')).toBeTruthy()
   expect(await screen.findByText('task A')).toBeTruthy()
   expect(screen.queryByText('task A retired client')).toBeNull()
 })

@@ -52,7 +52,7 @@ publicAppReleaseRouter.get('/artifacts/:releaseId/*',async(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');res.setHeader('Vary','Cookie, Authorization');res.setHeader('X-Content-Type-Options','nosniff')
   res.type(path.extname(filename))
   // Video probes and seeks need only part of the already verified artifact.
-  if (filename.endsWith('.mp4')) {
+  if (filename.endsWith('.mp4') || filename.endsWith('.webm')) {
    res.setHeader('Accept-Ranges', 'bytes')
    const range = req.method === 'GET' && !req.get('If-Range')
     ? /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(req.get('Range') ?? '') : null

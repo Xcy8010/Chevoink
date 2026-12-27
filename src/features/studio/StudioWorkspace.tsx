@@ -6,6 +6,7 @@ import { appReleaseSupports } from '@/features/app-releases/bootstrap'
 import { StudioPresence } from './components/StudioPresence'
 import { createPortal } from 'react-dom'
 import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
+import { useInk } from '@/features/ink-assistant/ink-context'
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
@@ -82,6 +83,7 @@ import { formats, importNovelTitle, validateImportFile } from './lib/import-file
 import CreateNovelDialog from './components/CreateNovelDialog'
 import { AgentConversationRail } from './components/AgentTaskSidebar'
 import StudioSettingsDialog, { type StudioSettingsSection } from './components/StudioSettingsDialog'
+import { InkWorkspace } from '@/features/ink-assistant/InkWorkspace'
 import { agentPersonalizationQueryKey } from './personalization-api'
 import WorkInspector from './components/WorkInspector'
 import IdePerspective from './components/IdePerspective'
@@ -172,6 +174,7 @@ export default function StudioWorkspace() {
   const taskUiUserId = useShellStore(state => state.sessionUser?.id)
   const queryClient = useQueryClient()
   const taskScopeOwner = taskUiUserId ?? queryClient.getQueryData<UserMePayload>(['community', 'me'])?.user?.id ?? 'current'
+  const ink = useInk()
   const historyVisit = readWorkspaceVisit(location.state, taskScopeOwner, activeNovelId)
   const studioSurface = historyVisit ? location.state?.studioSurface as StudioSurface | undefined : undefined
   const studioSettings = studioSurface?.kind === 'settings' ? studioSurface : undefined
@@ -2357,6 +2360,7 @@ export default function StudioWorkspace() {
   }, [chapters, savedPlanFiles, selectedChapterId, selectedTreeItemId, workPanelReady, activeNovelId, agentSessionsResolving, plansLoadedNovelId, activeAgentTaskWindow?.loaded, activeAgentTaskWindow?.sessionId])
 
   function handleSelectWorkspaceNovel(novelId: string) {
+    if (ink?.full && novelId === activeNovelId) return pushWorkspaceVisit(activeAgentTaskWindow, workspacePerspective)
     void switchWorkspaceNovel(novelId)
   }
 
@@ -4243,10 +4247,10 @@ export default function StudioWorkspace() {
     await queryClient.invalidateQueries({ queryKey: ['community', 'me'] })
   }
 
-  function makeVisit(task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective']): WorkspaceVisit {
+  const makeVisit = useCallback((task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective']): WorkspaceVisit => {
     return { owner: taskScopeOwner, novelId: activeNovelId, taskId: task?.sessionId ?? task?.id ?? null,
       blankTask: Boolean(task?.temporary && !task.sessionId), perspective }
-  }
+  }, [taskScopeOwner, activeNovelId])
 
   function rememberResolvedTaskLink(requestedId: string, task: AgentTaskWindowState) {
     const current = new URLSearchParams(window.location.search)
@@ -4261,10 +4265,11 @@ export default function StudioWorkspace() {
   function pushWorkspaceVisit(task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective']) {
     const prior = makeVisit(activeAgentTaskWindow, workspacePerspective)
     const target = makeVisit(task, perspective)
-    if (target.taskId === prior.taskId && target.perspective === prior.perspective) return
+    if (!ink?.full && target.taskId === prior.taskId && target.perspective === prior.perspective) return
     rememberWorkspaceVisit(prior)
     const params = new URLSearchParams(searchParams)
     params.delete('session')
+    params.delete('assistant')
     navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
       { state: { ...location.state, workspaceVisit: target, studioSurface: undefined }, preventScrollReset: true })
   }
@@ -4282,6 +4287,14 @@ export default function StudioWorkspace() {
     if (studioSettings?.section === section) return
     openStudioSurface({ kind: 'settings', section, depth: (studioSettings?.depth ?? 0) + 1 })
   }
+
+  useEffect(() => {
+    if (searchParams.get('settings') !== 'companion' || !currentNovel || !activeAgentTaskWindow) return
+    const params = new URLSearchParams(searchParams)
+    params.delete('settings')
+    setSearchParams(params, { replace: true, state: { ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, workspacePerspective),
+      studioSurface: { kind: 'settings', section: 'companion', depth: 1 } }, preventScrollReset: true })
+  }, [searchParams, setSearchParams, currentNovel, activeAgentTaskWindow, location.state, workspacePerspective, makeVisit])
 
   function allowInspectorTab(tab: string) {
     return (tab !== 'memory' && tab !== 'context') || !requestStudioPhoneVerification()
@@ -4383,6 +4396,35 @@ export default function StudioWorkspace() {
 
   useEffect(() => {
     if (!activeAgentTaskWindow || agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
+    const linkedChapter = searchParams.get('chapter')
+    if (linkedChapter && !ink?.full) {
+      // A passage can come from a different book. Resolve it only against the
+      // hydrated work, then use the same draft-safe selection as the chapter tree.
+      if (!workPanelReady || studioQuery.isPlaceholderData) return
+      const available = chapters.some(chapter => chapter.id === linkedChapter)
+      if (!available && studioQuery.isFetching) return
+      const perspective = available && !desktopLayout ? 'ide' : workspacePerspective
+      const next = new URLSearchParams(searchParams)
+      next.delete('chapter')
+      setSearchParams(next, { replace: true, preventScrollReset: true, state: {
+        ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, perspective),
+      } })
+      if (!available) {
+        toast.info('这章暂时打不开，请在作品目录里查看。')
+        return
+      }
+      setViewerReceipt(undefined)
+      selectChapterFromToolRef.current(linkedChapter, { showInWork: perspective === 'work' })
+      if (perspective === 'work') {
+        setWorkInspectorTab('work')
+        setWorkRightOpen(true)
+      } else {
+        if (!desktopLayout) setWorkspacePerspective('ide')
+        setIdeTreeOpen(true)
+        setIdeSidebarTab('work')
+      }
+      return
+    }
     if (searchParams.get('panel') === 'operations') {
       const next = new URLSearchParams(searchParams)
       next.delete('panel')
@@ -4398,7 +4440,8 @@ export default function StudioWorkspace() {
       rememberWorkspaceVisit(makeVisit(activeAgentTaskWindow, workspacePerspective))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.key, searchParams, activeAgentTaskWindow, activeAgentTaskWindowId, agentTaskWindows, workspacePerspective, activeNovelId, agentStateNovelId, taskScopeOwner, agentSessionsResolving, sessionResolutionError])
+  }, [location.key, searchParams, activeAgentTaskWindow, activeAgentTaskWindowId, agentTaskWindows, workspacePerspective, activeNovelId, agentStateNovelId, taskScopeOwner, agentSessionsResolving, sessionResolutionError,
+    workPanelReady, studioQuery.isPlaceholderData, studioQuery.isFetching, chapters, desktopLayout, ink?.full])
 
   async function handleRenameAgentTaskWindow(taskWindowId: string, nextTitle: string) {
     const normalizedTitle = nextTitle.trim().slice(0, 160)
@@ -5013,17 +5056,31 @@ export default function StudioWorkspace() {
     && pendingMobileNovelAction.epoch === workspaceOwnerRef.current.epoch
     ? mobileActions.find(action => action.key === pendingMobileNovelAction.key)
     : undefined
+  const inkOutlet = <InkWorkspace sessionId={activeAgentTaskWindow?.sessionId ?? undefined} onOpen={() => {
+    if (ink?.full && !studioSettings) return
+    const prior = makeVisit(activeAgentTaskWindow, workspacePerspective)
+    rememberWorkspaceVisit(prior)
+    const params = new URLSearchParams(searchParams)
+    params.delete('session')
+    params.set('assistant', 'ink')
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, {
+      state: { ...location.state, workspaceVisit: prior, studioSurface: undefined }, preventScrollReset: true,
+    })
+  }} onSettings={() => openStudioSettings('companion')} />
   const mobileConversationOwner = workspaceOwnerRef.current
   return (
     <>
       <div
-        className="studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]"
+        className={cn('studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]', !desktopLayout && ink?.full && 'relative')}
         data-platform={platformCapabilities.native ? 'app' : 'web'}
         data-visual-viewport={platformCapabilities.visualViewport ? 'supported' : 'fallback'}
       >
         <SiteAnnouncements scope="studio" ready={workPanelReady && !switchingWork && !agentSessionsResolving && !studioSettingsOpen} />
+        {!desktopLayout && inkOutlet}
         {!desktopLayout && <div
           ref={mobileSwipe.root}
+          aria-hidden={ink?.full || undefined}
+          style={ink?.full ? { visibility: 'hidden' } : undefined}
           data-studio-content-focus tabIndex={-1}
           className={cn('flex min-h-0 flex-1 flex-col lg:hidden', mobileMotion && 'studio-mobile-motion')}
           data-primary-view={mobileMotion && mobilePrimary ? mobileView : undefined}
@@ -5315,8 +5372,9 @@ export default function StudioWorkspace() {
             onToggleNovelCompletion={handleToggleNovelCompletion}
           /> : null}
           <div ref={lockOutgoingContent} aria-busy={switchingWork} className="flex min-w-0 flex-1 flex-col">
-          <div className="studio-canvas-frame min-h-0 flex-1 overflow-hidden">
-            <div key={workspacePerspective} data-studio-perspective={workspacePerspective} className="studio-perspective-enter h-full min-h-0">
+          <div className="studio-canvas-frame relative min-h-0 flex-1 overflow-hidden">
+            {inkOutlet}
+            <div key={workspacePerspective} data-studio-perspective={workspacePerspective} aria-hidden={ink?.full || undefined} style={ink?.full ? { visibility: 'hidden' } : undefined} className="studio-perspective-enter h-full min-h-0">
             {featureFlags.dualWorkspace && workspacePerspective === 'work' ? (
               <WorkPerspective
                 sidebarOpen={workspaceSidebarOpen}

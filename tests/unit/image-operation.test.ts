@@ -612,3 +612,85 @@ it('binds fallback edit attempt to its actual official edit endpoint, not the fi
   } })
   expect(m.debit).toHaveBeenCalledOnce(); expect(m.dispatch).toHaveBeenCalledTimes(2)
 })
+
+// Same mocked transport, credit journal and operation lock as the existing
+// workshop fixtures. No actual image provider or upload directory is used.
+function illustrationFixture() {
+  const ticket = { dismissed: false, idle: false, failStore: false }
+  const raw = m.tx.$queryRaw as (query: TemplateStringsArray) => Promise<unknown>
+  m.tx.$queryRaw = async (query: TemplateStringsArray) => {
+    const sql = query.join('')
+    if (sql.includes('AS active FROM ink_assistant_drawings')) return [{ active: !ticket.dismissed }]
+    if (sql.includes('FROM ink_assistant_drawings')) return [ticket]
+    if (sql.includes('UPDATE ink_assistant_drawings')) {
+      if (ticket.failStore) throw Error('fixture storage paused')
+      return [{ created: new Date(0) }]
+    }
+    return raw(query)
+  }
+  m.tx.$executeRaw = async () => { ticket.dismissed = true; return 1 }
+  const draft = { ...input, prompt: '水墨小舟，不题字', operationId: 'ink-art:2916fdc0-add5-4194-839e-fd74ae72c6c9', novelId: null }
+  const run = (mode: 'http' | 'recovery' = 'http') => executeImageOperation('owner', draft, undefined, mode, undefined, undefined, 'illustration')
+  const image = (bytes: string) => ({ status: 200, body: JSON.stringify({ data: [{ b64_json: bytes }] }) })
+  const good = image('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+  const close = async () => (await import('../../api/lib/image-operation.js')).closeIdleIllustration('owner', draft.operationId)
+  return { ticket, draft, run, image, good, close }
+}
+
+it('retains private illustrations through a storage interruption without a second charge or a public cover', async () => {
+  const { ticket, draft, run, good, close } = illustrationFixture()
+  ticket.failStore = true
+  m.dispatch.mockResolvedValueOnce(good)
+  await expect(run()).rejects.toThrow('fixture storage paused')
+  expect(m.operation?.state).toBe('assets_saved')
+  ticket.idle = true
+  expect(await close()).toBe(false)
+  ticket.failStore = false
+  const recovered = await run('recovery')
+  expect(recovered.images[0].imageUrl).toMatch(/^\/api\/ink-assistant\/pictures\//u)
+  expect(await run()).toEqual(recovered)
+  expect(m.dispatch.mock.calls[0][1].prompt).toBe(draft.prompt)
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.intent).not.toHaveBeenCalled()
+  expect(m.assets).not.toHaveBeenCalled()
+  expect(m.recover).not.toHaveBeenCalled()
+})
+
+it('ends an unusable illustration with original zero-delivery evidence and no retry', async () => {
+  const { run, image } = illustrationFixture()
+  m.dispatch.mockResolvedValueOnce(image('iVBORw0KGgoAAAANSUhEUg=='))
+  await expect(run()).rejects.toThrow()
+  await expect(run('recovery')).rejects.toThrow()
+  expect(m.operation?.state).toBe('failed')
+  expect(m.intent).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'owner', expect.any(String), { outcome: 'source_missing', deliveredImages: 0 })
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+  expect(m.assets).not.toHaveBeenCalled()
+})
+
+it('a reset between an explicit rejection and the fallback settles only the original image debit', async () => {
+  const { ticket, run, close } = illustrationFixture()
+  m.runtime = { ...m.runtime, fallbackRuntimes: [{ apiKey: 'backup', route: { ...route, routeId: '22222222-2222-4222-8222-222222222222' } }] }
+  m.dispatch.mockImplementationOnce(async () => {
+    ticket.dismissed = true
+    return { status: 503, body: '{}' }
+  })
+  await expect(run()).rejects.toMatchObject({ code: 'INK_DRAWING_CLOSED' })
+  expect(await close()).toBe(true)
+  expect(await close()).toBe(false)
+  expect(m.operation?.state).toBe('failed')
+  expect(m.intent).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'owner', expect.any(String), { outcome: 'rejected', deliveredImages: 0 })
+  expect(m.dispatch).toHaveBeenCalledOnce()
+  expect(m.debit).toHaveBeenCalledOnce()
+})
+
+it('closes a stale drawing without an operation row and revokes a delayed first POST', async () => {
+  const { ticket, run, close } = illustrationFixture()
+  expect(await close()).toBe(false)
+  ticket.idle = true
+  expect(await close()).toBe(true)
+  await expect(run()).rejects.toMatchObject({ code: 'INK_DRAWING_CLOSED' })
+  expect(m.dispatch).not.toHaveBeenCalled()
+  expect(m.debit).not.toHaveBeenCalled()
+})

@@ -1,0 +1,30 @@
+.ink-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-inline-start: auto;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  padding-inline: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: #ddecfc;
+  color: #165899;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ink-unread { animation: ink-count-enter 150ms ease-out; }
+}
+
+@keyframes ink-count-enter {
+  from { opacity: 0; transform: scale(.86); }
+}
+
+:where([data-theme='dark'], .dark) .ink-unread {
+  background: #203348;
+  color: #74bbff;
+}

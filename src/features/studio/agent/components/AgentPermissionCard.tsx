@@ -81,7 +81,7 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
     { label: '拒绝本次替换', key: 'deny', action: () => void resolve(false), disabled: false, shortcut: bindings.key('replaceDeny') },
   ] as const
   return <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
-    <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">允许小墨执行本次替换？</h3>
+    <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">允许墨域写作助手执行本次替换？</h3>
     {!valid && <p role="alert" className="px-4 pb-2 text-sm text-[var(--text-secondary)]">暂时无法读取本次替换内容，请拒绝本次替换后重新发起。</p>}
     <div className="px-2 pb-2">
       {rows.map(option => <button key={option.key} data-decision type="button" disabled={Boolean(pending) || option.disabled}
@@ -90,7 +90,7 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
         {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : option.shortcut && <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
       </button>)}
     </div>
-    <ConfirmDialog open={confirm} compact title="确认替换？" description="确认后，小墨将执行本次请求中的替换，其他内容不会改变。"
+    <ConfirmDialog open={confirm} compact title="确认替换？" description="确认后，墨域写作助手将执行本次请求中的替换，其他内容不会改变。"
       confirmLabel="确认替换" cancelLabel="查看替换内容" busy={Boolean(pending)}
       onCancel={viewChanges} onDismiss={() => setConfirm(false)} onConfirm={() => void resolve(true)} overlayClassName="z-[200]" />
   </section>
@@ -184,7 +184,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
   return (
     <section ref={card} aria-labelledby={title} aria-busy={Boolean(pending)} data-agent-approval className={decisionCard}>
       <h3 id={title} className="min-w-0 break-words px-4 py-3 text-base font-semibold leading-6 text-[var(--text-primary)]">
-        允许小墨<span>{approvalLabel(approval.toolName)}</span>吗？
+        允许墨域写作助手<span>{approvalLabel(approval.toolName)}</span>吗？
       </h3>
       {install && typeof install.name === 'string' && typeof install.instructions === 'string' &&
         <div className="max-h-[28dvh] overflow-y-auto break-words px-4 pb-2 text-sm">
@@ -221,7 +221,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
           </div>
         ))}
         {tooltip.rendered && <OptionTooltip phase={tooltip.phase} id={detailId} anchor={tooltip.rendered}
-          detail={`仅限当前任务。小墨再次执行“${approvalLabel(approval.toolName)}”时不会重复询问。其他操作和新任务不受影响。`}
+          detail={`仅限当前任务。墨域写作助手再次执行“${approvalLabel(approval.toolName)}”时不会重复询问。其他操作和新任务不受影响。`}
           onClose={closeDetail} />}
       </div>
     </section>

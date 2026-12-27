@@ -173,7 +173,7 @@ export default function AccountAccessGate({ children, studioPhoneRequired }: {
     } else if (user.emailAuthEnabled && user.accountSetupStep && !skipAccountDialogs) {
       const step = user.accountSetupStep
       const title = step === 1 ? '验证手机号' : step === 2 ? '设置登录密码' : '完善个人资料'
-      const description = step === 1 ? '验证后即可使用小墨对话、创作记忆和关系网。'
+      const description = step === 1 ? '验证后即可使用墨域写作助手、创作记忆和人物关系网。'
         : step === 2 ? '设置后可使用密码登录。' : '添加昵称、头像和封面，也可稍后在设置中完善。'
       dialog = (
         <AccountDialog key={user.id} title={title} step={step} description={description}>
@@ -181,13 +181,13 @@ export default function AccountAccessGate({ children, studioPhoneRequired }: {
         </AccountDialog>
       )
     } else if (studioPhoneRequired && notice === 'verify') {
-      dialog = <AccountDialog title="验证手机号" description="验证完成后，就可以和小墨一起写作了。" onClose={closeNotice}>
+      dialog = <AccountDialog title="验证手机号" description="验证后即可使用墨域写作助手。" onClose={closeNotice}>
         <IdentityVerificationForm key={user.id} kind="phone" submitLabel="完成验证" onSaved={closeNotice} />
       </AccountDialog>
     } else if (studioPhoneRequired && (notice === 'required' || (notice === 'welcome' && localStorage.getItem(preferenceKey) !== 'hidden'))) {
       const welcome = notice === 'welcome'
-      dialog = <AccountDialog title={welcome ? '欢迎来到创作区' : '验证手机号后即可使用小墨'}
-        description={welcome ? '你可以先整理作品、编辑章节。验证手机号后，就能和小墨聊剧情、查看创作记忆和人物关系网。' : '这项功能需要先验证手机号。验证好后，回来就能接着创作。'}
+      dialog = <AccountDialog title={welcome ? '欢迎来到创作区' : '验证手机号后即可使用墨域写作助手'}
+        description={welcome ? '现在就能整理作品、编辑章节。验证手机号后即可使用墨域写作助手，查看创作记忆和人物关系网。' : '手机号验证通过后，这项功能会自动开启。'}
         onClose={closeNotice}>
         <footer className="flex flex-wrap items-center justify-end gap-2">
           {welcome && <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-2 whitespace-nowrap text-sm text-[var(--text-secondary)]">

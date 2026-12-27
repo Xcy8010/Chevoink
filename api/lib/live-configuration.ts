@@ -4,6 +4,14 @@ import { getSessionUserId } from './auth-session.js'
 
 type ConfigurationTopic = 'announcements' | 'models'
 const connections = new Map<Response, string | null>()
+const background = new WeakSet<Response>()
+
+export function hasForegroundSession(userId: string) {
+  for (const [res, viewer] of connections) {
+    if (viewer === userId && !background.has(res) && !res.destroyed && !res.writableEnded) return true
+  }
+  return false
+}
 let heartbeat: ReturnType<typeof setInterval> | undefined
 
 function send(response: Response, frame: string) {
@@ -30,6 +38,7 @@ export const streamConfigurationChanges: RequestHandler = (req, res) => {
       heartbeat = undefined
     }
   })
+  if (req.query?.inkBackground === '1') background.add(res)
   connections.set(res, viewerId)
   heartbeat ??= setInterval(() => {
     for (const connection of connections.keys()) send(connection, ': keep-alive\n\n')
@@ -52,6 +61,12 @@ export function notifyCreditResetCommitted(scope: string[] | 'all') {
 export function notifyMembershipCommitted(userId: string) {
   for (const [connection, viewer] of connections) {
     if (viewer === userId) send(connection, 'event: membership\ndata: changed\n\n')
+  }
+}
+
+export function notifyInkCommitted(userId: string) {
+  for (const [connection, viewer] of connections) {
+    if (viewer === userId) send(connection, 'event: ink\ndata: changed\n\n')
   }
 }
 

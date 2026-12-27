@@ -1,3 +1,4 @@
+import { InkEntry } from '@/features/ink-assistant/InkEntry'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CirclePlus, NotebookText, Search, Settings, X } from 'lucide-react'
@@ -156,6 +157,7 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
           </button>
         </header>
         <div data-studio-mobile-navigation-scroll className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain [&_button]:min-h-11">
+          {!search.trim() && <div className="px-3 pb-3"><InkEntry onDismiss={onClose}/></div>}
           {!search.trim() && novelSwitcher ? <div className="px-3 pb-3">{novelSwitcher}</div> : null}
           {children(composing ? '' : search.trim())}
         </div>

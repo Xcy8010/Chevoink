@@ -43,7 +43,7 @@ it('keeps unrelated upstream errors private', async () => {
 it.each([
   [401, 'AUTH_INVALID_SESSION', '登录状态已失效，请重新登录后再试。'],
   [403, 'MODEL_PLAN_REQUIRED', '当前套餐无法使用此模型。'],
-  [403, 'AUTH_PHONE_VERIFICATION_REQUIRED', '验证手机号后即可使用小墨的创作功能。'],
+  [403, 'AUTH_PHONE_VERIFICATION_REQUIRED', '验证手机号后即可使用墨域写作助手。'],
 ])('preserves the reason for %s %s', async (status, code, message) => {
   const fetcher = vi.fn(async () => Response.json({ success: false, error: { code, message } }, { status }))
   vi.stubGlobal('fetch', fetcher)

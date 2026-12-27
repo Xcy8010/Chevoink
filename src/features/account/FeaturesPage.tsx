@@ -23,9 +23,9 @@ import './features-page.css'
 const filmTitle = '启创墨域 · 一念成境，落笔成世界'
 
 const workflow = [
-  { title: '把想法变成章节细纲', text: '告诉小墨这一章要发生什么。在 Studio 里一边讨论，一边打开细纲核对情节的先后。', image: outline, alt: '创作对话、章节细纲预览与作品目录并排显示', to: '/account/docs?doc=writing-agent#doc-conversation' },
+  { title: '把想法变成章节细纲', text: '告诉墨域写作助手这一章要发生什么。在 Studio 里一边讨论，一边打开细纲核对情节的先后。', image: outline, alt: '创作对话、章节细纲预览与作品目录并排显示', to: '/account/docs?doc=writing-agent#doc-conversation' },
   { title: '让人物前后一致', text: '在作品记忆里翻出人物设定、章节摘要与时间线，续写时找回之前留下的线索。', image: memory, alt: '创作记忆中的人物列表、人物设定和关键经历', to: '/account/docs?doc=memory' },
-  { title: '逐段审阅改稿', text: '在 Editor 打开待审正文，保留合适的改动，也能让小墨换一种写法。', image: editor, alt: 'Editor 在正文里标出待审段落', to: '/account/docs?doc=approval#doc-changeset' },
+  { title: '逐段审阅改稿', text: '在 Editor 打开待审正文，保留合适的改动，也能让墨域写作助手换一种写法。', image: editor, alt: 'Editor 在正文里标出待审段落', to: '/account/docs?doc=approval#doc-changeset' },
 ] as const
 
 const spaces = [
@@ -82,7 +82,7 @@ export default function FeaturesPage() {
       <header className="fx-hero">
         <img src={launcher} alt="" width="66" height="66" />
         <h1>在启创墨域写小说<br/>从想法到实现</h1>
-        <p>在 Studio 里和小墨讨论情节、整理人物关系，到 Editor 里逐段审稿。大纲、设定和章节都保存在同一部作品里，定稿后就能发布给读者。</p>
+        <p>在 Studio 里和墨域写作助手讨论情节、整理人物关系，到 Editor 里逐段审稿。大纲、设定和章节都保存在同一部作品里，定稿后就能发布给读者。</p>
         <div className="fx-actions"><WebPageLink className="fx-pill" to="/studio">开始创作 <ArrowRight size={16}/></WebPageLink><WebPageLink to="/agent">了解 Chevoink Agent <ArrowUpRight size={15}/></WebPageLink></div>
       </header>
 

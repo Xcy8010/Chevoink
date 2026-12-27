@@ -12,7 +12,7 @@ const approval = { callId: 'merge', toolName: 'chapter_merge', title: 'raw', arg
 it.each([['允许一次', true, false], ['始终允许', true, true], ['拒绝本次', false, false]] as const)('submits only one %s decision', (label, approved, task) => {
   const send = vi.fn(() => new Promise<void>(() => {}))
   render(<AgentPermissionCard approval={approval} onResolve={send} />)
-  expect(screen.getByRole('heading').textContent).toBe('允许小墨合并章节吗？')
+  expect(screen.getByRole('heading').textContent).toBe('允许墨域写作助手合并章节吗？')
   fireEvent.click(screen.getByText(label))
   fireEvent.click(screen.getByRole('button', { name: '拒绝本次' }))
   expect(send).toHaveBeenCalledExactlyOnceWith(approved, task)

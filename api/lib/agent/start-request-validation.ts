@@ -10,7 +10,7 @@ const fieldMessage = (issue: z.ZodIssue): string => {
   switch (issue.path[0]) {
     case 'prompt': return issue.code === 'too_big'
       ? `消息和引用内容合计超过 ${MAX_AGENT_RUN_PROMPT_CHARS.toLocaleString('zh-CN')} 字，请拆成几条消息发送。原内容仍在草稿中。`
-      : '请输入想让小墨完成的内容后再发送。'
+      : '请先填写要交给墨域写作助手的任务。'
     case 'attachments': {
       if (issue.path.length === 1 && (issue.code === 'too_big' || issue.code === 'custom'))
         return `每条消息最多可附 ${MAX_AGENT_IMAGE_COUNT} 张图片和 ${MAX_AGENT_FILE_COUNT} 个文件，请分开发送。原附件仍在草稿中。`

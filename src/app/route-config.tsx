@@ -106,13 +106,13 @@ export type AppRouteDefinition = {
 
 export const appRoutes: AppRouteDefinition[] = [
   { path: '/features', title: '功能介绍', description: '从细纲构思、作品记忆到逐段改稿，了解启创墨域的创作与阅读功能。', element: isWebClient() ? <FeaturesPage /> : <Navigate to="/studio" replace />, useShell: false },
-  { path: '/agent', title: 'Chevoink Agent', description: '了解小墨如何协助构思、写作和修订。', element: isWebClient() ? <AgentIntroPage /> : <Navigate to="/studio" replace />, useShell: false },
+  { path: '/agent', title: 'Chevoink Agent', description: '了解墨域写作助手如何协助构思、写作和修订。', element: isWebClient() ? <AgentIntroPage /> : <Navigate to="/studio" replace />, useShell: false },
   { path: '/plan', title: '升级套餐', description: '', fallback: <CommerceSkeleton page="plan" />, element: <AccountPlanPage/>, useShell: false },
   { path: '/account/packs', title: '购买额度', description: '', element: <Navigate to="/packs" replace />, useShell: false },
   { path: '/account/settings', title: '设置', description: '', element: <Navigate to="/settings" replace />, useShell: false },
   { path: '/packs', title: '购买额度', description: '', fallback: <CommerceSkeleton page="packs" />, element: <AccountPlanPage/>, useShell: false },
   { path: '/checkout', title: '付款详情', description: '', fallback: <CommerceSkeleton page="checkout" />, element: <AccountPlanPage/>, useShell: false },
-  { path: '/welcome', title: '欢迎来到启创墨域', description: '与小墨一起创作、阅读和交流。', element: isWebClient() ? <WelcomePage /> : <Navigate to="/" replace />, useShell: false },
+  { path: '/welcome', title: '欢迎来到启创墨域', description: '了解墨域写作助手、作品发布和阅读社区。', element: isWebClient() ? <WelcomePage /> : <Navigate to="/" replace />, useShell: false },
   { path: '/account/welcome', title: '欢迎来到启创墨域', description: '', element: <Navigate to="/welcome" replace />, useShell: false },
   { path: '/account/download', fallback: accountFallback('download'), title: '下载启创墨域', description: '获取 Windows 桌面版与安卓客户端。', element: isWebClient() ? <AccountDownloadPage /> : <Navigate to="/settings" replace />, useShell: false },
   {path:'/report',title:'举报与投诉',description:'提交举报和查询进度。',element:<PublicReports/>,useShell:false},

@@ -1,5 +1,9 @@
 import { BadgePercent, BookOpen, CalendarDays, Check, Cloud, Cpu, Feather, FilePenLine, Gauge, Layers, MessagesSquare } from 'lucide-react'
 import { isPlan, type PlanId, type PackId } from '../../../shared/membership'
+import { InkIcon } from '../ink-assistant/InkIcon'
+
+// Public comparisons only. The assistant and Studio have independent grants.
+const assistantRatio = { pro69: 2.4, pro149: 5, pro299: 10, ultra: 16 }
 
 export function OfferBenefits({ id }: { id: PlanId | PackId }) {
   const free = id === 'free'
@@ -15,8 +19,8 @@ export function OfferBenefits({ id }: { id: PlanId | PackId }) {
     ? ['一次购买，不自动续费', '适用于所有套餐', '独立于套餐周期使用']
     : free
       ? [
-          '每月重置基础额度',
-          '与小墨讨论灵感与情节',
+          '每月重置创作区基础额度',
+          '与墨域写作助手讨论灵感与情节',
           '规划大纲、撰写与修订章节',
           '管理作品、角色与世界观',
           '阅读、发布与社区交流',
@@ -24,15 +28,17 @@ export function OfferBenefits({ id }: { id: PlanId | PackId }) {
         ]
       : plus
         ? [
-            '约 10 倍 Free 用量¹',
-            '每周重置额度',
+            '创作区用量约为 Free 的 10 倍¹',
+            '解锁你的私人助理小墨',
+            '每周重置创作区额度',
             '支持更频繁的章节更新',
             '适合反复润色与续写',
             '包含 Free 的全部功能',
           ]
         : [
-            ratio[id] + ' 倍 Plus 用量',
-            '每周重置额度',
+            `创作区用量约为 Plus 的 ${ratio[id]} 倍`,
+            `小墨用量约为 Plus 的 ${assistantRatio[id]} 倍`,
+            '每周重置创作区额度',
             '支持 Agent 云端运行',
             project[id],
             id === 'ultra' ? '包含 Pro 的全部功能' : '包含 Plus 的全部功能',
@@ -42,8 +48,8 @@ export function OfferBenefits({ id }: { id: PlanId | PackId }) {
     : free
       ? [CalendarDays, MessagesSquare, FilePenLine, Layers, BookOpen, Feather]
       : plus
-        ? [Gauge, CalendarDays, FilePenLine, Feather, Check]
-        : [Gauge, CalendarDays, Cloud, Layers, Check]
+        ? [Gauge, InkIcon, CalendarDays, FilePenLine, Feather, Check]
+        : [Gauge, InkIcon, CalendarDays, Cloud, Layers, Check]
   return (
     <ul>
       {lines.map((line, i) => {
@@ -60,7 +66,7 @@ export function OfferBenefits({ id }: { id: PlanId | PackId }) {
         <li><Cpu aria-hidden size={18} /><span>使用更优秀的模型</span></li>
       </> : null}
       {plus && <li className="offer-basis"><span>¹ 按 Plus 连续使用四周与 Free 一个月比较。</span></li>}
-      {id === 'pro69' || id === 'pro149' ? <li className="offer-basis"><span>用量倍数按周比较，取近似整数。</span></li> : null}
+      {id === 'pro69' || id === 'pro149' ? <li className="offer-basis"><span>创作区用量按周比较，取近似整数。</span></li> : null}
     </ul>
   )
 }

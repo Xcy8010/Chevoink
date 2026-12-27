@@ -1,6 +1,7 @@
 import { ResetCardHost } from '@/features/account/ResetCards'
 import { useDeviceAgentExecution } from '@/features/studio/agent/useDeviceAgentExecution'
 import { PropsWithChildren, useEffect, useLayoutEffect } from 'react'
+import { InkSession } from '@/features/ink-assistant/InkSession'
 import { QueryClientProvider } from '@tanstack/react-query'
 
 import { ACCOUNT_REQUIREMENT_EVENT, ApiClientError, requestJson } from '@/app/api-client'
@@ -242,7 +243,9 @@ export default function AppProviders({ children }: PropsWithChildren) {
       <ToastProvider>
         <StartupPromptProvider>
           <QueryClientProvider key={generation} client={queryClient}>
-            {children}
+            <InkSession owner={authStatus === 'authenticated' ? viewerId : null}>
+              {children}
+            </InkSession>
             <ResetCardHost />
           </QueryClientProvider>
           <StartupUpdatePrompt />

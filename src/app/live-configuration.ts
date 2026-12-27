@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import type { CreditAccountSummary } from '../../shared/contracts'
 import { buildApiUrl } from './api-base'
+import { backgroundLogin, noticePreference, preferenceChanged } from '../features/ink-assistant/notice-preference'
 
 const announcementKeys = [['site-content', 'announcement-inbox'], ['site-content', 'public']] as const
 const creditKeys = [['credits', 'summary'], ['credits', 'usage'], ['credits', 'activity']] as const
@@ -37,31 +38,45 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
     if (authStatus !== 'guest' && authStatus !== 'authenticated') return
     let source: EventSource | undefined
     let retryNeeded = false
+    let background = false
 
     function refresh(topic: ConfigurationTopic) {
       if (document.visibilityState !== 'hidden') void refreshConfigurationQueries(client, topic)
     }
 
     function onBillingChange(event: StorageEvent) {
+      if (viewerId && event.key === noticePreference(viewerId)) updateConnection()
       if (event.key === BILLING_CHANGE_STORAGE_KEY) void refreshConfigurationQueries(client, 'membership')
     }
 
     function updateConnection() {
       if (typeof EventSource === 'undefined') return
-      if (document.visibilityState === 'hidden') {
+      const hidden = document.visibilityState === 'hidden'
+      if (source && background !== hidden) {
+        source.close()
+        source = undefined
+        retryNeeded = true
+      }
+      if (hidden && !(viewerId && backgroundLogin(viewerId))) {
         retryNeeded = true
         source?.close()
         source = undefined
       } else if (!source) {
-        source = new EventSource(buildApiUrl('/api/site-content/updates'), { withCredentials: true })
+        background = hidden
+        const suffix = background ? '?inkBackground=1' : ''
+        source = new EventSource(buildApiUrl('/api/site-content/updates' + suffix), { withCredentials: true })
         source.addEventListener('announcements', () => refresh('announcements'))
         source.addEventListener('models', () => refresh('models'))
         if (viewerId) {
           source.addEventListener('credit-reset', () => refresh('credits'))
           source.addEventListener('membership', () => refresh('membership'))
+          source.addEventListener('ink', () => window.dispatchEvent(new Event('chevoink:ink-updated')))
         }
         source.onopen = () => {
-          if (retryNeeded) refresh('all')
+          if (retryNeeded) {
+            refresh('all')
+            if (viewerId) window.dispatchEvent(new Event('chevoink:ink-updated'))
+          }
           retryNeeded = true
         }
         source.onerror = () => { retryNeeded = true }
@@ -70,10 +85,12 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
 
     updateConnection()
     if (viewerId) window.addEventListener('storage', onBillingChange)
+    window.addEventListener(preferenceChanged, updateConnection)
     document.addEventListener('visibilitychange', updateConnection)
     return () => {
       source?.close()
       window.removeEventListener('storage', onBillingChange)
+      window.removeEventListener(preferenceChanged, updateConnection)
       document.removeEventListener('visibilitychange', updateConnection)
     }
   }, [authStatus, client, viewerId])

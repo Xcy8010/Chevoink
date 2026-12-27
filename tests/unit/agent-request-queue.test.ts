@@ -11,6 +11,7 @@ vi.mock('../../api/lib/agent/run-service.js', () => ({ startLoopRunLocked: mocks
 vi.mock('../../api/lib/agent/active-runs.js', () => ({ hasActiveRunInSession: mocks.active, getActiveRunIdBySession: mocks.activeId, stopAgentRun: mocks.stop }))
 import { actOnQueuedRequest, dispatchQueuedRequests, enqueueRequest, listQueuedRequests, queueCanDispatch } from '../../api/lib/agent/request-queue.js'
 import { DataAccessError } from '../../api/lib/prisma.js'
+import { withHumanAdmission } from '../../api/lib/agent/goal-activation-authority.js'
 import { withUserRunLock } from '../../api/lib/agent/run-lock.js'
 
 const input = { sessionId: 's', novelId: 'n', prompt: '写第20章', mode: 'build' as const, modelTier: 'speed' as const }
@@ -62,6 +63,33 @@ describe('durable request queue', () => {
     await enqueueRequest('u', 'q', input)
     expect(mocks.create).toHaveBeenCalledWith({ data: { id: 'q', userId: 'u', sessionId: 's', payload: input } })
     expect(mocks.start).not.toHaveBeenCalled()
+  })
+  it('keeps the isolated order when the user saves identical wording, and detaches an actual edit', async () => {
+    const id = '4dd00b39-09b6-49b3-975b-e3aa0f2d2258'
+    const payload = { ...withHumanAdmission({ ...input, clientRequestId: id }), inkOrigin: { version: 1, name: '小墨' } }
+    mocks.find.mockResolvedValue({ ...item, id, payload })
+    await actOnQueuedRequest('u', 's', id, 'edit', 0, input.prompt)
+    expect(mocks.update).not.toHaveBeenCalled()
+    await actOnQueuedRequest('u', 's', id, 'edit', 0, '请核对日期')
+    expect(mocks.update.mock.calls[0][0].data.payload).not.toHaveProperty('inkOrigin')
+  })
+  it('holds a companion order when the destination gained a goal after enqueue', async () => {
+    const id = '4dd00b39-09b6-49b3-975b-e3aa0f2d2258'
+    mocks.find.mockResolvedValue({ ...item, id, payload: { ...withHumanAdmission({ ...input, clientRequestId: id }),
+      inkOrigin: { version: 1, name: '小墨' } } })
+    mocks.goal.mockResolvedValue({ status: 'active' })
+    await dispatchQueuedRequests()
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'held' }) }))
+  })
+  it('preserves isolated execution when the target is free', async () => {
+    const id = '4dd00b39-09b6-49b3-975b-e3aa0f2d2258'
+    mocks.find.mockResolvedValue({ ...item, id, payload: { ...withHumanAdmission({ ...input, clientRequestId: id }),
+      inkOrigin: { version: 1, name: '小墨' } } })
+    await dispatchQueuedRequests()
+    expect(mocks.start).toHaveBeenCalledWith('u', { ...input, clientRequestId: id },
+      { queuedRequest: { id, revision: 0, independent: true }, humanOrigin: 'http' })
+    expect(mocks.update).not.toHaveBeenCalled()
   })
   it('claims only after the old executor deregisters', async () => {
     mocks.active.mockReturnValue(true)

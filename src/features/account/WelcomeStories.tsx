@@ -18,9 +18,9 @@ import studio from './welcome-assets/studio-completed-task.png'
 import './welcome-stories.css'
 
 const features = [
-  { id: 'studio', scene: 'write', title: '从一个念头，写到第一章', text: '在工作台里与小墨讨论人物和情节。选定方向，把大纲展开成章节，随时回看这一轮改了什么。', alt: '墨域桌面工作台的写作对话和任务变更清单' },
+  { id: 'studio', scene: 'write', title: '从一个念头，写到第一章', text: '在工作台里与墨域写作助手讨论人物和情节。选定方向，把大纲展开成章节，随时回看这一轮改了什么。', alt: '墨域桌面工作台的写作对话和任务变更清单' },
   { id: 'explore', scene: 'discover', title: '找到下一本想读的书', text: '按题材翻看作品封面，从推荐和榜单里挑一本。打开详情，读上几页，把喜欢的作品收进书架。', alt: '墨域桌面发现页按题材展示作品封面，下方是为你推荐的书单' },
-  { id: 'mobile-studio', scene: 'pocket', title: '把创作工作台带在身边', text: '在手机上打开作品，接着上次的对话写。待办和工具记录都在同一处，方便回看小墨刚完成的工作。', alt: '安卓创作工作台中的作品、与小墨的对话和任务进度' },
+  { id: 'mobile-studio', scene: 'pocket', title: '把创作工作台带在身边', text: '在手机上打开作品，查看墨域写作助手完成了哪些修改。待办和操作记录都在原来的对话里。', alt: '安卓创作工作台中的作品、与墨域写作助手的对话和任务进度' },
   { id: 'reading', scene: 'read', title: '读到哪一段，就从哪里继续', text: '从作品目录进入正文，调到合适的字号，划下想记住的句子。需要腾出双手时，也可以听书。', alt: '墨域移动端的作品详情和阅读器，选中段落可以听书、发段评或划线' },
 ] as const
 
@@ -41,7 +41,7 @@ const platforms = [
 
 const guides = [
   { title: '创建第一部作品', copy: '建好作品，安排卷章，开始写第一段正文。', doc: 'quick-start#doc-first-novel', icon: BookPlus },
-  { title: '让小墨接着写', copy: '回到原来的任务，把新的想法接到上一次对话里。', doc: 'writing-agent#doc-resume', icon: SquarePen },
+  { title: '查看创作进度', copy: '打开原任务，查看已完成的内容，补充新的写作要求。', doc: 'writing-agent#doc-resume', icon: SquarePen },
   { title: '检查章节改动', copy: '找到本次修改的位置，对照实际内容逐项审阅。', doc: 'approval#doc-changeset', icon: FileCheck2 },
   { title: '制作作品封面', copy: '给出画面方向，从生成的候选里选定作品封面。', doc: 'cover#doc-generate', icon: ImageIcon },
   { title: '发布写好的章节', copy: '核对章节状态，确认读者可以看到哪些内容。', doc: 'novel-structure#doc-chapter-states', icon: BookOpenText },
@@ -55,7 +55,7 @@ function GettingStarted() {
     enabled: !!user, staleTime: 15_000,
   })
   return <section className="welcome-plans" id="start" aria-labelledby="welcome-start-title">
-    <header className="tour-title"><h2 id="welcome-start-title">开始使用</h2><p>选择适合你写作节奏的套餐，和小墨一起创作。</p></header>
+    <header className="tour-title"><h2 id="welcome-start-title">开始使用</h2><p>比较各套餐的创作额度和墨域写作助手权益。</p></header>
     <div className="welcome-plan-grid">
       {(['plus','pro69','ultra'] as const).map(base=>{
         const current = user ? summary.data?.plan : undefined
@@ -122,7 +122,7 @@ export default function WelcomeStories() {
     <section className="welcome-toolset tour-wrap" aria-labelledby="welcome-tools-title">
       <header className="tour-title">
         <h2 id="welcome-tools-title">把常用工具带进写作流程</h2>
-        <p>让小墨记住设定、分头整理章节，或为作品画一张封面。</p>
+        <p>让墨域写作助手记住设定、分头整理章节，或为作品画一张封面。</p>
         <WebPageLink className="tour-quiet-link" to="/account/docs?doc=writing-agent#doc-tools">了解创作工具<ChevronRight size={15}/></WebPageLink>
       </header>
       <nav className="tour-tool-links" aria-label="创作工具指南">{tools.map(({ label, doc, icon: Icon }) =>

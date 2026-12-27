@@ -67,7 +67,7 @@ const privacyRows = PRIVACY_ITEMS.map(({ caption }) => ({ caption, control: 'sta
 export default function SettingsSkeleton() {
   const hasEmailSettings = useShellStore(state => state.sessionUser?.emailAuthEnabled)
   const contactRows: PlaceholderRow[] = hasEmailSettings
-    ? [{ caption: '可用邮箱登录和找回密码', control: 'status' }, { caption: '验证后可使用小墨的创作功能', control: 'status' }]
+    ? [{ caption: '可用邮箱登录和找回密码', control: 'status' }, { caption: '验证后可使用墨域写作助手', control: 'status' }]
     : [{ caption: phoneLoginCaption, control: 'phone' }]
 
   return (

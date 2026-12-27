@@ -7,6 +7,7 @@ type DangerConfirmDialogProps = {
   title: string
   description: string
   /** 需要作者逐字输入的确认文本；为空则不要求输入 */
+  children?: React.ReactNode
   requiredText?: string
   /** 输入框上方的提示语，默认按 requiredText 自动生成 */
   requiredHint?: string
@@ -21,7 +22,7 @@ type DangerConfirmDialogProps = {
 }
 
 export default function DangerConfirmDialog({
-  open, title, description, requiredText, requiredHint, bullets, confirmLabel = '确认删除', cancelLabel = '取消',
+  open, title, description, children, requiredText, requiredHint, bullets, confirmLabel = '确认删除', cancelLabel = '取消',
   tone = 'danger', busy = false, onConfirm, onCancel,
 }: DangerConfirmDialogProps) {
   const [value, setValue] = useState('')
@@ -34,6 +35,7 @@ export default function DangerConfirmDialog({
     {bullets?.length ? <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-6 text-[var(--text-secondary)]">
       {bullets.map(item => <li key={item} className="break-words">{item}</li>)}
     </ul> : null}
+    {children}
     {requiredText && <div className="mt-4 space-y-2">
       <p className="text-sm leading-6 text-[var(--text-secondary)]">{requiredHint ?? <>请输入 <span className="font-semibold text-[var(--text-primary)]">{requiredText}</span> 以确认此操作</>}</p>
       <TextInput value={value} disabled={busy} onChange={event => setValue(event.target.value)}

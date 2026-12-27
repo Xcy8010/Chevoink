@@ -247,6 +247,10 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     const data: Prisma.AgentQueuedRequestUpdateManyMutationInput = { revision: { increment: 1 } }
     if (action === 'delete') data.status = 'cancelled'
     if (action === 'edit') {
+      // Parsing strips server-only metadata. A no-op save must keep both
+      // the original sender and independent dispatch fence intact.
+      if (item.payload && typeof item.payload === 'object' && 'inkOrigin' in item.payload
+        && prompt?.trim() === input.prompt.trim()) return {}
       const parsed = startAgentLoopRunSchema.parse({ ...input, prompt,
         ...(prompt?.trim() !== input.prompt.trim() ? { publicWebQuestion: undefined, taskApprovalTools: undefined } : {}) })
       data.payload = (admission ? withHumanAdmission(parsed, admission.grant.clientPlacementProtocol) : parsed) as Prisma.InputJsonValue
@@ -275,8 +279,16 @@ async function dispatchSession(candidate: AgentQueuedRequest) {
     if (hasActiveRunInSession(candidate.sessionId)) return
     const item = await prisma.agentQueuedRequest.findFirst({ where: { sessionId: candidate.sessionId, userId: candidate.userId, status: { in: editable } }, orderBy: [{ priority: 'desc' }, { sequence: 'asc' }] })
     if (!item || item.status === 'held') return
+    const independent = item.payload !== null && typeof item.payload === 'object' && 'inkOrigin' in item.payload
     const latest = await latestRun(item.sessionId)
     const goal = await prisma.agentGoal.findFirst({ where: { sessionId: item.sessionId, userId: item.userId, status: { notIn: ['completed', 'cancelled'] } } })
+    if (goal && independent) {
+      // Keep the original order for the author. It must not automatically
+      // become steering input or start an unrelated goal.
+      await prisma.agentQueuedRequest.updateMany({ where: { id: item.id, status: 'pending', revision: item.revision },
+        data: { status: 'held', error: '这个会话有其他目标。请确认这条交办要发到哪里。' } })
+      return
+    }
     if (goal) {
       if (goal.status !== 'active' || goal.pendingRevision || ['queued', 'running', 'awaiting_approval'].includes(latest?.status ?? '')) return
     } else if (!queueCanDispatch(latest?.status, item.priority)) return
@@ -284,7 +296,10 @@ async function dispatchSession(candidate: AgentQueuedRequest) {
       const user = await prisma.user.findUnique({ where: { id: item.userId }, select: { bannedAt: true } })
       if (!user || user.bannedAt) throw new DataAccessError(403, 'ACCOUNT_UNAVAILABLE', '当前账号无法启动任务，需求已保留。')
       const input = startAgentLoopRunSchema.parse(item.payload)
-      await startLoopRunLocked(item.userId, input, { queuedRequest: { id: item.id, revision: item.revision },
+      if (independent && (!readHumanAdmission(item.payload) || input.clientRequestId !== item.id)) {
+        throw new DataAccessError(409, 'QUEUE_TARGET_CHANGED', '这条交办已有变化，请在会话里确认。')
+      }
+      await startLoopRunLocked(item.userId, input, { queuedRequest: { id: item.id, revision: item.revision, ...(independent && { independent: true }) },
         ...(readHumanAdmission(item.payload) ? { humanOrigin: 'http' as const } : {}) })
     } catch (error) {
       if (error instanceof DataAccessError && ['RUN_IN_PROGRESS', 'RUN_LIMIT', 'QUEUE_CHANGED', 'GOAL_VERSION_CONFLICT', 'GOAL_EXECUTION_FENCED', 'GOAL_NOT_ACTIVE'].includes(error.code)) return

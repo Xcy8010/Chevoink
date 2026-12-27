@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import type { AgentChildExecutionGrant, Prisma } from '@prisma/client'
+import type { AgentChildExecutionGrant } from '@prisma/client'
 import { databaseNow, lockRunRoot, runtimeError, runtimeJson, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, withRunLeaseInTransaction, type RunLeaseToken } from './runtime-lease.js'
 import { readExecutionStateInTransaction, executionSnapshotSchema } from './runtime-state.js'
@@ -13,7 +13,7 @@ import { COMPATIBILITY_TOKEN_LIMIT } from './execution-control.js'
 import { assertParentDeviceSession } from './runtime-device-lease.js'
 import { isDeviceExecutionPlacement } from './execution-placement.js'
 
-export const MAIN_RUN_FILTER = { incomingChildGrant: { isNot: { kind: 'inline' } } } satisfies Prisma.AgentRunWhereInput
+export { MAIN_RUN_FILTER } from './main-run-filter.js'
 export const CHILD_ACTIONS = ['subagent_run', 'subagent_delegate', 'task_spawn', 'task_send'] as const
 const live = ['admitted', 'running', 'paused_parent', 'reconciliation']
 

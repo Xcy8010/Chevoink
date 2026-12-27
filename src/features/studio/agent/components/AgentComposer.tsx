@@ -1400,7 +1400,7 @@ export function AgentComposer({
         </button>}
         {showPlaceholder && !offeredNextPrompt ? (
           <span data-composer-placeholder className="pointer-events-none absolute inset-x-1.5 top-1 truncate text-base leading-7 text-[var(--text-secondary)]">
-            {welcome ? '有什么需要小墨帮你完成的吗？' : '告诉我要做什么，我会自主完成…'}
+            {welcome ? '想让墨域写作助手做什么？' : '告诉我要做什么，我会自主完成…'}
           </span>
         ) : null}
         <div

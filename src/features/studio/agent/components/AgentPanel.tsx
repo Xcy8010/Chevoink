@@ -1,4 +1,5 @@
 import SelectionAction from '../../components/SelectionAction'
+import { InkOrigin } from '../../../ink-assistant/InkOrigin'
 import { deviceRequestId } from '../device-runtime-support'
 import { useDeviceHealth } from '../device-execution-client'
 import { executionWaitLabel, executionWaitTarget } from '../execution-wait'
@@ -2196,6 +2197,7 @@ export function AgentPanel({
                   id={`agent-message-${message.id}`}
                   className={cn('flex min-w-0 max-w-full flex-col items-end gap-1.5', waitingForLiveReply && 'group/message', !message.delivery && message.id !== lastUserId && 'agent-msg-cv')}
                 >
+                  {message.inkSender && <InkOrigin name={message.inkSender} />}
                   {previousModel && message.requestModel && <ModelChangeNotice from={previousModel} to={message.requestModel}
                     models={creditSummaryQuery.data?.models} customModels={customModelsQuery.data?.models} />}
                   <div className={cn('flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5', !waitingForLiveReply && 'group/message')}

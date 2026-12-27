@@ -1,3 +1,5 @@
+import { useInk } from '@/features/ink-assistant/ink-context'
+import { InkIcon } from '@/features/ink-assistant/InkIcon'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { ResetCardButton } from '@/features/account/ResetCards'
 import { creditMeterColor, formatCreditAmount } from '@/features/account/credit-format'
@@ -56,6 +58,7 @@ export function RailAccount({ credits, panel, cardId, toggle, onManage, navigate
 }) {
   const user = useShellStore(state => state.sessionUser)
   const name = user?.nickname ?? '创作者'
+  const ink = useInk()
   const summary = credits.data
   const quota = membershipQuota(summary)
   const { fraction, percent } = quota
@@ -104,6 +107,9 @@ export function RailAccount({ credits, panel, cardId, toggle, onManage, navigate
         <div className="studio-profile-identity"><Avatar name={name} src={user?.avatarUrl} size="sm" />
           <div><strong>{name}</strong>{user?.emailAuthEnabled && user.email && <span title={user.email}>{user.email}</span>}{quota.menuLabel && <small>{quota.menuLabel}</small>}</div>
         </div>
+        {ink && <button type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-[var(--surface-muted)]" onClick={ink.togglePet}>
+          <InkIcon size={16}/>{ink.identity?.profile && ink.pet.show ? '隐藏智能伙伴' : '显示智能伙伴'}
+        </button>}
         {children}
       </RailCard>
     </div>

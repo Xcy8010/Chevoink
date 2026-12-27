@@ -864,7 +864,7 @@ it('explains Studio verification to an administrator and distinguishes the reser
     studioPhoneVerificationRequired: false,
   })
   const phone = screen.getByRole('button', { name: /手机号.*未验证/ })
-  expect(phone.textContent).toContain('验证后可使用小墨的创作功能')
+  expect(phone.textContent).toContain('验证后可使用墨域写作助手')
   expect(screen.queryByText('创作区需要已验证的手机号')).toBeNull()
   fireEvent.click(phone)
   const binding = screen.getByRole('dialog', { name: '验证手机号' })
@@ -1020,7 +1020,7 @@ it('allows each setup skip and uses the legacy phone check when the server flag 
   fireEvent.click(screen.getByRole('link', { name: '进入创作区' }))
   expect(screen.queryByRole('dialog')).toBeNull()
   act(() => { expect(requestStudioPhoneVerification()).toBe(true) })
-  const blocked = await screen.findByRole('dialog', { name: '验证手机号后即可使用小墨' })
+  const blocked = await screen.findByRole('dialog', { name: '验证手机号后即可使用墨域写作助手' })
   fireEvent.click(within(blocked).getByRole('button', { name: '验证手机号' }))
   const verification = await screen.findByRole('dialog', { name: '验证手机号' })
   fireEvent.change(within(verification).getByRole('textbox', { name: '手机号' }), { target: { value: '13800000000' } })

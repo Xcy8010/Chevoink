@@ -16,9 +16,9 @@ import './agent-intro.css'
 const caseImages = { opening: drafting, threads: relationshipMap, revision: mobileEditing }
 
 const scenes = [
-  { id: 'studio', name: 'Studio', title: '先聊清楚，再动笔。', text: '在作品里开一场对话。让小墨读过前文，列出下一章的细纲。写到一半有了更好的想法，可以直接插话。', image: studio, alt: 'Studio 左侧列出作品，中间是修改细纲的对话，右侧显示人物关系网', link: '了解创作对话', to: '/account/docs?doc=writing-agent#doc-conversation' },
-  { id: 'editor', name: 'Editor', title: '回到正文，逐句改稿。', text: '从目录打开章节，在正文里对照待审改动。按段落采纳或拒绝，也可以在右侧对话里告诉小墨，这一处还想怎么写。', image: editor, alt: 'Editor 左侧是章节目录，中间标出待审核的段落，右侧保留创作对话', link: '了解改稿与审查', to: '/account/docs?doc=approval#doc-changeset' },
-  { id: 'memory', name: '作品记忆', title: '写到后来，人物依然有来处。', text: '梳理人物之间的牵连，留下重要设定。续写前，让小墨核对旧章节里的约定和还没有收束的线索。', image: memory, alt: '创作记忆的人物列表，右侧展示所选人物的设定与关键经历', link: '了解作品记忆', to: '/account/docs?doc=memory' },
+  { id: 'studio', name: 'Studio', title: '先聊清楚，再动笔。', text: '在作品里新建对话，让墨域写作助手读完前文，列出下一章的细纲。写到一半有了新想法，随时都能补充。', image: studio, alt: 'Studio 左侧列出作品，中间是修改细纲的对话，右侧显示人物关系网', link: '了解创作对话', to: '/account/docs?doc=writing-agent#doc-conversation' },
+  { id: 'editor', name: 'Editor', title: '回到正文，逐句改稿。', text: '从目录打开章节，在正文里对照待审改动。按段落采纳或拒绝，也可以在右侧对话里告诉墨域写作助手，这一处还想怎么写。', image: editor, alt: 'Editor 左侧是章节目录，中间标出待审核的段落，右侧保留创作对话', link: '了解改稿与审查', to: '/account/docs?doc=approval#doc-changeset' },
+  { id: 'memory', name: '作品记忆', title: '写到后来，人物依然有来处。', text: '梳理人物之间的牵连，留下重要设定。续写前，让墨域写作助手核对旧章节里的约定和还没有收束的线索。', image: memory, alt: '创作记忆的人物列表，右侧展示所选人物的设定与关键经历', link: '了解作品记忆', to: '/account/docs?doc=memory' },
 ] as const
 
 export default function AgentIntroPage() {
@@ -66,8 +66,8 @@ export default function AgentIntroPage() {
   return <AccountLayout withSidebar={false}>
     <div className="agent-intro" ref={intro}>
       <header className="agent-lead">
-        <h1><span className="agent-signature">Chevoink Agent</span>
-          <span>和小墨一起，</span><span>把一个<span className="agent-sparkword">念头</span></span><span>写成一本书。</span>
+        <h1><span className="agent-signature">墨域写作助手 · Chevoink Agent</span>
+          <span>把一个<span className="agent-sparkword">念头</span></span><span>写成一本书。</span>
         </h1>
         <div className="agent-lead-actions">
           <WebPageLink className="agent-primary" to="/studio">开始创作 <ArrowRight size={16} /></WebPageLink>
@@ -108,7 +108,7 @@ export default function AgentIntroPage() {
       </section>
 
       <section className="agent-notes" data-reveal="" aria-label="创作与账户">
-        <div><h2>你的稿件，由你定稿。</h2><p>小墨完成修改后，你可以回到章节核对正文，在变更记录里逐项检查。</p>
+        <div><h2>你的稿件，由你定稿。</h2><p>墨域写作助手完成修改后，你可以回到章节核对正文，在变更记录里逐项检查。</p>
           <WebPageLink className="agent-textlink" to="/account/docs?doc=approval">了解变更审查 <ArrowUpRight size={15}/></WebPageLink></div>
         <div><h2>选好套餐，再开写。</h2><p>查看当前创作权益、可用额度和计费说明。</p>
           <WebPageLink className="agent-textlink" to="/account/plan">查看定价 <ArrowUpRight size={15}/></WebPageLink></div>

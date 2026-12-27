@@ -43,8 +43,8 @@ it('serves the changelog without shared caching or changing bootstrap', async ()
  expect(response.body.data).toEqual(data)
  expect(mocks.select).not.toHaveBeenCalled()
 })
-it('serves only the requested bytes of an assigned and verified film', async () => {
- const url = '/public/artifacts/stable-version/assets/clip.mp4'
+it.each(['mp4', 'webm'])('serves only the requested bytes of an assigned and verified %s clip', async extension => {
+ const url = '/public/artifacts/stable-version/assets/clip.' + extension
  const clip = Buffer.from('0123456789')
  mocks.file.mockResolvedValue(clip)
  for (const [range, start, end] of [
@@ -52,7 +52,7 @@ it('serves only the requested bytes of an assigned and verified film', async () 
  ] as const) {
   const response = await request(app).get(url).set('Range', 'bytes=' + range).buffer(true)
    .expect(206).expect('Accept-Ranges', 'bytes').expect('Content-Range', `bytes ${start}-${end}/10`)
-   .expect('Content-Length', String(end - start + 1)).expect('Content-Type', /video\/mp4/)
+   .expect('Content-Length', String(end - start + 1)).expect('Content-Type', 'video/' + extension)
    .expect('Cache-Control', 'private, no-store')
   expect(response.body).toEqual(clip.subarray(start, end + 1))
  }
@@ -62,7 +62,7 @@ it('serves only the requested bytes of an assigned and verified film', async () 
  await request(app).get(url).expect(200).expect('Content-Length', '10')
  await request(app).get(url).set('Range', 'bytes=0-1').set('If-Range', '"unknown"').expect(200)
  await request(app).get(url).set('Range', 'bytes=0-1,5-6').expect(200)
- await request(app).get(url.replace('clip.mp4', 'app.js')).set('Range', 'bytes=0-1').expect(200)
+ await request(app).get(url.replace('clip.' + extension, 'app.js')).set('Range', 'bytes=0-1').expect(200)
  const reads = mocks.file.mock.calls.length
  await request(app).get(url.replace('stable-version', 'other-version')).set('Range', 'bytes=0-1').expect(403)
  expect(mocks.file).toHaveBeenCalledTimes(reads)

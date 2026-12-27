@@ -637,6 +637,8 @@ export type AuthorRequestModel = {
 }
 
 export interface AgentUIMessage {
+  /** Display name at an authenticated companion handoff. No execution authority. */
+  inkSender?: string
   requestModel?: AuthorRequestModel
   /** Comparison across the oldest visible turn of a paginated transcript. */
   previousRequestModel?: AuthorRequestModel

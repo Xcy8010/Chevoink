@@ -5,10 +5,12 @@ import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
 import { loadStudioSurface } from './load-studio-surface'
 import { StudioPresence } from './StudioPresence'
+import { InkIcon } from '@/features/ink-assistant/InkIcon'
 import StudioPersonalizationIcon from './StudioPersonalizationIcon'
 import './studio-settings.css'
 
 export type StudioSettingsSection =
+  | 'companion'
   | 'general'
   | 'profile'
   | 'usage'
@@ -68,6 +70,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     items: [
       { id: 'general', label: '通用', keywords: '工作区 基础行为 模式 自动追踪 全屏 账号安全 登录设备 设备管理', icon: Settings },
       { id: 'personalization', label: '个性化', keywords: '自定义指令 回答偏好 风格 语气 全局记忆 权限 自定义规则 Agent', icon: StudioPersonalizationIcon },
+      { id: 'companion', label: '智能伙伴', keywords: '小墨 大肥鱼 宠物 形象 伙伴 改名 陪伴 动作', icon: InkIcon },
       { id: 'appearance', label: '外观', keywords: '主题 浅色 深色 正文 排版 字体 字号 行距 宽度 动画', icon: Eye },
       { id: 'models', label: '模型', keywords: '自定义模型 密钥 API Key DeepSeek GLM 推理', icon: Cpu },
       { id: 'model-assignments', label: '模型分工', keywords: '模型 分工 推理 全局 作品 检查 写作 子Agent', icon: Workflow },
@@ -87,6 +90,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
 
 const NAV_ITEMS = NAV_GROUPS.flatMap(group => group.items)
 
+const InkSettings = loadStudioSurface(() => import('@/features/ink-assistant/InkSettings'), '智能伙伴')
 const SettingsPanels = loadStudioSurface(() => import('./StudioSettingsPanels'), '设置内容')
 
 export default function StudioSettingsDialog(props: StudioSettingsProps) {
@@ -186,7 +190,7 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
         <main key={props.section} className="scrollbar-none min-h-0 flex-1 overflow-y-auto">
           <div className="studio-settings-main">
             <h1 ref={sectionHeading} tabIndex={-1} className="outline-none">{title}</h1>
-            <SettingsPanels {...props} />
+            {props.section === 'companion' ? <InkSettings/> : <SettingsPanels {...props} />}
           </div>
         </main>
       </div>

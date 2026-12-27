@@ -163,6 +163,27 @@ describe('exact reviewed production migration', () => {
   const workbenchSchema = () => releaseReadsSchema()
     .replace(/^ {2}releaseReads[^\n]*\n/gm, '')
     .replace(/^model AppReleaseRead \{\n[\s\S]*?^\}\n\n/gm, '')
+  it('only admits the exact seven-table assistant journal on the unchanged API schema', () => {
+    const { baseline, candidate } = fixture()
+    const name = '20261227080000_ink_assistant'
+    const sql = 'prisma/migrations/' + name + '/migration.sql'
+    for (const root of [baseline, candidate]) writeFileSync(path.join(root, 'prisma/schema.prisma'), releaseReadsSchema())
+    const file = path.join(candidate, sql)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, readFileSync(sql))
+    expect(releaseMigrationPlan(candidate, baseline)).toBe(name)
+    const deploy = readFileSync('deploy/deploy-production.sh', 'utf8')
+    expect(deploy).toContain('"' + name + '" && "$PUBLICATION" != api-only')
+    expect(deploy).toContain('"' + name + '" ||')
+    writeFileSync(file, readFileSync(sql, 'utf8') + 'SELECT 1;')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+    writeFileSync(file, readFileSync(sql))
+    writeFileSync(path.join(candidate, 'prisma/schema.prisma'), releaseReadsSchema() + '\n')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+    writeFileSync(path.join(candidate, 'prisma/schema.prisma'), releaseReadsSchema())
+    writeFileSync(path.join(candidate, 'prisma/migrations/old/migration.sql'), 'SELECT 2;')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+  })
   it('permits only the exact additive release inbox receipt migration through API-only deployment',()=>{
     const f=fixture()
     const name='20261224080000_app_release_reads'

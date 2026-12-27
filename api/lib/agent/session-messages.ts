@@ -1,3 +1,4 @@
+import { projectInkSenders } from '../ink-assistant/studio-context.js'
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
 import { interruptionMessage, MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_REQUEST_REJECTED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
 import { pendingNextPromptSupplement, supplementedNextPrompt } from './next-prompt-offer.js'
@@ -519,7 +520,7 @@ export async function listLoopSessionMessages(
     }
 
     if (hasMore) await restoreBoundaryModel(userId, sessionId, pagedMessages)
-    await projectMemoryRetryTargets(userId, pagedMessages)
+    await Promise.all([projectMemoryRetryTargets(userId, pagedMessages), projectInkSenders(prisma, userId, sessionId, pagedMessages)])
     const [runState, todoSnapshot] = await Promise.all([
       getSessionRunState(sessionId, !options.beforeRunStartedAt),
       readHistoryTodoSnapshot(userId, sessionId),
@@ -596,7 +597,7 @@ export async function listLoopSessionMessages(
   }
 
   if (records.length >= 2000) await restoreBoundaryModel(userId, sessionId, messages)
-  await projectMemoryRetryTargets(userId, messages)
+  await Promise.all([projectMemoryRetryTargets(userId, messages), projectInkSenders(prisma, userId, sessionId, messages)])
   return {
     messages,
     ...(!historyComplete && { historySyncPending: true as const }),

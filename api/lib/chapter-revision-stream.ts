@@ -20,7 +20,15 @@ function sendRevision(watch: Watch, revision: number) {
 
 // Same-worker saves notify immediately. A batched revision-only read also
 // covers Agent writes, other API workers, and a missed notification on connect.
+type Listener = (userId: string, novelId: string, chapterId: string, revision: number) => void
+const listeners = new Set<Listener>()
+export function onChapterSaved(listener: Listener) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
 export function notifyChapterSaved(userId: string, novelId: string, chapterId: string, revision: number) {
+  for (const listener of listeners) listener(userId, novelId, chapterId, revision)
   for (const watch of watches) {
     if (watch.chapterId === chapterId && watch.novelId === novelId && watch.userId === userId) sendRevision(watch, revision)
   }

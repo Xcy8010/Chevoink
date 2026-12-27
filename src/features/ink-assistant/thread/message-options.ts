@@ -1,0 +1,64 @@
+import type { InkAction, InkComponent } from '../../../../shared/contracts/ink-assistant'
+import { icons } from './icons.js'
+
+type Commands = { act(value: InkAction): void; navigate(path: string): void }
+export type ProfileChoice = { nickname: string; version: number }
+type Choice = { icon: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; select(): void }
+
+// Only explicit, server-issued choices become controls. References stay with
+// the message text and model-authored Markdown cannot create an action.
+export function messageOptions(id: string, item: InkComponent | undefined, events: Commands, profile?: ProfileChoice): Choice[] {
+  const upgrade: Choice = {
+    icon: 'ArrowUpRight', label: '升级套餐', select: () => events.navigate('/plan?from=companion'),
+  }
+  switch (item?.kind) {
+    case 'greeting':
+      return profile?.nickname ? [{
+        icon: 'UserRound', label: profile.nickname,
+        select: () => events.act({ kind: 'remember', scope: { kind: 'personal' }, label: '称呼',
+          value: profile.nickname, version: profile.version }),
+      }] : []
+    case 'picture':
+      return [{ icon: 'BookMarked', label: '用作封面', select: () => events.act({ kind: 'choose-book', imageId: id }) }]
+    case 'books':
+      if (item.askTitle || item.options.length !== 1) return []
+      return [{ icon: 'BookOpen', label: '确认更换',
+        select: () => events.act({ kind: 'apply-cover', offerId: id, novelId: item.options[0].id, confirm: '设为作品封面' }),
+      }]
+    case 'limit':
+      return item.upgrade ? [upgrade] : []
+    case 'studio-limit': {
+      if (item.next.includes('confirm-card')) return [{
+        icon: 'RotateCw', label: '确认使用一张重置卡',
+        select: () => events.act({ kind: 'redeem', offerId: id, confirm: '确认使用一张重置卡' }),
+      }]
+      const choices = item.next.includes('upgrade') ? [upgrade] : []
+      if (item.next.includes('packs')) {
+        choices.push({ icon: 'Plus', label: '购买额度', select: () => events.navigate('/packs') })
+      }
+      return choices
+    }
+    default: return []
+  }
+}
+
+export function optionRow(key: string, choices: Choice[]) {
+  const row = document.createElement('div')
+  row.className = 'message-options'
+  row.dataset.optionsFor = key
+  choices.forEach(({ icon, label, select }, index) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.dataset.do = String(index + 1)
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.innerHTML = icons[icon]
+    const text = document.createElement('span')
+    text.textContent = label
+    button.append(svg, text)
+    button.onclick = select
+    row.append(button)
+  })
+  return row
+}
