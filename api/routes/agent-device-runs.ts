@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { Router, type Response } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { deviceToolWindowSchema } from '../../shared/contracts/agent-device-tool-window.js'
 import { readDeviceModelToolWork } from '../lib/agent/runtime-device-tool-window.js'
@@ -39,6 +39,17 @@ const commandSchema = z.discriminatedUnion('action', [
   leaseSchema.extend({ action: z.literal('advance'), sequence: z.number().int().positive().max(2_147_483_647), cursor: cursorSchema, intent: deviceEffectIntentSchema, chapter: deviceChapterResultSchema.optional(), toolWindow: deviceToolWindowSchema.optional(), streamReceipt: z.literal(true).optional() }),
 ])
 
+// A background tab can keep an old device selection while the shared cookie
+// is already authenticated as a different account. Never schedule for that tab.
+function executionIdentity(req: Request) {
+  const identity = requireDeviceIdentity(req)
+  const selected = req.headers['x-chevoink-device']
+  if (selected !== undefined && selected !== identity.deviceId) {
+    throw new DataAccessError(401, 'AUTH_SESSION_CHANGED', '登录已切换，请重新打开创作区。')
+  }
+  return identity
+}
+
 function privateReceipt(response: Response) {
   response.setHeader('Cache-Control', 'private, no-store')
 }
@@ -46,7 +57,7 @@ function privateReceipt(response: Response) {
 router.get('/device-runs', async (req, res) => {
   const requestId = createRequestId()
   try {
-    const { userId } = requireDeviceIdentity(req)
+    const { userId } = executionIdentity(req)
     const result = await runtimeTransaction(async tx => {
       const now = await databaseNow(tx)
       const owned = {
@@ -76,7 +87,7 @@ router.post('/device-runs/:runId/claim', async (req, res) => {
   const closed = () => controller.abort()
   res.once('close', closed)
   try {
-    const identity = requireDeviceIdentity(req)
+    const identity = executionIdentity(req)
     const { runId } = parseBody(runSchema, req.params, '任务编号无效。')
     const { claimId } = parseBody(claimSchema, req.body, '设备执行凭据无效。')
     await assertStudioAccountAccess(identity.userId)
@@ -110,7 +121,7 @@ router.post('/device-runs/:runId/lease', async (req, res) => {
   const closed = () => controller.abort()
   res.once('close', closed)
   try {
-    const identity = requireDeviceIdentity(req)
+    const identity = executionIdentity(req)
     const { runId } = parseBody(runSchema, req.params, '任务编号无效。')
     const command = parseBody(commandSchema, req.body, '设备执行凭据无效。')
     const lease = await readDeviceRunLease(identity, { runId, claimId: command.claimId, epoch: command.epoch })

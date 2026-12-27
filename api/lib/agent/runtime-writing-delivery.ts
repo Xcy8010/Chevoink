@@ -1,3 +1,4 @@
+import { unfinishedBatch } from './write-batch-progress.js'
 import { randomUUID } from 'node:crypto'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { readWritingTodoSyncDelivery } from './runtime-writing-todo.js'
@@ -19,7 +20,7 @@ export async function advanceDurableWritingDelivery(token: RunLeaseToken) {
   return withManuscriptRunLease(token, async tx => {
     const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: token.taskRootId } })
     const state = await readExecutionStateInTransaction(tx, root.id)
-    if (state.frame.state.phase !== 'idle' || state.frame.state.liveInputPhase) return null
+    if (state.frame.state.phase !== 'idle' || state.frame.state.liveInputPhase || state.frame.state.replacementDraft || unfinishedBatch(state.frame.state.writeBatches)) return null
     let assistantIndex = state.frame.state.messages.length - 1
     while (assistantIndex >= 0 && state.frame.state.messages[assistantIndex].role === 'tool') assistantIndex--
     const assistant = state.frame.state.messages[assistantIndex]

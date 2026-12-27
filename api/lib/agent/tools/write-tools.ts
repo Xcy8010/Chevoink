@@ -1,5 +1,7 @@
+import { repeatedWritePart } from '../write-batch-progress.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
-import { PLAN_SAVE_GUIDANCE, writeBatchFields } from '../write-sections.js'
+import { replacementGuidance } from '../replacement-draft.js'
+import { partialReplacement, PLAN_SAVE_GUIDANCE, writeBatchFields } from '../write-sections.js'
 import { memorySaveParameters } from '../memory-tool-parameters.js'
 import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
 import { planMetadataPatchSchema } from '../../../../shared/contracts/novel-plans.js'
@@ -12,7 +14,7 @@ import type { Prisma } from '@prisma/client'
 import { DataAccessError, prisma } from '../../prisma.js'
 import { resolveExistingMemoryType, saveStoryMemory } from '../story-memory.js'
 import { defineTool, type ToolResult } from './types.js'
-import { executeDurablePlanSave } from './durable-plan.js'
+import { executeDurablePlanSave, planTargetHash } from './durable-plan.js'
 import { resolveMemorySource } from './memory-source.js'
 import { recordPlanContentHash } from './plan-observation.js'
 import { sequentialWritingEnabled } from '../sequential-writing-rollout.js'
@@ -294,9 +296,16 @@ export const planSaveTool = defineTool({
         throw error
       }
     }
+    if (ctx.assembledReplacement && (!existing || existing.id !== ctx.assembledReplacement.target
+      || ctx.assembledReplacement.planHash && planTargetHash(existing) !== ctx.assembledReplacement.planHash)) return {
+      outcome: 'failed', failureCode: 'PLAN_REVISION_CONFLICT', summary: '计划未被替换',
+      output: '目标或版本已变化。请重新核对原计划，不能把临时稿改写到其他计划。',
+    }
     const expectedContentHash = args.expectedContentHash ?? (args.planId ? ctx.planContentHashes?.get(args.planId) : undefined)
     if (appending && (!args.planId || !expectedContentHash)) return missingAppendTarget
     if (!args.planId) existing ??= await findPlanByIdentity(db, ctx.userId, ctx.novelId, args)
+    const repeat = repeatedWritePart(ctx.writeBatches, 'plan_save', args, existing?.id)
+    if (repeat) return { outcome: 'failed', summary: '未重复执行计划写入', output: repeat }
     if (existing && ctx.planSaveApprovedCreate) return { outcome: 'failed', failureCode: 'PLAN_REVISION_CONFLICT',
       output: '确认后同一目标已有细纲。请先核对该细纲，已保存内容保持原样。' }
     if (args.planId && !existing) {
@@ -315,6 +324,10 @@ export const planSaveTool = defineTool({
     }
     if (existing && expectedContentHash && createHash('sha256').update(existing.content).digest('hex') !== expectedContentHash) return {
       outcome: 'failed', summary: '计划版本已变化，未重复写入', output: '先用 plan_read 核对当前正文及contentHash；确认本小节是否已保存，仅追加尚未保存的小节，不原样重试旧版本。',
+    }
+    if (!appending && existing && partialReplacement(existing.content, args, !!ctx.assembledReplacement)) return {
+      outcome: 'failed', failureCode: 'PLAN_PARTIAL_REPLACEMENT', summary: '分段未覆盖已有计划',
+      output: '此计划已有正文，分段首节没有写入。若要续写请沿用原 planId 和版本，用 mode=append 追加。整体替换可一次提交完整新稿。' + replacementGuidance,
     }
     const content = appending && existing && (!sequential || existing.content) ? `${existing.content}\n\n${args.content}` : args.content
     const contentHash = createHash('sha256').update(content).digest('hex')
@@ -348,7 +361,7 @@ export const planSaveTool = defineTool({
       const beforeTitle = existing.title
       const before = existing.content
       ctx.signal.throwIfAborted()
-      if (appending || expectedContentHash || args.expectedPlanHash) {
+      if (appending || expectedContentHash || args.expectedPlanHash || ctx.assembledReplacement) {
         const saved = await db.agentArtifact.updateMany({
           where: { id: existing.id, content: existing.content, title: existing.title, updatedAt: existing.updatedAt },
           data: { title: appending ? existing.title : title, content, metadata: metadata as Prisma.InputJsonValue },

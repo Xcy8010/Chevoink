@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import type { ChatMessage } from '../../api/lib/ai-service.js'
+import { argumentRepairTools, correctingToolInput, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
 import { AGENT_TOOL_GOVERNANCE } from '../../api/lib/agent/tools/governance.js'
 import { allTools, getAgentToolManifest } from '../../api/lib/agent/tools/registry.js'
 import { executionContextReadTool } from '../../api/lib/agent/tools/task-context-tools.js'
@@ -7,6 +9,18 @@ import { agentToolResourceKey } from '../../api/lib/agent/tools/contract.js'
 import { getAgentToolPresentation, registeredAgentToolPresentationNames } from '../../shared/agent-tool-presentation.js'
 
 describe('Agent 工具治理清单', () => {
+  it.each([...allTools, executionContextReadTool].map(tool => tool.name))('keeps confirmed argument repair available for %s', name => {
+    const messages: ChatMessage[] = []
+    for (const id of ['a', 'b', 'c', 'd']) {
+      messages.push({ role: 'assistant', content: null, toolCalls: [{ name, id, arguments: JSON.stringify({ invalid: id }) }] },
+        { role: 'tool', toolCallId: id, argumentRejected: true, content: '参数校验失败' })
+      expect(argumentRepairTools(messages)).toEqual([name])
+      expect(correctingToolInput(messages)).toBe(true)
+      expect(withArgumentRepair(messages, true).at(-1)?.content).toContain('重新生成完整参数')
+    }
+    expect(argumentRepairTools([...messages, { role: 'user', content: '停止' }])).toEqual([])
+  })
+
   it('actual registry generates complete author, authority, effect and recovery contracts', () => {
     const manifest = getAgentToolManifest()
     expect(manifest).toHaveLength(allTools.length)

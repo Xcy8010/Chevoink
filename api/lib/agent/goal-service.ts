@@ -23,7 +23,8 @@ import { reconcileGoalUsage } from './goal-budget.js'
 import { readGoalActivationReceipt } from './goal-activation.js'
 import { fallbackSessionTitle } from './session-title.js'
 import { bindGoalRun, readPlacedGoalRun } from './goal-run-admission.js'
-import { isDeviceExecutionPlacement } from './execution-placement.js'
+import type { ClientPlacementProtocol } from './goal-activation-authority.js'
+import { chooseNewExecutionPlacement, isDeviceExecutionPlacement } from './execution-placement.js'
 
 export function requireGoalEnabled() {
   if (!env.agentGoalEnabled) goalError('GOAL_DISABLED', '目标模式暂未开放。', 503)
@@ -43,7 +44,7 @@ async function receipt(tx: GoalTx, userId: string, requestId: string, hash: stri
 
 /** Persist the queue intent with the goal. No network/model call occurs in admission. */
 export async function createAgentGoal(userId: string, target: { sessionId: string } | { novelId: string }, input: CreateAgentGoalRequest,
-  authorSource?: { authenticatedHttp: true; clientPlacementProtocol?: 1 }) {
+  authorSource?: { authenticatedHttp: true; clientPlacementProtocol?: ClientPlacementProtocol }) {
   requireGoalEnabled()
   const body = createAgentGoalSchema.parse(input)
   await assertGovernanceAllowed(userId, 'agent')
@@ -80,7 +81,10 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
       turns: null, activeTimeMs: body.limits.activeTimeLimitMs === undefined ? null : BigInt(body.limits.activeTimeLimitMs) }) : untilCompletionControl()
     let placementEligible = false
     let agentReviewReadback = false
-    if (authorSource?.authenticatedHttp && authorSource.clientPlacementProtocol === 1) {
+    if (authorSource?.authenticatedHttp && authorSource.clientPlacementProtocol) {
+      if (authorSource.clientPlacementProtocol === 'unavailable') {
+        await chooseNewExecutionPlacement(tx, userId, authorSource.clientPlacementProtocol)
+      }
       const releases = await import('../app-releases.js')
       placementEligible = await releases.hasAgentDeviceRuntimeCapability(userId, tx) || await releases.hasAgentCloudObserverLifetimeCapability(userId, tx)
       if (placementEligible) agentReviewReadback = (await releases.readWritingWorkflowCapabilities(userId, tx)).agentReviewReadback

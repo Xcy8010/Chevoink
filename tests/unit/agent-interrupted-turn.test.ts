@@ -18,7 +18,7 @@ function fixture() {
     agentOperation: { findUnique: async () => op },
     agentProviderAttempt: { findMany: async () => [a] },
     agentRun: { findUnique: async () => run },
-    agentExecutionOutbox: { findUnique: async ({ where }: { where: { eventKey: string } }) => events.get(where.eventKey) },
+    agentExecutionOutbox: { findFirst: async () => null, findUnique: async ({ where }: { where: { eventKey: string } }) => events.get(where.eventKey) },
   } as unknown as RuntimeTx
   return { op, a, run, tx, events }
 }
@@ -46,6 +46,11 @@ describe('interrupted custom turn', () => {
     expect(await check()).toBe(true)
     a.requestHash = 'changed'
     expect(await check()).toBe(false)
+  })
+  it('rejects a dispatched attempt under another run without a bound resume receipt', async () => {
+    const { op, a, tx } = fixture()
+    a.runId = 'unrelated'
+    expect(await interruptedTurn(tx, op, 'model')).toBeNull()
   })
   it('never treats the summary, writes or paid routes as interrupted main turns', async () => {
     const { op, run, tx } = fixture()

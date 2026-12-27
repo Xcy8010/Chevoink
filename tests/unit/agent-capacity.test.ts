@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PlanId } from '../../shared/membership.js'
 import { firstEligible, modelPool, waitForCapacity } from '../../api/lib/agent/runtime-capacity.js'
-import { stepFailure } from '../../api/lib/agent/runtime-retry-step.js'
+import { retryDurableStep, stepFailure } from '../../api/lib/agent/runtime-retry-step.js'
 import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 import { serverUnderPressure } from '../../api/lib/agent/runtime-wait.js'
 
@@ -14,6 +14,20 @@ vi.mock('../../api/lib/agent/runtime-wait.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/lib/agent/runtime-wait.js')>(), serverUnderPressure: mock.pressure,
 }))
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+
+it('rechecks the cursor after a wrapped database outage during recovery without retrying unrelated errors', async () => {
+  vi.useFakeTimers()
+  mock.lease.mockRejectedValueOnce(new Error('connection closed', { cause: { code: 'ECONNRESET' } }))
+  const step = vi.fn().mockRejectedValueOnce({ code: 'P2024' }).mockResolvedValueOnce('saved')
+  const signal = new AbortController().signal
+  const retry = retryDurableStep({} as RunLeaseToken, signal, step, 'decision')
+  await vi.runAllTimersAsync()
+  await expect(retry).resolves.toBe('saved')
+  expect(step).toHaveBeenCalledTimes(2)
+  const unknown = vi.fn().mockRejectedValue({ code: 'MODEL_RECEIPT_PENDING' })
+  await expect(retryDurableStep({} as RunLeaseToken, signal, unknown, 'decision')).rejects.toMatchObject({ code: 'MODEL_RECEIPT_PENDING' })
+  expect(unknown).toHaveBeenCalledTimes(1)
+})
 
 const model = { provider: 'local', modelName: 'sample' }
 const ticket = (runId: string, plan: PlanId, sequence: number, at = 0) => ({

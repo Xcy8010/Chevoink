@@ -469,6 +469,22 @@ describe.runIf(available)('durable native child HTTP path in isolated PG', () =>
     } finally { env.agentRunTokenBudget = originalDefault }
   }), 30000)
 
+  it('returns an oversized atomic spawn for replanning instead of waiting for impossible capacity', async () => fixture(async f => {
+    const before = env.agentSpawnMaxParallel
+    const fetcher = mockProvider()
+    try {
+      env.agentSpawnMaxParallel = 1
+      const tasks = ['甲', '乙'].map(title => ({ title, brief: '只读审阅原始作品设定并提交完整的审阅报告，不改动正文。' }))
+      const exec = await execution(f, taskSpawnTool, { tasks, mode: 'review', inherit: 'brief' })
+      expect(await executeDurableToolStep(exec.lease, new AbortController().signal)).toMatchObject({
+        kind: 'tool', result: { outcome: 'failed', output: expect.stringContaining('分批派生') },
+      })
+      expect(await prisma.agentChildExecutionGrant.count({ where: { parentRootId: exec.root.id } })).toBe(0)
+      expect((await loadExecutionState(f.userId, exec.runId)).frame.state.messages.at(-1)).toMatchObject({ role: 'tool', argumentRejected: true })
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally { env.agentSpawnMaxParallel = before }
+  }), 30000)
+
   it('durably admits two visible windows, joins real results, and sends rework to the same window', async () => fixture(async f => {
     const fetcher = mockProvider(true)
     const exec = await execution(f, taskSpawnTool, { tasks: [{ title: '审阅一', brief: '只读审阅原始作品设定并提交完整的审阅报告，不改动正文。' },
@@ -480,6 +496,13 @@ describe.runIf(available)('durable native child HTTP path in isolated PG', () =>
     await Promise.all(grants.map(grant => dispatchDurableChild(f.userId, grant.childRunId)))
     expect((await awaitDurableChildren(exec.lease, new AbortController().signal)).every(item => item.status === 'completed')).toBe(true)
     const sessionIds = grants.map(item => item.childRun.sessionId)
+    const beforeJoin = await loadExecutionState(f.userId, exec.runId)
+    await saveExecutionState(exec.lease, { expectedRevision: beforeJoin.frame.revision, expectedHash: beforeJoin.frame.snapshotHash,
+      snapshot: { ...beforeJoin.frame.state, messages: [...beforeJoin.frame.state.messages, { role: 'assistant', content: null,
+        toolCalls: [{ id: 'wrong', name: 'task_wait', arguments: JSON.stringify({ sessionIds: [sessionIds[0], randomUUID()], mode: 'any', timeoutSeconds: 10 }) }] }] } })
+    expect(await executeDurableToolStep(exec.lease, new AbortController().signal)).toMatchObject({
+      kind: 'tool', result: { outcome: 'failed', output: expect.stringContaining('不要重新派生') },
+    })
     const state = await loadExecutionState(f.userId, exec.runId)
     await saveExecutionState(exec.lease, { expectedRevision: state.frame.revision, expectedHash: state.frame.snapshotHash,
       snapshot: { ...state.frame.state, messages: [...state.frame.state.messages, { role: 'assistant', content: null, toolCalls: [{ id: 'join', name: 'task_wait', arguments: JSON.stringify({ sessionIds, mode: 'all', timeoutSeconds: 10 }) }] }] } })
@@ -503,16 +526,18 @@ describe.runIf(available)('durable native child HTTP path in isolated PG', () =>
     expect(JSON.stringify(history)).not.toContain(grants[0].childRunId)
   }), 30000)
 
-  it('preserves the completed target full transcript and current steering when rework selects a different model and effort', async () => fixture(async f => {
+  it.each([true, false])('cutoff=%s preserves the completed target full transcript and current steering when rework selects a different model and effort', async cutoff => fixture(async f => {
     const volume = await prisma.volume.create({ data: { novelId: f.novelId, title: '测试卷', orderIndex: 1 } })
     const chapter = await prisma.chapter.create({ data: { authorId: f.userId, novelId: f.novelId, volumeId: volume.id,
       title: '私有阅读', content: 'CHILD_ONLY_TOOL_SENTINEL 原始阅读事实。', orderIndex: 1, orderInVolume: 1, wordCount: 40 } })
     let requests = 0
     const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => {
       requests++
-      const delta = requests === 1 ? { tool_calls: [{ index: 0, id: 'private-child-read', type: 'function', function: {
+      const partial = cutoff && requests === 1
+      const delta = partial ? { tool_calls: [{ index: 0, id: 'broken-read', type: 'function', function: {
+        name: 'chapter_read', arguments: '{"chapterId":"TRUNCATED_CHILD_EXAMPLE' } }] } : requests === (cutoff ? 2 : 1) ? { tool_calls: [{ index: 0, id: 'private-child-read', type: 'function', function: {
         name: 'chapter_read', arguments: JSON.stringify({ chapterId: chapter.id }) } }] } : { content: '已完成只读审阅。报告：原始事实完整，未修改正文。' }
-      return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests === 1 ? 'tool_calls' : 'stop' }],
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: partial ? 'length' : requests === (cutoff ? 2 : 1) ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 50, completion_tokens: 10, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 50 } })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
     })
     vi.stubGlobal('fetch', fetcher)
@@ -535,7 +560,8 @@ describe.runIf(available)('durable native child HTTP path in isolated PG', () =>
     expect(verifyChildGrant(rework).reworkSource).toEqual({ grantId: original.id, runId: original.childRunId, taskRootId: original.childRun.taskRootId,
       frameRevision: saved.frame.revision, frameHash: saved.frame.snapshotHash })
     await dispatchDurableChild(f.userId, rework.childRunId)
-    const body = JSON.parse(String(fetcher.mock.calls[2][1]?.body))
+    const body = JSON.parse(String(fetcher.mock.calls[cutoff ? 3 : 2][1]?.body))
+    expect(JSON.stringify(body.messages)).not.toContain('TRUNCATED_CHILD_EXAMPLE')
     expect([body.model, body.reasoning_effort]).toEqual(['模型B', 'medium'])
     expect(JSON.stringify(body.messages)).toContain('CHILD_ONLY_TOOL_SENTINEL')
     expect(JSON.stringify(body.messages)).toContain('CURRENT_PARENT_STEERING_ONLY')
@@ -552,7 +578,7 @@ describe.runIf(available)('durable native child HTTP path in isolated PG', () =>
     await claimLease({ userId: f.userId, runId: resumed.run.id, ownerId: 'history-resume', claimId: randomUUID() })
     await dispatchDurableChild(f.userId, original.childRunId)
     await dispatchDurableChild(f.userId, rework.childRunId)
-    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenCalledTimes(cutoff ? 4 : 3)
     expect(await prisma.agentExecutionFrame.findUniqueOrThrow({ where: { taskRootId_revision: { taskRootId: rework.childRun.taskRootId!, revision: 0 } } })).toMatchObject({ snapshotHash: initial.snapshotHash, snapshot: initial.snapshot })
   }), 30000)
 

@@ -79,7 +79,8 @@ export async function executeDurablePlanSave(ctx: ToolContext, args: PlanArgs, n
       beforeHash: runtimeJson({ content: target?.content ?? '' }).hash, afterHash: runtimeJson({ content: saved.content }).hash } }).value
   }, ctx.signal).catch(async error => {
     if (!(error instanceof DataAccessError) || !error.code.startsWith('PLAN_')) throw error
-    return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '计划写入未执行' })
+    return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code,
+      ...(error.code === 'PLAN_PARTIAL_REPLACEMENT' ? { argumentRejected: true as const } : {}), output: error.message, summary: '计划写入未执行' })
   })
   const failed = failedToolResultSchema.safeParse(receipt.result)
   const parsed = z.object({ toolResult: z.object({ output: z.string(), summary: z.string() }).passthrough() }).parse(receipt.result)

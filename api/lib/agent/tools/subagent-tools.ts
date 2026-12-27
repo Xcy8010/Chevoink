@@ -47,7 +47,7 @@ async function executeSubagentDefinition(
   definition: SubagentDefinition,
   task: string,
   model?: AgentModelSelection,
-): Promise<{ output: string; summary: string; extraParts: AgentMessagePart[] | undefined; ok: boolean; durationMs: number; report: string; steps: number }> {
+): Promise<{ output: string; summary: string; extraParts: AgentMessagePart[] | undefined; ok: boolean; durationMs: number; report: string; steps: number; unresolvedTextRequest?: true }> {
   const { runSubagentInline, checkSubagentConcurrency } = await import('../subagent-runner.js')
   const startedAt = Date.now()
   ctx.signal.throwIfAborted()
@@ -139,6 +139,7 @@ async function executeSubagentDefinition(
       summary: `子 Agent · ${definition.name}${result.ok ? ' 完成' : ' 未完全完成'}（${result.toolCallCount} 次工具调用）`,
       extraParts: result.extraParts,
       ok: result.ok,
+      unresolvedTextRequest: result.unresolvedTextRequest,
       durationMs,
       report: result.report,
       steps: result.toolCallCount,
@@ -198,6 +199,7 @@ export const subAgentRunTool = defineTool({
     return {
       output: result.output,
       summary: result.summary,
+      ...(result.unresolvedTextRequest ? { outcome: 'failed' as const, reviewOutcome: 'provider_unresolved' as const } : {}),
       display: buildReportDisplay({ subagentRunId: subtask.id, name: subtask.name, role: subtask.role, triggerCondition: subtask.triggerCondition, ok: result.ok, durationMs: result.durationMs, report: result.report, steps: result.steps }),
       extraParts: result.extraParts,
     }
@@ -244,10 +246,11 @@ export const subAgentDelegateTool = defineTool({
       return { output: `子 Agent「${definition.name}」已存在但处于停用状态，本次未执行。请在管理面板启用后再试。`, summary: '子 Agent 已停用' }
     }
     const result = await executeSubagentDefinition(ctx, definition, args.task, args.model)
-    const prefix = created ? `已创建子 Agent「${definition.name}」并完成执行。` : `复用已有子 Agent「${definition.name}」完成执行。`
+    const prefix = !result.ok ? '' : created ? `已创建子 Agent「${definition.name}」并完成执行。` : `复用已有子 Agent「${definition.name}」完成执行。`
     return {
       output: `${prefix}${result.output}`,
       summary: result.summary,
+      ...(result.unresolvedTextRequest ? { outcome: 'failed' as const, reviewOutcome: 'provider_unresolved' as const } : {}),
       display: buildReportDisplay({ subagentRunId: definition.id, name: definition.name, role: definition.role, triggerCondition: definition.triggerCondition, ok: result.ok, durationMs: result.durationMs, report: result.report, steps: result.steps }),
       extraParts: result.extraParts,
     }

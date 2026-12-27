@@ -9,17 +9,21 @@ import { encryptSecret } from '../../api/lib/secret-box.js'
 import * as credits from '../../api/lib/credits.js'
 import * as creditPolicy from '../../api/lib/credit-policy.js'
 import { freezeExecutionModel } from '../../api/lib/agent/runtime-admission-model.js'
-import { acquireDeviceRunLease } from '../../api/lib/agent/runtime-lease.js'
+import { acquireDeviceRunLease, releaseRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { initializeExecutionState, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { advanceDeviceExecution } from '../../api/lib/agent/runtime-executor.js'
 import { pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { readDeviceEffectCursor } from '../../api/lib/agent/runtime-device-effects.js'
 import { nextDeviceEffect } from '../../shared/contracts/agent-device-effect.js'
+import { readDeviceChapterWork } from '../../api/lib/agent/runtime-device-chapter.js'
+import { composeDeviceChapter } from '../../shared/contracts/agent-device-chapter.js'
+import { DataAccessError } from '../../api/lib/prisma.js'
+import { chapterAppendTool, chapterWriteTool } from '../../api/lib/agent/tools/chapter-tools.js'
 import { chapterReadTool } from '../../api/lib/agent/tools/read-tools.js'
 import { cutoffRecoveryTactics } from '../../api/lib/agent/tool-turn-history.js'
 import { available, fixture } from '../support/agent-durable-runtime-fixture.js'
 
-const prompt = '请先读取本章，再用一句话解释章节标题。'
+const readPrompt = '请先读取本章，再用一句话解释章节标题。'
 const supplement = '保留已读取的内容，继续用一句话解释。'
 const baseUrl = 'https://provider.invalid/v1'
 const sse = (delta: object, finish: string, completionTokens: number) => new Response(
@@ -27,9 +31,24 @@ const sse = (delta: object, finish: string, completionTokens: number) => new Res
 )
 
 describe.runIf(available)('ordinary custom device model recovery', () => {
-  it.each(['protocol-zero', 'protocol-missing', 'custom-omit', 'custom-no-switch', 'four-cutoffs', 'automatic-stream', 'historical-retry', 'historical-input', 'combined-retry', 'combined-input', 'paid-stream', 'missing-usage', 'paid-missing-usage'] as const)('%s continues on the original task', async scenario => {
+  it.each(['protocol-zero', 'protocol-missing', 'repeated-arguments', 'segmented-write', 'stalled-write', 'stalled-promise', 'stalled-args', 'repeated-sections', 'short-report', 'split-report', 'repeated-report', 'empty-report', 'mixed-report', 'shorter-final-report', 'repeated-replacement', 'mixed-replacement', 'empty-stop-replacement', 'duplicate-replacement', 'atomic-replace', 'custom-omit', 'custom-no-switch', 'four-cutoffs', 'native-recovery', 'empty-cycle', 'protocol-cycle', 'mixed-cycle', 'automatic-stream', 'historical-retry', 'historical-input', 'combined-retry', 'combined-input', 'paid-stream', 'paid-new-owner', 'missing-usage', 'paid-missing-usage'] as const)('%s continues on the original task', async scenario => {
+    const cycle = scenario.endsWith('-cycle')
+    const nativeRecovery = scenario === 'native-recovery' || cycle
+    const repeated = scenario === 'repeated-sections'
+    const stalled = scenario.startsWith('stalled-')
+    const segmented = scenario === 'segmented-write' || scenario === 'stalled-write' || repeated
+    const stalledReplacement = scenario.endsWith('-replacement')
+    const replacing = scenario === 'atomic-replace' || stalledReplacement
+    const split = scenario === 'split-report'
+    const stalledReport = ['repeated-report', 'empty-report', 'mixed-report'].includes(scenario)
+    const shorterFinal = scenario === 'shorter-final-report'
+    const finalText = '本章只写了原文两个字，人物尚未出场，无法判断谁是寄信人。'
+    const report = scenario === 'short-report' || split || stalledReport || shorterFinal
+    const prompt = report ? '审阅本章，给出分析报告，至少20个汉字。' : replacing ? '读完本章，分段起草后整章替换原文。' : segmented ? '读取本章，把两段新正文依次追加到当前章，保留原文。' : readPrompt
     await fixture(async f => {
-      const protocol = scenario.startsWith('protocol-')
+      const definitions = segmented || replacing ? [chapterReadTool, chapterAppendTool, chapterWriteTool] : [chapterReadTool]
+      const protocol = !cycle && scenario.startsWith('protocol-')
+      const repairing = scenario === 'repeated-arguments'
       const paid = scenario.startsWith('paid-')
       const missingUsage = scenario.endsWith('missing-usage')
       const tier = paid ? 'speed' : 'custom'
@@ -63,8 +82,8 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
       const runtime = await credits.getModelTierRuntime(tier, f.userId, customModelId, 'high')
       await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
         creativeFreedom: 'balanced', qualityMode: 'premium', model: freezeExecutionModel(runtime, customModelId, paid ? undefined : model.revision, price, 8192),
-        tools: [{ type: 'function', function: { name: chapterReadTool.name, description: chapterReadTool.description, parameters: z.toJSONSchema(chapterReadTool.parameters, { io: 'input' }) } }],
-        toolAuthority: [{ name: chapterReadTool.name, permission: 'allow', alwaysConfirm: false, dangerous: false }], protectedChapterIds: [], pinnedSkillVersions: [] },
+        tools: definitions.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        toolAuthority: definitions.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: prompt }], successfulToolSignatures: [] } })
       const originalSignal = new AbortController()
@@ -106,7 +125,70 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
           }
         }
         const index = fetcher.mock.calls.length
-        if (index === 1) {
+        if ((stalled || stalledReport || stalledReplacement) && index > 14) throw new Error('recovery made no progress')
+        if (report && index > 1) {
+          if (shorterFinal && index === 2) return sse({ content: '正文中没有具体的情节和人物描写。关于人物关系、身份和写信的动机都还缺乏依据。这需要作者补充更多内容，尤其是' }, 'length', 8192)
+          if (shorterFinal && index === 3) return sse({ content: finalText }, 'stop', 20)
+          if (stalledReport) {
+            if (index === 2) return sse({ content: '本章没有对白。' }, 'stop', 8)
+            if (scenario === 'empty-report' || scenario === 'mixed-report' && index % 2 === 1)
+              return sse({ reasoning_content: '未输出正文' }, 'length', 8192)
+            return sse({ content: index % 3 ? '【续写报告】本章没有对白。' : '本章没有对白。' }, 'stop', 8)
+          }
+          if (split) {
+            if (index > 5) throw new Error('unexpected extra report')
+            if (index === 2) return sse({ content: '本章缺少人物描写。' }, 'length', 8192)
+            if (index === 3 || index === 4) return sse({ content: '【续写报告】场景也尚未展开。' }, 'stop', 10)
+            return sse({ content: '【续写报告】场景也尚未展开。\n\n因此难以判断人物动机。' }, 'stop', 10)
+          }
+          if (index > 3) throw new Error('unexpected extra report')
+          return sse({ content: index === 2 ? '信息很少。' : '本章只有原文两个字，缺少人物和场景信息，无法据此推断后续情节。' }, 'stop', 10)
+        }
+        if (replacing && index > 1) {
+          if (scenario === 'empty-stop-replacement' && index > 2)
+            return sse({ reasoning_content: '没有正文' }, 'stop', 12)
+          if (scenario === 'mixed-replacement' && index > 2 && index % 2)
+            return sse({ reasoning_content: '没有正文' }, 'length', 8192)
+          if (scenario === 'duplicate-replacement' && index > 2)
+            return sse({ tool_calls: [{ index: 0, id: 'duplicate-' + index, type: 'function', function: { name: 'chapter_write',
+              arguments: JSON.stringify({ chapterId: f.chapterId, content: '第一段。', writeBatchId: 'replace:boat:1', writeBatchFinal: false }) } }] }, 'tool_calls', 10)
+          if ((scenario === 'repeated-replacement' || scenario === 'mixed-replacement') && index > 2) return sse({ content: '已经写好了。' }, 'stop', 10)
+          if (index > 11) throw new Error('unexpected replacement retry')
+          const current = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+          expect(current.content).toBe(index === 11 ? '第一段。\n\n第二段。\n\n第三段。' : '原文')
+          if (index === 11 || index >= 5 && index <= 7) return sse({ content: '已经写好了。' }, 'stop', 10)
+          const part = index < 4 ? 1 : index === 9 ? 2 : 3
+          const args = { chapterId: f.chapterId, content: ['第一段。', '第二段。', '第三段。'][part - 1],
+            ...(index === 8 ? {} : { writeBatchId: 'replace:boat:' + part }), writeBatchFinal: part === 3 }
+          return sse({ tool_calls: [{ index: 0, id: 'replacement-' + index, type: 'function', function: {
+            name: 'chapter_write', arguments: index === 4 ? '{"content":"残' : JSON.stringify(args) } }] }, index === 4 ? 'length' : 'tool_calls', 10)
+        }
+        if (segmented && index > 1) {
+          const stage = scenario === 'stalled-write' ? 2 : repeated ? index + 7 : index
+          if (stage === 6) return sse({ tool_calls: [{ index: 0, id: 'bad-replace', type: 'function', function: {
+            name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, writeBatchId: 'batch', content: '不能用首段覆盖原文。' }) } }] }, 'tool_calls', 10)
+          if (stage === 7) return sse({ content: '我会接着处理。' }, 'stop', 10)
+          if (stage === 8) return sse({ content: '两段都已保存。' }, 'stop', 10)
+          if (repeated ? stage === 10 || stage === 14 : stage === 11) return sse({ content: '两段均已保存。' }, 'stop', 10)
+          if (stage > (repeated ? 14 : 11)) throw new Error('unexpected extra write')
+          const incomplete = stage <= 5
+          const args = incomplete ? '{"chapterId":"' + f.chapterId + '","content":"' + '残'.repeat(1200)
+            : JSON.stringify({ chapterId: f.chapterId, writeBatchId: 'batch', writeBatchFinal: stage >= (repeated ? 12 : 10), content: stage === 9 || stage === 11 ? '船离了岸。' : '灯光渐远。' })
+          return sse({ tool_calls: [{ index: 0, id: 'section-' + index, type: 'function', function: {
+            name: 'chapter_append', arguments: args } }] }, incomplete ? 'length' : 'tool_calls', incomplete ? 8192 : 10)
+        }
+        if (scenario === 'stalled-promise') return sse({ content: '我现在去读取正文。' }, 'stop', 8)
+        if (scenario === 'stalled-args' || repairing && index <= 3) {
+          const args = index === 1 ? '{' : JSON.stringify({ chapterId: { invalid: index } })
+          return sse({ tool_calls: [{ index: 0, id: 'bad-' + index, type: 'function', function: {
+            name: 'chapter_read', arguments: args } }] }, 'tool_calls', 10)
+        }
+        if (cycle && index > 15) throw new Error('redundant request after exhausting recovery strategies')
+        if (cycle ? scenario === 'empty-cycle' || scenario === 'mixed-cycle' && index % 2 : nativeRecovery && index <= 6)
+          return sse({ reasoning_content: 'synthetic unfinished reasoning' }, 'length', 8192)
+        if (cycle || nativeRecovery && index <= 9)
+          return sse({ content: '```tool_call\n{"name":"chapter_read","arguments":{}}\n```' }, 'stop', 10)
+        if (index === (nativeRecovery ? 10 : repairing ? 4 : 1)) {
           const delta = { tool_calls: [{ index: 0, id: 'verified-read', type: 'function', function: {
             name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }] }
           if (missingUsage) return new Response('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n')
@@ -122,12 +204,12 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
                 choices: [{ delta: { reasoning_content: 'synthetic partial reasoning' }, finish_reason: null }],
               }) + '\n\n')); return }
               const error = new Error('synthetic closed stream')
-              if (historical) originalSignal.abort(error)
+              if (historical || scenario === 'paid-new-owner') originalSignal.abort(error)
               stream.error(error)
             },
           }, { highWaterMark: 0 }))
         }
-        if (index > 8) throw new Error('unexpected provider replay')
+        if (index > (nativeRecovery ? 11 : 8)) throw new Error('unexpected provider replay')
         return sse({ content: '章节标题是概括本章内容的简短名称。' }, 'stop', 15)
       })
       vi.stubGlobal('fetch', fetcher)
@@ -135,13 +217,39 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
         const bounded = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
         for (let i = 0; i < 45; i++) {
           const cursor = await readDeviceEffectCursor(current)
-          const result = await advanceDeviceExecution(current, nextDeviceEffect(cursor.turn), bounded)
+          const intent = nextDeviceEffect(cursor.turn)
+          const chapter = cursor.turn.chapterWork && intent.kind === 'reconcile'
+            ? composeDeviceChapter(await readDeviceChapterWork(current, intent.operationId)) : undefined
+          const result = await advanceDeviceExecution(current, intent, bounded, chapter).catch(error => {
+            if ((segmented || replacing) && intent.kind === 'tool' && error instanceof DataAccessError && error.code === 'RUNTIME_DEVICE_CHAPTER_WORK_REQUIRED') return 'progress'
+            throw error
+          })
           if (result === 'stopped') return
           expect(result).toBe('progress')
         }
         throw new Error('expected terminal task')
       }
       let finishedRunId = f.runId
+      if (scenario === 'paid-new-owner') {
+        await expect(drive(lease, originalSignal.signal)).rejects.toThrow('synthetic closed stream')
+        const pending = await prisma.agentProviderAttempt.findFirstOrThrow({ where: { runId: f.runId, status: 'unknown' } })
+        expect(pending.ownerEpoch).toBe(lease.epoch)
+        expect(pending.membershipReservedMilli).toBeGreaterThan(0)
+        expect(await releaseRunLease(lease)).toBe(true)
+        const next = await claim(f.runId)
+        expect(next.epoch).toBeGreaterThan(lease.epoch)
+        await drive(next, new AbortController().signal)
+        expect(fetcher).toHaveBeenCalledTimes(2)
+        expect(await prisma.agentProviderAttempt.count({ where: { runId: f.runId } })).toBe(2)
+        expect(await prisma.agentRun.findUnique({ where: { id: f.runId } })).toMatchObject({ status: 'paused' })
+        expect(await prisma.agentProviderAttempt.findUnique({ where: { id: pending.id } })).toMatchObject({
+          status: 'unknown', membershipReservedMilli: pending.membershipReservedMilli, ownerEpoch: pending.ownerEpoch,
+        })
+        expect(await prisma.agentProviderUsageReceipt.findUnique({ where: { attemptId: pending.id } })).toMatchObject({ settlementStatus: 'pending' })
+        expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'model.stream_retry' } })).toBe(0)
+        expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId, deltaMilli: { not: 0 } } })).toBe(1)
+        return
+      }
       if (historical) {
         await expect(drive(lease, originalSignal.signal)).rejects.toThrow('synthetic closed stream')
         const pending = await loadExecutionState(f.userId, f.runId)
@@ -170,8 +278,80 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
         }
       } else {
         await drive(lease, originalSignal.signal)
+        if (stalled || stalledReport || stalledReplacement) {
+          const { frame } = await loadExecutionState(f.userId, f.runId)
+          expect(fetcher.mock.calls.length).toBeGreaterThan(3)
+          expect(fetcher.mock.calls.length).toBeLessThanOrEqual(14)
+          expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId } })).toMatchObject({ status: 'paused' })
+          expect(await prisma.agentProviderUsageReceipt.count({ where: { attempt: { runId: f.runId }, settlementStatus: 'settled' } })).toBe(fetcher.mock.calls.length)
+          expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ content: '原文' })
+          if (stalledReport) expect(frame.state.reportDraft).toBe('本章没有对白。')
+          else if (replacing) expect(frame.state.replacementDraft).toBeDefined()
+          return
+        }
+        if (cycle) {
+          expect(fetcher.mock.calls.length).toBeGreaterThan(1)
+          expect(fetcher.mock.calls.length).toBeLessThan(16)
+          expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(1)
+          expect(await prisma.agentProviderAttempt.count({ where: { operation: { taskRootId: f.rootId }, status: 'succeeded' } })).toBe(fetcher.mock.calls.length)
+          expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_read' } })).toBe(0)
+          return
+        }
         expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(0)
-        expect(fetcher).toHaveBeenCalledTimes(scenario === 'four-cutoffs' ? 6 : missingUsage ? 2 : 3)
+        expect(fetcher).toHaveBeenCalledTimes(split ? 5 : repeated ? 7 : segmented || replacing || nativeRecovery ? 11 : repairing ? 5 : scenario === 'four-cutoffs' ? 6 : missingUsage ? 2 : 3)
+        if (nativeRecovery) {
+          // This reasoning route rejects forced tool choice. Preserve its native
+          // tools and guide the model without switching off reasoning.
+          for (const [index, hint] of [[6, '使用一个获准原生工具'], [9, '没有发出原生工具调用']] as const) {
+            const sent = JSON.parse(String(fetcher.mock.calls[index][1].body))
+            expect(sent.tool_choice).toBeUndefined()
+            expect(sent.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'chapter_read' }) }))
+            expect(JSON.stringify(sent.messages)).toContain(hint)
+          }
+        }
+        if (replacing) {
+          expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_write', status: 'succeeded' } })).toBe(1)
+          expect(await prisma.agentProviderUsageReceipt.count({ where: { attempt: { runId: f.runId }, settlementStatus: 'settled' } })).toBe(11)
+          expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[7][1].body)).messages)).toContain('replace:boat:2')
+          expect((await loadExecutionState(f.userId, f.runId)).frame.state).not.toHaveProperty('replacementDraft')
+        }
+        if (report) {
+          expect(f.spec.expectedOutputs[0].minimumChineseCharacters).toBe(20)
+          if (shorterFinal) {
+            const final = await prisma.agentExecutionFrame.findFirstOrThrow({ where: { taskRootId: f.rootId }, orderBy: { revision: 'desc' } })
+            expect(JSON.stringify(final.snapshot)).toContain(JSON.stringify(finalText))
+          } else expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[split ? 3 : 2][1].body)).messages)).toContain('report_length_unmet')
+          if (split) {
+            expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[4][1].body)).messages)).toContain('report_repetition')
+            const final = await prisma.agentExecutionFrame.findFirstOrThrow({ where: { taskRootId: f.rootId }, orderBy: { revision: 'desc' } })
+            expect(JSON.stringify(final.snapshot)).toContain(JSON.stringify('本章缺少人物描写。\n\n场景也尚未展开。\n\n因此难以判断人物动机。'))
+          }
+        }
+        if (segmented && !repeated) {
+          expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[5][1].body)).messages)).toContain('一个完整句子')
+          const rejected = await prisma.agentEffectReceipt.findMany({ where: { operation: { taskRootId: f.rootId, action: 'chapter_write' } } })
+          expect(rejected).toHaveLength(1)
+          expect(rejected[0].result).toMatchObject({ outcome: 'failed', effectApplied: false, argumentRejected: true, code: 'CHAPTER_PARTIAL_REPLACEMENT' })
+        }
+        if (segmented) {
+          const writes = await prisma.agentEffectReceipt.findMany({ where: { operation: { taskRootId: f.rootId, action: 'chapter_append' } },
+            select: { result: true, operation: { select: { status: true } } } })
+          expect(writes).toHaveLength(repeated ? 2 : 6)
+          expect(writes.filter(row => row.operation.status === 'succeeded')).toHaveLength(2)
+          for (const row of writes.filter(row => row.operation.status === 'failed'))
+            expect(row.result).toMatchObject({ outcome: 'failed', effectApplied: false, code: 'TOOL_ARGUMENTS_INCOMPLETE' })
+          const chapter = await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
+          expect(chapter.content.replace(/\s/g, '')).toBe('原文船离了岸。灯光渐远。')
+          expect(await prisma.agentProviderUsageReceipt.count({ where: { attempt: { runId: f.runId }, settlementStatus: 'settled' } })).toBe(repeated ? 7 : 11)
+        }
+        if (repairing) {
+          for (const [, init] of fetcher.mock.calls.slice(1, 4)) {
+            const request = JSON.parse(String(init.body))
+            expect(JSON.stringify(request.messages)).toContain('重新生成完整参数')
+            expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'chapter_read' }) }))
+          }
+          expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_read', status: 'failed' } })).toBe(3)
+        }
         if (scenario === 'four-cutoffs') {
           for (const [index, tactic] of cutoffRecoveryTactics.entries())
             expect(JSON.stringify(JSON.parse(String(fetcher.mock.calls[index + 2][1].body)).messages)).toContain(tactic)
@@ -180,7 +360,13 @@ describe.runIf(available)('ordinary custom device model recovery', () => {
       }
       expect(await prisma.agentRun.findUnique({ where: { id: finishedRunId } })).toMatchObject({ status: 'completed', taskRootId: f.rootId, customModelId })
       expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_read', status: 'succeeded' } })).toBe(1)
-      expect(await prisma.agentEffectReceipt.count({ where: { operation: { taskRootId: f.rootId, action: 'chapter_read' } } })).toBe(1)
+      const readReceipts = await prisma.agentEffectReceipt.findMany({ where: { operation: { taskRootId: f.rootId, action: 'chapter_read' } },
+        select: { result: true, operation: { select: { status: true } } } })
+      expect(readReceipts).toHaveLength(repairing ? 4 : 1)
+      expect(readReceipts.filter(row => row.operation.status === 'succeeded')).toHaveLength(1)
+      for (const row of readReceipts.filter(row => row.operation.status === 'failed')) {
+        expect(row.result).toMatchObject({ outcome: 'failed', effectApplied: false })
+      }
       const attempts = await prisma.agentProviderAttempt.findMany({ where: { operation: { taskRootId: f.rootId } } })
       expect(new Set(attempts.map(attempt => attempt.operationId)).size).toBe(attempts.length)
       if (protocol) {

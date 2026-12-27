@@ -93,7 +93,10 @@ vi.mock('../../api/lib/agent/chapter-review-guard.js', async importOriginal => (
 }))
 // Actual candidate construction and transactional admission have PostgreSQL
 // coverage. These tests exercise how the real loop handles that decision.
-vi.mock('../../api/lib/agent/tools/chapter-tools.js', () => ({ preflightChapterReviewWrite: mocks.reviewWritePreflight }))
+vi.mock('../../api/lib/agent/tools/chapter-tools.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/lib/agent/tools/chapter-tools.js')>(),
+  preflightChapterReviewWrite: mocks.reviewWritePreflight,
+}))
 // Database call/result authentication is covered by the PostgreSQL recovery suite.
 // These loop-only fixtures contain no settled report witness.
 vi.mock('../../api/lib/agent/review-request-recovery.js', () => ({ readReviewRequestRecovery: mocks.requestRecovery, readCompletedReviewRequestRecovery: mocks.completedRequests }))
@@ -214,7 +217,8 @@ vi.mock('../../api/lib/prisma.js', () => {
   agentArtifact: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
   agentOperation: { count: vi.fn(async () => 0) },
   agentEffectReceipt: { findMany: vi.fn(async () => []) },
-  agentSubtaskRun: { count: vi.fn(async () => 0) },
+  agentSubtask: { findFirst: vi.fn(async () => ({ id: 'reader', name: '审阅', role: 'quality', enabled: true, triggerCondition: '本章', prompt: '核对两处' })) },
+  agentSubtaskRun: { count: vi.fn(async () => 0), create: vi.fn(async () => ({ id: 'reader-run' })), update: vi.fn(async () => ({})) },
   agentSession: { update: vi.fn(async () => ({})), findUnique: vi.fn(async () => null),
     findFirst: vi.fn(async (input: Query) => matches({ id: 'session', userId: 'user', novelId: 'novel' }, input.where) ? { spawnedFromRunId: null, spawnedFromSessionId: null } : null) },
   agentMessage: { upsert: mocks.persist, create: mocks.persist, findUnique: vi.fn(async () => null), findFirst: mocks.original, findMany: vi.fn(async () => []) },
@@ -486,7 +490,7 @@ function queue(...responses: Response[]) {
   mocks.chat.mockImplementation(async () => fixtureBudgetExhausted())
   for (const item of responses) mocks.chat.mockImplementationOnce(async (input: Parameters<typeof chatType>[0]) => {
     for (const pending of item.toolCalls) input.onChunk?.({ type: 'tool-call-start', id: pending.id, name: pending.name })
-    if (item.toolCalls.length === 0) recordTextRequestFailure(item,
+    if (item.toolCalls.length === 0 || item.toolCalls.some(call => 'incomplete' in call && call.incomplete)) recordTextRequestFailure(item,
       { usageId: `settled-main-${mocks.chat.mock.calls.length}`, status: 'terminal', billingKnown: true },
       JSON.stringify(input.messages), JSON.stringify(input.tools), input.usageLog)
     return item
@@ -3815,6 +3819,12 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
     expect(mocks.chat).toHaveBeenCalledTimes(5)
     expect(events().filter(event => event.type === 'tool.result').map(event => event.ok)).toEqual([false, false, false, true])
+    expect(events().filter(event => event.type === 'tool.result' && event.argumentRejected)).toHaveLength(3)
+    expect(mocks.chat.mock.calls[1][0].toolChoice).toBe('required')
+    for (const [request] of mocks.chat.mock.calls.slice(2, 4)) {
+      expect(request.toolChoice).not.toBe('required')
+      expect(JSON.stringify(request.messages)).toContain('参数仍未通过校验')
+    }
     expect(mocks.runs.get('run')?.usage.checkpoint.toolRestrictions ?? []).toEqual([])
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
@@ -3847,6 +3857,24 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(mocks.fixtureBudgetExhaustions).toBe(1)
     expect(mocks.runs.get('run')?.usage).toMatchObject({ totalTokens: 140, checkpoint: { reviewHandoffCount: 1, toolRestrictions: checkpoint.toolRestrictions } })
   })
+  it('stages a plan across duplicate ordinals and repeated completion claims until one full replacement', async () => {
+    const save = vi.fn(async (_ctx?: ToolContext, _args?: unknown) => ({ output: '已保存整份计划' }))
+    mocks.tools = [tool('plan_read', async ctx => {
+      ctx!.planReplacementReads!.set('p', { hash: 'base', end: 3, total: 3 })
+      return { output: '读取原稿' }
+    }), tool('plan_save', save, false)]
+    mocks.openAITools.mockReturnValueOnce([{ type: 'function', function: { name: 'plan_save', description: '计划', parameters: { type: 'object' } } }])
+    const part = (id: string, index: number) => response('', [call(id, 'plan_save', JSON.stringify({
+      planId: 'p', title: '计划', content: '小节' + index, writeBatchId: 'replace:plan:' + index, writeBatchFinal: index === 3,
+    }))])
+    queue(response('', [call('read', 'plan_read', '{"planId":"p"}')]), part('one', 1), part('duplicate', 1),
+      response('已保存。'), response('已保存。'), response('已保存。'), part('two', 2), part('three', 3), response('整份计划已保存。'))
+    await run('将已有计划整体替换，原子交付')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][1]).toMatchObject({ planId: 'p', content: '小节1\n\n小节2\n\n小节3' })
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    expect(JSON.stringify(mocks.chat.mock.calls[6][0].messages)).toContain('replace:plan:2')
+  })
   it('isolates a length-limited 8192-token plan and todo batch and saves only the next complete section', async () => {
     const save = vi.fn(async () => ({ output: '首节已保存' }))
     const todo = vi.fn(async () => ({ output: '清单已更新' }))
@@ -3870,12 +3898,12 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
       expect.objectContaining({ callId: 'complete-only', ok: true }),
     ]))
   })
-  it('continues after a premature closing answer and saves only the regenerated outline', async () => {
+  it('continues after changing premature closing answers and saves only the regenerated outline', async () => {
     const save = vi.fn(async () => ({ output: '已保存细纲' }))
     mocks.tools = [tool('plan_save', save, false)]
     mocks.openAITools.mockReturnValueOnce([{ type: 'function', function: { name: 'plan_save', description: '计划', parameters: { type: 'object' } } }])
     queue(response('', [{ ...call('cut', 'plan_save', '{"content":"不完整'), incomplete: true }]),
-      response('参数不完整，细纲尚未保存。请再告诉我。'),
+      response('参数不完整，细纲尚未保存。请再告诉我。'), response('我会重新按小节整理。'), response('先保存第一节。'),
       response('', [call('fixed', 'plan_save', '{"content":"完整细纲"}')]), response('细纲已保存。'))
     await run('制定并保存细纲')
     expect(mocks.chat.mock.calls[1][0].toolChoice).toBe('required')
@@ -3886,6 +3914,22 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
       { callId: 'cut', ok: false }, { callId: 'fixed', ok: true },
     ])
   })
+  it.each([true, false])('retains a rejected draft across truncated prose and checks its settlement (%s)', async settled => {
+    const save = vi.fn(async () => ({ output: '首节已保存' }))
+    mocks.tools = [tool('plan_save', save, false)]
+    mocks.openAITools.mockReturnValueOnce([{ type: 'function', function: { name: 'plan_save', description: '计划', parameters: { type: 'object' } } }])
+    queue(response('', [{ ...call('cut', 'plan_save', '{"content":"不完整'), incomplete: true }]))
+    const partial = { ...response('截断的半句话'), finishReason: 'length' as const }
+    if (settled) queue(partial)
+    else mocks.chat.mockImplementationOnce(async () => partial)
+    queue(response('已保存。'), response('', [call('saved', 'plan_save', '{"content":"完整小节"}')]), response('小节已保存。'))
+    await run('保存本段。')
+    expect(save).toHaveBeenCalledTimes(settled ? 1 : 0)
+    expect(mocks.chat).toHaveBeenCalledTimes(settled ? 5 : 2)
+    if (settled) expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+    else expect(mocks.runs.get('run')?.errorMessage).toContain('尚未确认')
+  })
+
   it('guides a truncated plan into bounded section saves without executing the partial payload', async () => {
     const save = vi.fn(async () => ({ output: '已保存计划' }))
     mocks.tools = [tool('plan_save', save, false)]
@@ -3908,23 +3952,42 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(events()).toContainEqual(expect.objectContaining({ type: 'tool.result', callId: 'partial-range', ok: false,
       failureCode: 'TOOL_ARGUMENTS_INCOMPLETE' }))
   })
-  it.each(['plan_save', 'chapter_write', 'chapter_append'])('shrinks repeated %s cutoffs, preserves old content and pauses before another model request', async name => {
+  it.each(['plan_save', 'chapter_write', 'chapter_append'])('switches strategy after equal %s cutoffs and never applies a fragment', async name => {
     let manuscript = '已保存的完整原稿。'
-    const write = tool(name, async () => { manuscript = '不应写入的残文'; return { output: '写入' } }, false)
+    const write = tool(name, async (_ctx, args) => {
+      const { content } = args as { content: string }
+      manuscript = name === 'chapter_append' ? manuscript + content : content
+      return { output: '写入' }
+    }, false)
     const read = tool(name === 'plan_save' ? 'plan_read' : 'chapter_read', async () => ({ output: manuscript }))
     mocks.tools = [write, read]
+    mocks.openAITools.mockReturnValueOnce(mocks.tools.map(item => ({ type: 'function', function: { name: item.name, description: item.name, parameters: { type: 'object' } } })))
     const cutoff = (id: string) => response('', [{ ...call(id, name, '{"content":"' + '段'.repeat(2000)), incomplete: true }])
-    queue(cutoff('one'), response('', [call('read', read.name)]), cutoff('two'), cutoff('three'))
-    await run('核对并保存本次修改。')
-    expect(manuscript).toBe('已保存的完整原稿。')
-    expect(write.execute).not.toHaveBeenCalled()
-    expect(mocks.chat).toHaveBeenCalledTimes(4)
+    queue(cutoff('one'), response('', [call('read', read.name)]), cutoff('two'), cutoff('three'), cutoff('four'), response('', [call('verify', read.name)]), response('', [call('done', name, '{"content":"改定的完整原稿。"}')]), response('已保存。'))
+    await run('保存本段。')
+    expect(write.execute).toHaveBeenCalledOnce()
+    expect(manuscript).toBe((name === 'chapter_append' ? '已保存的完整原稿。' : '') + '改定的完整原稿。')
+    expect(mocks.chat).toHaveBeenCalledTimes(8)
+    expect(JSON.stringify(mocks.chat.mock.calls[5][0].messages)).toContain('一个完整句子')
+    expect(JSON.stringify(mocks.chat.mock.calls[6][0].messages)).toContain('原稿')
     const first = JSON.stringify(mocks.chat.mock.calls[1][0].messages)
     expect(first).toContain('500字符')
     expect(first).toContain('非空稿件的整份替换必须一次完整、原子写入')
     expect(JSON.stringify(mocks.chat.mock.calls[3][0].messages)).toContain('125字符')
-    expect(events().filter(e => e.type === 'tool.result' && e.failureCode === 'TOOL_ARGUMENTS_INCOMPLETE')).toHaveLength(3)
-    expect(events().at(-1)).toMatchObject({ type: 'run.paused' })
+    expect(events().filter(e => e.type === 'tool.result' && e.failureCode === 'TOOL_ARGUMENTS_INCOMPLETE')).toHaveLength(4)
+    expect(events().some(e => e.type === 'run.paused')).toBe(false)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+  it.each(['chapter_write', 'chapter_append', 'plan_save'])('keeps a shrinking %s request alive even when progress is gradual', async name => {
+    const save = vi.fn(async () => ({ output: '已完整保存' }))
+    mocks.tools = [tool(name, save, false)]
+    const partials = [2000, 1850, 1700, 1600, 1530].map(size =>
+      response('', [{ ...call('cut-' + size, name, '{"content":"' + '字'.repeat(size)), incomplete: true }]))
+    queue(...partials, response('', [call('saved', name, '{"content":"仅本段"}')]), response('已保存。'))
+    await run('保存本段。')
+    expect(save).toHaveBeenCalledOnce()
+    expect(events().some(event => event.type === 'run.paused')).toBe(false)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
   it.each(['plan_save', 'chapter_append'])('automatically finishes %s when shorter sections still hit the output limit three times', async name => {
     const paragraphs = ['原先已保存的一段。']
@@ -3938,7 +4001,7 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     ])
     const section = (id: string, content: string) => response('', [call(id, name, JSON.stringify(
       name === 'plan_save' ? { planId: 'p', mode: 'append', content } : { chapterId: 'c', content }))])
-    queue(cutoff('long', 2000), cutoff('shorter', 1200), cutoff('shortest', 700),
+    queue(...Array.from({ length: 9 }, (_, index) => cutoff('same-' + index, 2000)), cutoff('shorter', 1200), cutoff('shortest', 700),
       section('one', '第一段。'), section('two', '第二段。'), response('两段已保存。'))
     await run('追加这两个段落。')
     expect(paragraphs).toEqual(['原先已保存的一段。', '第一段。', '第二段。'])
@@ -4078,6 +4141,44 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     for (const [input] of mocks.chat.mock.calls) expect(input).toMatchObject({ reasoningEffort: 'high', thinkingEnabled: true })
     expect(mocks.fixtureBudgetExhaustions).toBe(0)
   })
+  it('persists successful and unresolved child calls on the parent without executing the pending proposal', async () => {
+    const { subAgentRunTool } = await import('../../api/lib/agent/tools/subagent-tools.js')
+    const read = tool('chapter_read', async () => ({ output: '天色已暗。' }))
+    mocks.tools = [subAgentRunTool, read]
+    mocks.approval.mockResolvedValue({ approved: true, alwaysAllow: false, timedOut: false })
+    mocks.chat.mockImplementationOnce(async () => response('', [call('assign', 'subagent_run', '{"subagentId":"reader","task":"核对两个位置"}')]))
+      .mockImplementationOnce(async () => response('', [call('read-before', 'chapter_read', '{"offset":0}')]))
+      .mockImplementationOnce(async () => {
+        Object.assign(beginTextRequest('held-child-proposal').record, { status: 'unknown', billingKnown: false })
+        return response('', [call('read-held', 'chapter_read', '{"offset":120}')])
+      })
+    await run('请交给审阅子 Agent 核对两处描写。')
+    expect(read.execute).toHaveBeenCalledTimes(1)
+    expect(mocks.chat).toHaveBeenCalledTimes(3)
+    const parts = (mocks.persist.mock.calls as unknown as Array<[{ create?: { parts?: AgentMessagePart[] } }]>)
+      .flatMap(([entry]) => entry.create?.parts ?? [])
+    expect(parts).toContainEqual(expect.objectContaining({ type: 'tool-call', callId: 'assign', status: 'failed' }))
+    expect(parts).toContainEqual(expect.objectContaining({ type: 'tool-call', callId: 'read-before', subagentCallId: 'assign', status: 'success' }))
+    expect(parts).toContainEqual(expect.objectContaining({ type: 'tool-call', callId: 'read-held',
+      subagentCallId: 'assign', status: 'failed', preExecutionFailure: true, args: { offset: 120 } }))
+  })
+  it('preserves a valid proposal on pending settlement without invoking it, disclosing hidden calls or retrying', async () => {
+    mocks.tools = [tool('chapter_read', async () => ({ output: '不得执行' }))]
+    mocks.chat.mockImplementationOnce(async () => {
+      Object.assign(beginTextRequest('unsettled-proposal').record, { status: 'unknown', billingKnown: false })
+      return response('', [call('read-evidence', 'chapter_read', '{"limit":150}'),
+        call('private-proposal', 'unknown_hidden', '{"secret":"must-not-publish"}')])
+    })
+    await run()
+    expect(mocks.chat).toHaveBeenCalledOnce()
+    expect(mocks.tools[0].execute).not.toHaveBeenCalled()
+    const parts = (mocks.persist.mock.calls as unknown as Array<[{ create?: { parts?: AgentMessagePart[] } }]>)
+      .flatMap(([entry]) => entry.create?.parts ?? [])
+    expect(parts).toContainEqual(expect.objectContaining({ type: 'tool-call', callId: 'read-evidence',
+      status: 'failed', preExecutionFailure: true, args: { limit: 150 } }))
+    expect(JSON.stringify(parts)).not.toContain('must-not-publish')
+    expect(mocks.runs.get('run')?.errorMessage).toContain('尚未确认')
+  })
   it.each(['unknown', 'pending-settlement'] as const)('does not correct malformed native protocol with an unresolved original %s receipt', async kind => {
     mocks.chat.mockImplementationOnce(async (input: Parameters<typeof chatType>[0]) => {
       const malformed = { ...response(''), finishReason: 'tool_calls' as const }
@@ -4123,7 +4224,8 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
   })
 
   it.each([['检查当前章节', 16384], ['写第二十七章细纲', 32768], ['查看第26章', 4096]] as const)(
-    'bounds consecutive empty cutoffs without a third call for %s', async (prompt, ceiling) => {
+    'bounds consecutive empty cutoffs without available tools for %s', async (prompt, ceiling) => {
+      mocks.openAITools.mockReturnValueOnce([])
       mocks.modelRuntime.mockResolvedValue({ tier: 'speed', provider: 'deepseek_YunShu', modelName: 'deepseek-flash',
         baseUrl: 'https://yunshu.chevolink.com/v1', apiKey: 'fixture-only', reasoningEffort: 'high', thinkingEnabled: true,
         multiplierBps: 10000, contextWindowTokens: 258000 })
@@ -4134,6 +4236,18 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
       expect(mocks.tools[0].execute).not.toHaveBeenCalled()
       expect(mocks.runs.get('run')?.status).toBe('failed')
     })
+  it('uses the available native tool after repeated settled reasoning cutoffs', async () => {
+    mocks.openAITools.mockReturnValueOnce([{ type: 'function', function: { name: 'chapter_read', description: '读取章节', parameters: { type: 'object' } } }])
+    const empty = { ...response(''), reasoning: '未生成有效内容', finishReason: 'length' as const }
+    queue(...Array.from({ length: 7 }, () => ({ ...empty })), response('', [call('actually-read')]), response('检查已完成。'))
+    await run()
+    expect(mocks.chat).toHaveBeenCalledTimes(9)
+    expect(mocks.chat.mock.calls[7][0].toolChoice).toBe('required')
+    expect(mocks.tools[0].execute).toHaveBeenCalledOnce()
+    expect(new Set(mocks.chat.mock.calls.slice(1, 4).map(([input]) => input.messages.at(-1)?.content)).size).toBe(3)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+
   it.each([undefined, 16000])('recovers the actual thinking-only ceiling with a viable output allowance, declared capacity=%s', async maxOutputTokens => {
     const runtime = { tier: 'speed', provider: 'deepseek', modelName: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'fixture-only',
       reasoningEffort: 'high', thinkingEnabled: true, multiplierBps: 10000, contextWindowTokens: 128000,
@@ -4166,6 +4280,7 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
   })
 
   it.each([undefined, 8192, 16384])('stops a second empty truncation before another paid request, ceiling=%s', async maxOutputTokens => {
+    mocks.openAITools.mockReturnValueOnce([])
     mocks.modelRuntime.mockResolvedValue({ tier: 'speed', provider: 'deepseek', modelName: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com/v1', apiKey: 'fixture-only', reasoningEffort: 'high', thinkingEnabled: true,
       multiplierBps: 10000, contextWindowTokens: 128000, maxOutputTokens })
@@ -4485,6 +4600,22 @@ describe('Agent run admission and completion lifecycle (real loop, mocked provid
     expect(mocks.tools[0].execute).toHaveBeenCalledTimes(2)
     expect(mocks.chat).toHaveBeenCalledTimes(3)
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
+  })
+
+  it('does not mistake a no-op todo between identical nonempty cutoffs for a saved change', async () => {
+    admitCurrentOriginal('完成本章的两项检查。')
+    mocks.todos.mockResolvedValue([{ content: '一', status: 'in_progress' }, { content: '二', status: 'pending' }])
+    const noop = vi.fn(async () => ({ output: '待办清单未变更，未清空或覆盖原清单。', summary: '待办清单未变更' }))
+    mocks.tools = [tool('todo_write', noop, false)]
+    const cutoff = { ...response('接下来读取'), finishReason: 'length' as const }
+    queue(cutoff, response('', [call('original', 'todo_write')]), { ...cutoff },
+      response('', [call('same', 'todo_write')]), { ...cutoff })
+    await run('继续')
+    expect(noop).toHaveBeenCalledOnce()
+    expect(mocks.chat).toHaveBeenCalledTimes(3)
+    expect(mocks.fixtureBudgetExhaustions).toBe(0)
+    expect(mocks.runs.get('run')?.usage.totalTokens).toBe(30)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'failed' })
   })
 
   it('permits identical todo arguments to advance an atomically accepted partial completion', async () => {
@@ -5711,6 +5842,23 @@ describe('author-directed task ending in the real execution loop', () => {
     expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
     const saved = mocks.persist.mock.calls as unknown as Array<[{ create?: { parts?: AgentMessagePart[] } }]>
     expect(saved.some(([entry]) => entry.create?.parts?.some(part => part.type === 'tool-call' && part.callId === 'direction'))).toBe(true)
+  })
+  it('repairs ambiguous cover choices before asking the author once', async () => {
+    const { waitForQuestionAnswer } = await import('../../api/lib/agent/permissions.js')
+    const { askUserTool } = await import('../../api/lib/agent/tools/interact-tools.js')
+    mocks.tools = [askUserTool]
+    const prompt = '帮我比较方案，先让我选'
+    const taskSpec = buildTaskSpec({ runId: 'run', novelId: 'novel', prompt })
+    mocks.currentOriginal = { prompt, taskSpec: { ...taskSpec, scope: { ...taskSpec.scope, agentQuestionProtocol: 2 } } }
+    vi.mocked(waitForQuestionAnswer).mockResolvedValueOnce({ answer: null, timedOut: false, cancelled: true })
+    const question = '你想使用哪个方案？'
+    queue(...['bad1', 'bad2', 'bad3'].map(id => response('', [call(id, 'ask_user', JSON.stringify({ question,
+      options: [{ label: '方案', coverAssetId: 'first' }, { label: '方案', coverAssetId: 'second' }] }))])),
+    response('', [call('fixed', 'ask_user', JSON.stringify({ question, options: [{ label: '方案一' }, { label: '方案二' }] }))]))
+    await run(prompt)
+    expect(waitForQuestionAnswer).toHaveBeenCalledOnce()
+    expect(events().filter(e => e.type === 'tool.result' && e.argumentRejected && e.failureCode === 'QUESTION_COVER_AMBIGUOUS')).toHaveLength(3)
+    expect(events().at(-1)).toMatchObject({ type: 'run.finished', status: 'succeeded' })
   })
   it('closes an explicitly cancelled question batch and finishes the run without cancelling it', async () => {
     const { waitForQuestionAnswer } = await import('../../api/lib/agent/permissions.js')

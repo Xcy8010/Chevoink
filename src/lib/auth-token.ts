@@ -8,7 +8,8 @@
 
 import { isWindowsDesktopApp } from './desktop-app'
 
-const STORAGE_KEY = 'chevoink-session-token'
+export const SESSION_TOKEN_KEY = 'chevoink-session-token'
+export const SESSION_TOKEN_EVENT = 'chevoink:session-token-changed'
 export const DEVICE_SELECTION_KEY = 'chevoink-selected-device'
 
 export function readDeviceSelection(): { id: string; userId?: string } | null {
@@ -32,7 +33,7 @@ export function selectDevice(id: string | null, userId?: string) {
 export function getSessionToken(): string | null {
   if (isWindowsDesktopApp()) return null
   try {
-    return window.localStorage.getItem(STORAGE_KEY)
+    return window.localStorage.getItem(SESSION_TOKEN_KEY)
   } catch {
     return null
   }
@@ -42,14 +43,13 @@ export function setSessionToken(token: string | null): void {
   try {
     if (isWindowsDesktopApp()) {
       // Called only after verified authentication or explicit logout; never clear drafts.
-      window.localStorage.removeItem(STORAGE_KEY)
+      window.localStorage.removeItem(SESSION_TOKEN_KEY)
       return
     }
-    if (token) {
-      window.localStorage.setItem(STORAGE_KEY, token)
-    } else {
-      window.localStorage.removeItem(STORAGE_KEY)
-    }
+    if (window.localStorage.getItem(SESSION_TOKEN_KEY) === (token || null)) return
+    if (token) window.localStorage.setItem(SESSION_TOKEN_KEY, token)
+    else window.localStorage.removeItem(SESSION_TOKEN_KEY)
+    window.dispatchEvent(new Event(SESSION_TOKEN_EVENT))
   } catch {
     // 忽略隐私模式等写入失败
   }

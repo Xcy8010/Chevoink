@@ -1,3 +1,4 @@
+import { reportText } from './report-continuation.js'
 import { createHash } from 'node:crypto'
 import { setTimeout as contentionDelay } from 'node:timers/promises'
 import { z } from 'zod'
@@ -237,10 +238,11 @@ export const durableChatResultSchema = z.object({
 }).strict()
 
 /** Both the reducer and tool provenance checks bind this same assistant turn to the provider receipt. */
-export function projectDurableAssistantResult(result: z.infer<typeof durableChatResultSchema>) {
+export function projectDurableAssistantResult(result: z.infer<typeof durableChatResultSchema>, reportDraft?: string) {
   const acceptsPrediction = result.finishReason === 'stop' && !result.toolCalls.length
     || isNovelSetupPredictionTurn(result.finishReason, result.toolCalls)
-  return { role: 'assistant' as const, content: result.content || null, reasoning: result.reasoning,
+  return { role: 'assistant' as const, content: (result.finishReason === 'stop' && !result.toolCalls.length
+    ? reportText(reportDraft, result.content) : result.content) || null, reasoning: result.reasoning,
     ...(result.responsesContinuation ? { responsesContinuation: result.responsesContinuation } : {}),
     ...(acceptsPrediction && result.nextPrompt ? { nextPrompt: result.nextPrompt } : {}),
     ...(result.nextPromptSuppressed ? { nextPromptSuppressed: true as const } : {}),

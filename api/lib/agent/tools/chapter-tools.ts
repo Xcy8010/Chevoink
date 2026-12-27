@@ -23,6 +23,7 @@ import { recordStoryCompilerWrite } from '../story-compiler.js'
 import { assertCraftOutputSafe } from '../craft-library.js'
 import { executeDurableChapter } from './durable-chapter.js'
 import { executeDurableCreate } from './durable-create.js'
+import { partialChapterNotice, partialReplacement } from '../write-sections.js'
 import { chapterWriteArguments, chapterAppendArguments, chapterEditArguments, preserveChapterHeadingArgument } from './chapter-arguments.js'
 import { chapterEditReadback, composeChapterEdit } from './chapter-patches.js'
 import { composeChapterBody } from './chapter-body.js'
@@ -86,7 +87,7 @@ function preparedChapterId(ctx: ToolContext, chapterId?: string) {
   return ctx.durableContent?.chapterId ?? ctx.resolvedWriteChapterId
 }
 
-async function resolveBodyWriteChapter(ctx: ToolContext, action: Parameters<typeof resolveChapterWriteTarget>[2],
+export async function resolveBodyWriteChapter(ctx: ToolContext, action: Parameters<typeof resolveChapterWriteTarget>[2],
   args: { chapterId?: string; targetOrderIndex?: number }) {
   if (!sequentialWriting(ctx)) return resolveChapterId(ctx, args.chapterId)
   return preparedChapterId(ctx, args.chapterId) ?? resolveChapterWriteTarget(ctx.transaction ?? prisma, ctx, action, args)
@@ -185,6 +186,7 @@ async function writeChapterContent(
   mutation: 'replace' | 'append',
   retainedFindings?: ChapterReviewRevisionOptions['retainedFindings'],
   preserveChapterHeading?: boolean,
+  batch?: { writeBatchId?: string; writeBatchFinal?: boolean },
 ): Promise<ToolResult> {
   const chapter = await findOwnedChapter(ctx, chapterId)
 
@@ -199,6 +201,11 @@ async function writeChapterContent(
   }
 
   const before = chapter.content
+  if (ctx.assembledReplacement && (ctx.assembledReplacement.target !== chapter.id
+    || ctx.assembledReplacement.chapterRevision !== chapter.revision)) return buildConflictResult(chapter.title, ctx)
+  if (mutation === 'replace' && batch && partialReplacement(before, batch, !!ctx.assembledReplacement)) return {
+    outcome: 'failed', failureCode: 'CHAPTER_PARTIAL_REPLACEMENT', output: partialChapterNotice, summary: '分段未覆盖已有正文',
+  }
   const after = composeChapterBody(before, mutation, {
     content: readbackEnabled(ctx) ? normalizeAgentChapterBody(content, chapter, preserveChapterHeading) : content,
   }).after
@@ -449,7 +456,7 @@ export const chapterWriteTool = defineTool({
       return projectConfirmedToolFailure(ctx, { outcome: 'failed', failureCode: 'CHAPTER_NOT_FOUND', output: sequentialWriting(ctx) ? MISSING_CHAPTER_HINT : legacyMissingChapterHint }, 'CHAPTER_NOT_FOUND')
     }
     if (ctx.durableContent) return executeDurableChapter(ctx, 'chapter_write', { ...args, chapterId })
-    return writeChapterContent(ctx, chapterId, args.content, '覆盖写入', args.content, 'replace', args.retainedFindings, args.preserveChapterHeading)
+    return writeChapterContent(ctx, chapterId, args.content, '覆盖写入', args.content, 'replace', args.retainedFindings, args.preserveChapterHeading, args)
   },
 })
 

@@ -1,11 +1,13 @@
 import { useEffect } from 'react'
 import { buildApiUrl } from '@/app/api-base'
-import { buildAuthHeader } from '@/lib/auth-token'
+import { buildAuthHeader, DEVICE_SELECTION_KEY, readDeviceSelection, SESSION_TOKEN_EVENT, SESSION_TOKEN_KEY } from '@/lib/auth-token'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { appReleaseSupports } from '../../app-releases/bootstrap'
-import type { DeviceRunGrant } from './device-execution-driver'
-import { DEVICE_EXECUTION_STOP_EVENT, DEVICE_EXECUTION_WAKE_EVENT, type DeviceStopIntent } from './device-execution-client'
+import { createDeviceHost, type DeviceObservation } from './device-execution-host'
+import { deviceRuntimeSupported, withDeviceDeadline } from './device-runtime-support'
+import { DISCOVERY_TIMEOUT, readDeviceReceipt } from './device-executor'
+import { DEVICE_EXECUTION_STOP_EVENT, DEVICE_EXECUTION_WAKE_EVENT, registerDeviceChannel, type DeviceStopIntent } from './device-execution-client'
 
 const desktopTick = 'chevoink:desktop-device-agent-tick'
 const desktopStop = 'chevoink:desktop-device-agent-stop'
@@ -17,16 +19,26 @@ type AndroidAgentBridge = {
 
 export function useDeviceAgentExecution(viewerId: string | null, sessionId: string | null) {
   useEffect(() => {
-    if (!viewerId || !sessionId || typeof Worker !== 'function') return
+    if (!viewerId || !sessionId) return
     const enableNewDeviceTasks = Boolean(document.documentElement.dataset.appRelease && appReleaseSupports('agentDeviceRuntime'))
     const base = buildApiUrl('/api/agent/device-runs')
-    const held = new Map<string, DeviceRunGrant>()
-    let worker: Worker | undefined
+    const pending = new Set<string>()
+    let host: ReturnType<typeof createDeviceHost> | undefined
+    // Always bind discovery to the last verified device, even when the
+    // cookie is available but the WebView disallows localStorage.
+    const sessionHeaders = () => ({ ...buildAuthHeader(), 'X-Chevoink-Device': sessionId })
+    let headers: Record<string, string> = sessionHeaders()
+    let probe: AbortController | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let probeRequested = false
     let visibleSession = false
     let disposed = false
     let hostExited = false
     let pageUsable = true
-    let probing = false
+    const status = registerDeviceChannel({ userId: viewerId, sessionId, ready: () => {
+      startIfAvailable(false)
+      return host?.ready() ?? Promise.resolve(false)
+    } })
 
     const desktop = isWindowsDesktopApp() ? import('@tauri-apps/api/core').then(async ({ invoke }) => {
       const info = await invoke<{ deviceAgentBackground?: number }>('desktop_get_info')
@@ -45,9 +57,17 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
     function sendAndroid(event: 'start' | 'ack' | 'stop') {
       try { android?.postMessage(event) } catch { /* The Capacitor document may have detached. */ }
     }
-    const wake = () => worker?.postMessage({ type: 'tick' })
-    const wakeForAdmission = () => worker?.postMessage({ type: 'wake' })
-    const onStopIntent = (event: Event) => worker?.postMessage({ type: 'stop-intent', ...(event as CustomEvent<DeviceStopIntent>).detail })
+    function observe(detail: DeviceObservation) {
+      // Local class-only diagnostics. No identifiers, grant, document or provider data.
+      window.dispatchEvent(new CustomEvent('chevoink:device-execution-status', { detail }))
+    }
+    const wake = () => host?.wake(false)
+    const onStopIntent = (event: Event) => {
+      const value = (event as CustomEvent<DeviceStopIntent>).detail
+      if (value.state === 'pending') pending.add(value.runId)
+      else pending.delete(value.runId)
+      host?.intent(value)
+    }
     const onAndroidMessage = ({ data }: MessageEvent<string>) => {
       if (data === 'tick') {
         sendAndroid('ack')
@@ -60,17 +80,12 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
     }
 
     function start() {
-      if (worker || hostExited || disposed || !pageUsable) return
-      try {
-        worker = new Worker(new URL('./device-execution.worker.ts', import.meta.url), { type: 'module' })
-      } catch {
-        return
-      }
-      worker.onmessage = ({ data }: MessageEvent<{ grant: DeviceRunGrant; active: boolean }>) => {
-        if (data.active) held.set(data.grant.runId, data.grant)
-        else held.delete(data.grant.runId)
-      }
-      worker.postMessage({ type: 'start', base, headers: buildAuthHeader() })
+      if (host || hostExited || disposed || !pageUsable) return
+      headers = sessionHeaders()
+      host = createDeviceHost({
+        base, headers, pending, status, observe,
+        makeWorker: () => new Worker(new URL('./device-execution.worker.ts', import.meta.url), { type: 'module' }),
+      })
       visibleSession = true
       syncDesktopSession()
       if (android) {
@@ -86,32 +101,61 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
         android.onmessage = null
         sendAndroid('stop')
       }
-      worker?.terminate()
-      worker = undefined
-      const headers = { ...buildAuthHeader(), 'Content-Type': 'application/json' }
-      for (const { runId, ...grant } of held.values()) {
-        void fetch(base + '/' + encodeURIComponent(runId) + '/lease', {
-          method: 'POST', credentials: 'include', keepalive: true, headers,
-          body: JSON.stringify({ ...grant, action: 'release' }),
-        }).catch(() => { /* A lost connection yields by expiry. */ })
+      host?.close()
+      host = undefined
+      if (!disposed) status(hostExited ? 'unavailable' : 'recovering')
+      probe?.abort()
+      probe = undefined
+      probeRequested = false
+      clearTimeout(retry)
+    }
+
+    function startIfAvailable(urgent = true) {
+      if (disposed || hostExited || !pageUsable) return
+      const selected = readDeviceSelection()
+      if (selected && (selected.id !== sessionId || selected.userId && selected.userId !== viewerId)) {
+        close()
+        status('session')
+        return
       }
-      held.clear()
-    }
-
-    function startIfAvailable() {
-      if (worker) { wakeForAdmission(); return }
-      if (disposed || hostExited || !pageUsable || probing) return
+      if (host) {
+        const auth: Record<string, string> = sessionHeaders()
+        if (auth.Authorization !== headers.Authorization || auth['X-Chevoink-Device'] !== headers['X-Chevoink-Device']) {
+          headers = auth
+          host.authenticate(auth)
+        } else if (urgent) host.wake()
+        return
+      }
       if (enableNewDeviceTasks) { start(); return }
-      probing = true
-      void fetch(base + '?resume=1', { credentials: 'include', headers: buildAuthHeader(), signal: AbortSignal.timeout(10_000) })
-        .then(async response => {
-          if (!response.ok) return
-          const pending = await response.json() as { success?: boolean; data?: { alreadyAdmitted?: boolean } }
-          if (pending.success && pending.data?.alreadyAdmitted) start()
-        }).catch(() => { /* The next return to the workspace can rediscover the original run. */ })
-        .finally(() => { probing = false })
+      if (!deviceRuntimeSupported()) { status('unavailable'); return }
+      if (probe) { probeRequested = true; return }
+      clearTimeout(retry)
+      const current = new AbortController()
+      probe = current
+      void withDeviceDeadline(current.signal, DISCOVERY_TIMEOUT, signal =>
+        readDeviceReceipt<{ alreadyAdmitted?: boolean }>(base + '?resume=1', sessionHeaders(), signal))
+        .then(result => {
+          if (probe === current && result.alreadyAdmitted) start()
+        }).catch(() => {
+          if (probe !== current) return
+          status('offline')
+          retry = setTimeout(startIfAvailable, 30_000)
+        }).finally(() => {
+          if (probe !== current) return
+          probe = undefined
+          if (probeRequested && !host) {
+            probeRequested = false
+            startIfAvailable()
+          }
+        })
     }
 
+    function refresh() { startIfAvailable() }
+    function onCredentialChange() { queueMicrotask(refresh) }
+    function onStorage(event: StorageEvent) {
+      if (event.key === null || event.key === DEVICE_SELECTION_KEY || event.key === SESSION_TOKEN_KEY) refresh()
+    }
+    function disconnected() { if (host) status('offline') }
     function onVisibility() {
       if (!document.hidden) startIfAvailable()
     }
@@ -127,9 +171,14 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
     }
 
     window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('storage', onStorage)
+    window.addEventListener(SESSION_TOKEN_EVENT, onCredentialChange)
+    document.addEventListener('resume', refresh)
     window.addEventListener('pageshow', onPageShow)
     window.addEventListener(DEVICE_EXECUTION_STOP_EVENT, onStopIntent)
-    window.addEventListener(DEVICE_EXECUTION_WAKE_EVENT, startIfAvailable)
+    window.addEventListener(DEVICE_EXECUTION_WAKE_EVENT, refresh)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener(desktopTick, wake)
     window.addEventListener(desktopStop, stopHost)
@@ -139,11 +188,17 @@ export function useDeviceAgentExecution(viewerId: string | null, sessionId: stri
       window.removeEventListener(desktopTick, wake)
       window.removeEventListener(desktopStop, stopHost)
       window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', disconnected)
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener(SESSION_TOKEN_EVENT, onCredentialChange)
+      document.removeEventListener('resume', refresh)
       window.removeEventListener('pageshow', onPageShow)
       window.removeEventListener(DEVICE_EXECUTION_STOP_EVENT, onStopIntent)
-      window.removeEventListener(DEVICE_EXECUTION_WAKE_EVENT, startIfAvailable)
+      window.removeEventListener(DEVICE_EXECUTION_WAKE_EVENT, refresh)
       document.removeEventListener('visibilitychange', onVisibility)
       close()
+      status(null)
     }
   }, [viewerId, sessionId])
 }

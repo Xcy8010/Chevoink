@@ -1044,7 +1044,20 @@ async function chatWithGoalAccounting(params: ChatWithToolsParams): Promise<Chat
   return withLeaseHeartbeat(params.durableExecution.lease, params.signal, signal => chatWithToolsImpl({ ...params, signal }))
 }
 
+type PhysicalTextDispatch = { record?: TextRequestRecord; dispatched: boolean }
+
+// Each physical route owns its own reservation, including when the response
+// stream throws. A nested agent must expose that outcome to its caller.
 async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAlternative = false): Promise<ChatCompletionResult> {
+  const dispatch: PhysicalTextDispatch = { dispatched: false }
+  try {
+    return await sendChatWithTools(params, useConfirmedAlternative, dispatch)
+  } finally {
+    if (dispatch.record?.status === 'prepared') await finishTextRequest(dispatch.record, dispatch.dispatched)
+  }
+}
+
+async function sendChatWithTools(params: ChatWithToolsParams, useConfirmedAlternative: boolean, dispatch: PhysicalTextDispatch): Promise<ChatCompletionResult> {
   if (!params.durableExecution) {
     ensureTextProviderConfigured(params.providerApiKey)
     if (params.admittedTaskPrice) await assertCreditAccess(params.usageLog.userId, params.usageLog.modelTier ?? 'speed', false, params.admittedTaskPrice)
@@ -1052,7 +1065,7 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
   }
 
   const startedAt = Date.now()
-  const legacyRecovery = !params.durableExecution && params.usageLog.action === 'agentLoopTurn'
+  const legacyRecovery = !params.durableExecution && (params.usageLog.action === 'agentLoopTurn' || params.usageLog.action === 'agentSubagentTurn')
     ? { system: JSON.stringify(params.messages), content: JSON.stringify(params.tools) }
     : undefined
   const model = params.model ?? env.aiTextModel
@@ -1242,13 +1255,13 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     inputEstimate: estimateTokenCount(encodedBody), maxOutput: params.maxOutputTokens ?? env.aiTextMaxOutputTokens,
     modelTier: tier, multiplierBps: params.usageLog.multiplierBps ?? 10000,
     providerName: params.provider ?? env.aiTextProvider, operationPrice: params.operationPrice, routeEvidence })
+  if (legacyRecovery && prepared) dispatch.record = beginTextRequest(prepared.id).record
   if (params.signal?.aborted) {
     await markUnobservedUsage(prepared?.id, false)
     params.signal.throwIfAborted()
   }
   let dispatchMs: number | undefined
   let response: Response
-  let providerDispatched = false
   const firstResponse = reviewTransport ? new AbortController() : undefined
   // Admission still uses the run signal. After dispatch, a stopped writer can
   // leave this read-only critic to record the same response and usage.
@@ -1285,19 +1298,19 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
     try {
       const connect = () => {
         dispatchMs = Date.now() - startedAt
-        providerDispatched = true
+        dispatch.dispatched = true
         return isLocalModelProvider(params.provider ?? '') ? localModelFetch({ userId: params.usageLog.userId,
           provider: params.provider!, baseUrl: params.providerBaseUrl!, apiKey: params.providerApiKey!, body: encodedBody, signal: requestSignal }) : fetch(endpoint, requestInit)
       }
       response = retryAgentConnection ? await withAgentModelConnection(connect, requestSignal ?? AbortSignal.timeout(env.aiTextTimeoutMs), async () => {
         await assertRetryOwner()
         if (prepared) await assertPreparedConnectionIsCurrent(params.usageLog.userId, prepared.id)
-      }, () => { providerDispatched = false }) : await connect()
+      }, () => { dispatch.dispatched = false }) : await connect()
     } finally { clearTimeout(firstResponseTimer) }
   } catch (error) {
-    if (error instanceof LocalModelTransportError && !error.dispatched) providerDispatched = false
+    if (error instanceof LocalModelTransportError && !error.dispatched) dispatch.dispatched = false
     await durable?.interrupted(params.signal?.aborted ? 'aborted' : 'transport_error')
-    await markUnobservedUsage(prepared?.id, providerDispatched)
+    await markUnobservedUsage(prepared?.id, dispatch.dispatched)
     if (!params.signal?.aborted && error instanceof TypeError && error.message === 'terminated') {
       throw new DataAccessError(502, 'AI_PROVIDER_INCOMPLETE', '模型连接中途断开，未取得完整结果；本轮工具未执行，已保存内容和已知用量保留。请稍后继续当前任务。')
     }
@@ -1847,12 +1860,11 @@ async function chatWithToolsImpl(params: ChatWithToolsParams, useConfirmedAltern
 
   await recordStreamUsage(!params.semanticCompaction && !providerRefused)
 
-  if (legacyRecovery && toolCalls.length === 0 && prepared) {
-    // Reuse the single-use bounded-review proof. A returned stream alone does
-    // not prove that its original reservation has settled.
-    const request = beginTextRequest(prepared.id)
-    await finishTextRequest(request.record, true)
-    recordTextRequestFailure(result, request.record, legacyRecovery.system, legacyRecovery.content, params.usageLog)
+  if (legacyRecovery && dispatch.record) {
+    // Even a complete native call can be rejected by its schema. Do not
+    // equate receipt of a tool proposal with a settled correction budget.
+    await finishTextRequest(dispatch.record, true)
+    recordTextRequestFailure(result, dispatch.record, legacyRecovery.system, legacyRecovery.content, params.usageLog)
   }
   return result
 }

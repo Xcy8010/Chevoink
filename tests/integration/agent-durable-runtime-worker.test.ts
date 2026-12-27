@@ -83,7 +83,7 @@ describe.runIf(available)('durable worker orchestration', () => {
       expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'chapter_write', status: 'succeeded' } })).toBe(1)
     }, undefined, '修改本章。')
   }, 30000)
-  it.each(['tool-in-flight', 'plain continue', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {
+  it.each(['tool-in-flight', 'plain continue', 'apply-cutoff', 'finalize-race', 'file-read', 'file-ignored', 'missing-image'] as const)('answers an in-run message once and returns to its original task: %s', async timing => {
     const plainContinue = timing === 'plain continue'
     const duringTool = timing === 'tool-in-flight' || plainContinue
     const prompt = '请概括本章。', interruption = plainContinue ? '请继续' : '你读到哪里了？'
@@ -113,7 +113,7 @@ describe.runIf(available)('durable worker orchestration', () => {
         rateCardId: 'worker-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
       if (timing === 'missing-image') vi.mocked(credits.getModelTierRuntime).mockResolvedValue({ ...(await credits.getModelTierRuntime('speed', f.userId)), visionEnabled: true })
       const requests: { role: string; content?: string; tool_call_id?: string }[][] = []
-      const turnCount = plainContinue ? 2 : timing === 'file-read' ? 4 : 3
+      const turnCount = plainContinue ? 2 : timing === 'file-read' || timing === 'apply-cutoff' ? 4 : 3
       vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
         const { messages } = JSON.parse(String(init.body))
         requests.push(messages)
@@ -123,11 +123,12 @@ describe.runIf(available)('durable worker orchestration', () => {
         const readFile = requests.length === 2 && timing === 'file-read'
         if (readFile) expect(JSON.parse(String(init.body)).tools.map((item: { function: { name: string } }) => item.function.name)).toEqual(['read_file'])
         if (timing === 'file-read' && requests.length === 3) expect(messages).toContainEqual(expect.objectContaining({ role: 'tool', content: expect.stringContaining(sourceText) }))
-        const delta = readFile ? { tool_calls: [{ index: 0, id: 'read-attachment', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ url: attachment?.url }) } }] }
+        const cutoff = timing === 'apply-cutoff' && requests.length === 3
+        const delta = cutoff ? { content: '本章的概括只写到一半' } : readFile ? { tool_calls: [{ index: 0, id: 'read-attachment', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ url: attachment?.url }) } }] }
           : tool ? { tool_calls: [{ index: 0, id: 'original-read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } }] }
           : timing === 'file-read' && requests.length === 3 ? { content: sourceText } : attach && requests.length === 2 ? { content: '未经读取的附件猜测' }
           : { content: requests.length === 2 && !plainContinue ? '已经读到本章末段。' : '本章概括已经整理好了。' }
-        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool || readFile ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: cutoff ? 'length' : tool || readFile ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\ndata: [DONE]\n\n`)
       }))
       const signal = new AbortController().signal
       if (!duringTool) {
@@ -161,7 +162,7 @@ describe.runIf(available)('durable worker orchestration', () => {
       expect(saved.frame.state.turn).toBe(turnCount)
     }, undefined, prompt)
   }, 30000)
-  it.each(['todo-finish', 'todo-noop-stall'] as const)('%s checks the actual task list and continues past repeated no-op observations', async scenario => {
+  it.each(['todo-finish', 'todo-noop-stall', 'todo-never-changed', 'todo-repeated-only'] as const)('%s checks the actual task list and continues past repeated no-op observations', async scenario => {
     await fixture(async f => {
       const lease = await claim(f)
       const window = getCreditWindow()
@@ -179,16 +180,25 @@ describe.runIf(available)('durable worker orchestration', () => {
       let requests = 0
       vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
         requests++
-        if (requests > 10) throw new Error('Unbounded todo loop')
+        if (requests > 14) throw new Error('Unbounded todo loop')
         const body = JSON.parse(String(init.body))
         expect(body.messages.filter((item: { role: string }) => item.role === 'user')).toHaveLength(1)
-        const toolCall = requests % 2 === 1
-        if (requests === 3) expect(body.messages.at(-1).content).toContain('本任务已建立的待办仍有未完成项')
-        const items = ['步骤一', '步骤二'].map(content => ({ content, status: requests >= (scenario === 'todo-finish' ? 3 : 9) ? 'completed' : 'pending' }))
+        const toolCall = requests % 2 === 1 || scenario === 'todo-repeated-only'
+        if (requests === 3 && scenario !== 'todo-repeated-only') expect(body.messages.at(-1).content).toContain('本任务已建立的待办仍有未完成项')
+        const items = ['步骤一', '步骤二'].map(content => ({ content, status: requests >= (scenario === 'todo-finish' ? 3 : scenario === 'todo-noop-stall' ? 9 : Infinity) ? 'completed' : 'pending' }))
         const delta = toolCall ? { tool_calls: [{ index: 0, id: `todo-${requests}`, type: 'function', function: { name: 'todo_write', arguments: JSON.stringify({ items }) } }] } : { content: '处理结果已生成。' }
         return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: toolCall ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\ndata: [DONE]\n\n`)
       }))
       const result = await runDurableExecution(lease, new AbortController().signal)
+      if (scenario === 'todo-never-changed' || scenario === 'todo-repeated-only') {
+        expect(result.kind).toBe('needs_attention')
+        expect(requests).toBe(scenario === 'todo-never-changed' ? 14 : 8)
+        expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(requests)
+        expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: lease.runId } })).toMatchObject({ status: 'paused' })
+        await expect(runDurableExecution(lease, new AbortController().signal)).rejects.toMatchObject({ code: 'RUNTIME_NOT_ACTIVE' })
+        expect(requests).toBe(scenario === 'todo-never-changed' ? 14 : 8)
+        return
+      }
       expect(result.kind).toBe('completion_review')
       expect(requests).toBe(scenario === 'todo-finish' ? 4 : 10)
       expect(await prisma.agentRuntimeCheckpoint.count({ where: { taskRootId: f.rootId } })).toBe(0)
@@ -202,7 +212,7 @@ describe.runIf(available)('durable worker orchestration', () => {
   }, 30_000) // Ten real-PG model/tool transactions, like the adjacent orchestration matrix.
 
   it.each(['complete', 'approval', 'unknown', 'route-change', 'v1-price', 'prepare-gap', 'attempt-gap', 'prepare-retry', 'attempt-retry', 'checkpoint', 'checkpoint-gap', 'checkpoint-no-progress', 'checkpoint-noop',
-    'continuation-promise', 'continuation-empty', 'continuation-length', 'continuation-gap', 'continuation-stagnant'] as const)('%s drives saved model/tool steps', async scenario => {
+    'continuation-promise', 'continuation-empty', 'continuation-length', 'continuation-gap', 'continuation-stagnant', 'continuation-promise-cutoff'] as const)('%s drives saved model/tool steps', async scenario => {
     const previousTurns = env.agentMaxTurns
     const checkpointScenario = scenario.startsWith('checkpoint')
     if (checkpointScenario) env.agentMaxTurns = 1
@@ -231,6 +241,7 @@ describe.runIf(available)('durable worker orchestration', () => {
         ? { version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 }
         : { version: 'credits-v2-itemized', modelTier: 'speed', multiplierBps: 10000, rateCardId: 'worker-fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } })
       let requests = 0
+      const retryGuidance = new Set<string>()
       let verifyHistoricalContinuation = false
       let continuationCollisionKey: string | undefined
       const fetch = vi.fn(async (_url: unknown, init: RequestInit) => {
@@ -251,13 +262,17 @@ describe.runIf(available)('durable worker orchestration', () => {
         if (requests === 2) expect(body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: scenario === 'checkpoint-noop' ? 'noop' : writes ? 'write' : 'read' })
         if (continues && requests > 2) {
           expect(body.messages.at(-1)).toMatchObject({ role: 'system' })
+          if (scenario === 'continuation-stagnant' && !verifyHistoricalContinuation) {
+            retryGuidance.add(body.messages.at(-1).content.split('\n').at(-1))
+          }
           expect(body.messages.filter((message: { role: string }) => message.role === 'user')).toHaveLength(1)
         }
         const delta = requests === 1 ? { tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'chapter_read', arguments: JSON.stringify({ chapterId: f.chapterId }) } },
           ...(writes ? [{ index: 1, id: 'write', type: 'function', function: { name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '检查点前实际写入正文' }) } }] : []),
           ...(scenario === 'checkpoint-noop' ? [{ index: 2, id: 'noop', type: 'function', function: { name: 'chapter_write', arguments: JSON.stringify({ chapterId: f.chapterId, content: '检查点前实际写入正文' }) } }] : []),
-        ] } : { content: continues && (requests === 2 || scenario === 'continuation-stagnant' && (requests < 8 || verifyHistoricalContinuation)) ? scenario === 'continuation-empty' ? '' : '接下来读取正文。' : '检查结果已生成' }
-        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests === 1 ? 'tool_calls' : scenario === 'continuation-length' && requests === 2 ? 'length' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\ndata: [DONE]\n\n`)
+        ] } : scenario === 'continuation-promise-cutoff' ? { content: requests % 2 ? '接下来读取' : '接下来读取正文。' }
+          : { content: continues && (requests === 2 || scenario === 'continuation-stagnant' && (requests < 8 || verifyHistoricalContinuation)) ? scenario === 'continuation-empty' ? '' : '接下来读取正文。' : '检查结果已生成' }
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests === 1 ? 'tool_calls' : (scenario === 'continuation-length' && requests === 2 || scenario === 'continuation-promise-cutoff' && requests % 2) ? 'length' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\ndata: [DONE]\n\n`)
       })
       vi.stubGlobal('fetch', fetch)
       // Simulate a stopped worker separately from a transient error in a live worker.
@@ -301,6 +316,15 @@ describe.runIf(available)('durable worker orchestration', () => {
         const resumed = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id })
         lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'worker-b')
         run = runDurableExecution(lease, new AbortController().signal)
+      }
+      if (scenario === 'continuation-promise-cutoff') {
+        expect(await run).toMatchObject({ kind: 'needs_attention' })
+        expect(fetch).toHaveBeenCalledTimes(5)
+        expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(5)
+        expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: lease.runId } })).toMatchObject({ status: 'paused' })
+        await expect(runDurableExecution(lease, new AbortController().signal)).rejects.toMatchObject({ code: 'RUNTIME_NOT_ACTIVE' })
+        expect(fetch).toHaveBeenCalledTimes(5)
+        return
       }
       if (scenario === 'unknown') await expect(run).rejects.toThrow()
             else if (scenario === 'route-change') await expect(run).rejects.toMatchObject({ code: 'RUNTIME_IDENTITY_CONFLICT' })
@@ -354,6 +378,7 @@ describe.runIf(available)('durable worker orchestration', () => {
       }
       if (continues) expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'execution.continuation' } })).toBe(scenario === 'continuation-stagnant' ? 6 : 1)
       if (scenario === 'continuation-stagnant') {
+        expect(retryGuidance.size).toBe(6)
         expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'run.paused' } })).toBe(0)
         await pauseDurableTask(f.userId, lease.runId)
         expect(await prisma.agentRunLease.count({ where: { run: { taskRootId: f.rootId }, enabled: true } })).toBe(0)

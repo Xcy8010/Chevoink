@@ -27,6 +27,13 @@ export async function loadMessageTimings(userId: string, sessionId: string, runI
     where: { ...ownership, taskRootId: { in: rootIds }, runtimeProtocolVersion: 1 },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: timingSelection,
   }) : []
+  // No extra reads for running or historical tasks. A start event may only
+  // acknowledge admission, before a device has acquired the first lease.
+  const queuedIds = durableRuns.flatMap(run => run.status === 'queued' && !run.startedAt ? [run.taskRootId!] : [])
+  const queuedRoots = queuedIds.length ? await prisma.agentTaskRoot.findMany({
+    where: { userId, id: { in: queuedIds } }, select: { id: true, executionLocation: true },
+  }) : []
+  const deviceRoots = new Set(queuedRoots.filter(root => root.executionLocation === 'device').map(root => root.id))
   const pauses = rootIds.length ? await prisma.agentExecutionOutbox.findMany({
     where: { taskRootId: { in: rootIds }, type: 'run.paused' },
     orderBy: { sequence: 'asc' }, select: { payload: true, createdAt: true },
@@ -52,6 +59,7 @@ export async function loadMessageTimings(userId: string, sessionId: string, runI
           waiting: typeof payload?.waiting === 'boolean' ? payload.waiting : undefined }
       })),
       sourceRunId: run.id,
+      ...(run.status === 'queued' && !run.startedAt ? { awaitingExecution: deviceRoots.has(rootId) ? 'device' as const : 'server' as const } : {}),
       completedAt: run.status === 'completed' ? run.finishedAt?.toISOString() ?? null : null,
     }))
     const timing = { ...combineRunTimings(intervals), scopeId: `root:${rootId}` }

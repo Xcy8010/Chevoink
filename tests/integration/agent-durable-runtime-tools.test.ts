@@ -99,12 +99,14 @@ describe.runIf(available)('sequential detail plan writes', () => {
     }
   }, undefined, '写第二十一章细纲'), 30_000)
 
-  it.each([false, true])('resolves the title of an approved outline before comparing its target (concurrent edit: %s)', changed => fixture(async f => {
-    const lease = await claim(f)
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)('resolves the title of an approved outline before comparing its target (concurrent edit: %s, staged: %s)', (changed, staged) => fixture(async f => {
+    let lease = await claim(f)
     const signal = new AbortController().signal
     const plan = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
       title: '渡口总纲', content: '守桥人提灯过桥。', metadata: { savedAsPlan: true, planKind: 'outline' } } })
-    const update = '守桥人在退潮后向船工传信。'
+    const first = '渡船被困在桥下。'
+    const last = '守桥人在退潮后向船工传信。'
+    const update = staged ? first + '\n\n' + last : last
     const tools = [planReadTool, planSaveTool]
     await initializeExecutionState(lease, {
       configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
@@ -116,16 +118,31 @@ describe.runIf(available)('sequential detail plan writes', () => {
       snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null, successfulToolSignatures: [],
         messages: [{ role: 'user', content: '读取并修订渡口总纲。' }, { role: 'assistant', content: null, toolCalls: [
           { id: 'read-outline', name: 'plan_read', arguments: JSON.stringify({ planId: plan.id }) },
-          { id: 'save-outline', name: 'plan_save', arguments: JSON.stringify({ title: plan.title, planKind: 'outline', content: update }) },
+          ...(staged ? [{ id: 'stage-outline', name: 'plan_save', arguments: JSON.stringify({
+            planId: plan.id, title: plan.title, planKind: 'outline', content: first, writeBatchId: 'replace:boat:1' }) }] : []),
+          { id: 'save-outline', name: 'plan_save', arguments: JSON.stringify({ title: plan.title, planKind: 'outline', content: last,
+            ...(staged ? { planId: plan.id, writeBatchId: 'replace:boat:2', writeBatchFinal: true } : {}) }) },
         ] }] },
     })
     await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { display: { kind: 'readSources' } } })
+    if (staged) {
+      await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'context' })
+      expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: 'plan_save' } })).toBe(0)
+      const previous = lease
+      await pauseDurableTask(f.userId, f.runId)
+      const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+      const resumed = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id })
+      lease = await claim({ userId: f.userId, runId: resumed.run.id }, 'worker-b')
+      await expect(executeDurableToolStep(previous, signal)).rejects.toThrow()
+      expect((await loadExecutionState(f.userId, lease.runId)).frame.state.replacementDraft?.parts).toEqual([first])
+      expect((await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } })).content).toBe(plan.content)
+    }
     await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'waiting_approval' })
     const request = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { taskRootId: f.rootId, type: 'approval.requested' } })
     expect(request.payload).toMatchObject({ args: { planId: plan.id, title: plan.title, content: update } })
     const authorEdit = '作者在等待确认期间修改了大纲。'
     if (changed) await prisma.agentArtifact.update({ where: { id: plan.id }, data: { content: authorEdit } })
-    await resolveDurableApproval({ userId: f.userId, runId: f.runId, requestId: request.id, callId: 'save-outline', approved: true, alwaysAllow: false })
+    await resolveDurableApproval({ userId: f.userId, runId: lease.runId, requestId: request.id, callId: 'save-outline', approved: true, alwaysAllow: false })
     if (changed) {
       await expect(executeDurableToolStep(lease, signal)).resolves.toMatchObject({ kind: 'tool', result: { outcome: 'failed' } })
     } else {
@@ -399,12 +416,13 @@ describe.runIf(available)('saved-cursor tool dispatch', () => {
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(scenario === 'settled' || scenario === 'stop-resume' ? 1 : 0)
     })
   })
-  it.each(['chapter', 'chapter-conflict', 'plan', 'plan-conflict', 'approved', 'denied', 'chapter-no-baseline', 'plan-no-baseline', 'plan-implicit'] as const)('%s selects read then write without caller-supplied baseline', async scenario => {
+  it.each(['chapter', 'chapter-conflict', 'plan', 'plan-conflict', 'approved', 'denied', 'chapter-no-baseline', 'plan-no-baseline', 'plan-implicit', 'stage-protected', 'stage-denied', 'stage-conflict'] as const)('%s selects read then write without caller-supplied baseline', async scenario => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     await fixture(async f => {
       const lease = await claim(f)
       const plan = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan', title: '计划', content: '原始计划正文', metadata: { savedAsPlan: true } } })
       const isPlan = scenario.startsWith('plan')
+      const staged = scenario.startsWith('stage-')
       const premature = scenario.endsWith('no-baseline') || scenario === 'plan-implicit'
       const reader = isPlan ? planReadTool : chapterReadTool
       const writer = isPlan ? planSaveTool : chapterWriteTool
@@ -414,11 +432,13 @@ describe.runIf(available)('saved-cursor tool dispatch', () => {
       await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: modelRouteRevision({ provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1', reasoningEffort: 'high' }) },
         tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
-        toolAuthority: tools.map(tool => ({ name: tool.name, permission: ['approved', 'denied'].includes(scenario) && tool.name === writer.name ? 'ask' : 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] },
+        toolAuthority: tools.map(tool => ({ name: tool.name, permission: ['approved', 'denied', 'stage-denied'].includes(scenario) && tool.name === writer.name ? 'ask' : 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: scenario === 'stage-protected' ? [f.chapterId] : [], pinnedSkillVersions: [] },
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: '核对并修改' }, { role: 'assistant', content: null, toolCalls: [
             ...(premature ? [{ id: 'premature-write', name: writer.name, arguments: JSON.stringify(scenario === 'plan-implicit' ? { title: '计划', content: '试图凭标题覆盖' } : writeArgs) }] : []),
-            { id: 'read', name: reader.name, arguments: JSON.stringify(readArgs) }, { id: 'write', name: writer.name, arguments: JSON.stringify(writeArgs) },
+            { id: 'read', name: reader.name, arguments: JSON.stringify(readArgs) },
+            ...(staged ? [{ id: 'start', name: writer.name, arguments: JSON.stringify({ ...writeArgs, content: '第一段', writeBatchId: 'replace:test:1' }) }] : []),
+            { id: 'write', name: writer.name, arguments: JSON.stringify(staged ? { ...writeArgs, writeBatchId: 'replace:test:2', writeBatchFinal: true } : writeArgs) },
           ] }], successfulToolSignatures: [] } })
       const signal = new AbortController().signal
       if (premature) {
@@ -428,11 +448,23 @@ describe.runIf(available)('saved-cursor tool dispatch', () => {
         expect((isPlan ? await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } }) : await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe(isPlan ? '原始计划正文' : '原文')
       }
       expect(await executeDurableToolStep(lease, signal)).toMatchObject({ kind: 'tool', result: { observedState: { kind: isPlan ? 'plan' : 'chapter' } } })
+      if (staged) {
+        expect((await executeDurableToolStep(lease, signal)).kind).toBe('context')
+        const state = (await loadExecutionState(f.userId, f.runId)).frame.state
+        if (scenario === 'stage-protected') {
+          expect(state.replacementDraft).toBeUndefined()
+          expect((await executeDurableToolStep(lease, signal)).kind).toBe('context')
+          expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId, action: writer.name } })).toBe(0)
+          expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('原文')
+          return
+        }
+        expect(state.replacementDraft?.parts).toEqual(['第一段'])
+      }
       if (scenario.endsWith('conflict')) {
         if (isPlan) await prisma.agentArtifact.update({ where: { id: plan.id }, data: { content: '作者并发修改' } })
         else await prisma.chapter.update({ where: { id: f.chapterId }, data: { content: '作者并发修改', revision: { increment: 1 } } })
       }
-      if (scenario === 'approved' || scenario === 'denied') {
+      if (scenario === 'approved' || scenario.endsWith('denied')) {
         const waiting = await executeDurableToolStep(lease, signal)
         expect(waiting.kind).toBe('waiting_approval')
         expect(await executeDurableToolStep(lease, signal)).toEqual(waiting)
@@ -442,11 +474,14 @@ describe.runIf(available)('saved-cursor tool dispatch', () => {
       }
       const written = await executeDurableToolStep(lease, signal)
       expect(written.kind).toBe('tool')
-      if (written.kind === 'tool') expect(written.result.outcome === 'failed').toBe(scenario.endsWith('conflict') || scenario === 'denied')
+      if (written.kind === 'tool') expect(written.result.outcome === 'failed').toBe(scenario.endsWith('conflict') || scenario.endsWith('denied'))
       expect(await executeDurableToolStep(lease, signal)).toEqual({ kind: 'idle' })
-      expect((await loadExecutionState(f.userId, f.runId)).frame.revision).toBe(premature ? 8 : 6)
+      const final = (await loadExecutionState(f.userId, f.runId)).frame
+      expect(final.revision).toBe(staged ? 7 : premature ? 8 : 6)
+      if (scenario === 'stage-denied') expect(final.state.replacementDraft).toBeUndefined()
+      if (scenario === 'stage-conflict') expect(final.state.replacementDraft?.parts).toEqual(['第一段'])
       const saved = isPlan ? await prisma.agentArtifact.findUniqueOrThrow({ where: { id: plan.id } }) : await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })
-      expect(saved.content).toBe(scenario.endsWith('conflict') ? '作者并发修改' : scenario === 'denied' ? '原文' : writeArgs.content)
+      expect(saved.content).toBe(scenario.endsWith('conflict') ? '作者并发修改' : scenario.endsWith('denied') ? '原文' : writeArgs.content)
     })
   }, 30_000)
 })

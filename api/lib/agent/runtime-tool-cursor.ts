@@ -1,3 +1,4 @@
+import { replacementStep } from './replacement-draft.js'
 import { agentReviewReadbackEnabled } from './chapter-review-rollout.js'
 import { isDeviceExecutionPlacement } from './execution-placement.js'
 import { readEffectiveNativeTooling, readNativeToolAdmission } from './native-tool-policy.js'
@@ -263,7 +264,7 @@ export async function rejectToolCursorCall(token: RunLeaseToken, cursor: ToolExe
         : '本次未执行。请按公布的工具参数结构重新生成完整参数，不重复发送相同损坏参数。'
       const original = await tx.agentEffectReceipt.findUnique({ where: { operationId: operation.id }, select: { resultHash: true } })
       const previous = call.name === 'plan_save' && incompleteWriteGuidance(call.name, call.arguments.length, repeatedCutoff, true)
-      for (const candidate of [previous, oldOutput]) {
+      for (const candidate of [previous, incompleteWriteGuidance(call.name, call.arguments.length, repeatedCutoff, 'preDraft'), oldOutput]) {
         if (candidate && original?.resultHash === runtimeJsonHash({ outcome: 'failed', effectApplied: false, code,
           toolResult: { output: candidate, summary } })) recordedOutput = candidate
       }
@@ -364,6 +365,15 @@ export async function prepareToolCursorOperation(token: RunLeaseToken, cursor: T
         ?? coerceToolArgumentEnvelope(call!.arguments ? parseToolArgsTolerant(call!.arguments, false) : {}))
     }
     catch { return runtimeError('RUNTIME_INPUT_INVALID', '原始工具参数不能安全归一化，未执行。') }
+    // Derive the complete approved text again from the authenticated source
+    // frame. Neither the model's final fragment nor an adapter can supply it.
+    if (!originalOperation && (input.effectDomain === 'plan' || input.action === 'chapter_write' || input.action === 'chapter_append' || input.action === 'chapter_edit_range')) {
+      const base = input.operationInput as { expectedRevision?: number; expected?: { hash?: string } }
+      const replacement = replacementStep(frame.state.replacementDraft, input.action, normalized as Record<string, unknown>,
+        input.targetId, base.expectedRevision ?? base.expected?.hash)
+      if (replacement?.kind === 'defer') return runtimeError('RUNTIME_INPUT_INVALID', replacement.reason)
+      if (replacement) normalized = { ...normalized as Record<string, unknown>, content: replacement.content }
+    }
     const normalizedArgsHash = runtimeJsonHash(normalized)
     if (frozenArgs && normalizedArgsHash !== runtimeJsonHash(frozenArgs)) return runtimeError('RUNTIME_IDENTITY_CONFLICT', '原冻结文学参数不能被新归一化改写。')
     if (normalizedArgsHash !== runtimeJsonHash(input.effectiveArgs)) runtimeError('RUNTIME_IDENTITY_CONFLICT', '实际工具参数与原调用的归一化结果不同。')

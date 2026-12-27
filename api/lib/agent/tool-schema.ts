@@ -159,9 +159,15 @@ function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parame
   return { description: tool.description, parameters }
 }
 
+function previousBatchDescription(schema: Record<string, unknown>) {
+  const properties = schema.properties as Record<string, Record<string, unknown>>
+  return { ...schema, properties: { ...properties, writeBatchId: { ...properties.writeBatchId,
+    description: '一次长写入需分批时生成唯一短标识，首段及随后各段复用。同一文件的独立修改省略。仅用于展示进度。' } } }
+}
+
 function withPreBatchWriteSchemas(schemas: Record<string, unknown>[]) {
   return [...schemas, ...schemas.map(schema => ({ ...schema, properties: Object.fromEntries(
-    Object.entries(schema.properties as Record<string, unknown>).filter(([key]) => key !== 'writeBatchId' && key !== 'writeBatchFinal')) }))]
+    Object.entries(schema.properties as Record<string, unknown>).filter(([key]) => key !== 'writeBatchId' && key !== 'writeBatchFinal')) })), ...schemas.map(previousBatchDescription)]
 }
 
 function withoutChapterHeadingOption(schema: Record<string, unknown>): Record<string, unknown> {
@@ -173,7 +179,7 @@ function withoutChapterHeadingOption(schema: Record<string, unknown>): Record<st
 
 function chapterWriteSchemaHistory(schemas: Record<string, unknown>[], readback: boolean) {
   const previous = withPreBatchWriteSchemas(schemas.map(withoutChapterHeadingOption))
-  return readback ? [...schemas, ...previous] : previous
+  return readback ? [...schemas, ...schemas.map(previousBatchDescription), ...previous] : previous
 }
 
 /** Exact alternatives for immutable legacy or server-frozen presentations.
@@ -211,7 +217,7 @@ export function originalToolParameterSchemas(tool: Pick<AgentTool, 'name' | 'des
       content: { ...properties.content, description: LEGACY_PLAN_CONTENT_DESCRIPTION },
       mode: { ...properties.mode, description: LEGACY_PLAN_MODE_DESCRIPTION },
     } }])
-    return [current, preBatch, legacy]
+    return [current, preBatch, previousBatchDescription(legacy), previousBatchDescription(current)]
   }
   if (tool.name === 'memory_search') return [current, toOpenAIParameters(legacyMemorySearchParameters)]
   if (tool.name === 'memory_save') {

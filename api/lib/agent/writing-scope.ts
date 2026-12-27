@@ -613,12 +613,30 @@ export async function lockWritingRunLineage(tx: Prisma.TransactionClient, subjec
   await tx.$queryRaw`SELECT id FROM agent_runs WHERE id = ${subject.runId} AND user_id = ${subject.userId} AND novel_id = ${subject.novelId} FOR UPDATE`
 }
 
-export async function assertWritingTarget(tx: Prisma.TransactionClient, subject: Subject, target: { chapterId?: string; orderIndex?: number;
-  effect?: 'range' | 'replace' | 'append' | 'metadata' | 'changeset' | 'create' }) {
+type WritingTarget = { chapterId?: string; orderIndex?: number;
+  effect?: 'range' | 'replace' | 'append' | 'metadata' | 'changeset' | 'create' }
+
+// Advisory only. Do not acquire manuscript locks after the tool cursor lease.
+// The actual write still locks the lineage and rechecks the original scope.
+export async function draftTargetIssue(tx: Prisma.TransactionClient, subject: Subject & { protectedChapterIds?: ReadonlySet<string> }, chapterId: string) {
+  if (subject.protectedChapterIds?.has(chapterId)) return '该章需要保持原样，请核对实际授权的目标。'
+  try {
+    await checkWritingTarget(tx, subject, { chapterId, effect: 'replace' })
+  } catch (error) {
+    if (error instanceof DataAccessError && ['AUTHOR_CHAPTER_SCOPE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_LOCAL_SCOPE', 'SCOPE_NEEDS_INPUT'].includes(error.code)) return error.message
+    throw error
+  }
+}
+
+export async function assertWritingTarget(tx: Prisma.TransactionClient, subject: Subject, target: WritingTarget) {
   await lockWritingRunLineage(tx, subject)
   if (!await tx.agentRun.findFirst({ where: { id: subject.runId, userId: subject.userId, novelId: subject.novelId, status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { id: true } })) {
     throw new DataAccessError(409, 'RUNTIME_SCOPE_MISMATCH', '当前执行已暂停或结束，不能再写入章节。')
   }
+  return checkWritingTarget(tx, subject, target)
+}
+
+async function checkWritingTarget(tx: Prisma.TransactionClient, subject: Subject, target: WritingTarget) {
   const scope = await readWritingScope(tx, subject)
   const frozen = taskSpecSchema.safeParse(scope.spec).data
   const boundary = originalSelectionBoundary(scope.spec)

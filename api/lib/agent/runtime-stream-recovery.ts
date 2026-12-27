@@ -10,18 +10,33 @@ export function withinStreamWindow(start: number, now: number) {
   return Number.isSafeInteger(start) && start >= 0 && now >= start
 }
 
+// Backoff saturates after five samples. An earlier independent dispatch
+// remains relevant no matter how many verified transient errors preceded it.
+export async function readStreamRetryHistory(tx: RuntimeTx, lease: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, historyHash: string) {
+  const scope = { taskRootId: lease.taskRootId, runId: lease.runId }
+  const history = { payload: { path: ['historyHash'], equals: historyHash } }
+  const prior = await tx.agentExecutionOutbox.findMany({ where: { ...scope, ...history,
+    type: { in: ['model.stream_retry', 'model.transient.retried'] } }, orderBy: { sequence: 'asc' }, take: 5 })
+  const separatedUnknown = prior.some(event => event.type === 'model.stream_retry' && (event.payload as { independent?: boolean }).independent === true)
+    || prior.length === 5 && !!await tx.agentExecutionOutbox.findFirst({ where: {
+      ...scope, type: 'model.stream_retry', sequence: { gt: prior[4].sequence },
+      AND: [history, { payload: { path: ['independent'], equals: true } }],
+    }, select: { id: true } })
+  return { prior, separatedUnknown }
+}
+
 // The stream ended without a usable tool call. Never reopen the old dispatch.
 // Verify a paid gateway failure outside the transaction, then re-read under the lease.
 async function inspect(tx: RuntimeTx, lease: RunLeaseToken, id: string) {
   const { frame, configuration } = await readExecutionStateInTransaction(tx, lease.taskRootId)
   if (frame.state.pendingOperationId !== id || frame.state.phase !== 'awaiting_operation') return null
   const op = await tx.agentOperation.findUnique({ where: { id } })
-  if (!op || op.taskRootId !== lease.taskRootId || op.originRunId !== lease.runId || op.status !== 'unknown'
+  if (!op || op.taskRootId !== lease.taskRootId || op.status !== 'unknown'
     || op.operationKey !== 'exec:' + (frame.state.nextOperationSequence - 1) || op.action !== 'workspaceAgent') return null
   const model = configuration.model, price = textModelPrice(op)
   if (!price || price.modelTier !== model.tier || !model.tokenPrice || runtimeJsonHash(price) !== runtimeJsonHash(model.tokenPrice)) return null
   const proof = await readTurn(tx, op, model.customModelId ?? model.tier, true)
-  if (!proof) return null
+  if (!proof || proof.originalRunId !== lease.runId) return null
   const attempt = await tx.agentProviderAttempt.findUniqueOrThrow({ where: { id: proof.attemptId }, include: { usageReceipt: true } })
   const reason = (attempt.result as { result?: { reason?: string } } | null)?.result?.reason
   if (reason !== 'stream_error' && reason !== 'transport_error' && reason !== 'aborted') return null
@@ -34,13 +49,13 @@ async function inspect(tx: RuntimeTx, lease: RunLeaseToken, id: string) {
   const usage = attempt.usageReceipt
   if (usage && usage.settlementStatus !== 'pending') return null
   const historyHash = recoveryHistory(frame.state.messages)
-  const prior = await tx.agentExecutionOutbox.findMany({ where: { taskRootId: lease.taskRootId, runId: lease.runId,
-    type: { in: ['model.stream_retry', 'model.transient.retried'] }, payload: { path: ['historyHash'], equals: historyHash } }, orderBy: { sequence: 'asc' }, take: 5 })
+  const { prior, separatedUnknown } = await readStreamRetryHistory(tx, lease, historyHash)
   const started = prior[0] ? Number((prior[0].payload as { started: number }).started) : attempt.updatedAt.getTime()
   if (!withinStreamWindow(started, (await databaseNow(tx)).getTime())) return null
   return { proof, usageHash: usage?.observationHash ?? null, requestId: links[0]?.requestId, frame, started, historyHash,
+    sameDeviceOwner: !lease.device || attempt.ownerEpoch === lease.epoch,
     count: prior.length, zeroUsage: isExplicitlyZeroProviderUsage(usage), goal: !!goal,
-    separatedUnknown: prior.some(event => event.type === 'model.stream_retry' && (event.payload as { independent?: boolean }).independent === true),
+    separatedUnknown,
     dispatched: attempt.dispatchedAt!.getTime(), ended: attempt.updatedAt.getTime() }
 }
 
@@ -72,7 +87,9 @@ export async function continueBrokenStream(lease: RunLeaseToken, signal: AbortSi
     // history is a real provider failure, not grounds to buy endlessly;
     // the author may still retry or steer the original task.
     const independent = !current.zeroUsage && !confirmed
-    if (independent && current.goal) return false
+    // A replacement device did not observe the original dispatch. Only a
+    // verified rejection/zero-use receipt permits automatic continuation.
+    if (independent && (current.goal || !current.sameDeviceOwner)) return false
     if (independent && current.separatedUnknown) return 'unavailable' as const
     signal.throwIfAborted()
     const { proof, frame, started, historyHash } = current

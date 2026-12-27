@@ -46,6 +46,8 @@ export type ToolContext = {
   chapterId: string | null
   /** Destination of this single body proposal, shared by preflight, permission UI and dispatch. */
   resolvedWriteChapterId?: string
+  /** Set only after assembling a complete draft from this task's verified parts. */
+  assembledReplacement?: { target: string; chapterRevision?: number; planHash?: string }
   sessionId: string
   runId: string
   /** Current legacy run.started receipt, injected by the loop. It cannot be
@@ -63,6 +65,7 @@ export type ToolContext = {
   planContentHashes?: Map<string, string>
   /** Same execution’s observed content+link version; never populated from tool arguments. */
   planSemanticHashes?: Map<string, string>
+  planReplacementReads?: Map<string, { hash: string; end: number; total: number }>
   /** Actual answers from this execution’s question mailbox, never model arguments. */
   authorQuestionAnswers?: Map<string, { userId: string; novelId: string; runId: string; question: string; answer: string; answeredAt?: Date; purpose?: 'novel_direction' }>
   /** 作者明确要求“已有/前文保持不变”时，本轮启动前已存在的章节集合。 */
@@ -86,6 +89,7 @@ export type ToolContext = {
   /** Only the verified pre-existing durable plan operation may preserve legacy creation. Never model input. */
   legacyPlanCreationReplay?: true
   /** Durable or approved saves execute against their already resolved target. */
+  writeBatches?: import('../write-batch-progress.js').WriteBatches
   planSaveTargetResolved?: true
   /** The author saw a new file in the approval request; never reuse a file concurrently created at that identity. */
   planSaveApprovedCreate?: true

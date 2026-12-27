@@ -1,6 +1,8 @@
 import { COMPATIBILITY_TOKEN_LIMIT } from './execution-control.js'
 import { z } from 'zod'
 import { toolRestrictionSchema } from './tool-local-failure.js'
+import { writeBatchesSchema } from './write-batch-progress.js'
+import { replacementDraftSchema } from './replacement-draft.js'
 import { writeCutoffCounts } from './write-sections.js'
 
 /**
@@ -69,6 +71,8 @@ const runCheckpointFields = {
   consumedReviewDecisionFeedback: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
   toolRestrictions: z.array(toolRestrictionSchema).optional(),
   writeCutoffs: writeCutoffCounts.optional(),
+  replacementDraft: replacementDraftSchema.optional(),
+  writeBatches: writeBatchesSchema.optional(),
   // One persisted conversion identity, never replenished by resume. It allows
   // one authenticated diagnostic read before correcting legacy locator input.
   inputProtocolRecovery: z.object({ protocol: z.literal(2), key: z.string().regex(/^[a-f0-9]{64}$/u) }).strict().optional(),

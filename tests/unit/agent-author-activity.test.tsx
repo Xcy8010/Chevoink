@@ -2125,6 +2125,21 @@ it.each(['chapter_edit_range', 'memory_save', 'chapter_read', 'skill_load'])('ke
   }
 })
 
+it('keeps consecutive rejected inputs silent through the live correction and history', () => {
+  const failures = ['a', 'b', 'c'].map(id => message('dm-' + id.repeat(48), [
+    call(id, 'chapter_read', { status: 'failed', argumentRejected: true, summary: '参数校验失败' }),
+  ]))
+  const view = render(<Transcript messages={failures} active="r" />)
+  expect(view.container.textContent).not.toContain('参数校验失败')
+  for (const status of ['running', 'success'] as const) {
+    const messages = [...failures, message('dm-' + 'd'.repeat(48), [call('ok', 'chapter_read', { status })])]
+    const { byMessage } = projectActivityGroups(messages)
+    expect(byMessage.get(failures[0].id)?.get('a')?.calls.map(c => c.callId)).toEqual(['ok'])
+    view.rerender(<Transcript messages={messages} active={status === 'running' ? 'r' : undefined} />)
+    expect(view.container.textContent).not.toContain('参数校验失败')
+  }
+})
+
 it('does not reconcile unrelated targets or a new run with a rejected call', () => {
   const first = message('dm-' + 'a'.repeat(48), [call('bad', 'chapter_edit_range', { status: 'failed', argumentRejected: true })])
   for (const [id, run] of [['different', 'r'], ['internal-chapter-id', 'other']]) {

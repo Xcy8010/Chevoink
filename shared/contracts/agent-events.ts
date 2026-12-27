@@ -619,6 +619,8 @@ export type AgentRunTiming = {
   /** A durable task can retain message identities across several runs. */
   scopeId?: string
   sourceRunId?: string
+  /** Read-only placement of a queued attempt that has never started. */
+  awaitingExecution?: 'device' | 'server'
   /** Actual successful completion of this execution scope, including resume. */
   completedAt?: string | null
   elapsedMs: number | null

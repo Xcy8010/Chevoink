@@ -80,12 +80,11 @@ describe('native repeated observations preserve progress truth without a task-st
       }))]
       source.snapshotHash = runtimeJson(source.state).hash
       const result = await advanceDurableToolStagnation(lease)
-      if (index < 3) expect(result).toBeNull()
-      else expect(result).toMatchObject({ kind: 'needs_attention', reason: expect.stringContaining('计划') })
-      expect(mocks.events.at(-1)?.payload.writeCutoffs).toMatchObject({ plan: index, chapter: 0 })
+      expect(result).toBeNull()
+      expect(mocks.events.at(-1)?.payload.writeCutoffs).toMatchObject({ plan: index === 1 ? 1 : 2, chapter: 0 })
     }
   })
-  it('pauses only a repeatedly truncated writer after observed failures, counting a batch once and preserving reads', async () => {
+  it('keeps repeated cutoffs recoverable, counting a batch once and preserving reads and historic stops', async () => {
     cutoff(1, false)
     expect(await advanceDurableToolStagnation(lease)).toBeNull()
     observedBatch(2)
@@ -93,6 +92,15 @@ describe('native repeated observations preserve progress truth without a task-st
     cutoff(3, true)
     expect(await advanceDurableToolStagnation(lease)).toBeNull()
     cutoff(4, true)
+    expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    expect(await advanceDurableToolStagnation(lease)).toBeNull()
+    expect(mocks.events).toHaveLength(4)
+    // A historical paused decision is immutable. Reconstruct the old proof.
+    const payload = mocks.events.at(-1)!.payload
+    payload.writeCutoffs = { plan: 0, chapter: 3, chapterChars: 1700 }
+    const applied = mocks.frames.get(mocks.current)!
+    applied.state.stagnation!.payloadHash = runtimeJson(payload).hash
+    applied.snapshotHash = runtimeJson(applied.state).hash
     expect(await advanceDurableToolStagnation(lease)).toMatchObject({ kind: 'needs_attention', reason: expect.stringContaining('章节') })
     expect(await advanceDurableToolStagnation(lease)).toMatchObject({ kind: 'needs_attention' })
     const resumed = { ...lease, runId: 'resumed' }
@@ -112,8 +120,7 @@ describe('native repeated observations preserve progress truth without a task-st
     for (const index of [6, 7]) {
       cutoff(index, true, 720)
       const result = await advanceDurableToolStagnation(lease)
-      if (index === 6) expect(result).toBeNull()
-      else expect(result).toMatchObject({ kind: 'needs_attention' })
+      expect(result).toBeNull()
     }
   })
   it('continues smaller write attempts and bounds repeated or oscillating sizes across worker recovery', async () => {
@@ -121,10 +128,9 @@ describe('native repeated observations preserve progress truth without a task-st
     for (const [index, chars] of sizes.entries()) {
       cutoff(index + 1, index > 0, chars)
       const decision = await advanceDurableToolStagnation(lease)
-      if (index === sizes.length - 1) expect(decision?.kind).toBe('needs_attention')
-      else expect(decision).toBeNull()
+      expect(decision).toBeNull()
     }
-    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 3, chapterChars: 700 })
+    expect(mocks.events.at(-1)?.payload.writeCutoffs).toEqual({ plan: 0, chapter: 2, chapterChars: 700 })
     expect(mocks.events.at(-1)?.payload.progressSequence).toBe('0')
   })
   it.each(['speed', 'custom'])('checks the %s budget after a completed tool batch', async tier => {
@@ -197,8 +203,8 @@ it('continues a settled serialized tool attempt without creating a fake operatio
     usage: { promptTokens: 20, completionTokens: 3, totalTokens: 23, promptCacheHitTokens: null, promptCacheMissTokens: null } } }
   mocks.attempts.mockResolvedValue([{ result, resultHash: runtimeJson(result).hash }])
   let current = observedBatch(1)
-  for (const expected of ['continued', 'needs_attention']) {
-    const candidate = expected === 'continued' ? content : content.replace('下一章', '第十章')
+  for (const [index, expected] of ['continued', 'continued', 'needs_attention'].entries()) {
+    const candidate = index === 0 ? content : content.replace('下一章', '第十章')
     const receipt = { ...result, result: { ...result.result, content: candidate } }
     mocks.attempts.mockResolvedValue([{ result: receipt, resultHash: runtimeJson(receipt).hash }])
     append({ ...current.state, phase: 'awaiting_operation', pendingOperationId: 'provider' })
@@ -207,8 +213,8 @@ it('continues a settled serialized tool attempt without creating a fake operatio
     expect(step?.kind).toBe(expected)
     current = mocks.frames.get(mocks.current)!
   }
-  expect(mocks.events).toHaveLength(1)
-  expect(mocks.events[0].payload.reason).toBe('protocol_invocation')
+  expect(mocks.events).toHaveLength(2)
+  expect(mocks.events.map(event => event.payload.reason)).toEqual(['protocol_invocation', 'protocol_invocation'])
   expect(mocks.frames.get(3)?.state.messages.at(-1)?.content).toContain('尚未执行')
   expect(mocks.frames.get(2)?.state.messages.at(-1)?.content).toBe(content)
   expect(current.state.messages.filter(message => message.role === 'assistant' && message.toolCalls?.some(call => call.name === 'chapter_create'))).toEqual([])

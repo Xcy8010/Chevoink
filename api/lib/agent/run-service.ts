@@ -99,7 +99,7 @@ import { fallbackSessionTitle, isDefaultSessionTitle } from './session-title.js'
 import { withUserRunLock } from './run-lock.js'
 import { admitGoalRun, bindGoalRun, type GoalRunAdmission } from './goal-run-admission.js'
 import { assertGoalFence, readGoalExecution } from './goal-fence.js'
-import { readHumanAdmission, withHumanAdmission } from './goal-activation-authority.js'
+import { readHumanAdmission, withHumanAdmission, type ClientPlacementProtocol } from './goal-activation-authority.js'
 import { authorRequestModel } from './message-client-request.js'
 import { addNextPromptInstruction, allowsModelNextPrompt, allowsNextPrompt } from './next-prompt.js'
 import { freezeModelAssignments, readRecentComposerModel, resolveAssignedModel, resolveComposerModelChoice } from './model-assignments.js'
@@ -124,7 +124,7 @@ export type StartLoopRunOptions = {
   /** Issued only by the authenticated HTTP boundary, never inferred from user-role messages. */
   humanOrigin?: 'http'
   /** Compatibility claim only. Queue dispatch reads its own committed source. */
-  clientPlacementProtocol?: 1
+  clientPlacementProtocol?: ClientPlacementProtocol
   /**
    * 并发额度作用域：interactive=作者手工发起（受 agentUserMaxConcurrent 约束）；
    * orchestration=task_spawn / task_send 拉起的跨任务编排，改用编排专用上限（主控 + 派生窗口）。
@@ -799,7 +799,7 @@ export async function startLoopRunLocked(
     // options. Its effective default belongs in the frozen task contract.
     const startInput = freshGoal ? input : { ...input, creativeFreedom }
     const startRequest = JSON.parse(JSON.stringify({ ...(options.humanOrigin === 'http' && !options.goal && options.concurrencyScope !== 'orchestration'
-      ? { ...withHumanAdmission(startInput, clientPlacementProtocol), ...(clientInputHash && { clientInputHash }), ...(freshAuthorRequest ? { newTask: true } : {}) } : startInput),
+      ? { ...withHumanAdmission(startInput, clientPlacementProtocol ? 1 : undefined), ...(clientInputHash && { clientInputHash }), ...(freshAuthorRequest ? { newTask: true } : {}) } : startInput),
       ...(authorSteering ? { authorSteering } : {}),
       customModelAdmission: modelTier === 'custom' && input.customModelId && modelRuntime.customModelRevision
         ? { id: input.customModelId, revision: modelRuntime.customModelRevision } : undefined })) as Prisma.InputJsonValue
@@ -859,8 +859,8 @@ export async function startLoopRunLocked(
         && !session.spawnedFromRunId && (input.agentProfile ?? 'orchestrator') === 'orchestrator'
       if (authorWritingScope && input.mode !== 'build') throw new DataAccessError(400, 'INVALID_ARGUMENTS', '正文任务解释只适用于创作模式。')
       if (freshGoal?.placementProtocolVersion === 1
-        || (clientPlacementProtocol === 1 || scheduled) && !options.goal) {
-        placement = await chooseNewExecutionPlacement(tx, userId)
+        || (clientPlacementProtocol || scheduled) && !options.goal) {
+        placement = await chooseNewExecutionPlacement(tx, userId, clientPlacementProtocol)
       }
       const { issueWritingCoordination, isDeferredWritingRequest, waitsForAuthorWritingConfirmation } = await import('./coordinated-writing-input.js')
       if (placement && !options.goal && !scheduled
@@ -1235,7 +1235,7 @@ export async function resolveLoopRunQuestion(
   callId: string,
   response: AgentQuestionDecision | string,
   requestId?: string,
-  clientPlacementProtocol?: 1,
+  clientPlacementProtocol?: ClientPlacementProtocol,
 ): Promise<ResolveAgentQuestionResponse> {
   const run = await findOwnedLoopRun(userId, runId)
   const decision = typeof response === 'string' ? { answer: response } : response
@@ -1470,11 +1470,18 @@ export async function dispatchPlacedGoalContinuation(userId: string, runId: stri
   await executeOwnedPersistedLoopRun(run)
 }
 
+// A busy session or unreconciled device can occupy a page indefinitely.
+// Advance independently by stable lease ids. Each tick still admits one
+// bounded page per pool, and a new process can safely restart at the head.
+let deviceRecoveryAfter: string | undefined
+let cloudRecoveryAfter: string | undefined
+
 /** B0 recovery batch for existing durable tasks, separate from legacy cleanup.
  * Discovery is only a hint: the
  * dispatcher must acquire the original lease and revalidate the saved frame.
  * Unknown operations are reconciled/paused by that same executor, never reset. */
 export async function recoverDurableLoopRuns() {
+  const deviceAfter = deviceRecoveryAfter
   const deviceCandidates = await runtimeTransaction(async tx => {
     const now = await databaseNow(tx)
     return tx.$queryRaw<Array<{ runId: string; userId: string }>>`
@@ -1491,9 +1498,11 @@ export async function recoverDurableLoopRuns() {
         AND o.kind = 'provider' AND o.status = 'unknown'
         AND NOT EXISTS (SELECT 1 FROM agent_goal_executions g WHERE g.run_id = r.id)
         AND NOT EXISTS (SELECT 1 FROM agent_child_execution_grants c WHERE c.child_run_id = r.id)
-      ORDER BY l.updated_at, l.run_id LIMIT 32
+        AND l.run_id > ${deviceAfter ?? ''}
+      ORDER BY l.run_id LIMIT 32
     `
   })
+  if (deviceAfter === deviceRecoveryAfter) deviceRecoveryAfter = deviceCandidates.length === 32 ? deviceCandidates.at(-1)?.runId : undefined
   if (deviceCandidates.length) {
     const { pauseExpiredDeviceProviderRun } = await import('./runtime-lifecycle.js')
     for (const { runId, userId } of deviceCandidates) {
@@ -1504,18 +1513,20 @@ export async function recoverDurableLoopRuns() {
       }
     }
   }
+  const cloudAfter = cloudRecoveryAfter
   const candidates = await runtimeTransaction(async tx => {
     const now = await databaseNow(tx)
     return tx.agentRunLease.findMany({
-      where: { enabled: true, OR: [{ expiresAt: null }, { expiresAt: { lte: now } }],
+      where: { ...(cloudAfter ? { runId: { gt: cloudAfter } } : {}), enabled: true, OR: [{ expiresAt: null }, { expiresAt: { lte: now } }],
         run: { engine: 'loop', runtimeProtocolVersion: 1, status: { in: ['queued', 'running'] },
           taskRoot: { is: { status: { in: ['active', QUESTION_CLOSING_ROOT_STATUS] }, authorizationMode: 'legacy', AND: [{ OR: [{ executionLocation: null }, { executionLocation: 'cloud' }] }], OR: [
             { executionState: { isNot: null } }, { events: { some: { type: 'execution.bootstrap.admitted' } } },
           ] } } } },
-      orderBy: [{ updatedAt: 'asc' }, { runId: 'asc' }], take: 32,
+      orderBy: { runId: 'asc' }, take: 32,
       select: { run: { select: { id: true, userId: true, sessionId: true, taskRoot: { select: { executionState: { select: { taskRootId: true } } } }, incomingChildGrant: { select: { kind: true } } } } },
     })
   })
+  if (cloudAfter === cloudRecoveryAfter) cloudRecoveryAfter = candidates.length === 32 ? candidates.at(-1)?.run.id : undefined
   // Parked questions are absent from the scan until their decision is admitted.
   // A concurrent scan cannot steal an active owner or resume a stop.
   return Promise.all(candidates.map(async ({ run }) => {

@@ -1,3 +1,4 @@
+import { unfinishedBatch, repeatedWritePart } from './write-batch-progress.js'
 import { styleLearnTool } from './tools/style-learn.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import { DataAccessError } from '../prisma.js'
@@ -18,6 +19,8 @@ import { originalToolParameterSchemas } from './tool-schema.js'
 import { legacyMemorySaveParameters, legacyMemorySearchParameters, previousMemorySaveParameters, typedMemorySaveParameters } from './memory-tool-parameters.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
 import { env } from '../../config/env.js'
+import { draftTargetIssue } from './writing-scope.js'
+import { replacementStep } from './replacement-draft.js'
 import { requestToolApproval, pollToolApproval, readCommitReviewApproval, readToolApprovalOutcome } from './runtime-approval.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 import { runtimeError, runtimeJson } from './runtime-common.js'
@@ -237,7 +240,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     // prepared request on its original receipt path, even after delivery.
     // The original plan still exists after its last update clears unfinished
     // items; later calls in that same batch must not redo the delivered work.
-    if (current.frame.state.phase === 'idle' && current.frame.state.liveInputPhase !== 'apply' && isCompletedWritingRepeatProposal(call.name)
+    if (current.frame.state.phase === 'idle' && !frame.state.replacementDraft && !unfinishedBatch(frame.state.writeBatches) && current.frame.state.liveInputPhase !== 'apply' && isCompletedWritingRepeatProposal(call.name)
       && (await readDurableTodoItems(tx, root.id, frame.revision)).length > 0
       && await readWritingTodoSyncDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }, originalSpec)) {
       return { deferred: await deferToolProposalInTransaction(tx, lease, frame, call,
@@ -441,6 +444,21 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
       if (baseline?.kind !== 'chapter') return { reject: { cursor, callId: call.id, tool } }
       ctx.durableContent = { ...capability, chapterId: target, expectedRevision: baseline.revision }
     }
+    const repeat = current.frame.state.phase === 'idle' && repeatedWritePart(frame.state.writeBatches, call.name, args,
+      ctx.durableContent?.chapterId ?? ctx.durablePlan?.expected.id)
+    if (repeat) return { deferred: await deferToolProposalInTransaction(tx, lease, frame, call, repeat, 'author', undefined, true) }
+    const replacement = replacementStep(frame.state.replacementDraft, call.name, args,
+      ctx.durableContent?.chapterId ?? ctx.durablePlan?.expected.id, ctx.durableContent?.expectedRevision ?? ctx.durablePlan?.expected.hash)
+    if (replacement?.kind === 'defer' && current.frame.state.phase === 'idle') {
+      const issue = replacement.draft?.action === 'chapter_write' && replacement.draft.parts.length === 1
+        ? await draftTargetIssue(tx, ctx, replacement.draft.target) : undefined
+      return { deferred: await deferToolProposalInTransaction(tx, lease, frame, call, issue ?? replacement.reason,
+        'author', issue ? undefined : replacement.draft, !!issue || !replacement.draft) }
+    }
+    if (replacement?.kind === 'commit') {
+      args.content = replacement.content
+      ctx.assembledReplacement = { target: frame.state.replacementDraft!.target }
+    }
     // A prepared operation has an immutable input and must recover through its
     // original receipt path. Only a genuinely unreserved proposal can defer.
     if (current.frame.state.phase === 'idle' && ['chapter_write', 'chapter_append', 'chapter_edit_range'].includes(call.name)) {
@@ -472,7 +490,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     }
     const needsApproval = !resumeTool && (grant.permission === 'ask' || grant.alwaysConfirm || serviceConfirmation || personalization === 'confirm'
       || Boolean(chapterApproval === undefined ? await readToolApprovalOutcome(tx, lease, frame.snapshotHash, call.id, call.name, call.arguments) : chapterApproval))
-    return { tool, args, ctx, cursor, historicalWriter, needsApproval }
+    return { tool, args, ctx, cursor, historicalWriter, needsApproval, replacement }
   })
   if ('deferred' in selected) return { kind: 'context' as const, frame: selected.deferred! }
   if ('recover' in selected) {
@@ -494,6 +512,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     const normalize = (raw: unknown) => {
       const parsed = selected.tool.parameters.parse(normalizeToolInput(selected.tool, raw, selected.ctx.agentReviewReadbackEnabled)) as Record<string, unknown>
       return Object.fromEntries(Object.entries({ ...routedPlanSaveArgs(parsed, selected.ctx.durablePlan?.saveRoute),
+        ...(selected.replacement?.kind === 'commit' ? { content: selected.replacement.content } : {}),
         ...(selected.ctx.durableContent ? { chapterId: selected.ctx.durableContent.chapterId } : {}),
         ...(selected.ctx.durableCreate ? { title: String(parsed.title).trim() } : {}),
       }).filter(([, value]) => value !== undefined))

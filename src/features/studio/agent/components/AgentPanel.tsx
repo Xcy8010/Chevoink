@@ -1,4 +1,7 @@
 import SelectionAction from '../../components/SelectionAction'
+import { deviceRequestId } from '../device-runtime-support'
+import { useDeviceHealth } from '../device-execution-client'
+import { executionWaitLabel, executionWaitTarget } from '../execution-wait'
 import { isContinuationRequest } from '../../../../../shared/agent-continuation.js'
 import { getAgentToolPresentation } from '../../../../../shared/agent-tool-presentation.js'
 import type { AgentModelSelection } from '../../../../../shared/contracts/agent-model-assignments.js'
@@ -918,6 +921,18 @@ export function AgentPanel({
   })
   const activityRunActive = !stoppingCurrentRun && !observingInterrupted && selectAgentActivityRunActive(goalView, phase)
   const working = activityRunActive && (panelPhase === 'starting' || panelPhase === 'running') && !pendingApproval && !pendingQuestion
+  const deviceHealth = useDeviceHealth()
+  const activeTiming = useMemo(() => {
+    if (!working || !runId) return
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message.runTiming && (message.runTiming.sourceRunId ?? message.runId) === runId) return message.runTiming
+    }
+  }, [working, runId, messages])
+  const executionWait = working && runId && !wait && !observingInterrupted && !stoppingCurrentRun
+    ? executionWaitLabel(activeTiming, deviceHealth, queueQuery.data?.latestRunId === runId && queueQuery.data.latestRunStatus === 'queued')
+    : undefined
+  const waitTarget = executionWait && runId ? executionWaitTarget(presentation.messages, runId, blockInfoById) : undefined
   const showResumeThinking = Boolean(continuingRunId) || working && resumeAwaitingOutput
   const liveInputWaiting = useMemo(() => {
     if (!working || !runId) return undefined
@@ -953,7 +968,7 @@ export function AgentPanel({
   const activityVisible = Boolean(waitReason || currentActivity || continuingActivity || correcting || presentation.motion.groupId)
   const resuming = showResumeThinking && goalView.ownedRun || working && lastUserRequest?.runId === runId
     && lastUserRequest.parts.some(part => part.type === 'text' && isContinuationRequest(part.text)) && !lastBlock?.hasAuthorOutput
-  const showThinkingAfterRun = !activityVisible && !liveInputWaiting && (showResumeThinking || resuming || silentReply
+  const showThinkingAfterRun = !executionWait && !activityVisible && !liveInputWaiting && (showResumeThinking || resuming || silentReply
     || working && presentation.waitingAfterFailure && !presentation.motion.ticket && !presentation.motion.text)
   const toolMotion = waitReason || showThinkingAfterRun || (!activityVisible && liveInputWaiting) || stoppingCurrentRun || observingInterrupted
     ? { ...presentation.motion, suspended: true as const } : presentation.motion
@@ -1049,7 +1064,7 @@ export function AgentPanel({
     setGoalError(undefined)
     try {
       const snapshot = await actOnAgentGoal(sessionId, goal.id, {
-        requestId: crypto.randomUUID(), expectedStateVersion: goal.stateVersion, action,
+        requestId: deviceRequestId(), expectedStateVersion: goal.stateVersion, action,
       })
       setGoalSnapshot(snapshot, sessionId)
       if (action === 'cancel') setGoalMode(false)
@@ -1073,7 +1088,7 @@ export function AgentPanel({
     setActionError(null)
     try {
       const snapshot = await actOnAgentGoal(sessionId, goal.id, {
-        requestId: crypto.randomUUID(), expectedStateVersion: goal.stateVersion, action: 'resume',
+        requestId: deviceRequestId(), expectedStateVersion: goal.stateVersion, action: 'resume',
       })
       if (viewSession.current !== sessionId || useAgentStore.getState().goal?.id !== goal.id) return
       setGoalSnapshot(snapshot, sessionId)
@@ -1101,7 +1116,7 @@ export function AgentPanel({
       await windowConfiguration.ready()
       const picked = modelPreference.hasPickedModel()
       const input = {
-        requestId: crypto.randomUUID(),
+        requestId: deviceRequestId(),
         objective,
         options: {
           mode: 'build' as const,
@@ -1149,7 +1164,7 @@ export function AgentPanel({
     setGoalError(undefined)
     try {
       const snapshot = await updateAgentGoal(sessionId, base.id, {
-        requestId: crypto.randomUUID(), expectedStateVersion: base.stateVersion, expectedRevision: base.revision, objective,
+        requestId: deviceRequestId(), expectedStateVersion: base.stateVersion, expectedRevision: base.revision, objective,
       })
       if (viewSession.current !== sessionId || goalEditorEpoch.current !== editorEpoch || useAgentStore.getState().goal?.id !== base.id) return
       setGoalSnapshot(snapshot, sessionId, 0)
@@ -1393,7 +1408,7 @@ export function AgentPanel({
         pinnedSubagentId, publicWebQuestion, taskApprovalTools, modelTier, customModelId, selectedReasoningEffort])
       const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, resumeModel, signature])
       const uncertain = unconfirmedStart(useOutgoingMessages.getState().items, sendScope, novelId, sessionId, signature)
-      const clientRequestId = uncertain?.clientRequestId ?? (queueRetry.current?.signature === retryKey ? queueRetry.current.id : crypto.randomUUID())
+      const clientRequestId = uncertain?.clientRequestId ?? (queueRetry.current?.signature === retryKey ? queueRetry.current.id : deviceRequestId())
       let unconfirmed = uncertain?.unconfirmed
       if (uncertain) useOutgoingMessages.getState().remove(uncertain.id)
       const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
@@ -2129,7 +2144,7 @@ export function AgentPanel({
       <div ref={scrollRef} onScroll={handleMessagesScroll} className={cn('agent-conversation-scroll min-h-0 overflow-y-auto', mobileScrollbar && 'agent-conversation-scroll--mobile')}>
       {!composerScopePending && <SelectionAction key={sendScope} selector="[data-agent-quote]" onAdd={text => {
         useAgentStore.getState().addComposerReference({
-          id: crypto.randomUUID(), excerpt: true, offset: 0, kind: 'agent', name: 'Agent 回复',
+          id: deviceRequestId(), excerpt: true, offset: 0, kind: 'agent', name: 'Agent 回复',
           text, startLine: 1, endLine: 1,
         })
       }} />}
@@ -2157,12 +2172,12 @@ export function AgentPanel({
                 // Expanding execution history must not turn internal goal
                 // continuation context into another author request.
                 if (!shouldRenderAuthorMessage(message)) return null
-                const waitingForLiveReply = !activityVisible && message.id === liveInputWaiting
+                const waitingForLiveReply = !executionWait && !activityVisible && message.id === liveInputWaiting
                 const previousModel = modelChanges.get(message.id)
                 const block = blockByAuthorId.get(message.id)
                 const preparing = !message.liveInput && !block && message.id === lastUserRequest?.id && message.delivery?.status !== 'failed'
                   && (message.delivery?.status === 'sending' || message.requestTiming?.status === 'running' || working && message.runId === runId)
-                const headerActive = preparing || Boolean(active && runId && block?.runIds?.includes(runId))
+                const headerActive = preparing || (executionWait ? waitTarget === message.id : Boolean(active && runId && block?.runIds?.includes(runId)))
                 const blockTiming = block ? blockTimings.get(block.firstId) : undefined
                 const pendingBlockTiming = blockTiming?.elapsedMs === null && (blockTiming.status === 'unknown' || blockTiming.status === 'running')
                 const timing = pendingBlockTiming && headerActive && message.requestTiming?.status === 'running'
@@ -2197,6 +2212,7 @@ export function AgentPanel({
                   </div> : !messageActions && showSummary ? <div aria-hidden className="h-7 mobile:h-10" /> : null}
                   {showSummary ? <div className="agent-reading-column pt-3">
                     <Suspense fallback={null}><AuthorActivitySummary timing={timing ?? unknownRunTiming()} active={headerActive} open={summaryOpen} waiting={Boolean(waitReason)}
+                      pendingLabel={message.delivery?.status === 'sending' ? '正在发送' : executionWait}
                       openingPending={!showThinkingAfterRun && !activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && headerActive && (preparing || working) && !block?.hasAuthorOutput}
                       onToggle={block?.ops && !headerActive && !settling ? () => toggleBlock(block.firstId) : undefined} /></Suspense>
                   </div> : null}
@@ -2212,7 +2228,7 @@ export function AgentPanel({
               const isBlockFirst = block?.firstId === message.id
               const isBlockLast = block?.lastId === message.id
               const messageRunActive = (message.runTiming?.sourceRunId ?? message.runId) === livePresentationRun
-              const blockRunActive = active && runId !== null && Boolean(block?.runIds?.includes(runId))
+              const blockRunActive = executionWait ? waitTarget === (block?.authorId ?? block?.firstId) && Boolean(block) : active && runId !== null && Boolean(block?.runIds?.includes(runId))
               const messageActivities = activityGroups.byMessage.get(message.id)
               const hasActivity = message.parts.some(part => part.type === 'context-compaction') || messageActivities && [...messageActivities.values()].some(group => group.messageId === message.id)
               const hasProcess = Boolean(block?.ops)
@@ -2260,7 +2276,7 @@ export function AgentPanel({
                   className={cn('agent-reading-column group/reply min-w-0', message.id !== lastAssistantId && !messageRunActive && 'agent-msg-cv')}
                 >
                   <Suspense fallback={null}>
-                  {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen} waiting={Boolean(waitReason)}
+                  {showSummary ? <AuthorActivitySummary timing={timing} active={blockRunActive} open={processOpen} waiting={Boolean(waitReason)} pendingLabel={executionWait}
                     openingPending={!activityVisible && !showResumeThinking && !resuming && !liveInputWaiting && blockRunActive && working && !block?.hasAuthorOutput}
                     onToggle={hasProcess && !blockRunActive && !settling ? () => toggleBlock(message.id) : undefined} /> : null}
                   {authorParts}
@@ -2304,6 +2320,8 @@ export function AgentPanel({
             })}
             {waitReason ? <div className="agent-reading-column -mt-1">
               <AgentWaitNotice reason={waitReason} />
+            </div> : executionWait && !waitTarget ? <div className="agent-reading-column -mt-1">
+              <span role="status" className="agent-processing-shimmer text-sm leading-6" data-awaiting-execution>{executionWait}</span>
             </div> : showThinkingAfterRun ? <div className="agent-reading-column -mt-1">
               {resuming ? <span role="status" className="text-sm text-[var(--text-secondary)]">正在接续原任务，核对已保存的进度…</span> : <AuthorThinking />}
             </div> : null}

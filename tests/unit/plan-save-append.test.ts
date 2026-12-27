@@ -23,6 +23,37 @@ beforeEach(() => {
   vi.mocked(prisma.agentArtifact.findFirst).mockResolvedValue(original as never)
   vi.mocked(prisma.agentArtifact.updateMany).mockResolvedValue({ count: 1 })
 })
+it('never replaces the original plan with one section but accepts an authorized append', async () => {
+  const section = { ...args(), writeBatchId: 'new-section' }
+  expect(await planSaveTool.execute(ctx, { ...section, mode: 'replace' })).toMatchObject({ outcome: 'failed', failureCode: 'PLAN_PARTIAL_REPLACEMENT' })
+  expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
+  expect(prisma.agentArtifact.update).not.toHaveBeenCalled()
+  expect((await planSaveTool.execute(ctx, section)).outcome).not.toBe('failed')
+})
+
+it.each(['other plan', 'renamed', 'content', 'unchanged'])('pins a staged replacement to the full read, including title and identity: %s', async change => {
+  const scope = { ...ctx, planReplacementReads: new Map(), planContentHashes: new Map() }
+  await planReadTool.execute(scope, { planId: 'p', offset: 100 })
+  expect(scope.planReplacementReads.get('p').end).toBe(0)
+  await planReadTool.execute(scope, { planId: 'p', limit: 200 })
+  await planReadTool.execute(scope, { planId: 'p', offset: 200 })
+  const read = scope.planReplacementReads.get('p')
+  expect(read.end).toBe(original.content.length)
+  const revised = change === 'other plan' ? { ...original, id: 'q' } : change === 'renamed' ? { ...original, title: '作者的新标题' }
+    : change === 'content' ? { ...original, content: '作者的新正文' } : original
+  vi.mocked(prisma.agentArtifact.findFirst).mockResolvedValue(revised as never)
+  const result = await planSaveTool.execute({ ...scope, assembledReplacement: { target: 'p', planHash: read.hash } },
+    { planId: revised.id, title: original.title, content: '完整段落。'.repeat(100), writeBatchId: 'replace:boat:2', writeBatchFinal: true })
+  if (change === 'unchanged') {
+    expect(result.outcome).not.toBe('failed')
+    expect(prisma.agentArtifact.updateMany).toHaveBeenCalledOnce()
+  } else {
+    expect(result).toMatchObject({ outcome: 'failed', failureCode: 'PLAN_REVISION_CONFLICT' })
+    expect(prisma.agentArtifact.updateMany).not.toHaveBeenCalled()
+  }
+  expect(prisma.agentArtifact.update).not.toHaveBeenCalled()
+})
+
 it('uses only this execution’s observed version when the model omits a hash', async () => {
   ctx.planContentHashes = new Map()
   const withoutHash = { ...args(), expectedContentHash: undefined }

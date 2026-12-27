@@ -27,7 +27,10 @@ export function isCurrentTaskGoalConsent(prompt: string): boolean {
 
 export const agentExecutionProtocolHeader = 'X-Chevoink-Agent-Execution'
 
-export function readClientPlacementProtocol(value: string | undefined): 1 | undefined {
+export type ClientPlacementProtocol = 1 | 'unavailable'
+
+export function readClientPlacementProtocol(value: string | undefined): ClientPlacementProtocol | undefined {
+  if (value === '1;device=unavailable') return 'unavailable'
   return value === '1' ? 1 : undefined
 }
 

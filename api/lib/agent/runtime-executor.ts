@@ -1,3 +1,4 @@
+import { pendingBatch } from './write-batch-progress.js'
 import { confirmedAuxiliaryRejection } from './model-route-rejection-evidence.js'
 import { agentWork, recoveryCap, taskOutputLimit, taskTurnBudget } from './task-output-policy.js'
 import { focusedDetailPlan } from './task-guidance.js'
@@ -22,7 +23,9 @@ import { env } from '../../config/env.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { openChapterPreview } from './runtime-chapter-preview.js'
 import { durableMessageId } from './runtime-frame-events.js'
-import { requiresToolReasoning, argumentRepairTools, cutoffRecoveryStage, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery } from './tool-turn-history.js'
+import { reportProjection } from './report-continuation.js'
+import { draftContext } from './replacement-draft.js'
+import { actionReminderStage, actionTactics, todoCorrection, requiresToolReasoning, argumentRepairTools, correctingToolInput, cutoffRecoveryStage, cutoffRecoveryTactics, nativeCallStage, nativeCallTactics, emptyOutputCutoff, lastTurnSavedDraft, nativeRepairTools, pendingDraftRepair, recoveringEmptyTurn, truncatedPlanRepair, withArgumentRepair, withCutoffRecovery, writeRepairStage, writeRepairTactics } from './tool-turn-history.js'
 import { projectLegacyIndexes, readLegacyIndexes } from './runtime-legacy-index.js'
 import { projectDurableModelHistory } from './runtime-model-history.js'
 import { projectModelCollaborationFacts, withDraftDeliveryGuidance } from './writing-collaboration.js'
@@ -695,7 +698,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       ? deviceToolWork(candidateTools, effectiveTools.toolAuthority, originalSpec, effectiveTools.requested, configuration.model.contextWindowTokens, draftStage) : null)
   // Use the verified tool window as-is. Paid image dispatch checks the owned request.
   const { note, tools } = selection
-  const repairingArguments = !prepared && !replyingToInput && !finishingMemory && nativeRepairTools(frame.state.messages)
+  const staged = !prepared && !replyingToInput && !finishingMemory ? frame.state.replacementDraft : undefined
+  const batch = !prepared && !replyingToInput && !finishingMemory ? pendingBatch(frame.state.writeBatches) : undefined
+  const pendingWrite = pendingDraftRepair(frame.state.messages) ?? (staged && { names: [staged.action], truncated: false, reminded: true }) ?? batch
+  const repairingArguments = !prepared && !replyingToInput && !finishingMemory && (pendingWrite?.names ?? nativeRepairTools(frame.state.messages))
     .some(name => tools.some(tool => tool.function.name === name))
   const briefAuthorReply = !prepared && replyingToInput && !containsLiveImage && !frame.state.liveInputAttachments?.length && !tools.length
   const textOnlyWebQuestionRequired = !prepared && !replyingToInput && textOnlyModel && !originalSpec.publicWebQuestion && !lease.parent
@@ -713,18 +719,42 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const recoveryLimit = !env.aiTextOutputLimitExplicit && configuration.model.draftRecoveryLimit && runtime.maxOutputTokens
     ? Math.min(configuration.model.draftRecoveryLimit, runtime.maxOutputTokens) : undefined
   const recoveringDraft = !!draft && authorTurn && !prepared && !finishingMemory && recoveringEmptyTurn(frame.state.messages)
-  const repair = repairingArguments ? pendingDraftRepair(frame.state.messages) : undefined
+  const repair = repairingArguments ? pendingWrite : undefined
   const cutoffStage = !prepared && !replyingToInput ? cutoffRecoveryStage(frame.state.messages) : 0
+  const callStage = !prepared && !replyingToInput ? nativeCallStage(frame.state.messages) : 0
+  const todoTactic = !prepared && !replyingToInput ? todoCorrection(frame.state.messages).tactic : undefined
+  const actionStage = !prepared && !replyingToInput ? actionReminderStage(frame.state.messages) : 0
+  const nativeRecovery = !prepared && !replyingToInput && !finishingMemory && originalSpec.writingPacing !== 'conversation_only' && tools.length > 0
+    && (cutoffStage > cutoffRecoveryTactics.length || callStage > 0)
   const growDraft = recoveringDraft || cutoffStage > 0 || repair?.truncated === true
   const planProgress = !prepared && !replyingToInput && !repairingArguments && !finishingMemory && !lease.parent
     && localDetailPlan(originalSpec, runtime.provider, runtime.modelName)
     ? localPlanProgress(frame.state.messages, tools) : undefined
+  const report = !prepared && !replyingToInput && !finishingMemory && !lease.parent && frame.state.reportDraft
+    ? reportProjection(frame.state.reportDraft, Math.max(0, ...originalSpec.expectedOutputs.map(output =>
+      output.required && ['text', 'validation_report'].includes(output.kind) ? output.minimumChineseCharacters ?? 0 : 0))) : undefined
   const history = (messages: ChatMessage[]) => {
     if (replyingToInput) return messages
     const readBudget = chapterReadBudget(inputLimit, originalSpec.scope.agentWritingProtocol === 1 && authorTurn && !finishingMemory ? draft : undefined)
     const projected = projectDurableModelHistory(archiveEnabled ? projectLegacyIndexes(messages, effectiveTools?.indexes) : messages, archiveEnabled,
       cutoffStage > 1 ? Math.floor(readBudget / 2 ** Math.min(cutoffStage - 1, 2)) : readBudget)
     let guided = withCutoffRecovery(withDraftDeliveryGuidance(projectModelCollaborationFacts(projected, authorProgress), draft, maxOutputTokens, recoveringDraft && !planProgress), cutoffStage)
+    if (repair) {
+      const tactic = writeRepairTactics(repair.names, repair.truncated || !!staged || !!batch)[writeRepairStage(frame.state.messages) - 1]
+      if (tactic) guided = [...guided, { role: 'system', content: tactic }]
+    }
+    if ((todoTactic || actionStage) && !finishingMemory && tools.length && originalSpec.writingPacing !== 'conversation_only') {
+      // Keep the saved reminder (especially the unfinished todo evidence)
+      // and its next strategy together in the provider projection only.
+      const tactic = todoTactic ?? actionTactics[Math.min(actionStage, actionTactics.length) - 1]
+      const tail = guided.at(-1)
+      guided = tail?.role === 'system' && tail.content.startsWith('[执行器恢复提示 ')
+        ? [...guided.slice(0, -1), { ...tail, content: tail.content + '\n' + tactic }]
+        : [...guided, { role: 'system', content: tactic }]
+    }
+    if (nativeRecovery && callStage) {
+      guided = [...guided, { role: 'system', content: nativeCallTactics[Math.min(callStage, nativeCallTactics.length) - 1] }]
+    }
     if (!lease.parent && focusedDetailPlan(originalSpec) && (truncatedPlanRepair(repair)
       || recoveringDraft && emptyOutputCutoff(messages)) && tools.some(tool => tool.function.name === 'plan_save')) {
       guided = [...guided, { role: 'system', content: '细纲上轮输出截断。沿用已确认的目标和关联，核对已保存位置后直接提交较短的完整片段，避免重新推演和重复写入。' }]
@@ -737,7 +767,10 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       const missing = effectiveTools.files.filter(file => !guided.some(message => message.role === 'user' && typeof message.content === 'string' && message.content.includes(file.url)))
       if (missing.length) guided = [...guided, { role: 'system', content: renderSessionFileReferences(missing) }]
     }
-    return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && argumentRepairTools(messages).length > 0)
+    if (report) guided = report(guided)
+    if (staged) guided = [...guided, draftContext(staged)]
+    else if (batch) guided = [...guided, batch.message]
+    return planProgress ? [...guided, planProgress] : withArgumentRepair(guided, repairingArguments && (repair?.truncated === true || argumentRepairTools(messages).length > 0), messages)
   }
   const route = { model: runtime.modelName ?? env.aiTextModel, baseUrl: runtime.baseUrl ?? env.aiTextBaseUrl,
     reasoningEffort: effort.data, reasoningParameterMode: runtime.reasoningParameterMode, toolCallingProtocol: configuration.model.toolCallingProtocol }
@@ -790,7 +823,7 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
       windowSchemas: Object.fromEntries(candidateTools.filter(tool => !tools.includes(tool))
         .map(tool => [tool.function.name, runtimeJson(tool.function.parameters).hash])),
     } : {}),
-    toolChoice: repairingArguments || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
+    toolChoice: nativeRecovery || repairingArguments && (repair?.reminded || !repair && !argumentRepairTools(frame.state.messages).length || correctingToolInput(frame.state.messages)) || (!prepared && replyingToInput && tools.length && frame.state.liveInputAttachments?.some(item => !item.attempted)) ? 'required' : undefined,
     textOnlyModel: !prepared && textOnlyModel,
     textOnlyWebQuestionRequired,
     preparedMainRequest: prepared?.request, streamAuthorText,
@@ -884,14 +917,14 @@ export async function runDurableExecution(token: RunLeaseToken, signal: AbortSig
       // A pre-dispatch budget hold may use the same notice. It has no live
       // provider to observe and must never be retried as a late delivery.
       if (step.kind === 'needs_attention' && 'observeProvider' in step && step.observeProvider
-        && !lease.parent && !lease.device && step.frame.state.pendingOperationId) {
+        && !lease.device && step.frame.state.pendingOperationId) {
         const id = step.frame.state.pendingOperationId
         const ready = await observeInterruptedTurn(ownedSignal, () => withRunLease(lease, async tx => {
           const op = await tx.agentOperation.findFirst({ where: { id, taskRootId: lease.taskRootId,
             action: 'workspaceAgent', kind: 'provider', parentOperationId: null }, select: { status: true } })
           return op?.status
         }))
-        const recovered = ready || await continueBrokenStream(lease, ownedSignal, id)
+        const recovered = ready || !lease.parent && await continueBrokenStream(lease, ownedSignal, id)
         if (recovered === true) continue
         if (recovered === 'unavailable') return { ...step, pauseReason: 'provider_service_unavailable' as const,
           reason: pauseExplanation('provider_service_unavailable')! }
@@ -936,7 +969,7 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
   const result = await withLeaseHeartbeat(token, signal, async ownedSignal => {
     for (;;) {
       ownedSignal.throwIfAborted()
-      const outcome = await withRunLease(token, async tx => {
+      const outcome = await retryDurableStep(token, ownedSignal, () => withRunLease(token, async tx => {
         const request = await tx.agentExecutionOutbox.findUnique({ where: { id: requestId } })
         if (!request || request.taskRootId !== token.taskRootId
           || request.type !== (question ? 'question.requested' : 'approval.requested')) {
@@ -953,12 +986,12 @@ export async function waitForDurableDecision(token: RunLeaseToken, signal: Abort
         if (Date.parse(deadline.expiresAt) <= (await databaseNow(tx)).getTime()) return 'expired' as const
         if (!question && await (await import('./runtime-approval.js')).acceptWaitingTaskGrant(tx, token, request)) return 'resolved' as const
         return 'pending' as const
-      })
+      }), 'decision')
       if (outcome !== 'pending') return outcome
       await delay(1000, undefined, { signal: ownedSignal })
     }
   })
-  if (!signal.aborted && (result === 'resolved' || (result === 'expired' && !question && !token.parent)))
+  if (!signal.aborted && (result === 'resolved' || (result === 'expired' && !question)))
     await setLeasedGoalRunPhase(token, 'executing')
   return result !== 'expired'
 }
@@ -981,7 +1014,7 @@ export async function runReviewedDurableExecution(token: RunLeaseToken, signal: 
         continue
       }
       const resolved = await waitForDurableDecision(lease, signal, { kind: step.kind, requestId })
-      if (!resolved && lease.parent) return step
+      if (!resolved && lease.parent && step.kind === 'waiting_question') return step
       // Re-enter the same tool under its existing authority. An elapsed
       // approval is reduced as a refusal, never permission. Don't strand a
       // main run waiting for a background worker just to record the timeout.
@@ -997,26 +1030,41 @@ export async function runReviewedDurableExecution(token: RunLeaseToken, signal: 
 type CompletionReviewStep = Extract<Awaited<ReturnType<typeof executeDurableStep>>, { kind: 'completion_review' }>
 
 async function finishReviewedStep(lease: RunLeaseToken, step: Pick<CompletionReviewStep, 'frame'>, signal: AbortSignal) {
-  const last = step.frame.state.messages.at(-1)
+  let retrying = false
+  return retryDurableStep(lease, signal, async () => {
+    if (retrying) {
+      // A continuation may already have committed before the connection
+      // dropped. Re-enter the saved cursor, never replay the old decision.
+      const current = await withRunLease(lease, tx => readExecutionStateInTransaction(tx, lease.taskRootId))
+      if (current.frame.revision !== step.frame.revision || current.frame.snapshotHash !== step.frame.snapshotHash)
+        return { kind: 'continued' as const, frame: current.frame }
+    }
+    retrying = true
+    return reviewSavedCandidate(lease, step.frame, signal)
+  }, 'review')
+}
+
+async function reviewSavedCandidate(lease: RunLeaseToken, frame: CompletionReviewStep['frame'], signal: AbortSignal) {
+  const last = frame.state.messages.at(-1)
   const cancelled = last?.role === 'assistant' && (last.localCompletion?.kind === 'question_cancelled' || last.localCompletion?.kind === 'question_unanswered')
   const children = lease.device ? await awaitDurableChildren(lease, signal, { timeoutMs: 0 })
     : await withLeaseHeartbeat(lease, signal, ownedSignal => awaitDurableChildren(lease, ownedSignal, cancelled ? { timeoutMs: 0 } : undefined))
   if (lease.device && !cancelled && children.some(child => ['admitted', 'running'].includes(child.status))) return { kind: 'waiting_children' as const }
   if (children.some(child => child.status !== 'completed' || child.childRun.status !== 'completed')) {
-    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'child_incomplete')
-    return { kind: 'needs_attention' as const, reason: pauseExplanation('child_incomplete')!, frame: step.frame }
+    await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'child_incomplete')
+    return { kind: 'needs_attention' as const, reason: pauseExplanation('child_incomplete')!, frame }
   }
-  const obligation = await advanceDurableCompletionObligations(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+  const obligation = await advanceDurableCompletionObligations(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash })
   if (obligation?.kind === 'continued') return obligation
   if (obligation?.kind === 'reconciliation_required') {
     signal.throwIfAborted()
-    await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'operation_pending')
+    await pauseDurableTaskForAttention(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash }, 'operation_pending')
     return { kind: 'needs_attention' as const, reason: pauseExplanation('operation_pending')!,
-      frame: step.frame, blockers: obligation.blockers }
+      frame, blockers: obligation.blockers }
   }
   signal.throwIfAborted()
   // Finalization revokes the lease: it runs outside the heartbeat.
-  return finalizeDurableTask(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash })
+  return finalizeDurableTask(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash })
 }
 
 /** Device transport advances one authoritative effect, never an entire run.
@@ -1041,11 +1089,11 @@ export async function advanceDeviceExecution(lease: RunLeaseToken, intent: Devic
     case 'waiting_approval':
       return 'waiting'
     case 'needs_attention': {
-      if ('observeProvider' in step && step.observeProvider && !lease.parent && step.frame.state.pendingOperationId) {
+      if ('observeProvider' in step && step.observeProvider && step.frame.state.pendingOperationId) {
         const id = step.frame.state.pendingOperationId
         const ready = await observeInterruptedTurn(signal, () => withRunLease(lease, async tx =>
           (await tx.agentOperation.findFirst({ where: { id, taskRootId: lease.taskRootId }, select: { status: true } }))?.status))
-        const recovered = ready || await continueBrokenStream(lease, signal, id)
+        const recovered = ready || !lease.parent && await continueBrokenStream(lease, signal, id)
         if (recovered === true) return 'progress'
         if (recovered === 'unavailable') {
           await pauseDurableTaskForAttention(lease, { expectedRevision: step.frame.revision, expectedHash: step.frame.snapshotHash }, 'provider_service_unavailable')

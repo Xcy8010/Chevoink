@@ -1429,7 +1429,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       const incoming = timings.get(message.runId) ?? scopes.get(message.runId)
       const current = message.runTiming
       if (!incoming || incoming.sourceRunId && incoming.sourceRunId !== runId || current && current.sourceRunId === incoming.sourceRunId && (current.lastSeq > incoming.lastSeq
-        || current.lastSeq === incoming.lastSeq && current.status === 'finished' && incoming.status !== 'finished')) return message
+        || current.lastSeq === incoming.lastSeq && (current.status === 'finished' && incoming.status !== 'finished'
+          || incoming.awaitingExecution && !current.awaitingExecution && (current.activeSince || current.status !== 'unknown')))) return message
       return { ...message, runTiming: incoming }
     }) }
   }),

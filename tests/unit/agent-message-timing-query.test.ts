@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-const db = vi.hoisted(() => ({ agentRun: { findMany: vi.fn() }, agentExecutionOutbox: { findMany: vi.fn() } }))
+const db = vi.hoisted(() => ({ agentTaskRoot: { findMany: vi.fn() }, agentRun: { findMany: vi.fn() }, agentExecutionOutbox: { findMany: vi.fn() } }))
 vi.mock('../../api/lib/prisma.js', () => ({ prisma: db }))
 vi.mock('../../api/lib/agent/runtime-child.js', () => ({ MAIN_RUN_FILTER: { incomingChildGrant: { is: null } } }))
 import { loadMessageTimings } from '../../api/lib/agent/message-timing.js'
@@ -61,6 +61,7 @@ it('does not query when the authorized history window is empty', async () => {
 })
 it.each([true, false])('keeps prior timing evidence while a durable resume is queued (known pause: %s)', async knownPause => {
   const first = { id: 'old', status: 'paused', startedAt: date(0), finishedAt: null, runtimeProtocolVersion: 1, taskRootId: 'root', events: [transition('run.started', 1, 0)] }
+  db.agentTaskRoot.findMany.mockResolvedValue([{ id: 'root', executionLocation: knownPause ? 'device' : 'cloud' }])
   const queued = { ...first, id: 'new', status: 'queued', startedAt: null }
   db.agentRun.findMany.mockResolvedValueOnce([first]).mockResolvedValueOnce([first, queued])
   db.agentExecutionOutbox.findMany.mockResolvedValue(knownPause ? [{ payload: { runIds: ['old'] }, createdAt: date(10) }] : [])
@@ -68,6 +69,8 @@ it.each([true, false])('keeps prior timing evidence while a durable resume is qu
   const timing = result.get('old')!
   expect(timing).toMatchObject({ scopeId: 'root:root', sourceRunId: 'new', lastSeq: 1, elapsedMs: knownPause ? 10000 : null, activeSince: null })
   expect(runElapsedMs(timing, date(999).getTime())).toBe(knownPause ? 10000 : null)
+  expect(timing.awaitingExecution).toBe(knownPause ? 'device' : 'server')
+  expect(db.agentTaskRoot.findMany.mock.calls[0][0].where).toEqual({ userId: 'owner', id: { in: ['root'] } })
   // The resumed stream replays the original root start, not a new activation.
   expect(advanceRunTiming(timing, { type: 'run.started', seq: 1, ts: date(0).toISOString() })).toBe(timing)
 })

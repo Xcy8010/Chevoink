@@ -463,8 +463,18 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
         parts: Array.from({ length: 5 }, (_, index) => ({ type: 'attachment', kind: 'file', name: 'newer-' + row + '-' + index + '.docx',
           url: '/api/uploads/agent-attachments/' + f.userId + '/' + randomUUID() + '.docx' })) } })
     }
-    expect((await readSessionFileReferences(prisma, f)).map(file => file.url)).not.toContain(attachments[0].url)
-    expect((await readSessionFileReferences(prisma, f)).length).toBe(24)
+    // DATABASE now() owns creation time. A slow application clock must not
+    // hide committed uploads. An explicit frame boundary remains authoritative.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(source.createdAt.getTime() - 5000))
+      const recent = await readSessionFileReferences(prisma, f)
+      expect(recent.map(file => file.url)).not.toContain(attachments[0].url)
+      expect(recent).toHaveLength(24)
+      expect(await readSessionFileReferences(prisma, f, new Date())).toEqual([])
+      const pinned = await readSessionFileReferences(prisma, f, source.createdAt)
+      expect(pinned.map(file => file.url).sort()).toEqual(attachments.map(file => file.url).sort())
+    } finally { vi.useRealTimers() }
     const { readFileTool } = await import('../../api/lib/agent/tools/attachment-tools.js')
     const readContext = { userId: f.userId, novelId: f.novelId, sessionId: f.sessionId, runId: f.runId,
       chapterId: f.chapterId, callId: 'fixture-file-read', mode: 'build' as const, creativeFreedom: 'balanced' as const,
@@ -1151,7 +1161,7 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
   }))
 
 
-  it.each(['read receipt', 'folder version', 'changed folder version', 'cutoff', 'missing field', 'premature answer', 'read then stop', 'no save', 'paused again', 'higher capacity'] as const)('checks delivery after a chapter outline attempt (using %s)', source => fixture(async f => {
+  it.each(['read receipt', 'folder version', 'changed folder version', 'cutoff', 'missing field', 'premature answer', 'read then stop', 'saved on later correction', 'no save', 'paused again', 'repeated folder read', 'higher capacity'] as const)('checks delivery after a chapter outline attempt (using %s)', source => fixture(async f => {
     await ready(f)
     const orchestrator = getAgentDefinition('orchestrator')
     const originalTools = orchestrator.tools
@@ -1163,8 +1173,9 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     const parent = await prisma.agentArtifact.create({ data: { runId: f.runId, artifactType: 'chapterPlan',
       title: '渡口总纲', content: '船工保管回执。灰衣信使的身份未知。风铃响两声表示涨潮。', metadata: { savedAsPlan: true, planKind: 'outline' } } })
     const folderVersion = novelPlanHash(parent)
-    const cutoff = ['cutoff', 'premature answer', 'read then stop', 'no save', 'paused again', 'higher capacity'].includes(source)
-    const unsaved = source === 'no save' || source === 'paused again'
+    const cutoff = ['cutoff', 'premature answer', 'read then stop', 'saved on later correction', 'no save', 'paused again', 'repeated folder read', 'higher capacity'].includes(source)
+    const repeatedFolder = source === 'repeated folder read'
+    const unsaved = source === 'no save' || source === 'paused again' || repeatedFolder
     if (source === 'higher capacity') {
       const originalLimit = env.aiTextOutputLimitExplicit
       env.aiTextOutputLimitExplicit = false
@@ -1189,8 +1200,13 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
       ...(readParent ? [{ id: 'read-parent', name: 'plan_read', args: { planId: parent.id } }] : []),
       { id: 'stale-save', name: 'plan_save', args: malformed ? { title } : { ...save, expectedParentPlanHash: '0'.repeat(64) } },
       ...(source === 'read then stop' ? [{ id: 'read-again', name: 'plan_read', args: { planId: parent.id } }] : []),
-      ...(['premature answer', 'read then stop', 'no save', 'paused again'].includes(source) ? [null] : []),
-      ...(unsaved ? [undefined] : []),
+      ...(['premature answer', 'read then stop', 'saved on later correction', 'no save', 'paused again'].includes(source) ? [null] : []),
+      // Keep the former two premature closings as the late-save success
+      // case. For a genuine stall the provider must withhold the call
+      // throughout direct, section and verification guidance.
+      ...(repeatedFolder ? Array.from({ length: 4 }, (_, n) => [
+        { id: 'same-folder-' + n, name: 'plan_read', args: { planId: parent.id } }, null,
+      ]).flat() : unsaved ? [undefined, undefined, undefined] : source === 'saved on later correction' ? [undefined] : []),
       { id: 'save-complete', name: 'plan_save', args: save },
     ]
     const recoveryText = '我已核对总纲版本，现在保存完整细纲。'
@@ -1219,9 +1235,19 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
     expect(state.originalSpec).toMatchObject({ intent: 'plan', scope: { authorEffects: { artifact: true, manuscript: false } } })
     const saved = await prisma.agentArtifact.findMany({ where: { runId, artifactType: 'chapterPlan' } })
     if (unsaved) {
+      const beforeResume = repeatedFolder ? 10 : 6
       expect(saved).toEqual([])
       expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } })).status).toBe('paused')
-      expect(requests).toHaveLength(4)
+      expect(requests).toHaveLength(beforeResume)
+      // The first successful folder read allows a version conflict report.
+      // After a premature closing, the persisted repair reminder requires
+      // a native correction even when another identical read intervenes.
+      if (repeatedFolder) {
+        expect(requests.slice(2).map(request => request.tool_choice === 'required'))
+          .toEqual([true, false, true, true, true, true, true, true])
+        for (const index of [4, 6, 8]) expect(JSON.stringify(requests[index].messages)).toContain('执行器恢复提示')
+      } else expect(requests.slice(2).every(request => request.tool_choice === 'required')).toBe(true)
+      expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId } })).toBe(beforeResume)
       const events = await loadDurableEvents(f.userId, runId, 0)
       expect(events.some(event => event.type === 'run.finished')).toBe(false)
       expect(JSON.stringify(events)).not.toMatch(/细纲已保存|请重新授权/)
@@ -1231,11 +1257,11 @@ describe.runIf(available)('fresh native admission and unstarted bootstrap', () =
         await stopLoopRun(f.userId, resumed.run.id)
         const again = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: resumed.run.id, type: 'run.paused' } })
         resumed = await resumeDurableTask({ userId: f.userId, runId: resumed.run.id, pauseEventId: again.id })
-        expect(requests).toHaveLength(4)
+        expect(requests).toHaveLength(beforeResume)
       }
       await runService.executePersistedLoopRun(f.userId, resumed.run.id)
       expect((await loadExecutionState(f.userId, resumed.run.id)).frame.state.phase).toBe('completed')
-      expect(JSON.stringify(requests[4].messages)).not.toMatch(/细纲已保存|请重新授权/)
+      expect(JSON.stringify(requests[beforeResume].messages)).not.toMatch(/细纲已保存|请重新授权/)
       expect(await prisma.agentArtifact.findMany({ where: { runId: resumed.run.id, artifactType: 'chapterPlan' } }))
         .toMatchObject([{ title, content }])
       return

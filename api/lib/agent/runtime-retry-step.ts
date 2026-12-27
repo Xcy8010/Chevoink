@@ -2,13 +2,18 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { DataAccessError } from '../prisma.js'
 import { isRuntimeSerializationConflict } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
+import { withLeaseHeartbeat } from './runtime-heartbeat.js'
 import { reportPersistentWait, retryDelay, waitForAgent } from './runtime-wait.js'
 
 const unavailable = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'ECONNREFUSED', 'EPIPE',
   'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
-export function stepFailure(error: unknown): 'server' | 'silent' | null {
+function errorCode(error: unknown) {
   const cause = error as { code?: string; cause?: { code?: string } } | null
-  const code = cause?.code ?? cause?.cause?.code ?? ''
+  return cause?.code ?? cause?.cause?.code ?? ''
+}
+
+export function stepFailure(error: unknown): 'server' | 'silent' | null {
+  const code = errorCode(error)
   if (unavailable.has(code)) return 'silent'
   if (isRuntimeSerializationConflict(error) || code === 'P2024' || code === 'P2037' || code === 'RUNTIME_CONTENTION_TIMEOUT'
     || code === 'RUNTIME_CHILD_CONCURRENCY_LIMIT') return 'server'
@@ -24,7 +29,7 @@ export function stepFailure(error: unknown): 'server' | 'silent' | null {
 
 // The only retry target is the persisted executor cursor. Never call a tool,
 // a model request, or a transaction callback again from the catch block.
-export async function retryDurableStep<T>(lease: RunLeaseToken, signal: AbortSignal, step: () => Promise<T>) {
+export async function retryDurableStep<T>(lease: RunLeaseToken, signal: AbortSignal, step: () => Promise<T>, boundary: 'cursor' | 'decision' | 'review' = 'cursor') {
   let failures = 0
   const observed = new Set<string>()
   for (;;) {
@@ -34,18 +39,22 @@ export async function retryDurableStep<T>(lease: RunLeaseToken, signal: AbortSig
     } catch (error) {
       signal.throwIfAborted()
       const reason = stepFailure(error)
-      if (!reason) throw error
+      if (!reason || boundary !== 'cursor' && reason !== 'server' && !unavailable.has(errorCode(error))) throw error
       const ms = retryDelay(failures++)
       try {
         const pending = await withRunLease(lease, tx => tx.agentOperation.findFirst({ where: {
           taskRootId: lease.taskRootId, status: { in: ['dispatched', 'unknown'] },
         }, select: { id: true } }))
         if (failures === 8) await reportPersistentWait(lease, pending ? 'AGENT_RECONCILING' : 'AGENT_RECOVERY_DELAYED')
-        await waitForAgent(lease, signal, ms, !pending && reason === 'server' ? 'server' : null,
+        const wait = (owned: AbortSignal) => waitForAgent(lease, owned, ms, !pending && reason === 'server' ? 'server' : null,
           !pending, observed)
+        // Review runs after the normal executor heartbeat. Never extend a
+        // device lease, and never keep a heartbeat around finalization.
+        if (boundary === 'review' && !lease.device) await withLeaseHeartbeat(lease, signal, wait)
+        else await wait(signal)
       } catch (readError) {
         signal.throwIfAborted()
-        if (stepFailure(readError) !== 'server' && !unavailable.has((readError as { code?: string })?.code ?? '')) throw readError
+        if (stepFailure(readError) !== 'server' && !unavailable.has(errorCode(readError))) throw readError
         // A database outage can also prevent publishing the wait snapshot.
         // Ownership is checked again by the executor before any effect.
         await delay(ms, undefined, { signal })

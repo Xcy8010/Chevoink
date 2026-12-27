@@ -1,3 +1,4 @@
+import type { ReplacementDraft } from './replacement-draft.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { AgentStreamEventBody } from '../../../shared/contracts/index.js'
@@ -8,7 +9,7 @@ import { readExecutionFrame, saveExecutionStateInTransaction } from './runtime-s
 const schema = z.object({ version: z.literal(1), sourceRevision: z.number().int().nonnegative(),
   sourceHash: z.string(), resultHash: z.string(), callId: z.string(), toolName: z.enum(['chapter_write', 'chapter_append', 'chapter_edit_range', 'continuity_validate', 'quality_analyze', 'chapter_bridge_commit']),
   argumentsHash: z.string(), reason: z.string().min(1) }).strict()
-const todoSchema = schema.extend({ version: z.literal(2), toolName: z.string().min(1) })
+const todoSchema = schema.extend({ version: z.literal(2), draftHash: z.string().optional(), argumentRejected: z.literal(true).optional(), toolName: z.string().min(1) })
 const authorReply = (reason: string) => '[系统] ' + reason
 const todoReply = (reason: string) => `[system] This proposal was not dispatched; the completed manuscript and checks are unchanged. ${reason}`
 const reply = (toolName: string, reason: string) => ['continuity_validate', 'quality_analyze', 'chapter_bridge_commit'].includes(toolName)
@@ -32,11 +33,12 @@ export async function deferReviewProposalInTransaction(tx: RuntimeTx, lease: Run
 /** Existing-plan reconciliation has its own versioned witness. The v1 review
  * write event and its three permitted writer names stay unchanged. */
 export async function deferToolProposalInTransaction(tx: RuntimeTx, lease: RunLeaseToken,
-  frame: Awaited<ReturnType<typeof readExecutionFrame>>, call: { id: string; name: string; arguments: string }, reason: string, source: 'todo' | 'author' = 'todo') {
+  frame: Awaited<ReturnType<typeof readExecutionFrame>>, call: { id: string; name: string; arguments: string }, reason: string, source: 'todo' | 'author' = 'todo', draft?: ReplacementDraft, rejected = false) {
+  const rejection = rejected && source === 'author' && !draft ? { argumentRejected: true as const } : {}
   if (frame.state.phase !== 'idle' || frame.state.pendingOperationId) return runtimeError('RUNTIME_STATE_CONFLICT', 'A prepared operation must retain its original receipt path.')
   const next = await saveExecutionStateInTransaction(tx, lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-    snapshot: { ...frame.state, messages: [...frame.state.messages, { role: 'tool', toolCallId: call.id, content: source === 'author' ? authorReply(reason) : todoReply(reason) }] } })
-  const payload = todoSchema.parse({ version: 2, sourceRevision: frame.revision, sourceHash: frame.snapshotHash, resultHash: next.snapshotHash,
+    snapshot: { ...frame.state, ...(draft ? { replacementDraft: draft } : {}), messages: [...frame.state.messages, { role: 'tool', toolCallId: call.id, ...rejection, content: source === 'author' ? authorReply(reason) : todoReply(reason) }] } })
+  const payload = todoSchema.parse({ version: 2, ...rejection, ...(draft ? { draftHash: runtimeJson(draft).hash } : {}), sourceRevision: frame.revision, sourceHash: frame.snapshotHash, resultHash: next.snapshotHash,
     callId: call.id, toolName: call.name, argumentsHash: runtimeJson(call.arguments).hash, reason })
   await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: lease.taskRootId, runId: lease.runId,
     eventKey: `review-deferred:${lease.taskRootId}:${next.revision}`, type: source === 'author' ? 'author.proposal.deferred' : 'writing.todo_proposal.deferred', payload: runtimeJson(payload).value } })
@@ -60,7 +62,12 @@ export async function projectReviewWriteDeferral(tx: RuntimeTx, taskRootId: stri
   const assistant = previous.state.messages[index]
   const call = assistant?.role === 'assistant' ? assistant.toolCalls?.find(item => !previous.state.messages.slice(index + 1)
     .some(message => message.role === 'tool' && message.toolCallId === item.id)) : undefined
-  const expected = { ...previous.state, messages: [...previous.state.messages, { role: 'tool', toolCallId: value.callId, content: author ? authorReply(value.reason) : todo ? todoReply(value.reason) : reply(value.toolName, value.reason) }] }
+  const draft = 'draftHash' in value && value.draftHash ? frame.state.replacementDraft : undefined
+  if ('draftHash' in value && value.draftHash && (!author || !draft || draft.action !== value.toolName
+    || runtimeJson(draft).hash !== value.draftHash)) return runtimeError('RUNTIME_RECEIPT_INVALID', '暂存稿与原始提议不匹配。')
+  const rejected = 'argumentRejected' in value && value.argumentRejected
+  if (rejected && (!author || draft)) return runtimeError('RUNTIME_RECEIPT_INVALID', '未写入标记与暂存稿不匹配。')
+  const expected = { ...previous.state, ...(draft ? { replacementDraft: draft } : {}), messages: [...previous.state.messages, { role: 'tool', toolCallId: value.callId, ...(rejected ? { argumentRejected: true } : {}), content: author ? authorReply(value.reason) : todo ? todoReply(value.reason) : reply(value.toolName, value.reason) }] }
   if (previous.state.phase !== 'idle' || previous.state.pendingOperationId || frame.revision !== previous.revision + 1
     || value.sourceRevision !== previous.revision || value.sourceHash !== previous.snapshotHash || value.resultHash !== frame.snapshotHash
     || !call || call.incomplete || call.id !== value.callId || call.name !== value.toolName || runtimeJson(call.arguments).hash !== value.argumentsHash

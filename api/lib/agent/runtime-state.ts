@@ -2,6 +2,8 @@ import { resumeGuidance } from './runtime-interrupted-turn.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentExecutionFrame } from '@prisma/client'
 import { z } from 'zod'
+import { writeBatchesSchema } from './write-batch-progress.js'
+import { replacementDraftSchema } from './replacement-draft.js'
 import { NEXT_PROMPT_MAX_LENGTH } from './next-prompt.js'
 import { responsesContinuationSchema } from '../ai-responses-continuation.js'
 import { tokenPriceSchema } from '../billing/token-price.js'
@@ -65,6 +67,9 @@ const configurationSchema = z.object({ version: z.literal(1), mode: z.enum(['pla
 
 export const executionSnapshotSchema = z.object({ version: z.literal(1), turn: count, nextOperationSequence: count,
   checkpointIndex: count, phase: z.enum(['idle', 'awaiting_operation', 'completed']), pendingOperationId: id.nullable(),
+  replacementDraft: replacementDraftSchema.optional(),
+  writeBatches: writeBatchesSchema.optional(),
+  reportDraft: z.string().min(1).optional(),
   initialEmptyChapter: z.object({ id, revision: z.number().int().positive() }).strict().optional(),
   sessionCheckpointVersion: count.optional(),
   messages: z.array(message).min(1), successfulToolSignatures: z.array(z.string()),

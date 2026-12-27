@@ -4,7 +4,8 @@ import type { AgentRun, AgentTaskRoot, Prisma } from '@prisma/client'
 import { planFamily } from '../../../shared/membership.js'
 import { hasAgentCloudObserverLifetimeCapability, hasAgentDeviceRuntimeCapability } from '../app-releases.js'
 import { readCurrentPlan } from '../model-plan.js'
-import { prisma } from '../prisma.js'
+import { DataAccessError, prisma } from '../prisma.js'
+import type { ClientPlacementProtocol } from './goal-activation-authority.js'
 
 const cloudPlacement = { executionLocation: 'cloud', placementProtocolVersion: 1 } as const
 export const devicePlacement = { executionLocation: 'device', placementProtocolVersion: 1 } as const
@@ -12,12 +13,17 @@ export type AgentExecutionPlacement = typeof cloudPlacement | typeof devicePlace
 type StoredPlacement = Pick<AgentTaskRoot, 'executionLocation' | 'placementProtocolVersion'>
 
 /** Placement is decided only when the server admits a new durable root. */
-export async function chooseNewExecutionPlacement(tx: Prisma.TransactionClient, userId: string) {
+export async function chooseNewExecutionPlacement(tx: Prisma.TransactionClient, userId: string, client?: ClientPlacementProtocol) {
   const deviceEnabled = await hasAgentDeviceRuntimeCapability(userId, tx)
   const cloudEnabled = await hasAgentCloudObserverLifetimeCapability(userId, tx)
   if (!deviceEnabled && !cloudEnabled) return undefined
   const family = planFamily(await readCurrentPlan(userId, new Date(), tx))
-  if (family === 'free' || family === 'plus') return deviceEnabled ? devicePlacement : undefined
+  if (family === 'free' || family === 'plus') {
+    if (deviceEnabled && client === 'unavailable') {
+      throw new DataAccessError(409, 'DEVICE_EXECUTION_UNAVAILABLE', '这台设备还没连上创作服务。请检查网络后重试，或在其他设备上打开。')
+    }
+    return deviceEnabled ? devicePlacement : undefined
+  }
   return cloudEnabled ? cloudPlacement : undefined
 }
 

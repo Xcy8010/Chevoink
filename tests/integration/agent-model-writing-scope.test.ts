@@ -1,3 +1,4 @@
+import { advanceDurableCompletionObligations } from '../../api/lib/agent/runtime-continuation.js'
 import { initializeExecutionState, saveExecutionState, toolFixtureLedgerWhere } from '../support/native-tool-test-state.js'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
@@ -33,7 +34,7 @@ describe.runIf(available)('main Agent scope through the durable saved cursor', (
     expect((await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).content).toBe('原文')
     expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } } })).toBe(0)
   }, undefined, '把对白处理自然并保存。', { agentWritingProtocol: 1 }))
-  it.each(['scope-recovery', 'terminal-delivery'] as const)('%s keeps the original binding and edits only the locked current chapter', scenario => fixture(async f => {
+  it.each(['read-only-claim', 'scope-recovery', 'terminal-delivery'] as const)('%s keeps the original binding and edits only the locked current chapter', scenario => fixture(async f => {
     vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
     const fetch = vi.fn(() => { throw Error('No paid provider in scope regression') }); vi.stubGlobal('fetch', fetch)
     const other = await prisma.chapter.create({ data: { authorId: f.userId, novelId: f.novelId,
@@ -57,7 +58,8 @@ describe.runIf(available)('main Agent scope through the durable saved cursor', (
     ]
     // Keep recovery/negative scope checks and the complete delivery chain in
     // independent real fixtures; neither needs the other's extra tool rounds.
-    const calls = allCalls.filter(call => scenario === 'scope-recovery' ? !['prepare', 'scenes'].includes(call.id)
+    const readOnly = scenario === 'read-only-claim'
+    const calls = allCalls.filter(call => readOnly ? ['bind', 'read'].includes(call.id) : scenario === 'scope-recovery' ? !['prepare', 'scenes'].includes(call.id)
       : ['bind', 'read', 'prepare', 'scenes', 'edit'].includes(call.id))
     await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
       model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
@@ -73,7 +75,7 @@ describe.runIf(available)('main Agent scope through the durable saved cursor', (
       expect(step.result.outcome === 'failed', call.id).toBe(['invalid-target', 'edit-other'].includes(call.id))
     }
     expect(await executeDurableToolStep(lease, signal)).toEqual({ kind: 'idle' })
-    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ content: '自然的对白', revision: 2 })
+    expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject(readOnly ? { content: '原文', revision: 1 } : { content: '自然的对白', revision: 2 })
     expect(await prisma.chapter.findUniqueOrThrow({ where: { id: other.id } })).toEqual(other)
     expect(await prisma.agentArtifact.count({ where: { runId: f.runId, metadata: { path: ['agentWritingScopeBinding'], equals: true } } })).toBe(1)
     const effective = await prisma.$transaction(tx => readWritingScope(tx, f))
@@ -88,6 +90,13 @@ describe.runIf(available)('main Agent scope through the durable saved cursor', (
       snapshot: { ...current.frame.state, messages: [...current.frame.state.messages, { role: 'assistant', content: '已完成' }] } })
     const evidence = await collectDurableCompletionEvidence(lease, { expectedRevision: candidate.revision, expectedHash: candidate.snapshotHash })
     expect((evidence.snapshot as { blockers: Array<{ code: string }> }).blockers.some(item => item.code === 'writing_delivery_missing' || item.code === 'uncommitted_compilation')).toBe(false)
+    if (readOnly) {
+      expect(evidence.snapshot).toMatchObject({ blockers: [{ code: 'chapter_delivery_unverified' }] })
+      const recovery = await advanceDurableCompletionObligations(lease, { expectedRevision: candidate.revision, expectedHash: candidate.snapshotHash })
+      expect(recovery?.kind).toBe('continued')
+      expect(fetch).not.toHaveBeenCalled()
+      return
+    }
     if (scenario === 'scope-recovery') {
       expect(await prisma.agentProviderAttempt.count({ where: { operation: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } } })).toBe(0)
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId }) })).toBe(0)

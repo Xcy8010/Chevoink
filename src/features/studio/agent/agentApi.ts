@@ -102,9 +102,9 @@ function observeRunAdmission(result: StartAgentLoopRunResponse, continuing = res
   return result.executionLocation === 'device' || continuing && !result.executionLocation ? wakeDeviceExecution(result) : result
 }
 
-export function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<StartAgentLoopRunResponse> {
+export async function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<StartAgentLoopRunResponse> {
   return requestData<StartAgentLoopRunResponse>('/api/agent/runs', {
-    method: 'POST', headers: deviceExecutionClientHeaders(),
+    method: 'POST', headers: await deviceExecutionClientHeaders(),
     body: JSON.stringify({ ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }),
   }).then(result => observeRunAdmission(result))
 }
@@ -169,12 +169,12 @@ export function resolveAgentApproval(
   })
 }
 
-export function resolveAgentQuestion(
+export async function resolveAgentQuestion(
   runId: string,
   input: ResolveAgentQuestionRequest,
 ): Promise<ResolveAgentQuestionResponse> {
   return requestData<ResolveAgentQuestionResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/questions`, {
-    method: 'POST', headers: deviceExecutionClientHeaders(),
+    method: 'POST', headers: await deviceExecutionClientHeaders(),
     body: JSON.stringify(input),
   }).then(wakeDeviceExecution)
 }
@@ -218,12 +218,13 @@ export function searchAgentSessions(query: string, signal?: AbortSignal): Promis
   return requestData('/api/agent/sessions/search', { method: 'POST', body: JSON.stringify({ query }), signal })
 }
 
-export function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<EnqueueAgentResult> {
-  const headers = deviceExecutionClientHeaders()
+export async function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<EnqueueAgentResult> {
+  const headers = await deviceExecutionClientHeaders(Boolean(input.requireActiveOnly))
   const request = headers && input.input.mode === 'build'
     ? { ...input, input: { ...input.input, agentWritingProtocol: 1 } }
     : input
-  return requestData('/api/agent/queue', { method: 'POST', headers, body: JSON.stringify(request) })
+  const result = await requestData<EnqueueAgentResult>('/api/agent/queue', { method: 'POST', headers, body: JSON.stringify(request) })
+  return result.targetRunId ? wakeDeviceExecution(result) : result
 }
 export function fetchAgentQueue(sessionId: string, signal?: AbortSignal): Promise<AgentQueueSnapshot> {
   return requestData(`/api/agent/sessions/${sessionId}/queue`, { signal })
@@ -486,17 +487,17 @@ export function fetchAgentGoal(sessionId: string): Promise<AgentGoalSnapshot | n
   return requestData<AgentGoalSnapshot | null>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goal`)
 }
 
-export function createAgentGoal(sessionId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
+export async function createAgentGoal(sessionId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
   return requestData<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals`, {
-    method: 'POST', headers: deviceExecutionClientHeaders(), body: JSON.stringify(input),
-  })
+    method: 'POST', headers: await deviceExecutionClientHeaders(), body: JSON.stringify(input),
+  }).then(wakeDeviceExecution)
 }
 
 /** 首次发送目标时由后端原子创建 session 与 goal，避免前端先建空会话。 */
-export function createAgentGoalForNovel(novelId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
+export async function createAgentGoalForNovel(novelId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
   return requestData<AgentGoalSnapshot>('/api/agent/goals', {
-    method: 'POST', headers: deviceExecutionClientHeaders(), body: JSON.stringify({ novelId, ...input }),
-  })
+    method: 'POST', headers: await deviceExecutionClientHeaders(), body: JSON.stringify({ novelId, ...input }),
+  }).then(wakeDeviceExecution)
 }
 
 export function updateAgentGoal(sessionId: string, goalId: string, input: UpdateAgentGoalRequest): Promise<AgentGoalSnapshot> {

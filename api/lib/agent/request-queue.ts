@@ -10,7 +10,8 @@ import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
 import { hasActiveRunInSession } from './active-runs.js'
 import { forkAgentSessionData, startLoopRunLocked, toAgentSession } from './run-service.js'
 import { withUserRunLock } from './run-lock.js'
-import { readHumanAdmission, withHumanAdmission } from './goal-activation-authority.js'
+import { chooseNewExecutionPlacement } from './execution-placement.js'
+import { readHumanAdmission, withHumanAdmission, type ClientPlacementProtocol } from './goal-activation-authority.js'
 import { bindCurrentTaskGoalConsent, goalConsentSchema } from './goal-consent.js'
 import { bindConfigurationConsent, configurationConsentSchema } from './configuration-journal.js'
 import { MAIN_RUN_FILTER } from './runtime-child.js'
@@ -137,7 +138,7 @@ export async function admitResumedLiveMessage(tx: Prisma.TransactionClient, user
 }
 
 export async function enqueueRequest(userId: string, id: string, raw: StartAgentLoopRunRequest, humanOrigin?: 'http',
-  targetRunId?: string, requireActiveOnly = false, clientPlacementProtocol?: 1): Promise<EnqueueAgentResult> {
+  targetRunId?: string, requireActiveOnly = false, clientPlacementProtocol?: ClientPlacementProtocol): Promise<EnqueueAgentResult> {
   await assertGovernanceAllowed(userId, 'agent')
   if (raw.resumeRunId) throw conflict()
   return withUserRunLock(userId, async () => {
@@ -177,6 +178,9 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
         ? await liveTarget(tx, userId, request, targetRunId) : null
       if (requireActiveOnly && !target) throw endedInputTarget()
       if (target && !consent && !configurationConsent) return addLiveMessage(tx, userId, id, request, target)
+      if (!consent && !configurationConsent && clientPlacementProtocol === 'unavailable') {
+        await chooseNewExecutionPlacement(tx, userId, clientPlacementProtocol)
+      }
       const count = await tx.agentQueuedRequest.count({ where: { userId, status: { in: editable } } })
       if (count >= 50) throw new DataAccessError(400, 'QUEUE_FULL', '待发需求最多保留 50 条，请先处理已有需求。')
       let alreadyEnabled = false
@@ -192,7 +196,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       }
       await tx.agentQueuedRequest.create({ data: { id, userId, sessionId: session.id,
         payload: (consent ? { ...withHumanAdmission(request), goalConsent: { ...consent, ...(alreadyEnabled ? { consumed: true, enabled: true } : {}) } }
-          : configurationConsent ? { ...withHumanAdmission(request), configurationConsent } : humanOrigin === 'http' ? withHumanAdmission(request, clientPlacementProtocol) : request) as Prisma.InputJsonValue,
+          : configurationConsent ? { ...withHumanAdmission(request), configurationConsent } : humanOrigin === 'http' ? withHumanAdmission(request, clientPlacementProtocol ? 1 : undefined) : request) as Prisma.InputJsonValue,
         ...(configurationConsent ? { status: 'held', error: '已关联当前任务，等待下一轮处理。' }
           : consent ? { status: alreadyEnabled ? 'consented' : 'held', error: alreadyEnabled ? null : '已关联当前任务；等待当前工具轮结束后启用目标模式。' } : {}) } })
       return { id }

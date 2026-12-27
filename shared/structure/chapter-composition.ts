@@ -87,7 +87,7 @@ export function composeChapterEdit(before: string, args: {
   })
   const canonical: typeof effects = []
   for (const effect of effects) {
-    const prior = canonical.at(-1)
+    const prior = canonical[canonical.length - 1]
     // Adjacent original anchors can shrink to the same insertion address,
     // including an insertion immediately before a replacement. Coalesce in
     // original order so every descending-offset consumer reproduces `after`.

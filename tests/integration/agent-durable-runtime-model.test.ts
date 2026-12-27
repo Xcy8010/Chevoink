@@ -1,3 +1,4 @@
+import { recordWritePart } from '../../api/lib/agent/write-batch-progress.js'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { describe,expect,it,vi } from 'vitest'
@@ -27,7 +28,24 @@ import { assertProviderBudget, readTaskBudget } from '../../api/lib/agent/runtim
 import { acquireDeviceRunLease, withRunLease } from '../../api/lib/agent/runtime-lease.js'
 
 describe.runIf(available)('model tool model durable execution chain', () => {
-  it.each(['dispatched', 'unknown', 'auto-zero', 'cost-corrected', 'paid-stream', 'free-stream', 'device-aborted', 'paid-aborted', 'device-auto-aborted', 'paid-auto-stream', 'paid-dispatched'] as const)('continues a cloud %s turn once without replaying it', async status => {
+  it('finds an ambiguous stream beyond the backoff sample only in the same history', async () => fixture(async f => {
+    const { readStreamRetryHistory } = await import('../../api/lib/agent/runtime-stream-recovery.js')
+    const scope = { taskRootId: f.rootId, runId: f.runId }
+    for (let i = 0; i < 7; i++) {
+      const id = randomUUID()
+      await prisma.agentExecutionOutbox.create({ data: { ...scope, id, eventKey: 'test:' + id,
+        type: i < 6 ? 'model.transient.retried' : 'model.stream_retry',
+        payload: { started: 100 + i, historyHash: 'a'.repeat(64), ...(i === 6 ? { independent: true } : {}) } } })
+    }
+    await prisma.$transaction(async tx => {
+      const result = await readStreamRetryHistory(tx, scope, 'a'.repeat(64))
+      expect(result.prior).toHaveLength(5)
+      expect(result.separatedUnknown).toBe(true)
+      expect((await readStreamRetryHistory(tx, scope, 'b'.repeat(64))).separatedUnknown).toBe(false)
+    })
+  }))
+
+  it.each(['dispatched', 'unknown', 'prepared-restart', 'auto-zero', 'cost-corrected', 'paid-stream', 'free-stream', 'device-aborted', 'paid-aborted', 'device-auto-aborted', 'paid-auto-stream', 'paid-dispatched'] as const)('continues a cloud %s turn once without replaying it', async status => {
     await fixture(async f => {
       const tier = (status === 'paid-stream' || status === 'paid-aborted' || status === 'paid-auto-stream' || status === 'paid-dispatched') ? 'speed' : status === 'free-stream' ? 'lite' : 'custom'
       if (tier !== 'custom') {
@@ -47,7 +65,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
           deviceName: 'recovery fixture', expiresAt: new Date(Date.now() + 300_000) } })
         return acquireDeviceRunLease({ userId: f.userId, deviceId, tokenVersion: user.tokenVersion }, { runId, claimId: randomUUID() })
       }
-      const lease = await getLease(f.runId)
+      let lease = await getLease(f.runId)
       const price = { version: 'credits-v1-exact', modelTier: tier, multiplierBps: tier === 'speed' ? 12500 : 0 } as const
       const route = { provider: 'fixture', model: 'fixture', endpoint: 'https://provider.invalid/v1/chat/completions', reasoningEffort: 'high' as const }
       const initial = await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
@@ -65,9 +83,26 @@ describe.runIf(available)('model tool model durable execution chain', () => {
         expect((await providerOperations.markProviderDispatched(token, attempt.id)).dispatchGranted).toBe(true)
         return { pending, attempt, operation }
       }
+      if (status === 'prepared-restart') {
+        const request = { messages: initial.frame.state.messages }
+        const { operation, pending } = await prepareModelCursorOperation(lease,
+          { expectedRevision: initial.frame.revision, expectedHash: initial.frame.snapshotHash },
+          { key: 'exec:0', action: 'workspaceAgent', request, price })
+        await providerOperations.prepareProviderAttempt(lease, { operationId: operation.id, attemptKey: '1',
+          provider: 'fixture', model: 'fixture', request })
+        await pauseDurableTaskForAttention(lease, { expectedRevision: pending.revision, expectedHash: pending.snapshotHash }, 'needs_input')
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId: f.runId, type: 'run.paused' } })
+        const resumed = await resumeDurableTask({ userId: f.userId, runId: f.runId, pauseEventId: pause.id, refreshRejectedModel: true })
+        lease = await getLease(resumed.run.id)
+      }
       const { pending, attempt, operation } = await dispatch(lease, initial.frame)
+      if (status === 'prepared-restart') {
+        expect(operation.originRunId).toBe(f.runId)
+        expect(attempt.runId).toBe(lease.runId)
+        expect(attempt.runId).not.toBe(operation.originRunId)
+      }
       const identity = { userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash }
-      if (status === 'auto-zero' || status === 'cost-corrected' || status === 'device-auto-aborted' || status === 'paid-auto-stream') {
+      if (status === 'prepared-restart' || status === 'auto-zero' || status === 'cost-corrected' || status === 'device-auto-aborted' || status === 'paid-auto-stream') {
         const { continueBrokenStream } = await import('../../api/lib/agent/runtime-stream-recovery.js')
         const signal = new AbortController().signal
         const independent = status === 'device-auto-aborted' || status === 'paid-auto-stream'
@@ -77,7 +112,7 @@ describe.runIf(available)('model tool model durable execution chain', () => {
         else await providerOperations.recordProviderUsage({ ...identity, revision: 1, usage: { ...usage, source: 'unknown', promptTokens: null, completionTokens: null } })
         expect(await continueBrokenStream(lease, signal, operation.id)).toBe(true)
         expect(await continueBrokenStream(lease, signal, operation.id)).toBe(false)
-        const saved = await loadExecutionState(f.userId, f.runId)
+        const saved = await loadExecutionState(f.userId, lease.runId)
         expect(saved.frame.state).toMatchObject({ phase: 'idle', pendingOperationId: null, turn: 1, nextOperationSequence: 1 })
         if (status === 'cost-corrected') {
           await providerOperations.recordProviderUsage({ ...identity, revision: 2, usage: { ...usage, promptTokens: 2 } })
@@ -183,6 +218,10 @@ describe.runIf(available)('model tool model durable execution chain', () => {
   it.each([true, false])('applies the latest session checkpoint below window pressure with history reader %s', canRead => fixture(async f => {
     const lease = await claim(f)
     const retained = { role: 'user' as const, content: '仍按第一人称写第六章。' }
+    const reportDraft = '本次报告已确认的段尾。'
+    const writeBatches = recordWritePart(undefined, 'chapter_append', { chapterId: 'chapter', writeBatchId: 'batch', content: '第一段。' },
+      { kind: 'chapterDiff', chapterId: 'chapter', appliedDirectly: true })
+    expect(writeBatches).toBeDefined()
     const covered = { role: 'assistant' as const, content: '已回读旧章。'.repeat(2_000), historySourceId: 'old-turn:text' }
     const recent = { role: 'assistant' as const, content: '已保存的第五章需要保留。', historySourceId: 'recent-turn:text' }
     await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator',
@@ -193,13 +232,14 @@ describe.runIf(available)('model tool model durable execution chain', () => {
       toolAuthority: canRead ? [{ name: 'session_message_read', permission: 'allow', alwaysConfirm: false, dangerous: false }] : [],
       protectedChapterIds: [], pinnedSkillVersions: [] }, snapshot: {
       version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
-      messages: [{ role: 'system', content: AGENT_TOOL_EXECUTION_POLICY }, retained, covered, recent], successfulToolSignatures: [] } })
+      reportDraft, writeBatches, messages: [{ role: 'system', content: AGENT_TOOL_EXECUTION_POLICY }, retained, covered, recent], successfulToolSignatures: [] } })
     await prisma.contextCheckpoint.create({ data: { sessionId: f.sessionId, runId: f.runId, sourceMessageCount: 1, sourceMessageIds: ['old-turn'],
       sourceStartedAt: new Date(), sourceEndedAt: new Date(), sourceTokens: 20_000, summaryTokens: 17, model: 'deterministic-v2', version: 1,
       sourceHash: 'a'.repeat(64), summary: { goals: [], constraints: [], decisions: [], pending: [],
         completed: ['第五章已保存至修订三。'], toolReceipts: [], directiveIds: [] }, validation: { valid: true } } })
     const next = await advanceDurableContext(lease, 'guidance')
     expect(next?.state.sessionCheckpointVersion).toBe(1)
+    expect(next?.state).toMatchObject({ reportDraft, writeBatches })
     expect(next?.state.messages).toContainEqual(retained)
     expect(next?.state.messages).toContainEqual(recent)
     expect(next?.state.messages).not.toContainEqual(covered)

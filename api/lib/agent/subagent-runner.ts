@@ -2,7 +2,7 @@ import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { untilCompletionControl } from './execution-control.js'
 import { observeLegacyContentProgress, observeRequiredResult, observeSemanticTransition, observeSemanticReadProgress, nextStagnantBatch } from './semantic-progress.js'
 import type { AgentExecutionMode, AgentMessagePart, AgentStreamEventBody, AgentTokenUsage } from '../../../shared/contracts/index.js'
-import { recoverAgentProtocolToolCalls, stripAgentProtocolArtifacts } from '../../../shared/agent-output.js'
+import { containsAgentProtocolInvocation, stripAgentProtocolArtifacts } from '../../../shared/agent-output.js'
 import { chatWithTools, type ChatMessage } from '../ai-service.js'
 import { AGENT_CONTENT_POLICY, formatFullContentRefusal, isFullContentRefusal } from '../generative-content-policy.js'
 import type { getModelTierRuntime } from '../credits.js'
@@ -12,11 +12,19 @@ import { env } from '../../config/env.js'
 import { prisma } from '../prisma.js'
 import { applySessionToolPolicy, getAgentDefinition, getToolsForAgent } from './agents.js'
 import { resolveAgent2FeatureFlags } from '../agent2-feature-flags.js'
+import { declineBatch, pendingBatch, recordWritePart, repeatedWritePart, type WriteBatches } from './write-batch-progress.js'
+import { reportGuidance, reportText } from './report-continuation.js'
+import { isBodyWriteAction } from './chapter-write-target.js'
+import { resolveBodyWriteChapter } from './tools/chapter-tools.js'
+import { draftContext, type ReplacementDraft } from './replacement-draft.js'
 import { handleToolCall } from './loop.js'
+import { legacyReplacementStep, legacyReplacementTarget, reviewPreflightArgs } from './legacy-replacement.js'
 import { toOpenAITools } from './tools/registry.js'
 import type { ToolContext } from './tools/types.js'
 import { intersectToolAuthority, snapshotToolAuthority } from './tool-authority.js'
-import { toolTurnHistory } from './tool-turn-history.js'
+import { unsettledProposals } from './unsettled-proposal.js'
+import { consumeTextRequestRecovery, createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../text-request-trace.js'
+import { argumentRecoveryExhausted, recoveryExhausted, argumentRepairGuidance, cutoffRecoveryTactics, nativeCallTactics, nativeCutoffTactics, withCutoffRecovery, pendingDraftRepair, draftCutoffRecovery, argumentRepairTools, correctingToolInput, hasRejectedToolBatch, isDraftReferenceRead, nativeRepairTools, toolTurnHistory, withArgumentRepair } from './tool-turn-history.js'
 import {
   planInRunCompaction,
   fitAgentOutputTokens,
@@ -68,6 +76,7 @@ export type SubagentInlineParams = {
 
 export type SubagentInlineResult = {
   ok: boolean
+  unresolvedTextRequest?: true
   /** 因审批拒绝/超时未能完成任务 */
   denied: boolean
   /** 纯文本工作报告（写给主 Agent 审查） */
@@ -118,6 +127,7 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
   const parentAuthority = params.toolContextBase.toolAuthority
   const planContentHashes = new Map<string, string>()
   const planSemanticHashes = new Map<string, string>()
+  const planReplacementReads: ToolContext['planReplacementReads'] = new Map()
   if (!parentAuthority) {
     return {
       ok: false, denied: true, report: '父任务授权快照缺失，子 Agent 未启动；请由主任务重新核验授权。',
@@ -143,7 +153,25 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
   const messages = buildSubagentMessages(params)
   messages.splice(1, 0, ...await (await import('./goal-runtime.js')).buildGoalContextMessages(params.userId, params.parentRunId))
   const toolTokens = estimateToolDefinitionTokens(openAITools)
-  const estimate = (candidate: ChatMessage[]) => estimateChatMessagesTokens(candidate) + toolTokens
+  const available = (name: string) => openAITools.some(tool => tool.function.name === name)
+  const repairing = (history: ChatMessage[]) => (pendingDraftRepair(history)?.names ?? argumentRepairTools(history)).some(available)
+  let replacementDraft: ReplacementDraft | undefined
+  let writeBatches: WriteBatches | undefined
+  let pendingProtocol = 0
+  let unresolvedTextRequest = false
+  let turnTrace = createTextRequestTrace()
+  const unsettled = () => turnTrace.records.length > 0 && !textRequestsFinished(turnTrace)
+  const billingNotice = '子任务仍未交付，用量或费用尚未确认，未重复派发。'
+  let reportDraft: string | undefined
+  let pendingCorrection = 0
+  let emptyCutoff = 0
+  const batchGuidance = () => {
+    const batch = pendingBatch(writeBatches)
+    return batch ? [batch.message] : []
+  }
+  const requestHistory = (candidate: ChatMessage[]) => withCutoffRecovery(
+    withArgumentRepair(replacementDraft ? [...candidate, draftContext(replacementDraft)] : [...candidate, ...batchGuidance()], !pendingDraftRepair(candidate)?.reminded && repairing(candidate)), emptyCutoff)
+  const estimate = (candidate: ChatMessage[]) => estimateChatMessagesTokens(requestHistory(candidate)) + toolTokens
   const usage: AgentTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
   const extraParts: AgentMessagePart[] = []
   const executionControl = untilCompletionControl()
@@ -162,7 +190,7 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
   emitProgress(0, `「${params.name}」已接收任务，开始工作`)
 
   try {
-    while (executionControl.controlPolicy === 'until_completion') {
+    turnsLoop: while (executionControl.controlPolicy === 'until_completion') {
       params.toolContextBase.signal.throwIfAborted()
       if (turns === 0 && modelRuntime.tier !== 'custom') {
         // A new child draws independently of a weighted parent. Re-read only
@@ -188,9 +216,16 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
         break
       }
 
-      const result = await chatWithTools({
+      const pending = pendingDraftRepair(messages) ?? (replacementDraft && { names: [replacementDraft.action], reminded: true }) ?? pendingBatch(writeBatches)
+      const correcting = !pending?.reminded && repairing(messages)
+      const reminded = !correcting && (pending?.names ?? nativeRepairTools(messages)).some(available)
+      const unresolved = Boolean(pending) || reminded || hasRejectedToolBatch(messages)
+      const requestMessages = requestHistory(messages)
+      turnTrace = createTextRequestTrace()
+      const result = await withTextRequestTrace(turnTrace, () => chatWithTools({
         weightedRoute: modelRuntime.weightedRoute, freePromotion: modelRuntime.freePromotion,
-        messages,
+        messages: requestMessages,
+        ...(pendingProtocol || reminded || correcting && correctingToolInput(messages) ? { toolChoice: 'required' as const } : {}),
         tools: openAITools,
         model: modelRuntime.modelName ?? definition.model,
         providerBaseUrl: modelRuntime.baseUrl,
@@ -216,27 +251,99 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
           modelTier: modelRuntime.tier,
           multiplierBps: modelRuntime.multiplierBps,
         },
-      })
+      }))
       addUsage(usage, result.usage)
+      if (unsettled()) {
+        unresolvedTextRequest = true
+        extraParts.push(...unsettledProposals(result.toolCalls, tools, openAITools, params.subagentCallId))
+        // A usable final response is evidence even if billing is unresolved.
+        // Never advance an incomplete tool batch or mark this turn settled.
+        report = !unresolved && !pendingProtocol && !result.toolCalls.length && result.finishReason === 'stop'
+          && !containsAgentProtocolInvocation(result.content)
+          ? (params.toolContextBase.contentPolicyEnabled && isFullContentRefusal(result.content)
+            ? formatFullContentRefusal(result.content)
+            : stripAgentProtocolArtifacts(reportText(reportDraft, result.content)).trim() || billingNotice)
+          : billingNotice
+        break
+      }
       if (params.toolContextBase.contentPolicyEnabled && result.finishReason === 'stop' && !result.toolCalls.length && isFullContentRefusal(result.content)) {
         report = formatFullContentRefusal(result.content)
         break
       }
 
-      const recoveredToolCalls = result.finishReason !== 'length' && result.toolCalls.length === 0
-        ? recoverAgentProtocolToolCalls(result.content).map((call, index) => ({
-            id: `subagent_${params.subtaskRunId}_${turns}_${index}`,
-            name: call.name,
-            arguments: call.arguments,
-          }))
-        : []
-      const effectiveToolCalls = result.toolCalls.length > 0 ? result.toolCalls : recoveredToolCalls
-
-      messages.push(...toolTurnHistory(result, effectiveToolCalls, { recoveredText: recoveredToolCalls.length > 0 }))
+      const effectiveToolCalls = result.toolCalls
+      const protocolFailure = !effectiveToolCalls.length && (pendingProtocol || result.finishReason === 'tool_calls' || containsAgentProtocolInvocation(result.content))
+      // requestMessages can alias messages. Verify the settled request
+      // before appending the response changes its identity.
+      const draftCorrection = (correcting || pending && reminded) && !effectiveToolCalls.length
+      if (protocolFailure || draftCorrection || result.toolCalls.some(call => call.incomplete) || !effectiveToolCalls.length && result.finishReason === 'length') {
+        if (!consumeTextRequestRecovery(result, JSON.stringify(requestMessages), JSON.stringify(openAITools),
+          { userId: params.userId, action: 'agentSubagentTurn', targetId: params.subtaskRunId })) {
+          unresolvedTextRequest = true
+          report = billingNotice
+          break
+        }
+      }
+      if (protocolFailure) {
+        if (!openAITools.length) {
+          report = '本次工具调用未执行，当前子任务没有可用工具。'
+          break
+        }
+        const tactic = nativeCallTactics[pendingProtocol++]
+        if (!tactic) {
+          report = '子任务没有发出实际调用，相关步骤尚未执行。'
+          break
+        }
+        messages.push({ role: 'system', content: '上次正文中的调用没有执行。' + tactic })
+        continue
+      }
+      if (effectiveToolCalls.length) {
+        pendingProtocol = 0
+        pendingCorrection = 0
+        reportDraft = undefined
+      }
+      if (!effectiveToolCalls.length && result.finishReason === 'length') {
+        const partial = result.content.trim()
+        if (partial && !unresolved) {
+          const assembled = reportText(reportDraft, partial)
+          if (!assembled.trim() || assembled === reportDraft) {
+            report = '子任务只重复了同一段截断内容，尚未交付完整报告。'
+            break
+          }
+          reportDraft = assembled
+          messages.push({ role: 'assistant', content: partial }, { role: 'system', content: '报告被截断。' + reportGuidance })
+          emptyCutoff = 0
+        } else {
+          const tactic = cutoffRecoveryTactics[emptyCutoff] ?? (pending?.names.some(available) && nativeCutoffTactics[emptyCutoff - cutoffRecoveryTactics.length])
+          emptyCutoff++
+          if (!tactic) {
+            report = '子任务调整输出后仍未产生可用报告，已保留工具回执。'
+            break
+          }
+        }
+        continue
+      }
+      emptyCutoff = 0
+      messages.push(...toolTurnHistory(result, effectiveToolCalls))
 
       if (effectiveToolCalls.length === 0) {
+        // Some gateways ignore required tool choice. A prose-only response
+        // does not establish that the rejected operation completed.
+        if (draftCorrection) {
+          const tactic = [argumentRepairGuidance, ...nativeCallTactics][pendingCorrection++]
+          if (!tactic) {
+            report = '尚未收到可以执行的纠正参数，已保存之前的回执。'
+            break
+          }
+          messages.push({ role: 'system', content: (tactic === argumentRepairGuidance ? '' : tactic) + argumentRepairGuidance })
+          continue
+        }
+        if (unresolved) {
+          report = '工具参数尚未完成纠正，未执行该步骤。请根据已保存的回执继续。'
+          break
+        }
         // 无工具调用的轮次即最终报告
-        report = stripAgentProtocolArtifacts(result.content).trim()
+        report = stripAgentProtocolArtifacts(reportText(reportDraft, result.content)).trim()
         completed = Boolean(report)
         break
       }
@@ -248,18 +355,50 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
         if (params.toolContextBase.signal.aborted) {
           throw new DOMException('subagent aborted', 'AbortError')
         }
+        const writer = ['chapter_write', 'chapter_append', 'chapter_edit_range', 'plan_save'].includes(call.name) && tools.find(tool => tool.name === call.name)
+        let args = writer && reviewPreflightArgs(call, writer, params.toolContextBase.writingScope)
+        let boundCall = call
+        if (args && isBodyWriteAction(call.name) && (replacementDraft || writeBatches || args.writeBatchId)) {
+          const chapterId = await resolveBodyWriteChapter({ ...params.toolContextBase, runId: params.parentRunId,
+            inlineChild: true, resolvedWriteChapterId: undefined }, call.name, args)
+          if (chapterId && chapterId !== args.chapterId) {
+            args = { ...args, chapterId }
+            boundCall = { ...call, arguments: JSON.stringify(args) }
+          }
+        }
+        const repeat = args && repeatedWritePart(writeBatches, call.name, args)
+        if (repeat) {
+          messages.push({ role: 'tool', toolCallId: call.id, content: repeat, argumentRejected: true })
+          continue
+        }
+        const replacement = args ? await legacyReplacementStep(replacementDraft, call.name, args,
+          { ...params.toolContextBase, runId: params.parentRunId, planReplacementReads }) : undefined
+        if (replacement?.kind === 'defer') {
+          if (replacement.draft) replacementDraft = replacement.draft
+          messages.push({ role: 'tool', toolCallId: call.id, content: replacement.reason, ...(!replacement.draft ? { argumentRejected: true as const } : {}) })
+          continue
+        }
         const outcome = await handleToolCall(
-          call,
+          replacement?.kind === 'commit' && args ? { ...call, arguments: JSON.stringify({ ...args, content: replacement.content }) } : boundCall,
           tools,
-          { ...params.toolContextBase, modelRuntime, attachmentInputBudgetTokens: budget.hardRequestTokens,
-            planContentHashes, planSemanticHashes, mode: params.mode, toolAuthority, callId: call.id },
+          { ...params.toolContextBase, modelRuntime, writeBatches, attachmentInputBudgetTokens: budget.hardRequestTokens,
+            assembledReplacement: replacement?.kind === 'commit' && replacementDraft ? legacyReplacementTarget(replacementDraft) : undefined,
+            planContentHashes, planSemanticHashes, planReplacementReads, mode: params.mode, toolAuthority, callId: call.id },
           params.bus,
           params.messageId,
           params.parentRunId,
           { callId: params.subagentCallId },
         )
+        if (args && outcome.part.status === 'denied') writeBatches = declineBatch(writeBatches, call.name, outcome.deniedBatchArgs ?? args)
+        if (args && outcome.part.status === 'success') writeBatches = recordWritePart(writeBatches, call.name, args, outcome.part.display)
+        if (replacement?.kind === 'commit' && ['success', 'denied'].includes(outcome.part.status)) replacementDraft = undefined
         toolCallCount += 1
         extraParts.push(outcome.part)
+        if (outcome.unresolvedTextRequest) {
+          unresolvedTextRequest = true
+          report = '检查结果或费用尚未确认，已保留原回执，后续步骤未执行。'
+          break turnsLoop
+        }
         if (outcome.part.status === 'denied') denied = true
         const wrote = observeLegacyContentProgress(progress, outcome.part)
         const verified = outcome.part.status === 'success' && !!outcome.requiredResult && observeRequiredResult(progress, `chapter:${outcome.requiredResult.targetId}`, outcome.requiredResult.contentHash)
@@ -267,10 +406,17 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
         const transition = outcome.part.status === 'success' ? outcome.semanticTransition : undefined
         const structure = !!transition && observeSemanticTransition(progress, `structure:${transition.targetId}`, transition.beforeHash, transition.afterHash)
         batchProgress = wrote || verified || read || structure || batchProgress
-        messages.push({ role: 'tool', toolCallId: call.id, content: outcome.observation })
+        messages.push({ role: 'tool', toolCallId: call.id, content: outcome.observation,
+          ...(outcome.part.status === 'success' && isDraftReferenceRead(call.name) ? { verifiedRead: true as const } : {}),
+          ...(outcome.part.argumentRejected ? { argumentRejected: true as const } : {}) })
       }
 
-      stagnantBatches = nextStagnantBatch(stagnantBatches, batchProgress)
+      if (!batchProgress && argumentRecoveryExhausted(messages)) {
+        report = recoveryExhausted
+        break
+      }
+      const recovery = draftCutoffRecovery(messages)
+      if (batchProgress || (!recovery || recovery.replan) && !correctingToolInput(messages)) stagnantBatches = nextStagnantBatch(stagnantBatches, batchProgress)
       if (params.role === 'research' && stagnantBatches >= 4) {
         report = '子 Agent 连续多轮未推进内容或必需成果，已停止重复执行；任务尚未完成，已保存内容保留。'
         break
@@ -281,10 +427,12 @@ export async function runSubagentInline(params: SubagentInlineParams): Promise<S
 
     emitProgress(turns + 1, `「${params.name}」${completed ? '工作报告已交给主 Agent 审查' : '尚未完成，已保存进度交给主 Agent 核验'}`)
 
-    return { ok: completed && !denied, denied, report, turns, toolCallCount, usage, extraParts }
+    return { ok: completed && !denied, denied, report, turns, toolCallCount, usage, extraParts,
+      ...(unresolvedTextRequest ? { unresolvedTextRequest: true as const } : {}) }
   } catch (error) {
     // 用户停止（父 run 暂停）原样上抛，由父 run 统一收尾；其余错误转为失败报告（错误即观察）
     if (error instanceof Error && (error.name === 'AbortError' || /abort/i.test(error.message))) throw error
+    if (unsettled()) return { ok: false, denied, report: billingNotice, turns, toolCallCount, usage, extraParts, unresolvedTextRequest: true }
     const message = error instanceof Error ? error.message : String(error)
     console.error('[subagent-runner] 内嵌执行异常', params.subtaskRunId, error)
     return {

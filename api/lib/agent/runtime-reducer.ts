@@ -1,3 +1,4 @@
+import { declineBatch, recordWritePart } from './write-batch-progress.js'
 import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { originalPrompt } from './original-request.js'
 import { requestsCoverWork } from './cover-generation-authority.js'
@@ -7,6 +8,7 @@ import { agentQuestionPromptsSchema } from '../../../shared/contracts/schemas.js
 import { hasRetiredNativeArguments, verifiedAssistantToolViews } from './runtime-tool-view.js'
 import { parseToolArgsTolerant } from './tool-argument-parser.js'
 import { isDraftReferenceRead } from './tool-turn-history.js'
+import { nextPart } from './replacement-draft.js'
 import { z } from 'zod'
 import { runtimeError, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
@@ -75,6 +77,8 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
     const followup: Message[] = []
     let emptyProviderReasoning = false
     let baselineRepair = false
+    let closeDraft = false
+    let batches = frame.state.writeBatches
     if (operation.kind === 'provider') {
       const attempts = await tx.agentProviderAttempt.findMany({ where: { operationId: operation.id, status: 'succeeded', dispatchedAt: { not: null } }, take: 2 })
       if (attempts.length !== 1) return runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '模型成功回执不唯一，不能猜测采用哪次结果。')
@@ -86,7 +90,7 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
       const result = parsed.data.result
       emptyProviderReasoning = result.reasoning === ''
       if (result.toolCalls.some(call => !call.id || !call.name) || new Set(result.toolCalls.map(call => call.id)).size !== result.toolCalls.length) runtimeError('RUNTIME_RECEIPT_INVALID', '模型工具调用身份缺失或重复。')
-      appended = projectDurableAssistantResult(result)
+      appended = projectDurableAssistantResult(result, frame.state.liveInputPhase === 'reply' ? undefined : frame.state.reportDraft)
       if (frame.state.liveInputPhase === 'reply' && !result.toolCalls.length && liveAttachments?.some(item => !item.observed)) {
         appended = { role: 'assistant', content: '这次补充里还有附件内容没能读到，我暂时无法核实其中的细节。' }
       }
@@ -100,6 +104,12 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
       const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `${failed ? 'observation' : 'effect'}:${operation.id}` } })
       if (!event || event.taskRootId !== lease.taskRootId || event.operationId !== operation.id || event.type !== (failed ? 'tool.observation.recorded' : 'effect.committed')
         || runtimeJsonHash(event.payload) !== runtimeJsonHash({ operationId: operation.id, resultHash: receipt.resultHash, ...(failed ? { outcome: 'failed' } : {}) })) runtimeError('RUNTIME_RECEIPT_INVALID', '工具结果与持久事件不一致。')
+      const draft = frame.state.replacementDraft
+      const matchesDraft = (args: unknown) => !!draft && draft.action === operation.action
+        && z.object({ writeBatchId: z.literal(nextPart(draft)), writeBatchFinal: z.literal(true),
+          [draft.action === 'plan_save' ? 'planId' : 'chapterId']: z.literal(draft.target) }).safeParse(args).success
+      if (!failed) batches = recordWritePart(batches, operation.action, parsedInput.data.input.args, parsedResult.data.toolResult.display)
+      closeDraft = !failed && matchesDraft(parsedInput.data.input.args)
       const callId = parsedInput.data.input.callId
       // Only the latest assistant turn may own this reply. Old turns are not authority.
       let assistantIndex = frame.state.messages.length - 1
@@ -124,6 +134,8 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
           if (!outcome || !outcome.decision || outcome.status !== (rejection.code === 'TOOL_APPROVAL_EXPIRED' ? 'expired' : 'denied')
             || outcome.request.id !== rejection.approval.requestId || outcome.decision.id !== rejection.approval.decisionId
             || runtimeJsonHash(outcome.decision.payload) !== rejection.approval.decisionHash) runtimeError('RUNTIME_RECEIPT_INVALID', '审批拒绝与原决定不一致。')
+          closeDraft = matchesDraft(outcome?.requestData.args)
+          batches = declineBatch(batches, operation.action, outcome?.requestData.args)
         }
         const source = await readExecutionFrame(tx, lease.taskRootId, rejection.sourceRevision)
         const definition = rejection.validation
@@ -248,11 +260,31 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
       }
     } else return runtimeError('RUNTIME_STATE_CONFLICT', '内部操作不能伪装成模型工具回复。')
     const snapshot = { ...frame.state, ...(liveAttachments ? { liveInputAttachments: liveAttachments } : {}), phase: 'idle' as const, pendingOperationId: null, messages: [...frame.state.messages, appended, ...followup] }
-    if ((emptyProviderReasoning || baselineRepair) && current.head.revision > cursor.expectedRevision) {
+    if (closeDraft) delete snapshot.replacementDraft
+    if (batches) snapshot.writeBatches = batches
+    // Keep the original task's report while answering an interjection. The
+    // applied response itself must stay adjacent to its provider receipt.
+    if (frame.state.liveInputPhase === 'apply' && appended.role === 'assistant' && !appended.toolCalls?.length) {
+      delete snapshot.liveInputPhase
+      delete snapshot.liveInputAttachments
+    }
+    if (frame.state.liveInputPhase && current.head.revision > cursor.expectedRevision) {
+      const legacy = { ...snapshot, liveInputPhase: frame.state.liveInputPhase,
+        ...(frame.state.liveInputAttachments ? { liveInputAttachments: frame.state.liveInputAttachments } : {}) }
+      delete legacy.reportDraft
+      const saved = await readExecutionFrame(tx, lease.taskRootId, cursor.expectedRevision + 1)
+      if (saved.previousHash === cursor.expectedHash && saved.snapshotHash === runtimeJsonHash(legacy)) return legacy
+    }
+    if ((emptyProviderReasoning || baselineRepair || batches && !frame.state.writeBatches) && current.head.revision > cursor.expectedRevision) {
       // Legacy frames omitted empty reasoning or a baseline repair hint.
       // Only accept the exact projection already saved under this parent.
       const previous = await tx.agentExecutionFrame.findUnique({ where: { taskRootId_revision: {
         taskRootId: lease.taskRootId, revision: cursor.expectedRevision + 1 } } })
+      if (previous?.previousHash === cursor.expectedHash && batches && !frame.state.writeBatches) {
+        const legacy = { ...snapshot }
+        delete legacy.writeBatches
+        if (previous.snapshotHash === runtimeJsonHash(legacy)) return legacy
+      }
       const message = { ...appended }
       if (message.role === 'assistant') delete message.reasoning
       if (message.role === 'tool') delete message.argumentRejected

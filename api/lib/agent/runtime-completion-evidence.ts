@@ -1,3 +1,4 @@
+import { unfinishedBatch } from './write-batch-progress.js'
 import { isBodyWriteAction } from './chapter-write-target.js'
 import { chapterReviewWorkflowEnabled } from './chapter-review-rollout.js'
 import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js'
@@ -83,11 +84,13 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
       { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const missing = await missingReviewEvidence(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const limitedWritingDelivery = missing?.proof ?? (writingDelivery ? null : await readLimitedWritingDelivery(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId }))
-    // A bound device writing request cannot finish on a prose promise or
+    // An explicitly bound writing request cannot finish on a prose promise or
     // a read-only result. Use the same current chapter and receipt checks as
     // writing delivery, even when the author did not ask to display the body.
-    const missingChapterDelivery = spec.scope.deviceToolWindowProtocol === 1 && !closedQuestion
-      && !!spec.scope.writingActions?.operations.some(operation => operation.resolution === 'bound')
+    const boundDevice = spec.scope.deviceToolWindowProtocol === 1
+      && spec.scope.writingActions?.operations.some(operation => operation.resolution === 'bound')
+    const boundWriting = !lease.parent && spec.scope.agentWritingProtocol === 1 && !!spec.scope.agentWritingBinding
+    const missingChapterDelivery = (boundDevice || boundWriting) && !closedQuestion
       && requiresCompletedWritingPresentation(spec) && !writingDelivery && !limitedWritingDelivery
       && !await readCompletedWritingPresentation(tx, { userId: lease.userId, novelId: root.novelId, runId: lease.runId })
     const budget = await readTaskBudgetInTransaction(tx, root.id)
@@ -116,7 +119,10 @@ export async function collectCompletionEvidenceInTransaction(tx: RuntimeTx, leas
     const reportLengthChecks = spec.expectedOutputs.filter(output => output.required && output.minimumChineseCharacters !== undefined)
       .map(output => ({ description: output.description, required: output.minimumChineseCharacters!,
         actual: output.kind === 'text' || output.kind === 'validation_report' ? countReportChineseCharacters(last.content ?? '') : null }))
+    const batch = unfinishedBatch(frame.state.writeBatches)
     const outstanding = [
+      ...(!closedQuestion && batch ? [{ code: 'unfinished_write_batch', reference: batch.target }] : []),
+      ...(!closedQuestion && frame.state.replacementDraft ? [{ code: 'unfinished_replacement', reference: frame.state.replacementDraft.target }] : []),
       ...(missingChapterDelivery || failedDraft ? [{ code: 'chapter_delivery_unverified', reference: root.id }] : []),
       ...reportLengthChecks.filter(check => check.actual === null || check.actual < check.required)
         .map(check => ({ code: 'report_length_unmet', reference: check.description })),

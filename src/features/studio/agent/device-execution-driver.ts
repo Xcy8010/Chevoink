@@ -1,3 +1,4 @@
+import { checkDeviceAbort } from './device-runtime-support'
 import { chooseDeviceToolWindow, type DeviceToolWindow, type DeviceToolWindowWork } from '../../../../shared/contracts/agent-device-tool-window'
 import { nextDeviceEffect, type DeviceEffectCursor, type DeviceEffectIntent } from '../../../../shared/contracts/agent-device-effect'
 
@@ -18,11 +19,11 @@ export type DeviceExecutionPort = {
 }
 
 export function waitForDeviceWork(ms: number, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted()
+  checkDeviceAbort(signal)
   return new Promise((resolve, reject) => {
     const abort = () => {
       clearTimeout(timer)
-      reject(signal.reason)
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     }
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', abort)
@@ -57,8 +58,9 @@ export async function driveDeviceRun(
   }
 
   try {
-    owner.signal.throwIfAborted()
+    checkDeviceAbort(owner.signal)
     const claimed = await port.claim(runId, claimId, owner.signal)
+    checkDeviceAbort(owner.signal)
     const { epoch } = claimed
     let cursor = claimed.cursor
     let sequence = 0
@@ -73,6 +75,7 @@ export async function driveDeviceRun(
         : undefined
       const work = turn.modelToolWork && intent.kind === 'model'
         ? await port.readModelWork(grant, { revision, snapshotHash }, owner.signal) : null
+      checkDeviceAbort(owner.signal)
       const result = await port.advance(grant, {
         sequence: ++sequence, cursor: { revision, snapshotHash }, intent,
         ...(chapter ? { chapter } : {}), ...(work ? { toolWindow: chooseDeviceToolWindow(work) } : {}),
@@ -84,7 +87,7 @@ export async function driveDeviceRun(
       }
       if (result.state === 'waiting') await waitForDeviceWork(3_000, owner.signal)
     }
-    owner.signal.throwIfAborted()
+    checkDeviceAbort(owner.signal)
   } finally {
     owner.abort()
     signal.removeEventListener('abort', close)

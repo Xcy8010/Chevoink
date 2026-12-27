@@ -15,7 +15,7 @@ import { taskSpecSchema } from '../../../shared/contracts/task-spec-contracts.js
 import { getActiveRun, registerActiveRun, deregisterActiveRun } from './active-runs.js'
 import type { AgentTool, ToolContext, ToolResult } from './tools/types.js'
 import type { ToolExecutionCursor } from './runtime-tool-cursor.js'
-import { admitChildExecutionInTransaction, adoptChildGrants, verifyChildGrant } from './runtime-child.js'
+import { admitChildExecutionInTransaction, adoptChildGrants, childHistory, verifyChildGrant } from './runtime-child.js'
 
 type ChildConfiguration = Awaited<ReturnType<typeof readExecutionStateInTransaction>>['configuration']
 type ChildMessages = z.infer<typeof executionSnapshotSchema>['messages']
@@ -131,7 +131,9 @@ export async function awaitDurableChildren(parent: RunLeaseToken, signal: AbortS
       for (const grant of grants) verifyChildGrant(grant)
       if (selectedOperation && (grants.length !== 1 || grants[0].id !== selectedOperation.grantIds[0])) return runtimeError('RUNTIME_CHILD_SOURCE_REQUIRED', '当前原生调用缺少精确子任务授权，不能收取其他历史交付。')
       const selected = options?.sessionIds ? [...new Map(grants.map(grant => [grant.childRun.sessionId, grant])).values()] : grants
-      if (!selected.length) return selected
+      // Only the parent can admit more windows, and it is waiting here.
+      // A missing id cannot appear through polling (including mode=any).
+      if (!selected.length || options?.sessionIds?.some(id => !selected.some(grant => grant.childRun.sessionId === id))) return []
       const eventKey = `child-await:${parent.taskRootId}:${state.frame.revision}:${runtimeJson(selectedOperation ?? options?.sessionIds ?? []).hash}`
       const payload = { version: 1, sourceRevision: state.frame.revision, sourceHash: state.frame.snapshotHash, grantIds: selected.map(grant => grant.id) }
       const receipt = await tx.agentExecutionOutbox.findUnique({ where: { eventKey } })
@@ -142,6 +144,7 @@ export async function awaitDurableChildren(parent: RunLeaseToken, signal: AbortS
       return selected
     })
     const completed = rows.filter(row => row.status === 'completed' && row.childRun.status === 'completed' && row.childRun.taskRoot?.status === 'completed')
+    if (!rows.length) return rows
     if (options?.any ? completed.length > 0 : completed.length === rows.length) return rows
     const blocked = rows.some(row => ['reconciliation', 'failed', 'cancelled', 'paused_parent'].includes(row.status)
       || ['paused', 'failed', 'cancelled'].includes(row.childRun.status))
@@ -162,13 +165,7 @@ export async function awaitDurableChildren(parent: RunLeaseToken, signal: AbortS
 /** Preserve complete context, omitting only the still-unanswered delegation
  * call from the child's native protocol. Its exact source stays in the grant. */
 export function childContext(messages: ChildMessages, prompt: string, rolePrompt: string): ChildMessages {
-  const replies = new Set(messages.flatMap(item => item.role === 'tool' ? [item.toolCallId] : []))
-  const history: ChildMessages = messages.flatMap(item => {
-    if (item.role !== 'assistant' || !item.toolCalls?.length) return [item]
-    const calls = item.toolCalls.filter(call => replies.has(call.id))
-    if (calls.length) return [{ ...item, toolCalls: calls }]
-    return item.content ? [{ ...item, toolCalls: undefined }] : []
-  })
+  const history = childHistory(messages, true)
   return [...history, { role: 'system', content: rolePrompt }, { role: 'user', content: prompt }]
 }
 
@@ -209,7 +206,20 @@ export async function executeDurableChildTool(parent: RunLeaseToken, cursor: Too
   if (tool.name !== 'task_wait' && !existing.length) {
     const entries = tool.name === 'task_spawn' ? z.array(z.object({ title: z.string(), brief: z.string(), model: z.unknown().optional() })).parse(args.tasks)
       : [{ title: String(args.name ?? '子 Agent'), brief: String(args.task ?? args.prompt), model: args.model }]
-    if (entries.length > env.agentSpawnMaxParallel && tool.name === 'task_spawn') return runtimeError('RUNTIME_CHILD_CONCURRENCY_LIMIT', '本次派生数量超过并行上限。')
+    // A full slot can clear; a single atomic request larger than total
+    // capacity cannot. Return the untouched proposal for smaller batches.
+    const slots = Math.max(0, Math.floor(env.agentOrchestrationMaxConcurrent) - 1)
+    const capacity = tool.name === 'task_spawn' ? Math.min(Math.floor(env.agentSpawnMaxParallel), slots) : slots
+    if ((tool.name === 'task_spawn' || tool.name === 'task_send') && entries.length > capacity) {
+      const output = capacity
+        ? '本次未派生任何任务。每批最多 ' + capacity + ' 个窗口，请在原授权内分批派生，按返回的窗口 ID 等待交付，不要重复已准入的分工。'
+        : '当前没有可用的派生窗口。未执行本次调用，请在主任务已有授权内继续，不得冒充子任务交付。'
+      const summary = '派生数量超过单批容量'
+      await recordToolFailure(parent, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
+        code: 'RUNTIME_CHILD_BATCH_TOO_LARGE', output, summary, ...(capacity ? { argumentRejected: true as const } : {}) })
+      await reduceExecutionReceipt(parent, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
+      return { kind: 'tool' as const, result: { output, summary, outcome: 'failed' as const } }
+    }
     const { getModelTierRuntime } = await import('../credits.js')
     const { admitAssignedModel } = await import('./model-assignments.js')
     const { assignedTaskModel } = await import('./model-assignment-context.js')
@@ -299,11 +309,14 @@ export async function executeDurableChildTool(parent: RunLeaseToken, cursor: Too
         ? '完整原始上下文与配置输出空间超过本子任务冻结额度，供应商尚未派发。原上下文、执行位置和已保存内容均保留；主 Agent 可以继续自己已获授权的工作，指定子 Agent 的交付要求仍未完成。'
         : interrupted.data.code === 'RUNTIME_CHILD_DEFINITION_REQUIRED' ? '原子 Agent 已停用或定义身份不匹配，供应商尚未派发。请核对原定义后继续。'
           : '原子任务执行被中断，已保留原始进度和回执；未确认的供应商结果需核对，不能自动重复派发。' : ''
-      const text = last?.role === 'assistant' ? last.content ?? '' : ''
-      return { grant, report: [usesAgentContentPolicy(state.frame.state.messages) && isFullContentRefusal(text) ? formatFullContentRefusal(text) : text, reason].filter(Boolean).join('\n'), completed: grant.status === 'completed' && grant.childRun.status === 'completed' }
+      const completed = grant.status === 'completed' && grant.childRun.status === 'completed' && grant.childRun.taskRoot?.status === 'completed'
+      const text = completed && last?.role === 'assistant' ? last.content ?? '' : ''
+      return { grant, report: [usesAgentContentPolicy(state.frame.state.messages) && isFullContentRefusal(text) ? formatFullContentRefusal(text) : text, reason].filter(Boolean).join('\n'), completed }
     }))
-    const completed = summaries.every(item => item.completed) && (!ids || ids.every(id => summaries.some(item => item.grant.childRun.sessionId === id)))
-    result = { output: summaries.map(item => `${verifyChildGrant(item.grant).name}：${item.completed ? '已完成，需审查' : '未完成，需处理'}\n${item.report}`).join('\n\n') || '没有本任务授权的子任务交付。',
+    const foundAll = !ids || ids.every(id => summaries.some(item => item.grant.childRun.sessionId === id))
+    const completed = foundAll && summaries.length > 0 && (ids && args.mode === 'any'
+      ? summaries.some(item => item.completed) : summaries.every(item => item.completed))
+    result = { output: !foundAll ? '等待目标不完整，未收取交付。请核对 task_spawn 已返回的实际窗口 ID 后重新等待，不要重新派生。' : summaries.map(item => `${verifyChildGrant(item.grant).name}：${item.completed ? '已完成，需审查' : '未完成，需处理'}\n${item.report}`).join('\n\n') || '没有本任务授权的子任务交付。',
       summary: completed ? '子任务真实交付已返回' : '子任务尚未完成', ...(completed ? {} : { outcome: 'failed' as const }) }
     if (tool.name.startsWith('subagent_') && summaries[0]) result.display = { kind: 'subagentReport', subagentRunId: summaries[0].grant.id,
       subagentName: verifyChildGrant(summaries[0].grant).name, role: verifyChildGrant(summaries[0].grant).role,
@@ -316,5 +329,6 @@ export async function executeDurableChildTool(parent: RunLeaseToken, cursor: Too
   if (!parent.device && (tool.name === 'task_spawn' || tool.name === 'task_send')) {
     for (const grant of grants) void dispatchDurableChild(ctx.userId, grant.childRunId).catch(() => {})
   }
-  return { kind: 'tool' as const, result: z.object({ toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result).toolResult as ToolResult }
+  const recorded = z.object({ outcome: z.string().optional(), toolResult: z.object({ output: z.string() }).passthrough() }).parse(receipt.result)
+  return { kind: 'tool' as const, result: { ...recorded.toolResult, ...(recorded.outcome === 'failed' ? { outcome: 'failed' as const } : {}) } as ToolResult }
 }

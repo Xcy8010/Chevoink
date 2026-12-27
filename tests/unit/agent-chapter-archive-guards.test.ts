@@ -125,6 +125,15 @@ beforeEach(() => {
   m.failure.mockImplementation(async (_lease, input) => ({ result: { outcome: 'failed', effectApplied: false, code: input.code, toolResult: { output: input.output, summary: input.summary } } }))
 })
 
+it.each([[false, false], [true, false], [false, true], [true, true]] as const)('never replaces a nonempty chapter with an isolated section, durable=%s final=%s', async (native, final) => {
+  const result = await chapterWriteTool.execute(native ? durable('chapter_write') : ctx(),
+    { chapterId: 'c', content: '没有合稿', ...(final ? { writeBatchId: 'replace:batch:2', writeBatchFinal: true } : { writeBatchId: 'batch' }) })
+  expect(result).toMatchObject({ outcome: 'failed', failureCode: 'CHAPTER_PARTIAL_REPLACEMENT' })
+  expect(m.db.chapter.updateMany).not.toHaveBeenCalled()
+  expect(m.tx.chapter.updateMany).not.toHaveBeenCalled()
+  if (native) expect(m.failure).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ argumentRejected: true }))
+})
+
 it.each([undefined, 45, 9007199254740991, 'historical-cache', 'author-title', 'asked-title'] as const)('uses the authorized tail volume and saves chapter 46 with %s', async targetOrderIndex => {
   const previousEnding = '守门人终于放下武器，交出了旧城的钥匙。'
   const oldVolume = { id: 'v', orderIndex: 1, title: '旧卷', revision: 1 }

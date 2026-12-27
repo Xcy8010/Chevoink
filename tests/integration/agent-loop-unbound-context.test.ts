@@ -6,6 +6,7 @@ import { available, fixture } from '../support/agent-durable-runtime-fixture.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { executeAgentRun } from '../../api/lib/agent/loop.js'
 import * as aiService from '../../api/lib/ai-service.js'
+import { createTextRequestTrace, textRequestsFinished, withTextRequestTrace } from '../../api/lib/text-request-trace.js'
 import * as credits from '../../api/lib/credits.js'
 import * as prices from '../../api/lib/billing/resolve-token-price.js'
 import * as sessionTitle from '../../api/lib/agent/session-title.js'
@@ -425,8 +426,40 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
     expect(await simulate(true)).toEqual(control)
   }), 60000)
 
-  it.each(['settled', 'stalled', 'pending_settlement'] as const)('%s empty response recovery uses the real request, reservation and settlement', async scenario => fixture(async f => {
-    const settlement = scenario === 'pending_settlement' ? 'pending_settlement' : 'settled'
+  it('retains the child reservation and exposes a dispatched stream failure to its parent', async () => fixture(async f => {
+    const window = credits.getCreditWindow()
+    await prisma.creditAccount.create({ data: { userId: f.userId, dailyAllowanceMilli: 500000, periodStartedAt: window.startedAt, periodEndsAt: window.endsAt } })
+    vi.spyOn(prices, 'resolveTokenPrice').mockResolvedValue({ version: 'credits-v1-exact', modelTier: 'speed', multiplierBps: 10000 })
+    const child = createTextRequestTrace(), parent = createTextRequestTrace()
+    const targetId = randomUUID()
+    const fetcher = vi.fn(async () => {
+      let started = false
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (started) { controller.error(new Error('fixture: lost after dispatch')); return }
+          started = true
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning_content":"incomplete"},"finish_reason":null}]}\n\n'))
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    await expect(withTextRequestTrace(parent, () => withTextRequestTrace(child, () => aiService.chatWithTools({
+      messages: [{ role: 'user', content: '核对第一章' }], tools: [], maxOutputTokens: 1024,
+      provider: 'fixture', providerBaseUrl: 'https://provider.invalid/v1', providerApiKey: 'fixture-only', model: 'synthetic',
+      usageLog: { userId: f.userId, action: 'agentSubagentTurn', targetType: 'agentSubtaskRun', targetId, turn: 1, modelTier: 'speed' },
+    })))).rejects.toThrow()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const bills = await prisma.aiUsageLog.findMany({ where: { userId: f.userId, action: 'agentSubagentTurn', targetId } })
+    expect(bills).toHaveLength(1)
+    expect(bills[0].reservedCreditMilli).toBeGreaterThan(0)
+    expect(parent.records).toEqual([{ usageId: bills[0].id, status: 'unknown', billingKnown: false }])
+    expect(child.records[0]).toBe(parent.records[0])
+    expect(textRequestsFinished(parent)).toBe(false)
+    expect(await prisma.creditLedgerEntry.count({ where: { userId: f.userId, kind: 'usage' } })).toBe(0)
+  }))
+
+  it.each(['settled', 'stalled', 'pending_settlement', 'pending_tool', 'pending_invalid', 'pending_schema'] as const)('%s empty response recovery uses the real request, reservation and settlement', async scenario => fixture(async f => {
+    const settlement = scenario.startsWith('pending_') ? 'pending_settlement' : 'settled'
     const novel = await prisma.novel.create({ data: { authorId: f.userId, title: '未命名作品', slug: randomUUID(), summary: '' } })
     const session = await prisma.agentSession.create({ data: { userId: f.userId, novelId: novel.id, title: '普通问候' } })
     const runId = randomUUID(), prompt = '你好'
@@ -464,8 +497,12 @@ describe.runIf(available)('unbound conversation through the real legacy loop and
       expect(prepared.reservedCreditMilli).toBeGreaterThan(0)
       if (bodies.length > 2) throw new Error('unexpected extra provider request')
       const truncated = bodies.length === 1 || scenario === 'stalled', completionTokens = truncated ? body.max_tokens as number : 4
-      const frame = { choices: [{ delta: truncated ? { reasoning_content: 'Synthetic unfinished reasoning.' } : { content: '你好。' },
-        finish_reason: truncated ? 'length' : 'stop' }], usage: { prompt_tokens: 12, completion_tokens: completionTokens,
+      const invalid = scenario === 'pending_invalid' || scenario === 'pending_schema'
+      const frame = { choices: [{ delta: invalid ? { tool_calls: [{ index: 0, id: 'bad', type: 'function',
+        function: { name: 'chapter_read', arguments: scenario === 'pending_invalid' ? '{' : '{"chapterId":false}' } }] }
+        : scenario === 'pending_tool' ? { tool_calls: [{ index: 0, id: 'cut', type: 'function',
+        function: { name: 'chapter_write', arguments: '{"content":"未完成' } }] } : truncated ? { reasoning_content: 'Synthetic unfinished reasoning.' } : { content: '你好。' },
+        finish_reason: invalid ? 'tool_calls' : truncated ? 'length' : 'stop' }], usage: { prompt_tokens: 12, completion_tokens: completionTokens,
         total_tokens: 12 + completionTokens } }
       return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
     })

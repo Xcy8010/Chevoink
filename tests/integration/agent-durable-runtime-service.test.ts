@@ -511,6 +511,19 @@ describe.runIf(available)('durable service dispatch', () => {
 
   it.each(['waiting', 'error', 'timeout', 'error-release', 'release', 'stop', 'duplicate', 'wrong-input', 'lease-lost', 'recovery', 'expired-recovery', 'capacity'] as const)('%s shares stop and local registration without legacy execution', async scenario => {
     await fixture(async f => {
+      // Recovery scans the whole pool. Protect other fixtures from this
+      // test's single-use executor, including leases left by interrupted tests.
+      const scan = async () => {
+        const others = await prisma.agentRun.findMany({ where: { userId: { not: f.userId }, runtimeProtocolVersion: 1,
+          status: { in: ['queued', 'running'] } }, select: { id: true, userId: true, sessionId: true } })
+        const held = others.filter(other => !getActiveRun(other.id))
+        try {
+          for (const other of held) registerActiveRun(other.id, { ...other, controller: new AbortController() })
+          const rows = await recoverDurableLoopRuns()
+          expect(rows.filter(row => held.some(other => other.id === row.runId)).every(row => row.status === 'skipped')).toBe(true)
+          return rows
+        } finally { for (const other of held) deregisterActiveRun(other.id) }
+      }
       const initialLease = await claim(f)
       const initial = await initializeExecutionState(initialLease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
         model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
@@ -518,7 +531,7 @@ describe.runIf(available)('durable service dispatch', () => {
         snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
           messages: [{ role: 'user', content: scenario === 'wrong-input' ? '写旧任务第13章' : '修改本章' }], successfulToolSignatures: [] } })
       if (scenario === 'recovery' || scenario === 'expired-recovery') {
-        expect(await recoverDurableLoopRuns()).not.toEqual(expect.arrayContaining([expect.objectContaining({ runId: f.runId })]))
+        expect(await scan()).not.toEqual(expect.arrayContaining([expect.objectContaining({ runId: f.runId })]))
       }
       if (scenario === 'expired-recovery') {
         await prisma.agentRunLease.update({ where: { runId: f.runId }, data: { expiresAt: new Date('2000-01-01T00:00:00Z') } })
@@ -530,7 +543,7 @@ describe.runIf(available)('durable service dispatch', () => {
           for (const id of occupied) registerActiveRun(id, { controller: new AbortController(), userId: f.userId, sessionId: id })
           const execute = vi.spyOn(runtimeExecutor, 'runReviewedDurableExecution')
           await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toMatchObject({ code: 'RUN_LIMIT' })
-          expect(await recoverDurableLoopRuns()).toContainEqual({ runId: f.runId, status: 'not_dispatched', code: 'RUN_LIMIT' })
+          expect(await scan()).toContainEqual({ runId: f.runId, status: 'not_dispatched', code: 'RUN_LIMIT' })
           expect(execute).not.toHaveBeenCalled()
           expect(getActiveRun(f.runId)).toBeUndefined()
           expect(await prisma.agentRunLease.findUniqueOrThrow({ where: { runId: f.runId } })).toEqual(before)
@@ -564,7 +577,7 @@ describe.runIf(available)('durable service dispatch', () => {
       else if (scenario === 'release') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow('fixture cleanup failure')
       else if (scenario === 'timeout' || scenario === 'error' || scenario === 'stop' || scenario === 'wrong-input' || scenario === 'lease-lost') await expect(executePersistedLoopRun(f.userId, f.runId)).rejects.toThrow()
       else if (scenario === 'recovery' || scenario === 'expired-recovery') {
-        expect(await recoverDurableLoopRuns()).toContainEqual({ runId: f.runId, status: 'dispatched' })
+        expect(await scan()).toContainEqual({ runId: f.runId, status: 'dispatched' })
         expect(runtimeExecutor.runReviewedDurableExecution).toHaveBeenCalledTimes(1)
       } else expect(await executePersistedLoopRun(f.userId, f.runId)).toMatchObject({ kind: 'needs_attention' })
       if (scenario === 'wrong-input') expect(runtimeExecutor.runReviewedDurableExecution).not.toHaveBeenCalled()
@@ -1004,6 +1017,33 @@ describe.runIf(available)('durable question lifecycle', () => {
       }
       expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'question.requested' } })).toBe(1)
     })
+  })
+
+  it.each(['batch', 'cover', 'direction'] as const)('corrects a rejected %s question without sending it to the author', async scenario => {
+    const prompt = scenario === 'direction' ? '帮我创建一部末日生存类型的小说' : '先和我讨论剧情方向和叙述视角'
+    await fixture(async f => {
+      const lease = await claim(f)
+      const question = { question: '想采用哪个方向？', options: [{ label: '城市求生' }, { label: '海岛求生' }] }
+      const args = scenario === 'direction' ? question : scenario === 'batch' ? { questions: [question, { ...question, question: '更喜欢哪个背景？' }] }
+        : { ...question, options: [{ label: '候选图', coverAssetId: f.novelId }, { label: '其他' }] }
+      await initializeExecutionState(lease, { configuration: { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
+        model: { tier: 'speed', provider: 'fixture', modelName: 'fixture', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) },
+        tools: toOpenAITools([askUserTool], f.spec.scope), toolAuthority: [{ name: 'ask_user', permission: 'allow', alwaysConfirm: false, dangerous: false }],
+        protectedChapterIds: [], pinnedSkillVersions: [] },
+      snapshot: { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
+        messages: [{ role: 'user', content: prompt }, { role: 'assistant', content: null, toolCalls: [
+          { id: 'invalid-question', name: 'ask_user', arguments: JSON.stringify(args) },
+        ] }], successfulToolSignatures: [] } })
+      expect(await executeDurableToolStep(lease, new AbortController().signal)).toMatchObject({ kind: 'tool' })
+      const frame = (await loadExecutionState(f.userId, f.runId)).frame
+      expect(frame.state.messages.at(-1)).toMatchObject({ role: 'tool', argumentRejected: true, toolCallId: 'invalid-question' })
+      if (scenario === 'direction') expect(frame.state.messages.at(-1)?.content).toContain('purpose')
+      expect(await prisma.agentExecutionOutbox.count({ where: { taskRootId: f.rootId, type: 'question.requested' } })).toBe(0)
+      expect(await publishDurableEvents(f.userId, f.runId)).toContainEqual(expect.objectContaining({ type: 'tool.result',
+        // The current direction schema requires purpose before the question handler runs.
+        failureCode: scenario === 'cover' ? 'QUESTION_COVER_UNAVAILABLE' : 'TOOL_SCHEMA_INVALID',
+        argumentRejected: true, ok: false }))
+    }, undefined, prompt, scenario === 'cover' ? { agentQuestionProtocol: 2 } : scenario === 'direction' ? { novelInitializationProtocol: 2 } : {})
   })
 
   it('binds ordered batch answers to the same request and skips proposals made before they arrived', async () => {

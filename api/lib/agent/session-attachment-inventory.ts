@@ -6,6 +6,8 @@ type Scope = { userId: string; novelId: string; sessionId: string }
 export type SessionFileReference = { name: string; url: string }
 
 /** Only author attachment metadata, independent of conversation compaction.
+ * The live list uses the database snapshot. Only a pinned frame supplies
+ * a cutoff: an application clock can lag the database creation timestamp.
  * Never infer a file from prose, tool arguments, or another conversation. */
 export async function readSessionFileReferences(db: Pick<Prisma.TransactionClient, '$queryRaw' | 'legacyAgentAttachmentGrant'>,
   source: Scope, through?: Date, messageId?: string): Promise<SessionFileReference[]> {
@@ -18,7 +20,7 @@ export async function readSessionFileReferences(db: Pick<Prisma.TransactionClien
       WHERE m.role='user' AND m.session_id=${source.sessionId}
         AND s.user_id=${source.userId} AND s.novel_id=${source.novelId}
         AND r.session_id=s.id AND r.user_id=s.user_id AND r.novel_id=s.novel_id
-        AND m.created_at<=${through ?? new Date()}
+        AND (${through ?? null}::timestamp IS NULL OR m.created_at<=${through ?? null}::timestamp)
         AND (${messageId ?? null}::text IS NULL OR m.id=${messageId ?? null})
         AND p->>'type'='attachment' AND p->>'kind'='file'
         AND length(p->>'url')<=500 AND length(p->>'name') BETWEEN 1 AND 255

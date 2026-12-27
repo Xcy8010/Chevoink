@@ -3,7 +3,7 @@ import { createChapterReviewReadScope, type ChapterReviewReadScope } from '../ch
 import { assertWritingTarget, readWritingScope, originalSelectionBoundary } from '../writing-scope.js'
 import { assertLocalEditArguments, originalLocalEditBoundary } from '../local-edit-scope.js'
 import { z } from 'zod'
-import { writeBatchFields } from '../write-sections.js'
+import { partialChapterNotice, partialReplacement, writeBatchFields } from '../write-sections.js'
 import { plainChapterTitle } from '../../../../shared/structure/chapter-title.js'
 import { isAgent2FeatureEnabled } from '../../agent2-feature-flags.js'
 import { assertCraftOutputSafe } from '../craft-library.js'
@@ -157,10 +157,10 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
   }
   const receipt = await commitOperationEffect(lease, operation.id, operation.inputHash,
     tx => applyDurableChapterBody(ctx, tx, { taskRootId: lease.taskRootId, action, args, expectedRevision, anchorProtocol, normalizeBody: !!normalizeBody, deviceChapter }), prepared ? ctx.signal : undefined).catch(async error => {
-    if (!prepared || !(error instanceof DataAccessError) || ![...PLAN_FAILURE_CODES, 'TASK_SCOPE_REQUIRED', 'AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHAPTER_REVISION_CONFLICT', 'CHAPTER_ANCHOR_CONFLICT', 'AUTHOR_CHAPTER_SCOPE', 'SCOPE_NEEDS_INPUT', 'RUNTIME_SCOPE_MISMATCH', 'RUNTIME_PARENT_LEASE_LOST', 'REVIEW_AUTOMATION_STOPPED', 'REPAIR_NOT_AUTHORIZED', 'REVIEW_REPAIR_RECHECK_REQUIRED', 'REVIEW_MERGED_REVISION_REQUIRED', 'REVIEW_CYCLE_DECISION_REQUIRED', 'REVIEW_DECISION_REQUIRED'].includes(error.code)) throw error
+    if (!prepared || !(error instanceof DataAccessError) || ![...PLAN_FAILURE_CODES, 'TASK_SCOPE_REQUIRED', 'AUTHOR_LOCAL_SCOPE', 'AUTHOR_LOCAL_STALE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_SELECTION_STALE', 'CHAPTER_REVISION_CONFLICT', 'CHAPTER_PARTIAL_REPLACEMENT', 'CHAPTER_ANCHOR_CONFLICT', 'AUTHOR_CHAPTER_SCOPE', 'SCOPE_NEEDS_INPUT', 'RUNTIME_SCOPE_MISMATCH', 'RUNTIME_PARENT_LEASE_LOST', 'REVIEW_AUTOMATION_STOPPED', 'REPAIR_NOT_AUTHORIZED', 'REVIEW_REPAIR_RECHECK_REQUIRED', 'REVIEW_MERGED_REVISION_REQUIRED', 'REVIEW_CYCLE_DECISION_REQUIRED', 'REVIEW_DECISION_REQUIRED'].includes(error.code)) throw error
     const anchorConflict = error.code === 'CHAPTER_ANCHOR_CONFLICT'
     return recordToolFailure(lease, { operationId: operation.id, inputHash: operation.inputHash, code: error.code,
-      ...(anchorConflict && action === 'chapter_edit_range' ? { argumentRejected: true as const } : {}),
+      ...(error.code === 'CHAPTER_PARTIAL_REPLACEMENT' || anchorConflict && action === 'chapter_edit_range' ? { argumentRejected: true as const } : {}),
       summary: error.code === 'REVIEW_DECISION_REQUIRED' ? '复查引用未匹配，正文未修改' : anchorConflict ? chapterAnchorFailureSummary(error.message) : '正文变更未执行',
       output: error.code === 'REVIEW_DECISION_REQUIRED' ? error.message + ' 请从当前检查结果复制准确引用后重试。只改正文时可省略 retainedFindings，未处理意见仍保留。' : anchorConflict ? `chapterId=${args.chapterId}，当前 r${expectedRevision}。${error.message}` : error.message })
   })
@@ -184,7 +184,7 @@ export async function executeDurableChapter(ctx: ToolContext, action: Action, in
 /** Shared DB-only body effect for a real writer or its authenticated service
  * child. It never admits/reduces a cursor, dispatches HTTP or certifies review. */
 export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, input: {
-  taskRootId: string; action: Action; args: z.infer<typeof argsSchema> & { preserveChapterHeading?: boolean }; expectedRevision: number; anchorProtocol: 1 | 2
+  taskRootId: string; action: Action; args: z.infer<typeof batchArgsSchema>; expectedRevision: number; anchorProtocol: 1 | 2
   normalizeBody?: boolean
   deviceChapter?: ToolContext['deviceChapter']
 }, sourceReadScope?: ChapterReviewReadScope) {
@@ -200,6 +200,7 @@ export async function applyDurableChapterBody(ctx: ToolContext, tx: RuntimeTx, i
   if (!chapter) return runtimeError('CHAPTER_REVISION_CONFLICT', '章节已归档、不存在或不属于当前作品，请重新读取当前章节。')
   if (chapter.revision !== expectedRevision) runtimeError('CHAPTER_REVISION_CONFLICT', '章节已被修改，请重新读取后建立新操作，不能覆盖用户修改。')
   const before = chapter.content
+  if (action === 'chapter_write' && partialReplacement(before, args, ctx.assembledReplacement?.target === chapter.id)) runtimeError('CHAPTER_PARTIAL_REPLACEMENT', partialChapterNotice)
   const bodyArgs = input.normalizeBody && args.content !== undefined
     ? { ...args, content: normalizeAgentChapterBody(args.content, chapter, args.preserveChapterHeading) } : args
   const { after: verified, ranges: editRanges } = composeChapterBody(before,

@@ -503,10 +503,12 @@ const ActivityRow = memo(function ActivityRow({ group: rawGroup, runActive, acti
   </div>
 })
 
-export function AuthorActivitySummary({ timing, active, open, openingPending = false, waiting, onToggle }: {
-  timing: AgentRunTiming; active: boolean; open: boolean; openingPending?: boolean; waiting?: boolean; onToggle?: () => void
+export function AuthorActivitySummary({ timing, active, open, openingPending = false, waiting, pendingLabel, onToggle }: {
+  timing: AgentRunTiming; active: boolean; open: boolean; openingPending?: boolean; waiting?: boolean; pendingLabel?: string; onToggle?: () => void
 }) {
-  const label = waiting && active && timing.elapsedMs === null && !timing.activeSince
+  const label = active && pendingLabel
+    ? <span role="status" className="agent-processing-shimmer text-sm leading-6" data-awaiting-execution>{pendingLabel}</span>
+    : waiting && active && timing.elapsedMs === null && !timing.activeSince
     ? <span className="text-sm leading-6 text-[var(--text-secondary)]">处理过程</span>
     : active || timing.elapsedMs !== null
     ? <ProcessDuration timing={timing} active={active} />
@@ -518,7 +520,7 @@ export function AuthorActivitySummary({ timing, active, open, openingPending = f
       <ChevronDown aria-hidden className={cn('h-3.5 w-3.5 shrink-0 motion-safe:transition-transform', !open && '-rotate-90')} />
     </button> : <div className="flex min-h-7 shrink-0 items-center">{label}</div>}
   </div>
-    {active && openingPending && <AuthorThinking />}
+    {active && !pendingLabel && openingPending && <AuthorThinking />}
   </>
 }
 

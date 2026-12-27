@@ -1,5 +1,6 @@
 import { beforeEach, expect, it } from 'vitest'
 import { useAgentStore, readSessionMessagesCache } from '../../src/features/studio/agent/agentStore.js'
+import { executionWaitLabel, executionWaitTarget } from '../../src/features/studio/agent/execution-wait.js'
 import { runElapsedMs } from '../../shared/agent-timing.js'
 import { projectBlockTimings, projectMessages } from '../../src/features/studio/agent/lib/message-projection.js'
 import type { AgentRunTiming, AgentStreamEvent, AgentUIMessage } from '../../shared/contracts/agent-events.js'
@@ -90,6 +91,37 @@ it('reconciles durable resume timing on retained message identities without coun
   useAgentStore.getState().applyEvent({ ...finish('succeeded', 2, 110), runId: 'new' })
   expect(runElapsedMs(current(), Date.parse(ts(999)))).toBe(20000)
 })
+it('routes the waiting label to just the prior author block until the new run emits an actual reply', () => {
+  const timing: AgentRunTiming = { scopeId: 'root:root', sourceRunId: 'new', awaitingExecution: 'device',
+    elapsedMs: 10000, activeSince: null, status: 'unknown', lastSeq: 1 }
+  const history = [{ ...user, runTiming: timing }, { ...user, id: 'a', role: 'assistant' as const, runTiming: timing },
+    { ...user, id: 'follow-up', liveInput: true as const, runTiming: timing }]
+  const { blockInfoById, blockByAuthorId } = projectMessages(history)
+  expect(blockByAuthorId.get('u')?.runIds).not.toContain('new')
+  expect(executionWaitTarget(history, 'new', blockInfoById)).toBe('u')
+  expect(executionWaitTarget(history, 'other', blockInfoById)).toBeUndefined()
+  const withNewFollowup = [...history, { ...history[2], id: 'follow-up-2', runId: 'new' }]
+  expect(executionWaitTarget(withNewFollowup, 'new', projectMessages(withNewFollowup).blockInfoById)).toBe('u')
+  expect(executionWaitLabel(timing, 'ready', true)).toBe('正在等待设备接手')
+  const single = history.slice(1)
+  expect(executionWaitTarget(single, 'new', projectMessages(single).blockInfoById)).toBe('a')
+})
+
+it('ignores a slow queued history response after equal-sequence execution progress', () => {
+  const queued: AgentRunTiming = { scopeId: 'root:root', sourceRunId: 'new', awaitingExecution: 'device',
+    elapsedMs: 10000, activeSince: null, status: 'unknown', lastSeq: 1 }
+  const active: AgentRunTiming = { scopeId: 'root:root', sourceRunId: 'new', elapsedMs: 10000, activeSince: ts(100), status: 'running', lastSeq: 1 }
+  const history = [{ ...user, runTiming: queued }]
+  useAgentStore.setState({ runId: 'new', messages: history })
+  const store = useAgentStore.getState()
+  store.applyEvent({ type: 'execution.progress', seq: 2, runId: 'new', ts: ts(100), revision: 1, stage: 'model', durableTiming: active })
+  expect(current()).toEqual(active)
+  store.reconcileRunTimings(history, 's', 'new')
+  expect(current()).toEqual(active)
+  expect(executionWaitLabel(current(), 'ready', true)).toBeUndefined()
+  expect(runElapsedMs(current(), Date.parse(ts(104)))).toBe(14000)
+})
+
 it('keeps the real completion time on assistant identities retained from a prior durable run', () => {
   useAgentStore.setState({ runId: 'new', messages: [{ ...user, role: 'assistant', runTiming: {
     scopeId: 'root:root', sourceRunId: 'new', elapsedMs: 10000, activeSince: ts(100), status: 'running', lastSeq: 1,

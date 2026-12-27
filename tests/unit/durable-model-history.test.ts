@@ -30,7 +30,7 @@ it('removes an echoed time only from the outbound assistant copy, preserving sou
 })
 
 import { fitDraftOutputTokens } from '../../api/lib/agent/context-budget.js'
-import { argumentRepairGuidance, argumentRepairTools, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, truncatedPlanRepair, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
+import { draftCutoffRecovery, argumentRepairGuidance, argumentRepairTools, correctingToolInput, nativeRepairTools, pendingDraftRepair, requestedRepairTools, toProviderMessages, truncatedPlanRepair, withArgumentRepair } from '../../api/lib/agent/tool-turn-history.js'
 import { COLLABORATION_MARKER, projectModelCollaborationFacts, withDraftDeliveryGuidance } from '../../api/lib/agent/writing-collaboration.js'
 
 it.each(['plan_save', 'chapter_append', 'todo_write', 'memory_search', 'web_read'])('regenerates only a confirmed unexecuted %s request without leaking broken arguments', name => {
@@ -51,6 +51,67 @@ it.each(['plan_save', 'chapter_append', 'todo_write', 'memory_search', 'web_read
   expect(argumentRepairTools([...input, { role: 'user', content: '暂停' }])).toEqual([])
   expect(argumentRepairTools([...input, ...input])).toEqual([])
   expect(argumentRepairTools([...input, { role: 'tool', toolCallId: 'ok', content: '已成功' }])).toEqual([])
+})
+
+it.each(['chapter_edit_range', 'memory_save', 'plan_save', 'todo_write', 'web_read', 'skill_load'])('keeps correcting each fresh %s rejection, including after a reminder', name => {
+  const history: ChatMessage[] = []
+  for (const id of ['one', 'two', 'three', 'four']) {
+    history.push({ role: 'assistant', content: null, toolCalls: [{ id, name, arguments: JSON.stringify({ badField: id }) }] },
+      { role: 'tool', toolCallId: id, content: '字段错误，本次未执行', argumentRejected: true })
+    expect(argumentRepairTools(history)).toEqual([name])
+    expect(nativeRepairTools(history)).toEqual([name])
+    expect(pendingDraftRepair(history)?.reminded).not.toBe(true)
+    if (id === 'two') history.push({ role: 'assistant', content: '没有执行' }, { role: 'system', content: argumentRepairGuidance })
+  }
+  expect(nativeRepairTools([...history, user])).toEqual([])
+  expect(nativeRepairTools([...history, ...round('ok', name)])).toEqual([])
+})
+
+it('keeps silent guidance without forcing identical or alternating invalid calls', () => {
+  const history: ChatMessage[] = []
+  const reject = (id: string, args: string) => {
+    history.push({ role: 'assistant', content: null, toolCalls: [{ id, name: 'chapter_read', arguments: args }] },
+      { role: 'tool', toolCallId: id, content: '无效参数', argumentRejected: true })
+    expect(argumentRepairTools(history)).toEqual(['chapter_read'])
+    expect(withArgumentRepair(history, true).at(-1)?.content).toContain('重新生成完整参数')
+    return correctingToolInput(history)
+  }
+  expect(reject('same', '{"a":1,"b":2}')).toBe(true)
+  expect(reject('same', '{"b":4}')).toBe(true)
+  expect(reject('new', '{ "b":2, "a":1 }')).toBe(false)
+  expect(reject('newer', '{"b":4}')).toBe(false)
+  expect(reject('last', '{"b":5}')).toBe(true)
+  expect(reject('other', '{"b":5}')).toBe(false)
+  history.push(user)
+  expect(reject('next', '{"b":5}')).toBe(true)
+})
+
+it('replans short and alternating cutoffs without losing the latest rejection or mutating receipts', () => {
+  const history: ChatMessage[] = []
+  function reject(text: string) {
+    const id = String(history.length)
+    history.push({ role: 'assistant', content: null, toolCalls: [{ id, name: 'chapter_append', arguments: text, incomplete: true }] },
+      { role: 'tool', toolCallId: id, content: '未执行', argumentRejected: true })
+    return draftCutoffRecovery(history)
+  }
+  for (let i = 0; i < 12; i++) {
+    const recovery = reject('{"content":"')
+    expect(recovery?.replan).toBe(i > 0)
+  }
+  const sent = withArgumentRepair(history, true)
+  expect(sent).toHaveLength(3)
+  expect(sent.at(-2)).toMatchObject({ toolCallId: '22', argumentRejected: true })
+  expect(history).toHaveLength(24)
+  for (let i = 0; i < 12; i++) expect(reject('内容' + i)?.replan).toBe(false)
+  for (let i = 0; i < 12; i++) {
+    history.push(...round('read-' + i, 'chapter_read'))
+    reject(i % 2 ? 'A' : 'B')
+  }
+  expect(draftCutoffRecovery(history)?.replan).toBe(true)
+  history.push({ role: 'assistant', content: null, toolCalls: [{ id: 'new', name: 'chapter_read', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'new', content: '更新后的原稿', verifiedRead: true })
+  expect(draftCutoffRecovery(history)?.guidance).toContain('已取得参考回执')
+  expect(reject('C')?.replan).toBe(false)
 })
 
 it('fits a truncated draft to the declared capacity and the actual remaining window', () => {
@@ -80,6 +141,9 @@ it('carries a rejected draft through confirmed reads only and avoids resending f
   const reminder: ChatMessage = { role: 'system', content: argumentRepairGuidance }
   const again: ChatMessage[] = [...mixed, ...read, { role: 'assistant', content: '未完成' }, reminder]
   expect(nativeRepairTools(again)).toEqual(['plan_save'])
+  const emptyTurn: ChatMessage[] = [{ role: 'assistant', content: null },
+    { role: 'system', content: '[执行器恢复提示 ' + 'a'.repeat(64) + '] 原模型输出被截断。' }]
+  expect(pendingDraftRepair([...mixed, ...emptyTurn, ...emptyTurn])?.names).toEqual(['plan_save'])
   expect(nativeRepairTools([...again, partial, result])).toEqual([])
   expect(pendingDraftRepair([...again, ...read])?.reminded).toBe(true)
   expect(pendingDraftRepair([...again, ...round('saved', 'plan_save')])).toBeUndefined()

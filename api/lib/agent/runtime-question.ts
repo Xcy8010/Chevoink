@@ -52,7 +52,7 @@ export async function executeDurableQuestion(lease: RunLeaseToken, cursor: ToolE
     operationInput: runtimeJson({ callId: ctx.callId, args: effective }).value })
   if (ctx.writingScope?.novelDirectionRequired && effective.purpose !== 'novel_direction') {
     const result = { output: DIRECTION_PURPOSE_REQUIRED, summary: '提问未发送' }
-    await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: 'NOVEL_DIRECTION_PURPOSE_REQUIRED', ...result })
+    await recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: 'NOVEL_DIRECTION_PURPOSE_REQUIRED', argumentRejected: true, ...result })
     await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
     return { kind: 'tool' as const, result: { ...result, outcome: 'failed' as const } }
   }
@@ -89,11 +89,11 @@ export async function executeDurableQuestion(lease: RunLeaseToken, cursor: ToolE
     let request = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: key } })
     if (!request) {
       if (effective.questions && !ctx.writingScope?.agentQuestionProtocol) return { failure: await recordToolFailureInTransaction(tx, lease,
-        { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: 'TOOL_SCHEMA_INVALID',
+        { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: 'TOOL_SCHEMA_INVALID', argumentRejected: true,
           output: '当前作者端只支持单题，请使用 question 和 options 发一道题。', summary: '提问未发送' }) }
       const coverFailure = await checkQuestionCoverOptions(tx, ctx, effective)
       if (coverFailure) return { failure: await recordToolFailureInTransaction(tx, lease,
-        { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, ...coverFailure, summary: '提问未发送' }) }
+        { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, ...coverFailure, argumentRejected: true, summary: '提问未发送' }) }
       const longWait = ctx.writingScope?.agentQuestionProtocol === 2 && !lease.parent && !await readGoalExecution(lease.userId, lease.runId, tx)
       const lifetime = longWait ? { version: 2 as const }
         : { version: 1 as const, expiresAt: new Date((await databaseNow(tx)).getTime() + env.agentApprovalTimeoutMs).toISOString() }

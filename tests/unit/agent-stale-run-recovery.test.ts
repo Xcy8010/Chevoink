@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // 这里只验证扫描选择、内存执行器保护与容错语义，数据库事务行为由集成用例覆盖。
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn<(query: unknown) => Promise<Array<{ id: string; userId: string }>>>(async () => []),
+  durable: vi.fn(),
+  device: vi.fn(),
+  pauseDevice: vi.fn(async () => false),
   recoverLegacy: vi.fn(async (_userId: string, _runId: string) => true),
 }))
 
@@ -12,12 +15,18 @@ vi.mock('../../api/lib/prisma.js', async original => ({
   ...await original<typeof import('../../api/lib/prisma.js')>(),
   prisma: { agentRun: { findMany: mocks.findMany } },
 }))
+vi.mock('../../api/lib/agent/runtime-common.js', async original => ({
+  ...await original<typeof import('../../api/lib/agent/runtime-common.js')>(),
+  databaseNow: async () => new Date(),
+  runtimeTransaction: (work: (tx: unknown) => unknown) => work({ $queryRaw: mocks.device, agentRunLease: { findMany: mocks.durable } }),
+}))
 vi.mock('../../api/lib/agent/runtime-lifecycle.js', async original => ({
   ...await original<typeof import('../../api/lib/agent/runtime-lifecycle.js')>(),
+  pauseExpiredDeviceProviderRun: mocks.pauseDevice,
   recoverLegacyOrphanRun: mocks.recoverLegacy,
 }))
 
-import { recoverStaleLoopRuns } from '../../api/lib/agent/run-service.js'
+import { recoverDurableLoopRuns, recoverStaleLoopRuns } from '../../api/lib/agent/run-service.js'
 import { registerActiveRun, deregisterActiveRun } from '../../api/lib/agent/active-runs.js'
 
 beforeEach(() => {
@@ -28,6 +37,27 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => vi.restoreAllMocks())
+
+it('advances both durable scans beyond an unchanged full page and wraps after the tail', async () => {
+  const page = Array.from({ length: 32 }, (_, i) => 'run-' + String(i).padStart(2, '0'))
+  const cloud = (id: string) => ({ run: { id, sessionId: 'busy' } })
+  const device = (id: string) => ({ runId: id, userId: 'author' })
+  mocks.durable.mockResolvedValueOnce(page.map(cloud)).mockResolvedValueOnce([cloud('tail')]).mockResolvedValueOnce([])
+  mocks.device.mockResolvedValueOnce(page.map(device)).mockResolvedValueOnce([device('tail')]).mockResolvedValueOnce([])
+  registerActiveRun('holder', { controller: new AbortController(), sessionId: 'busy', userId: 'author' })
+  try {
+    expect(await recoverDurableLoopRuns()).toHaveLength(32)
+    expect(await recoverDurableLoopRuns()).toEqual([{ runId: 'tail', status: 'skipped' }])
+    await recoverDurableLoopRuns()
+    expect(mocks.durable.mock.calls[1][0]).toMatchObject({ where: { runId: { gt: 'run-31' } }, orderBy: { runId: 'asc' } })
+    expect(mocks.durable.mock.calls[2][0].where.runId).toBeUndefined()
+    expect(mocks.device.mock.calls[1]).toContain('run-31')
+    expect(mocks.device.mock.calls[2]).not.toContain('run-31')
+    expect(mocks.pauseDevice).toHaveBeenCalledWith('author', 'tail')
+  } finally {
+    deregisterActiveRun('holder')
+  }
+})
 
 describe('stale protocol-zero run watchdog', () => {
   it('pages past a full older batch instead of starving later stale runs', async () => {

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { deviceRequestId } from './device-runtime-support'
 import type { StartAgentLoopRunRequest, AgentAttachmentMeta, AgentRunTiming, AgentUIMessage, AgentStreamEvent } from '../../../../shared/contracts/index'
 import { advanceRunTiming, settleRunTiming } from '../../../../shared/agent-timing'
 
@@ -49,8 +50,8 @@ export const useOutgoingMessages = create<OutgoingState>((set, get) => ({
     })
     return requestClocks.every((clock, index) => clock === state.requestClocks[index]) ? state : { requestClocks }
   }),
-  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = crypto.randomUUID(), targetRunId) => {
-    const id = `local-outgoing-${crypto.randomUUID()}`
+  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = deviceRequestId(), targetRunId) => {
+    const id = `local-outgoing-${deviceRequestId()}`
     const message: AgentUIMessage = { id, clientRequestId, runId: targetRunId ?? id, ...(targetRunId ? { liveInput: true as const } : {}), role: 'user', createdAt: new Date().toISOString(), parts: [
       { type: 'text', text: prompt }, ...attachments.map(attachment => ({ type: 'attachment' as const, kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size })),
     ] }
