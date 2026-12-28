@@ -82,6 +82,88 @@ describe('private composer reload', () => {
     await waitFor(() => expect(storage.files.size).toBe(0))
   })
 
+  it('keeps the surviving originals in order when one older local file is gone', async () => {
+    const first = mount()
+    const files = [image('前.png'), image('过期.png'), image('后.png')]
+    first.draft.change('核对前后两张图')
+    await first.draft.attach(async () => ({ files }))
+    await waitFor(() => expect(saved()).toBeTruthy())
+    first.unmount()
+    for (const [id, file] of storage.files) if (file === files[1]) storage.files.delete(id)
+    const { draft } = mount()
+    await waitFor(() => expect(draft.read().reading).toBe(false))
+    expect(draft.read().writing.value).toBe('核对前后两张图')
+    expect(draft.read().writing.files?.map(file => file.name)).toEqual(['前.png', '后.png'])
+    expect(draft.read().issue).toContain('重新添加')
+    expect(draft.outbox.read().slots.size).toBe(0)
+  })
+
+  it('preserves later typing and saved files if another file cannot be stored', async () => {
+    const first = mount()
+    const kept = image('保留.png')
+    first.draft.change('第一版')
+    await first.draft.attach(async () => ({ files: [kept] }))
+    await waitFor(() => expect(saved()).toBeTruthy())
+    const persist = vi.mocked(storeDraftFile).getMockImplementation()!
+    const fail = image('空间不足.png')
+    vi.mocked(storeDraftFile).mockImplementation((scope, key, file) =>
+      file === fail ? Promise.reject(new DOMException('Full', 'QuotaExceededError')) : persist(scope, key, file))
+    try {
+      await first.draft.attach(async () => ({ files: [kept, fail] }))
+      await waitFor(() => expect(first.draft.read().issue).toBeTruthy())
+      expect(first.draft.read().writing.files).toHaveLength(2)
+      const before = saved()
+      first.draft.dismiss()
+      first.draft.change('改完的文字。\n别丢失')
+      await waitFor(() => expect(saved()).not.toBe(before))
+      expect(saved()).not.toContain('改完')
+      expect(first.draft.read().issue).toBeUndefined()
+      expect(storeDraftFile).toHaveBeenCalledTimes(2)
+      first.unmount()
+      const { draft } = mount()
+      await waitFor(() => expect(draft.read().reading).toBe(false))
+      expect(draft.read().writing.value).toBe('改完的文字。\n别丢失')
+      expect(draft.read().writing.files?.map(file => file.name)).toEqual(['保留.png'])
+      expect(draft.read().issue).toContain('重新添加')
+      expect(draft.outbox.read().slots.size).toBe(0)
+    } finally {
+      vi.mocked(storeDraftFile).mockImplementation(persist)
+    }
+  })
+
+  it('keeps the original and the edit text if only the reference disappeared', async () => {
+    const first = mount()
+    first.draft.change('原来的草稿')
+    await first.draft.attach(() => editImage([image('原图.png'), image('参考.png')]), '调整船帆的颜色')
+    await waitFor(() => expect(saved()).toBeTruthy())
+    first.unmount()
+    for (const [id, file] of storage.files) if (file.name === '参考.png') storage.files.delete(id)
+    const { draft } = mount()
+    await waitFor(() => expect(draft.read().reading).toBe(false))
+    expect(draft.read().edit?.value).toBe('调整船帆的颜色')
+    expect(draft.read().edit?.photo).toMatchObject({ name: '原图.png', revise: true })
+    expect(draft.read().edit?.photo?.reference).toBeUndefined()
+    expect(draft.read().issue).toContain('参考图')
+    expect(draft.outbox.read().slots.size).toBe(0)
+    draft.remove()
+    expect(draft.read().writing.value).toBe('原来的草稿')
+  })
+
+  it('never treats a reference as the original if the edited image is missing', async () => {
+    const first = mount()
+    first.draft.change('原来那条')
+    await first.draft.attach(() => editImage([image('原图.png'), image('参考.png')]), '调整原图')
+    await waitFor(() => expect(saved()).toBeTruthy())
+    first.unmount()
+    for (const [id, file] of storage.files) if (file.name === '原图.png') storage.files.delete(id)
+    const { draft } = mount()
+    await waitFor(() => expect(draft.read().reading).toBe(false))
+    expect(draft.read().edit).toBeUndefined()
+    expect(draft.read().writing.value).toBe('原来那条')
+    expect(draft.read().issue).toContain('重新添加')
+    expect(draft.outbox.read().slots.size).toBe(0)
+  })
+
   it('restores the edit and the unsent message underneath, including reference and picker', async () => {
     const first = mount()
     first.draft.change('原来那条', 'original')
